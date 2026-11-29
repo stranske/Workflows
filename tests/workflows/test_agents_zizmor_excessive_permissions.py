@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -135,3 +136,52 @@ def test_deliberate_break_workflow_level_write_detected_by_static_guard() -> Non
         if scope in AGENTS_WRITE_SCOPES and str(level).lower() != "read"
     }
     assert elevated == {"contents": "write"}
+
+
+@pytest.mark.slow
+def test_deliberate_break_workflow_level_write_detected_by_zizmor() -> None:
+    """Acceptance deliberate-break: workflow-level writes on agents-* must surface in SARIF."""
+    if not shutil.which("zizmor"):
+        pytest.skip("zizmor is not installed on PATH")
+
+    source = (ROOT / ".github/workflows/agents-pr-meta-v4.yml").read_text(encoding="utf-8")
+    broken = source.replace(
+        "permissions:\n  contents: read\n",
+        "permissions:\n  issues: write\n  pull-requests: write\n",
+        1,
+    )
+
+    env = {key: value for key, value in os.environ.items() if key != "GITHUB_TOKEN"}
+    env["GH_TOKEN"] = "offline-dummy"
+    command = [
+        shutil.which("zizmor"),
+        "--offline",
+        "--config",
+        str(ZIZMOR_CONFIG),
+        "--format",
+        "sarif",
+    ]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        probe_root = Path(tmp)
+        probe_dir = probe_root / ".github/workflows"
+        probe_dir.mkdir(parents=True)
+        probe_file = probe_dir / "agents-zizmor-deliberate-break-probe.yml"
+        probe_file.write_text(broken, encoding="utf-8")
+        completed = subprocess.run(
+            [*command, str(probe_root / ".github/workflows")],
+            cwd=ROOT,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert completed.returncode == 0, completed.stderr or completed.stdout
+        sarif = json.loads(completed.stdout)
+
+    agent_probe_errors = [
+        row
+        for row in _excessive_permissions_errors(sarif)
+        if row["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].startswith("agents-")
+    ]
+    assert len(agent_probe_errors) >= 1
