@@ -44,10 +44,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  actions: write
+  contents: read
   models: read
 
 concurrency:
@@ -75,6 +72,12 @@ jobs:
       }}
     runs-on: ubuntu-latest
     environment: agent-standard
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     outputs:
       pr_number: ${{ steps.evaluate.outputs.pr_number }}
       pr_ref: ${{ steps.evaluate.outputs.pr_ref }}
@@ -485,6 +488,12 @@ jobs:
       needs.evaluate.outputs.action == 'conflict')
     runs-on: ubuntu-latest
     environment: agent-standard
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     outputs:
       secrets_ok: ${{ steps.check.outputs.secrets_ok }}
       failure_summary: ${{ steps.check.outputs.failure_summary }}
@@ -839,6 +848,8 @@ jobs:
     needs: evaluate
     if: needs.evaluate.outputs.fingerprint_should_run == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - run: |
           echo "Test job ran!"
@@ -854,6 +865,12 @@ jobs:
     if: >-
       needs.evaluate.outputs.agent_type == 'codex' &&
       needs.evaluate.outputs.dispatch_should_run == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-codex-run.yml@main
     secrets:
       CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
@@ -892,6 +909,12 @@ jobs:
       (needs.evaluate.outputs.action == 'run' ||
        needs.evaluate.outputs.action == 'fix' ||
        needs.evaluate.outputs.action == 'conflict')
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-claude-run.yml@main
     secrets: inherit
     with:
@@ -917,6 +940,12 @@ jobs:
       (needs.evaluate.outputs.action == 'run' ||
        needs.evaluate.outputs.action == 'fix' ||
        needs.evaluate.outputs.action == 'conflict')
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-cursor-run.yml@main
     secrets:
       CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
@@ -948,6 +977,12 @@ jobs:
       (needs.evaluate.outputs.action == 'run' ||
        needs.evaluate.outputs.action == 'fix' ||
        needs.evaluate.outputs.action == 'conflict')
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-muse-run.yml@main
     secrets:
       META_API_KEY: ${{ secrets.META_API_KEY }}
@@ -979,6 +1014,12 @@ jobs:
       (needs.evaluate.outputs.action == 'run' ||
        needs.evaluate.outputs.action == 'fix' ||
        needs.evaluate.outputs.action == 'conflict')
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-gemini-run.yml@main
     secrets:
       GEMINI_OAUTH_CREDS: ${{ secrets.GEMINI_OAUTH_CREDS }}
@@ -1016,6 +1057,12 @@ jobs:
       needs.evaluate.outputs.pr_number != '0'
     runs-on: ubuntu-latest
     environment: agent-standard
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1634,6 +1681,12 @@ jobs:
       }}
     runs-on: ubuntu-latest
     environment: agent-standard
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     outputs:
       should_run: ${{ steps.evaluate.outputs.should_run }}
       pr_number: ${{ steps.evaluate.outputs.pr_number }}
@@ -2158,6 +2211,12 @@ jobs:
       needs.prepare.outputs.dispatch_should_run == 'true' &&
       needs.prepare.outputs.agent_type == 'codex'
     name: Run Codex autofix
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-codex-run.yml@main
     with:
       prompt_file: .github/codex/prompts/autofix_from_ci_failure.md
@@ -2180,6 +2239,12 @@ jobs:
       needs.prepare.outputs.dispatch_should_run == 'true' &&
       needs.prepare.outputs.agent_type == 'claude'
     name: Run Claude autofix
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-claude-run.yml@main
     with:
       prompt_file: .github/codex/prompts/autofix_from_ci_failure.md
@@ -2200,6 +2265,12 @@ jobs:
       needs.prepare.outputs.dispatch_should_run == 'true' &&
       needs.prepare.outputs.agent_type == 'cursor'
     name: Run Cursor autofix
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-cursor-run.yml@main
     with:
       prompt_file: .github/codex/prompts/autofix_from_ci_failure.md
@@ -2219,6 +2290,12 @@ jobs:
       needs.prepare.outputs.dispatch_should_run == 'true' &&
       needs.prepare.outputs.agent_type == 'muse'
     name: Run Muse autofix
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-muse-run.yml@main
     with:
       prompt_file: .github/codex/prompts/autofix_from_ci_failure.md
@@ -2241,6 +2318,12 @@ jobs:
     name: Flag for human follow-up
     runs-on: ubuntu-latest
     environment: agent-standard
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     steps:
       - name: Checkout (for retry helpers)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2318,6 +2401,12 @@ jobs:
       }}
     runs-on: ubuntu-latest
     environment: agent-standard
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      models: read
     steps:
       - name: Checkout (for retry helpers)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

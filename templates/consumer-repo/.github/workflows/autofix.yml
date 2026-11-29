@@ -31,9 +31,7 @@ on:
 permissions:
   actions: read
   checks: read
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   # Keep other label events out of the PR's running and pending slots.
@@ -60,6 +58,11 @@ jobs:
   resolve:
     name: Resolve Context
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
     env:
       AUTOFIX_REQUEST_LABEL: >-
         ${{ github.event.label.name == 'autofix' || github.event.label.name == 'autofix:clean' }}
@@ -531,6 +534,9 @@ jobs:
     if: >-
       needs.resolve.outputs.should_run == 'true' &&
       needs.resolve.outputs.dispatch_should_run == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
     uses: stranske/Workflows/.github/workflows/reusable-18-autofix.yml@main
     with:
       pr_number: ${{ fromJson(needs.resolve.outputs.pr_number) }}
@@ -555,6 +561,9 @@ jobs:
       needs.resolve.outputs.dispatch_should_run == 'true' &&
       needs.autofix.result != 'skipped'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout runner library
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
