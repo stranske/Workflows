@@ -208,6 +208,8 @@ jobs:
         if: steps.eligibility.outputs.should-run == 'true'
         id: resolve
         uses: actions/github-script@v9
+        env:
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
         with:
           script: |
             const fs = require('fs');
@@ -230,7 +232,12 @@ jobs:
             let skipReason = 'unmatched-trigger';
 
             if (eventName === 'workflow_dispatch') {
-              prNumber = '${{ inputs.pr_number }}';
+              const parsedPrNumber = Number.parseInt(process.env.INPUT_PR_NUMBER || '', 10);
+              if (Number.isNaN(parsedPrNumber) || parsedPrNumber <= 0) {
+                core.setFailed(`Invalid pr_number input: ${process.env.INPUT_PR_NUMBER || ''}`);
+                return;
+              }
+              prNumber = parsedPrNumber;
               shouldRun = true;
               skipReason = '';
               console.log(`Manual dispatch for PR #${prNumber}`);
