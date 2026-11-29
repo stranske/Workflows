@@ -62,7 +62,7 @@ jobs:
       actions: read
       checks: read
       contents: read
-      pull-requests: read
+      pull-requests: write
     env:
       AUTOFIX_REQUEST_LABEL: >-
         ${{ github.event.label.name == 'autofix' || github.event.label.name == 'autofix:clean' }}
@@ -563,7 +563,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write
     steps:
       - name: Checkout runner library
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
