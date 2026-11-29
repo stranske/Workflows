@@ -702,6 +702,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           ISSUE_PR_CONTEXT_WORKFLOW: agents-pr-meta-v4
+          INPUT_PR_NUMBER: ${{ inputs.pr_number || '' }}
         with:
           github-token: >-
             ${{
@@ -714,9 +715,12 @@ jobs:
           script: |
             const { run } = require('./.github/scripts/agents_pr_meta_update_body.js');
               try {
+                const rawPrNumber = (process.env.INPUT_PR_NUMBER || '').trim();
+                const parsedPrNumber = /^\d+$/.test(rawPrNumber) ? Number.parseInt(rawPrNumber, 10) : Number.NaN;
+                const prNumber = !Number.isNaN(parsedPrNumber) && parsedPrNumber > 0 ? String(parsedPrNumber) : '';
                 await run({
                   github, context, core,
-                  inputs: { pr_number: '${{ inputs.pr_number || '' }}' }
+                  inputs: { pr_number: prNumber }
                 });
               } catch (error) {
                 core.warning(`PR body upsert failed (non-blocking): ${error?.message || error}`);

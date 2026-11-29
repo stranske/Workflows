@@ -424,9 +424,10 @@ jobs:
         uses: actions/github-script@v9
         env:
           PR_LABELS_JSON: ${{ inputs.pr_labels_json }}
+          CLEAN_LABEL: ${{ inputs.clean_label }}
         with:
           script: |
-            const label = "${{ inputs.clean_label }}";
+            const label = process.env.CLEAN_LABEL || '';
             // Use pr_labels_json input (works for both workflow_run and
             // pull_request_target triggers) with event payload fallback.
             let labels = [];
