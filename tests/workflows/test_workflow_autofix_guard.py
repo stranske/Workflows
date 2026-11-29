@@ -62,6 +62,15 @@ def test_autofix_loop_does_not_subscribe_to_workflow_job_events() -> None:
     ), "workflow_job events create noisy push-associated autofix runs with no correctness gain"
 
 
+def test_autofix_label_dispatch_keeps_read_only_workflow_default() -> None:
+    """#5556: labeled dispatches need resolve.pull-requests:write, not workflow-wide grants."""
+    data = _load_yaml("autofix.yml")
+    workflow_perms = data.get("permissions") or {}
+    for scope in ("contents", "issues", "pull-requests", "actions"):
+        assert workflow_perms.get(scope) != "write", scope
+    assert data["jobs"]["resolve"]["permissions"]["pull-requests"] == "write"
+
+
 @pytest.mark.parametrize(
     "caller",
     AUTOFIX_CALLERS,

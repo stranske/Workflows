@@ -102,6 +102,10 @@ const SOURCE_WORKFLOWS = new Set([
   // .github/scripts/consumer_sync/ (cohesion cleanup). Source resolution, checkout, validation
   // and plan publication are unchanged.
   '4d98626a21683bb001bdc8a8ad7f291c9da1e68a17ca6a8b3094b96b76e9c9ee',
+  // Zizmor excessive-permissions 2026-11-29 (#5556): workflow-level issues:write moved to job-level
+  // on notify-failure and resolve-alert. Those jobs comment/close alert issues only; source
+  // resolution, checkout, validation and plan publication are unchanged.
+  'ee1e680d3d71f43f6eb1c16788e755e0ba41ca66219d9f866416b0e0cdd9496c',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates }) {

@@ -40,7 +40,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
   actions: read
 
 concurrency:
@@ -76,6 +75,9 @@ jobs:
     if: ${{ !inputs.corpus && needs.daily-switch.outputs.enabled != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Close the report issue while the shadow is off
         env:
@@ -94,6 +96,10 @@ jobs:
           echo "Closed report issue #$num." >> "$GITHUB_STEP_SUMMARY"
 
   report:
+    permissions:
+      contents: read
+      actions: read
+      issues: write
     # Runs daily either way so the 90-day ledger artifact is renewed while the shadow is off.
     # Cross-repo collection is NOT free: on 2026-11-27 it read 45 comparison artifacts from 17
     # repos on the shared OWNER_PR_PAT REST quota, with no candidate judging to use them. So while

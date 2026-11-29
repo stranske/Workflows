@@ -13,11 +13,9 @@ on:
       - '.github/codex/prompts/keepalive*.md'
       - '.github/codex/prompts/e2e-ping.md'
 
+# Workflow default is read-only; codex-ping-run declares reusable-codex-run callee scopes per job (#5556).
 permissions:
-  contents: write
-  pull-requests: write
-  actions: write
-  models: read
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -233,6 +231,11 @@ jobs:
     name: Codex Ping E2E
     needs: detect-mode
     if: needs.detect-mode.outputs.mode == 'codex-ping'
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     uses: ./.github/workflows/reusable-codex-run.yml
     with:
       prompt_file: .github/codex/prompts/e2e-ping.md

@@ -84,7 +84,6 @@ on:
 
 permissions:
   contents: read
-  issues: write  # Required to create failure notification issues
 
 env:
   # Consumer repos registered for automatic sync
@@ -2347,6 +2346,9 @@ jobs:
     name: Create failure issue
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     # A refused dispatch input (needs.prepare.outputs.input_refusal) is
     # reported by report-refusal below and never opens or comments on the alert.
     if: failure() && needs.prepare.outputs.input_refusal == ''
@@ -2508,6 +2510,9 @@ jobs:
     name: Close resolved failure alert
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     # Recovery means delivery succeeded, or there was nothing to deliver. A sync
     # skipped by the refresh guard (refresh_allowed == 'false') is NOT recovery:
     # it did not retry the failed operation. Dry runs and previews prove

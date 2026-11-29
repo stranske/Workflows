@@ -14,7 +14,6 @@ on:
 permissions:
   contents: read
   pull-requests: read
-  actions: write
 
 env:
   ENFORCE_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
@@ -54,6 +53,10 @@ jobs:
             needs.classify.outputs.is_docs_only != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
     steps:
       - uses: actions/checkout@v7
 
