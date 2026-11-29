@@ -306,8 +306,20 @@ function isLocalLoopOwned(labels) {
   return labelList.map(normalizeLabel).includes(LOCAL_LOOP_LABEL);
 }
 
-// Labels with the agent: prefix that never name an agent.
-const NON_ROUTING_AGENT_KEYS = new Set(['auto', 'needs-attention', 'rate-limited', 'retry']);
+// `agent:<key>` labels that report a state or ask for a retry and never ask for agent work
+// (docs/LABELS.md). The one list every label reader uses. Readers that only ask "is this PR
+// agent work" (keepalive evaluation, the keepalive sweeps, Agents PR Health, Gate Followups'
+// autofix gate) use this list, so `agent:auto` counts as agent work there.
+const CONTROL_AGENT_KEYS = Object.freeze(['needs-attention', 'rate-limited', 'retry']);
+
+// Keys that never name a concrete agent: the control keys plus `auto`, which asks the
+// delegation policy to choose one. Readers that need the concrete agent (hosted autofix
+// routing, delegation, intake) use this set.
+const NON_ROUTING_AGENT_KEYS = new Set(['auto', ...CONTROL_AGENT_KEYS]);
+
+// Operator pause labels (docs/LABELS.md `agents:paused`; `agents:pause` is the accepted alias).
+// Keepalive, Agents PR Health and issue intake all read this list.
+const PAUSE_LABELS = Object.freeze(['agents:paused', 'agents:pause']);
 
 // Suffixes after `agent:` / `agents:` that are control or metadata labels, never an agent
 // assignment (docs/LABELS.md). The one list read by issue intake (consumer check_labels, root
@@ -339,8 +351,7 @@ const NON_AGENT_LABEL_SUFFIXES = new Set([
 // re-runs intake, so the hold is cleared by the same action that lifts it.
 const INTAKE_HOLD_LABELS = Object.freeze([
   'needs-human',
-  'agents:paused',
-  'agents:pause',
+  ...PAUSE_LABELS,
   'agents:auto-pilot-pause',
   'intake:held',
 ]);
@@ -553,6 +564,7 @@ function getAgentPreflightConfigs({ registryPath, includeDisabled = false } = {}
 
 module.exports = {
   agentKeyFromLabel,
+  CONTROL_AGENT_KEYS,
   findIntakeHoldLabels,
   getAllAutomationLogins,
   getAgentConfig,
@@ -566,7 +578,9 @@ module.exports = {
   LOCAL_LOOP_LABEL,
   loadAgentRegistry,
   NON_AGENT_LABEL_SUFFIXES,
+  NON_ROUTING_AGENT_KEYS,
   parseRegistryYaml,
+  PAUSE_LABELS,
   resolveExecutionProfile,
   resolveAgentFromLabels,
   resolveAgentRoutingFromLabels,

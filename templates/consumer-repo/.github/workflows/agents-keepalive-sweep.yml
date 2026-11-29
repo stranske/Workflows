@@ -75,6 +75,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/setup-api-client
+            .github/scripts/agent_registry.js
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
             .github/scripts/keepalive_challenge_due.js
@@ -100,6 +101,8 @@ jobs:
           script: |
             const crypto = require('node:crypto');
             const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            // `agent:auto` PRs are keepalive work; only control labels are not (docs/LABELS.md).
+            const { CONTROL_AGENT_KEYS } = require('./.github/scripts/agent_registry.js');
             const {
               selectDueAuthorityChallenge,
               signAuthorityChallengeClaim,
@@ -127,7 +130,7 @@ jobs:
               const labelNames = (pr.labels || []).map((label) => (label.name || '').toLowerCase());
               const routingLabels = labelNames.filter((name) =>
                 name.startsWith('agent:') &&
-                !['agent:needs-attention', 'agent:rate-limited', 'agent:retry'].includes(name),
+                !CONTROL_AGENT_KEYS.includes(name.slice('agent:'.length)),
               );
               return !pr.draft &&
                 routingLabels.length > 0 &&
@@ -275,6 +278,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/setup-api-client
+            .github/scripts/agent_registry.js
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
             .github/scripts/keepalive_challenge_due.js
@@ -297,6 +301,8 @@ jobs:
           script: |
             const crypto = require('node:crypto');
             const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            // `agent:auto` PRs are keepalive work; only control labels are not (docs/LABELS.md).
+            const { CONTROL_AGENT_KEYS } = require('./.github/scripts/agent_registry.js');
             const {
               selectDueAuthorityChallenge,
               signAuthorityChallengeClaim,
@@ -324,7 +330,7 @@ jobs:
               const labelNames = (pr.labels || []).map((label) => (label.name || '').toLowerCase());
               const routingLabels = labelNames.filter((name) =>
                 name.startsWith('agent:') &&
-                !['agent:needs-attention', 'agent:rate-limited', 'agent:retry'].includes(name),
+                !CONTROL_AGENT_KEYS.includes(name.slice('agent:'.length)),
               );
               return !pr.draft &&
                 routingLabels.length > 0 &&

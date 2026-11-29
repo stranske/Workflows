@@ -7,7 +7,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 
 const {
+  CONTROL_AGENT_KEYS,
   getAgentConfig,
+  INTAKE_HOLD_LABELS,
+  NON_ROUTING_AGENT_KEYS,
+  PAUSE_LABELS,
   getRunnerWorkflow,
   isLocalLoopOwned,
   LOCAL_LOOP_LABEL,
@@ -403,4 +407,18 @@ test('resolveAutofixAgent reads capabilities.pr_autofix and fails closed', () =>
     { eligible: false, agentKey: 'vibe', reason: 'unknown_agent' });
   assert.deepEqual(decide(['agent:codex', 'agent:cursor']),
     { eligible: false, agentKey: '', reason: 'multiple_agent_labels' });
+});
+
+test('one control-label list: agent:auto is the only difference between the two sets', () => {
+  assert.deepEqual([...CONTROL_AGENT_KEYS], ['needs-attention', 'rate-limited', 'retry']);
+  assert.deepEqual([...NON_ROUTING_AGENT_KEYS].sort(), ['auto', ...CONTROL_AGENT_KEYS].sort());
+  assert.ok(Object.isFrozen(CONTROL_AGENT_KEYS));
+});
+
+test('one pause-label list, also read by issue intake holds', () => {
+  assert.deepEqual([...PAUSE_LABELS], ['agents:paused', 'agents:pause']);
+  assert.ok(Object.isFrozen(PAUSE_LABELS));
+  for (const label of PAUSE_LABELS) {
+    assert.ok(INTAKE_HOLD_LABELS.includes(label), label);
+  }
 });

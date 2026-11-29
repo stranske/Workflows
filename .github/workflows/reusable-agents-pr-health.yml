@@ -219,6 +219,7 @@ jobs:
           repository: stranske/Workflows
           sparse-checkout: |
             .github/actions/setup-api-client
+            .github/scripts/agent_registry.js
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
             .github/scripts/token_load_balancer.js
@@ -266,8 +267,9 @@ jobs:
 
             const conflictPrs = [];
             const failingPrs = [];
-            // Match the receiver's non-routing labels in keepalive_loop.js.
-            const nonRoutingAgentKeys = new Set(['needs-attention', 'rate-limited', 'retry']);
+            // The receiver's control labels (keepalive_loop.js reads the same registry list).
+            const { CONTROL_AGENT_KEYS, PAUSE_LABELS } = require('./.github/scripts/agent_registry.js');
+            const nonRoutingAgentKeys = new Set(CONTROL_AGENT_KEYS);
             let healthyCount = 0;
 
             for (const pr of prs) {
@@ -472,7 +474,6 @@ jobs:
             }
 
             const BLOCKING_LABELS = ['agent:needs-attention', 'agent:rate-limited'];
-            const PAUSE_LABELS = ['agents:pause', 'agents:paused'];
             const stalledPrs = [];
 
             for (const pr of prs) {

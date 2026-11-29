@@ -206,6 +206,8 @@ const requireStub = (name) => {
   if (name.endsWith('agent_registry.js')) return {
     loadAgentRegistry: () => ({agents: {codex: {}}}), resolveAgentFromLabels: () => 'codex',
     isLocalLoopOwned: (labels) => labels.includes('agents:local-loop'),
+    CONTROL_AGENT_KEYS: ['needs-attention', 'rate-limited', 'retry'],
+    NON_ROUTING_AGENT_KEYS: new Set(['auto', 'needs-attention', 'rate-limited', 'retry']),
     resolveAutofixAgent: () => ({eligible: true, agentKey: 'codex', reason: 'eligible'})};
   throw Error('Unexpected dependency: ' + name);
 };
