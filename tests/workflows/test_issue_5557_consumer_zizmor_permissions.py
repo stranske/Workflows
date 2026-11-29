@@ -6,7 +6,6 @@ Static assertions cover the seven in-scope workflows when the CLI is absent in C
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -17,6 +16,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts.runner_lib.zizmor_consumer_scan import (
+    consumer_excessive_permissions_count,
+    zizmor_argv,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 ROOT_WORKFLOWS = ROOT / ".github/workflows"
@@ -41,11 +44,6 @@ WORKFLOW_LEVEL_WRITE = re.compile(
     r"^\s+(actions|contents|issues|pull-requests):\s+write\s*$", re.MULTILINE
 )
 AGENTS_80 = TEMPLATE_WORKFLOWS / "agents-80-pr-event-hub.yml"
-ZIZMOR_SCOPES = (
-    ".github/workflows",
-    "templates/consumer-repo/.github/workflows",
-    "templates/integration-repo/.github/workflows",
-)
 
 
 def _workflow_level_permissions(path: Path) -> dict[str, str]:
@@ -76,57 +74,6 @@ def _build_deliberate_break_agents_80(source_text: str) -> str:
     )
     assert with_inherited_job != with_workflow_write, "failed to drop resolve job permissions"
     return with_inherited_job
-
-
-def _zizmor_subprocess_env() -> dict[str, str]:
-    """Drop empty GitHub token vars so zizmor does not reject '' (Actions runners set these)."""
-    env = {key: value for key, value in os.environ.items() if value != ""}
-    env.pop("GH_TOKEN", None)
-    env.pop("GITHUB_TOKEN", None)
-    return env
-
-
-def _zizmor_argv() -> list[str]:
-    """Prefer a global install; fall back to pipx (Health 51 / keepalive runners)."""
-    candidate = shutil.which("zizmor")
-    if candidate:
-        return [candidate]
-    pipx = shutil.which("pipx")
-    if pipx:
-        return [pipx, "run", "zizmor"]
-    raise RuntimeError("zizmor CLI not installed (install zizmor or pipx)")
-
-
-def _consumer_excessive_permissions_count(
-    zizmor_argv: list[str],
-    *,
-    cwd: Path = ROOT,
-    scopes: tuple[str, ...] = ZIZMOR_SCOPES,
-) -> int:
-    sarif = subprocess.run(
-        [
-            *zizmor_argv,
-            "--config",
-            str(ROOT / ".github/zizmor.yml"),
-            "--format",
-            "sarif",
-            *scopes,
-        ],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=True,
-        env=_zizmor_subprocess_env(),
-    )
-    payload = json.loads(sarif.stdout)
-    pattern = re.compile(r"^templates/consumer-repo/")
-    return sum(
-        1
-        for result in payload["runs"][0]["results"]
-        if result.get("ruleId") == "zizmor/excessive-permissions"
-        and result.get("level") == "error"
-        and pattern.search(result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"])
-    )
 
 
 def _expected_actionlint_version() -> str:
@@ -166,22 +113,22 @@ def test_deliberate_break_mutation_reintroduces_workflow_level_write() -> None:
 
 
 @pytest.fixture()
-def zizmor_argv() -> list[str]:
+def zizmor_cli() -> list[str]:
     try:
-        return _zizmor_argv()
+        return zizmor_argv()
     except RuntimeError as error:
         pytest.skip(str(error))
 
 
 def test_zizmor_consumer_template_excessive_permissions_count_is_zero(
-    zizmor_argv: list[str],
+    zizmor_cli: list[str],
 ) -> None:
     """A1: fleet scan reports zero error-level excessive-permissions in consumer templates."""
-    assert _consumer_excessive_permissions_count(zizmor_argv) == 0
+    assert consumer_excessive_permissions_count(zizmor_cli) == 0
 
 
 def test_zizmor_deliberate_break_pre_fix_agents_80_raises_count(
-    zizmor_argv: list[str], tmp_path: Path
+    zizmor_cli: list[str], tmp_path: Path
 ) -> None:
     """A4: restoring workflow-level actions: write on an inheriting job raises count >= 1."""
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
@@ -191,13 +138,13 @@ def test_zizmor_deliberate_break_pre_fix_agents_80_raises_count(
         _build_deliberate_break_agents_80(AGENTS_80.read_text(encoding="utf-8")),
         encoding="utf-8",
     )
-    broken = _consumer_excessive_permissions_count(
-        zizmor_argv,
+    broken = consumer_excessive_permissions_count(
+        zizmor_cli,
         cwd=tmp_path,
         scopes=("templates/consumer-repo/.github/workflows",),
     )
     assert broken >= 1, f"expected deliberate-break count >= 1, got {broken}"
-    assert _consumer_excessive_permissions_count(zizmor_argv) == 0
+    assert consumer_excessive_permissions_count(zizmor_cli) == 0
 
 
 def test_health_74_template_drift_exits_zero() -> None:
