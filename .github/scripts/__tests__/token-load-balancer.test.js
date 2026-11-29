@@ -103,6 +103,167 @@ test('exclusive KEEPALIVE_APP is isolated from general tasks', async () => {
   assert.equal(keepaliveExclusive?.percentRemaining, 100);
 });
 
+for (const [label, scriptsDir] of [
+  ['Workflows', path.resolve(__dirname, '..')],
+  ['consumer', path.resolve(__dirname, '../../../templates/consumer-repo/.github/scripts')],
+]) {
+  test(`${label}: hosted keepalive tasks rotate onto exclusive KEEPALIVE_APP when general pools are exhausted`, async (t) => {
+    const targetBalancer = require(path.join(scriptsDir, 'token_load_balancer.js'));
+    const { createTokenAwareRetry } = require(path.join(scriptsDir, 'github-api-with-retry.js'));
+    const { ensureRateLimitWrapped } = require(path.join(scriptsDir, 'github-rate-limited-wrapper.js'));
+
+    const previousTokens = new Map(targetBalancer.tokenRegistry.tokens);
+    const previousRefresh = targetBalancer.tokenRegistry.lastRefresh;
+    t.after(() => {
+      targetBalancer.tokenRegistry.tokens.clear();
+      for (const [key, value] of previousTokens) {
+        targetBalancer.tokenRegistry.tokens.set(key, value);
+      }
+      targetBalancer.tokenRegistry.lastRefresh = previousRefresh;
+    });
+
+    const resetExhaustedGeneralWithHealthyKeepalive = () => {
+      targetBalancer.tokenRegistry.tokens.clear();
+      targetBalancer.registerToken({
+        id: 'SERVICE_BOT_PAT',
+        token: 'fake-token-SERVICE_BOT_PAT',
+        type: 'PAT',
+        source: 'SERVICE_BOT_PAT',
+        capabilities: [...targetBalancer.TOKEN_CAPABILITIES.PAT],
+        priority: 5,
+      });
+      const serviceInfo = targetBalancer.tokenRegistry.tokens.get('SERVICE_BOT_PAT');
+      serviceInfo.rateLimit.remaining = 0;
+      serviceInfo.rateLimit.used = 5000;
+      serviceInfo.rateLimit.percentUsed = 100;
+      serviceInfo.rateLimit.percentRemaining = 0;
+
+      targetBalancer.registerToken({
+        id: 'KEEPALIVE_APP',
+        token: 'fake-token-KEEPALIVE_APP',
+        type: 'APP',
+        source: 'KEEPALIVE_APP',
+        capabilities: [...targetBalancer.TOKEN_CAPABILITIES.APP],
+        priority: 10,
+      });
+      targetBalancer.tokenRegistry.lastRefresh = Date.now();
+    };
+
+    for (const keepaliveTask of [
+      'keepalive-loop',
+      'keepalive-label-check',
+      'keepalive-productivity',
+    ]) {
+      resetExhaustedGeneralWithHealthyKeepalive();
+
+      const selected = await targetBalancer.getOptimalToken({
+        excludeSources: ['SERVICE_BOT_PAT'],
+        capabilities: ['issues:read'],
+        task: keepaliveTask,
+      });
+      assert.equal(selected?.source, 'KEEPALIVE_APP');
+      assert.equal(selected?.exclusive, true);
+
+      // Simulate starting on an exhausted general client and rotating onto KEEPALIVE_APP on 403.
+      targetBalancer.tokenRegistry.tokens.get('KEEPALIVE_APP').rateLimit.remaining = 0;
+      targetBalancer.tokenRegistry.tokens.get('KEEPALIVE_APP').rateLimit.percentRemaining = 0;
+      const attemptedClients = [];
+      const makeOctokit = (poolName) => ({
+        poolName,
+        hook: {},
+        request() {},
+        getOctokit: (nextToken) =>
+          makeOctokit(nextToken === 'fake-token-KEEPALIVE_APP' ? 'KEEPALIVE_APP' : nextToken),
+        rest: {
+          pulls: {
+            async get() {
+              attemptedClients.push(poolName);
+              if (poolName !== 'KEEPALIVE_APP') {
+                // Restore healthy KEEPALIVE_APP capacity for retry rotation after initial exhaustion.
+                const keepaliveInfo = targetBalancer.tokenRegistry.tokens.get('KEEPALIVE_APP');
+                keepaliveInfo.rateLimit.remaining = 5000;
+                keepaliveInfo.rateLimit.used = 0;
+                keepaliveInfo.rateLimit.percentUsed = 0;
+                keepaliveInfo.rateLimit.percentRemaining = 100;
+                const error = new Error('API rate limit exceeded');
+                error.status = 403;
+                error.response = { headers: { 'x-ratelimit-remaining': '0' } };
+                throw error;
+              }
+              return { data: { number: 42 }, headers: {} };
+            },
+          },
+        },
+      });
+
+      if (keepaliveTask === 'keepalive-loop') {
+        const wrapped = await ensureRateLimitWrapped({
+          github: makeOctokit('GITHUB_TOKEN'),
+          env: {},
+          task: keepaliveTask,
+        });
+        const response = await wrapped.rest.pulls.get({ owner: 'o', repo: 'r', pull_number: 42 });
+        assert.equal(response.data.number, 42);
+      } else {
+        const retryClient = await createTokenAwareRetry({
+          github: makeOctokit('GITHUB_TOKEN'),
+          env: {},
+          tokenRegistry: targetBalancer,
+          task: keepaliveTask,
+        });
+        const response = await retryClient.withRetry(
+          (client) => client.rest.pulls.get({ owner: 'o', repo: 'r', pull_number: 42 }),
+          { maxRetries: 1, initialDelay: 1 },
+        );
+        assert.equal(response.data.number, 42);
+      }
+      assert.deepEqual(attemptedClients, ['GITHUB_TOKEN', 'KEEPALIVE_APP']);
+    }
+
+    resetExhaustedGeneralWithHealthyKeepalive();
+    for (const nonKeepaliveTask of [
+      null,
+      'verifier',
+      'gate-keepalive-checklist',
+      'issue-bridge-keepalive',
+      'keepalive-sweep',
+    ]) {
+      const rejected = await targetBalancer.getOptimalToken({
+        excludeSources: ['SERVICE_BOT_PAT'],
+        task: nonKeepaliveTask,
+      });
+      assert.equal(rejected, null);
+    }
+
+    // Exclusive keepalive selection must still enforce required capabilities rather
+    // than returning an APP token that lacks statuses or cross-repo scopes.
+    for (const keepaliveTask of [
+      'keepalive-loop',
+      'keepalive-label-check',
+      'keepalive-productivity',
+    ]) {
+      resetExhaustedGeneralWithHealthyKeepalive();
+      const disallowedStatuses = await targetBalancer.getOptimalToken({
+        capabilities: ['statuses:write'],
+        task: keepaliveTask,
+      });
+      assert.equal(disallowedStatuses, null);
+
+      const serviceInfo = targetBalancer.tokenRegistry.tokens.get('SERVICE_BOT_PAT');
+      serviceInfo.rateLimit.remaining = 1000;
+      serviceInfo.rateLimit.used = 4000;
+      serviceInfo.rateLimit.percentUsed = 80;
+      serviceInfo.rateLimit.percentRemaining = 20;
+
+      const fallbackForStatuses = await targetBalancer.getOptimalToken({
+        capabilities: ['statuses:write'],
+        task: keepaliveTask,
+      });
+      assert.equal(fallbackForStatuses?.source, 'SERVICE_BOT_PAT');
+    }
+  });
+}
+
 test('Maint 71 review reads prefer the service-bot quota over the owner quota', async () => {
   seedRegistry([
     { id: 'OWNER_PR_PAT', remaining: 5000 },
