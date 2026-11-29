@@ -36,7 +36,7 @@ jobs:
       actions: read
       checks: read
       contents: read
-      pull-requests: read
+      pull-requests: write
     env:
       AUTOFIX_REQUEST_LABEL: >-
         ${{ github.event.label.name == 'autofix' || github.event.label.name == 'autofix:clean' }}
