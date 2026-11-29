@@ -2510,6 +2510,9 @@ jobs:
     name: Close resolved failure alert
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     # Recovery means delivery succeeded, or there was nothing to deliver. A sync
     # skipped by the refresh guard (refresh_allowed == 'false') is NOT recovery:
     # it did not retry the failed operation. Dry runs and previews prove

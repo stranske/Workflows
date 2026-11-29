@@ -98,6 +98,7 @@ jobs:
   report:
     permissions:
       contents: read
+      actions: read
       issues: write
     # Runs daily either way so the 90-day ledger artifact is renewed while the shadow is off.
     # Cross-repo collection is NOT free: on 2026-11-27 it read 45 comparison artifacts from 17
