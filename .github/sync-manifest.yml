@@ -1318,8 +1318,8 @@ git_config:
 #
 # This section is deliberately NOT in the list of sections processed by the
 # sync engine (maint-68-sync-consumer-repos.yml) or the drift checker
-# (scripts/check_consumer_sync_drift.py), so entries here are never copied and
-# never drift-probed. Each entry MUST carry `delivery: runtime`.
+# (scripts/consumer_sync/check_consumer_sync_drift.py), so entries here are never
+# copied and never drift-probed. Each entry MUST carry `delivery: runtime`.
 # Enforced by tests/workflows/test_sync_manifest_delivery.py.
 runtime_fetched:
   - source: scripts/langchain/followup_issue_generator.py
