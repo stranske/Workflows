@@ -86,15 +86,26 @@ def _zizmor_subprocess_env() -> dict[str, str]:
     return env
 
 
+def _zizmor_argv() -> list[str]:
+    """Prefer a global install; fall back to pipx (Health 51 / keepalive runners)."""
+    candidate = shutil.which("zizmor")
+    if candidate:
+        return [candidate]
+    pipx = shutil.which("pipx")
+    if pipx:
+        return [pipx, "run", "zizmor"]
+    raise RuntimeError("zizmor CLI not installed (install zizmor or pipx)")
+
+
 def _consumer_excessive_permissions_count(
-    zizmor: Path,
+    zizmor_argv: list[str],
     *,
     cwd: Path = ROOT,
     scopes: tuple[str, ...] = ZIZMOR_SCOPES,
 ) -> int:
     sarif = subprocess.run(
         [
-            str(zizmor),
+            *zizmor_argv,
             "--config",
             str(ROOT / ".github/zizmor.yml"),
             "--format",
@@ -155,20 +166,22 @@ def test_deliberate_break_mutation_reintroduces_workflow_level_write() -> None:
 
 
 @pytest.fixture()
-def zizmor_exe() -> Path:
-    candidate = shutil.which("zizmor")
-    if candidate:
-        return Path(candidate)
-    pytest.skip("zizmor CLI not installed")
+def zizmor_argv() -> list[str]:
+    try:
+        return _zizmor_argv()
+    except RuntimeError as error:
+        pytest.skip(str(error))
 
 
-def test_zizmor_consumer_template_excessive_permissions_count_is_zero(zizmor_exe: Path) -> None:
+def test_zizmor_consumer_template_excessive_permissions_count_is_zero(
+    zizmor_argv: list[str],
+) -> None:
     """A1: fleet scan reports zero error-level excessive-permissions in consumer templates."""
-    assert _consumer_excessive_permissions_count(zizmor_exe) == 0
+    assert _consumer_excessive_permissions_count(zizmor_argv) == 0
 
 
 def test_zizmor_deliberate_break_pre_fix_agents_80_raises_count(
-    zizmor_exe: Path, tmp_path: Path
+    zizmor_argv: list[str], tmp_path: Path
 ) -> None:
     """A4: restoring workflow-level actions: write on an inheriting job raises count >= 1."""
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
@@ -179,18 +192,18 @@ def test_zizmor_deliberate_break_pre_fix_agents_80_raises_count(
         encoding="utf-8",
     )
     broken = _consumer_excessive_permissions_count(
-        zizmor_exe,
+        zizmor_argv,
         cwd=tmp_path,
         scopes=("templates/consumer-repo/.github/workflows",),
     )
     assert broken >= 1, f"expected deliberate-break count >= 1, got {broken}"
-    assert _consumer_excessive_permissions_count(zizmor_exe) == 0
+    assert _consumer_excessive_permissions_count(zizmor_argv) == 0
 
 
 def test_health_74_template_drift_exits_zero() -> None:
     """A3: Health 74 checker exits 0 (scripts/consumer_sync/check_template_drift.py)."""
     subprocess.run(
-        [sys.executable, str(ROOT / "scripts/consumer_sync/check_template_drift.py")],
+        [sys.executable, str(ROOT / "scripts/check_template_drift.py")],
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
         check=True,
