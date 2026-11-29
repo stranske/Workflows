@@ -136,7 +136,8 @@ jobs:
         with:
           script: |
             const eventName = context.eventName;
-            const parsedIssueInput = Number.parseInt(process.env.INPUT_ISSUE_NUMBER || '', 10);
+            const rawIssueInput = (process.env.INPUT_ISSUE_NUMBER || '').trim();
+            const parsedIssueInput = /^\d+$/.test(rawIssueInput) ? Number.parseInt(rawIssueInput, 10) : Number.NaN;
             let issueNumber = !Number.isNaN(parsedIssueInput) && parsedIssueInput > 0 ? String(parsedIssueInput) : '';
             const fs = require('fs');
             const registryPath = './.github/scripts/agent_registry.js';

@@ -130,8 +130,9 @@ jobs:
         with:
           script: |
             const issueFromEvent = context.payload.issue && context.payload.issue.number;
-            const parsedInput = Number.parseInt(process.env.INPUT_ISSUE_NUMBER || '', 10);
-            const issueFromInput = Number.isNaN(parsedInput) ? 0 : parsedInput;
+            const rawIssueInput = (process.env.INPUT_ISSUE_NUMBER || '').trim();
+            const parsedInput = /^\d+$/.test(rawIssueInput) ? Number.parseInt(rawIssueInput, 10) : Number.NaN;
+            const issueFromInput = !Number.isNaN(parsedInput) && parsedInput > 0 ? parsedInput : 0;
             const num = Number(issueFromEvent || issueFromInput || 0);
             core.setOutput('issue', num > 0 ? String(num) : '');
             core.setOutput('has_issue', num > 0 ? 'true' : 'false');
@@ -639,7 +640,8 @@ jobs:
               return;
             }
             const issueNo = context.payload.issue && context.payload.issue.number;
-            const parsedManualIssue = Number.parseInt(process.env.INPUT_ISSUE_NUMBER || '', 10);
+            const rawManualIssue = (process.env.INPUT_ISSUE_NUMBER || '').trim();
+            const parsedManualIssue = /^\d+$/.test(rawManualIssue) ? Number.parseInt(rawManualIssue, 10) : Number.NaN;
             const manualIssue = !Number.isNaN(parsedManualIssue) && parsedManualIssue > 0 ? String(parsedManualIssue) : '';
             const base = '${{ steps.refs.outputs.base }}';
             const head = '${{ steps.refs.outputs.head || '' }}';
