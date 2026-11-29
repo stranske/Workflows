@@ -159,8 +159,12 @@ jobs:
               }
               // Only the agents:local-loop removal reaches here (eligibility predicate). It is a
               // hand-off to hosted keepalive when the PR is open and carries agents:keepalive.
+              // The local loop pushes same-repository branches; a fork PR's pull_request token
+              // is read-only and cannot dispatch, so a fork removal is not a hand-off.
               const labels = (payload.pull_request?.labels || []).map((label) => label?.name);
-              if (action === 'unlabeled' && payload.pull_request?.state === 'open' &&
+              const sameRepo = Boolean(payload.repository?.full_name) &&
+                payload.pull_request?.head?.repo?.full_name === payload.repository.full_name;
+              if (action === 'unlabeled' && payload.pull_request?.state === 'open' && sameRepo &&
                   labels.includes('agents:keepalive')) {
                 outputs.run_keepalive_handoff = 'true';
               }

@@ -58,7 +58,9 @@ def _hub_resolve_steps() -> dict:
     return {step.get("id"): step for step in steps if step.get("id")}
 
 
-def _pr_payload(action: str, label: str, labels: list[str], state: str = "open") -> dict:
+def _pr_payload(
+    action: str, label: str, labels: list[str], state: str = "open", head: str = "owner/Consumer"
+) -> dict:
     return {
         "action": action,
         "label": {"name": label},
@@ -66,8 +68,9 @@ def _pr_payload(action: str, label: str, labels: list[str], state: str = "open")
             "number": 42,
             "state": state,
             "labels": [{"name": name} for name in labels],
+            "head": {"repo": {"full_name": head}},
         },
-        "repository": {"default_branch": "main"},
+        "repository": {"default_branch": "main", "full_name": "owner/Consumer"},
     }
 
 
@@ -118,16 +121,18 @@ def _run_resolve(payload: dict) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("labels", "state", "expected"),
+    ("labels", "state", "head", "expected"),
     [
-        (HANDED_OFF, "open", "true"),
-        (["agent:codex", "autofix"], "open", "false"),
-        (HANDED_OFF, "closed", "false"),
+        (HANDED_OFF, "open", "owner/Consumer", "true"),
+        (["agent:codex", "autofix"], "open", "owner/Consumer", "false"),
+        (HANDED_OFF, "closed", "owner/Consumer", "false"),
+        (HANDED_OFF, "open", "someone/Consumer", "false"),
     ],
-    ids=["handed-off", "no-keepalive-label", "closed-pr"],
+    ids=["handed-off", "no-keepalive-label", "closed-pr", "fork-pr"],
 )
-def test_hub_resolve_flags_a_handoff(labels, state, expected):
-    outputs = _run_resolve(_pr_payload("unlabeled", "agents:local-loop", labels, state))
+def test_hub_resolve_flags_a_handoff(labels, state, head, expected):
+    payload = _pr_payload("unlabeled", "agents:local-loop", labels, state, head)
+    outputs = _run_resolve(payload)
     assert outputs["run_keepalive_handoff"] == expected
     assert outputs["pr_number"] == "42"
     assert outputs["run_pr_meta"] == "false"
