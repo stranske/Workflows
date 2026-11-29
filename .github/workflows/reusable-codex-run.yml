@@ -283,10 +283,7 @@ on:
       - 'tests/workflows/test_subscription_llm_pinned_cli_canary.py'
 
 permissions:
-  contents: write
-  pull-requests: write
-  actions: write
-  models: read
+  contents: read
 
 concurrency:
   group: codex-${{ inputs.mode }}-${{ inputs.pr_number || github.ref }}
@@ -296,6 +293,11 @@ jobs:
   codex:
     name: Codex (${{ inputs.mode }})
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     environment: ${{ inputs.environment }}
     timeout-minutes: ${{ inputs.max_runtime_minutes }}
     if: ${{ !inputs.skip && inputs.prompt_file != '' }}
@@ -2466,6 +2468,8 @@ jobs:
   codex-pinned-canary:
     name: Pinned Codex CLI Canary
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     if: ${{ inputs.prompt_file == '' && github.repository == 'stranske/Workflows' }}
     steps:
       - name: Checkout repository

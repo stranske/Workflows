@@ -8,7 +8,6 @@ name: Maint Coverage Guard
 permissions:
   contents: read
   actions: read
-  issues: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -113,6 +112,10 @@ jobs:
     if: >-
       ${{ needs.rate-limit-check.outputs.proceed == 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: write
     steps:
       # ONE checkout of the whole repository. A second `actions/checkout` with `sparse-checkout` into the same workspace re-applies a
       # sparse set and removes everything outside it, including `tools/coverage_guard.py`, which `Run coverage guard` runs: the guard

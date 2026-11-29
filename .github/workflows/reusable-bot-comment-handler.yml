@@ -113,8 +113,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
 
 concurrency:
   group: bot-comments-reusable-${{ github.repository }}-pr-${{ inputs.pr_number }}
@@ -125,6 +123,10 @@ jobs:
   collect:
     name: Collect bot comments
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
     outputs:
       comments_found: ${{ steps.collect.outputs.found }}
       comments_count: ${{ steps.collect.outputs.count }}
@@ -761,6 +763,10 @@ jobs:
     needs: collect
     if: needs.collect.outputs.comments_found == 'true' && inputs.dry_run == false
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     outputs:
       prompt_ready: ${{ steps.prompt.outputs.ready }}
     steps:
@@ -859,6 +865,10 @@ jobs:
     needs: [collect, prepare]
     if: needs.collect.outputs.comments_found == 'true' && inputs.dry_run == false
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     outputs:
       triggered: ${{ steps.dispatch.outputs.triggered }}
     steps:
@@ -1235,6 +1245,10 @@ jobs:
     needs: [collect, dispatch]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
     steps:
       - name: Final summary
         env:

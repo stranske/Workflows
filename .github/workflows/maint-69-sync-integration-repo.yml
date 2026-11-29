@@ -28,7 +28,6 @@ on:
 
 permissions:
   contents: read
-  issues: write  # Required to create failure notification issues
 
 env:
   INTEGRATION_REPO: stranske/Workflows-Integration-Tests
@@ -402,6 +401,10 @@ jobs:
     name: Create failure issue
     needs: [sync]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
     if: failure() || needs.sync.outputs.token_available == 'false'
     steps:
       - name: Determine failure reason
