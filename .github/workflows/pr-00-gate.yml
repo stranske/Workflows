@@ -125,13 +125,23 @@ jobs:
       # Mint GitHub App token early to use for API calls (avoids rate limits)
       - name: Mint GitHub App Token
         id: app_token
+        if: >-
+          ${{
+            fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.full_name == null ||
+            fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.owner.login == github.repository_owner
+          }}
         uses: actions/create-github-app-token@v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          repositories: >-
+            ${{
+              fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.owner.login == github.repository_owner &&
+              fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.name ||
+              github.event.repository.name
+            }}
           permission-contents: read
 
       - name: Checkout workflow helpers
@@ -840,13 +850,23 @@ jobs:
             fs.writeFileSync(process.env.GITHUB_EVENT_PATH, JSON.stringify(event));
       - name: Mint GitHub App Token
         id: app_token
+        if: >-
+          ${{
+            fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.full_name == null ||
+            fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.owner.login == github.repository_owner
+          }}
         uses: actions/create-github-app-token@v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          repositories: >-
+            ${{
+              fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.owner.login == github.repository_owner &&
+              fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.name ||
+              github.event.repository.name
+            }}
           permission-contents: read
 
       - name: Checkout repository
@@ -940,11 +960,34 @@ jobs:
           permission-contents: read
           permission-pull-requests: read
 
+      - name: Mint Head Repo App Token
+        id: checkout_app_token
+        if: >-
+          ${{
+            fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.owner.login == github.repository_owner &&
+            fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.full_name != github.repository
+          }}
+        uses: actions/create-github-app-token@v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.name }}
+          permission-contents: read
+
       - name: Checkout workflow helpers
         uses: actions/checkout@v7
         with:
 
-          token: ${{ steps.app_token.outputs.token || github.token }}
+          token: >-
+            ${{
+              (fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.full_name == null ||
+               fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.full_name == github.repository) &&
+              (steps.app_token.outputs.token || github.token) ||
+              steps.checkout_app_token.outputs.token ||
+              github.token
+            }}
           repository: ${{ fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.repo.full_name || github.repository }}
           ref: ${{ fromJSON(needs.resolve-pr.outputs.pull_request || 'null').head.sha || github.sha }}
           sparse-checkout: |

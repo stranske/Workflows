@@ -141,9 +141,22 @@ jobs:
             .github/scripts
           sparse-checkout-cone-mode: false
 
+      - name: Check App credentials
+        id: app_creds
+        env:
+          WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID }}
+          WORKFLOWS_APP_PRIVATE_KEY: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$WORKFLOWS_APP_ID" ] && [ -n "$WORKFLOWS_APP_PRIVATE_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Generate App Token
         id: app_token
-        # Use continue-on-error to handle missing secrets gracefully
+        if: steps.app_creds.outputs.configured == 'true'
+        # Use continue-on-error to handle missing optional scopes gracefully
         continue-on-error: true
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
         with:
@@ -156,10 +169,48 @@ jobs:
           permission-checks: read
           permission-statuses: read
 
+      - name: Generate App Token (checks fallback without statuses)
+        id: app_token_checks
+        if: >-
+          steps.app_creds.outputs.configured == 'true' &&
+          steps.app_token.outputs.token == ''
+        # Preserve check-run read access when the installation lacks Commit statuses
+        continue-on-error: true
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: read
+
+      - name: Generate App Token (base PR read fallback)
+        id: app_token_basic
+        if: >-
+          steps.app_creds.outputs.configured == 'true' &&
+          steps.app_token.outputs.token == '' &&
+          steps.app_token_checks.outputs.token == ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: read
+
       - name: Select Token
         id: token
         env:
-          APP_TOKEN: ${{ steps.app_token.outputs.token }}
+          APP_TOKEN: >-
+            ${{
+              steps.app_token.outputs.token ||
+              steps.app_token_checks.outputs.token ||
+              steps.app_token_basic.outputs.token
+            }}
           OWNER_PAT: ${{ secrets.OWNER_PR_PAT }}
           GITHUB_TOKEN_FALLBACK: ${{ github.token }}
         run: |

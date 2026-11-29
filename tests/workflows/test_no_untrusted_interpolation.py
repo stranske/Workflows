@@ -342,7 +342,7 @@ REVIEWED_SCRIPT_INTERPOLATIONS = frozenset(
         (".github/workflows/reusable-muse-run.yml", "muse/step-1/run", "inputs.pr_number"),
         (
             ".github/workflows/reusable-pr-context.yml",
-            "fetch/step-4/with.script",
+            "fetch/step-7/with.script",
             "inputs.pr_number",
         ),
     }
