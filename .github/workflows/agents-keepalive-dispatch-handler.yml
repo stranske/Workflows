@@ -35,6 +35,7 @@ jobs:
           permission-contents: write
           permission-issues: write
           permission-pull-requests: write
+          permission-workflows: write
 
       - name: Select authentication token (app > PAT > GITHUB_TOKEN)
         id: select-token
