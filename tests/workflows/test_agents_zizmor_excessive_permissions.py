@@ -261,3 +261,50 @@ def test_template_drift_allowlist_exits_zero() -> None:
         text=True,
     )
     assert completed.returncode == 0, completed.stdout or completed.stderr
+
+
+CODE_SCANNING_AGENTS_EXCESSIVE_PERMISSIONS_JQ = (
+    '.[] | select(.rule.id=="zizmor/excessive-permissions" and .rule.severity=="error" '
+    'and (.most_recent_instance.location.path | test("^\\.github/workflows/agents-"))) | .number'
+)
+
+
+def _open_agents_excessive_permissions_alert_count() -> int:
+    """Issue #5555 post-merge query: open error-level agents-* excessive-permissions alerts."""
+    gh = shutil.which("gh")
+    if not gh:
+        pytest.skip("gh is not installed on PATH")
+    token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    if not token:
+        pytest.skip("GH_TOKEN or GITHUB_TOKEN is required for code-scanning API access")
+
+    env = {key: value for key, value in os.environ.items()}
+    env["GH_TOKEN"] = token
+    completed = subprocess.run(
+        [
+            gh,
+            "api",
+            "--paginate",
+            "repos/stranske/Workflows/code-scanning/alerts?tool_name=zizmor&state=open&per_page=100",
+            "--jq",
+            CODE_SCANNING_AGENTS_EXCESSIVE_PERMISSIONS_JQ,
+        ],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    return sum(1 for line in completed.stdout.splitlines() if line.strip())
+
+
+@pytest.mark.slow
+def test_post_merge_code_scanning_agents_excessive_permissions_is_zero() -> None:
+    """Post-merge acceptance: Health 51 rescan on main leaves zero matching open alerts."""
+    gate = os.environ.get("ISSUE_5555_POST_MERGE_VERIFY", "").strip().lower()
+    if gate not in {"1", "true", "yes"}:
+        pytest.skip(
+            "post-merge gate: set ISSUE_5555_POST_MERGE_VERIFY=1 after merge and Health 51 main rescan"
+        )
+    assert _open_agents_excessive_permissions_alert_count() == 0
