@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { refreshPlanContext, verifiedCanaryRefreshPlan, canaryRefreshDecision,
-  dispatchCanaryRefresh, refreshStableCanaries, deferSealedCanaryRefresh } = require('../maint71_merge_sync_prs');
+  dispatchCanaryRefresh, refreshStableCanaries, deferSealedCanaryRefresh } = require('../consumer_sync/maint71_merge_sync_prs');
 const payloads = require('../consumer_sync/consumer_delivery_digest');
 const source = 'a'.repeat(40), base = 'b'.repeat(40), head = 'c'.repeat(40);
 const id = `sha256:${'d'.repeat(64)}`;
@@ -140,7 +140,7 @@ test('actual workflow guard passes the actual compiled plan identity before admi
   const fn = new (Object.getPrototypeOf(async function () {}).constructor)('require', 'process', 'core', 'github', 'context', guardScript());
   const load = name => name === 'fs' ? { readFileSync: () => JSON.stringify(compiled) }
     : name.includes('github-api-with-retry') ? { createTokenAwareRetry: async args => { factoryCalls.push(args); return { withRetry: wrapped }; } }
-    : name.includes('maint71_merge_sync_prs') ? { ...require('../maint71_merge_sync_prs'), readCanaryRefreshState: async args => { seen.push(args); return { eligible: true }; } }
+    : name.includes('maint71_merge_sync_prs') ? { ...require('../consumer_sync/maint71_merge_sync_prs'), readCanaryRefreshState: async args => { seen.push(args); return { eligible: true }; } }
       : { canaries: candidates.map(repo => ({ repo })) };
   const env = { PLAN_ID: id, PLAN_SCOPE: 'source-delta', SCOPE_BASE_SHA: base, SOURCE_COMMIT: source };
   const core = { notice() {}, setOutput: (key, value) => { outputs[key] = value; }, summary: { addRaw() { return this; }, async write() {} } };
@@ -167,7 +167,7 @@ test('actual workflow guard uses the returned wrapper and holds exhausted native
   const fn = new (Object.getPrototypeOf(async function () {}).constructor)('require', 'process', 'core', 'github', 'context', guardScript());
   const load = name => name === 'fs' ? { readFileSync: () => JSON.stringify(compiled) }
     : name.includes('github-api-with-retry') ? { createTokenAwareRetry: async () => ({ withRetry: wrapped }) }
-    : name.includes('maint71_merge_sync_prs') ? require('../maint71_merge_sync_prs')
+    : name.includes('maint71_merge_sync_prs') ? require('../consumer_sync/maint71_merge_sync_prs')
     : { canaries: candidates.map(repo => ({ repo })) };
   const core = { notice() {}, setOutput: (key, value) => { outputs[key] = value; },
     summary: { addRaw() { return this; }, async write() {} } };
@@ -231,7 +231,7 @@ function historyHarness(t, { runs = [], active = [], receipt, requestedCandidate
     getContent: async () => ({ data: { content: Buffer.from(JSON.stringify({ canaries: requestedCandidates.map(repo => ({ repo })) })).toString('base64') } }) },
   pulls: { list: async () => ({ data: [] }) } } };
   return { github, reads, writes, receiptReads, withRetry: fn => fn(github),
-    read: extra => require('../maint71_merge_sync_prs').readCanaryRefreshState({
+    read: extra => require('../consumer_sync/maint71_merge_sync_prs').readCanaryRefreshState({
       withRetry: fn => fn(github), context, expectedCanaries: requestedCandidates,
       planId: id, planScope: 'source-delta', scopeBaseSha: base, sourceSha: source, plan: compiled, ...extra }) };
 }
@@ -334,7 +334,7 @@ function reportFixture(t, { scope = 'source-delta', expectedCanaries = candidate
     status: 'stable_base_refresh_required', next_command: 'dispatch-maint-68-phase-canary-no-filter' };
   const report = { inputs: { cleanup_branches: false }, results: [row] };
   const { core, summaries } = recorder();
-  return { ...api, pr, row, report, commitView, core, summaries, call: () => require('../maint71_merge_sync_prs').dispatchCandidateRefreshFromReport({
+  return { ...api, pr, row, report, commitView, core, summaries, call: () => require('../consumer_sync/maint71_merge_sync_prs').dispatchCandidateRefreshFromReport({
     withRetry: api.withRetry, context, core, report, expectedCanaries, trustedActors: ['stranske'] }) };
 }
 test('actual report caller freshly binds the native scoped head and retains original scope through recovery', async t => {
@@ -386,10 +386,10 @@ test('actual Maint71 workflow caller uses the native report adapter rather than 
   const calls = [], saved = [], report = f.report;
   const load = name => name === 'fs' ? { writeFileSync: (file, value) => saved.push([file, JSON.parse(value)]), readFileSync: filename => JSON.stringify(filename.includes('report') ? report : { canaries: [{ repo: 'owner/a' }] }) }
     : name.includes('github-api-with-retry') ? { createTokenAwareRetry: async () => ({ withRetry: f.withRetry }) }
-      : name.includes('sync_pr_merge_contract') ? require('../sync_pr_merge_contract')
+      : name.includes('sync_pr_merge_contract') ? require('../consumer_sync/sync_pr_merge_contract')
         : { dispatchCandidateRefreshFromReport: async args => {
           calls.push(args);
-          return require('../maint71_merge_sync_prs').dispatchCandidateRefreshFromReport(args);
+          return require('../consumer_sync/maint71_merge_sync_prs').dispatchCandidateRefreshFromReport(args);
         } };
   await new (Object.getPrototypeOf(async function () {}).constructor)('require', 'process', 'github', 'core', 'context', script)(
     load, { env: { TRUSTED_SYNC_ACTORS: 'stranske' } }, f.github, recorder().core, context);
@@ -415,7 +415,7 @@ test('native refusal diagnostics retain only bounded allowlisted primitives and 
     proof: { source_identity_bound: false, artifact_id: 3, raw: 'SECRET_PAYLOAD' },
     secret: 'SECRET_PAYLOAD' } });
   const state = await api.read();
-  const { canaryRefreshDiagnostics, reportCanaryRefreshDiagnostics } = require('../maint71_merge_sync_prs');
+  const { canaryRefreshDiagnostics, reportCanaryRefreshDiagnostics } = require('../consumer_sync/maint71_merge_sync_prs');
   const diagnostic = canaryRefreshDiagnostics(state);
   assert.equal(state.eligible, false); assert.equal(diagnostic.state, 'unknown');
   assert.equal(diagnostic.blocking_receipt.run_id, run.id);
@@ -432,7 +432,7 @@ test('native refusal diagnostics retain only bounded allowlisted primitives and 
   assert.equal(api.writes.length, 0);
 });
 test('arbitrary native API error text is never logged; bounded inventory and recovery report share diagnostics', async () => {
-  const { refreshReceiptDiagnostic, canaryRefreshDiagnostics, dispatchCanaryRefresh } = require('../maint71_merge_sync_prs');
+  const { refreshReceiptDiagnostic, canaryRefreshDiagnostics, dispatchCanaryRefresh } = require('../consumer_sync/maint71_merge_sync_prs');
   const receipt = refreshReceiptDiagnostic({ id: 1, run_attempt: 1, head_sha: head }, {
     state: 'unknown', reason: 'Bearer SECRET_PAYLOAD\n<script>', source_commit: 'SECRET_PAYLOAD',
     proof: { artifact_id: 'SECRET_PAYLOAD' } });
@@ -447,7 +447,7 @@ test('arbitrary native API error text is never logged; bounded inventory and rec
   assert.equal(api.writes.length, 0); assert.match(api.summaries.join(''), /native_scope_read_failed/);
 });
 test('noncanonical native plan preserves its refusal reason and UNKNOWN hold', async () => {
-  const helper = require('../maint71_merge_sync_prs');
+  const helper = require('../consumer_sync/maint71_merge_sync_prs');
   const run = producer('source-delta', { run_attempt: 1, refresh_unknown: true });
   run.refresh_receipt = helper.refreshReceiptDiagnostic(run, {
     state: 'unknown', reason: 'noncanonical_native_plan_json' });
@@ -460,13 +460,13 @@ test('noncanonical native plan preserves its refusal reason and UNKNOWN hold', a
   assert.match(api.summaries.join(''), /noncanonical_native_plan_json/);
 });
 test('parsed but uncertain effect disposition receives an explicit diagnostic code', () => {
-  const { refreshReceiptDiagnostic } = require('../maint71_merge_sync_prs');
+  const { refreshReceiptDiagnostic } = require('../consumer_sync/maint71_merge_sync_prs');
   assert.equal(refreshReceiptDiagnostic(producer(), { state: 'unknown' }).reason_code,
     'native_scope_effect_disposition_unknown');
 });
 
 test('actual Maint68 guard emits structured blocking diagnostics while refusing mutation', async () => {
-  const helper = require('../maint71_merge_sync_prs');
+  const helper = require('../consumer_sync/maint71_merge_sync_prs');
   const run = producer('source-delta', { run_attempt: 1, refresh_unknown: true });
   run.refresh_receipt = helper.refreshReceiptDiagnostic(run, { state: 'unknown',
     reason: 'native_scope_phase_binding', source_commit: source, proof: { source_identity_bound: true } });
@@ -493,14 +493,14 @@ test('native positive bootstrap no-start records disposition without inventing a
   assert.equal(state.eligible, true); assert.equal(state.producer_succeeded, false);
   const run = state.runs.find(row => row.id === 10);
   assert.equal(run.refresh_not_started, true); assert.equal(run.refresh_plan, undefined);
-  const diagnostic = require('../maint71_merge_sync_prs').canaryRefreshDiagnostics(state);
+  const diagnostic = require('../consumer_sync/maint71_merge_sync_prs').canaryRefreshDiagnostics(state);
   assert.equal(diagnostic.inventory.confirmed_not_started, 1);
   assert.equal(run.refresh_receipt.reason_code, 'native_scope_bootstrap_not_started');
   assert.equal(api.writes.length, 0);
 });
 
 test('API refusal diagnostic preserves only fixed operation and bounded status without secret-bearing error data', () => {
-  const { refreshReceiptDiagnostic } = require('../maint71_merge_sync_prs');
+  const { refreshReceiptDiagnostic } = require('../consumer_sync/maint71_merge_sync_prs');
   const native = { state: 'unknown', reason: 'GET https://private/SECRET_TOKEN returned403',
     proof: { last_read: 'actions.getArtifact', http_status: 403,
       request: { headers: { authorization: 'Bearer SECRET_TOKEN' } } } };
@@ -654,7 +654,7 @@ test('delivery_contract_blocked with refresh-candidate-from-exact-plan is an eli
   f.github.rest.repos.getCommit = args => args.repo !== 'a' && args.ref === 'e'.repeat(40)
     ? { data: { sha: 'e'.repeat(40) } } : getCommit(args);
   f.report.inputs.sync_hash = 'candidate';
-  assert.equal(require('../sync_pr_merge_contract').candidateRefreshDecision({ report: f.report }).eligible, true);
+  assert.equal(require('../consumer_sync/sync_pr_merge_contract').candidateRefreshDecision({ report: f.report }).eligible, true);
   const result = await f.call();
   assert.equal(result.dispatched, true);
   assert.equal(result.sha, desired.source_commit);
@@ -702,7 +702,7 @@ for (const conflictingSource of [false, true]) {
     const getCommit = f.github.rest.repos.getCommit;
     f.github.rest.repos.getCommit = async args => args.repo === 'b'
       ? { data: { sha: identityCommit.sha, commit: identityCommit } } : getCommit(args);
-    const decision = require('../sync_pr_merge_contract').candidateRefreshDecision({ report: f.report });
+    const decision = require('../consumer_sync/sync_pr_merge_contract').candidateRefreshDecision({ report: f.report });
     assert.equal(decision.eligible, true);
     assert.deepEqual(decision.repositories, ['owner/a', 'owner/b']);
     if (conflictingSource) {
@@ -744,7 +744,7 @@ for (const fault of ['unavailable campaign source', 'substituted campaign source
     };
     const notices = [];
     t.mock.method(f.core, 'notice', line => notices.push(line));
-    assert.equal(require('../sync_pr_merge_contract').candidateRefreshDecision({ report: f.report }).eligible, true);
+    assert.equal(require('../consumer_sync/sync_pr_merge_contract').candidateRefreshDecision({ report: f.report }).eligible, true);
     await assert.rejects(f.call(), { message: fault === 'unavailable campaign source'
       ? 'campaign source unavailable' : 'canary_refresh_source_changed' });
     assert.deepEqual(sourceReads, [campaignSource]);
@@ -814,7 +814,7 @@ test('a guarded success that skipped mutation does not consume the recovery key'
   // The live campaign payload is unchanged, so a no-mutation success shares
   // the source key. It must not count as the receipt for its own drift.
   payloads.readDeliveryPayload.mock.mockImplementation(async () => null);
-  const skipped = await require('../maint71_merge_sync_prs').readCanaryRefreshState({
+  const skipped = await require('../consumer_sync/maint71_merge_sync_prs').readCanaryRefreshState({
     withRetry: f.withRetry, context, expectedCanaries: candidates,
     planId: id, planScope: 'full', sourceSha: source, driftKey: skippedDrift,
   });
@@ -890,7 +890,7 @@ for (const [fault, change, error] of [
     const prior = { refresh_dispatched: 2, drainable: 4, held_plans: [id] };
     f.report.canary_refresh = structuredClone(prior);
     change(f);
-    assert.equal(require('../sync_pr_merge_contract').candidateRefreshDecision({ report: f.report }).eligible, true);
+    assert.equal(require('../consumer_sync/sync_pr_merge_contract').candidateRefreshDecision({ report: f.report }).eligible, true);
     await assert.rejects(f.call(), { message: error });
     assert.equal(f.writes.length, 0);
     assert.deepEqual(f.report.canary_refresh, prior);
@@ -933,7 +933,7 @@ for (const outcome of ['dispatched', 'writer-active', 'dispatch-failed']) {
         throw new Error('dispatch unavailable');
       };
     }
-    const decision = require('../sync_pr_merge_contract').candidateRefreshDecision({ report: f.report });
+    const decision = require('../consumer_sync/sync_pr_merge_contract').candidateRefreshDecision({ report: f.report });
     assert.equal(decision.eligible, true);
     assert.deepEqual(decision.repositories, fleet);
     if (outcome === 'dispatch-failed') {

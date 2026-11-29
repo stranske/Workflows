@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { runReviewReassessment } = require('../maint71_merge_sync_prs.js');
+const { runReviewReassessment } = require('../consumer_sync/maint71_merge_sync_prs.js');
 
 const repository = 'stranske/Trend_Model_Project';
 const webPull = `https://github.com/${repository}/pull/6250`;

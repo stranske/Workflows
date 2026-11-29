@@ -3,9 +3,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { buildMergeReport } = require('../sync_pr_merge_contract');
+const { buildMergeReport } = require('../consumer_sync/sync_pr_merge_contract');
 const { normalizeDeliveryHandoff, planMaint71Continuations } = require('../consumer_sync/sync_dependency_campaign');
-const { deleteSyncBranch, dispatchCanaryPromotion, dispatchCanaryRefresh, dispatchDeliveryRefresh, refreshStableCanaries } = require('../maint71_merge_sync_prs');
+const { deleteSyncBranch, dispatchCanaryPromotion, dispatchCanaryRefresh, dispatchDeliveryRefresh, refreshStableCanaries } = require('../consumer_sync/maint71_merge_sync_prs');
 
 const now = '2026-10-27T12:00:00Z';
 function result() {
@@ -18,7 +18,7 @@ function core() { return { notice() {}, summary: { addRaw() { return { write: as
 
 for (const enabled of [false, true]) {
   test(`actual post-merge deletion boundary honors cleanup=${enabled}`, async () => {
-    const source = fs.readFileSync(path.join(__dirname, '../maint71_merge_sync_prs.js'), 'utf8');
+    const source = fs.readFileSync(path.join(__dirname, '../consumer_sync/maint71_merge_sync_prs.js'), 'utf8');
     const start = source.indexOf('// Delete the branch');
     const tail = source.slice(start);
     const end = tail.search(/\n\s*results\.push\(\{\s*\.\.\.deliveryContext,\s*status: 'merged'/);
@@ -163,7 +163,7 @@ for (const enabled of [false, true]) {
 
 for (const enabled of [false, true]) {
   test(`actual stale-duplicate deletion boundary honors cleanup=${enabled}`, async () => {
-    const source = fs.readFileSync(path.join(__dirname, '../maint71_merge_sync_prs.js'), 'utf8');
+    const source = fs.readFileSync(path.join(__dirname, '../consumer_sync/maint71_merge_sync_prs.js'), 'utf8');
     const start = source.indexOf('// Delete branch');
     const end = source.indexOf('              results.push({\n                owner,', start);
     assert.ok(start >= 0 && end > start);
@@ -195,7 +195,7 @@ test('campaign commit preserves requested cleanup while suppressing only repeate
 
 for (const cleanup of [false, true]) for (const skip of [false, true]) {
   test(`actual obsolete cleanup boundary cleanup=${cleanup}, internal skip=${skip}`, async () => {
-    const source = fs.readFileSync(path.join(__dirname, '../maint71_merge_sync_prs.js'), 'utf8');
+    const source = fs.readFileSync(path.join(__dirname, '../consumer_sync/maint71_merge_sync_prs.js'), 'utf8');
     const start = source.indexOf('      if (cleanupBranches && !skipObsoleteBranchCleanup) {');
     const end = source.indexOf('\n      let candidatePRs =', start);
     assert.ok(start >= 0 && end > start);
@@ -206,7 +206,7 @@ for (const cleanup of [false, true]) for (const skip of [false, true]) {
     let lists = 0, deletes = 0;
     const client = { paginate: async () => { lists++; return [{ name: 'sync/workflows-old' }]; },
       rest: { repos: { listBranches() {} }, git: { deleteRef: async () => { deletes++; } } } };
-    const { collectDeletableSyncBranches } = require('../sync_pr_merge_contract');
+    const { collectDeletableSyncBranches } = require('../consumer_sync/sync_pr_merge_contract');
     await execute(cleanup, skip, fn => fn(client), collectDeletableSyncBranches, 'stranske', 'Ready',
       [], [{ head: { ref: 'sync/workflows-old' } }], false, [], e => { throw e; }, { log() {} }, deleteSyncBranch);
     assert.equal(lists, cleanup && !skip ? 1 : 0);

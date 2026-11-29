@@ -98,6 +98,10 @@ const SOURCE_WORKFLOWS = new Set([
   // Path-only: the summary jobs load sync_run_contract.js from .github/scripts/consumer_sync/
   // (cohesion round-3 M5). Source resolution, checkout, validation and plan publication are unchanged.
   '2b90037edb61268596c3ee9f04ab88bd8a3493c02cdd26399ec442050884622c',
+  // Path-only: the refresh guard and promotion-health step load maint71_merge_sync_prs.js from
+  // .github/scripts/consumer_sync/ (cohesion cleanup). Source resolution, checkout, validation
+  // and plan publication are unchanged.
+  '4d98626a21683bb001bdc8a8ad7f291c9da1e68a17ca6a8b3094b96b76e9c9ee',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates }) {

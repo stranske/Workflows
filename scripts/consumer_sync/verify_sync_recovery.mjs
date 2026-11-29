@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const maint71 = require('../../.github/scripts/maint71_merge_sync_prs.js');
+const maint71 = require('../../.github/scripts/consumer_sync/maint71_merge_sync_prs.js');
 const campaign = require('../../.github/scripts/consumer_sync/sync_dependency_campaign.js');
 const args = process.argv.slice(2);
 const evidence = args[args.indexOf('--evidence') + 1];

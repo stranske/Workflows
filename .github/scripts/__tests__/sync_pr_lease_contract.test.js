@@ -9,7 +9,7 @@ const {
   replaceDeliveryRecord,
   mergeEligibility,
 } = require('../sync_pr_lease_contract');
-const { selectMergeEligibleSyncPr } = require('../sync_pr_merge_contract');
+const { selectMergeEligibleSyncPr } = require('../consumer_sync/sync_pr_merge_contract');
 
 const current = {
   schema: DELIVERY_RECORD_SCHEMA,

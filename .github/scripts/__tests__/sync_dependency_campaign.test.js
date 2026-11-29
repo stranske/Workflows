@@ -2156,7 +2156,7 @@ test('planMaint71Continuations re-plans a checks_failed handoff whose checks rec
 
 test('a blocked fleet waits for complete exact-head review clearance, then wakes preparation once', async () => {
   const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
-  const { buildCampaignCommitAuthorization, buildMergeReport, buildMarkdownSummary } = require('../sync_pr_merge_contract');
+  const { buildCampaignCommitAuthorization, buildMergeReport, buildMarkdownSummary } = require('../consumer_sync/sync_pr_merge_contract');
   const now = '2026-11-26T15:22:00Z';
   const prior = '2026-11-26T08:48:00Z';
   const base = {

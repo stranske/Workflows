@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { sha256, validateIndependentFindingVerification: validate,
   validateIndependentFindingFromNative, validateNativeConversationDisposition, readProofReceipt } = require('../consumer_sync/maint71_finding_verification');
-const { validateReviewResolutionProof } = require('../maint71_merge_sync_prs');
+const { validateReviewResolutionProof } = require('../consumer_sync/maint71_merge_sync_prs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -478,8 +478,8 @@ for (const race of ['none', 'expired', 'rest-head', 'rest-branch', 'graphql-head
         } } };
       },
     };
-    const controller = require('../maint71_merge_sync_prs');
-    const source = fs.readFileSync(path.join(__dirname, '..', 'maint71_merge_sync_prs.js'), 'utf8');
+    const controller = require('../consumer_sync/maint71_merge_sync_prs');
+    const source = fs.readFileSync(path.join(__dirname, '..', 'consumer_sync', 'maint71_merge_sync_prs.js'), 'utf8');
     const start = source.indexOf('  async function resolveProvenReviewDebt(');
     const end = source.indexOf('  // Parse repos from previous step', start);
     assert.ok(start > 0 && end > start);

@@ -7,9 +7,9 @@ const path = require('node:path');
 const {
   confirmExactHeadSyncFindingGate, dispatchCandidateRefreshFromReport,
   repositoryConversationGate, verifiedCanaryRefreshPlan,
-} = require('../maint71_merge_sync_prs');
+} = require('../consumer_sync/maint71_merge_sync_prs');
 const { parseDeliveryRecord, formatDeliveryRecord } = require('../sync_pr_lease_contract');
-const { evaluateSyncFindingDispositions } = require('../sync_pr_merge_contract');
+const { evaluateSyncFindingDispositions } = require('../consumer_sync/sync_pr_merge_contract');
 
 const evidence = path.join(__dirname, '../../../docs/evidence/issue-4369/runtime-4550');
 const read = name => JSON.parse(fs.readFileSync(path.join(evidence, name), 'utf8'));

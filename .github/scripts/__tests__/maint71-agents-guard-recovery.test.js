@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const native = require('../maint71_merge_sync_prs');
+const native = require('../consumer_sync/maint71_merge_sync_prs');
 const { CONTEXT, agentsGuardNeedsRecovery, agentsGuardNeedsInspection,
   agentsGuardRefusalHandoff } = require('../consumer_sync/maint71_agents_guard_recovery');
 const real = require('./fixtures/ready-agents-guard.json').jobless;
@@ -141,7 +141,7 @@ test('refusal repair hint does not replace independent check or review blockers'
 test('real Gate-only protection and target-event Guard success still select original-event inspection', () => {
   const input = require('./fixtures/ready-agents-guard.json').unqualified;
   const checks = [...input.checks, ...input.statuses.map(native.legacyStatusAsCheck)];
-  const classification = require('../sync_pr_merge_contract').classifySyncPrChecks({
+  const classification = require('../consumer_sync/sync_pr_merge_contract').classifySyncPrChecks({
     checkRuns: checks, requiredContexts: input.required_contexts });
   assert.equal(classification.status, 'ready');
   assert.equal(agentsGuardNeedsRecovery(classification), false);

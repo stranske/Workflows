@@ -10,7 +10,7 @@ const path = require('node:path');
 const {
   collectFindingReviewState, validateIndependentFindingVerification, collectOriginatingCompletions,
 } = require('./maint71_finding_verification');
-const { validateReviewResolutionProof } = require('../maint71_merge_sync_prs');
+const { validateReviewResolutionProof } = require('./maint71_merge_sync_prs');
 const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
 const A = require('./maint71_finding_assessment');
 const { ensureRateLimitWrapped } = require('../github-rate-limited-wrapper.js');

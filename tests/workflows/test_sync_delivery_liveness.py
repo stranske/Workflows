@@ -105,7 +105,7 @@ def test_stable_writer_concurrency_documents_pending_replacement_and_replay():
 
 def test_maint71_has_proof_bound_review_resolution_and_exact_evidence_promotion():
     workflow = Path(".github/workflows/maint-71-merge-sync-prs.yml").read_text()
-    executor = Path(".github/scripts/maint71_merge_sync_prs.js").read_text()
+    executor = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text()
     maintenance_guide = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text()
     campaign_contract = Path("docs/ops/SYNC_DEPENDENCY_CAMPAIGN.md").read_text()
 
@@ -174,7 +174,7 @@ def test_maint71_has_proof_bound_review_resolution_and_exact_evidence_promotion(
 
 def test_maint71_reviewer_reassessment_is_trusted_request_only_dispatch():
     workflow = Path(".github/workflows/maint-71-merge-sync-prs.yml").read_text()
-    executor = Path(".github/scripts/maint71_merge_sync_prs.js").read_text()
+    executor = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text()
     executor_tests = Path(".github/scripts/__tests__/maint71_merge_sync_prs.test.js").read_text()
     policy = Path("config/consumer_sync_review_policy.json").read_text()
     guide = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text()
@@ -247,7 +247,7 @@ def test_maint68_holds_stable_generation_when_a_legacy_sync_pr_is_open():
 
 def test_canary_digest_guard_runs_before_consumer_mutation_and_tracks_real_receipts():
     workflow = Path(".github/workflows/maint-68-sync-consumer-repos.yml").read_text()
-    executor = Path(".github/scripts/maint71_merge_sync_prs.js").read_text()
+    executor = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text()
     guard = workflow.split("      - name: Check content refresh guard")[1].split(
         "      - name: Build phase-gated repo matrix"
     )[0]
@@ -273,7 +273,9 @@ def test_canary_digest_guard_runs_before_consumer_mutation_and_tracks_real_recei
     )[0]
     assert "ref: ${{ github.sha }}" in trusted
     assert "persist-credentials: false" in trusted
-    assert "require('./.delivery-tools/.github/scripts/maint71_merge_sync_prs')" in guard
+    assert (
+        "require('./.delivery-tools/.github/scripts/consumer_sync/maint71_merge_sync_prs')" in guard
+    )
 
 
 def test_maint71_provisions_the_shared_manifest_renderer_runtime():

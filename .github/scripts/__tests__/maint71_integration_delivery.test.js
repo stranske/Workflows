@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { prepareIntegrationDelivery } = require('../maint71_merge_sync_prs');
+const { prepareIntegrationDelivery } = require('../consumer_sync/maint71_merge_sync_prs');
 const { replaceDeliveryRecord } = require('../sync_pr_lease_contract');
 
 function fixture() {
@@ -54,7 +54,7 @@ test('dry run cannot change delivery and unbound payload cannot enter preparatio
 });
 
 test('sealed delivery explicitly dispatches Gate on the PR branch with PR context', async (t) => {
-  const { requestSealedGate } = require('../maint71_merge_sync_prs');
+  const { requestSealedGate } = require('../consumer_sync/maint71_merge_sync_prs');
   const calls = [];
   t.mock.method(console, 'log', () => {});
   const client = { rest: { actions: {
@@ -76,8 +76,8 @@ test('sealed delivery explicitly dispatches Gate on the PR branch with PR contex
 
 for (const status of [422, 404]) {
   test(`legacy Gate HTTP ${status} reports failure without label fallback and integration cycle continues`, async (t) => {
-    const { requestSealedGate } = require('../maint71_merge_sync_prs');
-    const { buildMergeReport, buildMarkdownSummary } = require('../sync_pr_merge_contract');
+    const { requestSealedGate } = require('../consumer_sync/maint71_merge_sync_prs');
+    const { buildMergeReport, buildMarkdownSummary } = require('../consumer_sync/sync_pr_merge_contract');
     const labels = [];
     const dispatches = [];
     const logs = [];

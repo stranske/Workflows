@@ -507,9 +507,9 @@ def test_maint_71_emits_canary_evidence_with_review_debt() -> None:
     workflow = (REPO_ROOT / ".github" / "workflows" / "maint-71-merge-sync-prs.yml").read_text(
         encoding="utf-8"
     )
-    executor = (REPO_ROOT / ".github" / "scripts" / "maint71_merge_sync_prs.js").read_text(
-        encoding="utf-8"
-    )
+    executor = (
+        REPO_ROOT / ".github" / "scripts" / "consumer_sync" / "maint71_merge_sync_prs.js"
+    ).read_text(encoding="utf-8")
     assert "sync-canary-evidence.json" in workflow
     assert "active_review_thread_count" in executor
     assert "required_check_state" in executor
@@ -636,7 +636,9 @@ def test_maint68_reuses_stable_delivery_pr_without_resetting_an_unchanged_head()
 
 
 def test_maint71_anchors_review_window_to_producer_head_observation() -> None:
-    source = Path(".github/scripts/maint71_merge_sync_prs.js").read_text(encoding="utf-8")
+    source = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text(
+        encoding="utf-8"
+    )
 
     assert "selection.deliveryRecord?.head_observed_sha === pr.head.sha" in source
     assert "selection.deliveryRecord.head_observed_at" in source
@@ -646,7 +648,9 @@ def test_maint71_anchors_review_window_to_producer_head_observation() -> None:
 
 
 def test_maint71_holds_ready_delivery_before_staging_mutations() -> None:
-    source = Path(".github/scripts/maint71_merge_sync_prs.js").read_text(encoding="utf-8")
+    source = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text(
+        encoding="utf-8"
+    )
 
     helper = source.index("async function holdReadyStableDelivery")
     disable = source.index("disablePullRequestAutoMerge", helper)

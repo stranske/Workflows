@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { repositoryConversationGate, syncMergeFailureDisposition, preserveFrozenCanaryRefresh } = require('../maint71_merge_sync_prs');
+const { repositoryConversationGate, syncMergeFailureDisposition, preserveFrozenCanaryRefresh } = require('../consumer_sync/maint71_merge_sync_prs');
 const { mergeContinuationAcknowledgments, hasContinuationAcknowledgment, observeMaint71Runs,
   formatCampaignMarker, parseCampaignMarker, planMaint71Continuations } = require('../consumer_sync/sync_dependency_campaign');
 const connection = nodes => ({pageInfo:{hasNextPage:false},nodes});

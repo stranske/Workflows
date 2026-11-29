@@ -31,12 +31,12 @@ const {
   dispatchCanaryRefresh, dispatchCanaryPromotion,
   isExpectedPresealGateFailure, legacyStatusAsCheck, requestSealedGate, CANCELLED_GATE_MAX_ATTEMPT,
   missingCanaryDrains,
-} = require('../maint71_merge_sync_prs');
-const { classifySyncPrChecks } = require('../sync_pr_merge_contract');
+} = require('../consumer_sync/maint71_merge_sync_prs');
+const { classifySyncPrChecks } = require('../consumer_sync/sync_pr_merge_contract');
 const { findingPacket, changeProof } = require('./helpers/sync_finding_disposition');
-const { confirmExactHeadSyncFindingGate } = require('../maint71_merge_sync_prs');
-const { syncMergeFailureDisposition } = require('../maint71_merge_sync_prs');
-const { classifyGeneratedPr, evaluateSyncFindingDispositions, validateCanaryEvidence } = require('../sync_pr_merge_contract');
+const { confirmExactHeadSyncFindingGate } = require('../consumer_sync/maint71_merge_sync_prs');
+const { syncMergeFailureDisposition } = require('../consumer_sync/maint71_merge_sync_prs');
+const { classifyGeneratedPr, evaluateSyncFindingDispositions, validateCanaryEvidence } = require('../consumer_sync/sync_pr_merge_contract');
 
 function findingGateHarness(packet = findingPacket()) {
   const { binding } = packet;
@@ -181,7 +181,7 @@ for (const [field, replacement] of [
       plan_id: h.record.plan_id, delivery_generation: h.record.generation,
       required_check_state: 'success', active_review_thread_count: 1,
       review_disposition: final.packet, evidence_source: 'open-candidate' };
-    const promotion = require('../maint71_merge_sync_prs').buildCanaryPromotionEvidence([row], [row.repo]);
+    const promotion = require('../consumer_sync/maint71_merge_sync_prs').buildCanaryPromotionEvidence([row], [row.repo]);
     assert.equal(promotion.ok, false, 'an incomplete final snapshot also blocks promotion');
     assert.deepEqual(promotion.errors, [`active_review_debt:${row.repo}`]);
     assert.equal(promotion.evidence.results[0].active_review_thread_count, 1);
@@ -205,7 +205,7 @@ for (const kind of ['shared-source', 'sync-caused', 'unknown']) {
     thread.comments.nodes[0].id = `PRRC_${kind}`;
     thread.comments.nodes[0].url = thread.comments.nodes[0].url.replace('_r1', '_r2');
     changeProof(other, { thread_id: thread.id, thread_fingerprint:
-      require('../sync_pr_merge_contract').syncFindingFingerprint(thread) });
+      require('../consumer_sync/sync_pr_merge_contract').syncFindingFingerprint(thread) });
     other.comments[0].id = 42;
     other.comments[0].html_url = other.comments[0].html_url.replace('-41', '-42');
     packet.reviewThreads.push(thread);
@@ -235,7 +235,7 @@ for (const kind of ['shared-source', 'sync-caused', 'unknown']) {
       evidence_source: 'open-candidate',
       required_check_state: 'success', active_review_thread_count: 2,
       review_disposition: final.packet };
-    const build = require('../maint71_merge_sync_prs').buildCanaryPromotionEvidence;
+    const build = require('../consumer_sync/maint71_merge_sync_prs').buildCanaryPromotionEvidence;
     const canary = build([row], [row.repo]);
     assert.equal(canary.ok, false, 'promotion must preserve the mixed-finding hold');
     assert.deepEqual(canary.errors, [`active_review_debt:${row.repo}`]);
@@ -301,13 +301,13 @@ test('promotion packet bounds large authenticated discussions and handoff object
   packet.handoffs[0].title = 'A long title '.repeat(10000);
   packet.handoffs[0].user = { login: 'local-owner', bio: 'irrelevant'.repeat(50000) };
   changeProof(packet, { thread_fingerprint:
-    require('../sync_pr_merge_contract').syncFindingFingerprint(packet.reviewThreads[0]) });
+    require('../consumer_sync/sync_pr_merge_contract').syncFindingFingerprint(packet.reviewThreads[0]) });
   const row = { repo: packet.binding.repository, pr: packet.binding.pr,
     head_sha: packet.binding.head_sha, source_commit: packet.binding.source_commit,
     plan_id: packet.binding.plan_id, delivery_generation: packet.binding.delivery_generation,
     evidence_source: 'open-candidate', required_check_state: 'success',
     active_review_thread_count: 1, review_disposition: packet };
-  const build = require('../maint71_merge_sync_prs').buildCanaryPromotionEvidence;
+  const build = require('../consumer_sync/maint71_merge_sync_prs').buildCanaryPromotionEvidence;
   const built = build([row], [row.repo]);
   assert.equal(built.ok, true, built.errors.join(','));
   assert.ok(Buffer.byteLength(JSON.stringify(built.evidence), 'utf8') < 4000);
@@ -348,7 +348,7 @@ test('promotion aggregate inputs are bounded before any API call', async () => {
 });
 
 test('promotion rejects a zero count that contradicts its active finding packet', () => {
-  const { buildCanaryPromotionEvidence } = require('../maint71_merge_sync_prs');
+  const { buildCanaryPromotionEvidence } = require('../consumer_sync/maint71_merge_sync_prs');
   const packet = findingPacket();
   const row = { repo: packet.binding.repository, pr: packet.binding.pr,
     head_sha: packet.binding.head_sha, source_commit: packet.binding.source_commit,
@@ -369,7 +369,7 @@ test('promotion rejects a zero count that contradicts its active finding packet'
 });
 
 test('promotion holds active finding snapshots without explicit completeness', () => {
-  const { buildCanaryPromotionEvidence } = require('../maint71_merge_sync_prs');
+  const { buildCanaryPromotionEvidence } = require('../consumer_sync/maint71_merge_sync_prs');
   for (const completeness of [undefined, null, false, 0, 1, '', 'true', 'false']) {
     const packet = findingPacket();
     if (completeness === undefined) delete packet.evidenceComplete;
@@ -388,7 +388,7 @@ test('promotion holds active finding snapshots without explicit completeness', (
 });
 
 test('promotion rejects a finding snapshot replayed across deliveries with zero review debt', () => {
-  const { buildCanaryPromotionEvidence } = require('../maint71_merge_sync_prs');
+  const { buildCanaryPromotionEvidence } = require('../consumer_sync/maint71_merge_sync_prs');
   const packet = findingPacket();
   packet.activeReviewThreadCount = 0;
   packet.reviewThreads = [];
@@ -492,7 +492,7 @@ for (const [scenario, expectedError, mutate] of [
       active_review_thread_count: 1, review_disposition: final.packet };
     assert.deepEqual(validateCanaryEvidence([row], [row.repo]).errors,
       [`active_review_debt:${row.repo}`]);
-    const built = require('../maint71_merge_sync_prs').buildCanaryPromotionEvidence([row], [row.repo]);
+    const built = require('../consumer_sync/maint71_merge_sync_prs').buildCanaryPromotionEvidence([row], [row.repo]);
     assert.equal(built.ok, false);
     assert.deepEqual(built.errors, [`active_review_debt:${row.repo}`]);
     const retained = built.evidence.results[0];
@@ -549,7 +549,7 @@ for (const [status, reason] of [[404, 'deleted'], [403, 'inaccessible'], [503, '
       plan_id: h.record.plan_id, delivery_generation: h.record.generation,
       evidence_source: 'open-candidate', required_check_state: 'success',
       active_review_thread_count: 1, review_disposition: final.packet };
-    const built = require('../maint71_merge_sync_prs').buildCanaryPromotionEvidence([row], [row.repo]);
+    const built = require('../consumer_sync/maint71_merge_sync_prs').buildCanaryPromotionEvidence([row], [row.repo]);
     assert.equal(built.ok, false);
     assert.deepEqual(built.errors, [`active_review_debt:${row.repo}`]);
     const retained = built.evidence.results[0];
@@ -729,7 +729,7 @@ function refreshCanary(overrides = {}) {
 test('a canary with no candidate PR requests a full canary run instead of failing the lane', async () => {
   // 2026-11-08 13:36Z: a single-consumer source-delta plan opened a candidate only in one canary; the
   // other canaries' rows carried no PR, and the refresh request threw canary_refresh_report_subject_unknown.
-  const { dispatchCandidateRefreshFromReport } = require('../maint71_merge_sync_prs');
+  const { dispatchCandidateRefreshFromReport } = require('../consumer_sync/maint71_merge_sync_prs');
   const api = refreshHarness();
   const missing = (repo) => ({ owner: 'stranske', repo, branch: 'sync/workflows-candidate',
     status: 'stable_base_refresh_required', next_command: 'dispatch-maint-68-phase-canary-no-filter',
@@ -756,7 +756,7 @@ test('a canary with no candidate PR requests a full canary run instead of failin
 
 function refreshHarness(overrides = {}) {
   const dispatches = [], comments = [], summaries = [], failures = [], reads = [], notices = [];
-  const manifestEntries = require('../sync_pr_merge_contract').parseManifestSyncedSourceEntries(`
+  const manifestEntries = require('../consumer_sync/sync_pr_merge_contract').parseManifestSyncedSourceEntries(`
 scripts:
   - source: .github/scripts/shared.js
     target: scripts/shared.js
@@ -1736,7 +1736,7 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
   assert.equal(row.refresh_reason, state);
   assert.equal(dispatches.length, 1);
   assert.equal(report.canary_refresh.refresh_dispatched, 1);
-  assert.equal(require('../sync_pr_merge_contract').candidateRefreshDecision({ report }).eligible,
+  assert.equal(require('../consumer_sync/sync_pr_merge_contract').candidateRefreshDecision({ report }).eligible,
     false, 'legacy workflow refresh must not duplicate the executor dispatch for missing siblings');
   assert.equal(updates.length, 1);
   assert.equal(candidate.head.sha, head);
@@ -1992,7 +1992,7 @@ test('behind leased dev-tool delivery routes to producer before branch update', 
     status: 'dev_tool_base_refresh_required',
   });
   assert.equal(devToolBaseRefreshResult({ ...context, delivery_lane: 'sync' }), null);
-  const source = fs.readFileSync(path.join(__dirname, '..', 'maint71_merge_sync_prs.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'consumer_sync', 'maint71_merge_sync_prs.js'), 'utf8');
   assert.match(source, /if \(devToolRefresh\) \{\s*results\.push\(devToolRefresh\);\s*continue;\s*\}\s*await withRetry\(\(client\) => client\.rest\.pulls\.updateBranch/s);
 });
 
@@ -2383,7 +2383,7 @@ test('review-thread evidence fails closed on missing, partial, or paginated resp
 });
 
 test('review GraphQL reads rotate separately while mutations remain owner-pinned', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'maint71_merge_sync_prs.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'consumer_sync', 'maint71_merge_sync_prs.js'), 'utf8');
   assert.match(source, /const withRetry = \(fn, options = \{\}\) => retryHelpers\.withRetry/);
   assert.match(source, /task: 'maint71-review-thread-read'/);
   assert.match(source, /preferredSource: 'SERVICE_BOT_PAT'/);
@@ -2567,8 +2567,8 @@ test('Maint 71 admits all three campaign-bound canaries to review after exact-pl
     },
   } };
   const report = { inputs: { sync_hash: 'candidate', cleanup_branches: false }, results: blockedResults };
-  assert.equal(require('../sync_pr_merge_contract').candidateRefreshDecision({ report }).eligible, true);
-  const { dispatchCandidateRefreshFromReport } = require('../maint71_merge_sync_prs');
+  assert.equal(require('../consumer_sync/sync_pr_merge_contract').candidateRefreshDecision({ report }).eligible, true);
+  const { dispatchCandidateRefreshFromReport } = require('../consumer_sync/maint71_merge_sync_prs');
   await dispatchCandidateRefreshFromReport({ report, withRetry: fn => fn(github), expectedCanaries,
     trustedActors: ['stranske'], context: { repo: { owner: 'stranske', repo: 'Workflows' },
       payload: { repository: { default_branch: 'main' } } },
@@ -4169,7 +4169,7 @@ for (const writerActive of [false, true]) {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     await new AsyncFunction('require', 'github', 'context', 'core', 'process', script)(
       name => name === 'fs' ? { readFileSync: () => JSON.stringify({ plan_id: '', entries: [], removals: [] }) }
-        : name.includes('maint71_merge_sync_prs') ? { readCanaryRefreshState, reportCanaryRefreshDiagnostics: require('../maint71_merge_sync_prs').reportCanaryRefreshDiagnostics,
+        : name.includes('maint71_merge_sync_prs') ? { readCanaryRefreshState, reportCanaryRefreshDiagnostics: require('../consumer_sync/maint71_merge_sync_prs').reportCanaryRefreshDiagnostics,
           preserveFrozenCanaryRefresh: async () => ({ redirected: false }) }
         : name.includes('github-api-with-retry') ? { createTokenAwareRetry: async () => ({ withRetry: api.withRetry }) }
         : { canaries: api.expectedCanaries.map(repo => ({ repo })) },
@@ -4220,7 +4220,7 @@ test('Maint 68 force bypasses digest reads after preserving the frozen binding',
   let bindingReads = 0, digestReads = 0;
   const requireGuard = name => name === 'fs' ? { readFileSync: () => '{}' } : name.includes('maint71_merge_sync_prs')
     ? { preserveFrozenCanaryRefresh: async () => { bindingReads++; return { redirected: false }; },
-      reportCanaryRefreshDiagnostics: require('../maint71_merge_sync_prs').reportCanaryRefreshDiagnostics, readCanaryRefreshState: async () => { digestReads++; return ({ eligible: false, producer_succeeded: true,
+      reportCanaryRefreshDiagnostics: require('../consumer_sync/maint71_merge_sync_prs').reportCanaryRefreshDiagnostics, readCanaryRefreshState: async () => { digestReads++; return ({ eligible: false, producer_succeeded: true,
       delivery_digest: 'unchanged', unchanged_since: 'a'.repeat(40) }) }
       }
     : name.includes('github-api-with-retry') ? { createTokenAwareRetry: async ({ github }) => ({ withRetry: fn => fn(github) }) }
@@ -4340,7 +4340,7 @@ function boundedRestageHarness(t) {
       getWorkflowRun: async () => ({ data: { status: state.runStatus, updated_at: state.updatedAt } }),
     },
   } });
-  const { requestForcedSealRestage } = require('../maint71_merge_sync_prs');
+  const { requestForcedSealRestage } = require('../consumer_sync/maint71_merge_sync_prs');
   return { ...api, state, comments, dispatches, request: () => requestForcedSealRestage(api.args) };
 }
 
@@ -4368,7 +4368,7 @@ test('structural refusal has a two-restage budget across heads; plan or source r
 for (const reason of ['failed-dispatch', 'expired-claim', 'active-run', 'recent-completion', 'ambiguous-dispatch']) {
   test(`unchanged-head retry: ${reason}`, async t => {
     const api = boundedRestageHarness(t);
-    const { CLAIM_EXPIRY } = require('../maint71_merge_sync_prs');
+    const { CLAIM_EXPIRY } = require('../consumer_sync/maint71_merge_sync_prs');
     if (reason.includes('dispatch')) api.state.error = reason === 'failed-dispatch' ? 422 : 503;
     if (api.state.error) await assert.rejects(api.request(), /dispatch failed/);
     else assert.equal((await api.request()).state, 'requested');
@@ -4445,7 +4445,7 @@ test('legacy markers use claimed commit plan/source and a new plan resets the co
 
 for (const reason of ['missing-receipt', '5xx-dispatch', 'null-run']) {
   test(`unobserved forced restage expires by claim age: ${reason}`, async t => {
-    const { CLAIM_EXPIRY } = require('../maint71_merge_sync_prs');
+    const { CLAIM_EXPIRY } = require('../consumer_sync/maint71_merge_sync_prs');
     const api = boundedRestageHarness(t);
     if (reason === '5xx-dispatch') {
       api.state.error = 503;
@@ -4511,7 +4511,7 @@ test('configured trusted writer claims retain the forced-restage budget', async 
 });
 
 test('malformed receipt warns and falls back to claim-age expiry', async t => {
-  const { CLAIM_EXPIRY } = require('../maint71_merge_sync_prs');
+  const { CLAIM_EXPIRY } = require('../consumer_sync/maint71_merge_sync_prs');
   const api = boundedRestageHarness(t);
   await api.request();
   api.comments[1].body = api.comments[1].body.split('\n')[0] + '\n{broken';
@@ -4524,7 +4524,7 @@ test('malformed receipt warns and falls back to claim-age expiry', async t => {
 
 for (const headOnly of [false, true]) {
   test(`legacy claim without id expires from comment creation (head-only=${headOnly})`, async t => {
-    const { CLAIM_EXPIRY } = require('../maint71_merge_sync_prs');
+    const { CLAIM_EXPIRY } = require('../consumer_sync/maint71_merge_sync_prs');
     const api = boundedRestageHarness(t);
     const originalRetry = api.args.withRetry;
     api.args.withRetry = callback => originalRetry(client => {
@@ -4853,7 +4853,7 @@ test('Copilot reassessment posts the in-thread request and a best-effort review 
 });
 
 test('cleanup absence requires both a missing ref and retained repository access', async () => {
-  const { deleteSyncBranch } = require('../maint71_merge_sync_prs');
+  const { deleteSyncBranch } = require('../consumer_sync/maint71_merge_sync_prs');
   const missing = Object.assign(new Error('Reference does not exist'), { status: 422 });
   const absent = Object.assign(new Error('Not Found'), { status: 404 });
   const calls = [];

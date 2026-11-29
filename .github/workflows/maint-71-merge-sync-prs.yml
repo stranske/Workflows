@@ -226,7 +226,7 @@ jobs:
           script: |
             const fs = require('fs');
             const retryHelpers = require('./.github/scripts/github-api-with-retry.js');
-            const { runAgentsGuardRecoveryTargets } = require('./.github/scripts/maint71_merge_sync_prs');
+            const { runAgentsGuardRecoveryTargets } = require('./.github/scripts/consumer_sync/maint71_merge_sync_prs');
             if (!String(process.env.OWNER_PR_PAT || '').trim()) {
               throw new Error('Guard recovery requires OWNER_PR_PAT for cross-repository mutations');
             }
@@ -405,7 +405,7 @@ jobs:
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
-            const { run } = require("./.github/scripts/maint71_merge_sync_prs.js");
+            const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");
             await run({ github, context, core });
 
       - name: Collect and validate canary evidence before merge
@@ -436,7 +436,7 @@ jobs:
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
-            const { run } = require("./.github/scripts/maint71_merge_sync_prs.js");
+            const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");
             await run({ github, context, core });
 
       - name: Persist pre-merge canary evidence
@@ -465,7 +465,7 @@ jobs:
           const fs = require('fs');
           const {
             validateCanaryEvidence,
-          } = require('./.github/scripts/sync_pr_merge_contract.js');
+          } = require('./.github/scripts/consumer_sync/sync_pr_merge_contract.js');
           const evidence = JSON.parse(
             fs.readFileSync('artifacts/sync-canary-evidence.json', 'utf8'),
           );
@@ -569,7 +569,7 @@ jobs:
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
-            const { run } = require("./.github/scripts/maint71_merge_sync_prs.js");
+            const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");
             await run({ github, context, core });
 
       - name: Refresh behind dev-tool delivery bases through Maint 52
@@ -596,7 +596,7 @@ jobs:
               capabilities: ['actions:write'],
             });
             const { devToolBaseRefreshDecision } = require(
-              './.github/scripts/sync_pr_merge_contract.js'
+              './.github/scripts/consumer_sync/sync_pr_merge_contract.js'
             );
             const report = JSON.parse(
               fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
@@ -660,7 +660,7 @@ jobs:
           const {
             buildCampaignCommitAuthorization,
             formatCampaignCommitSummary,
-          } = require('./.github/scripts/sync_pr_merge_contract.js');
+          } = require('./.github/scripts/consumer_sync/sync_pr_merge_contract.js');
           const report = JSON.parse(
             fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
           );
@@ -726,7 +726,7 @@ jobs:
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
-            const { run } = require("./.github/scripts/maint71_merge_sync_prs.js");
+            const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");
             await run({ github, context, core });
 
       - name: Measure completed campaign efficiency
@@ -828,7 +828,7 @@ jobs:
             });
             const {
               candidateRefreshDecision,
-            } = require('./.github/scripts/sync_pr_merge_contract.js');
+            } = require('./.github/scripts/consumer_sync/sync_pr_merge_contract.js');
             const report = JSON.parse(
               fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
             );
@@ -837,7 +837,7 @@ jobs:
               core.notice(`Candidate refresh not required: ${decision.errors.join(', ')}`);
               return;
             }
-            const { dispatchCandidateRefreshFromReport } = require('./.github/scripts/maint71_merge_sync_prs.js');
+            const { dispatchCandidateRefreshFromReport } = require('./.github/scripts/consumer_sync/maint71_merge_sync_prs.js');
             const config = JSON.parse(fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'));
             await dispatchCandidateRefreshFromReport({ withRetry, context, core, report,
               trustedActors: String(process.env.TRUSTED_SYNC_ACTORS || '').split(',').filter(Boolean),
@@ -870,7 +870,7 @@ jobs:
             });
             const {
               deliveryRefreshDecision,
-            } = require('./.github/scripts/sync_pr_merge_contract.js');
+            } = require('./.github/scripts/consumer_sync/sync_pr_merge_contract.js');
             const report = JSON.parse(
               fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
             );
@@ -886,7 +886,7 @@ jobs:
               return;
             }
             const { dispatchDeliveryRefresh } = require(
-              './.github/scripts/maint71_merge_sync_prs.js'
+              './.github/scripts/consumer_sync/maint71_merge_sync_prs.js'
             );
             await dispatchDeliveryRefresh({
               decision, expectedCanaries, withRetry, context, core,
@@ -938,7 +938,7 @@ jobs:
               capabilities: ['actions:write'],
             });
             const { dispatchCanaryPromotion } = require(
-              './.github/scripts/maint71_merge_sync_prs.js'
+              './.github/scripts/consumer_sync/maint71_merge_sync_prs.js'
             );
             const report = JSON.parse(
               fs.readFileSync('artifacts/sync-pr-merge-report.json', 'utf8'),
@@ -1028,7 +1028,7 @@ jobs:
               './.github/scripts/github-api-with-retry.js'
             );
             const { runReviewReassessment } = require(
-              './.github/scripts/maint71_merge_sync_prs.js'
+              './.github/scripts/consumer_sync/maint71_merge_sync_prs.js'
             );
             if (process.env.OWNER_PR_PAT_PRESENT !== 'true') {
               throw new Error('Maint 71 reviewer reassessment requires OWNER_PR_PAT');
