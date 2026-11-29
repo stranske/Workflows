@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Literal
@@ -320,6 +321,18 @@ def test_issue_scope_mint_permissions_fit_documented_installation_grants() -> No
 def test_workflows_app_installation_excludes_commit_statuses() -> None:
     grants = json.loads(INSTALLATION_GRANTS_PATH.read_text(encoding="utf-8"))
     assert "statuses" not in grants["WORKFLOWS_APP"]["permissions"]
+
+
+def test_legacy_check_template_drift_entrypoint_exits_zero() -> None:
+    """Acceptance: `python scripts/check_template_drift.py` exits 0."""
+    script = ROOT / "scripts" / "check_template_drift.py"
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
 
 
 def test_consumer_pr_context_template_matches_source_mint_scopes() -> None:
