@@ -33,6 +33,34 @@ TARGET_WORKFLOWS = (
     "templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml",
 )
 
+ACTIONLINT_ALLOWLIST = ROOT / ".github/actionlint-allowlist.txt"
+TEMPLATE_DRIFT_ALLOWLIST = ROOT / "config/template-drift-allowlist.txt"
+DRIFT_SCRIPT = ROOT / "scripts/consumer_sync/check_template_drift.py"
+
+
+def _actionlint_changed_agents_workflow_paths() -> list[Path]:
+    """Paths matched by the issue #5555 actionlint acceptance command."""
+    paths = sorted((ROOT / ".github/workflows").glob("agents-*.yml"))
+    paths.extend(
+        [
+            ROOT / "templates/consumer-repo/.github/workflows/agents-keepalive-loop-reporter.yml",
+            ROOT / "templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml",
+        ]
+    )
+    return paths
+
+
+def _actionlint_ignore_args() -> list[str]:
+    if not ACTIONLINT_ALLOWLIST.is_file():
+        return []
+    extra: list[str] = []
+    for line in ACTIONLINT_ALLOWLIST.read_text(encoding="utf-8").splitlines():
+        entry = line.strip()
+        if entry and not entry.startswith("#"):
+            extra.append(f"-ignore={entry}")
+    extra.append("-no-color")
+    return extra
+
 
 def _workflow_permissions(path: str) -> dict:
     data = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
@@ -185,3 +213,32 @@ def test_deliberate_break_workflow_level_write_detected_by_zizmor() -> None:
         if row["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].startswith("agents-")
     ]
     assert len(agent_probe_errors) >= 1
+
+
+def test_actionlint_agents_workflow_scope_is_clean() -> None:
+    """Acceptance gate: actionlint is clean on agents-* and paired consumer workflows."""
+    actionlint = shutil.which("actionlint")
+    if not actionlint:
+        pytest.skip("actionlint is not installed on PATH")
+
+    paths = [str(path.relative_to(ROOT)) for path in _actionlint_changed_agents_workflow_paths()]
+    completed = subprocess.run(
+        [actionlint, *_actionlint_ignore_args(), *paths],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stdout or completed.stderr
+
+
+def test_template_drift_allowlist_exits_zero() -> None:
+    """Acceptance gate: template drift check passes with the fleet allowlist."""
+    completed = subprocess.run(
+        ["python", str(DRIFT_SCRIPT), "--allowlist", str(TEMPLATE_DRIFT_ALLOWLIST)],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stdout or completed.stderr
