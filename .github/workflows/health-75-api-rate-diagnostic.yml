@@ -50,7 +50,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
   actions: read  # Required for querying historical workflow runs
 
 concurrency:
@@ -382,6 +381,9 @@ jobs:
   alert-on-high-usage:
     name: Alert on High Usage
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     needs: [collect-rate-limits]
     # Only run for current mode (not historical reports)
     if: ${{ always() && inputs.report_mode != 'historical' }}
