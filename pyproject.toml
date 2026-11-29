@@ -210,6 +210,11 @@ filterwarnings = [
     # LangSmith's optional pytest plugin still calls this API on Python 3.14.
     # Keep the exception bound to that decorator; application warnings stay errors.
     "ignore:'asyncio[.]iscoroutinefunction' is deprecated and slated for removal in Python 3[.]16; use inspect[.]iscoroutinefunction[(][)] instead:DeprecationWarning:langsmith[.]_internal[.]_beta_decorator$",
+    # anyio 4.14.x (still pinned by trip-planner in the shared local ~/.codex/py314 env, so the
+    # anyio>=4.15.1 dev floor cannot hold there) imports pytest's renamed CallSpec2 alias from its
+    # pytest plugin; with "error" above, plugin loading aborts before any test runs. Bound to that
+    # plugin module; inert on anyio>=4.15.1.
+    "ignore:_pytest[.]python[.]CallSpec2 has been renamed to CallSpec:pytest.PytestRemovedIn10Warning:anyio[.]pytest_plugin$",
 ]
 
 [tool.coverage.run]
