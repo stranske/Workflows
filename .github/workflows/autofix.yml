@@ -33,9 +33,10 @@ jobs:
     name: Resolve Context
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+      checks: read
       contents: read
       pull-requests: read
-      actions: read
     env:
       AUTOFIX_REQUEST_LABEL: >-
         ${{ github.event.label.name == 'autofix' || github.event.label.name == 'autofix:clean' }}
