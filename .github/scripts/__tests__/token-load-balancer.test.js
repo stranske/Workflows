@@ -234,6 +234,33 @@ for (const [label, scriptsDir] of [
       });
       assert.equal(rejected, null);
     }
+
+    // Exclusive keepalive selection must still enforce required capabilities rather
+    // than returning an APP token that lacks statuses or cross-repo scopes.
+    for (const keepaliveTask of [
+      'keepalive-loop',
+      'keepalive-label-check',
+      'keepalive-productivity',
+    ]) {
+      resetExhaustedGeneralWithHealthyKeepalive();
+      const disallowedStatuses = await targetBalancer.getOptimalToken({
+        capabilities: ['statuses:write'],
+        task: keepaliveTask,
+      });
+      assert.equal(disallowedStatuses, null);
+
+      const serviceInfo = targetBalancer.tokenRegistry.tokens.get('SERVICE_BOT_PAT');
+      serviceInfo.rateLimit.remaining = 1000;
+      serviceInfo.rateLimit.used = 4000;
+      serviceInfo.rateLimit.percentUsed = 80;
+      serviceInfo.rateLimit.percentRemaining = 20;
+
+      const fallbackForStatuses = await targetBalancer.getOptimalToken({
+        capabilities: ['statuses:write'],
+        task: keepaliveTask,
+      });
+      assert.equal(fallbackForStatuses?.source, 'SERVICE_BOT_PAT');
+    }
   });
 }
 
