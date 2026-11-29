@@ -124,7 +124,7 @@ const TOKEN_SPECIALIZATIONS = {
     description: 'General-purpose GitHub App for workflow operations',
   },
   KEEPALIVE_APP: {
-    primaryTasks: ['keepalive-loop'],
+    primaryTasks: ['keepalive-loop', 'keepalive-label-check', 'keepalive-productivity'],
     exclusive: true,
     description: 'Dedicated App for keepalive - isolated rate limit pool',
   },
