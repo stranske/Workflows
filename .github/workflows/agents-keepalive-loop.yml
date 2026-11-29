@@ -2,6 +2,7 @@ name: Agents Keepalive Loop
 run-name: ${{ (github.event_name == 'workflow_run' && format('keepalive-gate/v1 run={0} attempt={1} pr={2}', github.event.workflow_run.id, github.event.workflow_run.run_attempt, github.event.workflow_run.pull_requests[0].number || 'unbound')) || github.event_name == 'workflow_dispatch' && format('keepalive-dispatch/v2 {0} pr={1}', (inputs.authority_challenge_claim != '' || inputs.authority_challenge_fingerprint != '') && 'authority-candidate' || 'ordinary', inputs.pr_number) || 'Agents Keepalive Loop' }}
 
 on:
+  # zizmor: ignore[dangerous-triggers] trusted default-branch code in privileged jobs; acceptance-gates head checkout is read-only and gated on same-repo evaluate + prompt-injection guard
   workflow_run:
     workflows: ["Gate"]
     types: [completed]

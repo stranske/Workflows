@@ -1,6 +1,7 @@
 name: Maint 46 Post CI
 
 'on':
+  # zizmor: ignore[dangerous-triggers] trusted default-branch checkout only; gate_guard refuses artifact recovery for fork runs
   workflow_run:
     workflows:
       - Gate

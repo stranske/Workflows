@@ -1,6 +1,7 @@
 name: Agents 66 Moderate Connector Comments
 
 on:
+  # zizmor: ignore[dangerous-triggers] trusted base/default-branch sparse checkout only; restricted to non-User PR comments
   issue_comment:
     types: [created]
 
@@ -319,8 +320,9 @@ jobs:
 
       - name: Summarise moderation
         if: steps.evaluate.outputs.delete == 'true'
+        env:
+          COMMENT_ID: ${{ steps.evaluate.outputs.comment_id }}
+          COMMENT_AUTHOR: ${{ steps.evaluate.outputs.author }}
         run: |
-          comment_id="${{ steps.evaluate.outputs.comment_id }}"
-          author="${{ steps.evaluate.outputs.author }}"
           printf 'Deleted connector comment %s authored by @%s.\n' \
-            "${comment_id}" "${author}" >>"$GITHUB_STEP_SUMMARY"
+            "${COMMENT_ID}" "${COMMENT_AUTHOR}" >>"$GITHUB_STEP_SUMMARY"

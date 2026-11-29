@@ -12,6 +12,7 @@ on:
       head_sha:
         description: 'Head commit SHA (optional override)'
         required: false
+  # zizmor: ignore[dangerous-triggers] trusted default-branch code only; no PR head checkout in workflow jobs and evaluate rejects fork PRs
   workflow_run:
     workflows: ["Gate"]
     types:

@@ -19,6 +19,7 @@ on:
         description: 'Source-bound closer-correction-decision/v1 risk and required-test decision'
         required: false
         type: string
+  # zizmor: ignore[dangerous-triggers] runs on merged PRs with verify:create-new-pr label and checks out trusted stranske/Workflows default branch only
   pull_request_target:
     types: [labeled]
 permissions:

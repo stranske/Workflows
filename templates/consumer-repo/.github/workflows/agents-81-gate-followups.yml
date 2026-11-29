@@ -2,11 +2,13 @@ name: Agents Gate Followups
 run-name: ${{ (github.event_name == 'workflow_run' && format('keepalive-gate/v1 run={0} attempt={1} pr={2}', github.event.workflow_run.id, github.event.workflow_run.run_attempt, github.event.workflow_run.pull_requests[0].number || 'unbound')) || github.event_name == 'workflow_dispatch' && format('keepalive-dispatch/v2 {0} pr={1}', (inputs.authority_challenge_claim != '' || inputs.authority_challenge_fingerprint != '') && 'authority-candidate' || 'ordinary', inputs.pr_number) || 'Agents Gate Followups' }}
 
 on:
+  # zizmor: ignore[dangerous-triggers] trusted default-branch checkout only; no PR head checkout in hub jobs and prompt-injection guard enforced
   workflow_run:
     workflows: ["Gate"]
     types: [completed]
   # Keep privileged PR wakeups on the base-defined workflow. The guarded jobs
   # never execute or check out the pull request head.
+  # zizmor: ignore[dangerous-triggers] trusted default-branch checkout only; never checks out PR head and prompt-injection guard enforced
   pull_request_target:
     types:
       - labeled

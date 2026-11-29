@@ -6,6 +6,7 @@ name: Maint 71 Auto-Fix Integration Test Failures
 on:
   issues:
     types: [opened, reopened]
+  # zizmor: ignore[dangerous-triggers] trusted default-branch checkouts only; gated to OWNER comments on non-PR integration failure issues
   issue_comment:
     types: [created]
   workflow_dispatch:
