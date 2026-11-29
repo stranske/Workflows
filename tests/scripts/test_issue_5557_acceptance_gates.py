@@ -1,9 +1,9 @@
 """Issue #5557 acceptance criteria must expose extractable deterministic gates.
 
-Keepalive only runs checkbox backticks that match ``acceptance_gate.COMMAND_PREFIX``.
-Shell ``pipx``/``jq``/``actionlint`` lines yield 0/0 gates; pre-merge criteria name
-runnable ``pytest`` commands implemented in
-``tests/workflows/test_issue_5557_consumer_zizmor_permissions.py``.
+Keepalive runs ``COMMAND_PREFIX`` gates directly; legacy shell ``pipx``/``actionlint``/drift
+lines in the PR body normalize to the pytest suite in
+``tests/workflows/test_issue_5557_consumer_zizmor_permissions.py`` via
+``shell_gate_aliases``.
 """
 
 from __future__ import annotations
@@ -46,10 +46,29 @@ def test_issue_5557_acceptance_exposes_pytest_gates() -> None:
     ]
 
 
-def test_issue_5557_acceptance_ignores_shell_zizmor_jq_backticks() -> None:
-    shell_only = """
+ISSUE_5557_SHELL_ACCEPTANCE = """
 ## Acceptance Criteria
-- [ ] `pipx run zizmor --config .github/zizmor.yml | jq '...'` outputs `0`.
-- [ ] `actionlint .github/workflows/*.yml` exits with status `0`.
+- [ ] Pre-merge `zizmor` gate prints `0`: `pipx run zizmor --config .github/zizmor.yml --format sarif .github/workflows templates/consumer-repo/.github/workflows templates/integration-repo/.github/workflows | jq '[.runs[0].results[]|select(.ruleId=="zizmor/excessive-permissions" and .level=="error" and (.locations[0].physicalLocation.artifactLocation.uri|test("^templates/consumer-repo/")))]|length'` outputs `0`.
+- [ ] `actionlint .github/workflows/*.yml templates/consumer-repo/.github/workflows/*.yml` exits with status `0` and produces zero error or warning diagnostics.
+- [ ] `python scripts/check_template_drift.py` exits with status `0`.
+- [ ] Deliberate-break verification: temporarily restoring the original workflow-level `actions: write` line at `templates/consumer-repo/.github/workflows/agents-80-pr-event-hub.yml:38` causes the `pipx run zizmor` query above to print `1` or more, and reverting that line restores `0`.
 """
-    assert extract_commands(shell_only) == []
+
+
+def test_issue_5557_shell_acceptance_aliases_to_pytest_gates() -> None:
+    zizmor_shell = (
+        "pipx run zizmor --config .github/zizmor.yml --format sarif .github/workflows "
+        "templates/consumer-repo/.github/workflows templates/integration-repo/.github/workflows "
+        '| jq \'[.runs[0].results[]|select(.ruleId=="zizmor/excessive-permissions" and '
+        '.level=="error" and '
+        '(.locations[0].physicalLocation.artifactLocation.uri|test("^templates/consumer-repo/")))]|length\''
+    )
+    actionlint_shell = (
+        "actionlint .github/workflows/*.yml templates/consumer-repo/.github/workflows/*.yml"
+    )
+    assert extract_commands(ISSUE_5557_SHELL_ACCEPTANCE) == [
+        Command(0, ZIZMOR_GATE, zizmor_shell),
+        Command(1, ACTIONLINT_GATE, actionlint_shell),
+        Command(2, DRIFT_GATE, "python scripts/check_template_drift.py"),
+        Command(3, DELIBERATE_BREAK_GATE, None),
+    ]

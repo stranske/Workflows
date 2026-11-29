@@ -16,6 +16,14 @@ import tomllib
 import venv
 from pathlib import Path
 
+if __package__:
+    from . import shell_gate_aliases
+else:
+    _repo_root = Path(__file__).resolve().parents[2]
+    if str(_repo_root) not in sys.path:
+        sys.path.insert(0, str(_repo_root))
+    from scripts.runner_lib import shell_gate_aliases
+
 # `node --test` is how Workflows' own JS suites are named (10 of 25 gate commands in the source
 # issues of keepalive PRs merged 10-28..11-11), and `python3 -m pytest` 8 more; both were
 # silently dropped, so those rounds printed "0/0" and checked nothing. A bare node id is still
@@ -119,13 +127,25 @@ def _scan_acceptance(markdown: str, item: re.Pattern[str]) -> tuple[list[Command
         if not active_checkbox:
             continue
         candidates = [line.strip()] if fence else re.findall(r"(?<!`)`([^`\n]+)`(?!`)", line)
+        criterion_commands_before = len(commands)
         for candidate in candidates:
             pinned = PINNED_INTERPRETER_PYTEST.match(candidate)
             original_command = candidate if pinned else None
             if pinned:
                 candidate = "python3 -m pytest" + candidate[pinned.end() :]
+            aliased = shell_gate_aliases.resolve_shell_gate(candidate)
+            if aliased:
+                if original_command is None:
+                    original_command = candidate
+                candidate = aliased
             if COMMAND_PREFIX.match(candidate):
                 command = Command(criterion, candidate, original_command)
+                if command not in commands:
+                    commands.append(command)
+        if len(commands) == criterion_commands_before and not fence:
+            prose_gate = shell_gate_aliases.resolve_checkbox_prose(line)
+            if prose_gate and COMMAND_PREFIX.match(prose_gate):
+                command = Command(criterion, prose_gate, None)
                 if command not in commands:
                     commands.append(command)
     return commands, saw_item
