@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import yaml
@@ -14,6 +15,30 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
 ZIZMOR_CONFIG = ROOT / ".github/zizmor.yml"
+INSTALLATION_GRANTS_PATH = ROOT / "config/workflows_app_installation_permissions.json"
+
+PermissionLevel = Literal["read", "write"]
+
+
+def _permission_rank(level: str) -> int:
+    return 0 if level == "read" else 1
+
+
+def _mint_app_family(step: dict) -> str:
+    with_inputs = step.get("with", {})
+    client = str(with_inputs.get("client-id", ""))
+    legacy_app = str(with_inputs.get("app-id", ""))
+    if "WORKFLOWS_APP" in client or "workflows_app" in client:
+        return "WORKFLOWS_APP"
+    if legacy_app or "gh_app" in client:
+        return "GH_APP"
+    return "GH_APP" if "gh_app" in json.dumps(with_inputs) else "WORKFLOWS_APP"
+
+
+def _github_permission_key(permission_input: str) -> str:
+    scope = permission_input.removeprefix("permission-").replace("-", "_")
+    return scope
+
 
 # zizmor/github-app error sites on main@57c3fbc (Health 51 category `zizmor`).
 ISSUE_SCOPE_REUSABLES = (
@@ -166,6 +191,35 @@ def test_zizmor_reports_zero_reusable_github_app_errors_offline() -> None:
         )
     ]
     assert not errors, json.dumps(errors[:3], indent=2)
+
+
+def test_issue_scope_mint_permissions_fit_documented_installation_grants() -> None:
+    """Mint steps must only request scopes the org installation actually grants."""
+    grants = json.loads(INSTALLATION_GRANTS_PATH.read_text(encoding="utf-8"))
+    for workflow_name in ISSUE_SCOPE_REUSABLES:
+        path = WORKFLOWS / workflow_name
+        for job_id, step_id, step in _iter_mint_steps(path):
+            family = _mint_app_family(step)
+            installation = grants[family]["permissions"]
+            for key, requested in step.get("with", {}).items():
+                if not key.startswith("permission-"):
+                    continue
+                scope = _github_permission_key(key)
+                granted = installation.get(scope)
+                assert granted is not None, (
+                    f"{workflow_name} job {job_id} step {step_id}: {family} installation "
+                    f"does not grant {scope!r} (requested {requested}); document in "
+                    f"{INSTALLATION_GRANTS_PATH.name} or drop the permission-* input"
+                )
+                assert _permission_rank(requested) <= _permission_rank(granted), (
+                    f"{workflow_name} job {job_id} step {step_id}: requested {scope}={requested} "
+                    f"but {family} installation only grants {granted}"
+                )
+
+
+def test_workflows_app_installation_excludes_commit_statuses() -> None:
+    grants = json.loads(INSTALLATION_GRANTS_PATH.read_text(encoding="utf-8"))
+    assert "statuses" not in grants["WORKFLOWS_APP"]["permissions"]
 
 
 def test_consumer_pr_context_template_matches_source_mint_scopes() -> None:

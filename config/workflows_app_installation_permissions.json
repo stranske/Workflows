@@ -1,0 +1,22 @@
+{
+  "WORKFLOWS_APP": {
+    "_source": "Owner Workflows GitHub App org installation grants (stranske). Commit statuses are intentionally absent — measured 403 on statuses API 2026-08-23; see .github/scripts/token_load_balancer.js.",
+    "permissions": {
+      "actions": "write",
+      "checks": "read",
+      "contents": "write",
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "write",
+      "workflows": "write"
+    }
+  },
+  "GH_APP": {
+    "_source": "Consumer-configured bot GitHub App (gh_app_* secrets) used by reusable-bot-comment-handler; typical fleet install.",
+    "permissions": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "write"
+    }
+  }
+}
