@@ -71,9 +71,7 @@ def _consumer_excessive_permissions_count(zizmor: Path) -> int:
         for result in payload["runs"][0]["results"]
         if result.get("ruleId") == "zizmor/excessive-permissions"
         and result.get("level") == "error"
-        and pattern.search(
-            result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
-        )
+        and pattern.search(result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"])
     )
 
 
@@ -157,14 +155,12 @@ def test_issue_5557_acceptance_names_pytest_gates() -> None:
     """Keepalive can run the zizmor/actionlint acceptance gates via pytest node ids."""
     from scripts.runner_lib.acceptance_gate import extract_commands
 
-    acceptance = textwrap.dedent(
-        """
+    acceptance = textwrap.dedent("""
         ## Acceptance Criteria
         - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_zizmor_consumer_template_excessive_permissions_count_is_zero`
         - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_zizmor_deliberate_break_pre_fix_agents_80_raises_count`
         - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_changed_consumer_workflows_actionlint_clean`
-        """
-    )
+        """)
     commands = [command.command for command in extract_commands(acceptance)]
     assert commands == [
         "pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::"
