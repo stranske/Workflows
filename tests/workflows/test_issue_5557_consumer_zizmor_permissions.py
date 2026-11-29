@@ -16,6 +16,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts.runner_lib.zizmor_code_scanning_alerts import (
+    consumer_template_open_alert_count,
+    github_cli_token,
+)
 from scripts.runner_lib.zizmor_consumer_scan import (
     consumer_excessive_permissions_count,
     zizmor_argv,
@@ -145,6 +149,42 @@ def test_zizmor_deliberate_break_pre_fix_agents_80_raises_count(
     )
     assert broken >= 1, f"expected deliberate-break count >= 1, got {broken}"
     assert consumer_excessive_permissions_count(zizmor_cli) == 0
+
+
+def _git_default_branch() -> str:
+    branch = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    return branch
+
+
+def _post_merge_gate_ready() -> tuple[bool, str]:
+    head_ref = os.environ.get("GITHUB_HEAD_REF", "").strip()
+    if head_ref and head_ref != "main":
+        return False, f"PR branch {head_ref!r} (defer until merge to main and Health 51 re-scan)"
+    ref_name = os.environ.get("GITHUB_REF_NAME", "").strip()
+    if ref_name and ref_name != "main":
+        return False, f"ref {ref_name!r} is not main"
+    branch = _git_default_branch()
+    if branch != "main":
+        return False, f"checked out branch {branch!r} is not main"
+    return True, ""
+
+
+def test_post_merge_consumer_template_zizmor_code_scanning_alerts_zero() -> None:
+    """A5: after merge + Health 51, open consumer-template excessive-permissions alerts are zero."""
+    ready, reason = _post_merge_gate_ready()
+    if not ready:
+        pytest.skip(f"post-merge owner record: {reason}")
+    if not shutil.which("gh"):
+        pytest.skip("gh CLI not installed")
+    if not github_cli_token():
+        pytest.skip("GH_TOKEN or GITHUB_TOKEN required for code-scanning API query")
+    assert consumer_template_open_alert_count() == 0
 
 
 def test_health_74_template_drift_exits_zero() -> None:

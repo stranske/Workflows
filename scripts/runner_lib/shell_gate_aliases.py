@@ -20,6 +20,11 @@ TEMPLATE_DRIFT = re.compile(
     r"^python scripts/(?:check_template_drift|consumer_sync/check_template_drift)\.py\b"
 )
 DELIBERATE_BREAK_CHECKBOX = re.compile(r"Deliberate-break verification", re.IGNORECASE)
+POST_MERGE_CODE_SCANNING = re.compile(
+    r"^gh api --paginate\b.*code-scanning/alerts.*templates/consumer-repo/",
+    re.DOTALL,
+)
+POST_MERGE_CHECKBOX = re.compile(r"Post-merge owner record", re.IGNORECASE)
 
 
 def resolve_shell_gate(candidate: str) -> str | None:
@@ -34,6 +39,11 @@ def resolve_shell_gate(candidate: str) -> str | None:
         return f"pytest {_ISSUE_5557}::test_changed_consumer_workflows_actionlint_clean"
     if TEMPLATE_DRIFT.match(normalized):
         return f"pytest {_ISSUE_5557}::test_health_74_template_drift_exits_zero"
+    if POST_MERGE_CODE_SCANNING.search(normalized):
+        return (
+            f"pytest {_ISSUE_5557}::"
+            "test_post_merge_consumer_template_zizmor_code_scanning_alerts_zero"
+        )
     return None
 
 
@@ -42,5 +52,10 @@ def resolve_checkbox_prose(checkbox_text: str) -> str | None:
     if DELIBERATE_BREAK_CHECKBOX.search(checkbox_text):
         return (
             f"pytest {_ISSUE_5557}::" "test_zizmor_deliberate_break_pre_fix_agents_80_raises_count"
+        )
+    if POST_MERGE_CHECKBOX.search(checkbox_text):
+        return (
+            f"pytest {_ISSUE_5557}::"
+            "test_post_merge_consumer_template_zizmor_code_scanning_alerts_zero"
         )
     return None

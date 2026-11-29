@@ -16,7 +16,7 @@ ISSUE_5557_ACCEPTANCE_CRITERIA = """
 - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_changed_consumer_workflows_actionlint_clean` passes.
 - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_health_74_template_drift_exits_zero` passes.
 - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_zizmor_deliberate_break_pre_fix_agents_80_raises_count` passes.
-- [ ] Post-merge owner record (after Health 51 re-scan): open error-level `zizmor/excessive-permissions` alerts under `templates/consumer-repo/` are `0` (tracked in `#3218`).
+- [ ] Post-merge owner record (after Health 51 re-scan): `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_post_merge_consumer_template_zizmor_code_scanning_alerts_zero` passes (tracked in `#3218`).
 """
 
 ZIZMOR_GATE = (
@@ -35,6 +35,10 @@ DELIBERATE_BREAK_GATE = (
     "pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::"
     "test_zizmor_deliberate_break_pre_fix_agents_80_raises_count"
 )
+POST_MERGE_GATE = (
+    "pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::"
+    "test_post_merge_consumer_template_zizmor_code_scanning_alerts_zero"
+)
 
 
 def test_issue_5557_acceptance_exposes_pytest_gates() -> None:
@@ -43,6 +47,7 @@ def test_issue_5557_acceptance_exposes_pytest_gates() -> None:
         Command(1, ACTIONLINT_GATE),
         Command(2, DRIFT_GATE),
         Command(3, DELIBERATE_BREAK_GATE),
+        Command(4, POST_MERGE_GATE),
     ]
 
 
@@ -66,6 +71,17 @@ def test_issue_5557_shell_acceptance_aliases_to_pytest_gates() -> None:
     actionlint_shell = (
         "actionlint .github/workflows/*.yml templates/consumer-repo/.github/workflows/*.yml"
     )
+    post_merge_shell = (
+        'gh api --paginate "repos/stranske/Workflows/code-scanning/alerts?tool_name=zizmor'
+        '&state=open&per_page=100" --jq '
+        '\'.[]|select(.rule.id=="zizmor/excessive-permissions" and .rule.severity=="error" and '
+        '(.most_recent_instance.location.path|test("^templates/consumer-repo/")))|.number\' | wc -l'
+    )
+    post_merge_criteria = f"""
+## Acceptance Criteria
+- [ ] Post-merge owner record: `{post_merge_shell}` prints `0`.
+"""
+    assert extract_commands(post_merge_criteria) == [Command(0, POST_MERGE_GATE, post_merge_shell)]
     assert extract_commands(ISSUE_5557_SHELL_ACCEPTANCE) == [
         Command(0, ZIZMOR_GATE, zizmor_shell),
         Command(1, ACTIONLINT_GATE, actionlint_shell),
