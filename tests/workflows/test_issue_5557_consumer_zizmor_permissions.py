@@ -77,6 +77,14 @@ def _build_deliberate_break_agents_80(source_text: str) -> str:
     return with_inherited_job
 
 
+def _zizmor_subprocess_env() -> dict[str, str]:
+    """Drop empty GitHub token vars so zizmor does not reject '' (Actions runners set these)."""
+    env = {key: value for key, value in os.environ.items() if value != ""}
+    env.pop("GH_TOKEN", None)
+    env.pop("GITHUB_TOKEN", None)
+    return env
+
+
 def _consumer_excessive_permissions_count(
     zizmor: Path,
     *,
@@ -96,7 +104,7 @@ def _consumer_excessive_permissions_count(
         capture_output=True,
         text=True,
         check=True,
-        env={**os.environ, "GH_TOKEN": os.environ.get("GH_TOKEN", "")},
+        env=_zizmor_subprocess_env(),
     )
     payload = json.loads(sarif.stdout)
     pattern = re.compile(r"^templates/consumer-repo/")
@@ -171,15 +179,16 @@ def test_zizmor_deliberate_break_pre_fix_agents_80_raises_count(
 
 
 def test_changed_consumer_workflows_actionlint_clean() -> None:
-    """A2: touched workflows pass bare actionlint and fleet workflows pass allowlisted actionlint."""
+    """A2: scoped workflows pass Health-42 allowlisted actionlint (models is a known false positive)."""
     actionlint = shutil.which("actionlint")
     if not actionlint:
         pytest.skip("actionlint not installed")
     touched_targets = [str(TEMPLATE_WORKFLOWS / name) for name in TARGET_WORKFLOWS] + [
         str(ROOT_WORKFLOWS / name) for name in ROOT_COUNTERPART_WORKFLOWS
     ]
+    extra_args = _actionlint_extra_args()
     subprocess.run(
-        [actionlint, "-no-color", "-oneline", *touched_targets],
+        [actionlint, *extra_args, "-no-color", "-oneline", *touched_targets],
         cwd=ROOT,
         check=True,
     )
@@ -189,7 +198,7 @@ def test_changed_consumer_workflows_actionlint_clean() -> None:
         for path in directory.glob("*.yml")
     )
     subprocess.run(
-        [actionlint, *_actionlint_extra_args(), "-no-color", "-oneline", *fleet_targets],
+        [actionlint, *extra_args, "-no-color", "-oneline", *fleet_targets],
         cwd=ROOT,
         check=True,
     )

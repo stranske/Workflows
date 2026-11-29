@@ -20,6 +20,9 @@ SC2086:info:.github/workflows/.+: Double quote to prevent globbing and word spli
 # misspelling of nearby PYTEST_* names inside the embedded pytest step script.
 SC2153:info:.+: Possible misspelling: PYTEST_WORKERS may not be assigned
 
+# GitHub Actions env: job-level env injects BASE_REF; shellcheck flags it vs base_ref.
+SC2153:info:.+: Possible misspelling: BASE_REF may not be assigned
+
 constant expression "false" in condition
 
 # GitHub supports concurrency.queue (single|max); actionlint 1.7.3/1.7.11 predate it.
