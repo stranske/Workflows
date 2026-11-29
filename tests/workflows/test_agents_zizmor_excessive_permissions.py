@@ -166,6 +166,25 @@ def test_deliberate_break_workflow_level_write_detected_by_static_guard() -> Non
     assert elevated == {"contents": "write"}
 
 
+def _broken_autofix_loop_with_workflow_contents_write() -> str:
+    """Mirror acceptance deliberate-break: restore contents: write at workflow level."""
+    source = (ROOT / ".github/workflows/agents-autofix-loop.yml").read_text(encoding="utf-8")
+    return source.replace(
+        "permissions:\n  contents: read\n",
+        "permissions:\n  contents: write\n  pull-requests: write\n  actions: write\n",
+        1,
+    )
+
+
+def test_deliberate_break_autofix_loop_workflow_level_write_shape() -> None:
+    """Acceptance cites agents-autofix-loop.yml:21; broken YAML must restore workflow writes."""
+    data = yaml.safe_load(_broken_autofix_loop_with_workflow_contents_write())
+    perms = data["permissions"]
+    assert perms["contents"] == "write"
+    assert perms["pull-requests"] == "write"
+    assert perms["actions"] == "write"
+
+
 @pytest.mark.slow
 def test_deliberate_break_workflow_level_write_detected_by_zizmor() -> None:
     """Acceptance deliberate-break: workflow-level writes on agents-* must surface in SARIF."""
