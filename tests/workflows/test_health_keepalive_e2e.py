@@ -59,6 +59,17 @@ def test_select_mode(tmp_path, labels, mode):
     assert (tmp_path / "output").read_text() == f"mode={mode}\n"
 
 
+def test_workflow_default_is_read_only_and_codex_ping_grants_callee_scopes():
+    """#5556: codex-ping uses job-level scopes; orchestration jobs inherit read-only default."""
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    assert workflow["permissions"] == {"contents": "read"}
+    callee_perms = yaml.safe_load(RUNNER.read_text())["jobs"]["codex"]["permissions"]
+    caller_perms = workflow["jobs"]["codex-ping-run"]["permissions"]
+    assert caller_perms == callee_perms
+    for scope, access in callee_perms.items():
+        assert caller_perms[scope] == access
+
+
 def test_ping_receipt_wiring():
     health_jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
     call = health_jobs["codex-ping-run"]
