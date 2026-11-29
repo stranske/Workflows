@@ -470,11 +470,13 @@ jobs:
           fi
 
       - name: Post summary
+        env:
+          LOOKBACK_DAYS: ${{ inputs.lookback_days || 30 }}
         run: |
           {
             echo "## Workflow Audit Complete"
             echo ""
-            echo "**Period:** Last ${{ inputs.lookback_days || 30 }} days"
+            echo "**Period:** Last $LOOKBACK_DAYS days"
             echo ""
             echo "| Metric | Value |"
             echo "|--------|-------|"

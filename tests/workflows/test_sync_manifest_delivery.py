@@ -35,6 +35,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from scripts.list_registered_consumer_repos import extract_repos
+from scripts.select_consumer_sync_phase import select_phase
+from scripts.sync_manifest_compiler import compile_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
@@ -767,3 +770,49 @@ def test_retired_capability_helper_is_removed_with_its_composer() -> None:
         manifest, COPY_SYNCED_SECTIONS
     )
     assert (REPO_ROOT / ".github/scripts/capability_bundle.js").is_file()
+
+
+TREND_TESTED_REMOVAL_SKIP_TARGETS = {
+    ".github/scripts/checkout_source.js": "checkout_source.test.js",
+    ".github/scripts/agents_belt_scan.js": "agents-belt-scan.test.js",
+    ".github/scripts/agents_pr_meta_keepalive.js": "agents-pr-meta-keepalive.test.js",
+    ".github/scripts/keepalive_worker_gate.js": "keepalive-worker-gate.test.js",
+}
+
+
+def test_trend_tested_helpers_skip_removal_while_other_consumers_retire_them() -> None:
+    """Regression for Workflows#5527 / Trend_Model_Project#6265:
+    Trend_Model_Project retains receiver-owned `.github/scripts/__tests__` suites
+    that require these four helpers at file scope. Each helper must stay out of
+    copy-synced sections, remain in `removals:` for other consumers, and skip
+    `stranske/Trend_Model_Project` with an explicit test-suite citation."""
+    manifest = _load_manifest()
+    copy_sources = _sources_in_sections(manifest, COPY_SYNCED_SECTIONS)
+    removals = [entry for entry in (manifest.get("removals") or []) if isinstance(entry, dict)]
+
+    for target, suite_name in TREND_TESTED_REMOVAL_SKIP_TARGETS.items():
+        assert target not in copy_sources, f"{target} must not be copy-synced"
+        matching = [entry for entry in removals if entry.get("target") == target]
+        assert len(matching) == 1, f"expected exactly one removal entry for {target}"
+        reasons = _skip_repo_reasons(matching[0])
+        assert "stranske/Trend_Model_Project" in reasons, (
+            f"{target}: stranske/Trend_Model_Project missing from removal skip_repos "
+            f"(breaks {suite_name} with MODULE_NOT_FOUND; Workflows#5527)"
+        )
+        assert suite_name in reasons["stranske/Trend_Model_Project"]
+
+    compiled = compile_manifest(MANIFEST_PATH, repo_root=REPO_ROOT).to_plan()
+    registered = extract_repos(SYNC_WORKFLOW_PATH, require_block=True)
+    canaries = json.loads(
+        (REPO_ROOT / "config" / "consumer_sync_canaries.json").read_text(encoding="utf-8")
+    )["canaries"]
+    preview = select_phase(
+        compiled,
+        phase="preview",
+        registered_repos=registered,
+        canaries=canaries,
+    )
+    for row in preview["prospective_diffs"]:
+        affected = set(row["affected_paths"])
+        for target in TREND_TESTED_REMOVAL_SKIP_TARGETS:
+            assert (target in affected) == (row["repo"] != "stranske/Trend_Model_Project")

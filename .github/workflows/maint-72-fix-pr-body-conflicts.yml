@@ -101,6 +101,8 @@ jobs:
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: stranske
           repositories: ${{ steps.repo-info.outputs.repo_name }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Checkout retry helpers
         uses: actions/checkout@v7

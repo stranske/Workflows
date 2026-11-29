@@ -124,7 +124,7 @@ const TOKEN_SPECIALIZATIONS = {
     description: 'General-purpose GitHub App for workflow operations',
   },
   KEEPALIVE_APP: {
-    primaryTasks: ['keepalive-loop'],
+    primaryTasks: ['keepalive-loop', 'keepalive-label-check', 'keepalive-productivity'],
     exclusive: true,
     description: 'Dedicated App for keepalive - isolated rate limit pool',
   },
@@ -755,12 +755,25 @@ async function getOptimalToken({ github, core, capabilities = [], preferredType 
     await refreshAllRateLimits({ github, core });
   }
   
+  // Normalize capabilities up front so exclusive task selection enforces them too.
+  const normalizedCapabilities = normalizeCapabilities(capabilities);
+  const tokenHasCapabilities = (tokenInfo) =>
+    normalizedCapabilities.every(cap =>
+      Array.isArray(tokenInfo?.capabilities) && tokenInfo.capabilities.includes(cap)
+    );
+
   // If a specific task is requested, first check for exclusive tokens
   if (task) {
     for (const [id, spec] of Object.entries(TOKEN_SPECIALIZATIONS)) {
       if (spec.exclusive && spec.primaryTasks.includes(task) && !excludeSources.includes(id)) {
         const tokenInfo = tokenRegistry.tokens.get(id);
         const budget = rateResource === 'graphql' ? tokenInfo?.graphqlRateLimit : tokenInfo?.rateLimit;
+        if (tokenInfo && !tokenHasCapabilities(tokenInfo)) {
+          core?.debug?.(
+            `Skipping exclusive token ${id} for task '${task}': missing required capabilities`
+          );
+          continue;
+        }
         if (tokenInfo && !tokenInfo.rateLimit?.invalidAuth && (budget?.remaining ?? 0) >= minRemaining) {
           core?.info?.(`Using exclusive token ${id} for task '${task}'`);
           let token = tokenInfo.token;
@@ -794,7 +807,6 @@ async function getOptimalToken({ github, core, capabilities = [], preferredType 
   }
   
   // Filter tokens by capability
-  const normalizedCapabilities = normalizeCapabilities(capabilities);
   const candidates = [];
   
   for (const [id, tokenInfo] of tokenRegistry.tokens) {
@@ -812,9 +824,7 @@ async function getOptimalToken({ github, core, capabilities = [], preferredType 
     }
 
     // Check capabilities
-    const hasCapabilities = normalizedCapabilities.every(cap => 
-      tokenInfo.capabilities.includes(cap)
-    );
+    const hasCapabilities = tokenHasCapabilities(tokenInfo);
     
     if (!hasCapabilities) {
       continue;

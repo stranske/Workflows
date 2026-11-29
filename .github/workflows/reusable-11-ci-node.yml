@@ -223,9 +223,10 @@ jobs:
       - name: Install dependencies
         env:
           NODE_AUTH_TOKEN: ${{ secrets.npm-token || '' }}
+          PACKAGE_MANAGER: ${{ inputs['package-manager'] }}
         run: |
           set -euo pipefail
-          pm="${{ inputs['package-manager'] }}"
+          pm="$PACKAGE_MANAGER"
           case "${pm}" in
             npm)
               npm ci --ignore-scripts

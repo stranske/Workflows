@@ -283,10 +283,7 @@ on:
       - 'tests/workflows/test_subscription_llm_pinned_cli_canary.py'
 
 permissions:
-  contents: write
-  pull-requests: write
-  actions: write
-  models: read
+  contents: read
 
 concurrency:
   group: codex-${{ inputs.mode }}-${{ inputs.pr_number || github.ref }}
@@ -296,6 +293,11 @@ jobs:
   codex:
     name: Codex (${{ inputs.mode }})
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     environment: ${{ inputs.environment }}
     timeout-minutes: ${{ inputs.max_runtime_minutes }}
     if: ${{ !inputs.skip && inputs.prompt_file != '' }}
@@ -1871,6 +1873,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           PR_NUMBER: ${{ inputs.pr_number }}
           PR_REF: ${{ inputs.pr_ref }}
+          REF_NAME: ${{ github.ref_name }}
           PUSH_ALLOWED: ${{ steps.run_base.outputs.push_allowed }}
           PUSH_TOKEN: ${{ steps.run_base.outputs.push_token }}
           PUSH_CODEX_BRANCH: ${{ steps.branch_publisher.outputs.shell }}
@@ -1909,7 +1912,7 @@ jobs:
           fi
 
           # Determine the target branch
-          TARGET_REF="${PR_REF:-${{ github.ref_name }}}"
+          TARGET_REF="${PR_REF:-$REF_NAME}"
           # Strip refs/heads/ prefix if present
           TARGET_BRANCH="${TARGET_REF#refs/heads/}"
           echo "Target branch: ${TARGET_BRANCH}"
@@ -2466,6 +2469,8 @@ jobs:
   codex-pinned-canary:
     name: Pinned Codex CLI Canary
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     if: ${{ inputs.prompt_file == '' && github.repository == 'stranske/Workflows' }}
     steps:
       - name: Checkout repository
