@@ -135,6 +135,8 @@ jobs:
           client-id: ${{ secrets.WORKFLOWS_APP_CLIENT_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
 
       - name: Mint GitHub App Token (legacy App ID)
         id: app_token_legacy
@@ -145,6 +147,8 @@ jobs:
           app-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
 
       - name: Checkout retry helpers
         if: steps.eligibility.outputs.should-run == 'true'
@@ -547,6 +551,9 @@ jobs:
           client-id: ${{ secrets.WORKFLOWS_APP_CLIENT_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-issues: write
 
       - name: Mint GitHub App Token (legacy App ID)
         id: app_token_legacy
@@ -557,6 +564,9 @@ jobs:
           app-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-issues: write
 
       # Checkout retry helpers with the best token available.
       - name: Checkout retry helpers
