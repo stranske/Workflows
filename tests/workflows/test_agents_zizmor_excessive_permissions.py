@@ -1,0 +1,137 @@
+"""Guard agents-* workflows against workflow-level zizmor/excessive-permissions regressions (#5555)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+ZIZMOR_CONFIG = ROOT / ".github/zizmor.yml"
+SCAN_ROOTS = (
+    ROOT / ".github/workflows",
+    ROOT / "templates/consumer-repo/.github/workflows",
+    ROOT / "templates/integration-repo/.github/workflows",
+)
+
+AGENTS_WRITE_SCOPES = frozenset({"contents", "pull-requests", "issues", "actions"})
+
+TARGET_WORKFLOWS = (
+    ".github/workflows/agents-autofix-loop.yml",
+    ".github/workflows/agents-bot-comment-handler.yml",
+    ".github/workflows/agents-keepalive-loop-reporter.yml",
+    ".github/workflows/agents-keepalive-loop.yml",
+    ".github/workflows/agents-pr-meta-v4.yml",
+    ".github/workflows/agents-verify-to-new-pr.yml",
+    "templates/consumer-repo/.github/workflows/agents-keepalive-loop-reporter.yml",
+    "templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml",
+)
+
+
+def _workflow_permissions(path: str) -> dict:
+    data = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    perms = data.get("permissions")
+    if perms is None:
+        return {}
+    if isinstance(perms, str):
+        if perms == "write-all":
+            return {
+                "contents": "write",
+                "issues": "write",
+                "pull-requests": "write",
+                "actions": "write",
+            }
+        return {}
+    assert isinstance(perms, dict), f"{path}: permissions must be a mapping or Actions shorthand"
+    return perms
+
+
+@pytest.mark.parametrize("path", TARGET_WORKFLOWS)
+def test_workflow_level_permissions_exclude_write_scopes(path: str) -> None:
+    """Write scopes belong on jobs that perform token writes, not the workflow default."""
+    perms = _workflow_permissions(path)
+    elevated = {
+        scope: level
+        for scope, level in perms.items()
+        if scope in AGENTS_WRITE_SCOPES and str(level).lower() != "read"
+    }
+    assert not elevated, f"{path}: workflow-level permissions must not grant write: {elevated}"
+
+
+def _excessive_permissions_errors(sarif: dict) -> list[dict]:
+    results = sarif["runs"][0].get("results") or []
+    return [
+        row
+        for row in results
+        if row.get("ruleId") == "zizmor/excessive-permissions"
+        and row.get("level") == "error"
+        and row.get("locations")
+    ]
+
+
+def _zizmor_agents_excessive_permissions_count(sarif: dict) -> int:
+    return len(
+        [
+            row
+            for row in _excessive_permissions_errors(sarif)
+            if row["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].startswith(
+                ".github/workflows/agents-"
+            )
+        ]
+    )
+
+
+def _run_zizmor_sarif() -> dict:
+    binary = shutil.which("zizmor")
+    if not binary:
+        pytest.skip("zizmor is not installed on PATH")
+
+    env = {key: value for key, value in os.environ.items() if key != "GITHUB_TOKEN"}
+    env["GH_TOKEN"] = "offline-dummy"
+    command = [
+        binary,
+        "--offline",
+        "--config",
+        str(ZIZMOR_CONFIG),
+        "--format",
+        "sarif",
+        *[str(path) for path in SCAN_ROOTS],
+    ]
+    completed = subprocess.run(
+        command,
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    return json.loads(completed.stdout)
+
+
+@pytest.mark.slow
+def test_zizmor_reports_no_agents_workflow_level_excessive_permissions() -> None:
+    """Acceptance gate: error-level excessive-permissions on agents-* workflow YAML is zero."""
+    sarif = _run_zizmor_sarif()
+    assert _zizmor_agents_excessive_permissions_count(sarif) == 0
+
+
+def test_deliberate_break_workflow_level_write_detected_by_static_guard() -> None:
+    """Re-introducing workflow-level write scopes must fail the static permissions guard."""
+    broken = {
+        "permissions": {
+            "contents": "write",
+            "pull-requests": "read",
+        }
+    }
+    elevated = {
+        scope: level
+        for scope, level in broken["permissions"].items()
+        if scope in AGENTS_WRITE_SCOPES and str(level).lower() != "read"
+    }
+    assert elevated == {"contents": "write"}
