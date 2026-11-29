@@ -14,6 +14,7 @@ from being merged in the first place.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -24,6 +25,9 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_DIRS = (
     ROOT / ".github" / "workflows",
     ROOT / "templates" / "consumer-repo" / ".github" / "workflows",
+    # Standalone workflow templates (ci-full.yml, cosmetic-repair.yml) are copied into
+    # repos as-is, so they carry the same pins (renovate.json manages this directory).
+    ROOT / "templates",
 )
 FIRST_PARTY_OWNERS = {"actions", "github"}
 OWN_REUSABLE_PREFIX = "stranske/Workflows/"
@@ -100,6 +104,17 @@ def test_the_scan_reads_real_workflows():
     ]
     assert any(ref.startswith("peter-evans/create-pull-request@") for ref in refs)
     assert any(ref.startswith("astral-sh/setup-uv@") for ref in refs)
+    assert any(ref.startswith("codecov/codecov-action@") for ref in refs)
+
+
+def test_renovate_updates_the_standalone_workflow_templates():
+    """A SHA pin only stays current if Renovate's github-actions manager reads the file."""
+    config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+    patterns = config["github-actions"]["managerFilePatterns"]
+    regexes = [re.compile(p.strip("/")) for p in patterns]
+    for name in ("templates/ci-full.yml", "templates/cosmetic-repair.yml"):
+        assert any(r.search(name) for r in regexes), name
+    assert not any(r.search("templates/consumer-repo/.github/renovate.json") for r in regexes)
 
 
 @pytest.mark.parametrize(

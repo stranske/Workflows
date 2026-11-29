@@ -4,6 +4,12 @@
   "extends": [
     "github>stranske/Workflows//renovate-presets/fleet"
   ],
+  "github-actions": {
+    "description": "Also read the standalone workflow templates (templates/ci-full.yml, templates/cosmetic-repair.yml): their third-party actions are SHA-pinned with a # vX.Y.Z comment, and the default github-actions file patterns only cover .github/workflows and action.yml. Additive to the defaults.",
+    "managerFilePatterns": [
+      "/^templates/[^/]+\\.ya?ml$/"
+    ]
+  },
   "packageRules": [
     {
       "description": "requirements.txt is a pip-compile source for requirements.lock; let the pip-compile manager own it to avoid duplicate PRs. Workflows-specific \u2014 consumer locks source pyproject.toml only, so this disable is NOT in the fleet preset.",
