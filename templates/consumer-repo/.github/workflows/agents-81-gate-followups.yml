@@ -2255,6 +2255,11 @@ jobs:
 
       - name: Add agent:needs-attention label and comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          APPENDIX: ${{ needs.prepare.outputs.appendix }}
+          ATTEMPTS: ${{ needs.prepare.outputs.attempts || 0 }}
+          MAX_ATTEMPTS: ${{ needs.prepare.outputs.max_attempts || 0 }}
         with:
           github-token: ${{ env.WRITE_TOKEN }}
           script: |
@@ -2265,15 +2270,15 @@ jobs:
               : { createTokenAwareRetry: async () => ({ withRetry: (fn) => fn(github) }) };
             const { withRetry } = await createTokenAwareRetry({ github, core });
 
-            const prNumber = Number('${{ needs.prepare.outputs.pr_number }}');
+            const prNumber = Number(process.env.PR_NUMBER);
             if (!prNumber) {
               core.info('No PR number available; skipping comment/label.');
               return;
             }
 
-            const appendix = `${{ toJSON(needs.prepare.outputs.appendix) }}`.replace(/^"|"$/g, '');
-            const attempts = ${{ needs.prepare.outputs.attempts || 0 }};
-            const maxAttempts = ${{ needs.prepare.outputs.max_attempts || 0 }};
+            const appendix = process.env.APPENDIX || '';
+            const attempts = Number(process.env.ATTEMPTS) || 0;
+            const maxAttempts = Number(process.env.MAX_ATTEMPTS) || 0;
 
             const { owner, repo } = context.repo;
 
@@ -2337,6 +2342,21 @@ jobs:
       - name: Collect metrics
         id: collect
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number || 0 }}
+          ATTEMPT_NUMBER: ${{ needs.prepare.outputs.attempts || 0 }}
+          ATTEMPT_LIMIT: ${{ needs.prepare.outputs.max_attempts || 0 }}
+          HEAD_SHA_BEFORE: ${{ needs.prepare.outputs.head_sha }}
+          GATE_CONCLUSION_BEFORE: ${{ needs.prepare.outputs.gate_conclusion }}
+          GATE_RUN_ID: ${{ needs.prepare.outputs.gate_run_id }}
+          TRIGGER_REASON: ${{ needs.prepare.outputs.trigger_reason || 'unknown' }}
+          TRIGGER_JOB: ${{ needs.prepare.outputs.trigger_job }}
+          TRIGGER_STEP: ${{ needs.prepare.outputs.trigger_step }}
+          STOP_REASON: ${{ needs.prepare.outputs.stop_reason }}
+          CODEX_AUTOFIX_RESULT: ${{ needs.autofix.result }}
+          CLAUDE_AUTOFIX_RESULT: ${{ needs.autofix-claude.result }}
+          CURSOR_AUTOFIX_RESULT: ${{ needs.autofix-cursor.result }}
+          MUSE_AUTOFIX_RESULT: ${{ needs.autofix-muse.result }}
         with:
           github-token: ${{ env.WRITE_TOKEN }}
           script: |
@@ -2365,24 +2385,24 @@ jobs:
                 }) };
             const { withRetry, paginateWithRetry } = await createTokenAwareRetry({ github, core });
 
-            const prNumber = Number('${{ needs.prepare.outputs.pr_number || 0 }}') || 0;
-            const attemptNumber = Number('${{ needs.prepare.outputs.attempts || 0 }}') || 0;
-            const attemptLimit = Number('${{ needs.prepare.outputs.max_attempts || 0 }}') || 0;
-            const headShaBefore = '${{ needs.prepare.outputs.head_sha }}';
+            const prNumber = Number(process.env.PR_NUMBER || 0) || 0;
+            const attemptNumber = Number(process.env.ATTEMPT_NUMBER || 0) || 0;
+            const attemptLimit = Number(process.env.ATTEMPT_LIMIT || 0) || 0;
+            const headShaBefore = process.env.HEAD_SHA_BEFORE || '';
             const gateConclusionBefore =
-              '${{ needs.prepare.outputs.gate_conclusion }}' ||
+              process.env.GATE_CONCLUSION_BEFORE ||
               (context.payload.workflow_run?.conclusion || '');
             const gateRunId =
-              '${{ needs.prepare.outputs.gate_run_id }}' ||
+              process.env.GATE_RUN_ID ||
               String(context.payload.workflow_run?.id || '');
-            const triggerReason = '${{ needs.prepare.outputs.trigger_reason || 'unknown' }}';
-            const triggerJob = '${{ needs.prepare.outputs.trigger_job }}';
-            const triggerStep = '${{ needs.prepare.outputs.trigger_step }}';
-            const stopReason = '${{ needs.prepare.outputs.stop_reason }}';
-            const codexAutofixResult = '${{ needs.autofix.result }}';
-            const claudeAutofixResult = '${{ needs.autofix-claude.result }}';
-            const cursorAutofixResult = '${{ needs.autofix-cursor.result }}';
-            const museAutofixResult = '${{ needs.autofix-muse.result }}';
+            const triggerReason = process.env.TRIGGER_REASON || 'unknown';
+            const triggerJob = process.env.TRIGGER_JOB || '';
+            const triggerStep = process.env.TRIGGER_STEP || '';
+            const stopReason = process.env.STOP_REASON || '';
+            const codexAutofixResult = process.env.CODEX_AUTOFIX_RESULT || '';
+            const claudeAutofixResult = process.env.CLAUDE_AUTOFIX_RESULT || '';
+            const cursorAutofixResult = process.env.CURSOR_AUTOFIX_RESULT || '';
+            const museAutofixResult = process.env.MUSE_AUTOFIX_RESULT || '';
             const autofixResult =
               codexAutofixResult && codexAutofixResult !== 'skipped'
                 ? codexAutofixResult
