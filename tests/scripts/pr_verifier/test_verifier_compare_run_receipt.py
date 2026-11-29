@@ -9,7 +9,7 @@ import pytest
 import yaml
 from scripts.verifier import verifier_compare_run_receipt as receipt
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "tests/fixtures/verifier_compare_receipt"
 BASELINE_DIR = FIXTURES / "run-37400729553"
 BASELINE_TERMINAL = FIXTURES / "run-37400729553-terminal/verifier-terminal-disposition.ndjson"

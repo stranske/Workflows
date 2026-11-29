@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from scripts.langchain import pr_verifier
 
-from tests.scripts.test_pr_verifier_prompt_coverage import ACCEPTANCE_SENTINEL, _context
+from tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage import ACCEPTANCE_SENTINEL, _context
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 NODE = shutil.which("node")
 
 

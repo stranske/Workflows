@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from scripts.verifier.verifier_semantic_package_recovery import recover_package, sha
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "evidence/issue-3820/historical-all-arms-recovery-20261011"
 PLAN = ROOT / "evidence/issue-3820/resource-admission-20261011/original-resource-plan.json"
 

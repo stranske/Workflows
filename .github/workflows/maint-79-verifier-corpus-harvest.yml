@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 # The harvester's unit tests run in the standard python-ci suite
-# (tests/tools/test_harvest_verifier_corpus.py); this workflow only runs the
+# (tests/scripts/pr_verifier/test_harvest_verifier_corpus.py); this workflow only runs the
 # scheduled/dispatch harvest.
 jobs:
   harvest:

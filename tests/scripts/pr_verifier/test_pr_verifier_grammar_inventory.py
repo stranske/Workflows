@@ -5,7 +5,7 @@ from itertools import combinations, product
 from math import prod
 from pathlib import Path
 
-from tests.scripts import test_pr_verifier_delivery_destinations as delivery
+from tests.scripts.pr_verifier import test_pr_verifier_delivery_destinations as delivery
 
 ROOT = Path(__file__).resolve().parents[3]
 INVENTORY = ROOT / "docs/ci/verifier-grammar-inventory.json"
@@ -80,7 +80,9 @@ def test_integration_floor_split_preserves_distinct_outcomes_and_full_status_cha
     cover all BODY_CLAUSE_CASES channel sets, and parametrize over
     status/channel as declared.
     """
-    from tests.scripts.test_pr_verifier_delivery_destinations import BODY_CLAUSE_FLOOR_CASES
+    from tests.scripts.pr_verifier.test_pr_verifier_delivery_destinations import (
+        BODY_CLAUSE_FLOOR_CASES,
+    )
 
     entries = json.loads(INVENTORY.read_text(encoding="utf-8"))["functions"]
     split_entries = [entry for entry in entries if entry.get("integration_floor_split")]

@@ -5,7 +5,7 @@ from itertools import product
 
 import pytest
 
-from tests.scripts import test_pr_verifier_delivery_destinations as delivery
+from tests.scripts.pr_verifier import test_pr_verifier_delivery_destinations as delivery
 
 
 def _rows():

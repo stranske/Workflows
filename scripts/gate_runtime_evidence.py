@@ -23,9 +23,9 @@ from defusedxml.common import DefusedXmlException
 
 VERIFIER = "scripts/langchain/pr_verifier.py"
 SCOPED_FILES = (
-    "tests/scripts/test_pr_verifier_delivery_destinations.py",
-    "tests/scripts/test_pr_verifier_prompt_coverage.py",
-    "tests/scripts/test_pr_verifier_body_overall_integration.py",
+    "tests/scripts/pr_verifier/test_pr_verifier_delivery_destinations.py",
+    "tests/scripts/pr_verifier/test_pr_verifier_prompt_coverage.py",
+    "tests/scripts/pr_verifier/test_pr_verifier_body_overall_integration.py",
 )
 SCOPED_SUITES = tuple(path[:-3].replace("/", ".") for path in SCOPED_FILES)
 PYTEST_STEP = "Pytest (unit tests with coverage)"

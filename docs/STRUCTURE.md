@@ -69,7 +69,7 @@ git archive dc5da58d8a943dbc5900d3346c3706dcbb17ad5e \
 | [Docs index](README.md), [operator guides](ops), [archived workflows](archive/ARCHIVE_WORKFLOWS.md), [archived plans](archive/ARCHIVE_PLANS.md), [historical files](archive) | Current guides, operating procedures and the history of retired workflows and superseded plans. |
 | [Issue evidence](evidence) | Issue-specific acceptance records. The [historical deliberate-break index](archive/audits/DELIBERATE_BREAK_RECEIPTS.md) links the original mutation and recovery results. The [shebang-rejection acceptance test](../tests/scripts/test_shebang_rejection_acceptance_run.py) reads the saved issue 3743 receipts. |
 | [Reports](reports), [verification records](verification) | `docs/reports/` holds generated or audit reports, such as the cleanup tracker, workflow decisions and the CI budget. `docs/verification/` holds per-PR verification packets and the gzip text assets that the verifier captures (`docs/verification/**/*.{log,txt,xml}.gz`). |
-| [Recovery evidence](../evidence) | Inputs for reconstructing earlier results. The [verifier recovery test](../tests/scripts/test_verifier_semantic_package_recovery.py) reads the issue 3820 sources and compares the recovered obligations with the recorded contract. |
+| [Recovery evidence](../evidence) | Inputs for reconstructing earlier results. The [verifier recovery test](../tests/scripts/pr_verifier/test_verifier_semantic_package_recovery.py) reads the issue 3820 sources and compares the recovered obligations with the recorded contract. |
 | [Routing acceptance packet](#replay-routing-acceptance-evidence) | Offline recovery for the recorded routing-label result on issue 3988. |
 
 ## Directory index

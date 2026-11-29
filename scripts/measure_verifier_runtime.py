@@ -21,6 +21,8 @@ from xml.etree.ElementTree import ParseError
 
 BASELINE = "2f9eb2de718d1a561bce6fc0bff46fe8b9867905"
 CANDIDATE = "999ffe5fa00ac9c8ae8a807447f053277032b670"
+# Paths inside the immutable BASELINE/CANDIDATE arms (and Maint 88's pinned pair), where the
+# suites still sit at the tests/scripts/ root; they moved to tests/scripts/pr_verifier/ later.
 SUITES = (
     "tests/scripts/test_pr_verifier_delivery_destinations.py",
     "tests/scripts/test_pr_verifier_prompt_coverage.py",

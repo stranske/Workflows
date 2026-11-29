@@ -384,7 +384,10 @@ def test_source_coverage_floor_survives_workflow_aggregation(tmp_path, monkeypat
     if gap == "code":
         diff = None
     else:
-        from tests.scripts.test_pr_verifier_prompt_coverage import ACCEPTANCE_SENTINEL, _context
+        from tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage import (
+            ACCEPTANCE_SENTINEL,
+            _context,
+        )
 
         context, _ = _context(1, 1000, 500)
         context = context.replace(

@@ -669,7 +669,7 @@ suite six times. See [the profile contract](SELFTESTS.md) for ownership and over
 
 Workflows' own Gate passes `-n auto --dist load` through `pytest_args`.
 It also splits the suite across two parallel reusable calls: `python-ci` ignores
-the three verifier grammar suites (`tests/scripts/test_pr_verifier_delivery_destinations.py`,
+the three verifier grammar suites (`tests/scripts/pr_verifier/test_pr_verifier_delivery_destinations.py`,
 `test_pr_verifier_prompt_coverage.py`, `test_pr_verifier_body_overall_integration.py`)
 and `python-ci-grammar` runs exactly those files on both runtimes, with coverage off
 and the `grammar-` artifact prefix so the summary's `gate-*` merge never sees them.

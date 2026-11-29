@@ -1146,7 +1146,7 @@ review roles product-output destinations. A repeated capability verb after a
 recognized object and coordination starts its own bare/`to` complement under
 the same product subject; a new human subject or unknown predicate cannot inherit it.
 
-Regression gates: `python3 -m pytest tests/scripts/test_pr_verifier_prompt_coverage.py
+Regression gates: `python3 -m pytest tests/scripts/pr_verifier/test_pr_verifier_prompt_coverage.py
 tests/scripts/pr_verifier/test_pr_verifier_sync_manifest.py -q --no-cov` and
 `node --test .github/scripts/__tests__/agents-verifier-context.test.js`.
 The latter exercises real merge, squash, and rebase histories with a later base

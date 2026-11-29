@@ -125,7 +125,7 @@ def test_incomplete_coverage_does_not_relabel_real_finding(setup):
 
 
 def test_tiny_optional_budget_preserves_requirements_and_allows_real_review(setup, monkeypatch):
-    from tests.scripts.test_pr_verifier_prompt_coverage import _context
+    from tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage import _context
 
     context, _ = _context(1, 1000, 1000)
     monkeypatch.setenv("VERIFIER_CONTEXT_BUDGET_TOKENS", "1")

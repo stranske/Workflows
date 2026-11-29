@@ -130,7 +130,7 @@ def test_configured_native_client_compatibility(
 @pytest.mark.parametrize("profile", ["standard", "expanded"])
 @pytest.mark.parametrize("gap", ["code", "evidence"])
 def test_evidence_floor_is_unconditional(profile, gap, monkeypatch):
-    from tests.scripts.test_pr_verifier_prompt_coverage import _context
+    from tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage import _context
 
     context, _ = _context(1, 1000, 500, drop_diff=gap == "code")
     if gap == "evidence":

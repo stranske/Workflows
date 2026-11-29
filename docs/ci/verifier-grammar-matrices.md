@@ -104,7 +104,7 @@ not measured hosted timings; the broader task and runtime evidence remain open.
 Validate these changes with:
 
 ```sh
-pytest tests/scripts/pr_verifier/test_pr_verifier_grammar_inventory.py tests/scripts/pr_verifier/test_pr_verifier_relative_presence_groups.py tests/scripts/test_pr_verifier_delivery_destinations.py tests/scripts/test_pr_verifier_body_overall_integration.py -q -m "not slow"
+pytest tests/scripts/pr_verifier/test_pr_verifier_grammar_inventory.py tests/scripts/pr_verifier/test_pr_verifier_relative_presence_groups.py tests/scripts/pr_verifier/test_pr_verifier_delivery_destinations.py tests/scripts/pr_verifier/test_pr_verifier_body_overall_integration.py -q -m "not slow"
 ```
 
 ## PR #4456: body-clause classifier/floor split
@@ -258,8 +258,8 @@ absolute executable. Use identical interpreters, dependency versions, four worke
 loadgroup scheduling, coverage configuration and commands for both source heads:
 
 ```sh
-"$WF_PYTHON" -m pytest tests/scripts/test_pr_verifier_delivery_destinations.py tests/scripts/test_pr_verifier_prompt_coverage.py tests/scripts/test_pr_verifier_body_overall_integration.py -q -n 4 --dist loadgroup --cov --cov-config=pyproject.toml --cov-report=json:coverage.json --cov-report= --junitxml=pytest-junit.xml
-"$WF_PYTHON" -m pytest --collect-only -q tests/scripts/test_pr_verifier_delivery_destinations.py tests/scripts/test_pr_verifier_prompt_coverage.py tests/scripts/test_pr_verifier_body_overall_integration.py
+"$WF_PYTHON" -m pytest tests/scripts/pr_verifier/test_pr_verifier_delivery_destinations.py tests/scripts/pr_verifier/test_pr_verifier_prompt_coverage.py tests/scripts/pr_verifier/test_pr_verifier_body_overall_integration.py -q -n 4 --dist loadgroup --cov --cov-config=pyproject.toml --cov-report=json:coverage.json --cov-report= --junitxml=pytest-junit.xml
+"$WF_PYTHON" -m pytest --collect-only -q tests/scripts/pr_verifier/test_pr_verifier_delivery_destinations.py tests/scripts/pr_verifier/test_pr_verifier_prompt_coverage.py tests/scripts/pr_verifier/test_pr_verifier_body_overall_integration.py
 "$WF_PYTHON" -m pytest tests/workflows/test_ci_test_growth.py tests/workflows/test_reusable_ci_workflow.py -q
 ```
 
@@ -440,7 +440,7 @@ equivalence of deliberately removed parameter rows.
 Local checks before review:
 
 ```bash
-python -m pytest tests/scripts/test_measure_verifier_runtime.py tests/workflows/test_workflow_naming.py -q
+python -m pytest tests/scripts/pr_verifier/test_measure_verifier_runtime.py tests/workflows/test_workflow_naming.py -q
 python scripts/measure_verifier_runtime.py prepare --output /tmp/issue3904-prepared-unique
 ```
 

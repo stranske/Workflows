@@ -93,10 +93,13 @@ def _write_runtime(
             "reported": {
                 "timing_status": "KNOWN",
                 "dominant_functions_worker_seconds": [
-                    ["tests.scripts.test_pr_verifier_delivery_destinations::test_component", 12.5]
+                    [
+                        "tests.scripts.pr_verifier.test_pr_verifier_delivery_destinations::test_component",
+                        12.5,
+                    ]
                 ],
                 "dominant_suites_worker_seconds": [
-                    ["tests.scripts.test_pr_verifier_delivery_destinations", 40.0]
+                    ["tests.scripts.pr_verifier.test_pr_verifier_delivery_destinations", 40.0]
                 ],
             },
         },
@@ -181,13 +184,13 @@ def test_scoped_junit_ignores_other_suites(tmp_path: Path):
     path = tmp_path / "pytest-junit.xml"
     path.write_text(
         "<testsuite>"
-        '<testcase classname="tests.scripts.test_pr_verifier_prompt_coverage" name="t" time="2.5"/>'
-        '<testcase classname="tests.scripts.test_pr_verifier_prompt_coverage" name="u" time="bad"/>'
+        '<testcase classname="tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage" name="t" time="2.5"/>'
+        '<testcase classname="tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage" name="u" time="bad"/>'
         "</testsuite>",
         encoding="utf-8",
     )
     report = scoped_junit(path, _collection(0, 2, 0))
-    suite = report["suites"]["tests.scripts.test_pr_verifier_prompt_coverage"]
+    suite = report["suites"]["tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage"]
     assert suite["cases"] == 2
     assert suite["worker_seconds"] is None
     assert report["timing_known"] is False
