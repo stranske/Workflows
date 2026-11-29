@@ -9,7 +9,6 @@ const path = require('node:path');
 const {
   computeCapabilityBundleHash,
   loadCapabilityBundles,
-  renderCapabilityFragments,
   selectCapabilityBundles,
   validateCapabilityBundle,
 } = require('../capability_bundle');
@@ -158,7 +157,6 @@ test('nonmatching bundle reports rejection reason and applies no fragment', () =
 
   assert.deepEqual(selected.applied, []);
   assert.equal(selected.rejected[0].reason, 'repo');
-  assert.equal(renderCapabilityFragments(selected.applied), '');
 });
 
 test('keepalive metrics carry applied bundle metadata and rejection reasons', () => {

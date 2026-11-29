@@ -9,4 +9,4 @@ Required fields:
 - `owner`, `fragments`, `gates`, and `rollback`
 - optional `expires_at` and `playbooks`
 
-The content hash is `sha256:` over the canonical JSON payload excluding `content_hash`. Keepalive prompt composition reports applied bundle IDs/hashes and rejected reasons; keepalive metrics record the same evidence so downstream dashboards can distinguish "no bundle matched" from "bundle applied."
+The content hash is `sha256:` over the canonical JSON payload excluding `content_hash`. Keepalive metrics record applied bundle IDs/hashes and rejected reasons when a caller passes `capability_bundles_json`, so downstream dashboards can distinguish "no bundle matched" from "bundle applied." No workflow renders bundle fragments into a prompt: the keepalive prompt composer and its fragment renderer were retired (#5493 and the follow-up cleanup), and `.github/scripts/capability_bundle.js` keeps only validation, hashing, loading and selection.
