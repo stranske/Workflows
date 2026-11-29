@@ -217,7 +217,7 @@ test('fresh native attempt revalidation cannot substitute a different run ID', a
 });
 
 async function refreshThroughNativeFixture(t, f, sourceSha = 'a'.repeat(40)) {
-  const { readCanaryRefreshState } = require('../maint71_merge_sync_prs');
+  const { readCanaryRefreshState } = require('../consumer_sync/maint71_merge_sync_prs');
   const renderer = require('../consumer_sync/consumer_delivery_digest');
   const nativeContent = f.github.rest.repos.getContent;
   f.github.rest.repos.getCommit = async () => ({ data: { sha: sourceSha } });

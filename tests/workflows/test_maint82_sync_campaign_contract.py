@@ -125,7 +125,9 @@ def test_maint71_dispatches_machine_readable_handoffs_to_campaign():
     # Maint 71 externalized the merge executor into maint71_merge_sync_prs.js
     # (expression-size limit). Contract assertions must follow the executable.
     workflow = MERGE_WORKFLOW.read_text(encoding="utf-8")
-    executor = Path(".github/scripts/maint71_merge_sync_prs.js").read_text(encoding="utf-8")
+    executor = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text(
+        encoding="utf-8"
+    )
     assert "maint71_merge_sync_prs.js" in workflow
     assert "event_type: 'sync-dependabot-campaign'" in executor
     assert "delivery_handoff_records: report.handoff_records" in executor
@@ -135,7 +137,9 @@ def test_maint71_dispatches_machine_readable_handoffs_to_campaign():
 
 
 def test_maint71_handoffs_preserve_the_dispatch_immutable_binding():
-    executor = Path(".github/scripts/maint71_merge_sync_prs.js").read_text(encoding="utf-8")
+    executor = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text(
+        encoding="utf-8"
+    )
 
     assert "plan_id: deliveryRecord?.plan_id || expectedPlanId" in executor
     assert "plan_scope: metadata?.plan_scope || expectedPlanScope" in executor
@@ -144,7 +148,9 @@ def test_maint71_handoffs_preserve_the_dispatch_immutable_binding():
 
 
 def test_maint71_review_window_handoff_preserves_dispatch_immutable_binding():
-    executor = Path(".github/scripts/maint71_merge_sync_prs.js").read_text(encoding="utf-8")
+    executor = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text(
+        encoding="utf-8"
+    )
     pending_result = executor.rsplit("if (!reviewWindow.ready) {", 1)[1].split("continue;")[0]
 
     assert "status: 'review_window_pending'" in pending_result

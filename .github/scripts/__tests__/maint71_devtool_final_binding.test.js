@@ -4,9 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { independentVerificationDeliveryUnchanged: unchanged } = require('../maint71_merge_sync_prs');
+const { independentVerificationDeliveryUnchanged: unchanged } = require('../consumer_sync/maint71_merge_sync_prs');
 const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
-const { buildMarkdownSummary } = require('../sync_pr_merge_contract');
+const { buildMarkdownSummary } = require('../consumer_sync/sync_pr_merge_contract');
 
 const head = '39ab28414db3944adcb74f73daee66806921edfc';
 const record = {
@@ -58,7 +58,7 @@ test('each record binding change and expired/invalid lease fails closed at eithe
 });
 
 test('controller uses the same binding guard on REST and immediately-pre-resolution GraphQL records', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../maint71_merge_sync_prs.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../consumer_sync/maint71_merge_sync_prs.js'), 'utf8');
   assert.match(source, /previous: deliveryRecord, current: currentRecord/);
   assert.match(source, /previous: currentRecord, current: latestRecord/);
   assert.match(source, /currentPr\.head\?\.sha !== pr\.head\.sha/);
@@ -138,7 +138,7 @@ test('Maint 71 accounts for closed dev-tool candidates when no generated PR is o
   const logs = [];
   t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
   let summary = '';
-  await require('../maint71_merge_sync_prs').run({ github,
+  await require('../consumer_sync/maint71_merge_sync_prs').run({ github,
     context: { repo: { owner: 'stranske', repo: 'Workflows' }, payload: {} },
     core: { notice() {}, warning() {}, setFailed(message) { assert.fail(message); },
       summary: { addRaw(text) { summary += text; return this; }, async write() {} } },
@@ -151,7 +151,7 @@ test('Maint 71 accounts for closed dev-tool candidates when no generated PR is o
 });
 
 test('dev-tool accounting bounds history and never presents partial reads as none open', async () => {
-  const { readDevToolCandidateAccounting } = require('../maint71_merge_sync_prs');
+  const { readDevToolCandidateAccounting } = require('../consumer_sync/maint71_merge_sync_prs');
   const repository = 'stranske/Trend_Model_Project';
   const candidate = { number: 6189, state: 'MERGED', headRefName: branch, headRefOid: head,
     author: { login: 'stranske' }, repository: { nameWithOwner: repository },
@@ -191,7 +191,7 @@ test('dev-tool accounting bounds history and never presents partial reads as non
 });
 
 test('dev-tool accounting follows cursors so older candidates beyond page one are still named', async () => {
-  const { readDevToolCandidateAccounting } = require('../maint71_merge_sync_prs');
+  const { readDevToolCandidateAccounting } = require('../consumer_sync/maint71_merge_sync_prs');
   const repository = 'stranske/Trend_Model_Project';
   const candidate = (number, state) => ({ number, state, headRefName: branch, headRefOid: head,
     author: { login: 'stranske' }, repository: { nameWithOwner: repository },
@@ -221,7 +221,7 @@ test('dev-tool accounting follows cursors so older candidates beyond page one ar
 });
 
 test('dev-tool accounting stops at its page bound and stays truncated, never none open', async () => {
-  const { readDevToolCandidateAccounting } = require('../maint71_merge_sync_prs');
+  const { readDevToolCandidateAccounting } = require('../consumer_sync/maint71_merge_sync_prs');
   const repository = 'stranske/Trend_Model_Project';
   let calls = 0;
   const row = await readDevToolCandidateAccounting({ owner: 'stranske', repo: 'Trend_Model_Project',
@@ -240,7 +240,7 @@ test('dev-tool accounting stops at its page bound and stays truncated, never non
 });
 
 test('dev-tool accounting preserves trusted observations alongside incomplete identities', async () => {
-  const { readDevToolCandidateAccounting } = require('../maint71_merge_sync_prs');
+  const { readDevToolCandidateAccounting } = require('../consumer_sync/maint71_merge_sync_prs');
   const repository = 'stranske/Trend_Model_Project';
   const candidate = (number, state) => ({ number, state, headRefName: branch, headRefOid: head,
     author: { login: 'stranske' }, repository: { nameWithOwner: repository },

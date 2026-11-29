@@ -11,7 +11,7 @@ const {
   canaryRefreshDecision, dispatchCanaryRefresh,
   CANARY_REFRESH_DEBOUNCE_MS,
   sealedPromotionHealth, reportSealedPromotionHealth, publishPromotionHealthCheck,
-} = require('../maint71_merge_sync_prs');
+} = require('../consumer_sync/maint71_merge_sync_prs');
 const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
 const expectedCanaries = require('../../../config/consumer_sync_canaries.json').canaries.map((row) => row.repo);
 const planId = `sha256:${'a'.repeat(64)}`;

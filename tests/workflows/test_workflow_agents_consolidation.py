@@ -86,7 +86,7 @@ def test_keepalive_loop_avoids_non_actionable_runner_allocation():
 
 def test_external_merge_lanes_require_runtime_ac_guard():
     maint_text = (WORKFLOWS_DIR / "maint-71-merge-sync-prs.yml").read_text(encoding="utf-8")
-    maint_executor_text = Path(".github/scripts/maint71_merge_sync_prs.js").read_text(
+    maint_executor_text = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text(
         encoding="utf-8"
     )
     manifest_text = Path(".github/sync-manifest.yml").read_text(encoding="utf-8")
@@ -459,7 +459,9 @@ def test_consumer_sync_drift_uploads_machine_readable_report():
 
 def test_merge_sync_prs_uploads_machine_readable_report_and_hash_input():
     text = (WORKFLOWS_DIR / "maint-71-merge-sync-prs.yml").read_text(encoding="utf-8")
-    executor_text = Path(".github/scripts/maint71_merge_sync_prs.js").read_text(encoding="utf-8")
+    executor_text = Path(".github/scripts/consumer_sync/maint71_merge_sync_prs.js").read_text(
+        encoding="utf-8"
+    )
     assert "sync_hash:" in text, "Maint 71 must expose a target sync hash input"
     assert (
         "sync_pr_merge_contract.js" in executor_text

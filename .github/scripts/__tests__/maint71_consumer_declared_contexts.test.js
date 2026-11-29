@@ -17,12 +17,12 @@ const {
   classifySyncPrChecks,
   describeConsumerDeclaredContexts,
   parseConsumerRequiredContexts,
-} = require('../sync_pr_merge_contract.js');
+} = require('../consumer_sync/sync_pr_merge_contract.js');
 const {
   enforceGeneratedDeliveryRequiredContexts,
   legacyStatusAsCheck,
   readConsumerDeclaredContexts,
-} = require('../maint71_merge_sync_prs.js');
+} = require('../consumer_sync/maint71_merge_sync_prs.js');
 
 const fixture = JSON.parse(fs.readFileSync(
   path.join(__dirname, 'fixtures', 'maint71-orchestrator-530-checks.json'),
@@ -362,7 +362,7 @@ test('the declaration is read from the base branch, and only a 404 means none', 
 // rulesets, and a base branch that does or does not declare its CI.
 async function runMaint71Over530(t, { declaration, checkReads = null, merge = null, missingPythonRecovery = null }) {
   const os = require('node:os');
-  const { run } = require('../maint71_merge_sync_prs.js');
+  const { run } = require('../consumer_sync/maint71_merge_sync_prs.js');
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maint71-declared-'));
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
   const reportPath = path.join(tempDir, 'report.json');

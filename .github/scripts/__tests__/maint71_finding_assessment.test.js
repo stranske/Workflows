@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const A = require('../consumer_sync/maint71_finding_assessment');
 const { discover, publish } = require('../consumer_sync/maint90_finding_assessment_run');
-const { validateReviewResolutionProof } = require('../maint71_merge_sync_prs');
+const { validateReviewResolutionProof } = require('../consumer_sync/maint71_merge_sync_prs');
 const { isStockFindingReceipt, proofReceipts } = require('../consumer_sync/maint71_finding_verification');
 
 const policy = require('../../../config/consumer_sync_review_policy.json');

@@ -377,7 +377,7 @@ jobs:
                 || process.env.EXPECTED_PLAN_ID !== process.env.PLAN_ID)) {
               throw new Error('Requested immutable recovery plan differs from the actual compiled plan');
             }
-            const { preserveFrozenCanaryRefresh, readCanaryRefreshState, reportCanaryRefreshDiagnostics } = require('./.delivery-tools/.github/scripts/maint71_merge_sync_prs');
+            const { preserveFrozenCanaryRefresh, readCanaryRefreshState, reportCanaryRefreshDiagnostics } = require('./.delivery-tools/.github/scripts/consumer_sync/maint71_merge_sync_prs');
             const { createTokenAwareRetry } = require('./.delivery-tools/.github/scripts/github-api-with-retry');
             const { withRetry } = await createTokenAwareRetry({
               github, core, env: {}, tokenRegistry: { isInitialized: () => false },
@@ -2077,7 +2077,7 @@ jobs:
             const fs = require('fs');
             const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
             const { reportSealedPromotionHealth, publishPromotionHealthCheck } = require(
-              './.github/scripts/maint71_merge_sync_prs.js'
+              './.github/scripts/consumer_sync/maint71_merge_sync_prs.js'
             );
             let health;
             try {

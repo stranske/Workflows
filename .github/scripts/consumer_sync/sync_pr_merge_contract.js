@@ -9,7 +9,7 @@ const DEV_TOOL_SYNC_BRANCH_PREFIX = 'deps/sync-dev-versions-';
 const DEV_TOOL_SYNC_SELECTOR = 'dev-tool';
 const GENERATED_DELIVERY_BRANCH_PREFIXES = [SYNC_BRANCH_PREFIX, DEV_TOOL_SYNC_BRANCH_PREFIX];
 const POST_PUSH_REVIEW_WINDOW_MS = 7 * 60 * 1000;
-const { parseDeliveryRecord, mergeEligibility } = require('./sync_pr_lease_contract');
+const { parseDeliveryRecord, mergeEligibility } = require('../sync_pr_lease_contract');
 
 function normalizeSyncHash(value) {
   const raw = String(value || '').trim();

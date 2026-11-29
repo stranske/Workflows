@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { run, dispatchCanaryPromotion } = require('../maint71_merge_sync_prs');
-const { buildCampaignCommitAuthorization, campaignAuthorizationAllowsMerge } = require('../sync_pr_merge_contract');
+const { run, dispatchCanaryPromotion } = require('../consumer_sync/maint71_merge_sync_prs');
+const { buildCampaignCommitAuthorization, campaignAuthorizationAllowsMerge } = require('../consumer_sync/sync_pr_merge_contract');
 const retry = require('../github-api-with-retry');
 const canaries = ['owner/canary1', 'owner/canary2', 'owner/canary3'];
 const deliveries = Array.from({ length: 13 }, (_, i) => `owner/delivery${i + 1}`);
@@ -131,7 +131,7 @@ test('a failure appearing after successful prepare blocks commit and re-entry', 
   assert.equal(api.state.writes.length, 0);
 });
 test('ordinary generated-PR final merge boundary retains its direct exact-head classifier', () => {
-  const sourceText = fs.readFileSync(path.join(__dirname, '../maint71_merge_sync_prs.js'), 'utf8');
+  const sourceText = fs.readFileSync(path.join(__dirname, '../consumer_sync/maint71_merge_sync_prs.js'), 'utf8');
   const finalGuard = sourceText.split('// A rerun can turn Gate red')[1].split('return {')[0];
   assert.match(finalGuard, /classifyRequiredChecksForRef/);
   assert.match(finalGuard, /ref: pr.head.sha/); assert.match(finalGuard, /enforceGeneratedDeliveryGate: true/);

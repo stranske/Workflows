@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const native = require('../maint71_merge_sync_prs');
+const native = require('../consumer_sync/maint71_merge_sync_prs');
 const retained = require('./fixtures/legacy-canary-baseline.json');
 
 // Projection of authenticated Nov10 reads: eight original terminal attempts,

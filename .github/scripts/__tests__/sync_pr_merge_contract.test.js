@@ -84,7 +84,7 @@ const {
   validateExpectedCandidateIdentity,
   validateSourceDeltaEvidenceBinding,
   refreshedSourceRepin,
-} = require('../sync_pr_merge_contract');
+} = require('../consumer_sync/sync_pr_merge_contract');
 const { assertRuntimeAcMergeAllowed } = require('../runtime_ac_merge_guard');
 const {
   campaignNoChangeRequiresLiveGate,
@@ -102,7 +102,7 @@ const {
   run,
   selectReconciliationTargets,
   validateReviewResolutionProof,
-} = require('../maint71_merge_sync_prs');
+} = require('../consumer_sync/maint71_merge_sync_prs');
 
 test('Maint 71 always requires the generated delivery Gate context', () => {
   assert.deepEqual(
@@ -120,7 +120,7 @@ test('Maint 71 always requires the generated delivery Gate context', () => {
 });
 
 test('Maint 71 retains the staging merge hold while it seals a delivery', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'maint71_merge_sync_prs.js'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'consumer_sync', 'maint71_merge_sync_prs.js'), 'utf8');
   const sealStart = source.indexOf('async function sealStableDelivery');
   const sealEnd = source.indexOf('async function confirmExactHeadReviewClear', sealStart);
   const seal = source.slice(sealStart, sealEnd);
@@ -3889,7 +3889,7 @@ test(`maint71 clears stale ready labels and preserves hold in ${integrationOnly 
     assert.equal(preview.reason, 'dry_run_review_request_missing');
     assert.equal(reviewRequests.length, 0, 'dry run must not request review');
     assert.equal(mutations.length, updatesBeforeDryRun, 'dry run must not rewrite the PR body');
-    const { reviewRequestMarker } = require('../maint71_merge_sync_prs');
+    const { reviewRequestMarker } = require('../consumer_sync/maint71_merge_sync_prs');
     reviewRequests.push({ id: 99, created_at: '2026-09-24T02:43:00Z',
       user: { login: 'stranske' },
       body: `@codex review\n\n${reviewRequestMarker({
@@ -3960,7 +3960,7 @@ test(`maint71 clears stale ready labels and preserves hold in ${integrationOnly 
     const sealPreview = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
     assert.equal(sealPreview.results[0].status, 'dry_run_unrequested_seal');
     assert.equal(sealPreview.summary.dry_run_unrequested_seal, 1);
-    assert.match(require('../sync_pr_merge_contract').buildMarkdownSummary(sealPreview),
+    assert.match(require('../consumer_sync/sync_pr_merge_contract').buildMarkdownSummary(sealPreview),
       /\| dry_run_unrequested_seal \| 1 \|/);
     assert.equal(mutations.length, updatesBeforeSealPreview);
     process.env.DRY_RUN_INPUT = 'false';
@@ -4040,7 +4040,7 @@ test('Markdown report retains the refused Gate forced-restage drain receipt', ()
 });
 
 const { findingPacket, changeProof } = require('./helpers/sync_finding_disposition');
-const { evaluateSyncFindingDispositions } = require('../sync_pr_merge_contract');
+const { evaluateSyncFindingDispositions } = require('../consumer_sync/sync_pr_merge_contract');
 
 test('pre-seal rejects an internally valid unrelated packet replayed onto another delivery', () => {
   const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
@@ -4159,7 +4159,7 @@ test('sync finding unknown fails closed and mixed findings retain every blocker'
     const other = findingPacket(disposition);
     other.reviewThreads[0].id = 'PRRT_other';
     changeProof(other, { thread_id: 'PRRT_other', thread_fingerprint:
-      require('../sync_pr_merge_contract').syncFindingFingerprint(other.reviewThreads[0]) });
+      require('../consumer_sync/sync_pr_merge_contract').syncFindingFingerprint(other.reviewThreads[0]) });
     other.comments[0].id = 42;
     other.comments[0].html_url = other.comments[0].html_url.replace('-41', '-42');
     packet.reviewThreads.push(other.reviewThreads[0]);
@@ -4313,7 +4313,7 @@ test('canary re-evaluates bound finding snapshots and never trusts a count-only 
 });
 
 test('canary zero count cannot mask active or incomplete disposition evidence', () => {
-  const { compactSyncFindingEvidence } = require('../sync_pr_merge_contract');
+  const { compactSyncFindingEvidence } = require('../consumer_sync/sync_pr_merge_contract');
   for (const disposition of ['shared-source', 'sync-caused', 'unknown', 'unrelated']) {
     const packet = findingPacket(disposition);
     const row = { repo: packet.binding.repository, pr: packet.binding.pr,
@@ -4340,7 +4340,7 @@ test('canary zero count cannot mask active or incomplete disposition evidence', 
 });
 
 test('canary packet provenance must match its row even with zero review debt', () => {
-  const { compactSyncFindingEvidence } = require('../sync_pr_merge_contract');
+  const { compactSyncFindingEvidence } = require('../consumer_sync/sync_pr_merge_contract');
   for (const count of [0, 1]) {
     const packet = findingPacket();
     if (count === 0) {
@@ -4498,7 +4498,7 @@ test('Maint71 rejects incomplete GraphQL inventories and skips foreign closed he
 });
 
 test('noChangeCarriesToHead carries a no-change verdict only across commits that touch no plan-managed path', () => {
-  const { noChangeCarriesToHead, NO_CHANGE_CARRY_MAX_FILES } = require('../sync_pr_merge_contract');
+  const { noChangeCarriesToHead, NO_CHANGE_CARRY_MAX_FILES } = require('../consumer_sync/sync_pr_merge_contract');
   const from = '8596b89df6b24f799915832aabc1ef444e3340c6';
   const to = 'c9f120cce4444fd0a71f912b11bbf3e408cd7cf9';
   const managed = { paths: ['.github/workflows/pr-00-gate.yml', '.gitignore', 'tools/requirements-llm.txt'],

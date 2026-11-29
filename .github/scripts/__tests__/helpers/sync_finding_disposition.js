@@ -1,6 +1,6 @@
 'use strict';
 
-const { syncFindingFingerprint } = require('../../sync_pr_merge_contract');
+const { syncFindingFingerprint } = require('../../consumer_sync/sync_pr_merge_contract');
 
 function findingPacket(disposition = 'unrelated') {
   const binding = { repository: 'stranske/Ready', pr: 21, head_sha: 'a'.repeat(40),

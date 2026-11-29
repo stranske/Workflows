@@ -3,7 +3,7 @@
 const { validateIndependentFindingFromNative, collectFindingReviewState,
   validateNativeConversationDisposition, collectOriginatingCompletions,
   collectBoundInlineStockCompletion, receiverFixIdentity, isReceiverFindingPull,
-  readReceiverFix, receiverFixPrecedesHead, proofReceipts } = require('./consumer_sync/maint71_finding_verification');
+  readReceiverFix, receiverFixPrecedesHead, proofReceipts } = require('./maint71_finding_verification');
 
 const DEFAULT_REVIEW_POLICY = Object.freeze({
   minimum_responses: 1,
@@ -21,15 +21,15 @@ const CANARY_SEALED_REFRESH_WAIT_MS = 60 * 60 * 1000;
 // A cancelled exact-head Gate reached no verdict. Full reruns may replace it
 // until this attempt number; the next one must come from a new head event.
 const CANCELLED_GATE_MAX_ATTEMPT = 3;
-const deliveryPayload = require('./consumer_sync/consumer_delivery_digest');
+const deliveryPayload = require('./consumer_delivery_digest');
 const { reconcileLegacyCanaryHistory, coveredByCurrentBaseline,
-  currentBaselineOwnerConflict } = require('./consumer_sync/canary_history_reconciliation');
-const { SEAL_PRECONDITION_REASONS } = require('./sync_pr_lease_contract');
+  currentBaselineOwnerConflict } = require('./canary_history_reconciliation');
+const { SEAL_PRECONDITION_REASONS } = require('../sync_pr_lease_contract');
 const { parseBooleanInput } = require('./sync_pr_merge_contract');
 const ACTIVE_SYNC_STATES = ['queued', 'in_progress', 'waiting', 'pending', 'requested'];
 
 async function recoverCancelledAgentsGuard(args) {
-  return require('./consumer_sync/maint71_agents_guard_recovery').recoverCancelledAgentsGuard({
+  return require('./maint71_agents_guard_recovery').recoverCancelledAgentsGuard({
     ...args, verifyPlan: verifiedCanaryRefreshPlan });
 }
 
@@ -59,7 +59,7 @@ async function runAgentsGuardRecoveryTargets({ withRetry, context, targets, dryR
 
 // Share the fleet's existing exhausted-primary-limit policy with Gate readers.
 function isPrimaryRateLimitExhausted(error) {
-  const retryHelpers = require('./github-api-with-retry');
+  const retryHelpers = require('../github-api-with-retry');
   const message = String(error?.message || error?.response?.data?.message || '');
   if (/secondary rate limit|abuse/i.test(message)) return false;
   return typeof retryHelpers.isRateLimitError === 'function'
@@ -563,7 +563,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
     if (refreshPlan.plan_scope === 'source-delta') {
       const title = String(run.display_title || '').trim().replace(/\s+/g, ' ');
       if (!/^Maint 68 canary (?:full|auto|source-delta)\s+source=[a-f0-9]{40} candidates=\S+ dry=false(?: drift=[a-f0-9]{64})?(?: guard=delivery-v1)?$/.test(title)) continue;
-      const receipt = await require('./consumer_sync/maint68_scoped_receipt').readScopedCanaryReceipt({
+      const receipt = await require('./maint68_scoped_receipt').readScopedCanaryReceipt({
         withRetry, context, run, defaultBranch: branch, candidates });
       run.refresh_receipt = refreshReceiptDiagnostic(run, receipt);
       if (receipt.state === 'unknown') {
@@ -679,7 +679,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
 // The seal timestamp is a durable queue clock: repeated observations or newer
 // main SHAs never restart the wait. A refresh always covers the whole set.
 async function deferSealedCanaryRefresh({ state, payload, withRetry, now = Date.now() }) {
-  const { parseDeliveryRecord } = require('./sync_pr_lease_contract');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
   const waiting = [];
   for (const repository of state.candidates) {
     const [owner, repo] = repository.split('/');
@@ -836,7 +836,7 @@ async function preserveFrozenCanaryRefresh({ withRetry, context, core, expectedC
     throw new Error('canary_refresh_targets_unknown; drainable=select-configured-canaries');
   }
   const bindings = [];
-  const { parseDeliveryRecord } = require('./sync_pr_lease_contract');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
   const { isTrustedGeneratedDeliveryPr } = require('./sync_pr_merge_contract');
   for (const repository of candidates) {
     const [owner, repo] = repository.split('/');
@@ -936,7 +936,7 @@ async function dispatchCandidateRefreshFromReport({ report, withRetry, context, 
     }
     return { ...refresh, missing_candidates: missing.length };
   }
-  const { parseDeliveryRecord } = require('./sync_pr_lease_contract');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
   const { isTrustedGeneratedDeliveryPr } = require('./sync_pr_merge_contract');
   for (const row of subjects) {
     const repository = `${row.owner}/${row.repo}`;
@@ -1552,7 +1552,7 @@ async function collectSyncFindingEvidence({ owner, repo, pr, record, threads, re
         } }
       }`, { owner, repo, number: pr.number }));
     const fresh = data?.repository?.pullRequest;
-    const freshRecord = require('./sync_pr_lease_contract').parseDeliveryRecord(fresh?.body || '');
+    const freshRecord = require('../sync_pr_lease_contract').parseDeliveryRecord(fresh?.body || '');
     if (fresh?.headRefOid !== binding.head_sha || !hasCompleteReviewThreadEvidence(fresh?.reviewThreads)
       || freshRecord?.repository !== binding.repository
       || freshRecord?.source_commit !== binding.source_commit
@@ -1802,7 +1802,7 @@ async function evaluateSealedGate({ owner, repo, pr, withRetry, sealedAt, missin
 // ambiguous/unobserved dispatches retain their claim for at most CLAIM_EXPIRY.
 async function requestForcedSealRestage({ owner, repo, pr, withRetry, context }) {
   const identity = `seal: ${owner}/${repo}#${pr.number}`;
-  const { parseDeliveryRecord } = require('./sync_pr_lease_contract');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
   const { data: current } = await withRetry(client => client.rest.pulls.get({
     owner, repo, pull_number: pr.number,
   }));
@@ -1978,7 +1978,7 @@ async function requestSealedGate(args) {
 // This prepares the exact delivery for consumer CI; it is not a PASS or merge.
 // Shared source review is not repeated on each generated copy.
 async function prepareIntegrationDelivery({ pr, record, hold, seal, dryRun = false }) {
-  const { parseDeliveryRecord } = require('./sync_pr_lease_contract.js');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract.js');
   if (!['staging', 'reviewing'].includes(record?.delivery_state)
       || !/^[0-9a-f]{40}$/i.test(record?.source_commit || '')) {
     throw new Error('Integration delivery requires a bound source and staging record');
@@ -2015,7 +2015,7 @@ async function ensureExactHeadReviewRequest({
   const profile = reviewerProfiles.find((item) =>
     String(item?.request_comment || '').trim());
   if (!profile) throw new Error('No configured generated-delivery review request');
-  const { parseDeliveryRecord } = require('./sync_pr_lease_contract.js');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract.js');
   const { data: writer } = await withRetry((client) => client.rest.users.getAuthenticated());
   const writerLogin = String(writer?.login || '').trim();
   if (!writerLogin || writerLogin === 'github-actions[bot]') {
@@ -2226,7 +2226,7 @@ async function runReviewReassessment({
   const fs = require('fs');
   const { generatedDeliveryLane, isStableSyncBranchName, isTrustedGeneratedDeliveryPr,
     reviewerProfileForLogin } = require('./sync_pr_merge_contract.js');
-  const { parseDeliveryRecord } = require('./sync_pr_lease_contract.js');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract.js');
   const request = parseReviewReassessmentRequest(rawRequest);
   if (context.eventName !== 'repository_dispatch'
     || context.payload?.action !== 'maint71-review-reassessment'
@@ -3572,7 +3572,7 @@ async function dispatchCanaryPromotion({
 }
 
 function sealedPromotionHealth({ candidates = [], runs = [], now = Date.now(), defaultBranch = 'main' }) {
-  const { parseDeliveryRecord } = require('./sync_pr_lease_contract.js');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract.js');
   const plans = new Map();
   for (const pr of candidates) {
     const record = parseDeliveryRecord(pr.body);
@@ -3621,7 +3621,7 @@ async function publishPromotionHealthCheck({ github, context, health }) {
 }
 
 async function reportSealedPromotionHealth({ withRetry, context, core, expectedCanaries, now = Date.now() }) {
-  const { parseDeliveryRecord } = require('./sync_pr_lease_contract.js');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract.js');
   if (!expectedCanaries.length) throw new Error('missing_canary_configuration');
   const trusted = new Set(['stranske', 'stranske-automation-bot', 'github-actions[bot]']);
   const candidates = [];
@@ -3686,9 +3686,9 @@ async function run({ github, context, core }) {
   const defaultOwner = context.repo.owner;
   const fs = require('fs');
   const path = require('path');
-  // Sibling-relative paths: this module lives under .github/scripts/, so
+  // __dirname-relative paths: this module lives under .github/scripts/consumer_sync/, so
   // require('./.github/scripts/...') would resolve to a nested non-existent path.
-  const retryHelperPath = path.join(__dirname, 'github-api-with-retry.js');
+  const retryHelperPath = path.join(__dirname, '..', 'github-api-with-retry.js');
   const {
     buildMarkdownSummary,
     buildMergeReport,
@@ -3733,7 +3733,7 @@ async function run({ github, context, core }) {
   let manifestSources = new Set();
   let manifestEntries = new Map();
   try {
-    const manifestPath = path.join(__dirname, '..', 'sync-manifest.yml');
+    const manifestPath = path.join(__dirname, '..', '..', 'sync-manifest.yml');
     const manifestText = fs.readFileSync(manifestPath, 'utf8');
     manifestSources = parseManifestSyncedSources(manifestText);
     manifestEntries = parseManifestSyncedSourceEntries(manifestText);
@@ -3744,10 +3744,10 @@ async function run({ github, context, core }) {
     mergeEligibility,
     parseDeliveryRecord,
     replaceDeliveryRecord,
-  } = require('./sync_pr_lease_contract.js');
+  } = require('../sync_pr_lease_contract.js');
   const {
     assertRuntimeAcMergeAllowed,
-  } = require('./runtime_ac_merge_guard.js');
+  } = require('../runtime_ac_merge_guard.js');
   // Support repository_dispatch (no inputs) with sensible defaults
   const inputRepos =
     process.env.REPOS_INPUT ||
@@ -4312,7 +4312,7 @@ async function run({ github, context, core }) {
     .map((actor) => actor.trim())
     .filter(Boolean);
   const reviewPolicyPath = process.env.CONSUMER_SYNC_REVIEW_POLICY_PATH ||
-    path.join(__dirname, '../../config/consumer_sync_review_policy.json');
+    path.join(__dirname, '../../../config/consumer_sync_review_policy.json');
   let reviewPolicy;
   let reviewPolicyLoaded = true;
   try {
@@ -4343,7 +4343,7 @@ async function run({ github, context, core }) {
   let expectedCanaryRepos = [];
   {
     const canaryConfigPath = process.env.CONSUMER_SYNC_CANARIES_PATH ||
-      path.join(__dirname, '../../config/consumer_sync_canaries.json');
+      path.join(__dirname, '../../../config/consumer_sync_canaries.json');
     const canaryConfig = JSON.parse(
       fs.readFileSync(canaryConfigPath, 'utf8'),
     );
@@ -5854,11 +5854,11 @@ async function run({ github, context, core }) {
 
       if (autoMerge && !dryRun && !recoveredMergedCandidate
         && deliveryRecord?.delivery_state === 'sealed'
-        && require('./consumer_sync/maint71_agents_guard_recovery').agentsGuardNeedsInspection(classification, allChecks)) {
+        && require('./maint71_agents_guard_recovery').agentsGuardNeedsInspection(classification, allChecks)) {
         const recovery = await recoverCancelledAgentsGuard({ owner, repo, pr, withRetry, context });
         deliveryContext.agents_guard_request = recovery;
-        const explicitGuardHold = require('./consumer_sync/maint71_agents_guard_recovery').agentsGuardNeedsRecovery(classification);
-        const repairHint = require('./consumer_sync/maint71_agents_guard_recovery').agentsGuardRefusalHandoff(
+        const explicitGuardHold = require('./maint71_agents_guard_recovery').agentsGuardNeedsRecovery(classification);
+        const repairHint = require('./maint71_agents_guard_recovery').agentsGuardRefusalHandoff(
           classification, recovery, findingDisposition.blocked);
         if (['requested', 'wait'].includes(recovery.mode) || (recovery.mode === 'unknown' && explicitGuardHold) || repairHint) {
           results.push({ ...deliveryContext, status: repairHint ? classification.status : 'checks_pending',
@@ -6874,7 +6874,7 @@ async function run({ github, context, core }) {
   });
   const reportPath = process.env.SYNC_PR_MERGE_REPORT_JSON || 'artifacts/sync-pr-merge-report.json';
   report.dev_tool_candidates = devToolCandidates;
-  report.canary_refresh = require('./consumer_sync/sync_refresh_diagnostics').compactCanaryRefresh(canaryRefresh);
+  report.canary_refresh = require('./sync_refresh_diagnostics').compactCanaryRefresh(canaryRefresh);
   const canaryEvidencePath = 'artifacts/sync-canary-evidence.json';
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   fs.mkdirSync(path.dirname(canaryEvidencePath), { recursive: true });

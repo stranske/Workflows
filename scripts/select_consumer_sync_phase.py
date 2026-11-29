@@ -171,7 +171,10 @@ def _promotion_rejections(
 
 def _review_debt_is_clear(item: dict[str, Any]) -> bool:
     """Consume the same source-owned contract as Maint 71; unavailable stays blocked."""
-    contract = Path(__file__).resolve().parents[1] / ".github/scripts/sync_pr_merge_contract.js"
+    contract = (
+        Path(__file__).resolve().parents[1]
+        / ".github/scripts/consumer_sync/sync_pr_merge_contract.js"
+    )
     program = (
         "const row=JSON.parse(require('fs').readFileSync(0,'utf8'));"
         "const result=require(process.argv[1]).validateCanaryEvidence([row],[row.repo]);"

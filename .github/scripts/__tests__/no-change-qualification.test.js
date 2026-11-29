@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { qualifyNoChangeMergedHead } = require('../maint71_merge_sync_prs');
+const { qualifyNoChangeMergedHead } = require('../consumer_sync/maint71_merge_sync_prs');
 const merge = 'a'.repeat(40), checked = 'b'.repeat(40), tree = 'c'.repeat(40);
 function fixture() {
   const repository = { full_name: 'owner/consumer' };
