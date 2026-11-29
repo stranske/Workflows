@@ -125,10 +125,14 @@ jobs:
       - name: Resolve issue number
         id: ctx
         uses: actions/github-script@v9
+        env:
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
         with:
           script: |
             const issueFromEvent = context.payload.issue && context.payload.issue.number;
-            const issueFromInput = '${{ inputs.issue_number }}';
+            const rawIssueInput = (process.env.INPUT_ISSUE_NUMBER || '').trim();
+            const parsedInput = /^\d+$/.test(rawIssueInput) ? Number.parseInt(rawIssueInput, 10) : Number.NaN;
+            const issueFromInput = !Number.isNaN(parsedInput) && parsedInput > 0 ? parsedInput : 0;
             const num = Number(issueFromEvent || issueFromInput || 0);
             core.setOutput('issue', num > 0 ? String(num) : '');
             core.setOutput('has_issue', num > 0 ? 'true' : 'false');
@@ -366,6 +370,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           AGENT: ${{ steps.agent_label.outputs.agent || inputs.agent }}
+          INPUT_MODE: ${{ inputs.mode }}
         with:
           script: |
             const agent = (process.env.AGENT || '').trim();
@@ -380,7 +385,7 @@ jobs:
             }
             const ev = context.eventName;
             const forceMode = '${{ inputs.force_mode }}' === 'true';
-            let mode = '${{ inputs.mode }}' || 'invite';
+            let mode = process.env.INPUT_MODE || 'invite';
             let reason = 'input-default';
 
             // If force_mode is enabled, respect the input mode regardless of event type
@@ -417,9 +422,10 @@ jobs:
         uses: actions/github-script@v9
         env:
           AGENT: ${{ steps.agent_label.outputs.agent || inputs.agent }}
+          POST_AGENT_COMMENT: ${{ inputs.post_agent_comment }}
         with:
           script: |
-            const val = '${{ inputs.post_agent_comment }}' === 'true';
+            const val = process.env.POST_AGENT_COMMENT === 'true';
             core.setOutput('post', val ? 'true' : 'false');
             // Reusable @main workflows may check out older consumer helpers.
             // getAgentConfig is the established API; do not require a new export.
@@ -619,6 +625,8 @@ jobs:
 
       - name: Publish bridge summary
         uses: actions/github-script@v9
+        env:
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
         with:
           script: |
             const agent = (process.env.AGENT || '').trim();
@@ -632,7 +640,9 @@ jobs:
               return;
             }
             const issueNo = context.payload.issue && context.payload.issue.number;
-            const manualIssue = '${{ inputs.issue_number }}';
+            const rawManualIssue = (process.env.INPUT_ISSUE_NUMBER || '').trim();
+            const parsedManualIssue = /^\d+$/.test(rawManualIssue) ? Number.parseInt(rawManualIssue, 10) : Number.NaN;
+            const manualIssue = !Number.isNaN(parsedManualIssue) && parsedManualIssue > 0 ? String(parsedManualIssue) : '';
             const base = '${{ steps.refs.outputs.base }}';
             const head = '${{ steps.refs.outputs.head || '' }}';
             const mode = '${{ steps.mode.outputs.mode }}';

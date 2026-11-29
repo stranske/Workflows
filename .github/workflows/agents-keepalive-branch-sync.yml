@@ -328,6 +328,7 @@ jobs:
         if: failure() && steps.sync.outputs.result == 'failure'
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
+          BASE_REF: ${{ inputs.base_ref }}
           REASON: ${{ steps.sync.outputs.reason }}
           TRACE: ${{ inputs.trace }}
           GH_TOKEN: ${{ steps.auth_token.outputs.token }}
@@ -342,7 +343,7 @@ jobs:
           <details>
           <summary>Troubleshooting</summary>
 
-          1. Pull the latest changes: \`git pull origin ${{ inputs.base_ref }}\`
+          1. Pull the latest changes: \`git pull origin $BASE_REF\`
           2. Resolve any conflicts manually
           3. Push your changes
           4. Remove the \`agents:sync-failed\` label if present

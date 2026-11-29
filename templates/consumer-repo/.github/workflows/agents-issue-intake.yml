@@ -131,11 +131,14 @@ jobs:
         id: check
         env:
           DEFAULT_AGENT: ${{ inputs.bridge_agent }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const eventName = context.eventName;
-            let issueNumber = '${{ inputs.issue_number }}' || '';
+            const rawIssueInput = (process.env.INPUT_ISSUE_NUMBER || '').trim();
+            const parsedIssueInput = /^\d+$/.test(rawIssueInput) ? Number.parseInt(rawIssueInput, 10) : Number.NaN;
+            let issueNumber = !Number.isNaN(parsedIssueInput) && parsedIssueInput > 0 ? String(parsedIssueInput) : '';
             const fs = require('fs');
             const registryPath = './.github/scripts/agent_registry.js';
             const policyPath = './.github/scripts/agent_delegation_policy.js';

@@ -484,9 +484,12 @@ jobs:
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
       - name: Parse date range
         id: dates
+        env:
+          START_INPUT: ${{ inputs.start_date }}
+          END_INPUT: ${{ inputs.end_date }}
         run: |
           set -euo pipefail
-          START_INPUT="${{ inputs.start_date }}" END_INPUT="${{ inputs.end_date }}" node -e "require('./.github/scripts/api_rate_diagnostic/history.js').runParseDateRangeStep()"
+          node -e "require('./.github/scripts/api_rate_diagnostic/history.js').runParseDateRangeStep()"
 
       - name: Mint workflows app token
         id: workflows_app_token

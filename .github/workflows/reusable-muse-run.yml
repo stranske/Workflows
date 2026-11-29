@@ -277,6 +277,8 @@ jobs:
         id: auth_token
         env:
           APP_TOKEN: ${{ steps.app_token.outputs.token || '' }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
           checkout_token="${APP_TOKEN:-${GITHUB_TOKEN}}"
@@ -298,8 +300,8 @@ jobs:
 
           {
             echo "WORKFLOWS_TOKEN=${checkout_token}"
-            echo "MUSE_MODE=${{ inputs.mode }}"
-            echo "MUSE_PR_NUMBER=${{ inputs.pr_number }}"
+            echo "MUSE_MODE=$INPUT_MODE"
+            echo "MUSE_PR_NUMBER=$INPUT_PR_NUMBER"
           } >> "$GITHUB_ENV"
 
           printf 'Checkout auth: %s; push permitted with app token: %s.\n' "$source" "$push_allowed"
