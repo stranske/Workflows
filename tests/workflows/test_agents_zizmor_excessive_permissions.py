@@ -229,7 +229,8 @@ def test_deliberate_break_workflow_level_write_detected_by_zizmor() -> None:
     agent_probe_errors = [
         row
         for row in _excessive_permissions_errors(sarif)
-        if row["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].startswith("agents-")
+        if Path(row["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]).name
+        == "agents-zizmor-deliberate-break-probe.yml"
     ]
     assert len(agent_probe_errors) >= 1
 
@@ -278,7 +279,7 @@ def _open_agents_excessive_permissions_alert_count() -> int:
     if not token:
         pytest.skip("GH_TOKEN or GITHUB_TOKEN is required for code-scanning API access")
 
-    env = {key: value for key, value in os.environ.items()}
+    env = os.environ.copy()
     env["GH_TOKEN"] = token
     completed = subprocess.run(
         [
