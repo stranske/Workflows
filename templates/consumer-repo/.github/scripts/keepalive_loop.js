@@ -2833,7 +2833,8 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     let requestedAgentKeys = [];
     let hasAgentLabel = false;
 
-    const nonRoutingAgentKeys = new Set(['needs-attention', 'rate-limited', 'retry']);
+    // `agent:auto` counts as agent work here (docs/LABELS.md); only control labels are dropped.
+    const nonRoutingAgentKeys = new Set(require('./agent_registry.js').CONTROL_AGENT_KEYS);
 
     try {
       const { loadAgentRegistry } = require('./agent_registry.js');
@@ -2931,7 +2932,8 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     //   * needs-human    — hard human-blocker; stays stopped until a human removes it.
     //   * agents:max-runs:0 — explicit "hold" cap. (K>=1 is already enforced by the
     //                      per-PR concurrency group `keepalive-<pr>`, cancel-in-progress:false.)
-    const pausedByLabel = labels.includes('agents:paused') || labels.includes('agents:pause');
+    const { PAUSE_LABELS } = require('./agent_registry.js');
+    const pausedByLabel = PAUSE_LABELS.some((label) => labels.includes(label));
     const humanBlocked = labels.includes('needs-human');
     const runCapZero = labels.includes('agents:max-runs:0');
 

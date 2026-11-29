@@ -1859,11 +1859,8 @@ jobs:
             if (isLocalLoopOwned(labels)) {
               return stop('agents:local-loop owns this pull request', 'local_loop');
             }
-            const nonRoutingAgentLabels = new Set([
-              'agent:rate-limited',
-              'agent:needs-attention',
-              'agent:retry',
-            ]);
+            const { CONTROL_AGENT_KEYS } = require('./.github/scripts/agent_registry.js');
+            const nonRoutingAgentLabels = new Set(CONTROL_AGENT_KEYS.map((key) => `agent:${key}`));
             const hasAgentLabel = labels.some(
               l => l.startsWith('agent:') && !nonRoutingAgentLabels.has(l)
             );

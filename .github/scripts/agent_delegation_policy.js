@@ -1,4 +1,5 @@
 const { rateLimitExpired } = require('./rate_limit_receipt');
+const { NON_ROUTING_AGENT_KEYS } = require('./agent_registry');
 
 /**
  * Agent Delegation Policy
@@ -989,8 +990,8 @@ function getExplicitAgentsFromLabels(labels, agents) {
     const normalized = normalizeLabel(label);
     if (normalized.startsWith(agentPrefix)) {
       const agentKey = normalized.slice(agentPrefix.length);
-      // Skip 'auto' and non-routing labels
-      if (agentKey === 'auto' || ['needs-attention', 'rate-limited', 'retry'].includes(agentKey)) {
+      // Skip 'auto' and the control labels (agent_registry.js NON_ROUTING_AGENT_KEYS)
+      if (NON_ROUTING_AGENT_KEYS.has(agentKey)) {
         continue;
       }
       if (agentKeys.includes(agentKey)) {

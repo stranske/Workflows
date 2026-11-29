@@ -98,7 +98,8 @@ def test_keepalive_sweeps_normalize_the_opt_in_label_before_filtering() -> None:
     required_snippets = (
         "labelNames.includes('agents:keepalive')",
         "const routingLabels = labelNames.filter",
-        "'agent:needs-attention', 'agent:rate-limited', 'agent:retry'",
+        "!CONTROL_AGENT_KEYS.includes(name.slice('agent:'.length))",
+        "const { CONTROL_AGENT_KEYS } = require('./.github/scripts/agent_registry.js');",
         "(label.name || '').toLowerCase() === 'agent:needs-attention'",
     )
     for snippet in required_snippets:
