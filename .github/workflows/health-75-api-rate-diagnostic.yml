@@ -138,7 +138,7 @@ jobs:
           client-id: ${{ env.WORKFLOWS_APP_ID }}
           private-key: ${{ env.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          repositories: ${{ github.event.repository.name || github.repository }}
           permission-actions: read
 
       - name: Check GitHub App rate limits
@@ -159,7 +159,7 @@ jobs:
           client-id: ${{ env.KEEPALIVE_APP_ID }}
           private-key: ${{ env.KEEPALIVE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          repositories: ${{ github.event.repository.name || github.repository }}
           permission-actions: read
 
       - name: Check KEEPALIVE_APP rate limits
@@ -180,7 +180,7 @@ jobs:
           client-id: ${{ env.GH_APP_ID }}
           private-key: ${{ env.GH_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          repositories: ${{ github.event.repository.name || github.repository }}
           permission-actions: read
 
       - name: Check GH_APP rate limits
@@ -505,7 +505,7 @@ jobs:
           client-id: ${{ env.WORKFLOWS_APP_ID }}
           private-key: ${{ env.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          repositories: ${{ github.event.repository.name || github.repository }}
           permission-actions: read
 
       - name: Fetch historical workflow runs
