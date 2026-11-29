@@ -107,6 +107,15 @@ def _job_blob(workflow_path: Path, job_id: str) -> str:
     return "\n".join(lines[start:end])
 
 
+def _subprocess_env_without_empty_github_tokens() -> dict[str, str]:
+    """Drop empty GitHub tokens so pipx zizmor uses local/offline behavior."""
+    env = dict(os.environ)
+    for key in ("GH_TOKEN", "GITHUB_TOKEN", "ZIZMOR_GITHUB_TOKEN"):
+        if not env.get(key):
+            env.pop(key, None)
+    return env
+
+
 def _zizmor_offline_sarif(scan_paths: list[Path]) -> dict:
     cmd = [
         "pipx",
@@ -119,12 +128,13 @@ def _zizmor_offline_sarif(scan_paths: list[Path]) -> dict:
         "sarif",
         *[str(path) for path in scan_paths],
     ]
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key not in {"GH_TOKEN", "GITHUB_TOKEN", "ZIZMOR_GITHUB_TOKEN"}
-    }
-    result = subprocess.run(cmd, check=True, capture_output=True, env=env, text=True)
+    result = subprocess.run(
+        cmd,
+        check=True,
+        capture_output=True,
+        env=_subprocess_env_without_empty_github_tokens(),
+        text=True,
+    )
     return json.loads(result.stdout)
 
 

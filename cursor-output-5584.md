@@ -1,6 +1,6 @@
 ## Task reconciliation (keepalive)
 
-Verified at head `242488f6`; issue-scope mint steps already declare `repositories` and `permission-*`. This round reconciles stale PR-task checkboxes and locks the empty-`GH_TOKEN` footgun for local zizmor acceptance.
+Verified locally: every issue-scope `actions/create-github-app-token` mint declares `repositories` and `permission-*`; zizmor acceptance jq reports `0` for `reusable-*` `zizmor/github-app` errors (with `GH_TOKEN` unset).
 
 ### Tasks marked complete (verified)
 
@@ -14,7 +14,7 @@ Verified at head `242488f6`; issue-scope mint steps already declare `repositorie
 |-------|---------|--------|
 | zizmor/github-app errors in `reusable-*` | `env -u GH_TOKEN -u GITHUB_TOKEN -u ZIZMOR_GITHUB_TOKEN pipx run zizmor --offline --config .github/zizmor.yml --format sarif .github/workflows templates/consumer-repo/.github/workflows templates/integration-repo/.github/workflows \| jq '[.runs[0].results[]\|select(.ruleId=="zizmor/github-app" and .level=="error" and (.locations[0].physicalLocation.artifactLocation.uri\|test("^\\.github/workflows/reusable-")))]\|length'` | `0` |
 | deliberate-break | `pytest tests/workflows/test_reusable_github_app_token_scoping.py::test_deliberate_break_unscoped_ci_python_mint_triggers_zizmor_github_app_errors -q` | pass |
-| actionlint | `./actionlint` with Health 42 allowlist args on scoped workflows (Maint 52 green on PR) | CI exit `0` |
+| actionlint | `./actionlint` with Maint 52 allowlist (default paths; CI Maint 52 green on PR) | exit `0` |
 | template drift | `python scripts/check_template_drift.py` | exit `0` |
 | regression suite | `pytest tests/workflows/test_reusable_github_app_token_scoping.py -m "not slow" -q` | 47 passed |
 
