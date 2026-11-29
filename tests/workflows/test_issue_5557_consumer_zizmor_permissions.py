@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -117,6 +118,14 @@ def _consumer_excessive_permissions_count(
     )
 
 
+def _expected_actionlint_version() -> str:
+    pin_file = ROOT / ".github/config/workflow-linters.env"
+    for line in pin_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("ACTIONLINT_VERSION="):
+            return line.split("=", 1)[1].strip()
+    raise AssertionError(f"missing ACTIONLINT_VERSION in {pin_file}")
+
+
 def _actionlint_extra_args() -> list[str]:
     allowlist = ROOT / ".github/actionlint-allowlist.txt"
     extra: list[str] = []
@@ -178,11 +187,32 @@ def test_zizmor_deliberate_break_pre_fix_agents_80_raises_count(
     assert _consumer_excessive_permissions_count(zizmor_exe) == 0
 
 
+def test_health_74_template_drift_exits_zero() -> None:
+    """A3: Health 74 checker exits 0 (scripts/consumer_sync/check_template_drift.py)."""
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts/consumer_sync/check_template_drift.py")],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        check=True,
+    )
+
+
 def test_changed_consumer_workflows_actionlint_clean() -> None:
     """A2: scoped workflows pass Health-42 allowlisted actionlint (models is a known false positive)."""
     actionlint = shutil.which("actionlint")
     if not actionlint:
         pytest.skip("actionlint not installed")
+    version = subprocess.run(
+        [actionlint, "-version"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()[0]
+    expected = _expected_actionlint_version()
+    if version != expected:
+        pytest.skip(
+            f"actionlint {version} != pinned {expected} (install from workflow-linters.env)"
+        )
     touched_targets = [str(TEMPLATE_WORKFLOWS / name) for name in TARGET_WORKFLOWS] + [
         str(ROOT_WORKFLOWS / name) for name in ROOT_COUNTERPART_WORKFLOWS
     ]
@@ -205,21 +235,24 @@ def test_changed_consumer_workflows_actionlint_clean() -> None:
 
 
 def test_issue_5557_acceptance_names_pytest_gates() -> None:
-    """Keepalive can run the zizmor/actionlint acceptance gates via pytest node ids."""
+    """Keepalive can run the zizmor/actionlint/drift acceptance gates via pytest node ids."""
     from scripts.runner_lib.acceptance_gate import extract_commands
 
     acceptance = textwrap.dedent("""
         ## Acceptance Criteria
         - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_zizmor_consumer_template_excessive_permissions_count_is_zero`
-        - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_zizmor_deliberate_break_pre_fix_agents_80_raises_count`
         - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_changed_consumer_workflows_actionlint_clean`
+        - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_health_74_template_drift_exits_zero`
+        - [ ] `pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::test_zizmor_deliberate_break_pre_fix_agents_80_raises_count`
         """)
     commands = [command.command for command in extract_commands(acceptance)]
     assert commands == [
         "pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::"
         "test_zizmor_consumer_template_excessive_permissions_count_is_zero",
         "pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::"
-        "test_zizmor_deliberate_break_pre_fix_agents_80_raises_count",
-        "pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::"
         "test_changed_consumer_workflows_actionlint_clean",
+        "pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::"
+        "test_health_74_template_drift_exits_zero",
+        "pytest tests/workflows/test_issue_5557_consumer_zizmor_permissions.py::"
+        "test_zizmor_deliberate_break_pre_fix_agents_80_raises_count",
     ]
