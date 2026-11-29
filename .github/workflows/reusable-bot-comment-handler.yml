@@ -125,7 +125,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write
       issues: read
     outputs:
       comments_found: ${{ steps.collect.outputs.found }}
@@ -765,8 +765,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write
-      issues: write
     outputs:
       prompt_ready: ${{ steps.prompt.outputs.ready }}
     steps:
