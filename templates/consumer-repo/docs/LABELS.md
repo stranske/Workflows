@@ -552,7 +552,9 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 3. The loop ends either when the PR is done (closer-core merges the green PR, after a judge if the PR edits CI
    workflows) or by handing the PR to hosted keepalive. It hands off when its round cap is reached, no untried
    agent is left, or no local slot frees in time: it adds `agents:keepalive` and `autofix`, then removes
-   `agents:local-loop`.
+   `agents:local-loop`. The removal itself starts a hosted keepalive evaluation (the PR event hub
+   `agents-80-pr-event-hub.yml` dispatches `agents-81-gate-followups.yml`), so the PR does not wait for the
+   next Gate result or the hourly sweep.
 
 **To hand off by hand:** add `agents:keepalive` and `autofix`, then remove `agents:local-loop`.
 
