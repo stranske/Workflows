@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.22](https://github.com/stranske/Workflows/compare/v1.52.21...v1.52.22) (2026-11-29)
+
+
+### Bug Fixes
+
+* **workflows:** remediate zizmor template-injection alerts ([#5552](https://github.com/stranske/Workflows/issues/5552)) ([8fbe406](https://github.com/stranske/Workflows/commit/8fbe4069d83f077a150c7a4ea3df83d89752644d))
+
 ## [1.52.21](https://github.com/stranske/Workflows/compare/v1.52.20...v1.52.21) (2026-11-28)
 
 
