@@ -153,6 +153,8 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: read
           permission-pull-requests: read
+          permission-checks: read
+          permission-statuses: read
 
       - name: Select Token
         id: token
