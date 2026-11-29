@@ -1,6 +1,8 @@
 'use strict';
 
-// Regression guard for Workflows #5527 / Trend_Model_Project #6265:
+// Regression guard for Workflows #5527 / Trend_Model_Project #6265 (source fix:
+// `.github/sync-manifest.yml` `removals[].skip_repos` for Trend, not a root
+// `checkout_source.js` restore — that helper was retired in #5469):
 // `.github/scripts/checkout_source.js` and the three companion helpers retired
 // in #5469 are still imported at file scope by receiver-owned tests under
 // `.github/scripts/__tests__/` in `stranske/Trend_Model_Project`. The compiled
