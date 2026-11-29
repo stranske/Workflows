@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+ROOT_WORKFLOWS = ROOT / ".github/workflows"
 TEMPLATE_WORKFLOWS = ROOT / "templates/consumer-repo/.github/workflows"
 TARGET_WORKFLOWS = (
     "agents-80-pr-event-hub.yml",
@@ -28,11 +29,17 @@ TARGET_WORKFLOWS = (
     "autofix.yml",
     "maint-coverage-guard.yml",
 )
+ROOT_COUNTERPART_WORKFLOWS = (
+    "agents-keepalive-loop-reporter.yml",
+    "agents-keepalive-sweep.yml",
+    "agents-verify-to-new-pr.yml",
+    "autofix.yml",
+    "maint-coverage-guard.yml",
+)
 WORKFLOW_LEVEL_WRITE = re.compile(
     r"^\s+(actions|contents|issues|pull-requests):\s+write\s*$", re.MULTILINE
 )
 AGENTS_80 = TEMPLATE_WORKFLOWS / "agents-80-pr-event-hub.yml"
-PREF_FIX_AGENTS_80_SHA = "02e07f2b8^"
 ZIZMOR_SCOPES = (
     ".github/workflows",
     "templates/consumer-repo/.github/workflows",
@@ -48,7 +55,34 @@ def _workflow_level_permissions(path: Path) -> dict[str, str]:
     return {str(key): str(value) for key, value in block.items()}
 
 
-def _consumer_excessive_permissions_count(zizmor: Path) -> int:
+def _build_deliberate_break_agents_80(source_text: str) -> str:
+    """Restore workflow-level `actions: write` and let `resolve` inherit it.
+
+    In GitHub Actions (and zizmor v1.33+), a job-level `permissions:` block shadows the
+    workflow-level block. Dropping `resolve`'s job-level override reproduces the pre-fix
+    inheritance path without relying on an unmerged branch commit SHA or mutating tracked files.
+    """
+    with_workflow_write = source_text.replace(
+        "permissions:\n  checks: read\n",
+        "permissions:\n  actions: write\n  checks: read\n",
+        1,
+    )
+    assert with_workflow_write != source_text, "failed to inject workflow-level actions: write"
+    with_inherited_job = with_workflow_write.replace(
+        "    permissions:\n      contents: read\n      checks: read\n",
+        "",
+        1,
+    )
+    assert with_inherited_job != with_workflow_write, "failed to drop resolve job permissions"
+    return with_inherited_job
+
+
+def _consumer_excessive_permissions_count(
+    zizmor: Path,
+    *,
+    cwd: Path = ROOT,
+    scopes: tuple[str, ...] = ZIZMOR_SCOPES,
+) -> int:
     sarif = subprocess.run(
         [
             str(zizmor),
@@ -56,9 +90,9 @@ def _consumer_excessive_permissions_count(zizmor: Path) -> int:
             str(ROOT / ".github/zizmor.yml"),
             "--format",
             "sarif",
-            *ZIZMOR_SCOPES,
+            *scopes,
         ],
-        cwd=ROOT,
+        cwd=cwd,
         capture_output=True,
         text=True,
         check=True,
@@ -94,16 +128,13 @@ def test_consumer_workflow_level_permissions_exclude_write_scopes(workflow_name:
     assert not any(value == "write" for value in permissions.values()), permissions
 
 
-def test_pref_fix_agents_80_snapshot_had_workflow_level_writes() -> None:
-    """Deliberate-break baseline: pre-fix agents-80 carried workflow-level write grants."""
-    pre_fix = subprocess.run(
-        ["git", "show", f"{PREF_FIX_AGENTS_80_SHA}:{AGENTS_80.relative_to(ROOT)}"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    assert WORKFLOW_LEVEL_WRITE.search(pre_fix), "pre-fix agents-80 missing workflow-level write"
+def test_deliberate_break_mutation_reintroduces_workflow_level_write() -> None:
+    """Deliberate-break helper injects workflow-level actions: write with an inheriting job."""
+    mutated = _build_deliberate_break_agents_80(AGENTS_80.read_text(encoding="utf-8"))
+    parsed = yaml.safe_load(mutated)
+    assert parsed["permissions"]["actions"] == "write"
+    assert "permissions" not in parsed["jobs"]["resolve"]
+    assert WORKFLOW_LEVEL_WRITE.search(mutated)
 
 
 @pytest.fixture()
@@ -119,33 +150,46 @@ def test_zizmor_consumer_template_excessive_permissions_count_is_zero(zizmor_exe
     assert _consumer_excessive_permissions_count(zizmor_exe) == 0
 
 
-def test_zizmor_deliberate_break_pre_fix_agents_80_raises_count(zizmor_exe: Path) -> None:
-    """A4: temporarily restoring pre-fix agents-80 raises the scoped count, then revert restores 0."""
-    original = AGENTS_80.read_text(encoding="utf-8")
-    pre_fix = subprocess.run(
-        ["git", "show", f"{PREF_FIX_AGENTS_80_SHA}:{AGENTS_80.relative_to(ROOT)}"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    try:
-        AGENTS_80.write_text(pre_fix, encoding="utf-8")
-        broken = _consumer_excessive_permissions_count(zizmor_exe)
-        assert broken >= 1, f"expected deliberate-break count >= 1, got {broken}"
-    finally:
-        AGENTS_80.write_text(original, encoding="utf-8")
+def test_zizmor_deliberate_break_pre_fix_agents_80_raises_count(
+    zizmor_exe: Path, tmp_path: Path
+) -> None:
+    """A4: restoring workflow-level actions: write on an inheriting job raises count >= 1."""
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    mutated_path = tmp_path / "templates/consumer-repo/.github/workflows/agents-80-pr-event-hub.yml"
+    mutated_path.parent.mkdir(parents=True)
+    mutated_path.write_text(
+        _build_deliberate_break_agents_80(AGENTS_80.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    broken = _consumer_excessive_permissions_count(
+        zizmor_exe,
+        cwd=tmp_path,
+        scopes=("templates/consumer-repo/.github/workflows",),
+    )
+    assert broken >= 1, f"expected deliberate-break count >= 1, got {broken}"
     assert _consumer_excessive_permissions_count(zizmor_exe) == 0
 
 
 def test_changed_consumer_workflows_actionlint_clean() -> None:
-    """A2 (scoped): changed consumer templates are actionlint-clean."""
+    """A2: touched workflows pass bare actionlint and fleet workflows pass allowlisted actionlint."""
     actionlint = shutil.which("actionlint")
     if not actionlint:
         pytest.skip("actionlint not installed")
-    targets = [str(TEMPLATE_WORKFLOWS / name) for name in TARGET_WORKFLOWS]
+    touched_targets = [str(TEMPLATE_WORKFLOWS / name) for name in TARGET_WORKFLOWS] + [
+        str(ROOT_WORKFLOWS / name) for name in ROOT_COUNTERPART_WORKFLOWS
+    ]
     subprocess.run(
-        [actionlint, *_actionlint_extra_args(), "-no-color", "-oneline", *targets],
+        [actionlint, "-no-color", "-oneline", *touched_targets],
+        cwd=ROOT,
+        check=True,
+    )
+    fleet_targets = sorted(
+        str(path)
+        for directory in (ROOT_WORKFLOWS, TEMPLATE_WORKFLOWS)
+        for path in directory.glob("*.yml")
+    )
+    subprocess.run(
+        [actionlint, *_actionlint_extra_args(), "-no-color", "-oneline", *fleet_targets],
         cwd=ROOT,
         check=True,
     )
