@@ -50,7 +50,9 @@ def _show(revision: str, path: str) -> str | None:
 
 def test_pr_4000_tests_are_on_this_branch_and_artifacts_are_unavailable() -> None:
     record = _inventory()["pull_requests"]["4000"]
-    source = (ROOT / "tests/scripts/test_verifier_config.py").read_text(encoding="utf-8")
+    source = (ROOT / "tests/scripts/pr_verifier/test_verifier_config.py").read_text(
+        encoding="utf-8"
+    )
     for name in record["added_tests"]:
         assert f"def {name}" in source
 
@@ -84,7 +86,7 @@ CARRIED_4405_FILES = {
     "tests/scripts/test_pr_verifier_diff_path_parsing.py": (
         "tests/scripts/pr_verifier/test_pr_verifier_diff_path_parsing.py"
     ),
-    "tests/scripts/test_verifier_config.py": "tests/scripts/test_verifier_config.py",
+    "tests/scripts/test_verifier_config.py": "tests/scripts/pr_verifier/test_verifier_config.py",
 }
 # A langchain_client slot test; tests/tools/test_langchain_client.py already covers those helpers.
 NOT_CARRIED_4405_TESTS = frozenset({"test_slot_config_wrappers_delegate_to_registry"})

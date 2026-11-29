@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from scripts.langchain import pr_verifier as verifier
 
-from tests.scripts.test_pr_verifier_prompt_coverage import ACCEPTANCE_SENTINEL, _context
+from tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage import ACCEPTANCE_SENTINEL, _context
 
 REPORTED = "The reviewer must report test results in a PR comment"
 RECORDED = "The reviewer must record test results in a PR comment"

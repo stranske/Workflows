@@ -69,7 +69,7 @@ def test_markdown_lists_every_standard_and_every_ratio():
 
 
 POINTS = (
-    Path(__file__).resolve().parents[2]
+    Path(__file__).resolve().parents[3]
     / "docs/evidence/verifier-standards/operating-points-35-cases.json"
 )
 

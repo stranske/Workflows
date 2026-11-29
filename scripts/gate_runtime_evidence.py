@@ -23,11 +23,17 @@ from defusedxml.common import DefusedXmlException
 
 VERIFIER = "scripts/langchain/pr_verifier.py"
 SCOPED_FILES = (
-    "tests/scripts/test_pr_verifier_delivery_destinations.py",
-    "tests/scripts/test_pr_verifier_prompt_coverage.py",
-    "tests/scripts/test_pr_verifier_body_overall_integration.py",
+    "tests/scripts/pr_verifier/test_pr_verifier_delivery_destinations.py",
+    "tests/scripts/pr_verifier/test_pr_verifier_prompt_coverage.py",
+    "tests/scripts/pr_verifier/test_pr_verifier_body_overall_integration.py",
 )
 SCOPED_SUITES = tuple(path[:-3].replace("/", ".") for path in SCOPED_FILES)
+# Receipts from Gate runs before the suites moved into tests/scripts/pr_verifier/
+# (2026-11-29) name them at the tests/scripts/ root. Each receipt is read under
+# whichever name it carries, so pre-move runs and comparisons across the move
+# keep their measured counts and timings.
+LEGACY_SCOPED_FILES = tuple(path.replace("/pr_verifier/", "/") for path in SCOPED_FILES)
+LEGACY_SCOPED_SUITES = tuple(path[:-3].replace("/", ".") for path in LEGACY_SCOPED_FILES)
 PYTEST_STEP = "Pytest (unit tests with coverage)"
 SUMMARY_STEP = "Record CI summary"
 TARGET_SECONDS = 600
@@ -206,8 +212,8 @@ def scoped_counts(collection: dict | None) -> dict[str, object]:
     per_file = (collection or {}).get("per_file")
     per_file = per_file if isinstance(per_file, dict) else {}
     files: dict[str, int | None] = {}
-    for name in SCOPED_FILES:
-        value = per_file.get(name)
+    for name, legacy in zip(SCOPED_FILES, LEGACY_SCOPED_FILES, strict=True):
+        value = per_file.get(name) if name in per_file else per_file.get(legacy)
         files[name] = value if type(value) is int and value >= 0 else None
     complete = all(isinstance(value, int) for value in files.values())
     suite_total = (collection or {}).get("total")
@@ -242,8 +248,10 @@ def scoped_junit(path: Path | None, collection: dict | None = None) -> dict[str,
     except (OSError, ValueError, SafeET.ParseError, DefusedXmlException) as exc:
         cases = []
         error = f"JUnit timing UNKNOWN: {type(exc).__name__}"
+    legacy_suites = dict(zip(LEGACY_SCOPED_SUITES, SCOPED_SUITES, strict=True))
     for case in cases:
         classname = case.get("classname") or ""
+        classname = legacy_suites.get(classname, classname)
         if classname not in rows:
             continue
         rows[classname]["cases"] += 1

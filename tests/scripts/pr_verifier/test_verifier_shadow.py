@@ -101,7 +101,7 @@ def test_the_shipped_config_names_a_candidate_and_preregistered_criteria():
     from pathlib import Path
 
     config = json.loads(
-        (Path(__file__).resolve().parents[2] / "config/verifier_shadow.json").read_text()
+        (Path(__file__).resolve().parents[3] / "config/verifier_shadow.json").read_text()
     )
     assert config["candidates"] and config["window"]["min_runs"] >= 10
     for key in (
@@ -167,7 +167,7 @@ def test_the_shipped_config_shadows_several_candidates_across_all_providers():
     from pathlib import Path
 
     config = json.loads(
-        (Path(__file__).resolve().parents[2] / "config/verifier_shadow.json").read_text()
+        (Path(__file__).resolve().parents[3] / "config/verifier_shadow.json").read_text()
     )
     providers = {c["provider"] for c in config["candidates"]}
     assert len(config["candidates"]) >= 6 and providers == {

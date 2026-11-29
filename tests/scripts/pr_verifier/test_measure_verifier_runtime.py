@@ -770,7 +770,7 @@ def test_hosted_comparison_selects_reviewed_sources_and_requested_runtimes():
 
     import yaml
 
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     workflow = yaml.safe_load(
         (root / ".github/workflows/maint-88-verifier-runtime-comparison.yml").read_text()
     )

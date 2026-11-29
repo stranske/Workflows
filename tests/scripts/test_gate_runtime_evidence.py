@@ -93,10 +93,13 @@ def _write_runtime(
             "reported": {
                 "timing_status": "KNOWN",
                 "dominant_functions_worker_seconds": [
-                    ["tests.scripts.test_pr_verifier_delivery_destinations::test_component", 12.5]
+                    [
+                        "tests.scripts.pr_verifier.test_pr_verifier_delivery_destinations::test_component",
+                        12.5,
+                    ]
                 ],
                 "dominant_suites_worker_seconds": [
-                    ["tests.scripts.test_pr_verifier_delivery_destinations", 40.0]
+                    ["tests.scripts.pr_verifier.test_pr_verifier_delivery_destinations", 40.0]
                 ],
             },
         },
@@ -181,17 +184,41 @@ def test_scoped_junit_ignores_other_suites(tmp_path: Path):
     path = tmp_path / "pytest-junit.xml"
     path.write_text(
         "<testsuite>"
-        '<testcase classname="tests.scripts.test_pr_verifier_prompt_coverage" name="t" time="2.5"/>'
-        '<testcase classname="tests.scripts.test_pr_verifier_prompt_coverage" name="u" time="bad"/>'
+        '<testcase classname="tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage" name="t" time="2.5"/>'
+        '<testcase classname="tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage" name="u" time="bad"/>'
         "</testsuite>",
         encoding="utf-8",
     )
     report = scoped_junit(path, _collection(0, 2, 0))
-    suite = report["suites"]["tests.scripts.test_pr_verifier_prompt_coverage"]
+    suite = report["suites"]["tests.scripts.pr_verifier.test_pr_verifier_prompt_coverage"]
     assert suite["cases"] == 2
     assert suite["worker_seconds"] is None
     assert report["timing_known"] is False
     assert report["worker_seconds"] is None
+
+
+def test_pre_move_receipts_keep_their_counts_and_timings(tmp_path: Path):
+    # Gate runs before 2026-11-29 recorded the grammar suites at the tests/scripts/ root.
+    legacy = dict(zip(evidence.LEGACY_SCOPED_FILES, (3, 2, 1), strict=True))
+    collection = {"total": 10, "per_file": legacy}
+    counts = evidence.scoped_counts(collection)
+    assert counts["files"] == dict(zip(SCOPED_FILES, (3, 2, 1), strict=True))
+    assert counts["total"] == 6
+    path = tmp_path / "pytest-junit.xml"
+    path.write_text(
+        "<testsuite>"
+        + "".join(
+            f'<testcase classname="{suite}" name="t{i}" time="1"/>'
+            for suite, cases in zip(evidence.LEGACY_SCOPED_SUITES, (3, 2, 1), strict=True)
+            for i in range(cases)
+        )
+        + "</testsuite>",
+        encoding="utf-8",
+    )
+    report = scoped_junit(path, collection)
+    assert report["timing_known"] is True
+    assert report["worker_seconds"] == 6.0
+    assert set(report["suites"]) == set(evidence.SCOPED_SUITES)
 
 
 def test_report_keeps_branch_loss_and_refuses_the_ten_minute_claim(tmp_path: Path):
