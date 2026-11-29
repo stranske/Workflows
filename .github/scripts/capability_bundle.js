@@ -239,33 +239,10 @@ function selectCapabilityBundles(bundles, context = {}, options = {}) {
   return { applied, rejected };
 }
 
-function renderCapabilityFragments(applied = []) {
-  const blocks = asArray(applied)
-    .map((bundle) => {
-      const lines = [
-        `Capability: ${bundle.capability_id}@${bundle.version}`,
-        `Hash: ${bundle.content_hash}`,
-      ];
-      if (bundle.fragments?.task) {
-        lines.push(`Task fragment: ${bundle.fragments.task}`);
-      }
-      if (bundle.fragments?.acceptance) {
-        lines.push(`Acceptance fragment: ${bundle.fragments.acceptance}`);
-      }
-      if (bundle.gate_versions?.length) {
-        lines.push(`Gates: ${bundle.gate_versions.join(', ')}`);
-      }
-      return lines.join('\n');
-    })
-    .filter(Boolean);
-  return blocks.join('\n\n');
-}
-
 module.exports = {
   SCHEMA_VERSION,
   computeCapabilityBundleHash,
   loadCapabilityBundles,
-  renderCapabilityFragments,
   selectCapabilityBundles,
   stableStringify,
   validateCapabilityBundle,
