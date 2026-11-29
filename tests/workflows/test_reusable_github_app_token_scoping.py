@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -56,6 +58,17 @@ ISSUE_SCOPE_REUSABLES = (
 
 CREATE_APP_TOKEN = "actions/create-github-app-token"
 
+# Mint steps that check out stranske/Workflows with the app token must name that repo.
+CROSS_REPO_MINT_WORKFLOWS = (
+    "reusable-10-ci-python.yml",
+    "reusable-18-autofix.yml",
+    "reusable-claude-run.yml",
+    "reusable-codex-run.yml",
+    "reusable-cursor-run.yml",
+    "reusable-gemini-run.yml",
+    "reusable-muse-run.yml",
+)
+
 
 def _uses_base(step: dict) -> str:
     uses = step.get("uses", "")
@@ -91,6 +104,69 @@ def _job_blob(workflow_path: Path, job_id: str) -> str:
             end = index
             break
     return "\n".join(lines[start:end])
+
+
+def _zizmor_offline_sarif(scan_paths: list[Path]) -> dict:
+    cmd = [
+        "pipx",
+        "run",
+        "zizmor",
+        "--offline",
+        "--config",
+        str(ZIZMOR_CONFIG),
+        "--format",
+        "sarif",
+        *[str(path) for path in scan_paths],
+    ]
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"GH_TOKEN", "GITHUB_TOKEN", "ZIZMOR_GITHUB_TOKEN"}
+    }
+    result = subprocess.run(cmd, check=True, capture_output=True, env=env, text=True)
+    return json.loads(result.stdout)
+
+
+def _reusable_github_app_errors(sarif: dict) -> list[dict]:
+    return [
+        item
+        for item in sarif["runs"][0]["results"]
+        if item.get("ruleId") == "zizmor/github-app"
+        and item.get("level") == "error"
+        and re.search(
+            r"(^\.github/workflows/)?reusable-",
+            item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        )
+    ]
+
+
+def _break_first_ci_python_mint_scopes(yaml_text: str) -> str:
+    """Acceptance deliberate-break: drop repositories/permission-* on the first mint step."""
+    lines = yaml_text.splitlines()
+    out: list[str] = []
+    index = 0
+    removed = False
+    while index < len(lines):
+        line = lines[index]
+        if (
+            not removed
+            and line.strip() == "repositories: |"
+            and any(marker in yaml_text[: yaml_text.index(line)] for marker in ("id: app_token",))
+            and sum(1 for prior in out if prior.strip() == "repositories: |") == 0
+        ):
+            index += 1
+            while index < len(lines) and not (
+                lines[index].strip().startswith("permission-") and ":" in lines[index]
+            ):
+                index += 1
+            while index < len(lines) and lines[index].strip().startswith("permission-"):
+                index += 1
+            removed = True
+            continue
+        out.append(line)
+        index += 1
+    assert removed, "deliberate-break edit did not remove the first mint repositories block"
+    return "\n".join(out) + "\n"
 
 
 @pytest.mark.parametrize("workflow_name", ISSUE_SCOPE_REUSABLES)
@@ -155,42 +231,66 @@ def test_issue_scope_mint_step_inventory(workflow_name: str) -> None:
 
 
 def test_zizmor_reports_zero_reusable_github_app_errors_offline() -> None:
-    cmd = [
-        "pipx",
-        "run",
-        "zizmor",
-        "--offline",
-        "--config",
-        str(ZIZMOR_CONFIG),
-        "--format",
-        "sarif",
-        str(WORKFLOWS),
-        str(ROOT / "templates/consumer-repo/.github/workflows"),
-        str(ROOT / "templates/integration-repo/.github/workflows"),
-    ]
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key
-        not in {
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "ZIZMOR_GITHUB_TOKEN",
-        }
-    }
-    result = subprocess.run(cmd, check=True, capture_output=True, env=env, text=True)
-    sarif = json.loads(result.stdout)
-    errors = [
-        item
-        for item in sarif["runs"][0]["results"]
-        if item.get("ruleId") == "zizmor/github-app"
-        and item.get("level") == "error"
-        and re.search(
-            r"^\.github/workflows/reusable-",
-            item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
-        )
-    ]
+    sarif = _zizmor_offline_sarif(
+        [
+            WORKFLOWS,
+            ROOT / "templates/consumer-repo/.github/workflows",
+            ROOT / "templates/integration-repo/.github/workflows",
+        ]
+    )
+    errors = _reusable_github_app_errors(sarif)
     assert not errors, json.dumps(errors[:3], indent=2)
+
+
+def test_deliberate_break_unscoped_ci_python_mint_triggers_zizmor_github_app_errors() -> None:
+    """Acceptance deliberate-break: unscoped mint at reusable-10-ci-python first site."""
+    with tempfile.TemporaryDirectory() as tmp:
+        workflow_dir = Path(tmp) / ".github" / "workflows"
+        shutil.copytree(WORKFLOWS, workflow_dir)
+        target = workflow_dir / "reusable-10-ci-python.yml"
+        target.write_text(
+            _break_first_ci_python_mint_scopes(target.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
+        errors = _reusable_github_app_errors(
+            _zizmor_offline_sarif(
+                [
+                    workflow_dir,
+                    ROOT / "templates/consumer-repo/.github/workflows",
+                    ROOT / "templates/integration-repo/.github/workflows",
+                ]
+            )
+        )
+        assert len(errors) >= 1, "unscoped mint should surface zizmor/github-app error alerts"
+
+
+@pytest.mark.parametrize("workflow_name", CROSS_REPO_MINT_WORKFLOWS)
+def test_cross_repo_mints_include_workflows_repository(workflow_name: str) -> None:
+    path = WORKFLOWS / workflow_name
+    for job_id, step_id, step in _iter_mint_steps(path):
+        repos = str(step.get("with", {}).get("repositories", ""))
+        assert "Workflows" in repos, (
+            f"{workflow_name} job {job_id} step {step_id}: repositories must include "
+            f"stranske/Workflows checkout target"
+        )
+        assert (
+            "github.event.repository.name" in repos
+        ), f"{workflow_name} job {job_id} step {step_id}: repositories must include caller repo"
+
+
+def test_issue_scope_reusables_do_not_inline_suppress_github_app() -> None:
+    for workflow_name in ISSUE_SCOPE_REUSABLES:
+        text = (WORKFLOWS / workflow_name).read_text(encoding="utf-8")
+        assert (
+            "zizmor: ignore[github-app]" not in text
+        ), f"{workflow_name}: use scoped mint inputs instead of github-app suppression"
+
+
+def test_zizmor_config_does_not_disable_github_app_rule() -> None:
+    config = yaml.safe_load(ZIZMOR_CONFIG.read_text(encoding="utf-8"))
+    rules = config.get("rules") or {}
+    github_app = rules.get("github-app")
+    assert github_app is None or github_app.get("disable") is not True
 
 
 def test_issue_scope_mint_permissions_fit_documented_installation_grants() -> None:
@@ -235,5 +335,10 @@ def test_consumer_pr_context_template_matches_source_mint_scopes() -> None:
         for step in yaml.safe_load(template.read_text())["jobs"]["fetch"]["steps"]
         if step.get("id") == "app_token"
     )
-    for key in ("repositories", "permission-contents", "permission-pull-requests"):
+    for key in (
+        "repositories",
+        "permission-contents",
+        "permission-pull-requests",
+        "permission-checks",
+    ):
         assert source_mint["with"][key] == template_mint["with"][key]
