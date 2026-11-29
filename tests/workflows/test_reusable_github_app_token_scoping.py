@@ -245,6 +245,30 @@ def test_issue_scope_mint_step_inventory(workflow_name: str) -> None:
     ), f"{workflow_name}: expected {EXPECTED_MINT_COUNT[workflow_name]} mint steps, found {count}"
 
 
+def test_zizmor_offline_sarif_rejects_empty_gh_token() -> None:
+    """Acceptance zizmor must unset GH_TOKEN; an empty value makes pipx zizmor exit before SARIF."""
+    cmd = [
+        "pipx",
+        "run",
+        "zizmor",
+        "--offline",
+        "--config",
+        str(ZIZMOR_CONFIG),
+        "--format",
+        "sarif",
+        str(WORKFLOWS),
+    ]
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"GITHUB_TOKEN", "ZIZMOR_GITHUB_TOKEN"}
+    }
+    env["GH_TOKEN"] = ""
+    result = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    assert result.returncode != 0
+    assert "GH_TOKEN" in result.stderr or "GH_TOKEN" in result.stdout
+
+
 def test_zizmor_reports_zero_reusable_github_app_errors_offline() -> None:
     sarif = _zizmor_offline_sarif(
         [
