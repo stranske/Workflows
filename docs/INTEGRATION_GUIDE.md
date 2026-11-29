@@ -981,7 +981,8 @@ Health 67.
 The [consumer PR Event Hub](../templates/consumer-repo/.github/workflows/agents-80-pr-event-hub.yml)
 resolves PR context, updates metadata and routes bot-comment and verification
 follow-ups. The managed consumer's hosted keepalive rounds are evaluated in
-Gate Followups.
+Gate Followups; when the local loop hands a PR back (removes `agents:local-loop`),
+the hub dispatches that evaluation at once.
 
 #### `agents-81-gate-followups.yml`
 

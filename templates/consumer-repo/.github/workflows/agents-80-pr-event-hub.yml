@@ -6,7 +6,9 @@ on:
   issue_comment:
     types: [created]
   pull_request:
-    types: [opened, synchronize, reopened, edited, labeled]
+    # unlabeled: only the agents:local-loop removal (the local loop's hand-off) passes the
+    # eligibility predicate below; every other label removal stops in `resolve`.
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   pull_request_target:
     types: [labeled]
   workflow_run:
@@ -43,8 +45,15 @@ permissions:
   models: read
 
 concurrency:
+  # Label removals stay out of the PR's group. The local-loop hand-off gets its own group,
+  # because the local loop comments right after it and that comment's hub run would
+  # replace a pending hand-off run; any other removal gets a throwaway group.
   group: >-
-    pr-event-hub-${{ github.event.pull_request.number ||
+    pr-event-hub-${{ github.event.action == 'unlabeled' &&
+      (github.event.label.name == 'agents:local-loop' &&
+        format('handoff-{0}', github.event.pull_request.number) ||
+        format('unlabeled-{0}', github.run_id)) ||
+      github.event.pull_request.number ||
       github.event.issue.number ||
       github.event.workflow_run.pull_requests[0].number ||
       inputs.pr_number ||
@@ -66,6 +75,7 @@ jobs:
       run_pr_meta: ${{ steps.resolve.outputs.run_pr_meta }}
       run_bot_comments: ${{ steps.resolve.outputs.run_bot_comments }}
       run_verify_to_issue: ${{ steps.resolve.outputs.run_verify_to_issue }}
+      run_keepalive_handoff: ${{ steps.resolve.outputs.run_keepalive_handoff }}
       gate_conclusion: ${{ steps.resolve.outputs.gate_conclusion }}
       dry_run: ${{ steps.resolve.outputs.dry_run }}
       debug: ${{ steps.resolve.outputs.debug }}
@@ -89,14 +99,15 @@ jobs:
         with:
           expected-actions: >-
             workflow_dispatch,created,opened,synchronize,reopened,edited,
-            labeled,completed
+            labeled,unlabeled,completed
           custom-predicate: >-
             event_name == 'workflow_dispatch' ||
             (event_name == 'issue_comment' && issue.pull_request.url && comment) ||
             (event_name == 'pull_request' && (
               action == 'opened' || action == 'synchronize' ||
               action == 'reopened' || action == 'edited' ||
-              (action == 'labeled' && label.name == 'autofix:bot-comments')
+              (action == 'labeled' && label.name == 'autofix:bot-comments') ||
+              (action == 'unlabeled' && label.name == 'agents:local-loop')
             )) ||
             (event_name == 'pull_request_target' && action == 'labeled' &&
              label.name == 'verify:create-issue') ||
@@ -120,6 +131,7 @@ jobs:
               run_pr_meta: 'false',
               run_bot_comments: 'false',
               run_verify_to_issue: 'false',
+              run_keepalive_handoff: 'false',
               gate_conclusion: '',
               dry_run: 'false',
               debug: 'false',
@@ -144,6 +156,13 @@ jobs:
               }
               if (action === 'labeled' && outputs.label_name === 'autofix:bot-comments') {
                 outputs.run_bot_comments = 'true';
+              }
+              // Only the agents:local-loop removal reaches here (eligibility predicate). It is a
+              // hand-off to hosted keepalive when the PR is open and carries agents:keepalive.
+              const labels = (payload.pull_request?.labels || []).map((label) => label?.name);
+              if (action === 'unlabeled' && payload.pull_request?.state === 'open' &&
+                  labels.includes('agents:keepalive')) {
+                outputs.run_keepalive_handoff = 'true';
               }
             }
 
@@ -311,6 +330,55 @@ jobs:
               // # best-effort: the one-shot trigger label may be removed on a later event.
               console.log(`Could not remove label: ${error.message}`);
             }
+
+  keepalive_handoff:
+    name: Start hosted keepalive after local-loop hand-off
+    needs: resolve
+    if: |
+      needs.resolve.outputs.should_run == 'true' &&
+      needs.resolve.outputs.pr_number != '' &&
+      needs.resolve.outputs.run_keepalive_handoff == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+          sparse-checkout-cone-mode: false
+
+      - name: Dispatch a Gate Followups keepalive evaluation
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+        with:
+          script: |
+            const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const { withRetry } = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : { withRetry: (fn) => fn() };
+
+            // The Orchestrator local loop hands a PR to hosted keepalive by adding
+            // agents:keepalive and autofix, then removing agents:local-loop (docs/LABELS.md).
+            // Gate Followups wakes on labels being added; a run that read the labels before
+            // the removal skipped the PR as local-loop owned, and nothing else wakes it until
+            // the next Gate result or the hourly sweep. Evaluate it now. force_retry=false
+            // and no sweep flag keep the ordinary state-fingerprint debounce, so this run
+            // stops early when a label-event run already evaluated the same state.
+            await withRetry(() => github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'agents-81-gate-followups.yml',
+              ref: context.payload.repository.default_branch,
+              inputs: {
+                pr_number: String(process.env.PR_NUMBER),
+                force_retry: 'false',
+              },
+            }));
+            core.info(`Dispatched Gate Followups for PR #${process.env.PR_NUMBER} after the local-loop hand-off.`);
 
   verify_to_issue:
     name: Create issue from verification (enhanced)

@@ -8,6 +8,10 @@ on:
   pull_request:
     types:
       - labeled
+      # The local loop hands a PR back by adding agents:keepalive, then removing
+      # agents:local-loop (docs/LABELS.md). A labeled run that read the labels before
+      # the removal skipped the PR as local-loop owned; this run picks it up.
+      - unlabeled
   workflow_dispatch:
     inputs:
       pr_number:
@@ -60,8 +64,13 @@ permissions:
   models: read
 
 concurrency:
+  # A label removal other than agents:local-loop gets a throwaway group: its run skips
+  # `evaluate`, and in the PR's group it would replace a pending real evaluation.
   group: >-
-    keepalive-${{ github.event.workflow_run.pull_requests[0].number ||
+    keepalive-${{ github.event.action == 'unlabeled' &&
+      github.event.label.name != 'agents:local-loop' &&
+      format('unlabeled-{0}', github.run_id) ||
+      github.event.workflow_run.pull_requests[0].number ||
       github.event.pull_request.number ||
       github.event.inputs.pr_number ||
       github.run_id }}
@@ -78,9 +87,10 @@ jobs:
       (github.event_name != 'workflow_run' ||
        github.event.workflow_run.event != 'push') &&
       (github.event_name != 'pull_request' ||
-       github.event.action != 'labeled' ||
        (contains(github.event.pull_request.labels.*.name, 'agents:keepalive') &&
-        contains(join(github.event.pull_request.labels.*.name, ','), 'agent:')))
+        contains(join(github.event.pull_request.labels.*.name, ','), 'agent:') &&
+        (github.event.action == 'labeled' ||
+         github.event.label.name == 'agents:local-loop')))
     runs-on: ubuntu-latest
     environment: agent-standard
     outputs:
