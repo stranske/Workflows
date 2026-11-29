@@ -11,7 +11,6 @@ from pathlib import Path
 
 REPOSITORY = "stranske/Workflows"
 DIRECT = ".github/workflows/health-44-gate-branch-protection.yml"
-SWEEP = ".github/workflows/health-40-sweep.yml"
 POINTER_FILENAME = "health44-snapshot-pointer.json"
 
 
@@ -29,19 +28,16 @@ def build_pointer(env: Mapping[str, str], snapshots: Path) -> dict:
     caller_ref = env["GITHUB_WORKFLOW_REF"]
     caller, _, ref = caller_ref.partition("@")
     event = env["GITHUB_EVENT_NAME"]
+    # Health 44 is the only caller: Health 40 Sweep stopped calling it in #5451, and
+    # Health 40 self-check dispatches it, so a dispatch runs as Health 44 itself.
     direct = caller == f"{REPOSITORY}/{DIRECT}"
-    sweep = caller == f"{REPOSITORY}/{SWEEP}"
     pr = (
-        direct
-        and event == "pull_request"
+        event == "pull_request"
         and env.get("SNAPSHOT_HEAD_REPOSITORY") == REPOSITORY
         and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref)
     )
-    default_branch = ref == "refs/heads/main" and (
-        (direct and event == "workflow_dispatch")
-        or (sweep and event in {"schedule", "workflow_dispatch"})
-    )
-    if env["GITHUB_REPOSITORY"] != REPOSITORY or not (pr or default_branch):
+    default_branch = ref == "refs/heads/main" and event == "workflow_dispatch"
+    if env["GITHUB_REPOSITORY"] != REPOSITORY or not (direct and (pr or default_branch)):
         raise ValueError("unexpected caller, event or repository")
 
     workflow_sha = env["GITHUB_WORKFLOW_SHA"]
@@ -70,7 +66,6 @@ def build_pointer(env: Mapping[str, str], snapshots: Path) -> dict:
         "run_attempt": _positive_number(env["GITHUB_RUN_ATTEMPT"]),
         "caller_workflow_ref": caller_ref,
         "producer_workflow": DIRECT,
-        # Health 40 calls the local workflow by relative path at the same commit.
         "workflow_sha": workflow_sha,
         "artifact": {
             "id": _positive_number(env["SNAPSHOT_ARTIFACT_ID"]),

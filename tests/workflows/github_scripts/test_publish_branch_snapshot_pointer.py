@@ -65,7 +65,7 @@ def test_native_direct_pointer_references_only_current_files(
     assert not (snapshots / pointer.name).exists()
 
 
-def test_local_health40_call_preserves_separate_caller_and_attempt(
+def test_default_branch_dispatch_pointer_keeps_run_attempt(
     runner: dict[str, str], tmp_path: Path
 ) -> None:
     snapshots = Path(runner["SNAPSHOT_DIR"])
@@ -73,8 +73,8 @@ def test_local_health40_call_preserves_separate_caller_and_attempt(
     (snapshots / "verification.json").write_bytes(b'{"changes_applied": false}')
     (snapshots / "enforcement.json").write_bytes(b'{"changes_applied": true}')
     runner.update(
-        GITHUB_WORKFLOW_REF=f"stranske/Workflows/{publisher.SWEEP}@refs/heads/main",
-        GITHUB_EVENT_NAME="schedule",
+        GITHUB_WORKFLOW_REF=f"stranske/Workflows/{publisher.DIRECT}@refs/heads/main",
+        GITHUB_EVENT_NAME="workflow_dispatch",
         GITHUB_RUN_ID="43808942934",
         GITHUB_RUN_ATTEMPT="2",
         SNAPSHOT_ARTIFACT_ID="20",
@@ -105,10 +105,26 @@ def test_local_health40_call_preserves_separate_caller_and_attempt(
             True,
         ),
         ({"GITHUB_WORKFLOW_REF": f"stranske/Workflows/{publisher.DIRECT}@refs/heads/trial"}, True),
+        (
+            {
+                "GITHUB_WORKFLOW_REF": (
+                    "stranske/Workflows/.github/workflows/health-40-sweep.yml@refs/heads/main"
+                ),
+                "GITHUB_EVENT_NAME": "schedule",
+            },
+            True,
+        ),
         ({"SNAPSHOT_ARTIFACT_DIGEST": ""}, True),
         ({}, False),
     ],
-    ids=["fork", "other-workflow", "untrusted-ref", "missing-digest", "summary-only"],
+    ids=[
+        "fork",
+        "other-workflow",
+        "untrusted-ref",
+        "retired-health40-sweep-caller",
+        "missing-digest",
+        "summary-only",
+    ],
 )
 def test_pointer_skips_unqualified_native_result(
     runner: dict[str, str], tmp_path: Path, override: dict[str, str], has_snapshot: bool
