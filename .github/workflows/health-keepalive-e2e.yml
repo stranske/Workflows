@@ -13,6 +13,7 @@ on:
       - '.github/codex/prompts/keepalive*.md'
       - '.github/codex/prompts/e2e-ping.md'
 
+# Workflow default is read-only; codex-ping-run declares reusable-codex-run callee scopes per job (#5556).
 permissions:
   contents: read
 
