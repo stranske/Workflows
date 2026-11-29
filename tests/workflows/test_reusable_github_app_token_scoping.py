@@ -141,6 +141,20 @@ def _reusable_github_app_errors(sarif: dict) -> list[dict]:
     ]
 
 
+def _acceptance_scope_reusable_github_app_errors(sarif: dict) -> list[dict]:
+    """Issue #5559 acceptance jq: reusable- paths under `.github/workflows/`."""
+    return [
+        item
+        for item in sarif["runs"][0]["results"]
+        if item.get("ruleId") == "zizmor/github-app"
+        and item.get("level") == "error"
+        and re.search(
+            r"^\.github/workflows/reusable-",
+            item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        )
+    ]
+
+
 def _break_first_ci_python_mint_scopes(yaml_text: str) -> str:
     """Acceptance deliberate-break: drop repositories/permission-* on the first mint step."""
     lines = yaml_text.splitlines()
@@ -241,6 +255,19 @@ def test_zizmor_reports_zero_reusable_github_app_errors_offline() -> None:
     )
     errors = _reusable_github_app_errors(sarif)
     assert not errors, json.dumps(errors[:3], indent=2)
+
+
+def test_acceptance_jq_scope_reports_zero_reusable_github_app_errors_offline() -> None:
+    """Acceptance: jq filter on `.github/workflows/reusable-` paths prints 0."""
+    sarif = _zizmor_offline_sarif(
+        [
+            WORKFLOWS,
+            ROOT / "templates/consumer-repo/.github/workflows",
+            ROOT / "templates/integration-repo/.github/workflows",
+        ]
+    )
+    errors = _acceptance_scope_reusable_github_app_errors(sarif)
+    assert len(errors) == 0, json.dumps(errors[:3], indent=2)
 
 
 def test_deliberate_break_unscoped_ci_python_mint_triggers_zizmor_github_app_errors() -> None:
