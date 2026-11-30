@@ -13,6 +13,12 @@ ZIZMOR_CONSUMER_TEMPLATE_COUNT = re.compile(
     r"^pipx run zizmor\b.*templates/consumer-repo/",
     re.DOTALL,
 )
+ZIZMOR_CONSUMER_TEMPLATE_SCRIPT = re.compile(
+    r"^python scripts/check_consumer_template_zizmor\.py\b"
+)
+POST_MERGE_ALERTS_SCRIPT = re.compile(
+    r"^python scripts/check_consumer_template_zizmor_alerts\.py\b"
+)
 ACTIONLINT_CONSUMER_FLEET = re.compile(
     r"^actionlint \.github/workflows/\*\.yml templates/consumer-repo/",
 )
@@ -30,10 +36,17 @@ POST_MERGE_CHECKBOX = re.compile(r"Post-merge owner record", re.IGNORECASE)
 def resolve_shell_gate(candidate: str) -> str | None:
     """Return a pytest command when a backticked shell gate is a known alias."""
     normalized = candidate.strip()
-    if ZIZMOR_CONSUMER_TEMPLATE_COUNT.search(normalized):
+    if ZIZMOR_CONSUMER_TEMPLATE_COUNT.search(normalized) or ZIZMOR_CONSUMER_TEMPLATE_SCRIPT.match(
+        normalized
+    ):
         return (
             f"pytest {_ISSUE_5557}::"
             "test_zizmor_consumer_template_excessive_permissions_count_is_zero"
+        )
+    if POST_MERGE_ALERTS_SCRIPT.match(normalized):
+        return (
+            f"pytest {_ISSUE_5557}::"
+            "test_post_merge_consumer_template_zizmor_code_scanning_alerts_zero"
         )
     if ACTIONLINT_CONSUMER_FLEET.match(normalized):
         return f"pytest {_ISSUE_5557}::test_changed_consumer_workflows_actionlint_clean"

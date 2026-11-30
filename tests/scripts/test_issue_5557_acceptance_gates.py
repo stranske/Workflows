@@ -88,3 +88,12 @@ def test_issue_5557_shell_acceptance_aliases_to_pytest_gates() -> None:
         Command(2, DRIFT_GATE, "python scripts/check_template_drift.py"),
         Command(3, DELIBERATE_BREAK_GATE, None),
     ]
+
+
+def test_post_merge_alerts_script_aliases_to_pytest_gate() -> None:
+    from scripts.runner_lib import shell_gate_aliases
+
+    resolved = shell_gate_aliases.resolve_shell_gate(
+        "python scripts/check_consumer_template_zizmor_alerts.py"
+    )
+    assert resolved == POST_MERGE_GATE
