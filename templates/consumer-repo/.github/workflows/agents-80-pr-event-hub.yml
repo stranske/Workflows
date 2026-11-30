@@ -3,14 +3,17 @@
 name: Agents PR Event Hub
 
 on:
+  # zizmor: ignore[dangerous-triggers] trusted base/default-branch eligibility checkout only; delegates PR comment handling to reusable-20-pr-meta
   issue_comment:
     types: [created]
   pull_request:
     # unlabeled: only the agents:local-loop removal (the local loop's hand-off) passes the
     # eligibility predicate below; every other label removal stops in `resolve`.
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  # zizmor: ignore[dangerous-triggers] gated to verify:create-issue label on merged PRs; checks out trusted stranske/Workflows default branch only
   pull_request_target:
     types: [labeled]
+  # zizmor: ignore[dangerous-triggers] trusted base/default-branch checkout only; no PR head checkout on workflow_run
   workflow_run:
     workflows: ["Gate"]
     types: [completed]

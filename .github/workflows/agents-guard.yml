@@ -11,6 +11,7 @@ on:
       - reopened
       - synchronize
       - ready_for_review
+  # zizmor: ignore[dangerous-triggers] pull_request_target checks out trusted pull_request.base.sha only (enforced by validatePullRequestTargetSafety)
   pull_request_target:
     types:
       - labeled

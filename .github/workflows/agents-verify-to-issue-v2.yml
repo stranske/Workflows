@@ -10,6 +10,7 @@ name: Create Issue from Verification (Enhanced)
 # Trigger: Add `verify:create-issue` label to a merged PR
 
 on:
+  # zizmor: ignore[dangerous-triggers] runs on merged PRs with verify:create-issue label and checks out trusted stranske/Workflows default branch only
   pull_request_target:
     types: [labeled]
 

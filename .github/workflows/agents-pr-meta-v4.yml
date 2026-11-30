@@ -4,6 +4,7 @@
 name: Agents PR meta manager
 
 on:
+  # zizmor: ignore[dangerous-triggers] trusted default-branch checkout only; comment activation gated by evaluateKeepaliveGate and ALLOWED_LOGINS
   issue_comment:
     types: [created]
   pull_request:
@@ -12,6 +13,7 @@ on:
     # example the dependency-repair contract), write its new run URL back into
     # the body, and create an unbounded self-trigger loop.
     types: [opened, synchronize, reopened]
+  # zizmor: ignore[dangerous-triggers] trusted default-branch checkout only; no PR head checkout on workflow_run
   workflow_run:
     workflows: [Gate]
     types: [completed]
@@ -231,26 +233,38 @@ jobs:
             const result = await runKeepaliveOrchestrator({
               github, context, core,
               inputs: {
-                commentId: '${{ needs.keepalive_dispatch.outputs.comment_id }}',
-                prNumber: '${{ needs.keepalive_dispatch.outputs.pr }}',
-                issue: '${{ needs.keepalive_dispatch.outputs.issue }}',
-                branch: '${{ needs.keepalive_dispatch.outputs.branch }}',
-                base: '${{ needs.keepalive_dispatch.outputs.base }}',
-                round: '${{ needs.keepalive_dispatch.outputs.round }}',
-                trace: '${{ needs.keepalive_dispatch.outputs.trace }}',
-                agentAlias: '${{ needs.keepalive_dispatch.outputs.agent_alias }}',
+                commentId: process.env.COMMENT_ID || '',
+                prNumber: process.env.PR_NUMBER || '',
+                issue: process.env.ISSUE_NUMBER || '',
+                branch: process.env.BRANCH || '',
+                base: process.env.BASE || '',
+                round: process.env.ROUND || '',
+                trace: process.env.TRACE || '',
+                agentAlias: process.env.AGENT_ALIAS || '',
                 instructionBody: process.env.INSTRUCTION_BODY,
-                commentUrl: '${{ needs.keepalive_dispatch.outputs.comment_url }}',
+                commentUrl: process.env.COMMENT_URL || '',
               },
               secrets: {
-                AGENTS_AUTOMATION_PAT: '${{ secrets.AGENTS_AUTOMATION_PAT }}' ? true : false,
-                ACTIONS_BOT_PAT: '${{ secrets.ACTIONS_BOT_PAT }}' ? true : false,
-                SERVICE_BOT_PAT: '${{ secrets.SERVICE_BOT_PAT }}' ? true : false,
+                AGENTS_AUTOMATION_PAT: process.env.HAS_AGENTS_AUTOMATION_PAT === 'true',
+                ACTIONS_BOT_PAT: process.env.HAS_ACTIONS_BOT_PAT === 'true',
+                SERVICE_BOT_PAT: process.env.HAS_SERVICE_BOT_PAT === 'true',
               },
             });
             if (!result.ok) core.setFailed(result.reason);
         env:
+          COMMENT_ID: ${{ needs.keepalive_dispatch.outputs.comment_id }}
+          PR_NUMBER: ${{ needs.keepalive_dispatch.outputs.pr }}
+          ISSUE_NUMBER: ${{ needs.keepalive_dispatch.outputs.issue }}
+          BRANCH: ${{ needs.keepalive_dispatch.outputs.branch }}
+          BASE: ${{ needs.keepalive_dispatch.outputs.base }}
+          ROUND: ${{ needs.keepalive_dispatch.outputs.round }}
+          TRACE: ${{ needs.keepalive_dispatch.outputs.trace }}
+          AGENT_ALIAS: ${{ needs.keepalive_dispatch.outputs.agent_alias }}
           INSTRUCTION_BODY: ${{ needs.keepalive_dispatch.outputs.instruction_body }}
+          COMMENT_URL: ${{ needs.keepalive_dispatch.outputs.comment_url }}
+          HAS_AGENTS_AUTOMATION_PAT: ${{ secrets.AGENTS_AUTOMATION_PAT != '' }}
+          HAS_ACTIONS_BOT_PAT: ${{ secrets.ACTIONS_BOT_PAT != '' }}
+          HAS_SERVICE_BOT_PAT: ${{ secrets.SERVICE_BOT_PAT != '' }}
 
   gate_event_context:
     if: >-
@@ -428,26 +442,38 @@ jobs:
             const result = await runKeepaliveOrchestrator({
               github, context, core,
               inputs: {
-                commentId: '${{ steps.detect.outputs.comment_id }}',
-                prNumber: '${{ steps.detect.outputs.pr || steps.gate.outputs.pr_number }}',
-                issue: '${{ steps.detect.outputs.issue }}',
-                branch: '${{ steps.detect.outputs.branch }}',
-                base: '${{ steps.detect.outputs.base }}',
-                round: '${{ steps.detect.outputs.round }}',
-                trace: '${{ steps.detect.outputs.trace }}',
-                agentAlias: '${{ steps.gate.outputs.agent_alias }}',
+                commentId: process.env.COMMENT_ID || '',
+                prNumber: process.env.PR_NUMBER || '',
+                issue: process.env.ISSUE_NUMBER || '',
+                branch: process.env.BRANCH || '',
+                base: process.env.BASE || '',
+                round: process.env.ROUND || '',
+                trace: process.env.TRACE || '',
+                agentAlias: process.env.AGENT_ALIAS || '',
                 instructionBody: process.env.INSTRUCTION_BODY,
-                commentUrl: '${{ steps.detect.outputs.comment_url }}',
+                commentUrl: process.env.COMMENT_URL || '',
               },
               secrets: {
-                AGENTS_AUTOMATION_PAT: '${{ secrets.AGENTS_AUTOMATION_PAT }}' ? true : false,
-                ACTIONS_BOT_PAT: '${{ secrets.ACTIONS_BOT_PAT }}' ? true : false,
-                SERVICE_BOT_PAT: '${{ secrets.SERVICE_BOT_PAT }}' ? true : false,
+                AGENTS_AUTOMATION_PAT: process.env.HAS_AGENTS_AUTOMATION_PAT === 'true',
+                ACTIONS_BOT_PAT: process.env.HAS_ACTIONS_BOT_PAT === 'true',
+                SERVICE_BOT_PAT: process.env.HAS_SERVICE_BOT_PAT === 'true',
               },
             });
             if (!result.ok) core.setFailed(result.reason);
         env:
+          COMMENT_ID: ${{ steps.detect.outputs.comment_id }}
+          PR_NUMBER: ${{ steps.detect.outputs.pr || steps.gate.outputs.pr_number }}
+          ISSUE_NUMBER: ${{ steps.detect.outputs.issue }}
+          BRANCH: ${{ steps.detect.outputs.branch }}
+          BASE: ${{ steps.detect.outputs.base }}
+          ROUND: ${{ steps.detect.outputs.round }}
+          TRACE: ${{ steps.detect.outputs.trace }}
+          AGENT_ALIAS: ${{ steps.gate.outputs.agent_alias }}
           INSTRUCTION_BODY: ${{ steps.detect.outputs.instruction_body }}
+          COMMENT_URL: ${{ steps.detect.outputs.comment_url }}
+          HAS_AGENTS_AUTOMATION_PAT: ${{ secrets.AGENTS_AUTOMATION_PAT != '' }}
+          HAS_ACTIONS_BOT_PAT: ${{ secrets.ACTIONS_BOT_PAT != '' }}
+          HAS_SERVICE_BOT_PAT: ${{ secrets.SERVICE_BOT_PAT != '' }}
 
       - name: Write keepalive dispatch summary (gate lane)
         if: always()
