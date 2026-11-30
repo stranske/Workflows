@@ -42,9 +42,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
-  actions: read
 
 concurrency:
   group: bot-comments-${{ github.run_id }}
@@ -55,6 +52,9 @@ jobs:
   resolve:
     name: Resolve PR
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       pr_number: ${{ steps.resolve.outputs.pr_number }}
       should_run: ${{ steps.resolve.outputs.should_run || 'false' }}
@@ -474,6 +474,10 @@ jobs:
     name: Handle bot comments
     needs: resolve
     if: needs.resolve.outputs.should_run == 'true'
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     uses: stranske/Workflows/.github/workflows/reusable-bot-comment-handler.yml@main
     with:
       pr_number: ${{ needs.resolve.outputs.pr_number }}
@@ -497,6 +501,10 @@ jobs:
       (needs.handle.outputs.comments_found != 'true' ||
        needs.handle.outputs.agent_triggered == 'true')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     steps:
       - name: Detect workflow App credentials
         id: workflow-app-creds

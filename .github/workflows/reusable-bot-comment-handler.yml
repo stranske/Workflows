@@ -184,6 +184,10 @@ jobs:
         with:
           client-id: ${{ secrets.gh_app_client_id }}
           private-key: ${{ secrets.gh_app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+          permission-issues: write
 
       - name: Generate token (if legacy App ID configured)
         id: token-legacy
@@ -193,6 +197,10 @@ jobs:
         with:
           app-id: ${{ secrets.gh_app_id }}
           private-key: ${{ secrets.gh_app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+          permission-issues: write
 
       - name: Resolve token
         id: auth
@@ -918,6 +926,10 @@ jobs:
         with:
           client-id: ${{ secrets.gh_app_client_id }}
           private-key: ${{ secrets.gh_app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: read
+          permission-issues: write
 
       - name: Generate token (if legacy App ID configured)
         id: token-legacy
@@ -927,6 +939,10 @@ jobs:
         with:
           app-id: ${{ secrets.gh_app_id }}
           private-key: ${{ secrets.gh_app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: read
+          permission-issues: write
 
       - name: Resolve token
         id: auth

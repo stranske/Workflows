@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.24](https://github.com/stranske/Workflows/compare/v1.52.23...v1.52.24) (2026-11-29)
+
+
+### Bug Fixes
+
+* **workflows:** pin generated-delivery-seal to main SHA ([#5551](https://github.com/stranske/Workflows/issues/5551)) ([#5596](https://github.com/stranske/Workflows/issues/5596)) ([b98d0fc](https://github.com/stranske/Workflows/commit/b98d0fc11b9cf3c21ad6c43e48bbc69c9654dcb3))
+
 ## [1.52.23](https://github.com/stranske/Workflows/compare/v1.52.22...v1.52.23) (2026-11-29)
 
 
