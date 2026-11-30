@@ -157,6 +157,15 @@ def _actionlint_extra_args() -> list[str]:
     return extra
 
 
+def _acceptance_actionlint_fleet_paths() -> list[str]:
+    """Paths matching acceptance A2: root + consumer-template workflow fleets (Health 42 subset)."""
+    return sorted(
+        str(path)
+        for directory in (ROOT_WORKFLOWS, TEMPLATE_WORKFLOWS)
+        for path in directory.glob("*.yml")
+    )
+
+
 def _callee_required_permissions(callee_path: Path) -> dict[str, str]:
     callee_doc = yaml.safe_load(callee_path.read_text(encoding="utf-8"))
     required: dict[str, str] = {}
@@ -448,8 +457,24 @@ def _run_actionlint_allowlisted(actionlint: str, targets: list[str]) -> None:
     assert not completed.stdout.strip(), completed.stdout
 
 
+def test_acceptance_actionlint_fleet_paths_non_empty() -> None:
+    """A2 static: acceptance fleet globs resolve to the workflows exercised in Health 42."""
+    fleet = _acceptance_actionlint_fleet_paths()
+    assert fleet, "expected at least one workflow under acceptance actionlint directories"
+    for workflow_name in TARGET_WORKFLOWS:
+        assert str(TEMPLATE_WORKFLOWS / workflow_name) in fleet
+
+
+def test_acceptance_actionlint_allowlisted_fleet_zero_diagnostics() -> None:
+    """A2: allowlisted actionlint on acceptance fleet paths exits 0 with zero oneline diagnostics."""
+    actionlint = shutil.which("actionlint")
+    if not actionlint:
+        pytest.skip("actionlint is not installed on PATH (enforced by Health 42 in CI)")
+    _run_actionlint_allowlisted(actionlint, _acceptance_actionlint_fleet_paths())
+
+
 def test_changed_consumer_workflows_actionlint_clean() -> None:
-    """A2: scoped workflows and fleet pass Health-42 allowlisted actionlint when CLI is installed."""
+    """In-scope consumer and root counterpart workflows stay clean under Health-42 allowlist."""
     actionlint = shutil.which("actionlint")
     if not actionlint:
         pytest.skip("actionlint is not installed on PATH (enforced by Health 42 in CI)")
@@ -457,9 +482,3 @@ def test_changed_consumer_workflows_actionlint_clean() -> None:
         str(ROOT_WORKFLOWS / name) for name in ROOT_COUNTERPART_WORKFLOWS
     ]
     _run_actionlint_allowlisted(actionlint, touched_targets)
-    fleet_targets = sorted(
-        str(path)
-        for directory in (ROOT_WORKFLOWS, TEMPLATE_WORKFLOWS)
-        for path in directory.glob("*.yml")
-    )
-    _run_actionlint_allowlisted(actionlint, fleet_targets)
