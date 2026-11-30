@@ -434,6 +434,20 @@ def test_health_74_template_drift_exits_zero() -> None:
     )
 
 
+def _run_actionlint_allowlisted(actionlint: str, targets: list[str]) -> None:
+    """Health 42 allowlist + oneline: exit 0 and no diagnostic lines."""
+    extra_args = _actionlint_extra_args()
+    completed = subprocess.run(
+        [actionlint, *extra_args, "-no-color", "-oneline", *targets],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    assert not completed.stdout.strip(), completed.stdout
+
+
 def test_changed_consumer_workflows_actionlint_clean() -> None:
     """A2: scoped workflows and fleet pass Health-42 allowlisted actionlint when CLI is installed."""
     actionlint = shutil.which("actionlint")
@@ -442,19 +456,10 @@ def test_changed_consumer_workflows_actionlint_clean() -> None:
     touched_targets = [str(TEMPLATE_WORKFLOWS / name) for name in TARGET_WORKFLOWS] + [
         str(ROOT_WORKFLOWS / name) for name in ROOT_COUNTERPART_WORKFLOWS
     ]
-    extra_args = _actionlint_extra_args()
-    subprocess.run(
-        [actionlint, *extra_args, "-no-color", "-oneline", *touched_targets],
-        cwd=ROOT,
-        check=True,
-    )
+    _run_actionlint_allowlisted(actionlint, touched_targets)
     fleet_targets = sorted(
         str(path)
         for directory in (ROOT_WORKFLOWS, TEMPLATE_WORKFLOWS)
         for path in directory.glob("*.yml")
     )
-    subprocess.run(
-        [actionlint, *extra_args, "-no-color", "-oneline", *fleet_targets],
-        cwd=ROOT,
-        check=True,
-    )
+    _run_actionlint_allowlisted(actionlint, fleet_targets)
