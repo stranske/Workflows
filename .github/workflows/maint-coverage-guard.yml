@@ -19,6 +19,9 @@ jobs:
   rate-limit-check:
     name: Rate limit gate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       proceed: ${{ steps.check.outputs.proceed || 'true' }}
       remaining: ${{ steps.check.outputs.remaining || '' }}
@@ -636,6 +639,8 @@ jobs:
     needs: [rate-limit-check, guard]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Record whether the guard actually evaluated
         env:

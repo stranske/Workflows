@@ -137,11 +137,11 @@ jobs:
       - id: workflow-integrity
         name: Check workflow matches base
         env:
-          BASE_REF: ${{ github.base_ref }}
+          PR_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
 
-          base_ref="$BASE_REF"
+          base_ref="$PR_BASE_REF"
           if [ -z "$base_ref" ]; then
             echo "workflow_unchanged=true" >>"$GITHUB_OUTPUT"
             exit 0
