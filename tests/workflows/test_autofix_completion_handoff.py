@@ -41,7 +41,12 @@ def _metrics_steps():
     return collect, completion, checkout
 
 
-def _run_collector(workspace: Path, helper_source: str, observation: str):
+def _run_collector(
+    workspace: Path,
+    helper_source: str,
+    observation: str,
+    extra_values: dict[str, str] | None = None,
+):
     """Execute the wired Collect metrics script in a sparse-checkout workspace.
 
     The helper is copied from the shipped source into the path the workflow's
@@ -61,10 +66,17 @@ def _run_collector(workspace: Path, helper_source: str, observation: str):
         "needs.autofix-claude.result": "skipped",
         "needs.autofix-cursor.result": "skipped",
         "needs.autofix-muse.result": "skipped",
+        **(extra_values or {}),
     }
-    script = re.sub(
-        r"\$\{\{\s*(.*?)\s*\}\}", lambda m: values.get(m[1], ""), collect["with"]["script"]
-    )
+
+    def _resolve_expr(text: object) -> str:
+        return re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda m: values.get(m[1], ""), str(text))
+
+    script = _resolve_expr(collect["with"]["script"])
+    step_env = {
+        **os.environ,
+        **{key: _resolve_expr(val) for key, val in collect.get("env", {}).items()},
+    }
     collector = workspace / "collect.js"
     collector.write_text(
         "const head = " + json.dumps(OBSERVATIONS[observation]) + ";\n"
@@ -91,7 +103,12 @@ def _run_collector(workspace: Path, helper_source: str, observation: str):
         ");\n"
     )
     measured = subprocess.run(
-        ["node", str(collector)], cwd=workspace, capture_output=True, text=True, check=True
+        ["node", str(collector)],
+        cwd=workspace,
+        env=step_env,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     return json.loads(measured.stdout)
 
@@ -301,3 +318,24 @@ def test_consumer_autofix_records_its_own_completion(tmp_path, monkeypatch, adva
     decision = core.should_dispatch(1286, env["HEAD_SHA"], "codex", storage=storage)
     assert decision.should_dispatch
     assert decision.reason == "retry-unproductive-completion"
+
+
+def test_collect_metrics_passes_untrusted_trigger_fields_via_env(tmp_path):
+    """Trigger metadata with quotes/template syntax must flow via step env, not JS interpolation."""
+    collect, _completion, _checkout = _metrics_steps()
+    assert "${{" not in collect["with"]["script"]
+    adversarial_job = "lint ' + process.exit(99) + ' `${process.exit(98)}`"
+    adversarial_step = "step \\'quote\\' \"double\""
+    outputs = _run_collector(
+        tmp_path / "workspace",
+        HELPER_SOURCES[1],
+        "unchanged",
+        extra_values={
+            "needs.prepare.outputs.trigger_job": adversarial_job,
+            "needs.prepare.outputs.trigger_step": adversarial_step,
+        },
+    )
+    metrics = json.loads(outputs["metrics_json"])
+    assert metrics["trigger_job"] == adversarial_job
+    assert metrics["trigger_step"] == adversarial_step
+    assert metrics["head_observed"] is True
