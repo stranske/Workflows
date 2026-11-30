@@ -19,10 +19,7 @@ on:
       - completed
 
 permissions:
-  contents: write
-  pull-requests: write
-  actions: write
-  models: read
+  contents: read
 
 env:
   WRITE_TOKEN: >-
@@ -63,6 +60,10 @@ jobs:
     if: ${{ vars.USE_CONSOLIDATED_WORKFLOWS != 'true' }}
     name: Prepare autofix context
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
     environment: agent-standard
     outputs:
       should_run: ${{ steps.evaluate.outputs.should_run }}
@@ -795,6 +796,11 @@ jobs:
       needs.prepare.outputs.dispatch_should_run == 'true' &&
       needs.prepare.outputs.agent_type == 'codex'
     name: Run Codex autofix
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-codex-run.yml@main
     with:
       prompt_file: .github/codex/prompts/autofix_from_ci_failure.md
@@ -823,6 +829,11 @@ jobs:
       needs.prepare.outputs.dispatch_should_run == 'true' &&
       needs.prepare.outputs.agent_type == 'claude'
     name: Run Claude autofix
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-claude-run.yml@main
     with:
       prompt_file: .github/codex/prompts/autofix_from_ci_failure.md
@@ -880,6 +891,11 @@ jobs:
       needs.prepare.outputs.dispatch_should_run == 'true' &&
       needs.prepare.outputs.agent_type == 'muse'
     name: Run Muse autofix
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-muse-run.yml@main
     with:
       prompt_file: .github/codex/prompts/autofix_from_ci_failure.md
@@ -913,6 +929,9 @@ jobs:
        needs.autofix-cursor.result != 'skipped' ||
        needs.autofix-muse.result != 'skipped')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout runner library
         uses: actions/checkout@v7
@@ -977,6 +996,9 @@ jobs:
     if: needs.prepare.outputs.stop_reason == 'max_attempts'
     name: Flag for human follow-up
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     environment: >-
       ${{
         needs.prepare.outputs.has_high_privilege == 'true' &&
@@ -1079,6 +1101,10 @@ jobs:
       - autofix-muse
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
     environment: >-
       ${{
         needs.prepare.outputs.has_high_privilege == 'true' &&

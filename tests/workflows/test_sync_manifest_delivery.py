@@ -694,7 +694,7 @@ def test_gate_and_shared_mergers_hold_mutable_stable_deliveries() -> None:
     assert "generated-delivery-seal" in gate
     action_ref = (
         "stranske/Workflows/.github/actions/generated-delivery-seal"
-        "@fe1efdada4ece0e9668db83ae3867e74c29c7744"
+        "@b9310ccb83f073b38c5f1150bdf3145f05620b4c"
     )
     assert action_ref in gate
     assert action_ref in template_gate

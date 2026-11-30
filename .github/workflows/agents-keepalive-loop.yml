@@ -59,10 +59,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  pull-requests: write
-  actions: write
-  models: read
+  contents: read
 
 concurrency:
   # A label removal other than agents:local-loop gets a throwaway group: its run skips
@@ -93,6 +90,10 @@ jobs:
         (github.event.action == 'labeled' ||
          github.event.label.name == 'agents:local-loop')))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
     environment: agent-standard
     outputs:
       pr_number: ${{ steps.evaluate.outputs.pr_number }}
@@ -696,6 +697,9 @@ jobs:
       needs.evaluate.outputs.action == 'fix' ||
       needs.evaluate.outputs.action == 'conflict')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     environment: >-
       ${{
         needs.evaluate.outputs.has_high_privilege == 'true' &&
@@ -1053,6 +1057,11 @@ jobs:
       (needs.evaluate.outputs.action == 'run' ||
        needs.evaluate.outputs.action == 'fix' ||
        needs.evaluate.outputs.action == 'conflict')
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-codex-run.yml@main
     secrets: inherit
     with:
@@ -1092,6 +1101,11 @@ jobs:
       (needs.evaluate.outputs.action == 'run' ||
        needs.evaluate.outputs.action == 'fix' ||
        needs.evaluate.outputs.action == 'conflict')
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-claude-run.yml@main
     secrets: inherit
     with:
@@ -1162,6 +1176,11 @@ jobs:
       (needs.evaluate.outputs.action == 'run' ||
        needs.evaluate.outputs.action == 'fix' ||
        needs.evaluate.outputs.action == 'conflict')
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-muse-run.yml@main
     secrets:
       META_API_KEY: ${{ secrets.META_API_KEY }}
@@ -1197,6 +1216,11 @@ jobs:
       (needs.evaluate.outputs.action == 'run' ||
        needs.evaluate.outputs.action == 'fix' ||
        needs.evaluate.outputs.action == 'conflict')
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      models: read
     uses: stranske/Workflows/.github/workflows/reusable-gemini-run.yml@main
     secrets: inherit
     with:
@@ -1225,6 +1249,9 @@ jobs:
     needs: evaluate
     if: needs.evaluate.outputs.action == 'review'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     environment: >-
       ${{
         needs.evaluate.outputs.has_high_privilege == 'true' &&
@@ -1535,6 +1562,10 @@ jobs:
        (needs.evaluate.outputs.action != 'wait' &&
         needs.evaluate.outputs.action != 'skip'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
     environment: >-
       ${{
         needs.evaluate.outputs.has_high_privilege == 'true' &&

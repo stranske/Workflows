@@ -14,9 +14,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
-  actions: read
 
 jobs:
   resolve-target:
@@ -155,6 +152,11 @@ jobs:
       group: keepalive-loop-reporter-${{ needs.resolve-target.outputs.lock_pr_number }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      actions: read
     steps:
       - name: Checkout keepalive scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
