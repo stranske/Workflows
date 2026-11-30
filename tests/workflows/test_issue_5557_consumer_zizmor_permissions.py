@@ -3,7 +3,8 @@
 Static assertions cover the seven in-scope consumer template workflows, their root
 counterparts, and reusable-workflow caller/callee permission contracts unconditionally.
 Zizmor checks use pipx when needed; actionlint checks use ``scripts/health42_fleet_actionlint.py``
-(Health 42 pin in ``.github/config/workflow-linters.env`` plus ``.github/actionlint-allowlist.txt``).
+(Health 42 pin in ``.github/config/workflow-linters.env``, ``.github/actionlint.yaml``, and
+``.github/actionlint-allowlist.txt``).
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -536,6 +538,23 @@ def test_acceptance_actionlint_bare_command_exits_zero() -> None:
     )
     assert completed.returncode == 0, completed.stderr or completed.stdout
     assert not completed.stdout.strip(), completed.stdout
+
+
+def test_acceptance_actionlint_documented_shell_glob_exits_zero() -> None:
+    """A2: documented ``actionlint`` shell glob on fleet paths loads ``.github/actionlint.yaml``."""
+    actionlint = _actionlint_for_tests()
+    command = (
+        f"exec {shlex.quote(actionlint)} .github/workflows/*.yml "
+        "templates/consumer-repo/.github/workflows/*.yml"
+    )
+    completed = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
 
 
 def test_acceptance_actionlint_bare_fleet_defers_to_health42_allowlist() -> None:
