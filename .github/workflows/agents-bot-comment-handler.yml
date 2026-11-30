@@ -42,9 +42,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
-  actions: read
 
 concurrency:
   group: bot-comments-${{ github.run_id }}
@@ -55,6 +52,9 @@ jobs:
   resolve:
     name: Resolve PR
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       pr_number: ${{ steps.resolve.outputs.pr_number }}
       should_run: ${{ steps.resolve.outputs.should_run || 'false' }}
@@ -135,6 +135,8 @@ jobs:
           client-id: ${{ secrets.WORKFLOWS_APP_CLIENT_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
 
       - name: Mint GitHub App Token (legacy App ID)
         id: app_token_legacy
@@ -145,6 +147,8 @@ jobs:
           app-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
 
       - name: Checkout retry helpers
         if: steps.eligibility.outputs.should-run == 'true'
@@ -474,6 +478,10 @@ jobs:
     name: Handle bot comments
     needs: resolve
     if: needs.resolve.outputs.should_run == 'true'
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     uses: stranske/Workflows/.github/workflows/reusable-bot-comment-handler.yml@main
     with:
       pr_number: ${{ needs.resolve.outputs.pr_number }}
@@ -497,6 +505,10 @@ jobs:
       (needs.handle.outputs.comments_found != 'true' ||
        needs.handle.outputs.agent_triggered == 'true')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     steps:
       - name: Detect workflow App credentials
         id: workflow-app-creds
@@ -547,6 +559,9 @@ jobs:
           client-id: ${{ secrets.WORKFLOWS_APP_CLIENT_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-issues: write
 
       - name: Mint GitHub App Token (legacy App ID)
         id: app_token_legacy
@@ -557,6 +572,9 @@ jobs:
           app-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-issues: write
 
       # Checkout retry helpers with the best token available.
       - name: Checkout retry helpers

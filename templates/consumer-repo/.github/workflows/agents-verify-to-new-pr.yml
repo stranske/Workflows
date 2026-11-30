@@ -23,8 +23,6 @@ on:
     types: [labeled]
 permissions:
   contents: read
-  actions: read
-  models: read
 
 env:
   PYTHON_VERSION: "3.14"

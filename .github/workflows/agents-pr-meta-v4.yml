@@ -29,10 +29,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
-  actions: write
-  checks: read
 
 concurrency:
   group: >-
@@ -73,6 +69,11 @@ jobs:
       && github.event.issue.pull_request
     name: Detect keepalive round comments
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      actions: read
     outputs:
       dispatch: ${{ steps.detect.outputs.dispatch }}
       reason: ${{ steps.detect.outputs.reason || steps.pre_gate.outputs.reason }}
@@ -171,6 +172,10 @@ jobs:
     if: needs.keepalive_dispatch.outputs.dispatch == 'true'
     name: Dispatch keepalive orchestrator
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v7
       - name: Setup API client
@@ -203,6 +208,11 @@ jobs:
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: read
 
       - name: Run orchestrator
         uses: actions/github-script@v9
@@ -295,6 +305,11 @@ jobs:
       && github.event.workflow_run.conclusion == 'success'
     name: Resume keepalive after Gate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
       - name: Setup API client
@@ -389,6 +404,11 @@ jobs:
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: read
 
       - name: Run orchestrator from gate
         if: steps.gate.outputs.ok == 'true' && steps.detect.outputs.dispatch == 'true'
@@ -475,6 +495,12 @@ jobs:
       || github.event_name == 'workflow_dispatch'
     name: Upsert PR body sections
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      actions: read
+      checks: read
     steps:
       - uses: actions/checkout@v7
       - name: Setup API client
@@ -680,6 +706,12 @@ jobs:
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: read
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
 
       - name: Update PR body
         if: steps.fingerprint.outputs.should_run == 'true'
