@@ -1,0 +1,125 @@
+"""Health 42 fleet actionlint: pinned binary + ``.github/actionlint-allowlist.txt``."""
+
+from __future__ import annotations
+
+import platform
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ROOT_WORKFLOWS = REPO_ROOT / ".github/workflows"
+TEMPLATE_WORKFLOWS = REPO_ROOT / "templates/consumer-repo/.github/workflows"
+ACTIONLINT_ALLOWLIST = REPO_ROOT / ".github/actionlint-allowlist.txt"
+WORKFLOW_LINTERS_ENV = REPO_ROOT / ".github/config/workflow-linters.env"
+ACTIONLINT_CACHE_BIN = Path.home() / ".cache" / "actionlint" / "actionlint"
+
+
+def actionlint_extra_args() -> list[str]:
+    """``-ignore=`` flags from``.github/actionlint-allowlist.txt`` (matches Health 42 / Maint 52)."""
+    extra: list[str] = []
+    if ACTIONLINT_ALLOWLIST.is_file():
+        for line in ACTIONLINT_ALLOWLIST.read_text(encoding="utf-8").splitlines():
+            entry = line.strip()
+            if entry and not entry.startswith("#"):
+                extra.append(f"-ignore={entry}")
+    return extra
+
+
+def actionlint_pin_version() -> str:
+    for line in WORKFLOW_LINTERS_ENV.read_text(encoding="utf-8").splitlines():
+        if line.startswith("ACTIONLINT_VERSION="):
+            version = line.split("=", 1)[1].strip()
+            if re.fullmatch(r"\d+\.\d+\.\d+", version):
+                return version
+    raise RuntimeError(f"ACTIONLINT_VERSION missing or invalid in {WORKFLOW_LINTERS_ENV}")
+
+
+def actionlint_reported_version(binary: str) -> str:
+    completed = subprocess.run(
+        [binary, "-version"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = (completed.stdout or completed.stderr).splitlines()
+    if not output:
+        raise RuntimeError(f"actionlint -version produced no output for {binary!r}")
+    return output[0].strip()
+
+
+def _install_pinned_actionlint(pin: str) -> Path:
+    ACTIONLINT_CACHE_BIN.parent.mkdir(parents=True, exist_ok=True)
+    archive_url = (
+        f"https://github.com/rhysd/actionlint/releases/download/v{pin}/"
+        f"actionlint_{pin}_linux_amd64.tar.gz"
+    )
+    completed = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"curl -sSLf {archive_url!r} | tar -xz -C {str(ACTIONLINT_CACHE_BIN.parent)!r} actionlint",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(completed.stderr or completed.stdout or "actionlint download failed")
+    ACTIONLINT_CACHE_BIN.chmod(0o755)
+    return ACTIONLINT_CACHE_BIN
+
+
+def resolve_actionlint_binary() -> str:
+    """Prefer the Health 42 pin (``.github/config/workflow-linters.env``) and install path."""
+    pin = actionlint_pin_version()
+    if (
+        ACTIONLINT_CACHE_BIN.is_file()
+        and actionlint_reported_version(str(ACTIONLINT_CACHE_BIN)) == pin
+    ):
+        return str(ACTIONLINT_CACHE_BIN)
+    on_path = shutil.which("actionlint")
+    if on_path and actionlint_reported_version(on_path) == pin:
+        return on_path
+    machine = platform.machine()
+    if platform.system() == "Linux" and machine in {"x86_64", "AMD64"}:
+        return str(_install_pinned_actionlint(pin))
+    if on_path:
+        raise RuntimeError(
+            f"actionlint on PATH reports {actionlint_reported_version(on_path)!r}; "
+            f"Health 42 requires pin {pin!r}"
+        )
+    raise RuntimeError(
+        f"actionlint {pin!r} is not on PATH and auto-install is unsupported "
+        f"on {platform.system()}/{machine}"
+    )
+
+
+def acceptance_actionlint_fleet_paths() -> list[str]:
+    """Paths matching acceptance A2: root + consumer-template workflow fleets (Health 42 subset)."""
+    return sorted(
+        str(path)
+        for directory in (ROOT_WORKFLOWS, TEMPLATE_WORKFLOWS)
+        for path in directory.glob("*.yml")
+    )
+
+
+def run_health42_fleet_actionlint(*, cwd: Path | None = None) -> None:
+    """Run allowlisted fleet actionlint; raise ``AssertionError`` on diagnostics or non-zero exit."""
+    workdir = cwd or REPO_ROOT
+    actionlint = resolve_actionlint_binary()
+    extra_args = actionlint_extra_args()
+    completed = subprocess.run(
+        [actionlint, *extra_args, "-no-color", "-oneline", *acceptance_actionlint_fleet_paths()],
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(
+            completed.stderr or completed.stdout or f"actionlint exit {completed.returncode}"
+        )
+    if completed.stdout.strip():
+        raise AssertionError(completed.stdout)
