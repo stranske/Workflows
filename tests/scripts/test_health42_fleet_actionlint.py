@@ -14,6 +14,13 @@ pytestmark = pytest.mark.xdist_group(name="health42_actionlint")
 
 def test_health42_fleet_actionlint_cli_exits_zero() -> None:
     """``scripts/health42_fleet_actionlint.py`` mirrors Health 42 allowlisted fleet lint."""
+    sys.path.insert(0, str(REPO_ROOT))
+    from scripts.workflow_lint.health42_actionlint import resolve_actionlint_binary  # noqa: PLC0415
+
+    try:
+        resolve_actionlint_binary()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
     completed = subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts/health42_fleet_actionlint.py")],
         cwd=REPO_ROOT,
@@ -28,6 +35,13 @@ def test_health42_fleet_actionlint_cli_exits_zero() -> None:
 
 def test_health42_fleet_actionlint_a2_cli_exits_zero() -> None:
     """``health42_fleet_actionlint.py a2`` is the #5557 acceptance gate (allowlist + bare audit)."""
+    sys.path.insert(0, str(REPO_ROOT))
+    from scripts.workflow_lint.health42_actionlint import resolve_actionlint_binary  # noqa: PLC0415
+
+    try:
+        resolve_actionlint_binary()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
     completed = subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts/health42_fleet_actionlint.py"), "a2"],
         cwd=REPO_ROOT,
