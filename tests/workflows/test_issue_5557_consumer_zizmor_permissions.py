@@ -363,6 +363,31 @@ def _github_cli_token() -> str | None:
     return None
 
 
+def test_post_merge_gate_defers_while_pr_branch_env_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Post-merge A5 stays skipped until merge; GITHUB_HEAD_REF on a feature branch defers."""
+    monkeypatch.setenv("GITHUB_HEAD_REF", "orch/issue-5557")
+    monkeypatch.delenv("GITHUB_REF_NAME", raising=False)
+    ready, reason = _post_merge_gate_ready()
+    assert not ready
+    assert "orch/issue-5557" in reason
+    assert "Health 51" in reason
+
+
+def test_post_merge_gate_defers_when_checked_out_branch_not_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keepalive runners on the PR branch must not call gh until merge lands on main."""
+    monkeypatch.delenv("GITHUB_HEAD_REF", raising=False)
+    monkeypatch.delenv("GITHUB_REF_NAME", raising=False)
+    if _git_default_branch() == "main":
+        pytest.skip("checked out on main; PR-branch deferral covered on feature branches in CI")
+    ready, reason = _post_merge_gate_ready()
+    assert not ready
+    assert _git_default_branch() in reason
+
+
 def _post_merge_gate_ready() -> tuple[bool, str]:
     head_ref = os.environ.get("GITHUB_HEAD_REF", "").strip()
     if head_ref and head_ref != "main":
@@ -463,6 +488,14 @@ def test_acceptance_actionlint_fleet_paths_non_empty() -> None:
     assert fleet, "expected at least one workflow under acceptance actionlint directories"
     for workflow_name in TARGET_WORKFLOWS:
         assert str(TEMPLATE_WORKFLOWS / workflow_name) in fleet
+
+
+def test_acceptance_actionlint_uses_health42_allowlist_file() -> None:
+    """A2: acceptance actionlint matches Health 42 (fleet globs + .github/actionlint-allowlist.txt)."""
+    assert (
+        ACTIONLINT_ALLOWLIST.is_file()
+    ), "Health 42 allowlist must exist for fleet actionlint gate"
+    assert _actionlint_extra_args(), "expected at least one -ignore= entry from the allowlist"
 
 
 def test_acceptance_actionlint_allowlisted_fleet_zero_diagnostics() -> None:
