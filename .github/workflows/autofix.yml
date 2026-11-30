@@ -1,9 +1,11 @@
 name: CI Autofix Loop
 
 on:
+  # zizmor: ignore[dangerous-triggers] trusted base/default-branch checkout only; resolve rejects fork PRs before invoking reusable autofix
   workflow_run:
     workflows: ["Gate", "CI", "Python CI"]
     types: [completed]
+  # zizmor: ignore[dangerous-triggers] trusted base/default-branch checkout only; gated to autofix labels on same-repo open PRs
   pull_request_target:
     types:
       - labeled
