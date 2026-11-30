@@ -257,6 +257,9 @@ jobs:
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
 
       - name: Select authentication token (app > PAT > GITHUB_TOKEN)
         id: select_token

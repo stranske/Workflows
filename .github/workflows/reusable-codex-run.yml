@@ -362,6 +362,11 @@ jobs:
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            ${{ github.event.repository.name }}
+            Workflows
+          permission-contents: write
 
       - name: Checkout target repository
         uses: actions/checkout@v7
