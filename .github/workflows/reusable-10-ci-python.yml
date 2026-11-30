@@ -1702,6 +1702,10 @@ jobs:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
           owner: ${{ github.repository_owner }}
+          repositories: |
+            ${{ github.event.repository.name }}
+            Workflows
+          permission-contents: read
 
       - name: Checkout repository
         if: ${{ inputs['working-directory'] == '' || inputs['working-directory'] == '.' }}
@@ -3421,6 +3425,11 @@ jobs:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
           owner: ${{ github.repository_owner }}
+          repositories: |
+            ${{ github.event.repository.name }}
+            Workflows
+          permission-contents: read
+          permission-actions: read
 
       - name: Checkout Workflows repo for actions
         uses: actions/checkout@v7
