@@ -125,12 +125,14 @@ def execute(
     document = yaml.safe_load((ROOT / workflow).read_text())
     steps = document["jobs"]["prepare"]["steps"]
     script = next(s["with"]["script"] for s in steps if s.get("id") == "evaluate")
-    escalation = next(
-        s["with"]["script"]
+    escalation_step = next(
+        s
         for job in document["jobs"].values()
         for s in job.get("steps", [])
         if "Autofix attempts exhausted" in s.get("with", {}).get("script", "")
     )
+    escalation = escalation_step["with"]["script"]
+    escalation_env = escalation_step.get("env", {})
     run = {
         "id": 100,
         "workflow_id": 42,
@@ -215,11 +217,21 @@ const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 await new AsyncFunction('require', 'github', 'context', 'core', process.env.SCRIPT)(
   requireStub, github, context, core);
 if (output.stop_reason === 'max_attempts') {
-  const escalation = process.env.ESCALATION.replace(/\$\{\{([^}]+)\}\}/g, (_, expression) => {
+  const resolveExpr = (text) => String(text).replace(/\$\{\{([^}]+)\}\}/g, (_, expression) => {
     const key = expression.match(/needs\.prepare\.outputs\.(\w+)/)?.[1];
     if (!key) throw Error('Unexpected expression: ' + expression);
-    return expression.includes('toJSON') ? JSON.stringify(output[key]) : output[key];
+    const val = output[key];
+    const fallbackMatch = expression.match(/\|\|\s*([^\s}]+)/);
+    const resolved = (val !== undefined && val !== '' && val !== null)
+      ? val
+      : (fallbackMatch ? fallbackMatch[1].replace(/^['"]|['"]$/g, '') : '');
+    return expression.includes('toJSON') ? JSON.stringify(resolved) : String(resolved);
   });
+  const escalationEnv = JSON.parse(process.env.ESCALATION_ENV || '{}');
+  for (const [envKey, envExpr] of Object.entries(escalationEnv)) {
+    process.env[envKey] = resolveExpr(envExpr);
+  }
+  const escalation = resolveExpr(process.env.ESCALATION);
   await new AsyncFunction('require', 'github', 'context', 'core', escalation)(
     requireStub, github, context, core);
 }
@@ -233,6 +245,7 @@ console.log(JSON.stringify({output, labels, comments, attemptCalls}));
             "FIXTURE": json.dumps(fixture),
             "SCRIPT": script,
             "ESCALATION": escalation,
+            "ESCALATION_ENV": json.dumps(escalation_env),
             "MANUAL_GATE_RUN_ID": "100",
             "MANUAL_PR_NUMBER": "7",
             "MANUAL_HEAD_SHA": "current-head",
@@ -579,3 +592,22 @@ def test_timed_out_eligibility_mutation_is_detected(workflow, evidence, tmp_path
             regression()
 
     regression()
+
+
+@pytest.mark.parametrize("workflow", WORKFLOWS)
+def test_needs_attention_appendix_passes_untrusted_job_name_via_env(workflow, tmp_path):
+    """Backticks and template-literal expressions in failing job names must not execute."""
+    adversarial_name = "lint `${process.exit(99)}` 'quote'"
+    failed_jobs = [{"name": adversarial_name, "conclusion": "failure", "steps": []}]
+    result = execute(
+        workflow,
+        tmp_path,
+        "failure",
+        history=["failure"] * 3,
+        jobs=failed_jobs,
+        historical_jobs=failed_jobs,
+    )
+    assert result["output"]["stop_reason"] == "max_attempts"
+    assert result["labels"] == [EXHAUSTED_LABEL]
+    assert len(result["comments"]) == 1
+    assert adversarial_name in result["comments"][0]

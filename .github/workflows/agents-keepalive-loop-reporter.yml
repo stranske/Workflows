@@ -1,6 +1,7 @@
 name: Keepalive Loop Reporter
 
 on:
+  # zizmor: ignore[dangerous-triggers] trusted default-branch sparse checkout only with persist-credentials false; no PR head checkout
   workflow_run:
     workflows: ["Agents Gate Followups", "Agents Keepalive Loop"]
     types: [completed]

@@ -23,6 +23,7 @@ on:
 
   # Automatic trigger after Gate completes (for agent PRs)
   # Note: branches-ignore is not supported for workflow_run, filtering is done in job logic
+  # zizmor: ignore[dangerous-triggers] trusted base/default-branch checkout only; no PR head checkout
   workflow_run:
     workflows: ["Gate"]
     types: [completed]

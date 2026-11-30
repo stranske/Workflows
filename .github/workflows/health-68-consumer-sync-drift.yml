@@ -10,6 +10,7 @@ on:
   # had its lease to deliver it, so a push-triggered comparison only ever re-measured
   # undelivered work. The comparison classifies "main moved after the last Maint 68
   # delivery" as pending_delivery (see scripts/consumer_sync/check_consumer_sync_drift.py).
+  # zizmor: ignore[dangerous-triggers] trusted default-branch code only; gated to scheduled Merge Sync PRs runs on main
   workflow_run:
     workflows: [Merge Sync PRs]
     types: [completed]
