@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -26,6 +25,7 @@ from scripts.workflow_lint.health42_actionlint import (
     actionlint_extra_args,
     actionlint_pin_version,
     actionlint_reported_version,
+    assert_acceptance_actionlint_shell_glob_clean,
     assert_actionlint_config_matches_allowlist,
     assert_bare_fleet_diagnostics_allowlisted,
     resolve_actionlint_binary,
@@ -542,21 +542,7 @@ def test_acceptance_actionlint_bare_command_exits_zero() -> None:
 
 def test_acceptance_actionlint_documented_shell_glob_exits_zero() -> None:
     """A2: ``actionlint .github/workflows/*.yml templates/.../*.yml`` — exit 0, zero diagnostics."""
-    actionlint = _actionlint_for_tests()
-    command = (
-        f"exec {shlex.quote(actionlint)} .github/workflows/*.yml "
-        "templates/consumer-repo/.github/workflows/*.yml"
-    )
-    completed = subprocess.run(
-        ["bash", "-c", command],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert completed.returncode == 0, completed.stderr or completed.stdout
-    assert not completed.stdout.strip(), completed.stdout
-    assert not completed.stderr.strip(), completed.stderr
+    assert_acceptance_actionlint_shell_glob_clean(cwd=ROOT)
 
 
 def test_acceptance_actionlint_bare_fleet_defers_to_health42_allowlist() -> None:

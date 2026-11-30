@@ -52,7 +52,10 @@ def main() -> int:
     if mode == "a2":
         bare_count = summary["bare_diagnostic_count"]
         if summary["bare_clean"]:
-            print(f"actionlint A2 clean without allowlist (pin {pin})")
+            print(
+                f"actionlint A2 clean without allowlist "
+                f"(pin {pin}; shell glob and bare fleet diagnostics: 0)"
+            )
         else:
             print(
                 f"actionlint A2 satisfied via Health 42 allowlist "

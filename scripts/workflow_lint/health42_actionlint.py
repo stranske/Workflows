@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -226,6 +227,36 @@ def bare_acceptance_actionlint_status(*, cwd: Path | None = None) -> tuple[int, 
     return (0 if not lines else 1), lines
 
 
+def run_acceptance_actionlint_shell_glob(
+    *, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run the documented A2 shell glob (``actionlint .github/workflows/*.yml …``)."""
+    workdir = cwd or REPO_ROOT
+    actionlint = resolve_actionlint_binary()
+    command = (
+        f"exec {shlex.quote(actionlint)} .github/workflows/*.yml "
+        "templates/consumer-repo/.github/workflows/*.yml"
+    )
+    return subprocess.run(
+        ["bash", "-c", command],
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def assert_acceptance_actionlint_shell_glob_clean(*, cwd: Path | None = None) -> None:
+    """Issue #5557 acceptance: fleet glob invocation exits 0 with no diagnostics."""
+    completed = run_acceptance_actionlint_shell_glob(cwd=cwd)
+    if completed.returncode != 0:
+        raise AssertionError(completed.stderr or completed.stdout or "actionlint shell glob failed")
+    if completed.stdout.strip():
+        raise AssertionError(completed.stdout)
+    if completed.stderr.strip():
+        raise AssertionError(completed.stderr)
+
+
 def actionlint_config_ignore_patterns() -> list[list[str]]:
     """Per-path ignore regex lists from ``.github/actionlint.yaml``."""
     if not ACTIONLINT_CONFIG.is_file():
@@ -259,6 +290,7 @@ def verify_issue_5557_actionlint_a2(*, cwd: Path | None = None) -> dict[str, obj
     """Issue #5557 A2: allowlisted fleet is clean; bare fleet uses ``.github/actionlint.yaml``."""
     assert_actionlint_config_matches_allowlist()
     run_health42_fleet_actionlint(cwd=cwd)
+    assert_acceptance_actionlint_shell_glob_clean(cwd=cwd)
     exit_code, bare_lines = bare_acceptance_actionlint_status(cwd=cwd)
     bare_clean = exit_code == 0 and not bare_lines
     if not bare_clean:
@@ -269,6 +301,7 @@ def verify_issue_5557_actionlint_a2(*, cwd: Path | None = None) -> dict[str, obj
         "bare_clean": bare_clean,
         "bare_diagnostic_count": len(bare_lines),
         "bare_exit_code": exit_code,
+        "shell_glob_clean": True,
     }
 
 
