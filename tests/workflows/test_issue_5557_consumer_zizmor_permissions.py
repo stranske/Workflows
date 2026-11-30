@@ -541,7 +541,7 @@ def test_acceptance_actionlint_bare_command_exits_zero() -> None:
 
 
 def test_acceptance_actionlint_documented_shell_glob_exits_zero() -> None:
-    """A2: documented ``actionlint`` shell glob on fleet paths loads ``.github/actionlint.yaml``."""
+    """A2: ``actionlint .github/workflows/*.yml templates/.../*.yml`` — exit 0, zero diagnostics."""
     actionlint = _actionlint_for_tests()
     command = (
         f"exec {shlex.quote(actionlint)} .github/workflows/*.yml "
@@ -555,6 +555,8 @@ def test_acceptance_actionlint_documented_shell_glob_exits_zero() -> None:
         check=False,
     )
     assert completed.returncode == 0, completed.stderr or completed.stdout
+    assert not completed.stdout.strip(), completed.stdout
+    assert not completed.stderr.strip(), completed.stderr
 
 
 def test_acceptance_actionlint_bare_fleet_defers_to_health42_allowlist() -> None:
