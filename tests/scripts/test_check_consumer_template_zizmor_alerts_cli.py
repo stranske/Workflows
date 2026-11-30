@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from scripts.runner_lib.zizmor_code_scanning_alerts import github_cli_token
 
 ROOT = Path(__file__).resolve().parents[2]
