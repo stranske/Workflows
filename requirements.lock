@@ -49,7 +49,7 @@ colorama==0.4.6 ; sys_platform == 'win32'
     #   click
     #   pytest
     #   tqdm
-coverage==7.17.4
+coverage==7.18.0
     # via
     #   workflows (pyproject.toml)
     #   pytest-cov
