@@ -92,7 +92,7 @@ httpcore==1.0.9
     # via httpx
 httpcore2==2.16.2 ; sys_platform != 'emscripten'
     # via httpx2
-httpx==0.28.1
+httpx==0.29.0
     # via
     #   workflows (pyproject.toml)
     #   anthropic
@@ -136,7 +136,7 @@ langchain==1.5.2
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-anthropic==1.7.12
+langchain-anthropic==1.7.13
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -146,7 +146,7 @@ langchain-community==0.4.2
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-core==1.8.4
+langchain-core==1.8.5
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
