@@ -11,7 +11,7 @@ const surfaces=['.github/workflows/agents-verify-to-new-pr.yml','templates/consu
 // Both predecessor surfaces had these exact job bytes at 7c5ac26448ed6149ba984584ed1db821ce049371.
 const predecessorJob=gunzipSync(fs.readFileSync(path.join(root,
   'tests/fixtures/verifier_correction/ordinary-followup-predecessor.yml.gz'))).toString('utf8');
-const successorSha256='4cc81385549884ae8c87f1405bbea0a3abcbe34d2f1c4f8804a6c9b5618dce2e';
+const successorSha256='b1139716c8badd9dd9ffe81605efc2c305986575d5a817258ffdfa72879550e9';
 
 for(const surface of surfaces) {
  test(`${surface}: authored workflow has only the ordinary and read-only collection jobs`,()=>{

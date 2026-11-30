@@ -219,7 +219,7 @@ def test_health_53_scorecard_uses_verified_release_commit():
     scorecard_refs = [action for action in uses if action.startswith("ossf/scorecard-action@")]
 
     assert len(scorecard_refs) == 1
-    assert scorecard_refs == ["ossf/scorecard-action@fa7117db83c52d787ae5a89f350999701505d78e"]
+    assert scorecard_refs == ["ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5"]
 
 
 def test_maint_83_bootstrap_uses_published_action_versions():
