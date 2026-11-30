@@ -30,6 +30,8 @@ from scripts.workflow_lint.health42_actionlint import (
     verify_issue_5557_actionlint_a2,
 )
 
+pytestmark = pytest.mark.xdist_group(name="health42_actionlint")
+
 ROOT = Path(__file__).resolve().parents[2]
 ROOT_WORKFLOWS = ROOT / ".github/workflows"
 TEMPLATE_WORKFLOWS = ROOT / "templates/consumer-repo/.github/workflows"
@@ -540,7 +542,6 @@ def test_acceptance_actionlint_bare_fleet_defers_to_health42_allowlist() -> None
     assert bare.returncode != 0 or bare.stdout.strip()
 
 
-@pytest.mark.xdist_group(name="health42_actionlint")
 def test_acceptance_actionlint_bare_fleet_only_health42_allowlisted_findings() -> None:
     """A2: bare fleet findings are exactly those suppressed by Health 42 (pin + allowlist)."""
     assert_bare_fleet_diagnostics_allowlisted()
