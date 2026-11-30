@@ -69,7 +69,7 @@ def actionlint_binary(*, cache_dir: Path | None = None) -> Path:
         archive = Path(work) / "actionlint.tgz"
         urllib.request.urlretrieve(url, archive)
         with tarfile.open(archive, "r:gz") as tar:
-            tar.extract("actionlint", path=work)
+            tar.extract("actionlint", path=work, filter="data")
         staged = Path(work) / "actionlint"
         staged.chmod(staged.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         shutil.copy2(staged, cached)
