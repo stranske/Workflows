@@ -172,6 +172,7 @@ def _post_merge_gate_ready() -> tuple[bool, str]:
     return True, ""
 
 
+@pytest.mark.slow
 def test_post_merge_consumer_template_zizmor_code_scanning_alerts_zero() -> None:
     """A5: after merge + Health 51, open consumer-template excessive-permissions alerts are zero."""
     gate = os.environ.get("ISSUE_5557_POST_MERGE_VERIFY", "").strip().lower()
