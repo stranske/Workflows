@@ -1351,7 +1351,7 @@ def _shim_python_bin(bin_dir: Path) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
     python_sh = bin_dir / "python"
     # Symlinking the venv interpreter into pytest tmp paths breaks site-package discovery on 3.13+.
-    python_sh.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n", encoding="utf-8")
+    python_sh.write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n', encoding="utf-8")
     python_sh.chmod(0o755)
 
 
