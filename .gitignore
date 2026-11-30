@@ -122,6 +122,7 @@ archives/metrics/
 coverage.xml
 /coverage.json
 /pytest-collection.json
+/actionlint
 /actionlint-allowlist.args
 
 # --- Wrong package manager artifacts (defense-in-depth) ---
