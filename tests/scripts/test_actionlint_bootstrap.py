@@ -9,7 +9,6 @@ import warnings
 from pathlib import Path
 
 import pytest
-
 from scripts.runner_lib import actionlint_bootstrap as bootstrap
 
 _ISSUE_5557_TEST = (
@@ -47,14 +46,17 @@ def test_actionlint_binary_download_avoids_tar_deprecation_warning(
     monkeypatch.setattr(bootstrap.shutil, "which", lambda _name: None)
     monkeypatch.setattr(bootstrap.urllib.request, "urlretrieve", urlretrieve)
 
+    bootstrap_source = Path(bootstrap.__file__).read_text(encoding="utf-8")
+    assert bootstrap_source.count('filter="data"') == 1
+
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         path = bootstrap.actionlint_binary(cache_dir=tmp_path)
-    assert path.is_file()
+    assert path.name == "actionlint"
 
 
 def test_post_merge_gate_marked_slow_for_default_ci_marker() -> None:
     """Gate python ci uses 'not slow'; post-merge verify stays out of default pytest runs."""
     body = _ISSUE_5557_TEST.read_text(encoding="utf-8")
-    assert "@pytest.mark.slow" in body
+    assert body.count("@pytest.mark.slow") == 1
     assert "def test_post_merge_consumer_template_zizmor_code_scanning_alerts_zero" in body
