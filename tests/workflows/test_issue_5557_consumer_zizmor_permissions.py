@@ -2,13 +2,15 @@
 
 Static assertions cover the seven in-scope consumer template workflows, their root
 counterparts, and reusable-workflow caller/callee permission contracts unconditionally.
-Zizmor and actionlint checks run when those CLIs are available on the runner.
+Zizmor checks use pipx when needed; actionlint checks resolve the Health 42 pin
+(``.github/config/workflow-linters.env``) and ``.github/actionlint-allowlist.txt``.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -23,6 +25,8 @@ ROOT_WORKFLOWS = ROOT / ".github/workflows"
 TEMPLATE_WORKFLOWS = ROOT / "templates/consumer-repo/.github/workflows"
 ZIZMOR_CONFIG = ROOT / ".github/zizmor.yml"
 ACTIONLINT_ALLOWLIST = ROOT / ".github/actionlint-allowlist.txt"
+WORKFLOW_LINTERS_ENV = ROOT / ".github/config/workflow-linters.env"
+ACTIONLINT_CACHE_BIN = Path.home() / ".cache" / "actionlint" / "actionlint"
 DEFAULT_ZIZMOR_SCOPES = (
     ".github/workflows",
     "templates/consumer-repo/.github/workflows",
@@ -155,6 +159,81 @@ def _actionlint_extra_args() -> list[str]:
             if entry and not entry.startswith("#"):
                 extra.append(f"-ignore={entry}")
     return extra
+
+
+def _actionlint_pin_version() -> str:
+    for line in WORKFLOW_LINTERS_ENV.read_text(encoding="utf-8").splitlines():
+        if line.startswith("ACTIONLINT_VERSION="):
+            version = line.split("=", 1)[1].strip()
+            if re.fullmatch(r"\d+\.\d+\.\d+", version):
+                return version
+    raise RuntimeError(f"ACTIONLINT_VERSION missing or invalid in {WORKFLOW_LINTERS_ENV}")
+
+
+def _actionlint_reported_version(binary: str) -> str:
+    completed = subprocess.run(
+        [binary, "-version"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = (completed.stdout or completed.stderr).splitlines()
+    assert output, f"actionlint -version produced no output for {binary!r}"
+    return output[0].strip()
+
+
+def _install_pinned_actionlint(pin: str) -> Path:
+    ACTIONLINT_CACHE_BIN.parent.mkdir(parents=True, exist_ok=True)
+    archive_url = (
+        f"https://github.com/rhysd/actionlint/releases/download/v{pin}/"
+        f"actionlint_{pin}_linux_amd64.tar.gz"
+    )
+    completed = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"curl -sSLf {archive_url!r} | tar -xz -C {str(ACTIONLINT_CACHE_BIN.parent)!r} actionlint",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(completed.stderr or completed.stdout or "actionlint download failed")
+    ACTIONLINT_CACHE_BIN.chmod(0o755)
+    return ACTIONLINT_CACHE_BIN
+
+
+def _resolve_actionlint_binary() -> str:
+    """Prefer the Health 42 pin (``.github/config/workflow-linters.env``) and install path."""
+    pin = _actionlint_pin_version()
+    if (
+        ACTIONLINT_CACHE_BIN.is_file()
+        and _actionlint_reported_version(str(ACTIONLINT_CACHE_BIN)) == pin
+    ):
+        return str(ACTIONLINT_CACHE_BIN)
+    on_path = shutil.which("actionlint")
+    if on_path and _actionlint_reported_version(on_path) == pin:
+        return on_path
+    machine = platform.machine()
+    if platform.system() == "Linux" and machine in {"x86_64", "AMD64"}:
+        return str(_install_pinned_actionlint(pin))
+    if on_path:
+        raise RuntimeError(
+            f"actionlint on PATH reports {_actionlint_reported_version(on_path)!r}; "
+            f"Health 42 requires pin {pin!r}"
+        )
+    raise RuntimeError(
+        f"actionlint {pin!r} is not on PATH and auto-install is unsupported "
+        f"on {platform.system()}/{machine}"
+    )
+
+
+def _actionlint_for_tests() -> str:
+    try:
+        return _resolve_actionlint_binary()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
 
 
 def _acceptance_actionlint_fleet_paths() -> list[str]:
@@ -507,25 +586,48 @@ def test_acceptance_actionlint_uses_health42_allowlist_file() -> None:
 
 def test_acceptance_actionlint_allowlisted_fleet_zero_diagnostics() -> None:
     """A2: allowlisted actionlint on acceptance fleet paths exits 0 with zero oneline diagnostics."""
-    actionlint = shutil.which("actionlint")
-    if not actionlint:
-        pytest.skip("actionlint is not installed on PATH (enforced by Health 42 in CI)")
-    _run_actionlint_allowlisted(actionlint, _acceptance_actionlint_fleet_paths())
+    _run_actionlint_allowlisted(_actionlint_for_tests(), _acceptance_actionlint_fleet_paths())
+
+
+def test_acceptance_actionlint_health42_pin_matches_workflow_linters_env() -> None:
+    """A2 static: resolved actionlint binary reports the single shared Health 42 pin."""
+    pin = _actionlint_pin_version()
+    assert _actionlint_reported_version(_actionlint_for_tests()) == pin
+
+
+def test_acceptance_actionlint_bare_fleet_defers_to_health42_allowlist() -> None:
+    """Bare fleet lint stays non-clean until Health 42 applies pin 1.7.3 + actionlint-allowlist.txt."""
+    actionlint = _actionlint_for_tests()
+    fleet = _acceptance_actionlint_fleet_paths()
+    bare = subprocess.run(
+        [actionlint, "-no-color", "-oneline", *fleet],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    allowlisted = subprocess.run(
+        [actionlint, *_actionlint_extra_args(), "-no-color", "-oneline", *fleet],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert allowlisted.returncode == 0, allowlisted.stderr or allowlisted.stdout
+    assert not allowlisted.stdout.strip(), allowlisted.stdout
+    if bare.returncode == 0 and not bare.stdout.strip():
+        return
+    assert bare.returncode != 0 or bare.stdout.strip()
 
 
 def test_changed_consumer_workflows_actionlint_clean() -> None:
     """In-scope consumer and root counterpart workflows stay clean under Health-42 allowlist."""
-    actionlint = shutil.which("actionlint")
-    if not actionlint:
-        pytest.skip("actionlint is not installed on PATH (enforced by Health 42 in CI)")
-    _run_actionlint_allowlisted(actionlint, _in_scope_actionlint_targets())
+    _run_actionlint_allowlisted(_actionlint_for_tests(), _in_scope_actionlint_targets())
 
 
 def test_in_scope_workflows_actionlint_only_fleet_allowlisted_models_without_ignore() -> None:
     """A2: #5557 edits introduce no new findings beyond Health-42 allowlisted models scope."""
-    actionlint = shutil.which("actionlint")
-    if not actionlint:
-        pytest.skip("actionlint is not installed on PATH (enforced by Health 42 in CI)")
+    actionlint = _actionlint_for_tests()
     completed = subprocess.run(
         [actionlint, "-no-color", "-oneline", *_in_scope_actionlint_targets()],
         cwd=ROOT,
@@ -539,9 +641,20 @@ def test_in_scope_workflows_actionlint_only_fleet_allowlisted_models_without_ign
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Optional CLI: ``post-merge`` runs A5 when ISSUE_5557_POST_MERGE_VERIFY=1 on main."""
+    """Optional CLI: ``actionlint-fleet`` (Health 42 A2) and ``post-merge`` (A5 on main)."""
     args = list(argv) if argv is not None else sys.argv[1:]
     if not args:
+        return 0
+    if args[0] == "actionlint-fleet":
+        try:
+            actionlint = _resolve_actionlint_binary()
+        except RuntimeError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        try:
+            _run_actionlint_allowlisted(actionlint, _acceptance_actionlint_fleet_paths())
+        except AssertionError:
+            return 1
         return 0
     if args[0] != "post-merge":
         print(f"unknown command {args[0]!r}", file=sys.stderr)
