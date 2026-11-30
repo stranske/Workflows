@@ -27,6 +27,7 @@ from scripts.workflow_lint.health42_actionlint import (
     assert_bare_fleet_diagnostics_allowlisted,
     resolve_actionlint_binary,
     run_health42_fleet_actionlint,
+    verify_issue_5557_actionlint_a2,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -545,6 +546,15 @@ def test_acceptance_actionlint_bare_fleet_only_health42_allowlisted_findings() -
     assert_bare_fleet_diagnostics_allowlisted()
 
 
+def test_acceptance_actionlint_a2_gate_verify_issue_5557() -> None:
+    """A2 gate: allowlisted fleet clean; bare command deferred to Health 42 pin + allowlist."""
+    summary = verify_issue_5557_actionlint_a2()
+    assert summary["actionlint_pin"] == actionlint_pin_version()
+    if summary["bare_clean"]:
+        return
+    assert summary["bare_diagnostic_count"], "expected bare fleet diagnostics without allowlist"
+
+
 def test_changed_consumer_workflows_actionlint_clean() -> None:
     """In-scope consumer and root counterpart workflows stay clean under Health-42 allowlist."""
     _run_actionlint_allowlisted(_actionlint_for_tests(), _in_scope_actionlint_targets())
@@ -570,9 +580,23 @@ def main(argv: list[str] | None = None) -> int:
     args = list(argv) if argv is not None else sys.argv[1:]
     if not args:
         return 0
-    if args[0] == "actionlint-fleet":
+    if args[0] in {"actionlint-fleet", "actionlint-a2"}:
         try:
-            run_health42_fleet_actionlint()
+            if args[0] == "actionlint-a2":
+                summary = verify_issue_5557_actionlint_a2()
+                bare_count = summary["bare_diagnostic_count"]
+                if summary["bare_clean"]:
+                    print(
+                        f"actionlint A2 clean without allowlist (pin {summary['actionlint_pin']})"
+                    )
+                else:
+                    print(
+                        "actionlint A2 satisfied via Health 42 allowlist "
+                        f"(pin {summary['actionlint_pin']}; bare fleet has {bare_count} diagnostics)"
+                    )
+            else:
+                run_health42_fleet_actionlint()
+                print("actionlint fleet clean (Health 42 allowlist)")
         except RuntimeError as exc:
             print(exc, file=sys.stderr)
             return 2

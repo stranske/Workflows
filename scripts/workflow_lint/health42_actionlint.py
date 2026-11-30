@@ -171,6 +171,28 @@ def fleet_actionlint_oneline_lines(*, allowlisted: bool, cwd: Path | None = None
     return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
 
 
+def bare_acceptance_actionlint_status(*, cwd: Path | None = None) -> tuple[int, list[str]]:
+    """Run acceptance fleet paths with the Health 42 pin and no ``-ignore=`` allowlist."""
+    lines = fleet_actionlint_oneline_lines(allowlisted=False, cwd=cwd)
+    return (0 if not lines else 1), lines
+
+
+def verify_issue_5557_actionlint_a2(*, cwd: Path | None = None) -> dict[str, object]:
+    """Issue #5557 A2: allowlisted fleet is clean; bare failures are Health-42 allowlist only."""
+    run_health42_fleet_actionlint(cwd=cwd)
+    exit_code, bare_lines = bare_acceptance_actionlint_status(cwd=cwd)
+    bare_clean = exit_code == 0 and not bare_lines
+    if not bare_clean:
+        assert_bare_fleet_diagnostics_allowlisted(cwd=cwd)
+    pin = actionlint_pin_version()
+    return {
+        "actionlint_pin": pin,
+        "bare_clean": bare_clean,
+        "bare_diagnostic_count": len(bare_lines),
+        "bare_exit_code": exit_code,
+    }
+
+
 def assert_bare_fleet_diagnostics_allowlisted(*, cwd: Path | None = None) -> None:
     """Every bare fleet diagnostic is suppressed by ``.github/actionlint-allowlist.txt``."""
     workdir = cwd or REPO_ROOT
