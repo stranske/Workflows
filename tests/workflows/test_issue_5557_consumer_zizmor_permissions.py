@@ -228,6 +228,66 @@ def test_modified_consumer_workflow_callers_satisfy_callee_permissions(
     assert checked_callers > 0, f"expected reusable callers in {workflow_name}"
 
 
+def test_agents_81_job_permissions_match_root_least_privilege() -> None:
+    """Task 1: agents-81 jobs grant only the write scopes required by each job's APIs/callees."""
+    followups = yaml.safe_load(
+        (TEMPLATE_WORKFLOWS / "agents-81-gate-followups.yml").read_text(encoding="utf-8")
+    )
+    keepalive_root = yaml.safe_load(
+        (ROOT_WORKFLOWS / "agents-keepalive-loop.yml").read_text(encoding="utf-8")
+    )
+    autofix_root = yaml.safe_load(
+        (ROOT_WORKFLOWS / "agents-autofix-loop.yml").read_text(encoding="utf-8")
+    )
+
+    assert followups["permissions"] == {"contents": "read"}
+
+    followups_jobs = followups["jobs"]
+    for job_id in (
+        "evaluate",
+        "preflight",
+        "run-codex",
+        "run-claude",
+        "run-cursor",
+        "run-muse",
+        "run-gemini",
+        "finish",
+    ):
+        assert (
+            followups_jobs[job_id]["permissions"] == keepalive_root["jobs"][job_id]["permissions"]
+        ), job_id
+
+    for job_id in (
+        "prepare",
+        "autofix",
+        "autofix-claude",
+        "autofix-cursor",
+        "autofix-muse",
+        "needs-attention",
+        "metrics",
+    ):
+        assert (
+            followups_jobs[job_id]["permissions"] == autofix_root["jobs"][job_id]["permissions"]
+        ), job_id
+
+
+def test_agents_80_read_only_and_handoff_jobs_do_not_overgrant() -> None:
+    """Task 1: agents-80 read-only jobs omit write scopes and keepalive_handoff grants only actions:write."""
+    hub = yaml.safe_load(
+        (TEMPLATE_WORKFLOWS / "agents-80-pr-event-hub.yml").read_text(encoding="utf-8")
+    )
+    jobs = hub["jobs"]
+
+    for job_id in ("resolve", "pr_context"):
+        perms = jobs[job_id]["permissions"]
+        assert not any(access == "write" for access in perms.values()), (job_id, perms)
+
+    assert jobs["keepalive_handoff"]["permissions"] == {
+        "contents": "read",
+        "actions": "write",
+    }
+
+
 def test_deliberate_break_mutation_reintroduces_workflow_level_write() -> None:
     """Deliberate-break helper injects workflow-level actions: write with an inheriting job."""
     mutated = _build_deliberate_break_agents_80(AGENTS_80.read_text(encoding="utf-8"))

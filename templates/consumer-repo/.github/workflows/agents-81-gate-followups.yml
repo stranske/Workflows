@@ -47,7 +47,6 @@ on:
 
 permissions:
   contents: read
-  models: read
 
 concurrency:
   group: >-
@@ -75,11 +74,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: agent-standard
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
-      issues: write
-      actions: write
-      models: read
+      actions: read
     outputs:
       pr_number: ${{ steps.evaluate.outputs.pr_number }}
       pr_ref: ${{ steps.evaluate.outputs.pr_ref }}
@@ -491,11 +488,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: agent-standard
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
-      issues: write
-      actions: write
-      models: read
     outputs:
       secrets_ok: ${{ steps.check.outputs.secrets_ok }}
       failure_summary: ${{ steps.check.outputs.failure_summary }}
@@ -870,7 +864,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: write
       actions: write
       models: read
     uses: stranske/Workflows/.github/workflows/reusable-codex-run.yml@main
@@ -914,7 +907,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: write
       actions: write
       models: read
     uses: stranske/Workflows/.github/workflows/reusable-claude-run.yml@main
@@ -982,7 +974,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: write
       actions: write
       models: read
     uses: stranske/Workflows/.github/workflows/reusable-muse-run.yml@main
@@ -1019,7 +1010,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: write
       actions: write
       models: read
     uses: stranske/Workflows/.github/workflows/reusable-gemini-run.yml@main
@@ -1060,11 +1050,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: agent-standard
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
-      issues: write
-      actions: write
-      models: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1684,11 +1672,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: agent-standard
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
-      issues: write
-      actions: write
-      models: read
+      actions: read
     outputs:
       should_run: ${{ steps.evaluate.outputs.should_run }}
       pr_number: ${{ steps.evaluate.outputs.pr_number }}
@@ -2216,7 +2202,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: write
       actions: write
       models: read
     uses: stranske/Workflows/.github/workflows/reusable-codex-run.yml@main
@@ -2244,7 +2229,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: write
       actions: write
       models: read
     uses: stranske/Workflows/.github/workflows/reusable-claude-run.yml@main
@@ -2295,7 +2279,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: write
       actions: write
       models: read
     uses: stranske/Workflows/.github/workflows/reusable-muse-run.yml@main
@@ -2321,11 +2304,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: agent-standard
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
-      issues: write
-      actions: write
-      models: read
     steps:
       - name: Checkout (for retry helpers)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2409,11 +2389,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: agent-standard
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
-      issues: write
-      actions: write
-      models: read
+      actions: read
     steps:
       - name: Checkout (for retry helpers)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
