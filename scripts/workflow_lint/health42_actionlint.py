@@ -51,9 +51,7 @@ def _actionlint_release_suffix() -> str:
         return "darwin_arm64"
     if system == "Darwin" and machine in {"x86_64", "AMD64"}:
         return "darwin_amd64"
-    raise RuntimeError(
-        f"pinned actionlint auto-install is unsupported on {system}/{machine}"
-    )
+    raise RuntimeError(f"pinned actionlint auto-install is unsupported on {system}/{machine}")
 
 
 def _supports_pinned_actionlint_auto_install() -> bool:
