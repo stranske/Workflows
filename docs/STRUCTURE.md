@@ -140,6 +140,7 @@ or renamed without updating this list.
 | `scripts/repo_review_publication/` | Repo-review publication helpers |
 | `scripts/runner_lib/` | Runner library (acceptance gate) |
 | `scripts/verifier/` | Verifier research and replay CLIs |
+| `scripts/workflow_lint/` | Health 42 fleet actionlint helpers (pin, allowlist, workflow scan) |
 | `templates/` | Material distributed to other repositories |
 | `templates/consumer-repo/` | Consumer template, delivered through the sync manifest |
 | `templates/integration-repo/` | Integration project that exercises shared CI (Maint 62, Maint 69 to WIT) |
