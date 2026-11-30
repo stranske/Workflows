@@ -42,6 +42,28 @@ def actionlint_pin_version() -> str:
     raise RuntimeError(f"ACTIONLINT_VERSION missing or invalid in {WORKFLOW_LINTERS_ENV}")
 
 
+def _actionlint_release_suffix() -> str:
+    system = platform.system()
+    machine = platform.machine()
+    if system == "Linux" and machine in {"x86_64", "AMD64"}:
+        return "linux_amd64"
+    if system == "Darwin" and machine in {"arm64", "aarch64"}:
+        return "darwin_arm64"
+    if system == "Darwin" and machine in {"x86_64", "AMD64"}:
+        return "darwin_amd64"
+    raise RuntimeError(
+        f"pinned actionlint auto-install is unsupported on {system}/{machine}"
+    )
+
+
+def _supports_pinned_actionlint_auto_install() -> bool:
+    try:
+        _actionlint_release_suffix()
+        return True
+    except RuntimeError:
+        return False
+
+
 def actionlint_reported_version(binary: str) -> str:
     completed = subprocess.run(
         [binary, "-version"],
@@ -71,9 +93,10 @@ def _pinned_cache_binary(pin: str) -> Path | None:
 
 
 def _download_pinned_actionlint(pin: str) -> Path:
+    suffix = _actionlint_release_suffix()
     archive_url = (
         f"https://github.com/rhysd/actionlint/releases/download/v{pin}/"
-        f"actionlint_{pin}_linux_amd64.tar.gz"
+        f"actionlint_{pin}_{suffix}.tar.gz"
     )
     cache_dir = ACTIONLINT_CACHE_BIN.parent
     partial = cache_dir / "actionlint.partial"
@@ -123,12 +146,12 @@ def resolve_actionlint_binary() -> str:
     """Prefer the Health 42 pin (``.github/config/workflow-linters.env``) and install path."""
     pin = actionlint_pin_version()
     machine = platform.machine()
-    linux_amd64 = platform.system() == "Linux" and machine in {"x86_64", "AMD64"}
+    auto_install = _supports_pinned_actionlint_auto_install()
     if ACTIONLINT_CACHE_BIN.is_file():
         cached = _pinned_cache_binary(pin)
         if cached is not None:
             return str(cached)
-        if linux_amd64:
+        if auto_install:
             return str(_install_pinned_actionlint(pin))
     else:
         cached = _pinned_cache_binary(pin)
@@ -137,7 +160,7 @@ def resolve_actionlint_binary() -> str:
     on_path = shutil.which("actionlint")
     if on_path and actionlint_reported_version(on_path) == pin:
         return on_path
-    if linux_amd64:
+    if auto_install:
         return str(_install_pinned_actionlint(pin))
     if on_path:
         raise RuntimeError(
