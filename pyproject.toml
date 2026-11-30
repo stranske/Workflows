@@ -43,7 +43,7 @@ dev = [
     "pytest-cov==7.1.0",
     "coverage==7.17.4",
     "pytest-xdist==3.8.0",
-    "httpx==0.28.1",  # Native SDK MockTransport regression tests.
+    "httpx==0.29.0",  # Native SDK MockTransport regression tests.
     "openai==2.54.0",  # Direct native SDK imports in inert Verify transport tests.
     "anthropic==0.125.0",
     "packaging>=26.1",
