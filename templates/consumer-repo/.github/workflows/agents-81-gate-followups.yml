@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: agent-standard
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
       actions: read
     outputs:
@@ -488,7 +488,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: agent-standard
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
     outputs:
       secrets_ok: ${{ steps.check.outputs.secrets_ok }}

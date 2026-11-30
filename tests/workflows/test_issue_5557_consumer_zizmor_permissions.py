@@ -243,9 +243,13 @@ def test_agents_81_job_permissions_match_root_least_privilege() -> None:
     assert followups["permissions"] == {"contents": "read"}
 
     followups_jobs = followups["jobs"]
+    # keepalive_authority_state.js prepare/finalize/release write via the Contents API
+    # under secrets.GITHUB_TOKEN, so evaluate and preflight need contents: write.
+    for job_id in ("evaluate", "preflight"):
+        expected = {**keepalive_root["jobs"][job_id]["permissions"], "contents": "write"}
+        assert followups_jobs[job_id]["permissions"] == expected, job_id
+
     for job_id in (
-        "evaluate",
-        "preflight",
         "run-codex",
         "run-claude",
         "run-cursor",
