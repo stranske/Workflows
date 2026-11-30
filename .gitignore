@@ -118,6 +118,7 @@ archives/metrics/
 
 # --- Build and coverage artifacts ---
 .autofix-venv/
+.local-bin/
 coverage.xml
 /coverage.json
 /pytest-collection.json
