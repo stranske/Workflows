@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +32,15 @@ ISSUE_SCOPE_CONSUMER_WORKFLOWS = (
     "reusable-pr-context.yml",
 )
 
+EXPECTED_MINT_COUNT = {
+    "agents-guard.yml": 1,
+    "agents-issue-optimizer.yml": 1,
+    "agents-weekly-metrics.yml": 1,
+    "maint-coverage-guard.yml": 2,
+    "pr-00-gate.yml": 3,
+    "reusable-pr-context.yml": 1,
+}
+
 ROOT_SYNCED_MINT_WORKFLOWS = (
     "pr-00-gate.yml",
     "reusable-pr-context.yml",
@@ -48,20 +62,16 @@ def _load_workflow(workflow_path: Path) -> dict[str, Any]:
     return data
 
 
-def _workflow_triggers(workflow: dict[str, Any]) -> Any:
+def _workflow_triggers(workflow: dict[str, Any]) -> set[str]:
     # PyYAML parses unquoted `on:` as boolean True unless quoted as `'on':`.
-    if "on" in workflow:
-        return workflow["on"]
-    return workflow.get(True)
-
-
-def _has_schedule_trigger(workflow: dict[str, Any]) -> bool:
-    triggers = _workflow_triggers(workflow)
-    if isinstance(triggers, dict):
-        return "schedule" in triggers
-    if isinstance(triggers, list):
-        return "schedule" in triggers
-    return triggers == "schedule"
+    raw = workflow["on"] if "on" in workflow else workflow.get(True)
+    if isinstance(raw, dict):
+        return {str(key) for key in raw}
+    if isinstance(raw, list):
+        return {str(item) for item in raw}
+    if isinstance(raw, str):
+        return {raw}
+    return set()
 
 
 def _iter_mint_steps(workflow_path: Path) -> list[tuple[str, str, dict[str, Any]]]:
@@ -77,6 +87,65 @@ def _iter_mint_steps(workflow_path: Path) -> list[tuple[str, str, dict[str, Any]
             assert step_id, f"{workflow_path}:{job_id}: mint step missing id"
             found.append((str(job_id), step_id, step))
     return found
+
+
+def _subprocess_env_without_empty_github_tokens() -> dict[str, str]:
+    """Drop empty GitHub tokens so pipx zizmor runs cleanly in offline mode."""
+    env = dict(os.environ)
+    for key in ("GH_TOKEN", "GITHUB_TOKEN", "ZIZMOR_GITHUB_TOKEN"):
+        if not env.get(key):
+            env.pop(key, None)
+    return env
+
+
+def _zizmor_offline_sarif(scan_paths: list[str], cwd: Path = ROOT) -> dict[str, Any]:
+    cmd = [
+        "pipx",
+        "run",
+        "zizmor",
+        "--offline",
+        "--config",
+        str(ZIZMOR_CONFIG),
+        "--format",
+        "sarif",
+        *scan_paths,
+    ]
+    result = subprocess.run(
+        cmd,
+        check=True,
+        capture_output=True,
+        cwd=cwd,
+        env=_subprocess_env_without_empty_github_tokens(),
+        text=True,
+    )
+    data = json.loads(result.stdout)
+    assert isinstance(data, dict)
+    return data
+
+
+def _consumer_github_app_errors(sarif: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in sarif["runs"][0]["results"]
+        if item.get("ruleId") == "zizmor/github-app"
+        and item.get("level") == "error"
+        and re.search(
+            r"^templates/consumer-repo/",
+            item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        )
+    ]
+
+
+def _restore_unscoped_agents_guard_mint(yaml_text: str) -> str:
+    """Deliberate-break helper: strip repositories and permission-* from agents-guard app_token."""
+    target = (
+        "          owner: ${{ github.repository_owner }}\n"
+        "          repositories: ${{ github.event.repository.name }}\n"
+        "          permission-contents: read\n"
+    )
+    replacement = "          owner: ${{ github.repository_owner }}\n"
+    assert target in yaml_text, "expected scoped agents-guard app_token block not found"
+    return yaml_text.replace(target, replacement, 1)
 
 
 @pytest.mark.parametrize("workflow_name", ISSUE_SCOPE_CONSUMER_WORKFLOWS)
@@ -106,12 +175,39 @@ def test_consumer_mint_steps_declare_repositories_and_permissions(workflow_name:
 
 
 @pytest.mark.parametrize("workflow_name", ISSUE_SCOPE_CONSUMER_WORKFLOWS)
-def test_scheduled_consumer_mints_do_not_drop_repositories_on_cron(workflow_name: str) -> None:
+def test_consumer_mint_step_inventory(workflow_name: str) -> None:
+    path = CONSUMER_WORKFLOWS / workflow_name
+    count = len(_iter_mint_steps(path))
+    assert count == EXPECTED_MINT_COUNT[workflow_name], (
+        f"{workflow_name}: expected {EXPECTED_MINT_COUNT[workflow_name]} mint step(s), "
+        f"found {count}"
+    )
+
+
+def test_all_consumer_template_mints_are_scoped() -> None:
+    """Every actions/create-github-app-token step across consumer templates stays scoped."""
+    for path in sorted(CONSUMER_WORKFLOWS.glob("*.yml")):
+        for job_id, step_id, step in _iter_mint_steps(path):
+            with_inputs = step.get("with") or {}
+            repos = str(with_inputs.get("repositories") or "").strip()
+            assert repos, f"{path.name} job {job_id} step {step_id}: missing repositories input"
+            perms = {
+                k: v
+                for k, v in with_inputs.items()
+                if isinstance(k, str) and k.startswith("permission-")
+            }
+            assert perms, f"{path.name} job {job_id} step {step_id}: missing permission-* inputs"
+
+
+@pytest.mark.parametrize("workflow_name", ISSUE_SCOPE_CONSUMER_WORKFLOWS)
+def test_scheduled_consumer_mints_do_not_drop_repositories_on_cron(
+    workflow_name: str,
+) -> None:
     """On schedule events github.event.repository.name is empty, which with owner set
     causes actions/create-github-app-token to silently mint an all-repositories token."""
     path = CONSUMER_WORKFLOWS / workflow_name
-    workflow = _load_workflow(path)
-    if not _has_schedule_trigger(workflow):
+    triggers = _workflow_triggers(_load_workflow(path))
+    if "schedule" not in triggers:
         return
 
     for job_id, step_id, step in _iter_mint_steps(path):
@@ -176,3 +272,39 @@ def test_root_and_consumer_mint_scopes_stay_aligned(workflow_name: str) -> None:
         r_perms = {k: v for k, v in r_with.items() if k.startswith("permission-")}
         c_perms = {k: v for k, v in c_with.items() if k.startswith("permission-")}
         assert r_perms == c_perms
+
+
+def test_zizmor_reports_zero_consumer_github_app_errors_offline() -> None:
+    """Acceptance gate: zizmor emits 0 error-level github-app alerts under templates/consumer-repo/."""
+    sarif = _zizmor_offline_sarif(
+        [
+            ".github/workflows",
+            "templates/consumer-repo/.github/workflows",
+            "templates/integration-repo/.github/workflows",
+        ]
+    )
+    errors = _consumer_github_app_errors(sarif)
+    assert len(errors) == 0, json.dumps(errors[:3], indent=2)
+
+
+def test_deliberate_break_unscoped_agents_guard_triggers_zizmor_error() -> None:
+    """Acceptance deliberate-break: restoring unscoped agents-guard mint triggers >=1 zizmor error."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        (tmp_root / ".git").mkdir()
+        consumer_dir = tmp_root / "templates" / "consumer-repo" / ".github" / "workflows"
+        shutil.copytree(CONSUMER_WORKFLOWS, consumer_dir)
+        target = consumer_dir / "agents-guard.yml"
+        target.write_text(
+            _restore_unscoped_agents_guard_mint(target.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
+        sarif = _zizmor_offline_sarif(
+            ["templates/consumer-repo/.github/workflows"],
+            cwd=tmp_root,
+        )
+        errors = _consumer_github_app_errors(sarif)
+        assert len(errors) >= 1, (
+            "restoring unscoped agents-guard.yml mint step should surface "
+            "zizmor/github-app error alerts"
+        )
