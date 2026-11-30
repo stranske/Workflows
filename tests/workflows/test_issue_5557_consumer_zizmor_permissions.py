@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts.runner_lib.actionlint_bootstrap import actionlint_binary, pinned_actionlint_version
 from scripts.runner_lib.zizmor_code_scanning_alerts import (
     consumer_template_open_alert_count,
     github_cli_token,
@@ -81,11 +82,7 @@ def _build_deliberate_break_agents_80(source_text: str) -> str:
 
 
 def _expected_actionlint_version() -> str:
-    pin_file = ROOT / ".github/config/workflow-linters.env"
-    for line in pin_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("ACTIONLINT_VERSION="):
-            return line.split("=", 1)[1].strip()
-    raise AssertionError(f"missing ACTIONLINT_VERSION in {pin_file}")
+    return pinned_actionlint_version()
 
 
 def _actionlint_extra_args() -> list[str]:
@@ -179,7 +176,7 @@ def test_post_merge_consumer_template_zizmor_code_scanning_alerts_zero() -> None
     """A5: after merge + Health 51, open consumer-template excessive-permissions alerts are zero."""
     gate = os.environ.get("ISSUE_5557_POST_MERGE_VERIFY", "").strip().lower()
     if gate not in {"1", "true", "yes"}:
-        pytest.skip(
+        pytest.fail(
             "post-merge gate: set ISSUE_5557_POST_MERGE_VERIFY=1 after merge and Health 51 main rescan"
         )
     ready, reason = _post_merge_gate_ready()
@@ -204,20 +201,15 @@ def test_health_74_template_drift_exits_zero() -> None:
 
 def test_changed_consumer_workflows_actionlint_clean() -> None:
     """A2: scoped workflows pass Health-42 allowlisted actionlint (models is a known false positive)."""
-    actionlint = shutil.which("actionlint")
-    if not actionlint:
-        pytest.skip("actionlint not installed")
+    actionlint = str(actionlint_binary())
+    expected = _expected_actionlint_version()
     version = subprocess.run(
         [actionlint, "-version"],
         capture_output=True,
         text=True,
         check=True,
     ).stdout.split()[0]
-    expected = _expected_actionlint_version()
-    if version != expected:
-        pytest.skip(
-            f"actionlint {version} != pinned {expected} (install from workflow-linters.env)"
-        )
+    assert version == expected, f"actionlint {version} != pinned {expected}"
     touched_targets = [str(TEMPLATE_WORKFLOWS / name) for name in TARGET_WORKFLOWS] + [
         str(ROOT_WORKFLOWS / name) for name in ROOT_COUNTERPART_WORKFLOWS
     ]
