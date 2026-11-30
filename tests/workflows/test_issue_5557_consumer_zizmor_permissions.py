@@ -166,6 +166,13 @@ def _acceptance_actionlint_fleet_paths() -> list[str]:
     )
 
 
+def _in_scope_actionlint_targets() -> list[str]:
+    """Consumer templates and root counterparts touched for #5557."""
+    return [str(TEMPLATE_WORKFLOWS / name) for name in TARGET_WORKFLOWS] + [
+        str(ROOT_WORKFLOWS / name) for name in ROOT_COUNTERPART_WORKFLOWS
+    ]
+
+
 def _callee_required_permissions(callee_path: Path) -> dict[str, str]:
     callee_doc = yaml.safe_load(callee_path.read_text(encoding="utf-8"))
     required: dict[str, str] = {}
@@ -511,7 +518,49 @@ def test_changed_consumer_workflows_actionlint_clean() -> None:
     actionlint = shutil.which("actionlint")
     if not actionlint:
         pytest.skip("actionlint is not installed on PATH (enforced by Health 42 in CI)")
-    touched_targets = [str(TEMPLATE_WORKFLOWS / name) for name in TARGET_WORKFLOWS] + [
-        str(ROOT_WORKFLOWS / name) for name in ROOT_COUNTERPART_WORKFLOWS
-    ]
-    _run_actionlint_allowlisted(actionlint, touched_targets)
+    _run_actionlint_allowlisted(actionlint, _in_scope_actionlint_targets())
+
+
+def test_in_scope_workflows_actionlint_only_fleet_allowlisted_models_without_ignore() -> None:
+    """A2: #5557 edits introduce no new findings beyond Health-42 allowlisted models scope."""
+    actionlint = shutil.which("actionlint")
+    if not actionlint:
+        pytest.skip("actionlint is not installed on PATH (enforced by Health 42 in CI)")
+    completed = subprocess.run(
+        [actionlint, "-no-color", "-oneline", *_in_scope_actionlint_targets()],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    unexpected = [line for line in lines if 'unknown permission scope "models"' not in line]
+    assert not unexpected, "\n".join(unexpected)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Optional CLI: ``post-merge`` runs A5 when ISSUE_5557_POST_MERGE_VERIFY=1 on main."""
+    args = list(argv) if argv is not None else sys.argv[1:]
+    if not args:
+        return 0
+    if args[0] != "post-merge":
+        print(f"unknown command {args[0]!r}", file=sys.stderr)
+        return 2
+    gate = os.environ.get("ISSUE_5557_POST_MERGE_VERIFY", "").strip().lower()
+    if gate not in {"1", "true", "yes"}:
+        print(
+            "post-merge gate: set ISSUE_5557_POST_MERGE_VERIFY=1 after merge and Health 51 re-scan",
+            file=sys.stderr,
+        )
+        return 2
+    ready, reason = _post_merge_gate_ready()
+    if not ready:
+        print(f"post-merge owner record not ready: {reason}", file=sys.stderr)
+        return 2
+    count = _consumer_template_open_alert_count()
+    print(count)
+    return 0 if count == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
