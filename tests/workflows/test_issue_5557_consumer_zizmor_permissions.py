@@ -18,7 +18,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-
 from scripts.workflow_lint.health42_actionlint import (
     ACTIONLINT_ALLOWLIST,
     acceptance_actionlint_fleet_paths,

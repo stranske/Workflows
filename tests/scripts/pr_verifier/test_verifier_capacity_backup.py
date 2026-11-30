@@ -28,6 +28,15 @@ def runner():
     return pv.ComparisonRunner(context="ctx", diff=None, prompt="p", clients=[], coverage=None)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_cursor_cli_backup_from_agent_runners(monkeypatch, request):
+    """Agent and Gate runners install ``cursor-agent``; keep legacy tests Muse-only unless ``chain_keys``."""
+    if "chain_keys" in request.fixturenames:
+        return
+    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
+    monkeypatch.setattr(pv.CursorCliBackupClient, "available", lambda self: False)
+
+
 def assert_bundled_backup_never_invoked(calls) -> None:
     """The quota path must not send the review prompt to the bundled backup.
 
