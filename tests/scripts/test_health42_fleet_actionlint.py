@@ -9,6 +9,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+pytestmark = pytest.mark.xdist_group(name="health42_actionlint")
+
 
 def test_health42_fleet_actionlint_cli_exits_zero() -> None:
     """``scripts/health42_fleet_actionlint.py`` mirrors Health 42 allowlisted fleet lint."""

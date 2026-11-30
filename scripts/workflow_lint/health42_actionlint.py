@@ -8,6 +8,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows and other non-Unix dev hosts
+    fcntl = None  # type: ignore[assignment]
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROOT_WORKFLOWS = REPO_ROOT / ".github/workflows"
 TEMPLATE_WORKFLOWS = REPO_ROOT / "templates/consumer-repo/.github/workflows"
@@ -49,8 +54,18 @@ def actionlint_reported_version(binary: str) -> str:
     return output[0].strip()
 
 
-def _install_pinned_actionlint(pin: str) -> Path:
-    ACTIONLINT_CACHE_BIN.parent.mkdir(parents=True, exist_ok=True)
+def _pinned_cache_binary(pin: str) -> Path | None:
+    if not ACTIONLINT_CACHE_BIN.is_file():
+        return None
+    try:
+        if actionlint_reported_version(str(ACTIONLINT_CACHE_BIN)) == pin:
+            return ACTIONLINT_CACHE_BIN
+    except RuntimeError:
+        return None
+    return None
+
+
+def _download_pinned_actionlint(pin: str) -> Path:
     archive_url = (
         f"https://github.com/rhysd/actionlint/releases/download/v{pin}/"
         f"actionlint_{pin}_linux_amd64.tar.gz"
@@ -71,14 +86,33 @@ def _install_pinned_actionlint(pin: str) -> Path:
     return ACTIONLINT_CACHE_BIN
 
 
+def _install_pinned_actionlint(pin: str) -> Path:
+    """Download the pinned binary once; serialize parallel pytest-xdist workers."""
+    ACTIONLINT_CACHE_BIN.parent.mkdir(parents=True, exist_ok=True)
+    cached = _pinned_cache_binary(pin)
+    if cached is not None:
+        return cached
+    if fcntl is None:
+        return _download_pinned_actionlint(pin)
+
+    lock_path = ACTIONLINT_CACHE_BIN.parent / ".install.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            cached = _pinned_cache_binary(pin)
+            if cached is not None:
+                return cached
+            return _download_pinned_actionlint(pin)
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def resolve_actionlint_binary() -> str:
     """Prefer the Health 42 pin (``.github/config/workflow-linters.env``) and install path."""
     pin = actionlint_pin_version()
-    if (
-        ACTIONLINT_CACHE_BIN.is_file()
-        and actionlint_reported_version(str(ACTIONLINT_CACHE_BIN)) == pin
-    ):
-        return str(ACTIONLINT_CACHE_BIN)
+    cached = _pinned_cache_binary(pin)
+    if cached is not None:
+        return str(cached)
     on_path = shutil.which("actionlint")
     if on_path and actionlint_reported_version(on_path) == pin:
         return on_path
