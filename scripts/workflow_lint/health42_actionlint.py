@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import platform
 import re
 import shutil
@@ -60,6 +61,10 @@ def _pinned_cache_binary(pin: str) -> Path | None:
     try:
         if actionlint_reported_version(str(ACTIONLINT_CACHE_BIN)) == pin:
             return ACTIONLINT_CACHE_BIN
+    except OSError as exc:
+        if exc.errno == 26:  # ETXTBSY — binary mid-install under another xdist worker
+            return None
+        raise
     except RuntimeError:
         return None
     return None
@@ -70,19 +75,26 @@ def _download_pinned_actionlint(pin: str) -> Path:
         f"https://github.com/rhysd/actionlint/releases/download/v{pin}/"
         f"actionlint_{pin}_linux_amd64.tar.gz"
     )
+    cache_dir = ACTIONLINT_CACHE_BIN.parent
+    partial = cache_dir / "actionlint.partial"
     completed = subprocess.run(
         [
             "bash",
             "-c",
-            f"curl -sSLf {archive_url!r} | tar -xz -C {str(ACTIONLINT_CACHE_BIN.parent)!r} actionlint",
+            (
+                f"set -euo pipefail; "
+                f"curl -sSLf {archive_url!r} | tar -xz -O actionlint > {str(partial)!r}; "
+                f"chmod 755 {str(partial)!r}"
+            ),
         ],
         capture_output=True,
         text=True,
         check=False,
     )
     if completed.returncode != 0:
+        partial.unlink(missing_ok=True)
         raise RuntimeError(completed.stderr or completed.stdout or "actionlint download failed")
-    ACTIONLINT_CACHE_BIN.chmod(0o755)
+    os.replace(partial, ACTIONLINT_CACHE_BIN)
     return ACTIONLINT_CACHE_BIN
 
 
@@ -110,14 +122,22 @@ def _install_pinned_actionlint(pin: str) -> Path:
 def resolve_actionlint_binary() -> str:
     """Prefer the Health 42 pin (``.github/config/workflow-linters.env``) and install path."""
     pin = actionlint_pin_version()
-    cached = _pinned_cache_binary(pin)
-    if cached is not None:
-        return str(cached)
+    machine = platform.machine()
+    linux_amd64 = platform.system() == "Linux" and machine in {"x86_64", "AMD64"}
+    if ACTIONLINT_CACHE_BIN.is_file():
+        cached = _pinned_cache_binary(pin)
+        if cached is not None:
+            return str(cached)
+        if linux_amd64:
+            return str(_install_pinned_actionlint(pin))
+    else:
+        cached = _pinned_cache_binary(pin)
+        if cached is not None:
+            return str(cached)
     on_path = shutil.which("actionlint")
     if on_path and actionlint_reported_version(on_path) == pin:
         return on_path
-    machine = platform.machine()
-    if platform.system() == "Linux" and machine in {"x86_64", "AMD64"}:
+    if linux_amd64:
         return str(_install_pinned_actionlint(pin))
     if on_path:
         raise RuntimeError(
