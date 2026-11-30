@@ -9,7 +9,7 @@ import yaml
 
 ROOT = Path(".github/workflows/agents-verify-to-new-pr.yml")
 TEMPLATE = Path("templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml")
-APP_ACTION = "actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1"
+APP_ACTION = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
 
 
 def test_app_token_is_scoped_and_template_matches_source():

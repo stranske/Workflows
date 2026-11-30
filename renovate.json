@@ -29,11 +29,12 @@
       "enabled": false
     },
     {
-      "description": "Keep Python on the reviewed 3.14 runtime until a coordinated shared-policy migration.",
+      "description": "Keep Python on the reviewed 3.14 runtime until a coordinated shared-policy migration. Renovate's github-actions manager maps actions/setup-python's python-version input to packageName actions/python-versions (depName python).",
       "matchManagers": [
         "github-actions"
       ],
       "matchPackageNames": [
+        "actions/python-versions",
         "python"
       ],
       "allowedVersions": "<3.15"

@@ -118,7 +118,11 @@ def test_workflows_dependency_updates_preserve_reviewed_runtime_and_packets() ->
         enabled=False,
     )
     assert set(trial_freeze) <= {"description", "matchFileNames", "enabled"}
-    runtime = _rule(config, matchManagers=["github-actions"], matchPackageNames=["python"])
+    runtime = _rule(
+        config,
+        matchManagers=["github-actions"],
+        matchPackageNames=["actions/python-versions", "python"],
+    )
     assert runtime["allowedVersions"] == "<3.15"
 
 

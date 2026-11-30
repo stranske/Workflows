@@ -106,6 +106,10 @@ const SOURCE_WORKFLOWS = new Set([
   // on notify-failure and resolve-alert. Those jobs comment/close alert issues only; source
   // resolution, checkout, validation and plan publication are unchanged.
   'ee1e680d3d71f43f6eb1c16788e755e0ba41ca66219d9f866416b0e0cdd9496c',
+  // Action SHA pin refresh 2026-11-30 (#5613 / #5611): actions/create-github-app-token updated to
+  // v3.4.0 (f418cff) and actions/download-artifact updated to v8 (9000827). Source resolution,
+  // checkout, validation, authorization, and plan publication are unchanged.
+  '0621027a837d44cae27958832f75539e589b1f96910a4c1c5281d28a87a10f2b',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates }) {
