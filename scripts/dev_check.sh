@@ -368,7 +368,7 @@ run_actionlint_checks() {
 # Quick syntax check first (fastest)
 if [[ "$DEV_CHECK_ACTIONLINT_ONLY" == true ]]; then
     echo -e "${BLUE}2. Workflow validation...${NC}"
-    if ensure_actionlint 1.7.3; then
+    if ensure_actionlint 1.7.11; then
         run_actionlint_checks
         exit $?
     else
@@ -397,7 +397,7 @@ else
 fi
 
 echo -e "${BLUE}2. Workflow validation...${NC}"
-if ensure_actionlint 1.7.3; then
+if ensure_actionlint 1.7.11; then
     run_actionlint_checks
 else
     echo -e "${YELLOW}⚠ actionlint not installed; skipping workflow validation${NC}"

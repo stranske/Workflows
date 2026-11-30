@@ -1,0 +1,28 @@
+# Path-specific ignores for acceptance fleet lint (Health 42 paths + consumer templates).
+# Regexes must match `.github/actionlint-allowlist.txt` line-for-line (see tests).
+self-hosted-runner:
+  labels: []
+config-variables: null
+paths:
+  .github/workflows/**/*.yml:
+    ignore:
+      - 'property ".+" is not defined in object type {}'
+      - 'property "(token_rotation_json|service_bot_pat|actions_bot_pat|owner_pr_pat|agents_automation_pat|workflows_app_id|workflows_app_private_key|keepalive_app_id|keepalive_app_private_key|gh_app_id|gh_app_private_key|app_1_id|app_1_private_key|app_2_id|app_2_private_key)" is not defined in object type .+'
+      - 'unknown permission scope "models"'
+      - 'SC2129:style:.+: Consider using { cmd1; cmd2; } >> file instead of individual redirects'
+      - 'SC2086:info:.github/workflows/.+: Double quote to prevent globbing and word splitting'
+      - 'SC2153:info:.+: Possible misspelling: PYTEST_WORKERS may not be assigned'
+      - 'constant expression "false" in condition'
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+      - '^maximum number of inputs for "workflow_dispatch" event is 10 but (1[1-9]|2[0-5]) inputs are provided\. see https://docs\.github\.com/en/actions/using-workflows/events-that-trigger-workflows#providing-inputs$'
+  templates/consumer-repo/.github/workflows/**/*.yml:
+    ignore:
+      - 'property ".+" is not defined in object type {}'
+      - 'property "(token_rotation_json|service_bot_pat|actions_bot_pat|owner_pr_pat|agents_automation_pat|workflows_app_id|workflows_app_private_key|keepalive_app_id|keepalive_app_private_key|gh_app_id|gh_app_private_key|app_1_id|app_1_private_key|app_2_id|app_2_private_key)" is not defined in object type .+'
+      - 'unknown permission scope "models"'
+      - 'SC2129:style:.+: Consider using { cmd1; cmd2; } >> file instead of individual redirects'
+      - 'SC2086:info:.github/workflows/.+: Double quote to prevent globbing and word splitting'
+      - 'SC2153:info:.+: Possible misspelling: PYTEST_WORKERS may not be assigned'
+      - 'constant expression "false" in condition'
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+      - '^maximum number of inputs for "workflow_dispatch" event is 10 but (1[1-9]|2[0-5]) inputs are provided\. see https://docs\.github\.com/en/actions/using-workflows/events-that-trigger-workflows#providing-inputs$'

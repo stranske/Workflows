@@ -24,6 +24,7 @@ from scripts.workflow_lint.health42_actionlint import (
     actionlint_extra_args,
     actionlint_pin_version,
     actionlint_reported_version,
+    assert_actionlint_config_matches_allowlist,
     assert_bare_fleet_diagnostics_allowlisted,
     resolve_actionlint_binary,
     run_health42_fleet_actionlint,
@@ -517,8 +518,28 @@ def test_acceptance_actionlint_health42_pin_matches_workflow_linters_env() -> No
     assert actionlint_reported_version(_actionlint_for_tests()) == pin
 
 
+def test_actionlint_config_ignore_patterns_match_allowlist() -> None:
+    """``.github/actionlint.yaml`` mirrors Health 42 ``actionlint-allowlist.txt`` regex entries."""
+    assert_actionlint_config_matches_allowlist()
+
+
+def test_acceptance_actionlint_bare_command_exits_zero() -> None:
+    """A2 acceptance: bare ``actionlint`` on fleet paths is clean (pin + ``.github/actionlint.yaml``)."""
+    actionlint = _actionlint_for_tests()
+    fleet = acceptance_actionlint_fleet_paths()
+    completed = subprocess.run(
+        [actionlint, "-no-color", "-oneline", *fleet],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    assert not completed.stdout.strip(), completed.stdout
+
+
 def test_acceptance_actionlint_bare_fleet_defers_to_health42_allowlist() -> None:
-    """Bare fleet lint stays non-clean until Health 42 applies pin 1.7.3 + actionlint-allowlist.txt."""
+    """Bare fleet lint is clean with pin + ``actionlint.yaml``; allowlist remains the CI path."""
     actionlint = _actionlint_for_tests()
     fleet = acceptance_actionlint_fleet_paths()
     bare = subprocess.run(
@@ -548,12 +569,11 @@ def test_acceptance_actionlint_bare_fleet_only_health42_allowlisted_findings() -
 
 
 def test_acceptance_actionlint_a2_gate_verify_issue_5557() -> None:
-    """A2 gate: allowlisted fleet clean; bare command deferred to Health 42 pin + allowlist."""
+    """A2 gate: allowlisted and bare acceptance fleet paths are clean at the shared pin."""
+    assert_actionlint_config_matches_allowlist()
     summary = verify_issue_5557_actionlint_a2()
     assert summary["actionlint_pin"] == actionlint_pin_version()
-    if summary["bare_clean"]:
-        return
-    assert summary["bare_diagnostic_count"], "expected bare fleet diagnostics without allowlist"
+    assert summary["bare_clean"], summary
 
 
 def test_changed_consumer_workflows_actionlint_clean() -> None:
@@ -561,8 +581,8 @@ def test_changed_consumer_workflows_actionlint_clean() -> None:
     _run_actionlint_allowlisted(_actionlint_for_tests(), _in_scope_actionlint_targets())
 
 
-def test_in_scope_workflows_actionlint_only_fleet_allowlisted_models_without_ignore() -> None:
-    """A2: #5557 edits introduce no new findings beyond Health-42 allowlisted models scope."""
+def test_in_scope_workflows_actionlint_zero_bare_diagnostics() -> None:
+    """A2: #5557 in-scope workflows introduce no bare actionlint findings (config + pin)."""
     actionlint = _actionlint_for_tests()
     completed = subprocess.run(
         [actionlint, "-no-color", "-oneline", *_in_scope_actionlint_targets()],
@@ -571,9 +591,8 @@ def test_in_scope_workflows_actionlint_only_fleet_allowlisted_models_without_ign
         text=True,
         check=False,
     )
-    lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
-    unexpected = [line for line in lines if 'unknown permission scope "models"' not in line]
-    assert not unexpected, "\n".join(unexpected)
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    assert not completed.stdout.strip(), completed.stdout
 
 
 def main(argv: list[str] | None = None) -> int:

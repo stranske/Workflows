@@ -9,6 +9,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import yaml
+
 try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows and other non-Unix dev hosts
@@ -18,19 +20,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ROOT_WORKFLOWS = REPO_ROOT / ".github/workflows"
 TEMPLATE_WORKFLOWS = REPO_ROOT / "templates/consumer-repo/.github/workflows"
 ACTIONLINT_ALLOWLIST = REPO_ROOT / ".github/actionlint-allowlist.txt"
+ACTIONLINT_CONFIG = REPO_ROOT / ".github/actionlint.yaml"
 WORKFLOW_LINTERS_ENV = REPO_ROOT / ".github/config/workflow-linters.env"
 ACTIONLINT_CACHE_BIN = Path.home() / ".cache" / "actionlint" / "actionlint"
 
 
-def actionlint_extra_args() -> list[str]:
-    """``-ignore=`` flags from``.github/actionlint-allowlist.txt`` (matches Health 42 / Maint 52)."""
-    extra: list[str] = []
+def actionlint_allowlist_patterns() -> list[str]:
+    """Non-comment regex lines from ``.github/actionlint-allowlist.txt``."""
+    patterns: list[str] = []
     if ACTIONLINT_ALLOWLIST.is_file():
         for line in ACTIONLINT_ALLOWLIST.read_text(encoding="utf-8").splitlines():
             entry = line.strip()
             if entry and not entry.startswith("#"):
-                extra.append(f"-ignore={entry}")
-    return extra
+                patterns.append(entry)
+    return patterns
+
+
+def actionlint_extra_args() -> list[str]:
+    """``-ignore=`` flags from``.github/actionlint-allowlist.txt`` (matches Health 42 / Maint 52)."""
+    return [f"-ignore={pattern}" for pattern in actionlint_allowlist_patterns()]
 
 
 def actionlint_pin_version() -> str:
@@ -218,8 +226,38 @@ def bare_acceptance_actionlint_status(*, cwd: Path | None = None) -> tuple[int, 
     return (0 if not lines else 1), lines
 
 
+def actionlint_config_ignore_patterns() -> list[list[str]]:
+    """Per-path ignore regex lists from ``.github/actionlint.yaml``."""
+    if not ACTIONLINT_CONFIG.is_file():
+        return []
+    document = yaml.safe_load(ACTIONLINT_CONFIG.read_text(encoding="utf-8"))
+    paths = document.get("paths") or {}
+    if not isinstance(paths, dict):
+        return []
+    grouped: list[list[str]] = []
+    for ignores in paths.values():
+        if not isinstance(ignores, dict):
+            continue
+        patterns = ignores.get("ignore") or []
+        if isinstance(patterns, list):
+            grouped.append([str(pattern) for pattern in patterns])
+    return grouped
+
+
+def assert_actionlint_config_matches_allowlist() -> None:
+    """``.github/actionlint.yaml`` carries the same ignore regexes as the Health 42 allowlist."""
+    allowlist = actionlint_allowlist_patterns()
+    grouped = actionlint_config_ignore_patterns()
+    assert grouped, f"missing paths.ignore in {ACTIONLINT_CONFIG}"
+    mismatched = [patterns for patterns in grouped if patterns != allowlist]
+    assert (
+        not mismatched
+    ), "actionlint.yaml ignore patterns must mirror actionlint-allowlist.txt on every path"
+
+
 def verify_issue_5557_actionlint_a2(*, cwd: Path | None = None) -> dict[str, object]:
-    """Issue #5557 A2: allowlisted fleet is clean; bare failures are Health-42 allowlist only."""
+    """Issue #5557 A2: allowlisted fleet is clean; bare fleet uses ``.github/actionlint.yaml``."""
+    assert_actionlint_config_matches_allowlist()
     run_health42_fleet_actionlint(cwd=cwd)
     exit_code, bare_lines = bare_acceptance_actionlint_status(cwd=cwd)
     bare_clean = exit_code == 0 and not bare_lines
