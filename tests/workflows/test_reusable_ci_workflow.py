@@ -1224,8 +1224,7 @@ def test_opt_in_trend_rejects_unmeasured_reports(
     if report is not None:
         (tmp_path / "coverage.json").write_text(report, encoding="utf-8")
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "python").symlink_to(sys.executable)
+    _shim_python_bin(bin_dir)
     outputs = tmp_path / "outputs"
     outputs.touch()
     result = subprocess.run(
@@ -1347,6 +1346,15 @@ def test_integration_coverage_helpers_ship_through_both_existing_paths(tmp_path:
     assert not missing.ok and set(missing.missing_sources) == set(helpers)
 
 
+def _shim_python_bin(bin_dir: Path) -> None:
+    """Place a ``python`` on PATH that execs the current interpreter (venv-safe on 3.13+)."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    python_sh = bin_dir / "python"
+    # Symlinking the venv interpreter into pytest tmp paths breaks site-package discovery on 3.13+.
+    python_sh.write_text(f"#!/bin/sh\nexec {sys.executable} \"$@\"\n", encoding="utf-8")
+    python_sh.chmod(0o755)
+
+
 def _run_finalize_check_results(
     tmp_path: Path,
     *,
@@ -1384,8 +1392,7 @@ def _run_finalize_check_results(
         cov_json_target.write_text(coverage_json, encoding="utf-8")
 
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "python").symlink_to(sys.executable)
+    _shim_python_bin(bin_dir)
     outputs = tmp_path / "github-output"
     outputs.touch()
     summary = tmp_path / "step-summary.md"
