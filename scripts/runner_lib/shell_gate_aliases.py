@@ -27,7 +27,7 @@ TEMPLATE_DRIFT = re.compile(
 )
 DELIBERATE_BREAK_CHECKBOX = re.compile(r"Deliberate-break verification", re.IGNORECASE)
 POST_MERGE_CODE_SCANNING = re.compile(
-    r"^gh api --paginate\b.*code-scanning/alerts.*templates/consumer-repo/",
+    r"^gh\s+api --paginate\b.*code-scanning/alerts.*templates/consumer-repo/",
     re.DOTALL,
 )
 POST_MERGE_CHECKBOX = re.compile(r"Post-merge owner record", re.IGNORECASE)
