@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -20,3 +22,18 @@ def test_health42_fleet_actionlint_cli_exits_zero() -> None:
     )
     assert completed.returncode == 0, completed.stderr or completed.stdout
     assert "actionlint fleet clean" in completed.stdout
+
+
+def test_bare_fleet_diagnostics_covered_by_health42_allowlist() -> None:
+    """Bare fleet actionlint only fails on patterns listed in ``actionlint-allowlist.txt``."""
+    sys.path.insert(0, str(REPO_ROOT))
+    from scripts.workflow_lint.health42_actionlint import (  # noqa: PLC0415
+        assert_bare_fleet_diagnostics_allowlisted,
+        resolve_actionlint_binary,
+    )
+
+    try:
+        resolve_actionlint_binary()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    assert_bare_fleet_diagnostics_allowlisted()

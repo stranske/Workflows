@@ -24,6 +24,7 @@ from scripts.workflow_lint.health42_actionlint import (
     actionlint_extra_args,
     actionlint_pin_version,
     actionlint_reported_version,
+    assert_bare_fleet_diagnostics_allowlisted,
     resolve_actionlint_binary,
     run_health42_fleet_actionlint,
 )
@@ -536,6 +537,11 @@ def test_acceptance_actionlint_bare_fleet_defers_to_health42_allowlist() -> None
     if bare.returncode == 0 and not bare.stdout.strip():
         return
     assert bare.returncode != 0 or bare.stdout.strip()
+
+
+def test_acceptance_actionlint_bare_fleet_only_health42_allowlisted_findings() -> None:
+    """A2: bare fleet findings are exactly those suppressed by Health 42 (pin + allowlist)."""
+    assert_bare_fleet_diagnostics_allowlisted()
 
 
 def test_changed_consumer_workflows_actionlint_clean() -> None:

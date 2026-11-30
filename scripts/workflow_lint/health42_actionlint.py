@@ -105,6 +105,72 @@ def acceptance_actionlint_fleet_paths() -> list[str]:
     )
 
 
+_ONELINE_RE = re.compile(r"^(.+?):(\d+):(\d+): (.+)$")
+
+
+def parse_actionlint_oneline(line: str) -> tuple[str, int, int, str] | None:
+    """Parse ``path:line:column: message`` from actionlint ``-oneline`` output."""
+    match = _ONELINE_RE.match(line.strip())
+    if not match:
+        return None
+    return match.group(1), int(match.group(2)), int(match.group(3)), match.group(4)
+
+
+def fleet_actionlint_oneline_lines(*, allowlisted: bool, cwd: Path | None = None) -> list[str]:
+    """Run fleet actionlint; return non-empty ``-oneline`` diagnostic lines."""
+    workdir = cwd or REPO_ROOT
+    actionlint = resolve_actionlint_binary()
+    argv = [actionlint, "-no-color", "-oneline", *acceptance_actionlint_fleet_paths()]
+    if allowlisted:
+        argv = [actionlint, *actionlint_extra_args(), "-no-color", "-oneline", *argv[3:]]
+    completed = subprocess.run(
+        argv,
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode not in {0, 1}:
+        raise RuntimeError(
+            completed.stderr or completed.stdout or f"actionlint exit {completed.returncode}"
+        )
+    return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+
+
+def assert_bare_fleet_diagnostics_allowlisted(*, cwd: Path | None = None) -> None:
+    """Every bare fleet diagnostic is suppressed by ``.github/actionlint-allowlist.txt``."""
+    workdir = cwd or REPO_ROOT
+    allowlisted = fleet_actionlint_oneline_lines(allowlisted=True, cwd=workdir)
+    if allowlisted:
+        raise AssertionError(
+            "allowlisted fleet actionlint must be clean:\n" + "\n".join(allowlisted)
+        )
+    bare = fleet_actionlint_oneline_lines(allowlisted=False, cwd=workdir)
+    if not bare:
+        return
+    actionlint = resolve_actionlint_binary()
+    extra_args = actionlint_extra_args()
+    failures: list[str] = []
+    for line in bare:
+        parsed = parse_actionlint_oneline(line)
+        if parsed is None:
+            failures.append(f"unparseable oneline: {line}")
+            continue
+        workflow_path, *_ = parsed
+        completed = subprocess.run(
+            [actionlint, *extra_args, "-no-color", "-oneline", workflow_path],
+            cwd=workdir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        remaining = [entry.strip() for entry in completed.stdout.splitlines() if entry.strip()]
+        if line in remaining:
+            failures.append(f"allowlist did not suppress: {line}")
+    if failures:
+        raise AssertionError("\n".join(failures))
+
+
 def run_health42_fleet_actionlint(*, cwd: Path | None = None) -> None:
     """Run allowlisted fleet actionlint; raise ``AssertionError`` on diagnostics or non-zero exit."""
     workdir = cwd or REPO_ROOT
