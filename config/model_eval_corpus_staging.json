@@ -465,6 +465,106 @@
       "category": "clean-pass",
       "provenance": "harvested",
       "harvested_at": "2026-11-23"
+    },
+    {
+      "case_id": "stranske/workflows#4361@4b2cd061804a341fa8bcff5bb674a125f9f1c4f6:41211167490:1",
+      "repo": "stranske/Workflows",
+      "pr": 4361,
+      "head_sha": "4b2cd061804a341fa8bcff5bb674a125f9f1c4f6",
+      "merge_sha": "8feb0cc7cace5372aca15d955d3c6f9ab76b150d",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "8feb0cc7cace5372aca15d955d3c6f9ab76b150d",
+        "head_sha": "4b2cd061804a341fa8bcff5bb674a125f9f1c4f6",
+        "pr": "4361",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Workflows",
+        "result_admission": {
+          "execution_receipt_sha256": "51d668518916fb971811fd4059ee5db028f0d02e56f3a19de83c21bd26eafb8b",
+          "mode": "compare",
+          "payload_sha256": "8d47fa5f0763379372893b4070552783c0db81b3486c0f2412b6f5d64ae017d4",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "41211167490",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "8feb0cc7cace5372aca15d955d3c6f9ab76b150d",
+          "event_id": "148c1285ab8b5ecb344037d3e4257212703de754dc94162f5d899394fb558633",
+          "head_sha": "4b2cd061804a341fa8bcff5bb674a125f9f1c4f6",
+          "material_sha256": "701ab07574f56abba219cff1b2606623c1832458654b7eae497e0d5411fa5c3e",
+          "pr": "4361",
+          "repo": "stranske/workflows",
+          "request_sha256": "a336a5a389d80533576d23b94c8f809658d6912f7d270fcdb56c077793ee5fc2",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Workflows/pull/4361#issuecomment-6544910237"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-11-30"
+    },
+    {
+      "case_id": "stranske/workflows#4350@c7d30851a1d6c4995c0d1aa3d4f58a5c840c6782:41181560068:1",
+      "repo": "stranske/Workflows",
+      "pr": 4350,
+      "head_sha": "c7d30851a1d6c4995c0d1aa3d4f58a5c840c6782",
+      "merge_sha": "e547eceac632b23cba8c1b75118127493051c3a2",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "e547eceac632b23cba8c1b75118127493051c3a2",
+        "head_sha": "c7d30851a1d6c4995c0d1aa3d4f58a5c840c6782",
+        "pr": "4350",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Workflows",
+        "result_admission": {
+          "execution_receipt_sha256": "0dc7130dcbe60ce816d124afd65343c690c1d132dbc3a6819c58bf621cabfa0e",
+          "mode": "compare",
+          "payload_sha256": "feca71e6fbc53ad64a70ac09d7fff33a37057e6c53b18f891c24700e9a6d9ba3",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "41181560068",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "e547eceac632b23cba8c1b75118127493051c3a2",
+          "event_id": "8ebddff99fe7e3756b3418d1a7ddb7b906140875ffefab268cc0ded59deeba99",
+          "head_sha": "c7d30851a1d6c4995c0d1aa3d4f58a5c840c6782",
+          "material_sha256": "3a2a17850a502878fc827e592dd9910bd6b222a216da2f198c8fec70eda3ce37",
+          "pr": "4350",
+          "repo": "stranske/workflows",
+          "request_sha256": "8bdd3a2b5f4d1b9789fe27cf0c92a195ae4af4971280067bc4e0c3419ebbf9c0",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Workflows/pull/4350#issuecomment-6540796401"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-11-30"
     }
   ]
 }
