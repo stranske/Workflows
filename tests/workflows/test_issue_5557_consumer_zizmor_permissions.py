@@ -321,6 +321,38 @@ def test_agents_80_read_only_and_handoff_jobs_do_not_overgrant() -> None:
     }
 
 
+def _job_dispatches_workflow(job: dict) -> bool:
+    return any(
+        "createWorkflowDispatch" in str((step.get("with") or {}).get("script", ""))
+        for step in job.get("steps") or []
+        if isinstance(step, dict)
+    )
+
+
+@pytest.mark.parametrize(
+    "sweep_path",
+    [
+        TEMPLATE_WORKFLOWS / "agents-keepalive-sweep.yml",
+        ROOT_WORKFLOWS / "agents-keepalive-sweep.yml",
+    ],
+    ids=["template", "root"],
+)
+def test_keepalive_sweep_grants_actions_write_only_to_dispatching_jobs(sweep_path: Path) -> None:
+    """Task 3: actions: write lives on exactly the sweep jobs that dispatch the keepalive loop."""
+    sweep = yaml.safe_load(sweep_path.read_text(encoding="utf-8"))
+    assert "actions" not in _workflow_level_permissions(sweep_path)
+
+    dispatching = []
+    for job_id, job in sweep["jobs"].items():
+        perms = job.get("permissions", sweep["permissions"])
+        if _job_dispatches_workflow(job):
+            dispatching.append(job_id)
+            assert perms.get("actions") == "write", (job_id, perms)
+        else:
+            assert perms.get("actions") != "write", (job_id, perms)
+    assert dispatching, f"expected a loop-dispatching job in {sweep_path}"
+
+
 def test_deliberate_break_mutation_reintroduces_workflow_level_write() -> None:
     """Deliberate-break helper injects workflow-level actions: write with an inheriting job."""
     mutated = _build_deliberate_break_agents_80(AGENTS_80.read_text(encoding="utf-8"))
