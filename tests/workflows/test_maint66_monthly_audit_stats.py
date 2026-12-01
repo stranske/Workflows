@@ -146,7 +146,7 @@ def _runs(name, conclusion, count, workflow_id=1, path=".github/workflows/a.yml"
     ]
 
 
-def _attention(tmp_path, runs):
+def _attention(tmp_path, runs, default_branch_files=None):
     stats = tmp_path / "workflow_stats.json"
     stats.write_text(json.dumps(_stats(runs)))
     workflows = tmp_path / ".github/workflows"
@@ -158,10 +158,18 @@ def _attention(tmp_path, runs):
     script = script.replace("/tmp/workflow_stats.json", str(stats))
     script = script.replace("/tmp/monthly-audit-details", str(tmp_path / "details"))
     output = tmp_path / "outputs"
+    env = {**os.environ, "GITHUB_OUTPUT": str(output)}
+    env.pop("WORKFLOW_INVENTORY_ROOT", None)
+    if default_branch_files is not None:
+        inventory = tmp_path / "default-branch/.github/workflows"
+        inventory.mkdir(parents=True)
+        for name in default_branch_files:
+            (inventory / name).write_text(f"name: {name}\non: push\n")
+        env["WORKFLOW_INVENTORY_ROOT"] = "default-branch"
     result = subprocess.run(
         ["bash", "-e", "-c", script],
         cwd=tmp_path,
-        env={**os.environ, "GITHUB_OUTPUT": str(output)},
+        env=env,
         capture_output=True,
         text=True,
         timeout=15,
@@ -368,9 +376,20 @@ def test_december_dynamic_and_retired_rows_are_labelled(tmp_path):
     """December 2026 (#5627): a Dependabot run title and two retired/renamed files ranked bare."""
     dependabot_title = "npm_and_yarn in /.github/scripts for minimatch - Update #1705987577"
     runs = (
-        _runs(dependabot_title, "failure", 8, workflow_id=7, path="dynamic/dependabot/dependabot-updates")
-        + _runs("Maint 65 Sync Label Docs", "failure", 6, workflow_id=8,
-                path=".github/workflows/maint-65-sync-label-docs.yml")
+        _runs(
+            dependabot_title,
+            "failure",
+            8,
+            workflow_id=7,
+            path="dynamic/dependabot/dependabot-updates",
+        )
+        + _runs(
+            "Maint 65 Sync Label Docs",
+            "failure",
+            6,
+            workflow_id=8,
+            path=".github/workflows/maint-65-sync-label-docs.yml",
+        )
         + _runs("Live failure", "failure", 6, workflow_id=9)
     )
     out = _attention(tmp_path, runs)
@@ -382,3 +401,18 @@ def test_december_dynamic_and_retired_rows_are_labelled(tmp_path):
     assert not lines["Live failure"].endswith(absent)  # .github/workflows/a.yml is on disk
     assert not lines["Dynamic job dynamic/dependabot/dependabot-updates"].endswith(absent)
     assert "- **Dynamic job dynamic/dependabot/dependabot-updates** [id:7]" in out["conclusion_mix"]
+
+
+def test_absent_and_not_run_use_default_branch_inventory(tmp_path):
+    """A dispatch branch that deletes a workflow must not label it retired (#5628 review)."""
+    runs = _runs("Live on main", "failure", 6, workflow_id=9, path=".github/workflows/live.yml")
+    out = _attention(tmp_path, runs, default_branch_files=["live.yml", "main-only.yml"])
+    assert "Live on main" in out["failing"]
+    assert "definition absent" not in out["failing"]  # live.yml is absent only on the branch
+    assert "- main-only.yml" in out["not_run"]
+    assert "a.yml" not in out["not_run"]  # branch-only files are not the inventory
+    steps = yaml.safe_load(WORKFLOW_PATH.read_text())["jobs"]["audit"]["steps"]
+    inventory = next(step for step in steps if step.get("with", {}).get("path") == "default-branch")
+    assert inventory["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    attention = next(step for step in steps if step.get("id") == "attention")
+    assert attention["env"]["WORKFLOW_INVENTORY_ROOT"] == "default-branch"

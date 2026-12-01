@@ -14,10 +14,10 @@
 | Literal `failure` | 6,977 |
 | Failed outcomes (ranking numerator) | 7,022 |
 | Decisive outcomes (ranking denominator) | 134,140 |
-| Other conclusions (cancelled, skipped, pending) | 53,386 |
+| Other conclusions (not decisive: cancelled, skipped, neutral, pending; total minus decisive) | 53,341 |
 | Success rate (success / all runs, descriptive only) | 67% |
 
-The rates in this report are the issue's: failed outcomes divided by decisive outcomes over the window. Two things limit them. A rate covers all 30 days, so a failure class fixed mid-window still ranks. Run listings return at most 1,000 runs per query, so for the three highest-volume workflows (Keepalive Loop Reporter, Maint 46, Health 68) this report samples recent failures and gives per-day counts from the filtered failure listing, not a full replay.
+The issue body's 53,386 "other" figure is total minus `success` minus literal `failure`, so it double-counts the 45 `timed_out`/`startup_failure`/`action_required` runs already in the failed outcomes; this table uses total minus decisive. The rates in this report are the issue's: failed outcomes divided by decisive outcomes over the window. Two things limit them. A rate covers all 30 days, so a failure class fixed mid-window still ranks. Run listings return at most 1,000 runs per query, so for the three highest-volume workflows (Keepalive Loop Reporter, Maint 46, Health 68) this report samples recent failures and gives per-day counts from the filtered failure listing, not a full replay.
 
 **Result.** Of the five workflows above 50%, four were already fixed or retired on `main` before the audit ran: their last failure predates the fixing commit. The fifth is GitHub's Dependabot security-update job, which this repository's files do not define. Maint 66 labelled that job with its last run title. Two repo-local defects were reproducible and are fixed in this PR:
 

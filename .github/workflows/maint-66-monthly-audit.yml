@@ -31,6 +31,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      # A manual dispatch checks out its own ref; the retired/not-run inventory must come
+      # from the default branch, or a branch-only deletion reads as a retired workflow.
+      - name: Checkout default-branch workflow inventory
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          sparse-checkout: .github/workflows
+          persist-credentials: false
       - name: Export load-balancer tokens
         uses: ./.github/actions/setup-api-client
 
@@ -172,12 +181,16 @@ jobs:
 
       - name: Identify workflows needing attention
         id: attention
+        env:
+          WORKFLOW_INVENTORY_ROOT: default-branch
         run: |
           set -euo pipefail
+          inventory="${WORKFLOW_INVENTORY_ROOT:-.}"
 
           # Ranked rows whose definition file is gone from the default branch were
           # retired or renamed; say so, so a rename does not read as live and unrun.
-          present=$(find .github/workflows -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) \
+          present=$(cd "$inventory" \
+            && find .github/workflows -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) \
             | sed 's|^\./||' | jq -R . | jq -s .)
           # shellcheck disable=SC2016 # $present is a jq variable, literal in the filter
           jq_defs='
@@ -222,7 +235,7 @@ jobs:
           ' /tmp/workflow_stats.json)
 
           # Check for workflows that haven't run
-          workflow_files=$(find .github/workflows \
+          workflow_files=$(find "${inventory}/.github/workflows" \
             -maxdepth 1 \
             -name '*.yml' \
             -exec basename {} .yml \;)
@@ -230,16 +243,17 @@ jobs:
 
           not_run=""
           for wf in ${workflow_files}; do
+            wf_file="${inventory}/.github/workflows/${wf}.yml"
             # Skip reusable workflows
-            if grep -q "workflow_call:" ".github/workflows/${wf}.yml" 2>/dev/null; then
+            if grep -q "workflow_call:" "$wf_file" 2>/dev/null; then
                 trigger_regex='workflow_dispatch:|schedule:|push:|pull_request'
-                if ! grep -q "$trigger_regex" ".github/workflows/${wf}.yml" 2>/dev/null; then
+                if ! grep -q "$trigger_regex" "$wf_file" 2>/dev/null; then
                 continue
               fi
             fi
             # Check if workflow ran
               wf_name=$(
-                grep -m1 "^name:" ".github/workflows/${wf}.yml" 2>/dev/null \
+                grep -m1 "^name:" "$wf_file" 2>/dev/null \
                   | sed 's/name: *//' \
                   || echo "$wf"
               )
