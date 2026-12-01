@@ -48,6 +48,12 @@ CALLER_WORKFLOWS = (
     "agents-81-gate-followups.yml",
     "autofix.yml",
 )
+# Root workflows whose job grants agents-81/agents-80 mirror for the same callees.
+ROOT_CALLER_WORKFLOWS = (
+    "agents-keepalive-loop.yml",
+    "agents-autofix-loop.yml",
+    "agents-bot-comment-handler.yml",
+)
 WRITE_SCOPES = frozenset({"actions", "contents", "issues", "pull-requests"})
 WORKFLOW_LEVEL_WRITE = re.compile(
     r"^\s+(actions|contents|issues|pull-requests):\s+write\s*$", re.MULTILINE
@@ -216,42 +222,96 @@ def test_root_counterpart_workflow_level_permissions_exclude_write_scopes(
     assert not any(value == "write" for value in permissions.values()), permissions
 
 
-@pytest.mark.parametrize("workflow_name", CALLER_WORKFLOWS)
-def test_modified_consumer_workflow_callers_satisfy_callee_permissions(
-    workflow_name: str,
-) -> None:
-    """Task 2: every reusable-workflow caller job retains all scopes required by its callee."""
-    caller_path = TEMPLATE_WORKFLOWS / workflow_name
-    caller_doc = yaml.safe_load(caller_path.read_text(encoding="utf-8"))
-    wf_perms = caller_doc.get("permissions") or {}
-
-    checked_callers = 0
-    for job_id, job in (caller_doc.get("jobs") or {}).items():
-        uses = job.get("uses")
-        if not isinstance(uses, str) or "reusable-" not in uses:
-            continue
-        callee_name = uses.split("/")[-1].split("@")[0]
-        callee_path = ROOT_WORKFLOWS / callee_name
-        assert callee_path.is_file(), f"missing callee {callee_name} referenced by {workflow_name}"
-        required = _callee_required_permissions(callee_path)
-        effective = job.get("permissions") if "permissions" in job else wf_perms
-        assert isinstance(effective, dict), (workflow_name, job_id)
-        for scope, access in required.items():
-            if access == "none":
+def _reusable_callers(paths: tuple[Path, ...]) -> list[tuple[Path, str, str, dict]]:
+    """Return (caller path, job id, callee filename, job) for every reusable-workflow call."""
+    callers = []
+    for path in paths:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for job_id, job in (document.get("jobs") or {}).items():
+            uses = job.get("uses") if isinstance(job, dict) else None
+            if not isinstance(uses, str) or "reusable-" not in uses:
                 continue
-            granted = effective.get(scope)
-            if access == "write":
-                assert granted == "write", (workflow_name, job_id, callee_name, scope, granted)
-            elif access == "read":
-                assert granted in {"read", "write"}, (
-                    workflow_name,
-                    job_id,
-                    callee_name,
-                    scope,
-                    granted,
-                )
-        checked_callers += 1
-    assert checked_callers > 0, f"expected reusable callers in {workflow_name}"
+            callee_name = uses.split("/")[-1].split("@")[0]
+            callers.append((path, str(job_id), callee_name, job))
+    return callers
+
+
+def _caller_permission_gaps(job: dict, callee_path: Path) -> list[tuple[str, str, object]]:
+    """Return (scope, required, granted) for callee scopes the caller job's own grant misses.
+
+    The caller must declare its own `permissions:` mapping; a job that inherits the
+    workflow-level block is reported as missing every scope the callee requires.
+    """
+    granted = job.get("permissions")
+    if not isinstance(granted, dict):
+        granted = {}
+    gaps = []
+    for scope, access in _callee_required_permissions(callee_path).items():
+        have = granted.get(scope)
+        if _ACCESS_RANK.get(str(have), 0) < _ACCESS_RANK.get(access, 0):
+            gaps.append((scope, access, have))
+    return gaps
+
+
+REUSABLE_CALLERS = _reusable_callers(
+    tuple(TEMPLATE_WORKFLOWS / name for name in CALLER_WORKFLOWS)
+    + tuple(ROOT_WORKFLOWS / name for name in ROOT_CALLER_WORKFLOWS)
+)
+
+
+@pytest.mark.parametrize(
+    ("caller_path", "job_id", "callee_name", "job"),
+    REUSABLE_CALLERS,
+    ids=[f"{path.relative_to(ROOT)}:{job_id}" for path, job_id, _, _ in REUSABLE_CALLERS],
+)
+def test_reusable_caller_job_grant_covers_callee_permissions(
+    caller_path: Path, job_id: str, callee_name: str, job: dict
+) -> None:
+    """Task 4: each reusable caller job grants every scope its callee declares."""
+    callee_path = ROOT_WORKFLOWS / callee_name
+    assert callee_path.is_file(), f"missing callee {callee_name} referenced by {caller_path}"
+    assert isinstance(
+        job.get("permissions"), dict
+    ), f"{caller_path.name}:{job_id} must declare its own permissions for {callee_name}"
+    assert _caller_permission_gaps(job, callee_path) == [], (caller_path.name, job_id, callee_name)
+
+
+def test_reusable_caller_check_covers_every_named_callee_family() -> None:
+    """Task 4: the caller check exercises pr-context, pr-meta, bot-comment and every *-run callee."""
+    template_callees = {
+        callee for path, _, callee, _ in REUSABLE_CALLERS if path.is_relative_to(TEMPLATE_WORKFLOWS)
+    }
+    expected = {
+        "reusable-pr-context.yml",
+        "reusable-20-pr-meta.yml",
+        "reusable-bot-comment-handler.yml",
+        *(path.name for path in ROOT_WORKFLOWS.glob("reusable-*-run.yml")),
+    }
+    assert expected - template_callees == set()
+
+
+@pytest.mark.parametrize(
+    "caller_job",
+    [
+        # Drops actions: write that reusable-20-pr-meta declares.
+        {
+            "uses": "stranske/Workflows/.github/workflows/reusable-20-pr-meta.yml@main",
+            "permissions": {
+                "contents": "read",
+                "issues": "write",
+                "pull-requests": "write",
+                "checks": "read",
+            },
+        },
+        # Inherits the workflow-level block instead of declaring a job grant.
+        {"uses": "stranske/Workflows/.github/workflows/reusable-20-pr-meta.yml@main"},
+    ],
+    ids=["missing-scope", "inherits-workflow-level"],
+)
+def test_caller_permission_gaps_flags_underprivileged_caller(caller_job: dict) -> None:
+    """Deliberate break: an under-granted or inheriting caller job is reported."""
+    gaps = _caller_permission_gaps(caller_job, ROOT_WORKFLOWS / "reusable-20-pr-meta.yml")
+    assert ("actions", "write", None) in gaps
 
 
 def test_agents_81_job_permissions_match_root_least_privilege() -> None:
