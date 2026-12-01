@@ -40,12 +40,7 @@ on:
         default: false
 
 permissions:
-  actions: write
-  checks: read
   contents: read
-  issues: write
-  pull-requests: write
-  models: read
 
 concurrency:
   # Label removals stay out of the PR's group. The local-loop hand-off gets its own group,
@@ -220,6 +215,9 @@ jobs:
       needs.resolve.outputs.pr_number != '' &&
       (needs.resolve.outputs.run_pr_meta == 'true' ||
        needs.resolve.outputs.run_bot_comments == 'true')
+    permissions:
+      contents: read
+      pull-requests: read
     uses: stranske/Workflows/.github/workflows/reusable-pr-context.yml@main
     with:
       pr_number: ${{ fromJSON(needs.resolve.outputs.pr_number) }}
@@ -232,6 +230,12 @@ jobs:
       needs.resolve.outputs.should_run == 'true' &&
       needs.resolve.outputs.pr_number != '' &&
       needs.resolve.outputs.run_pr_meta == 'true'
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      actions: write
+      checks: read
     uses: stranske/Workflows/.github/workflows/reusable-20-pr-meta.yml@main
     with:
       pr_number: ${{ fromJSON(needs.resolve.outputs.pr_number) }}
@@ -256,6 +260,10 @@ jobs:
         (needs.resolve.outputs.gate_conclusion == 'success' &&
          needs.pr_context.outputs.has_agent_label == 'true')
       )
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     uses: stranske/Workflows/.github/workflows/reusable-bot-comment-handler.yml@main
     with:
       pr_number: ${{ fromJSON(needs.resolve.outputs.pr_number) }}
@@ -279,6 +287,10 @@ jobs:
       (needs.bot_comments.outputs.comments_found != 'true' ||
        needs.bot_comments.outputs.agent_triggered == 'true')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
     steps:
       - name: Checkout scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -346,6 +358,9 @@ jobs:
       needs.resolve.outputs.pr_number != '' &&
       needs.resolve.outputs.run_keepalive_handoff == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     steps:
       - name: Checkout scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -394,6 +409,11 @@ jobs:
       needs.resolve.outputs.should_run == 'true' &&
       needs.resolve.outputs.run_verify_to_issue == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      models: read
     env:
       PYTHON_VERSION: "3.14"
     steps:
