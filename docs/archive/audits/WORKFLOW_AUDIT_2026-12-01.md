@@ -97,14 +97,17 @@ No workflow runtime or caching change was in scope for #5627. The failure classe
 python scripts/check_api_wrapper_guard.py --all
 → exit 0, "No API guard violations detected."
 
-pytest tests/scripts/test_issue_dedup.py tests/scripts/test_check_api_wrapper_guard.py \
+pytest tests/langchain/test_issue_dedup.py tests/scripts/test_issue_dedup_smoke.py \
+  tests/scripts/test_check_api_wrapper_guard.py \
   tests/workflows/test_maint66_monthly_audit_stats.py \
   tests/workflows/test_maint66_monthly_audit_issue_body.py
-→ see PR body
+→ 142 passed. The issue names tests/scripts/test_issue_dedup.py; that suite moved to
+  tests/langchain/test_issue_dedup.py in #5426, so the old path collects nothing.
 
 python scripts/validate_workflow_yaml.py
+→ exit 0
 pytest tests/scripts/test_validate_workflow_yaml.py tests/workflows/test_workflows_doc_links_resolve.py
-→ see PR body
+→ 8 passed
 ```
 
 ---
