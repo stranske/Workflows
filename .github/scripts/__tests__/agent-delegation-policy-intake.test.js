@@ -565,13 +565,28 @@ for (const workflow of workflows) {
   });
 }
 
-test('root preflight still requires exactly one agent label', async () => {
-  for (const labels of [[], ['agent:claude', 'agent:gemini'], ['agents:formatted']]) {
+test('root preflight still rejects two agent labels', async () => {
+  const result = await executeStep(workflows[0], { labels: ['agent:claude', 'agent:gemini'] });
+  assert.equal(result.failures.length, 1);
+  assert.match(result.failures[0], /Expected exactly one agent:\* label/);
+  assert.equal(result.outputs.agent_key, undefined);
+});
+
+// December 2026 audit (#5627): most red Agents 63 runs were issue events with only control
+// labels, or the last agent label removed. Like the consumer gate, nothing routes.
+test('root preflight skips an issue event with no agent label', async () => {
+  for (const labels of [[], ['agents:formatted'], ['agents:format', 'ci-failure']]) {
     const result = await executeStep(workflows[0], { labels });
-    assert.equal(result.failures.length, 1);
-    assert.match(result.failures[0], /Expected exactly one agent:\* label/);
-    assert.equal(result.outputs.agent_key, undefined);
+    assert.deepEqual(result.failures, []);
+    assert.equal(result.outputs.no_agent, 'true');
+    assert.equal(result.outputs.agent_key, '');
   }
+});
+
+test('root bridge job does not start for an unrouted issue', () => {
+  const text = fs.readFileSync(path.resolve(__dirname, '../../../.github/workflows/agents-63-issue-intake.yml'), 'utf8');
+  const job = text.slice(text.indexOf('\n  agent_bridge:'));
+  assert.match(job.split('permissions:')[0], /needs\.bridge_preflight\.outputs\.no_agent != 'true'/);
 });
 
 test('root bridge dispatch retains normalized bridge input precedence', () => {

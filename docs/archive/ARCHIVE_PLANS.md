@@ -191,6 +191,7 @@ Historical snapshots from the December 2025–January 2026 audit cycle. Monthly 
 | [`docs/WORKFLOW_AUDIT_2025-12-25.md`][december-audit-original] | [`audits/WORKFLOW_AUDIT_2025-12-25.md`](audits/WORKFLOW_AUDIT_2025-12-25.md) |
 | [`docs/WORKFLOW_AUDIT_2026-01-09.md`][january-audit-original] | [`audits/WORKFLOW_AUDIT_2026-01-09.md`](audits/WORKFLOW_AUDIT_2026-01-09.md) |
 | `docs/WORKFLOW_AUDIT_2026-11-19.md` | [`audits/WORKFLOW_AUDIT_2026-11-19.md`](audits/WORKFLOW_AUDIT_2026-11-19.md) |
+| Issue #5627 (December 2026) | [`audits/WORKFLOW_AUDIT_2026-12-01.md`](audits/WORKFLOW_AUDIT_2026-12-01.md) |
 
 [december-audit-original]: https://github.com/stranske/Workflows/blob/09c73c658d6d4afa2ac5115814087a43fe8bf0d5/docs/WORKFLOW_AUDIT_2025-12-25.md
 [january-audit-original]: https://github.com/stranske/Workflows/blob/09c73c658d6d4afa2ac5115814087a43fe8bf0d5/docs/WORKFLOW_AUDIT_2026-01-09.md

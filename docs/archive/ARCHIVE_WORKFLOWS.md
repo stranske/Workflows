@@ -37,6 +37,20 @@ Maint 47 previously advertised a disable sweep. Its [manual workflow](https://gi
 
 Verification (2026-11-21): the YAML file is absent from `.github/workflows/`. The November Maint 66 “not run” audit classified the remaining fleet via [`scripts/workflow_inventory_audit.py`](../../scripts/workflow_inventory_audit.py) and recorded dispositions in [`audits/WORKFLOW_AUDIT_2026-11-19.md`](audits/WORKFLOW_AUDIT_2026-11-19.md).
 
+### Maint 65 Sync Label Docs
+
+`maint-65-sync-label-docs.yml` pushed `templates/consumer-repo/docs/LABELS.md` directly to each consumer's default branch. Branch rules rejected those pushes (`GH013: Repository rule violations`), and all 6 runs in the December 2026 audit window failed ([audit report](audits/WORKFLOW_AUDIT_2026-12-01.md)). [PR #5385](https://github.com/stranske/Workflows/pull/5385) retired it on 2026-11-28. No run exists after the merge.
+
+Replacement: consumer `docs/LABELS.md` arrives through the Maint 68 manifest sync ([`maint-68-sync-consumer-repos.yml`](../../.github/workflows/maint-68-sync-consumer-repos.yml)) as a reviewed PR in each consumer. Workflows-Integration-Tests receives it through the Maint 69 apply step ([`maint-69-sync-integration-repo.yml`](../../.github/workflows/maint-69-sync-integration-repo.yml)).
+
+The [original workflow](https://github.com/stranske/Workflows/blob/013aa699f80a6afa09749c7a016a1279b7fe9c70/.github/workflows/maint-65-sync-label-docs.yml)
+has SHA-256 `774dd6db6d840cbe977c1ab0f2c728907c278e17d898da4035dd26e9c1ea4bad`.
+Recover it from Git:
+
+```sh
+git show 013aa699f80a6afa09749c7a016a1279b7fe9c70:.github/workflows/maint-65-sync-label-docs.yml
+```
+
 ### CI signature guard
 
 The standalone `health-43-ci-signature-guard.yml` verified a static fixture pair

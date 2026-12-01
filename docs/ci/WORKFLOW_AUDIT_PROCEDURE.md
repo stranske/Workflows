@@ -37,6 +37,7 @@ Point-in-time reports from the 2025–2026 audit cycle are archived:
 - December 2025 snapshot: [`docs/archive/audits/WORKFLOW_AUDIT_2025-12-25.md`](../archive/audits/WORKFLOW_AUDIT_2025-12-25.md)
 - January 2026 follow-up: [`docs/archive/audits/WORKFLOW_AUDIT_2026-01-09.md`](../archive/audits/WORKFLOW_AUDIT_2026-01-09.md)
 - November 2026 monthly audit: [`docs/archive/audits/WORKFLOW_AUDIT_2026-11-19.md`](../archive/audits/WORKFLOW_AUDIT_2026-11-19.md)
+- December 2026 monthly audit: [`docs/archive/audits/WORKFLOW_AUDIT_2026-12-01.md`](../archive/audits/WORKFLOW_AUDIT_2026-12-01.md)
 
 The archive ledger also links to the original December and January reports at their pinned pre-archive revision.
 
@@ -88,4 +89,9 @@ Summary rows distinguish literal `failure` from the full failed-outcome numerato
 and decisive denominator. Null conclusions on non-completed runs are classified as
 `pending:<status>`; completed or missing-status nulls remain `unknown`. All such
 states remain outside the decisive denominator. Workflow IDs remain the grouping
-identity; display labels still use the most recently observed run name.
+identity; display labels still use the most recently observed run name, except
+GitHub-managed `dynamic/` jobs (Dependabot), which are labelled `Dynamic job <path>`
+because each of their runs is titled after its update. A ranked row whose
+`.github/workflows/` file no longer exists on the default branch ends with
+"definition absent from default branch (retired or renamed)". A renamed workflow
+gets a new ID, so its old ID can rank while the new path is listed as not run.

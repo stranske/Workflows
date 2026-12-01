@@ -160,7 +160,10 @@ def test_control_labels_never_become_the_agent(labels, agent):
 
 def test_control_label_alone_does_not_start_the_bridge():
     assert consumer_check(["agents:formatted"])["should_run"] == "false"
-    assert "__failed" in root_preflight(["agents:formatted"])
+    root = root_preflight(["agents:formatted"])
+    # Not a red run (#5627): no_agent keeps agent_bridge from starting, as in the consumer.
+    assert "__failed" not in root
+    assert root["no_agent"] == "true" and root["agent_key"] == ""
 
 
 def test_one_definition_of_the_non_agent_label_list():

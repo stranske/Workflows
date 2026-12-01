@@ -49,7 +49,7 @@ on:
         type: string
         default: ""
       bridge_agent:
-        description: "Agent key passed to the reusable bridge workflow (default route-weights chooser / codex)"
+        description: "Agent key for the bridge workflow (default: route-weights chooser / codex)"
         required: false
         type: string
         default: ""
@@ -93,11 +93,11 @@ on:
         required: false
         type: string
       bridge_agent:
-        description: "Agent key passed to the reusable bridge workflow (default route-weights chooser / codex)"
+        description: "Agent key for the bridge workflow (default: route-weights chooser / codex)"
         required: false
         type: string
       bridge_draft_pr:
-        description: "Deprecated compatibility input; ignored because automation PRs are always ready"
+        description: "Deprecated compatibility input; ignored (automation PRs are always ready)"
         required: false
         type: string
       apply_langchain_formatting:
@@ -506,7 +506,8 @@ jobs:
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
-            // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
+            // # best-effort: this ancillary API failure is logged; reconciliation or the
+            // primary workflow result remains authoritative.
             const fs = require('fs');
             const crypto = require('crypto');
             const retryHelperPath = './.github/scripts/github-api-with-retry.js';
@@ -1140,7 +1141,13 @@ jobs:
                     function isVerificationClosure(comment) {
                       return comment.user?.type === 'Bot'
                         && comment.user?.login === 'github-actions[bot]'
-                        && /^Verification closure rule: \*\*(?:verifier-pass|unverifiable-input-merged-head-gates-and-ci|unverifiable-input\+gate\+ci)\*\*\. PR #\d+, merge commit `([a-f0-9]{40})`, verdict \*\*(?:PASS|UNVERIFIABLE_INPUT)\*\*\./.test(comment.body || '');
+                        && new RegExp([
+                          '^Verification closure rule: \\*\\*(?:verifier-pass',
+                          '|unverifiable-input-merged-head-gates-and-ci',
+                          '|unverifiable-input\\+gate\\+ci)\\*\\*\\. PR #\\d+, ',
+                          'merge commit `([a-f0-9]{40})`, ',
+                          'verdict \\*\\*(?:PASS|UNVERIFIABLE_INPUT)\\*\\*\\.',
+                        ].join('')).test(comment.body || '');
                     }
                     const closureComments = await withRetry(() => github.paginate(
                       github.rest.issues.listComments,
@@ -1350,6 +1357,7 @@ jobs:
       issue_number: ${{ steps.inspect.outputs.issue_number }}
       agent_key: ${{ steps.inspect.outputs.agent_key }}
       held: ${{ steps.inspect.outputs.held }}
+      no_agent: ${{ steps.inspect.outputs.no_agent }}
     steps:
       - name: Checkout retry helpers
         uses: actions/checkout@v7
@@ -1403,9 +1411,13 @@ jobs:
                   throw new Error(routeWeightsLine);
                 }
                 core.info(routeWeightsLine);
-                intakeChoice = chooseAgentForIntake('implement', routeWeightsLoad.document, registry.agents);
+                intakeChoice = chooseAgentForIntake(
+                  'implement', routeWeightsLoad.document, registry.agents,
+                );
               } catch (error) {
-                core.warning(`Intake agent chooser failed; using static default codex: ${error.message}`);
+                core.warning(
+                  `Intake agent chooser failed; using static default codex: ${error.message}`,
+                );
               }
             }
             if (!(process.env.DEFAULT_AGENT || '').trim() && intakeChoice?.agent) {
@@ -1509,6 +1521,16 @@ jobs:
             if (agentLabels.length === 0 && labels.includes('agent:auto')) {
               // agent:auto alone: the route-weights chooser's agent takes the issue.
               agentLabels.push(`agent:${defaultAgent.toLowerCase()}`);
+            }
+            if (agentLabels.length === 0 && context.eventName === 'issues') {
+              // Control labels (agents:format, agents:formatted, agents:paused) and removing the
+              // last agent label request no routing, as in the consumer check_labels gate. These
+              // were most red runs in the December 2026 audit (#5627).
+              core.info(`Issue #${num} has no agent:* label; bridge not started.`);
+              core.setOutput('no_agent', 'true');
+              core.setOutput('issue_number', String(num));
+              core.setOutput('agent_key', '');
+              return;
             }
             if (agentLabels.length !== 1) {
               const found = agentLabels.join(', ');
@@ -1765,7 +1787,8 @@ jobs:
     needs: [normalize_inputs, bridge_preflight]
     if: >-
       needs.normalize_inputs.outputs.intake_mode == 'agent_bridge' &&
-      needs.bridge_preflight.outputs.held != 'true'
+      needs.bridge_preflight.outputs.held != 'true' &&
+      needs.bridge_preflight.outputs.no_agent != 'true'
     permissions:
       contents: write
       issues: write
