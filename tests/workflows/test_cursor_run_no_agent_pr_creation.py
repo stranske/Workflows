@@ -34,23 +34,24 @@ def test_cursor_cannot_create_prs_and_every_push_requires_an_open_target():
 
 
 def test_source_issue_comment_permissions_and_prompt_mirror():
-    callers = [
-        WORKFLOW,
-        ROOT / "templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml",
-    ]
-    for path in callers:
-        assert yaml.safe_load(path.read_text())["permissions"]["issues"] == "write", path
-    for name, job in (
-        ("agents-keepalive-loop.yml", "run-cursor"),
-        ("agents-autofix-loop.yml", "autofix-cursor"),
+    assert yaml.safe_load(WORKFLOW.read_text())["permissions"]["issues"] == "write"
+    reusable_perms = yaml.safe_load(WORKFLOW.read_text())["permissions"]
+    for path, job_ids in (
+        (ROOT / ".github/workflows/agents-keepalive-loop.yml", ("run-cursor",)),
+        (ROOT / ".github/workflows/agents-autofix-loop.yml", ("autofix-cursor",)),
+        (
+            ROOT / "templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml",
+            ("run-cursor", "autofix-cursor"),
+        ),
     ):
-        caller = yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
-        assert caller["permissions"].get("issues") != "write", name
-        permissions = caller["jobs"][job]["permissions"]
-        assert permissions["issues"] == "write", name
-        # Explicit job permissions must preserve everything required by the callee.
-        for scope, access in yaml.safe_load(WORKFLOW.read_text())["permissions"].items():
-            assert permissions[scope] == access, (name, scope)
+        caller = yaml.safe_load(path.read_text())
+        assert caller["permissions"].get("issues") != "write", path
+        for job_id in job_ids:
+            permissions = caller["jobs"][job_id]["permissions"]
+            assert permissions["issues"] == "write", (path, job_id)
+            # Explicit job permissions must preserve everything required by the callee.
+            for scope, access in reusable_perms.items():
+                assert permissions[scope] == access, (path, job_id, scope)
     prompt = Path(".github/codex/prompts/keepalive_next_task.md")
     instruction = (
         b"Do not create branches or pull requests; commit only to the checked-out PR branch."
