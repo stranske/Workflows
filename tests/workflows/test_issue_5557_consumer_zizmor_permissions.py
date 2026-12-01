@@ -141,19 +141,67 @@ def _consumer_excessive_permissions_count(
     )
 
 
+_ACCESS_RANK = {"none": 0, "read": 1, "write": 2}
+
+
+def _merge_max_access(required: dict[str, str], permissions: object) -> None:
+    """Merge scopes by maximum access (none < read < write), independent of job order."""
+    if not isinstance(permissions, dict):
+        return
+    for scope, access in permissions.items():
+        key = str(scope)
+        value = str(access)
+        if _ACCESS_RANK.get(value, 0) >= _ACCESS_RANK.get(required.get(key, "none"), 0):
+            required[key] = value
+
+
 def _callee_required_permissions(callee_path: Path) -> dict[str, str]:
     callee_doc = yaml.safe_load(callee_path.read_text(encoding="utf-8"))
     required: dict[str, str] = {}
-    for scope, access in (callee_doc.get("permissions") or {}).items():
-        required[str(scope)] = str(access)
+    _merge_max_access(required, callee_doc.get("permissions"))
     for job in (callee_doc.get("jobs") or {}).values():
         if not isinstance(job, dict):
             continue
-        for scope, access in (job.get("permissions") or {}).items():
-            key = str(scope)
-            if required.get(key) != "write":
-                required[key] = str(access)
+        _merge_max_access(required, job.get("permissions"))
     return required
+
+
+@pytest.mark.parametrize(
+    "job_permissions",
+    [
+        ({"contents": "read"}, {"contents": "none"}),
+        ({"contents": "none"}, {"contents": "read"}),
+    ],
+)
+def test_callee_required_permissions_keep_read_regardless_of_job_order(
+    tmp_path: Path, job_permissions: tuple[dict[str, str], dict[str, str]]
+) -> None:
+    """A later `none` grant must not hide an earlier job's `read` requirement (either order)."""
+    first, second = job_permissions
+    callee = tmp_path / "reusable-callee.yml"
+    callee.write_text(
+        yaml.safe_dump(
+            {
+                "on": {"workflow_call": {}},
+                "jobs": {
+                    "a": {"permissions": first, "runs-on": "ubuntu-latest", "steps": []},
+                    "b": {"permissions": second, "runs-on": "ubuntu-latest", "steps": []},
+                    "c": {
+                        "permissions": {"issues": "write"},
+                        "runs-on": "ubuntu-latest",
+                        "steps": [],
+                    },
+                    "d": {
+                        "permissions": {"issues": "read"},
+                        "runs-on": "ubuntu-latest",
+                        "steps": [],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _callee_required_permissions(callee) == {"contents": "read", "issues": "write"}
 
 
 @pytest.mark.parametrize("workflow_name", TARGET_WORKFLOWS)
