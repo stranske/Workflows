@@ -49,7 +49,7 @@ on:
         type: string
         default: ""
       bridge_agent:
-        description: "Agent key passed to the reusable bridge workflow (default route-weights chooser / codex)"
+        description: "Agent key for the bridge workflow (default: route-weights chooser / codex)"
         required: false
         type: string
         default: ""
@@ -93,11 +93,11 @@ on:
         required: false
         type: string
       bridge_agent:
-        description: "Agent key passed to the reusable bridge workflow (default route-weights chooser / codex)"
+        description: "Agent key for the bridge workflow (default: route-weights chooser / codex)"
         required: false
         type: string
       bridge_draft_pr:
-        description: "Deprecated compatibility input; ignored because automation PRs are always ready"
+        description: "Deprecated compatibility input; ignored (automation PRs are always ready)"
         required: false
         type: string
       apply_langchain_formatting:
@@ -506,7 +506,8 @@ jobs:
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
-            // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
+            // # best-effort: this ancillary API failure is logged; reconciliation or the
+            // primary workflow result remains authoritative.
             const fs = require('fs');
             const crypto = require('crypto');
             const retryHelperPath = './.github/scripts/github-api-with-retry.js';
@@ -1140,7 +1141,13 @@ jobs:
                     function isVerificationClosure(comment) {
                       return comment.user?.type === 'Bot'
                         && comment.user?.login === 'github-actions[bot]'
-                        && /^Verification closure rule: \*\*(?:verifier-pass|unverifiable-input-merged-head-gates-and-ci|unverifiable-input\+gate\+ci)\*\*\. PR #\d+, merge commit `([a-f0-9]{40})`, verdict \*\*(?:PASS|UNVERIFIABLE_INPUT)\*\*\./.test(comment.body || '');
+                        && new RegExp([
+                          '^Verification closure rule: \\*\\*(?:verifier-pass',
+                          '|unverifiable-input-merged-head-gates-and-ci',
+                          '|unverifiable-input\\+gate\\+ci)\\*\\*\\. PR #\\d+, ',
+                          'merge commit `([a-f0-9]{40})`, ',
+                          'verdict \\*\\*(?:PASS|UNVERIFIABLE_INPUT)\\*\\*\\.',
+                        ].join('')).test(comment.body || '');
                     }
                     const closureComments = await withRetry(() => github.paginate(
                       github.rest.issues.listComments,
@@ -1404,9 +1411,13 @@ jobs:
                   throw new Error(routeWeightsLine);
                 }
                 core.info(routeWeightsLine);
-                intakeChoice = chooseAgentForIntake('implement', routeWeightsLoad.document, registry.agents);
+                intakeChoice = chooseAgentForIntake(
+                  'implement', routeWeightsLoad.document, registry.agents,
+                );
               } catch (error) {
-                core.warning(`Intake agent chooser failed; using static default codex: ${error.message}`);
+                core.warning(
+                  `Intake agent chooser failed; using static default codex: ${error.message}`,
+                );
               }
             }
             if (!(process.env.DEFAULT_AGENT || '').trim() && intakeChoice?.agent) {
