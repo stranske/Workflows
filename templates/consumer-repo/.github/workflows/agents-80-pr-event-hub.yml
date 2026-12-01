@@ -40,9 +40,7 @@ on:
         default: false
 
 permissions:
-  checks: read
   contents: read
-  models: read
 
 concurrency:
   # Label removals stay out of the PR's group. The local-loop hand-off gets its own group,
@@ -65,9 +63,6 @@ jobs:
     name: Resolve event context
     if: vars.USE_CONSOLIDATED_WORKFLOWS == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: read
     outputs:
       pr_number: ${{ steps.resolve.outputs.pr_number }}
       comment_id: ${{ steps.resolve.outputs.comment_id }}

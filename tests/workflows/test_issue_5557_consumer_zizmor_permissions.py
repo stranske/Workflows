@@ -68,25 +68,19 @@ def _workflow_level_permissions(path: Path) -> dict[str, str]:
 
 
 def _build_deliberate_break_agents_80(source_text: str) -> str:
-    """Restore workflow-level `actions: write` and let `resolve` inherit it.
+    """Restore only the original workflow-level `actions: write` line (literal A4).
 
-    In GitHub Actions (and zizmor v1.33+), a job-level `permissions:` block shadows the
-    workflow-level block. Dropping `resolve`'s job-level override reproduces the pre-fix
-    inheritance path without relying on an unmerged branch commit SHA or mutating tracked files.
+    `resolve` inherits the workflow-level `permissions: {contents: read}` block, so
+    restoring `actions: write` at workflow level immediately triggers zizmor's
+    `excessive-permissions` error without modifying any job.
     """
     with_workflow_write = source_text.replace(
-        "permissions:\n  checks: read\n",
-        "permissions:\n  actions: write\n  checks: read\n",
+        "permissions:\n  contents: read\n",
+        "permissions:\n  actions: write\n  contents: read\n",
         1,
     )
     assert with_workflow_write != source_text, "failed to inject workflow-level actions: write"
-    with_inherited_job = with_workflow_write.replace(
-        "    permissions:\n      contents: read\n      checks: read\n",
-        "",
-        1,
-    )
-    assert with_inherited_job != with_workflow_write, "failed to drop resolve job permissions"
-    return with_inherited_job
+    return with_workflow_write
 
 
 def _zizmor_subprocess_env() -> dict[str, str]:
@@ -312,10 +306,13 @@ def test_agents_80_read_only_and_handoff_jobs_do_not_overgrant() -> None:
     hub = yaml.safe_load(
         (TEMPLATE_WORKFLOWS / "agents-80-pr-event-hub.yml").read_text(encoding="utf-8")
     )
+    assert hub["permissions"] == {"contents": "read"}
     jobs = hub["jobs"]
 
+    # resolve inherits workflow-level read-only permissions (contents: read).
+    assert "permissions" not in jobs["resolve"]
     for job_id in ("resolve", "pr_context"):
-        perms = jobs[job_id]["permissions"]
+        perms = jobs[job_id].get("permissions", hub["permissions"])
         assert not any(access == "write" for access in perms.values()), (job_id, perms)
 
     assert jobs["keepalive_handoff"]["permissions"] == {
