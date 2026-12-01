@@ -7,6 +7,13 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### December 1 · Monthly workflow audit (#5627)
+
+The [December audit](../archive/audits/WORKFLOW_AUDIT_2026-12-01.md) fixed the Agents 63 no-agent-label red runs and the Maint 66 labels for dynamic and absent definitions. Ambiguous candidates, recorded here and not removed:
+
+- `agents-keepalive-branch-sync.yml`: GitHub reports 0 runs ever. Its only caller is the fallback dispatch in `.github/scripts/keepalive_post_work.js` (and the template copy), which has never fired in Workflows. Retire it together with that fallback, or keep it with evidence that the fallback can fire. Do not delete the file on its own.
+- `agents-model-profile-trial.yml`: manual Orchestrator trial shim, last run 2026-09-04. Keep while `.github/agents/registry.yml` registers the trial profiles.
+
 ### November 28 · Workflow identity, documentation and test discovery
 
 [#5548](https://github.com/stranske/Workflows/pull/5548) installed WFv1 checks across 111 Workflows definitions, 28 consumer wrappers and two integration templates. Six paths moved and fourteen Actions display names changed. The six new paths have active GitHub registrations. The [naming guide](../WORKFLOW_GUIDE.md#wfv1-naming-scheme) lists compatibility exceptions. The [dependency map](../ci/WORKFLOW_SYSTEM.md#topology-at-a-glance) distinguishes callable jobs, completion listeners and lanes that communicate through PR state. [Architecture](../ARCHITECTURE.md) and the [Keepalive lifecycle](../keepalive/GoalsAndPlumbing.md#lifecycle-overview) connect those handoffs to their source and owner.

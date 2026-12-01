@@ -362,3 +362,23 @@ def test_ranking_aggregate_matches_summary_expressions():
         result = _run_jq(program, json.dumps(rows), slurp=False)
         assert result.returncode == 0
         assert int(result.stdout) == expected
+
+
+def test_december_dynamic_and_retired_rows_are_labelled(tmp_path):
+    """December 2026 (#5627): a Dependabot run title and two retired/renamed files ranked bare."""
+    dependabot_title = "npm_and_yarn in /.github/scripts for minimatch - Update #1705987577"
+    runs = (
+        _runs(dependabot_title, "failure", 8, workflow_id=7, path="dynamic/dependabot/dependabot-updates")
+        + _runs("Maint 65 Sync Label Docs", "failure", 6, workflow_id=8,
+                path=".github/workflows/maint-65-sync-label-docs.yml")
+        + _runs("Live failure", "failure", 6, workflow_id=9)
+    )
+    out = _attention(tmp_path, runs)
+    assert dependabot_title not in out["failing"]
+    assert "- **Dynamic job dynamic/dependabot/dependabot-updates** [id:7]" in out["failing"]
+    absent = " — definition absent from default branch (retired or renamed)"
+    lines = {line.split("**")[1]: line for line in out["failing"].splitlines()}
+    assert lines["Maint 65 Sync Label Docs"].endswith(absent)
+    assert not lines["Live failure"].endswith(absent)  # .github/workflows/a.yml is on disk
+    assert not lines["Dynamic job dynamic/dependabot/dependabot-updates"].endswith(absent)
+    assert "- **Dynamic job dynamic/dependabot/dependabot-updates** [id:7]" in out["conclusion_mix"]

@@ -1350,6 +1350,7 @@ jobs:
       issue_number: ${{ steps.inspect.outputs.issue_number }}
       agent_key: ${{ steps.inspect.outputs.agent_key }}
       held: ${{ steps.inspect.outputs.held }}
+      no_agent: ${{ steps.inspect.outputs.no_agent }}
     steps:
       - name: Checkout retry helpers
         uses: actions/checkout@v7
@@ -1509,6 +1510,16 @@ jobs:
             if (agentLabels.length === 0 && labels.includes('agent:auto')) {
               // agent:auto alone: the route-weights chooser's agent takes the issue.
               agentLabels.push(`agent:${defaultAgent.toLowerCase()}`);
+            }
+            if (agentLabels.length === 0 && context.eventName === 'issues') {
+              // Control labels (agents:format, agents:formatted, agents:paused) and removing the
+              // last agent label request no routing, as in the consumer check_labels gate. These
+              // were most red runs in the December 2026 audit (#5627).
+              core.info(`Issue #${num} has no agent:* label; bridge not started.`);
+              core.setOutput('no_agent', 'true');
+              core.setOutput('issue_number', String(num));
+              core.setOutput('agent_key', '');
+              return;
             }
             if (agentLabels.length !== 1) {
               const found = agentLabels.join(', ');
@@ -1765,7 +1776,8 @@ jobs:
     needs: [normalize_inputs, bridge_preflight]
     if: >-
       needs.normalize_inputs.outputs.intake_mode == 'agent_bridge' &&
-      needs.bridge_preflight.outputs.held != 'true'
+      needs.bridge_preflight.outputs.held != 'true' &&
+      needs.bridge_preflight.outputs.no_agent != 'true'
     permissions:
       contents: write
       issues: write
