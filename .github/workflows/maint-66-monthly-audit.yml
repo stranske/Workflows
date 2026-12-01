@@ -34,7 +34,7 @@ jobs:
       # A manual dispatch checks out its own ref; the retired/not-run inventory must come
       # from the default branch, or a branch-only deletion reads as a retired workflow.
       - name: Checkout default-branch workflow inventory
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: default-branch
