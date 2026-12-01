@@ -31,6 +31,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      # A manual dispatch checks out its own ref; the retired/not-run inventory must come
+      # from the default branch, or a branch-only deletion reads as a retired workflow.
+      - name: Checkout default-branch workflow inventory
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          sparse-checkout: .github/workflows
+          persist-credentials: false
       - name: Export load-balancer tokens
         uses: ./.github/actions/setup-api-client
 
@@ -129,6 +138,12 @@ jobs:
               + (.conclusions.startup_failure // 0) + (.conclusions.action_required // 0)
             )}) |
             map(. + {decisive: (.success + .failed_outcomes)}) |
+            # GitHub-managed dynamic jobs (Dependabot) title each run after its
+            # update; label them by their stable definition path instead.
+            map(. + {label: (
+              if (.paths | length) > 0 and all(.paths[]; startswith("dynamic/"))
+              then "Dynamic job " + (.paths | join(", ")) else .name end
+            )}) |
             map(. + {failure_rate: (
               if .decisive > 0 then .failed_outcomes / .decisive else null end
             )}) |
@@ -166,44 +181,61 @@ jobs:
 
       - name: Identify workflows needing attention
         id: attention
+        env:
+          WORKFLOW_INVENTORY_ROOT: default-branch
         run: |
           set -euo pipefail
+          inventory="${WORKFLOW_INVENTORY_ROOT:-.}"
+
+          # Ranked rows whose definition file is gone from the default branch were
+          # retired or renamed; say so, so a rename does not read as live and unrun.
+          present=$(cd "$inventory" \
+            && find .github/workflows -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) \
+            | sed 's|^\./||' | jq -R . | jq -s .)
+          # shellcheck disable=SC2016 # $present is a jq variable, literal in the filter
+          jq_defs='
+            def absent:
+              if (.paths | length) > 0
+                and all(.paths[]; startswith(".github/workflows/"))
+                and all(.paths[]; IN($present[]) | not)
+              then " — definition absent from default branch (retired or renamed)"
+              else "" end;'
 
           # Rank actual failed outcomes, not skipped/cancelled runs as failures.
           # Five decisive outcomes minimum; smaller failure samples remain visible separately.
-          failing=$(jq -r '
+          failing=$(jq -r --argjson present "$present" "$jq_defs"'
             sort_by(-(.failure_rate // 0), -.failed_outcomes, .workflow_key) | .[] |
             select(.decisive >= 5 and .failed_outcomes > 0 and .failure_rate > 0.5) |
-            "- **\(.name)** [\(.workflow_key)]: " +
+            "- **\(.label)** [\(.workflow_key)]: " +
             "\((.failure_rate * 1000 | round) / 10)% failed outcomes " +
-            "(\(.failed_outcomes)/\(.decisive) decisive; \(.total) total runs)"
+            "(\(.failed_outcomes)/\(.decisive) decisive; \(.total) total runs)" + absent
           ' /tmp/workflow_stats.json)
-          warning=$(jq -r '
+          warning=$(jq -r --argjson present "$present" "$jq_defs"'
             sort_by(-(.failure_rate // 0), -.failed_outcomes, .workflow_key) | .[] |
             select(
               .decisive >= 5 and .failed_outcomes > 0
               and .failure_rate > 0.2 and .failure_rate <= 0.5
             ) |
-            "- **\(.name)** [\(.workflow_key)]: " +
+            "- **\(.label)** [\(.workflow_key)]: " +
             "\((.failure_rate * 1000 | round) / 10)% failed outcomes " +
-            "(\(.failed_outcomes)/\(.decisive) decisive; \(.total) total runs)"
+            "(\(.failed_outcomes)/\(.decisive) decisive; \(.total) total runs)" + absent
           ' /tmp/workflow_stats.json)
-          small_sample=$(jq -r '
+          small_sample=$(jq -r --argjson present "$present" "$jq_defs"'
             sort_by(-.failed_outcomes, .workflow_key) | .[] |
             select(.decisive < 5 and .failed_outcomes > 0) |
-            "- **\(.name)** [\(.workflow_key)]: \(.failed_outcomes)/\(.decisive) " +
-            "decisive outcomes failed; insufficient sample for rate ranking"
+            "- **\(.label)** [\(.workflow_key)]: \(.failed_outcomes)/\(.decisive) " +
+            "decisive outcomes failed; insufficient sample for rate ranking" + absent
           ' /tmp/workflow_stats.json)
           conclusion_mix=$(jq -r '
             ([.[].conclusions | to_entries[]] | group_by(.key) |
               map("\(.[0].key)=\(map(.value) | add)") | join(", ")),
             "", "Per-workflow detail:",
-            (.[] | "- **\(.name)** [\(.workflow_key)]: " +
+            (.[] | "- **\(.label)** [\(.workflow_key)]: " +
             (.conclusions | to_entries | sort_by(.key) | map("\(.key)=\(.value)") | join(", ")))
           ' /tmp/workflow_stats.json)
 
           # Check for workflows that haven't run
-          workflow_files=$(find .github/workflows \
+          workflow_files=$(find "${inventory}/.github/workflows" \
             -maxdepth 1 \
             -name '*.yml' \
             -exec basename {} .yml \;)
@@ -211,16 +243,17 @@ jobs:
 
           not_run=""
           for wf in ${workflow_files}; do
+            wf_file="${inventory}/.github/workflows/${wf}.yml"
             # Skip reusable workflows
-            if grep -q "workflow_call:" ".github/workflows/${wf}.yml" 2>/dev/null; then
+            if grep -q "workflow_call:" "$wf_file" 2>/dev/null; then
                 trigger_regex='workflow_dispatch:|schedule:|push:|pull_request'
-                if ! grep -q "$trigger_regex" ".github/workflows/${wf}.yml" 2>/dev/null; then
+                if ! grep -q "$trigger_regex" "$wf_file" 2>/dev/null; then
                 continue
               fi
             fi
             # Check if workflow ran
               wf_name=$(
-                grep -m1 "^name:" ".github/workflows/${wf}.yml" 2>/dev/null \
+                grep -m1 "^name:" "$wf_file" 2>/dev/null \
                   | sed 's/name: *//' \
                   || echo "$wf"
               )
