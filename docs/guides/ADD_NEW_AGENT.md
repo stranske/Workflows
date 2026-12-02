@@ -194,7 +194,10 @@ Claude pair, then the proven agents (Codex, Claude) and finally any other keepal
 runner job exists and whose credentials are present. A less proven agent is verified by **both** proven
 agents, chosen at random per round, never by a fixed partner: declare
 an `independent_verifier` block list of `claude` and `codex` (the registry loader does not read `[a, b]` flow lists). An alternate without credentials is never chosen, so the other
-one carries the round. The choice is logged (`registry-random`).
+one carries the round. The choice is logged (`registry-random`). An agent the Orchestrator router has
+shed (`capacity.<agent>.state: shed` in the route-weights export, e.g. an owner capacity hold) is skipped
+by every rule except an explicit `verifier_agent`, until that entry's `pacing.period_end` passes; a stale
+or unreadable export holds nothing.
 
 ## Stage 5 — Deliver to consumer repositories
 
