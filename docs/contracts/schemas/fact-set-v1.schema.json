@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stranske/Workflows/docs/contracts/schemas/fact-set-v1.schema.json",
+  "title": "Research Backplane Fact Set v1",
+  "description": "Multi-fact container for a producer's facts.json file carrying tracked-variable/v1 records bound to a shared term dictionary version.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "producer",
+    "dictionary_version",
+    "facts"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "fact-set/v1"
+    },
+    "producer": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Producer repository or tool identifier (e.g. 'stranske/Doc-Lineage')."
+    },
+    "dictionary_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Shared term dictionary version matched against docs/contracts/dictionary/terms.json (e.g. '1')."
+    },
+    "facts": {
+      "type": "array",
+      "items": {
+        "$ref": "tracked-variable-v1.schema.json"
+      },
+      "description": "Ordered list of tracked-variable/v1 fact records emitted by the producer."
+    }
+  }
+}

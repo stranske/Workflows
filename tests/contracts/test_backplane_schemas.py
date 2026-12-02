@@ -17,6 +17,7 @@ SCHEMAS = {
     "artifact-manifest-v1.schema.json": "artifact-manifest/v1",
     "evidence-object-v1.schema.json": "evidence-object/v1",
     "tracked-variable-v1.schema.json": "tracked-variable/v1",
+    "fact-set-v1.schema.json": "fact-set/v1",
     "mosaic-core-v1.schema.json": "mosaic-core/v1",
     "document-mirror-v1.schema.json": "document-mirror/v1",
     "output-substrate-v1.schema.json": "output-substrate/v1",
@@ -29,12 +30,19 @@ def _load(name: str) -> dict:
 
 def _validator(name: str) -> Draft202012Validator:
     schema = _load(name)
-    if name != "tracked-variable-v1.schema.json":
+    if name not in {"tracked-variable-v1.schema.json", "fact-set-v1.schema.json"}:
         return Draft202012Validator(schema)
+    fact_set = schema if name == "fact-set-v1.schema.json" else _load("fact-set-v1.schema.json")
+    tracked = (
+        schema
+        if name == "tracked-variable-v1.schema.json"
+        else _load("tracked-variable-v1.schema.json")
+    )
     evidence = _load("evidence-object-v1.schema.json")
     registry = Registry().with_resources(
         [
-            (schema["$id"], Resource.from_contents(schema)),
+            (fact_set["$id"], Resource.from_contents(fact_set)),
+            (tracked["$id"], Resource.from_contents(tracked)),
             (evidence["$id"], Resource.from_contents(evidence)),
         ]
     )
@@ -217,6 +225,36 @@ def test_tracked_variable_validates_embedded_evidence() -> None:
     del value["evidence"]["method"]
     errors = list(_validator("tracked-variable-v1.schema.json").iter_errors(value))
     assert any(error.validator == "required" and "method" in error.message for error in errors)
+
+
+def test_tracked_variable_typed_fields_validate() -> None:
+    validator = _validator("tracked-variable-v1.schema.json")
+    base = json.loads((FIXTURES / "valid_tracked_variable.json").read_text())
+    typed = {
+        **base,
+        "value": 0.0175,
+        "unit": "ratio_per_year",
+        "as_reported_value": 1.75,
+        "as_reported_unit": "percent_per_year",
+        "as_of": "2024-06-30",
+        "step": 0,
+        "step_label": "Commitment Period",
+        "text_basis": "native",
+    }
+    assert not list(validator.iter_errors(typed))
+
+    bad_value = {**typed, "value": "1.75%"}
+    value_errors = list(validator.iter_errors(bad_value))
+    assert any(
+        list(err.absolute_path) == ["value"] and err.validator == "type" for err in value_errors
+    )
+
+    bad_basis = {**typed, "text_basis": "scanned"}
+    basis_errors = list(validator.iter_errors(bad_basis))
+    assert any(
+        list(err.absolute_path) == ["text_basis"] and err.validator == "enum"
+        for err in basis_errors
+    )
 
 
 def _mosaic_fixture(kind: str) -> dict:
@@ -475,6 +513,8 @@ def test_mosaic_contract_is_delivered_from_root() -> None:
         "docs/contracts/schemas/document-mirror-v1.schema.json",
         "docs/contracts/output-substrate-v1.md",
         "docs/contracts/schemas/output-substrate-v1.schema.json",
+        "docs/contracts/schemas/fact-set-v1.schema.json",
+        "docs/contracts/dictionary/terms.json",
     ):
         matches = [entry for entry in entries if entry.get("target") == path]
         assert len(matches) == 1

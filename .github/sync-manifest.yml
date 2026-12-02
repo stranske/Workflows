@@ -993,6 +993,8 @@ scripts:
       - docs/contracts/schemas/artifact-manifest-v1.schema.json
       - docs/contracts/schemas/evidence-object-v1.schema.json
       - docs/contracts/schemas/tracked-variable-v1.schema.json
+      - docs/contracts/schemas/fact-set-v1.schema.json
+      - docs/contracts/dictionary/terms.json
       - docs/contracts/schemas/capability-bundle-v1.schema.json
       - docs/contracts/schemas/mosaic-core-v1.schema.json
       - docs/contracts/schemas/document-mirror-v1.schema.json
@@ -1220,6 +1222,16 @@ docs:
     source_tree: root
     target: docs/contracts/schemas/tracked-variable-v1.schema.json
     description: "Tracked-variable/v1 schema with embedded evidence and document/mirror provenance"
+
+  - source: docs/contracts/schemas/fact-set-v1.schema.json
+    source_tree: root
+    target: docs/contracts/schemas/fact-set-v1.schema.json
+    description: "Fact-set/v1 container schema for multi-fact producer facts.json files"
+
+  - source: docs/contracts/dictionary/terms.json
+    source_tree: root
+    target: docs/contracts/dictionary/terms.json
+    description: "Shared term dictionary for cross-producer fact-set/v1 canonical ontology keys and units"
 
   - source: docs/contracts/mosaic-core-v1.md
     source_tree: root
