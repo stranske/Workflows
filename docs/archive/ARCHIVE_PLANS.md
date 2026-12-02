@@ -1,4 +1,4 @@
-# Archived Plans and Audit Reports (updated 2026-11-18)
+# Archived Plans and Audit Reports
 
 This ledger records superseded plans, point-in-time audits and historical keepalive records. It lists the maintained archive copies and links to pinned earlier revisions where available.
 
@@ -48,6 +48,12 @@ To recover either version, use its commit in
 
 ## Superseded workflow plans
 
+The [completed self-test consolidation plan](plans/selftest_runner_plan.md)
+records the migration of the reusable CI scenarios and comment wrappers.
+Its [original CI guide location][selftest-plan-original]
+preserves the pre-move text. Use the [self-test operating guide](../ci/SELFTESTS.md)
+to choose between the two current runners.
+
 The plans below are available at their original Git revisions. In a
 shallow checkout, fetch the listed revision with `git fetch --depth=1 origin <commit>`
 before running its recovery command. Use the current references for operational guidance.
@@ -64,6 +70,7 @@ before running its recovery command. Use the current references for operational 
 | Workflow renaming | `git show e1c4da427cbc9081a154bcab10d300001cb8ef7c:docs/archive/plans/workflow_renaming_plan.md` | `0f46abb8e6f2a33eb688baf15f074112702008065b702fb7a7dde7a646102e56` | See the [workflow catalog](../ci/WORKFLOWS.md) and [workflow naming tests](../../tests/workflows/test_workflow_naming.py). |
 
 [agents-guard-plan-original]: https://github.com/stranske/Workflows/blob/e1c4da427cbc9081a154bcab10d300001cb8ef7c/docs/archive/plans/agents-guard-plan.md
+[selftest-plan-original]: https://github.com/stranske/Workflows/blob/29fdcf98d8777a312bdfec8b3ac744548cbe2599/docs/ci/selftest_runner_plan.md
 [gate-protection-plan-original]: https://github.com/stranske/Workflows/blob/e1c4da427cbc9081a154bcab10d300001cb8ef7c/docs/archive/plans/gate_protection_plan.md
 
 ## Archived January 2026 plans

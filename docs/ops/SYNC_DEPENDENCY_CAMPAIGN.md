@@ -135,11 +135,13 @@ requests continue to exclude it.
 An active review thread remains a hard merge block. Bot authorship on a
 manifest-managed consumer path does not authorize automatic resolution. Repair
 the Workflows source, regenerate through Maint 68, and obtain originating-reviewer
-disposition on the exact head. Maint 71 requires a
-`workflows-sync-review-resolution/v1` proof for the active thread, PR, head,
-source fix and reviewer. On the originating-reviewer route, the acceptance URL
+disposition on the exact head. A trusted dispatcher supplies Maint 71 with
+`review_resolution_json`, a `workflows-sync-review-resolution/v1` proof for the
+active thread, PR, head, source fix and reviewer. For an inline response, the acceptance URL
 identifies the reviewer's in-thread `<!-- sync-review-accepted:<full-head-sha> -->`
-comment. If a targeted reassessment yields no finding disposition, follow the
+comment. For a policy-enabled native conversation, use
+`acceptance_mode=native-conversation-disposition` and the reviewer's bound PR
+conversation reply. If a targeted reassessment yields no finding disposition, follow the
 [independent finding-verification procedure](CONSUMER_REPO_MAINTENANCE.md#independent-automated-finding-verification-fallback)
 for an eligible policy-backed assessment and its durable acceptance URL.
 Maint 71 validates the proof for the selected mode and rechecks the head,
