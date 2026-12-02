@@ -1,6 +1,6 @@
 # Agent Issue Format Guide
 
-This document defines the canonical structure for issues that feed into the Codex keepalive automation pipeline. Follow this format when creating issues for automated agent processing.
+This document defines the canonical structure for issues that supply tasks and acceptance criteria to coding agents. Follow this format when creating issues for automated agent processing.
 
 ## Quick Reference Template
 
@@ -134,8 +134,8 @@ and route to deeper review rather than fabricating.
 |---|---|
 | ❌ **Bad** | `- [ ] Fix the verifier so it handles the worst-case policy correctly` |
 | ❌ **Bad** | `- [ ] Improve CI coverage for the langchain scripts` |
-| ✅ **Good** | `- [ ] In .github/workflows/selftest-ci.yml, replace the single Python run step (line 77, currently python -m pytest tests/workflows/ -v) with an explicit file list that also runs tests/test_verdict_policy.py and tests/scripts/test_pr_verifier_compare.py` |
-| ✅ **Good** | `- [ ] Add pydantic to the pip install line at selftest-ci.yml:73 so scripts/langchain/structured_output.py:8 (from pydantic import BaseModel) resolves under the slim selftest env` |
+| ✅ **Good** | `- [ ] In docs/ci/WORKFLOWS.md, pair the consumer agents-81-gate-followups.yml link with the Actions name defined at line 1 of that template.` |
+| ✅ **Good** | `- [ ] Run test_catalog_links_each_actions_name_in_its_own_repository_scope with the consumer title misspelled. Capture the named missing title and path, restore the title, then run the same test again.` |
 
 Rule of thumb: a reviewer who has never seen the repo should be able to open the
 named file and see exactly where the change goes.
@@ -149,11 +149,10 @@ behavior** — not a restatement of the task and not a subjective adjective.
 A qualifying criterion names one of:
 
 - a specific test path / test id (e.g.
-  `tests/test_verdict_policy.py::test_select_verdict_worst_policy`), **or**
+  `tests/langchain/test_verdict_policy.py::test_select_verdict_worst_case_policy`), **or**
 - a specific runnable command written in normal Acceptance Criteria prose (not
   inside a Markdown fenced code block) and its expected observable result (e.g.
-  `gh workflow run selftest-ci.yml` → the run log shows a non-zero collected
-  count for the named test files), **or**
+  `python -m pytest -q tests/docs/test_workflow_catalog_consumer_defaults.py::test_catalog_links_each_actions_name_in_its_own_repository_scope` → one selected catalog test passes), **or**
 - a documented live-verification step tied to behavior a human or agent can
   observe (e.g. "POST /api/register with a malformed email returns HTTP 400 and
   body `{"error":"invalid email"}`", captured in the PR).
@@ -210,9 +209,8 @@ declaring victory.
 
 ✅ Good (issue-specific):
 
-> Scaffold-only completion does NOT count: a green selftest run that collected
-> **0** of the named contract tests is a failure of this issue. The
-> deliberate-break acceptance criterion below must be demonstrated.
+> Scaffold-only completion does NOT count. The catalog test must fail for the
+> misspelled consumer title and pass after the correct title is restored.
 
 ❌ Bad (generic, unenforceable): "Don't cut corners."
 
@@ -287,77 +285,45 @@ request).
 
 ### Worked Example A — CI / contract-test gap (test-shaped)
 
+This exercise uses the Workflows repository as its example. In a scratch copy,
+give the consumer Gate Followups row in `docs/ci/WORKFLOWS.md` the title
+`Wrong receiver title`, keeping its link. Record the failure before drafting
+the issue. The unmodified catalog already passes this check.
+
 ```markdown
 ## Why
 
-This repo ships a workflow named "Selftest CI" whose documented purpose is to
-run "the repository's own test suite" (`docs/ci/WORKFLOWS.md:215`). But its
-Python leg runs exactly one command — `python -m pytest tests/workflows/ -v`
-(`.github/workflows/selftest-ci.yml:77`). Verified: `pytest tests/workflows/
---collect-only` returns **0** matches for the load-bearing contract tests
-`test_verdict_policy.py` and `test_pr_verifier_compare.py` — they live at the
-`tests/` root and under `tests/scripts/`, not under `tests/workflows/`. So the
-workflow that *names itself* the repo self-test does not cover the contracts it
-exists to protect. This is **latent fragility, not a current break**: I ran the
-targeted contract files and all pass today. Missing behavior: a regression in
-`scripts/langchain/verdict_policy.py` could merge with a green named self-test.
+In the exercise copy, searching the catalog for the installed workflow’s Actions
+title does not find the correct row. The source at
+`templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml:1`
+declares `Agents Gate Followups`. The catalog test reports that exact title and
+consumer path as missing from the same line.
 
 ## Scope
 
-Workflows-repo-only CI self-test wiring. Extend the `test-python` job of
-`.github/workflows/selftest-ci.yml` to explicitly collect and run the enumerated
-contract test files (in addition to the existing `tests/workflows/` run),
-install `pydantic`, and set `PYTHONPATH` to the repo root. Update the one-line
-selftest description in `docs/ci/WORKFLOWS.md`.
+Correct the consumer entry in the Workflows catalog. Its operator should be
+able to find the correct wrapper by Actions title and read its purpose.
 
 ## Non-Goals
 
-- Do NOT modify the required Gate (`pr-00-gate.yml`); it already runs the full
-  suite via `pyproject.toml` `testpaths` and stays the source of truth.
-- Do NOT change `pyproject.toml` `testpaths`.
-- Do NOT run the whole `tests/scripts/` directory as a glob: verified that
-  `tests/scripts/test_update_versions_from_pypi.py` makes a **live PyPI network
-  call**. Enumerate the specific contract files instead.
-- Scaffold-only completion does NOT count: a green selftest run that collected
-  **0** of the named contract tests is a failure of this issue.
+The receiver YAML and the naming convention already agree. Scaffold-only
+completion, such as adding an empty test or skipping the consumer scope,
+leaves the lookup broken.
 
 ## Tasks
 
-- [ ] In `.github/workflows/selftest-ci.yml`, replace the single Python run step
-  (line 77, currently `python -m pytest tests/workflows/ -v`) with an explicit
-  file list that also runs `tests/test_verdict_policy.py` and the
-  `tests/scripts/test_pr_verifier_*.py` contract files.
-- [ ] Add `pydantic` to the `pip install` line at `selftest-ci.yml:73` so
-  `scripts/langchain/structured_output.py:8` (`from pydantic import BaseModel`)
-  resolves under the slim selftest env.
-- [ ] Add `env: PYTHONPATH: ${{ github.workspace }}` to the Python run step so
-  `from scripts.langchain...` imports resolve.
-- [ ] Update the selftest-ci bullet at `docs/ci/WORKFLOWS.md:215` to state the
-  job now also runs the verdict/verifier contract tests.
-- [ ] Perform the deliberate-break verification (see Acceptance Criteria),
-  capture the FAIL output, then revert the break before requesting review.
+- [ ] Locate the consumer Gate Followups row in `docs/ci/WORKFLOWS.md`.
+- [ ] Restore its exact Actions title and check that the link opens the consumer
+  wrapper and the purpose describes its Gate follow-up work.
 
 ## Acceptance Criteria
 
-- [ ] The `test-python` job of `selftest-ci.yml`, run via `gh workflow run
-  selftest-ci.yml`, collects and passes the named groups with a non-zero count
-  each. Demonstrated by the run log's collected count, not just a green check.
-- [ ] **Deliberate-break gate:** temporarily edit
-  `scripts/langchain/verdict_policy.py:12-17` to swap the `VERDICT_SEVERITY`
-  ranks of `"concerns": 2` and `"fail": 3`. With this change,
-  `tests/test_verdict_policy.py::test_select_verdict_worst_policy` (asserts
-  `select_verdict(..., policy="worst") == "CONCERNS"`) **must FAIL** in the
-  selftest-ci Python job. Revert the edit after capturing the failure.
-- [ ] The selftest-ci Python job does NOT invoke
-  `tests/scripts/test_update_versions_from_pypi.py` (confirm it is absent from
-  the run log), so the self-test has no live-PyPI dependency.
-
-## Implementation Notes
-
-- Edit only `.github/workflows/selftest-ci.yml` (the `test-python` job) and one
-  bullet in `docs/ci/WORKFLOWS.md:215`.
-- Confirmed-green local reproduction from repo root:
-  `PYTHONPATH=$(pwd) python -m pytest tests/test_verdict_policy.py tests/scripts/test_pr_verifier_compare.py -q` → passes.
+- [ ] Run `python -m pytest -q tests/docs/test_workflow_catalog_consumer_defaults.py::test_catalog_links_each_actions_name_in_its_own_repository_scope`.
+  With the wrong title in place the named test fails and identifies
+  `Agents Gate Followups` and the consumer YAML path. With the title restored
+  the same test reports one pass.
+- [ ] Open the corrected link from the catalog. The title at the top of the
+  YAML matches the row and the target is in the consumer template tree.
 ```
 
 ### Worked Example B — application behavior gap (live-verification-shaped)
