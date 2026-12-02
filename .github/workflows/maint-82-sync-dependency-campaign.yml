@@ -1,4 +1,4 @@
-name: Sync/Dependency Campaign
+name: Maint 82 Sync/Dependency Campaign
 # Watches dependency-bot PRs (renovate[bot]; legacy dependabot[bot]) + consumer
 # sync drift. Internal identifiers (repository_dispatch type, concurrency group,
 # and artifact/state-file names below) intentionally keep the historical

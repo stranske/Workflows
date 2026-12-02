@@ -166,7 +166,7 @@ def test_campaign_workflow_bot_agnostic_identity():
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
     # Renamed bot-agnostic display name (was "Sync/Dependabot Campaign").
-    assert data["name"] == "Sync/Dependency Campaign"
+    assert data["name"] == "Maint 82 Sync/Dependency Campaign"
     # Loads the renamed campaign script.
     assert "sync_dependency_campaign.js" in _refresh_script()
 
