@@ -250,14 +250,19 @@ def test_deferred_issue_reason_must_be_non_empty_string() -> None:
     )
 
 
-def test_deferral_reason_citing_an_owner_hold_is_blocking() -> None:
-    # The sentence the registry carried from 2026-10-15 to 2026-12-02. The owner released
-    # the hold on 2026-10-16; the copy here could not be released with it.
+@pytest.mark.parametrize(
+    "claim",
+    [
+        # The sentence the registry carried from 2026-10-15 to 2026-12-02. The owner released
+        # the hold on 2026-10-16; the copy here could not be released with it.
+        "Owner drain-only intake hold reaffirmed 2026-10-14: do not create or select new"
+        " implementation issues until existing lanes wrap up.",
+        "The owner holds intake until existing lanes wrap up.",
+    ],
+)
+def test_deferral_reason_citing_an_owner_hold_is_blocking(claim: str) -> None:
     registry = copy.deepcopy(_registry())
-    registry["participants"][1]["issue_deferred"]["reason"] += (
-        " Owner drain-only intake hold reaffirmed 2026-10-14: do not create or select new"
-        " implementation issues until existing lanes wrap up."
-    )
+    registry["participants"][1]["issue_deferred"]["reason"] += f" {claim}"
 
     findings = vbr.blocking_findings(vbr.validate_registry(registry))
 
@@ -269,10 +274,16 @@ def test_deferral_reason_citing_an_owner_hold_is_blocking() -> None:
     ]
 
 
-def test_deferral_reason_may_name_holdings() -> None:
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Deferred until the owner of the holdings diff selects an issue.",
+        "Deferred until the owner measures the cache hold time.",
+    ],
+)
+def test_deferral_reason_may_use_hold_in_other_senses(reason: str) -> None:
     registry = copy.deepcopy(_registry())
-    deferred = registry["participants"][1]["issue_deferred"]
-    deferred["reason"] = "Deferred until the owner of the holdings diff selects an issue."
+    registry["participants"][1]["issue_deferred"]["reason"] = reason
 
     assert vbr.blocking_findings(vbr.validate_registry(registry)) == []
 

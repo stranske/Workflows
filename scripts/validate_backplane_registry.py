@@ -29,7 +29,11 @@ MAX_STALE_AFTER_HOURS = 24 * 365
 # record, with an active flag and a release, and a copy of it here is not released
 # with it: five reasons said a hold of 2026-10-14 was in force for 47 days after
 # the owner released it on 2026-10-16, and readers took the text as current.
-OWNER_HOLD_CLAIM_RE = re.compile(r"\b(?:owner|intake)\b[^.]{0,80}\bhold\b", re.IGNORECASE)
+# The phrase must be close: "owner ... hold" within two words, so "the owner measures
+# the cache hold time" (a repository task) is not a claim, and "the owner holds intake" is.
+OWNER_HOLD_CLAIM_RE = re.compile(
+    r"\b(?:owner(?:'s)?|intake)\s+(?:[\w-]+\s+){0,2}holds?\b", re.IGNORECASE
+)
 
 
 # Findings default to "error" severity (structural defects that must block
