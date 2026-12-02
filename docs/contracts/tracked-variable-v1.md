@@ -163,10 +163,18 @@ python scripts/validate_run_contract.py \
   --dictionary docs/contracts/dictionary/terms.json
 ```
 
-Contract tests:
+When a registry entry declares `ingests: [fact-set/v1]`, the consumer
+conformance check validates the container schema and the embedded evidence
+locators. Use the explicit `--fact-set` command above to check dictionary
+membership, canonical units and step ordering before publishing a fact file.
+
+From the Workflows source checkout, run both the individual-claim fixture and
+the fact-set validator cases:
 
 ```bash
-python -m pytest tests/contracts/test_backplane_schemas.py::test_tracked_variable_fixture_validates -q
+python -m pytest -q \
+  tests/contracts/test_backplane_schemas.py::test_tracked_variable_fixture_validates \
+  tests/contracts/test_validate_run_contract.py::test_fact_set_validator_enforces_contract_and_dictionary
 ```
 
 ## Extraction coverage
