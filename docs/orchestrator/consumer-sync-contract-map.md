@@ -243,6 +243,19 @@ grep -E 'python scripts/(sync_manifest_compiler|consumer_sync/validate_template_
 python -m pytest tests/workflows/test_sync_manifest_delivery.py tests/scripts/test_check_consumer_sync_drift.py -v
 ```
 
+The current strict validator is step 3 above. To reproduce the older completeness
+command captured for issue #3743, run it from the revision that contains the
+original validator and its manifest. The capture script and test are part of
+the hashed evidence. [Original capture and receipt](https://github.com/stranske/Workflows/tree/c223e1022aa7be1c408be0b60b7a1b6a74740b40/docs/evidence/issue-3743/shebang-rejection)
+
+```bash
+scratch_dir=$(mktemp -d)
+git archive c223e1022aa7be1c408be0b60b7a1b6a74740b40 | tar -x -C "$scratch_dir"
+(cd "$scratch_dir" && python scripts/validate_template_completeness.py \
+  --workflows-dir .github/workflows --template-dir templates/consumer-repo/.github/workflows \
+  --manifest .github/sync-manifest.yml --source sync-manifest --strict)
+```
+
 ---
 
 ## File Inventory

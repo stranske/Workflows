@@ -44,8 +44,8 @@ dispatches Gate Followups. [Workflow dependency map](ci/WORKFLOW_SYSTEM.md#issue
 
 A PR can still have work after a round that produced no new head. The sweep
 selects open, non-draft PRs with `agents:keepalive` and a routing label, checks
-holds and asks the appropriate evaluator to recheck. It can also request the
-reporter to recover a specific incomplete attempt. [Sweep and retry rules](keepalive/GoalsAndPlumbing.md#periodic-re-evaluation-keepalive-sweep)
+holds and asks the appropriate evaluator to recheck. It can also dispatch the
+reporter for an eligible PR to reconcile outstanding authority receipts. [Sweep and retry rules](keepalive/GoalsAndPlumbing.md#periodic-re-evaluation-keepalive-sweep)
 
 ### Bootstrap PR
 The initial ready-for-review PR an orchestrator/opener creates for an issue
