@@ -4785,7 +4785,7 @@ test('Maint 68 verified no-op keeps the existing head source identity in the bod
   assert.match(workflow, /\n {10}Source commit: \$PLAN_SOURCE_COMMIT\n/);
 });
 
-test('Copilot reassessment posts the in-thread request and a best-effort review request', async () => {
+test('a reassessment profile with a review request posts the in-thread request and a best-effort review request', async () => {
   // Owner decision 2026-11-06: Copilot only re-reviews on request and is often out of capacity.
   // The review request is attempted once with the in-thread request; its failure is reported,
   // never fatal, because the thread drains through the unanswered-reassessment window.
@@ -4837,10 +4837,16 @@ test('Copilot reassessment posts the in-thread request and a best-effort review 
           fullDatabaseId: String(comment.id), body: comment.body, author: comment.user,
           createdAt: comment.created_at, url: comment.html_url }))] } }] } } } }),
     };
+    // The checked-in policy no longer asks Copilot for a review (AI-credit cost); keep the
+    // mechanism covered with a fixture policy that opts the Copilot profile back in.
+    const reviewPolicy = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'config', 'consumer_sync_review_policy.json'), 'utf8'));
+    reviewPolicy.reviewers.find((profile) => profile.id === 'copilot').reassessment_review_request = ['copilot-pull-request-reviewer[bot]'];
+    const reviewPolicyPath = path.join(os.tmpdir(), `review-request-policy-${process.pid}-${reviewOutcome}.json`);
+    fs.writeFileSync(reviewPolicyPath, JSON.stringify(reviewPolicy));
     const args = { context: { eventName: 'repository_dispatch', ref: 'refs/heads/main',
       payload: { action: 'maint71-review-reassessment' }, actor: 'stranske' },
       withRetry: (fn) => fn(github), rawRequest: JSON.stringify(request), registeredRepos: [request.repository],
-      policyPath: path.join(__dirname, '..', '..', '..', 'config', 'consumer_sync_review_policy.json') };
+      policyPath: reviewPolicyPath };
     const first = await runReviewReassessment(args);
     assert.equal(first.status, 'review_blocked_reassessment_requested', reviewOutcome);
     assert.equal(first.review_requested, reviewOutcome === 'ok');
