@@ -25,6 +25,15 @@ STATUSES = {"planned", "emitting", "conformant", "candidate", "none"}
 EMITTED_EVIDENCE_POLICIES = {"manifest-evidence-closure/v1"}
 REFERENCE_STATES = {"missing", "invalid", "stale", "valid", "not-applicable"}
 MAX_STALE_AFTER_HOURS = 24 * 365
+# A deferral reason records a fact about the repository. An owner hold has its own
+# record, with an active flag and a release, and a copy of it here is not released
+# with it: five reasons said a hold of 2026-10-14 was in force for 47 days after
+# the owner released it on 2026-10-16, and readers took the text as current.
+# The phrase must be close: "owner ... hold" within two words, so "the owner measures
+# the cache hold time" (a repository task) is not a claim, and "the owner holds intake" is.
+OWNER_HOLD_CLAIM_RE = re.compile(
+    r"\b(?:owner(?:'s)?|intake)\s+(?:[\w-]+\s+){0,2}holds?\b", re.IGNORECASE
+)
 
 
 # Findings default to "error" severity (structural defects that must block
@@ -103,6 +112,13 @@ def _validate_deferred_issue(entry: dict[str, Any], prefix: str) -> list[Finding
     reason = deferred.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         findings.append(Finding(f"{prefix}.issue_deferred.reason", "deferred issue needs a reason"))
+    elif OWNER_HOLD_CLAIM_RE.search(reason):
+        findings.append(
+            Finding(
+                f"{prefix}.issue_deferred.reason",
+                "deferral reason cites an owner hold; state the repository fact only",
+            )
+        )
     try:
         expires_at = _parse_aware_datetime(deferred.get("expires_at"))
     except OverflowError:
