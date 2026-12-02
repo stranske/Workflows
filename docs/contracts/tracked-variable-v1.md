@@ -65,7 +65,11 @@ JSON array:
 ### Optional Typed Fields on `tracked-variable/v1`
 
 Alongside legacy `value_text` and `value_structured`, `tracked-variable/v1`
-defines optional typed fields (required when validated inside `fact-set/v1`):
+defines optional typed fields. Inside `fact-set/v1`, `--fact-set` requires
+`value`, `unit`, and `as_of`, requires `step` on every fact in a stepped
+`(entity_ref, ontology_key, document_id)` group (single-step statements may
+omit `step`), and leaves `as_reported_value`, `as_reported_unit`, `step_label`,
+and `text_basis` optional:
 
 | Field | Type / Format | Meaning |
 | --- | --- | --- |

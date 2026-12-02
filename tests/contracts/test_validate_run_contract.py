@@ -367,6 +367,111 @@ def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, cap
     assert mod.main(["--fact-set", str(bad_dict_version_path)]) == 1
     assert "dictionary_version" in capsys.readouterr().err
 
+    # Negative case: missing evidence.locator / locator.page (while page 0 above passes).
+    missing_locator = _valid_payload()
+    del missing_locator["facts"][0]["evidence"]["locator"]
+    missing_locator_path = _write("missing_locator.json", missing_locator)
+    assert mod.main(["--fact-set", str(missing_locator_path)]) == 1
+    assert "locator.page" in capsys.readouterr().err
+
+    missing_page = _valid_payload()
+    missing_page["facts"][0]["evidence"]["locator"] = {}
+    missing_page_path = _write("missing_page.json", missing_page)
+    assert mod.main(["--fact-set", str(missing_page_path)]) == 1
+    assert "locator.page" in capsys.readouterr().err
+
+    # Negative case: oversized confidential evidence excerpt must be redacted from stderr and report-json.
+    confidential_marker = "CONFIDENTIAL-EXCERPT-MARKER-9981"
+    oversized_excerpt = _valid_payload()
+    oversized_excerpt["facts"][0]["evidence"]["excerpt"] = f"{confidential_marker} " + ("x" * 2100)
+    oversized_path = _write("oversized_excerpt.json", oversized_excerpt)
+    report_json_path = tmp_path / "oversized_report.json"
+    assert (
+        mod.main(
+            [
+                "--fact-set",
+                str(oversized_path),
+                "--report-json",
+                str(report_json_path),
+            ]
+        )
+        == 1
+    )
+    err_output = capsys.readouterr().err
+    report_text = report_json_path.read_text(encoding="utf-8")
+    assert "evidence schema validation failed (maxLength)" in err_output
+    assert confidential_marker not in err_output
+    assert confidential_marker not in report_text
+
+    # Negative case: non-finite float in value and as_reported_value; omitted as_reported_value still passes.
+    omitted_reported = _valid_payload()
+    del omitted_reported["facts"][0]["as_reported_value"]
+    del omitted_reported["facts"][0]["as_reported_unit"]
+    omitted_reported_path = _write("omitted_reported.json", omitted_reported)
+    assert mod.main(["--fact-set", str(omitted_reported_path)]) == 0
+    capsys.readouterr()
+
+    nan_value_path = tmp_path / "nan_value.json"
+    nan_value_payload = _valid_payload()
+    nan_value_payload["facts"][0]["value"] = float("nan")
+    nan_value_path.write_text(json.dumps(nan_value_payload, allow_nan=True), encoding="utf-8")
+    assert mod.main(["--fact-set", str(nan_value_path)]) == 1
+    assert "value" in capsys.readouterr().err
+
+    nan_reported_path = tmp_path / "nan_reported.json"
+    nan_reported_payload = _valid_payload()
+    nan_reported_payload["facts"][0]["as_reported_value"] = float("nan")
+    nan_reported_path.write_text(json.dumps(nan_reported_payload, allow_nan=True), encoding="utf-8")
+    assert mod.main(["--fact-set", str(nan_reported_path)]) == 1
+    assert "as_reported_value" in capsys.readouterr().err
+
+    # Edge case: 401-digit JSON integer must not raise OverflowError in finiteness check.
+    huge_int = _valid_payload()
+    huge_int["facts"][0]["value"] = 10**400
+    huge_int["facts"][0]["as_reported_value"] = 10**400
+    huge_int_path = _write("huge_int.json", huge_int)
+    assert mod.main(["--fact-set", str(huge_int_path)]) == 0
+    capsys.readouterr()
+
+    # Step semantics: integral floats (0.0, 1.0) match Draft 2020-12 integer type;
+    # booleans, negative values, and fractional steps are rejected.
+    float_steps = _valid_payload()
+    float_steps["facts"][0]["step"] = 0.0
+    float_steps["facts"][1]["step"] = 1.0
+    float_steps_path = _write("float_steps.json", float_steps)
+    assert mod.main(["--fact-set", str(float_steps_path)]) == 0
+    capsys.readouterr()
+
+    for label, bad_step in (("bool", True), ("negative", -1), ("fractional", 0.5)):
+        bad_step_payload = _valid_payload()
+        bad_step_payload["facts"][1]["step"] = bad_step
+        bad_step_path = _write(f"bad_step_{label}.json", bad_step_payload)
+        assert mod.main(["--fact-set", str(bad_step_path)]) == 1
+        assert capsys.readouterr().err
+
+
+def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
+    """Legacy --tracked-variables must not require fact-set-v1.schema.json in --schema-dir."""
+    mod = _import_validator()
+    minimal_schema_dir = tmp_path / "schemas"
+    minimal_schema_dir.mkdir()
+    for name in ("tracked-variable-v1.schema.json", "evidence-object-v1.schema.json"):
+        (minimal_schema_dir / name).write_text(
+            (SCHEMA_DIR / name).read_text(encoding="utf-8"), encoding="utf-8"
+        )
+    assert (
+        mod.main(
+            [
+                "--tracked-variables",
+                str(FIXTURES / "valid_tracked_variable.json"),
+                "--schema-dir",
+                str(minimal_schema_dir),
+            ]
+        )
+        == 0
+    )
+    assert "1 file(s) conform" in capsys.readouterr().out
+
 
 @pytest.mark.parametrize(
     "fixture,expected",

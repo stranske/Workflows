@@ -162,25 +162,32 @@ def _validator_for_schema(schema_dir: Path, name: str) -> Draft202012Validator:
         )
     if name not in {"tracked-variable-v1.schema.json", "fact-set-v1.schema.json"}:
         return Draft202012Validator(schema)
-    fact_set = (
-        schema
-        if name == "fact-set-v1.schema.json"
-        else _load_schema(schema_dir, "fact-set-v1.schema.json")
-    )
-    tracked_variable = (
-        schema
-        if name == "tracked-variable-v1.schema.json"
-        else _load_schema(schema_dir, "tracked-variable-v1.schema.json")
-    )
     evidence = _load_schema(schema_dir, "evidence-object-v1.schema.json")
-    registry = Registry().with_resources(
-        [
-            (fact_set["$id"], Resource.from_contents(fact_set)),
+    if name == "tracked-variable-v1.schema.json":
+        resources = [
+            (schema["$id"], Resource.from_contents(schema)),
+            (evidence["$id"], Resource.from_contents(evidence)),
+        ]
+    else:
+        tracked_variable = _load_schema(schema_dir, "tracked-variable-v1.schema.json")
+        resources = [
+            (schema["$id"], Resource.from_contents(schema)),
             (tracked_variable["$id"], Resource.from_contents(tracked_variable)),
             (evidence["$id"], Resource.from_contents(evidence)),
         ]
-    )
+    registry = Registry().with_resources(resources)
     return Draft202012Validator(schema, registry=registry)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True for finite JSON numbers without overflowing large integers."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
 
 
 def _check_document_page(document: Any, report: Report, prefix: str = "") -> None:
@@ -306,7 +313,15 @@ def validate_fact_sets(
             key=lambda e: list(e.absolute_path),
         ):
             pointer = "/".join(str(p) for p in err.absolute_path)
-            report.fail(err.message, f"{path}:/{pointer}")
+            # jsonschema error messages may echo rejected instances (including
+            # confidential evidence excerpts). Report only the validator keyword
+            # and JSON pointer, matching validate_evidence_objects.
+            prefix = (
+                "evidence schema validation failed"
+                if "evidence" in err.absolute_path
+                else "fact-set schema validation failed"
+            )
+            report.fail(f"{prefix} ({err.validator})", f"{path}:/{pointer}")
 
         if not isinstance(document, dict):
             continue
@@ -349,14 +364,16 @@ def validate_fact_sets(
                     )
 
             value = fact.get("value")
-            if (
-                not isinstance(value, (int, float))
-                or isinstance(value, bool)
-                or not math.isfinite(value)
-            ):
+            if not _is_finite_number(value):
                 report.fail(
                     "value must be a finite number (not string or bool)",
                     f"{fact_prefix}value",
+                )
+
+            if "as_reported_value" in fact and not _is_finite_number(fact["as_reported_value"]):
+                report.fail(
+                    "as_reported_value must be a finite number (not string or bool)",
+                    f"{fact_prefix}as_reported_value",
                 )
 
             as_of = fact.get("as_of")
@@ -411,6 +428,12 @@ def validate_fact_sets(
 
             evidence = fact.get("evidence")
             if isinstance(evidence, dict):
+                locator = evidence.get("locator")
+                if not (isinstance(locator, dict) and "page" in locator):
+                    report.fail(
+                        "fact-set evidence requires a zero-based locator.page",
+                        f"{fact_prefix}evidence/locator/page",
+                    )
                 if (
                     isinstance(variable_id, str)
                     and variable_id
@@ -442,8 +465,8 @@ def validate_fact_sets(
             steps: list[int] = []
             valid_steps = True
             for idx, step_val in members:
-                if isinstance(step_val, int) and not isinstance(step_val, bool) and step_val >= 0:
-                    steps.append(step_val)
+                if container_validator.is_type(step_val, "integer") and step_val >= 0:
+                    steps.append(int(step_val))
                 else:
                     valid_steps = False
                     report.fail(
