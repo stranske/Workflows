@@ -74,8 +74,9 @@ yq '.workflows[] | select(.source == ".github/workflows/pr-00-gate.yml") | .skip
 Maint 68 loads tracker state from the frozen delivery checkout. Its CommonJS
 import resolves both the older directory index and the current sibling
 `sync_tracker_state.js` file. The scheduled full plan delivers the sibling and
-retires the old index through canary and promotion. Both Maint 69 jobs load
-tracker state from their respective Workflows checkouts, and the integration
+retires the old index through canary and promotion. The `sync` and `notify-failure` jobs in
+[`maint-69-sync-integration-repo.yml`](../../.github/workflows/maint-69-sync-integration-repo.yml)
+load tracker state from their respective Workflows checkouts. The integration
 manifest subset skips the receiver-local copy.
 
 **Validation**:

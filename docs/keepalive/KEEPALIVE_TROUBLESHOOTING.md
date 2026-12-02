@@ -9,13 +9,14 @@ A completed Actions run can represent a skip, an unproductive worker, or progres
 | Entry point | Workflows repository | Consumer repositories |
 | --- | --- | --- |
 | Gate completes | [Agents Keepalive Loop](../../.github/workflows/agents-keepalive-loop.yml), `evaluate` | [Agents Gate Followups](../../templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml), `evaluate`, with `USE_CONSOLIDATED_WORKFLOWS=true` |
-| Local loop releases a PR | Agents Keepalive Loop, `evaluate` on removal of `agents:local-loop` when the PR carries both `agents:keepalive` and an eligible `agent:*` routing label | PR Event Hub, `resolve` → `keepalive_handoff` → Gate Followups, `evaluate`. Check the PR is open, same-repository and opted in. [Handoff procedure](../LABELS.md#agentslocal-loop) |
+| Local loop releases a PR | Agents Keepalive Loop, `evaluate` on removal of `agents:local-loop`. The job guard checks for keepalive opt-in and an agent label. Check the evaluator for an eligible routing label before expecting a worker | PR Event Hub, `resolve` → `keepalive_handoff` → Gate Followups, `evaluate`. Check the PR is open, same-repository and opted in. [Handoff procedure](../LABELS.md#agentslocal-loop) |
 | Periodic recheck | [Agents Keepalive Sweep](../../.github/workflows/agents-keepalive-sweep.yml), `sweep` | [Agents Keepalive Sweep](../../templates/consumer-repo/.github/workflows/agents-keepalive-sweep.yml), `name_mode` then one of `sweep_consolidated` or `sweep_nonconsolidated` |
 | PR metadata and Workflows comment activation | [Agents PR meta manager](../../.github/workflows/agents-pr-meta-v4.yml) | [Agents PR Event Hub](../../templates/consumer-repo/.github/workflows/agents-80-pr-event-hub.yml), `resolve` then `pr_meta` |
 | Failure or cancellation before feedback | [Keepalive Loop Reporter](../../.github/workflows/agents-keepalive-loop-reporter.yml) | [Keepalive Loop Reporter](../../templates/consumer-repo/.github/workflows/agents-keepalive-loop-reporter.yml), in either consumer sweep mode |
 
 Both consumer sweep jobs manually dispatch Gate Followups. The sweep picks open,
-non-draft PRs with `agents:keepalive` and an `agent:*` label. On an unchanged PR
+non-draft PRs with `agents:keepalive` and an eligible `agent:*` routing label. The
+control labels `agent:needs-attention`, `agent:rate-limited` and `agent:retry` do not select a worker. On an unchanged PR
 it can re-evaluate a stalled round even when no new Gate event arrives.
 For a comment-based command, follow the [activation path](Observability_Contract.md#comment-activation).
 An ordinary Gate or sweep wake uses labels and PR state.
