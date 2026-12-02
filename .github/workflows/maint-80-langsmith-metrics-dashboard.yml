@@ -1,4 +1,4 @@
-name: LangSmith Metrics Dashboard
+name: Maint 80 LangSmith Metrics Dashboard
 
 on:
   schedule:

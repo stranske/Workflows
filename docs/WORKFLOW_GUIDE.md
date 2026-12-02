@@ -46,6 +46,8 @@ Project-owned starter files use descriptive template names such as `ci-node-basi
 
 Add the exact name and purpose to the [catalog](ci/WORKFLOWS.md) and the expected name in [the naming tests](../tests/workflows/test_workflow_naming.py). Update the [dependency map](ci/WORKFLOW_SYSTEM.md#topology-at-a-glance) when a call, event, condition or output changes. Run `python -m pytest tests/workflows/test_workflow_naming.py tests/docs/test_workflow_source_docs.py tests/docs/test_workflow_catalog_consumer_defaults.py`.
 
+The Actions titles **LangSmith Metrics Dashboard** and **Sync/Dependency Campaign** gained the **Maint 80** and **Maint 82** prefixes. Existing run URLs still use the same workflow IDs. For CLI dispatches, use `maint-80-langsmith-metrics-dashboard.yml` and `maint-82-sync-dependency-campaign.yml`. The dashboard issue and campaign queue retain their original titles.
+
 See [published naming exceptions](#published-naming-exceptions) for existing identities that callers and operators use. Find the new path for an old dispatch command in the [filename migration table](archive/ARCHIVE_WORKFLOWS.md#november-2026-wfv1-filename-changes).
 
 ## Final Workflow Set
@@ -596,7 +598,6 @@ These are the existing filenames or display names that differ from the numbered 
 | Workflows | `agents-bot-comment-handler.yml`, `agents-verify-to-issue-v2.yml` | Weekly metrics reads artifacts by workflow path, including in installed receivers. Migrate the [artifact reader](../.github/scripts/weekly_metrics_artifacts.js) before moving either protected path. |
 | Workflows | `maint-auto-lock-deps.yml` | Scorecard exceptions match this path and finding. Migrate the [finding allowlist](../config/scorecard-dangerous-workflow-allowlist.json) and reconcile open findings before moving it. |
 | Workflows | `maint-auto-update-pypi-versions.yml` | Orchestrator's local loop names this pin writer. Migrate the writer instructions, downstream Maint 52 guidance and version-update receipts together. |
-| Workflows | `maint-80-langsmith-metrics-dashboard.yml`, `maint-82-sync-dependency-campaign.yml` | Existing operator runbooks and durable campaign or metrics receipts identify these workflows. |
 | Workflows | `agents-keepalive-branch-sync.yml`, `agents-keepalive-dispatch-handler.yml`, `agents-pr-meta-v4.yml`, `health-keepalive-e2e.yml` | Keepalive dispatch, observation and operator lookup use these published identities. |
 | Workflows | `selftest-ci.yml`, `selftest-reusable-ci.yml` | The self-test inventory and guide select these two existing harnesses. |
 | Workflows | `agents-model-profile-trial.yml` | The trial registry binds the dispatch filename to its run and profile evidence. |

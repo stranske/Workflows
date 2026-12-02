@@ -4,7 +4,7 @@
 
 ### LangSmith Metrics Dashboard
 
-The [dashboard workflow](../../.github/workflows/maint-80-langsmith-metrics-dashboard.yml)
+The [Maint 80 LangSmith Metrics Dashboard workflow](../../.github/workflows/maint-80-langsmith-metrics-dashboard.yml)
 runs Mondays at 09:00 UTC. It reports trace coverage and operation counts overall
 and by operation type, plus conformance for registered fleet evidence.
 
@@ -21,16 +21,16 @@ and by operation type, plus conformance for registered fleet evidence.
 
 ```bash
 # Last 7 days (default)
-gh workflow run "LangSmith Metrics Dashboard" --repo stranske/Workflows
+gh workflow run maint-80-langsmith-metrics-dashboard.yml --repo stranske/Workflows
 
 # Last 30 days with issue
-gh workflow run "LangSmith Metrics Dashboard" \
+gh workflow run maint-80-langsmith-metrics-dashboard.yml \
   --repo stranske/Workflows \
   -f days_back=30 \
   -f create_issue=true
 
 # Last 14 days, artifact only (no issue)
-gh workflow run "LangSmith Metrics Dashboard" \
+gh workflow run maint-80-langsmith-metrics-dashboard.yml \
   --repo stranske/Workflows \
   -f days_back=14 \
   -f create_issue=false
