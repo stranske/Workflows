@@ -5,8 +5,8 @@
 ### LangSmith Metrics Dashboard
 
 The [dashboard workflow](../../.github/workflows/maint-80-langsmith-metrics-dashboard.yml)
-runs Mondays at 09:00 UTC. It reports trace coverage and operation counts overall,
-by operation type and by Auto-Pilot step.
+runs Mondays at 09:00 UTC. It reports trace coverage and operation counts overall
+and by operation type, plus conformance for registered fleet evidence.
 
 #### Where to View
 

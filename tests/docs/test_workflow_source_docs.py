@@ -26,6 +26,21 @@ ACTIVE_VERIFIER_DOCS = (
 )
 
 
+def test_catalog_lists_project_starters_with_their_actions_names() -> None:
+    catalog = WORKFLOWS_DOC.read_text(encoding="utf-8")
+    section = catalog.partition("\n### Project-owned starters\n")[2].partition("\n## ")[0]
+    documented = Counter(
+        re.findall(r"^\| ([^|]+?) \| \[.*?\]\(\.\./\.\./(templates/[^)]+)\)", section, re.M)
+    )
+    expected = Counter()
+    for folder in (Path("templates"), Path("templates/workflow-templates")):
+        for path in folder.glob("*.y*ml"):
+            definition = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if isinstance(definition, dict) and "jobs" in definition:
+                expected[(definition["name"], path.as_posix())] += 1
+    assert documented == expected
+
+
 def test_gate_job_map_lists_every_workflow_job_once() -> None:
     gate = yaml.safe_load((WORKFLOWS_DIR / "pr-00-gate.yml").read_text(encoding="utf-8"))
     catalog = WORKFLOWS_DOC.read_text(encoding="utf-8")

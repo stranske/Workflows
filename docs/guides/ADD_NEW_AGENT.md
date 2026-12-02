@@ -1,8 +1,9 @@
 # Adding a New Coding Agent to Workflows
 
 This guide is the complete checklist for bringing a new coding agent (another LLM CLI) into the
-Workflows pipeline so it participates in keepalive, autofix, the belt, issue intake and the
-consumer repositories on the same footing as Codex and Claude. It was rewritten after Cursor and
+Workflows pipeline so it participates in keepalive, autofix, issue intake and the
+consumer repositories on the same footing as Codex and Claude. The
+[shared opener](../ops/LOCAL_LANES.md#lanes-overview) owns issue admission and starts. It was rewritten after Cursor and
 Muse were added in October 2026, because the earlier version described the happy path and omitted
 the places where those two integrations actually broke.
 
@@ -103,9 +104,9 @@ secret present and the CLI starts. Wiring check alone does not pass this stage.
   and issue-intake invitation. Keep it **off** until an authenticated issue-intake canary has
   reached the agent's real runner; keepalive execution alone does not qualify it.
 - `capacity` (window and limit) so rotation has a signal.
-- `capabilities`: `pr_keepalive`, `pr_autofix`, `belt`, `verifier_checkbox`. Set a capability to
-  `true` only when the matching wiring in Stage 4 exists; `tests/workflows/test_belt_agent_registry.py`
-  and the autofix parity test enforce this for belt and autofix.
+- For live routing, enable `pr_keepalive`, `pr_autofix` or `verifier_checkbox` only when the
+  corresponding Stage 4 wiring exists. Existing registry entries retain the `belt` flag for
+  legacy compatibility and its retained tests. The retired Belt has no onboarding step.
 - Optional `keepalive_worker_job` / `keepalive_worker_step` if the routed job and step names differ
   from `Keepalive next task (Agent)` and `Run Agent`.
 
@@ -175,10 +176,9 @@ Cursor and Muse have one. Use this table as the checklist; each row names a real
 | Runner provider set | `scripts/runner_lib/core.py` | add the key to `PROVIDERS` and, if it takes prompts, `PROMPT_PROVIDERS`. **Consumers run their own copy** (Stage 5) |
 | Artifact filtering | `scripts/stage_agent_changes.py` | the agent's root output filename patterns |
 | Durability attribution | `scripts/export_keepalive_durability.py` | `KNOWN_AGENT_LABELS` |
-| Labels | `.github/labels-core.yml`, `scripts/cleanup_labels.py`, `docs/LABELS.md` | `agent:<key>`, `runner:<key>`, `from:<key>` (quote descriptions that contain a colon) |
+| Labels | `.github/labels-core.yml`, `scripts/cleanup_labels.py`, `docs/LABELS.md` | `agent:<key>` and `from:<key>` (quote descriptions that contain a colon) |
 | Health | `.github/workflows/health-<id>-<agent>-auth-check.yml` | presence check that names a missing secret and never echoes it; no billable call |
-| Belt | registry `belt: true` only | the belt is registry-driven; the round runs in the keepalive `run-<agent>` job. **It requires** `scripts/ledger_validate.py` and `scripts/belt_ledger_completion.py` in the consumer, or every belt PR fails the required `summary` check |
-| Issue intake | registry `preflight.enabled` | only after an authenticated issue-intake canary; intake routes by the issue's `agent:<key>` label regardless |
+| Issue intake and starts | [Issue intake](../../.github/workflows/agents-63-issue-intake.yml) and [shared opener](../ops/LOCAL_LANES.md#lanes-overview) | Verify the issue's registry-backed routing label and opener admission. Enable registry `preflight.enabled` only after an authenticated issue-intake canary reaches the runner. |
 | Verifier | registry `verifier_checkbox` | leave `false` unless the agent is a qualified verification judge |
 
 Known by-design exclusions (do not "fix" these when comparing against Codex and Claude):
@@ -201,39 +201,27 @@ or unreadable export holds nothing.
 
 ## Stage 5 — Deliver to consumer repositories
 
-The template sync (Maint 68/71) delivers template changes only after its canary-promotion gate
-passes, and it has been stalled for stretches. Plan for **owner-directed direct delivery**: one pull
-request per consumer repository, never a force-push.
+The [managed delivery path](../ci/WORKFLOW_SYSTEM.md#distribution-and-drift) starts from merged
+Workflows source. The [sync manifest](../../.github/sync-manifest.yml) supplies the receiving
+payload. [Maint 68](../../.github/workflows/maint-68-sync-consumer-repos.yml) prepares the signed
+plan and candidate PRs. [Maint 71](../../.github/workflows/maint-71-merge-sync-prs.yml) validates
+the canary, seals the receiving heads, validates checks and owns the sync merge.
 
-What reaches consumers, and in what form:
+Consumer copies include template workflow, registry, script and documentation files, plus
+manifest-selected root scripts such as `scripts/runner_lib/` and their declared dependencies.
+A change to `scripts/runner_lib/core.py` reaches consumers through this delivery. Until the
+new provider arrives, `should-dispatch` can report an invalid provider choice.
 
-- **Template files** (`templates/consumer-repo/...`): workflows, registry, scripts, docs.
-- **Root-sourced scripts** listed in `.github/sync-manifest.yml` (for example `scripts/runner_lib/`,
-  `scripts/ledger_validate.py`). Consumers run their **own copy** of these. A change to
-  `scripts/runner_lib/core.py` (for example adding a provider) changes nothing in a consumer until it
-  is delivered. The symptom of forgetting is `should-dispatch: error: argument --provider: invalid
-  choice`.
-- **Everything such a script imports.** `ledger_validate.py` imports `belt_ledger_completion.py`;
-  delivering only the first changed the failure rather than fixing it.
-
-Procedure:
-
-1. List the files, and for each consumer confirm the consumer's copy is **byte-identical to an
-   earlier Workflows version** before overwriting it (drift-safe). Skip and report divergent copies.
-2. Open one ready (non-draft) pull request per consumer containing only those files, with the
-   `workflow-source` declaration the repository requires.
-3. Read the **full diff of what you deliver**, not just your own line. Delivering the current
-   template also delivers whatever else it carries (Cursor intake enablement rode along with a Muse
-   registry change and was rightly questioned in review).
-4. Merge when the required checks pass. Expect: branch protection that requires conversation
-   resolution (answer each thread with an honest disposition and resolve it; do not assert a finding
-   is valid or invalid without checking), a merge guard in some repositories with a review floor,
-   and branches that fall behind and must be updated.
-5. If a regenerated artifact depends on the manifest (the Renovate ownership preset), regenerate it
-   in the same change and check that the **commit** contains it. A sparse checkout can silently
-   skip `git add` for paths outside its definition.
-6. **Verify by reading each consumer's `main`**, not the pull request status: the files exist, the
-   registry entry has the capability, and the secrets exist (`gh secret list`).
+1. Review the selected receiving payload and any repo-specific exceptions using the
+   [consumer maintenance guide](../ops/CONSUMER_REPO_MAINTENANCE.md#delivery-scope-and-production-checks).
+   Include regenerated manifest-dependent files, such as the Renovate ownership preset, in
+   the reviewed source commit.
+2. Use the normal Maint 68 candidate and promotion path with Maint 71 reconciliation.
+   Check the complete signed plan and canary evidence before promotion. Review the whole
+   receiving diff, including changes already present in the source template.
+3. After Maint 71 reports delivery, read each approved receiving default for those files and
+   the expected registry capability. Verify secret presence with `gh secret list` where the
+   onboarding canary needs it.
 
 Add every new script a consumer workflow runs, and everything it imports, to the sync manifest.
 `tests/workflows/test_consumer_template_script_refs_synced.py` fails if a consumer workflow runs or
@@ -247,8 +235,8 @@ Adding an agent changes tables that tests pin on purpose. Expect to edit:
 - `tests/workflows/test_artifact_retention.py` (artifact names and retention)
 - `tests/workflows/test_no_untrusted_interpolation.py` (reviewed interpolations)
 - `tests/workflows/test_agents_guard_registry_enabled.py` (the exact list of enabled agents)
-- `tests/workflows/test_belt_agent_registry.py` and `test_muse_runner_routing.py`-style routing
-  tests (every capability the registry claims has a matching job)
+- `tests/workflows/test_muse_runner_routing.py`-style routing tests for the new agent's live
+  capabilities and matching jobs
 - `tests/docs/test_workflow_source_docs.py` (routing doc covers every enabled agent)
 - `tests/scripts/test_sync_manifest_compiler.py` (manifest entry count) and
   `tests/scripts/test_generate_consumer_renovate_ownership.py` (regenerate the preset)
@@ -280,7 +268,7 @@ the pass number before you start.
 | --- | --- | --- |
 | Keepalive | PR labelled `agent:<key>`, `agents:keepalive`, `agents:max-runs:1`, tasks in its source issue | A commit by the agent adding the requested files; the loop reports `Agent: <Name>` |
 | Autofix | A PR with a deliberately failing test | The agent's autofix job runs and pushes a fix |
-| Issue intake | Issue labelled `agent:<key>` | The intake reaches the agent's real runner and produces a commit |
+| Issue start | An eligible issue with the registry routing label and the shared opener's admission inputs | The opener starts the chosen runner and the runner produces a commit |
 
 Run the canary first on Workflows itself, where the secrets and a working PAT already exist, then in
 one consumer repository. Read the run logs for the agent job's exit code and push step rather than
@@ -288,8 +276,8 @@ trusting a green check. Record the commit SHA and the commit author.
 
 ## Stage 9 — Rollout, monitoring and the parity review
 
-- Provision secrets to every consumer, then monitor the first rounds (loop summaries, guard,
-  belt logs) for authentication and prompt issues.
+- Provision secrets to every participating consumer, then inspect its first loop summaries,
+  protected-label guard and shared opener receipts for authentication or prompt issues.
 - Repeat the **parity review** whenever an agent is added or its capabilities change. A mechanical
   starting point (list operational files that name Codex or Claude but not the new agent):
 
@@ -307,6 +295,9 @@ trusting a green check. Record the commit SHA and the commit author.
   updated together.
 
 ## Parity matrix (as of 2026-10-17)
+
+This snapshot predates the Belt retirement. Its Belt row records past canaries and
+production evidence.
 
 Evidence class in parentheses: **P** production use, **R** real trial, **W** wiring/fixture only,
 **—** absent, **n/a** by design.
