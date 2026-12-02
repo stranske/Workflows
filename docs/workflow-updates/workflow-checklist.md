@@ -1,7 +1,6 @@
 # Workflow Review Checklist
 
-The Agents 71–73 and Auto-Pilot entries below describe retired workflows. The old verifier-to-Auto-Pilot dispatch was also retired. [Shared lane procedures](../ops/LOCAL_LANES.md#lanes-overview) describe current operations.
-This checklist will track optimization, consolidation, or archival work for every workflow under `.github/workflows`. Mark each workflow as you finish reviewing it and capture notes on required changes.
+This is the earlier optimization checklist. Its filenames, checkboxes and notes describe the workflows reviewed at the time. For the current roster and purpose of each workflow, use the [catalog](../ci/WORKFLOWS.md). The [grouped workflow decisions](../reports/workflow-decisions.md) record what was kept, consolidated or retired, and the [dependency map](../ci/WORKFLOW_SYSTEM.md#topology-at-a-glance) shows who now owns each handoff.
 
 | Review | Workflow | Notes |
 | --- | --- | --- |

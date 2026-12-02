@@ -1,6 +1,6 @@
 # Maintenance Workflow Review — 2026-02-22
 
-This log mirrors the health-workflow audit but targets the `maint-*` workflows. Each entry captures the current trigger model, purpose, optimizations, and any follow-up actions so we can track progress while iterating on the maintenance suite.
+This log records triggers, purposes and follow-ups observed in the February 22, 2026 review. Use the [workflow catalog](../ci/WORKFLOWS.md) for current filenames and behavior and the [decision index](../reports/workflow-decisions.md) for later dispositions.
 
 ## Workflow Notes
 

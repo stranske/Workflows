@@ -27,34 +27,25 @@ keepalive, and the closer lane. See the "Agent Pipeline" section of the top-leve
 [`README.md`](../README.md).
 
 ### Keepalive
-The iterative loop that nudges an agent through small, verifiable increments on
-a single PR until every acceptance criterion is checked complete. It injects the
-PR's Scope/Tasks/Acceptance Criteria into the agent prompt, dispatches the
-matching agent runner, watches for the PR head SHA to advance, and repeats.
-Enabled by the `agents:keepalive` label on a PR (alongside a concrete `agent:*`
-label). The canonical contract is
-[`keepalive/GoalsAndPlumbing.md`](keepalive/GoalsAndPlumbing.md); the
-implementation is `agents-keepalive-loop.yml` plus
-`.github/scripts/keepalive_loop.js` and `keepalive_gate.js`.
+
+The hosted loop advances an opted-in PR through its tasks and acceptance criteria.
+It checks PR state, the current head, Gate results and holds before calling a
+registry-selected worker. The worker receives the task appendix. The final job
+records what the worker accomplished. [Keepalive contract](keepalive/GoalsAndPlumbing.md)
 
 ### Event-driven loop
-How keepalive is *normally* driven: it reacts to events rather than polling.
-`agents-keepalive-loop.yml` triggers on `workflow_run` completion of the **Gate**
-workflow, on `pull_request: labeled`, and on manual `workflow_dispatch`. Each
-Gate completion re-evaluates the PR and dispatches the next round if unchecked
-tasks remain. Concurrency is keyed `keepalive-<pr>` with
-`cancel-in-progress: false` so rounds never cancel each other.
+
+A non-push Gate completion, eligible label event or manual dispatch can wake
+Keepalive. When the local writer releases the PR by removing `agents:local-loop`,
+Workflows evaluates it directly. On a consolidated consumer the PR Event Hub
+dispatches Gate Followups. [Workflow dependency map](ci/WORKFLOW_SYSTEM.md#issue-intake-pr-events-and-keepalive)
 
 ### Hourly sweep (keepalive sweep)
-The safety net for the event-driven loop. A round that ends with **zero commits**
-produces no follow-up event, so a silently stalled PR would otherwise never be
-re-evaluated. `agents-keepalive-sweep.yml` runs on a cron (`23 * * * *`, hourly)
-and re-dispatches the existing keepalive loop for every open PR carrying an
-`agent:*` label, so stalls resurface on their own. It makes **no dispatch
-decision of its own** — it only re-runs the loop, whose state-fingerprint makes
-an unchanged PR a near-free no-op. It honors the operator guardrails
-`agents:paused`, `needs-human`, and `agents:max-runs:0` (issue #2267), so a
-paused or human-blocked PR is never re-dispatched by the sweep.
+
+A PR can still have work after a round that produced no new head. The sweep
+selects open, non-draft PRs with `agents:keepalive` and a routing label, checks
+holds and asks the appropriate evaluator to recheck. It can also request the
+reporter to recover a specific incomplete attempt. [Sweep and retry rules](keepalive/GoalsAndPlumbing.md#periodic-re-evaluation-keepalive-sweep)
 
 ### Bootstrap PR
 The initial ready-for-review PR an orchestrator/opener creates for an issue
