@@ -63,6 +63,48 @@
       "type": "object",
       "additionalProperties": true
     },
+    "value": {
+      "type": "number",
+      "description": "Typed numeric value expressed in the dictionary term's canonical unit."
+    },
+    "unit": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Canonical unit label matching the term dictionary entry (e.g. ratio_per_year)."
+    },
+    "as_reported_value": {
+      "type": "number",
+      "description": "Numeric value in the unit as reported in the source document (e.g. 1.75 for 1.75%)."
+    },
+    "as_reported_unit": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unit label as reported in the source document (e.g. percent_per_year)."
+    },
+    "as_of": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$",
+      "description": "Statement effective date as an ISO calendar date (YYYY-MM-DD)."
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Zero-based step index for stepped terms (0, 1, 2, ...); omit for single-step statements."
+    },
+    "step_label": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable label for a stepped tier (e.g. 'Commitment Period', 'thereafter')."
+    },
+    "text_basis": {
+      "type": "string",
+      "enum": [
+        "native",
+        "ocr",
+        "mixed"
+      ],
+      "description": "Whether the extracted text came from native PDF text, OCR, or a mix of both."
+    },
     "change_class": {
       "type": [
         "string",

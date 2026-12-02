@@ -1,0 +1,22 @@
+{
+  "version": "1",
+  "terms": {
+    "fees.management_fee_rate": {
+      "definition": "Annual management fee rate charged on a fund as a decimal fraction per year (0.0175 means 1.75% per year).",
+      "value_type": "number",
+      "canonical_unit": "ratio_per_year",
+      "sign": "non_negative",
+      "entity_types": [
+        "fund"
+      ],
+      "kind": "term_of_agreement",
+      "stepped": true,
+      "aliases": {
+        "Doc-Lineage": "legal.fees.management_rate",
+        "Inv-Man-Intake": "terms.management_fee",
+        "Manager-Mosaic": "fees.management_fee_rate"
+      },
+      "added_for_join": "Doc-Lineage and Inv-Man-Intake to Manager-Mosaic"
+    }
+  }
+}

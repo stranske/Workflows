@@ -23,8 +23,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
+import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path, PurePosixPath
@@ -52,6 +54,7 @@ INGEST_SCHEMA_FILES = {
     "artifact-manifest/v1": "artifact-manifest-v1.schema.json",
     "evidence-object/v1": "evidence-object-v1.schema.json",
     "tracked-variable/v1": "tracked-variable-v1.schema.json",
+    "fact-set/v1": "fact-set-v1.schema.json",
     "capability-bundle/v1": "capability-bundle-v1.schema.json",
     "mosaic-core/v1": "mosaic-core-v1.schema.json",
     "document-mirror/v1": "document-mirror-v1.schema.json",
@@ -88,6 +91,10 @@ UNSAFE_RAW_FIELDS = (
     "document_text",
     "pii",
 )
+
+ENTITY_REF_RE = re.compile(r"^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$")
+DOCUMENT_ID_RE = re.compile(r"^document:([a-f0-9]{64})$")
+ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 
 @dataclass
@@ -153,12 +160,23 @@ def _validator_for_schema(schema_dir: Path, name: str) -> Draft202012Validator:
             schema,
             format_checker=_required_format_checker("date-time", "uri"),
         )
-    if name != "tracked-variable-v1.schema.json":
+    if name not in {"tracked-variable-v1.schema.json", "fact-set-v1.schema.json"}:
         return Draft202012Validator(schema)
+    fact_set = (
+        schema
+        if name == "fact-set-v1.schema.json"
+        else _load_schema(schema_dir, "fact-set-v1.schema.json")
+    )
+    tracked_variable = (
+        schema
+        if name == "tracked-variable-v1.schema.json"
+        else _load_schema(schema_dir, "tracked-variable-v1.schema.json")
+    )
     evidence = _load_schema(schema_dir, "evidence-object-v1.schema.json")
     registry = Registry().with_resources(
         [
-            (schema["$id"], Resource.from_contents(schema)),
+            (fact_set["$id"], Resource.from_contents(fact_set)),
+            (tracked_variable["$id"], Resource.from_contents(tracked_variable)),
             (evidence["$id"], Resource.from_contents(evidence)),
         ]
     )
@@ -237,6 +255,210 @@ def validate_tracked_variables(*, paths: list[Path], schema_dir: Path) -> Report
             report.fail(err.message, "/".join(str(p) for p in err.absolute_path))
         if isinstance(document, dict):
             _check_document_page(document.get("evidence"), report, "evidence/")
+    return report
+
+
+def validate_fact_sets(
+    *,
+    paths: list[Path],
+    schema_dir: Path,
+    dictionary_path: Path,
+) -> Report:
+    """Validate one or more fact-set/v1 JSON files against schema and term dictionary."""
+    report = Report(repo="fact-set/v1")
+    try:
+        dictionary = _load_json(dictionary_path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        report.fail(f"cannot load term dictionary {dictionary_path}: {exc}", str(dictionary_path))
+        return report
+    if (
+        not isinstance(dictionary, dict)
+        or not isinstance(dictionary.get("version"), str)
+        or not dictionary["version"]
+        or not isinstance(dictionary.get("terms"), dict)
+    ):
+        report.fail(
+            "term dictionary must be an object with non-empty 'version' and 'terms' mapping",
+            str(dictionary_path),
+        )
+        return report
+
+    dict_version = dictionary["version"]
+    terms = dictionary["terms"]
+    container_validator = _validator_for_schema(schema_dir, "fact-set-v1.schema.json")
+
+    for path in paths:
+        try:
+            document = _load_json(path)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            report.fail(f"cannot load fact set {path}: {exc}", str(path))
+            continue
+
+        if isinstance(document, list):
+            report.fail(
+                "fact-set/v1 requires a container object, not a bare JSON array",
+                f"{path}:/",
+            )
+            continue
+
+        for err in sorted(
+            container_validator.iter_errors(document),
+            key=lambda e: list(e.absolute_path),
+        ):
+            pointer = "/".join(str(p) for p in err.absolute_path)
+            report.fail(err.message, f"{path}:/{pointer}")
+
+        if not isinstance(document, dict):
+            continue
+
+        if document.get("dictionary_version") != dict_version:
+            report.fail(
+                f"dictionary_version {document.get('dictionary_version')!r} does not match "
+                f"dictionary version {dict_version!r}",
+                f"{path}:/dictionary_version",
+            )
+
+        facts = document.get("facts")
+        if not isinstance(facts, list):
+            continue
+
+        seen_variable_ids: set[str] = set()
+        step_groups: dict[tuple[str, str, str], list[tuple[int, Any]]] = defaultdict(list)
+
+        for idx, fact in enumerate(facts):
+            fact_prefix = f"{path}:/facts/{idx}/"
+            if not isinstance(fact, dict):
+                continue
+
+            _check_document_page(fact.get("evidence"), report, f"{fact_prefix}evidence/")
+
+            ontology_key = fact.get("ontology_key")
+            term = terms.get(ontology_key) if isinstance(ontology_key, str) else None
+            if term is None:
+                report.fail(
+                    f"unknown ontology_key {ontology_key!r} is not defined in dictionary",
+                    f"{fact_prefix}ontology_key",
+                )
+            elif isinstance(term, dict):
+                canonical_unit = term.get("canonical_unit")
+                if canonical_unit is not None and fact.get("unit") != canonical_unit:
+                    report.fail(
+                        f"unit {fact.get('unit')!r} does not match canonical_unit "
+                        f"{canonical_unit!r} for {ontology_key!r}",
+                        f"{fact_prefix}unit",
+                    )
+
+            value = fact.get("value")
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+            ):
+                report.fail(
+                    "value must be a finite number (not string or bool)",
+                    f"{fact_prefix}value",
+                )
+
+            as_of = fact.get("as_of")
+            if not isinstance(as_of, str) or not ISO_DATE_RE.fullmatch(as_of):
+                report.fail(
+                    "as_of must be a valid ISO calendar date (YYYY-MM-DD)",
+                    f"{fact_prefix}as_of",
+                )
+            else:
+                try:
+                    if date.fromisoformat(as_of).isoformat() != as_of:
+                        raise ValueError("non-canonical date")
+                except ValueError:
+                    report.fail(
+                        f"as_of {as_of!r} is not a valid ISO calendar date (YYYY-MM-DD)",
+                        f"{fact_prefix}as_of",
+                    )
+
+            entity_ref = fact.get("entity_ref")
+            if not isinstance(entity_ref, str) or not ENTITY_REF_RE.fullmatch(entity_ref):
+                report.fail(
+                    "entity_ref must match ^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$",
+                    f"{fact_prefix}entity_ref",
+                )
+
+            document_id = fact.get("document_id")
+            doc_match = (
+                DOCUMENT_ID_RE.fullmatch(document_id) if isinstance(document_id, str) else None
+            )
+            if doc_match is None:
+                report.fail(
+                    "document_id must match ^document:[a-f0-9]{64}$",
+                    f"{fact_prefix}document_id",
+                )
+                doc_hash = None
+            else:
+                doc_hash = doc_match.group(1)
+
+            variable_id = fact.get("variable_id")
+            if not isinstance(variable_id, str) or not variable_id:
+                report.fail(
+                    "variable_id must be a non-empty string",
+                    f"{fact_prefix}variable_id",
+                )
+            else:
+                if variable_id in seen_variable_ids:
+                    report.fail(
+                        f"duplicate variable_id {variable_id!r} in fact-set/v1 file",
+                        f"{fact_prefix}variable_id",
+                    )
+                seen_variable_ids.add(variable_id)
+
+            evidence = fact.get("evidence")
+            if isinstance(evidence, dict):
+                if (
+                    isinstance(variable_id, str)
+                    and variable_id
+                    and evidence.get("fact_ref") != variable_id
+                ):
+                    report.fail(
+                        f"evidence.fact_ref {evidence.get('fact_ref')!r} must equal "
+                        f"variable_id {variable_id!r}",
+                        f"{fact_prefix}evidence/fact_ref",
+                    )
+                if doc_hash is not None and evidence.get("source_id") != doc_hash:
+                    report.fail(
+                        f"evidence.source_id {evidence.get('source_id')!r} must equal "
+                        f"document_id hash {doc_hash!r}",
+                        f"{fact_prefix}evidence/source_id",
+                    )
+
+            if (
+                isinstance(entity_ref, str)
+                and isinstance(ontology_key, str)
+                and isinstance(document_id, str)
+            ):
+                step_val = fact.get("step") if "step" in fact else None
+                step_groups[(entity_ref, ontology_key, document_id)].append((idx, step_val))
+
+        for (entity_ref, ontology_key, document_id), members in step_groups.items():
+            if all(step_val is None for _, step_val in members):
+                continue
+            steps: list[int] = []
+            valid_steps = True
+            for idx, step_val in members:
+                if isinstance(step_val, int) and not isinstance(step_val, bool) and step_val >= 0:
+                    steps.append(step_val)
+                else:
+                    valid_steps = False
+                    report.fail(
+                        f"stepped group ({entity_ref}, {ontology_key}, {document_id}) "
+                        "requires every member to carry a non-negative integer step",
+                        f"{path}:/facts/{idx}/step",
+                    )
+            if valid_steps and sorted(steps) != list(range(len(members))):
+                report.fail(
+                    f"stepped group ({entity_ref}, {ontology_key}, {document_id}) "
+                    f"must have contiguous steps 0..{len(members) - 1} without gaps or duplicates "
+                    f"(got {sorted(steps)})",
+                    f"{path}:/facts/{members[0][0]}/step",
+                )
+
     return report
 
 
@@ -325,6 +547,10 @@ def _validate_consumer(
                 _check_document_page(document, report)
             elif token == "tracked-variable/v1" and isinstance(document, dict):
                 _check_document_page(document.get("evidence"), report, "evidence/")
+            elif token == "fact-set/v1" and isinstance(document, dict):
+                for idx, fact in enumerate(document.get("facts", [])):
+                    if isinstance(fact, dict):
+                        _check_document_page(fact.get("evidence"), report, f"facts/{idx}/evidence/")
             return report
         per_schema_errors[token] = errs
 
@@ -627,6 +853,16 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=Path(__file__).resolve().parents[1] / "docs" / "contracts" / "schemas",
     )
+    parser.add_argument(
+        "--dictionary",
+        type=Path,
+        default=Path(__file__).resolve().parents[1]
+        / "docs"
+        / "contracts"
+        / "dictionary"
+        / "terms.json",
+        help="Path to the shared term dictionary JSON used by --fact-set.",
+    )
     parser.add_argument("--repo")
     parser.add_argument("--warn-only", action="store_true")
     parser.add_argument("--report-json", type=Path, default=None)
@@ -656,6 +892,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Validate one or more tracked-variable/v1 JSON files against the schema.",
     )
     parser.add_argument(
+        "--fact-set",
+        type=Path,
+        nargs="+",
+        default=None,
+        help="Validate one or more fact-set/v1 JSON files against the schema and term dictionary.",
+    )
+    parser.add_argument(
         "--mirror-manifest",
         type=Path,
         nargs="+",
@@ -667,13 +910,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.require_bundled_fixtures and not args.self_smoke:
         parser.error("--require-bundled-fixtures requires --self-smoke")
 
-    modes = [args.self_smoke, args.evidence_objects, args.tracked_variables, args.mirror_manifest]
+    modes = [
+        args.self_smoke,
+        args.evidence_objects,
+        args.tracked_variables,
+        args.fact_set,
+        args.mirror_manifest,
+    ]
     if sum(bool(mode) for mode in modes) > 1:
         parser.error(
-            "--self-smoke, --evidence-objects, --tracked-variables and --mirror-manifest are mutually exclusive"
+            "--self-smoke, --evidence-objects, --tracked-variables, --fact-set and --mirror-manifest are mutually exclusive"
         )
 
-    standalone_schema_mode = args.evidence_objects or args.tracked_variables or args.mirror_manifest
+    standalone_schema_mode = (
+        args.evidence_objects or args.tracked_variables or args.fact_set or args.mirror_manifest
+    )
 
     # Standalone schema validation does not consult participant routing. Keep
     # that context mandatory for the existing envelope and self-smoke modes.
@@ -699,6 +950,13 @@ def main(argv: list[str] | None = None) -> int:
             schema_dir=args.schema_dir,
         )
         label = "tracked-variable/v1"
+    elif args.fact_set:
+        report = validate_fact_sets(
+            paths=list(args.fact_set),
+            schema_dir=args.schema_dir,
+            dictionary_path=args.dictionary,
+        )
+        label = "fact-set/v1"
     elif args.mirror_manifest:
         report = validate_mirror_manifests(
             paths=list(args.mirror_manifest),
@@ -710,7 +968,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if report is not None:
         path_count = len(
-            args.evidence_objects or args.tracked_variables or args.mirror_manifest or []
+            args.evidence_objects
+            or args.tracked_variables
+            or args.fact_set
+            or args.mirror_manifest
+            or []
         )
         if report.conformant:
             print(f"{label}: {path_count} file(s) conform to schema")
@@ -746,7 +1008,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.run_json is None:
         print(
-            "ERROR: run_json path is required unless exactly one of --evidence-objects, --tracked-variables or --mirror-manifest is set",
+            "ERROR: run_json path is required unless exactly one of --evidence-objects, --tracked-variables, --fact-set or --mirror-manifest is set",
             file=sys.stderr,
         )
         return 2
