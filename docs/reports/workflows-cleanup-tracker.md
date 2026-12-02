@@ -1,11 +1,32 @@
 # Workflows cleanup tracker
 
-**Original cleanup baseline.** The checklist reached 26 of 28 checks on 2026-11-19 23:46 UTC. The cleanup was checked on [Workflows main at `b87aea52be03`](https://github.com/stranske/Workflows/commit/b87aea52be0313cfabb0badef4e4ef177c67857e). Both remaining items received qualified operational dispositions on November 27. The [latest whole-repository checkpoint](#current-structure-review) follows.
+**Original cleanup baseline.** The checklist reached 26 of 28 checks on 2026-11-19 23:46 UTC. The cleanup was checked on [Workflows main at `b87aea52be03`](https://github.com/stranske/Workflows/commit/b87aea52be0313cfabb0badef4e4ef177c67857e). Maint 84 moved from a qualified replay to a real cleanup PR awaiting reviewed delivery on November 30. The dependency-lock correction remains replay-qualified. The [latest whole-repository checkpoint](#current-structure-review) follows.
 
 
 The earlier dated headings link to their original sections on GitHub. For offline use, run `gzip -dc docs/archive/audits/workflows-cleanup-tracker-2026-11-23.md.gz` from the repository root to read the [complete November 23 snapshot](../archive/audits/workflows-cleanup-tracker-2026-11-23.md.gz). The decompressed snapshot's SHA-256 is `97c309057d21705f9e122f5c161066715d19975d81c3183fca87a8c7fea804f3`.
 
 ## Current structure review
+
+### December 2 · Matched weekly measurement and remaining delivery
+
+The 17-repository comparison completed two seven-day UTC windows. The baseline ran from November 18 13:48:10 through November 25 13:48:10. The second ran from November 25 14:45:10 through December 2 14:45:10. Both right endpoints are exclusive. The 57-minute rollout gap is outside both windows.
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| Identifiable agent PR merges | 143 | 194 |
+| All PR merges | 572 | 810 |
+| Direct Keepalive loop workflow runs | 762 | 1,511 |
+| Bundled Agents 81 workflow runs | 1,607 | 4,256 |
+
+The same workflow IDs were counted in both periods. All direct loop runs were on Workflows. Agent PR merges rose by 51 and their share of all merges declined from 25.0% to 24.0%. The runner counts measure workflow starts, including skipped or unrelated jobs on the bundled route. The comparison does not establish a migration effect or measure runner time, model usage or cost. [Cutover steps](https://github.com/stranske/Workflows/pull/5163) and [#5162](https://github.com/stranske/Workflows/pull/5162).
+
+All 30 paths placed by [#5568](https://github.com/stranske/Workflows/pull/5568) are present at the observed default. The affected leaves sit outside the consumer delivery plan. On the same Workflows source and Template input, both digest entry points returned the same 383-path result. All 834 named Node cases matched before the move, at the move and on the current default. [#5572](https://github.com/stranske/Workflows/pull/5572) repaired the model-registry test caller's stale path. The issue 3743 validation capture still names the old standalone completeness path and exits 2. Its current hosted Health callers resolve. A full operator recovery replay awaits the original evidence bundle.
+
+Stage 4 remains at 1,537/1,540 files and 169/177 folders. The CI Autofix worker skipped on 1,939 of 1,942 scoped runs. The three successful uploads came from one ordinary Renovate PR, with the resident emitter present on the same exact head. The standalone Autofix result, optional token export and fallback-only Autofix report still need qualifying hosted evidence. [Integration PR #70](https://github.com/stranske/Workflows-Integration-Tests/pull/70) and [native report job](https://github.com/stranske/Workflows-Integration-Tests/actions/runs/46815553365/job/143236329363).
+
+The original delivery checklist remains at 26 of 28 production passes. Scheduled Maint 84 deleted two eligible stubs on its branch and opened #5616. The receiving default still has both. Exact-head replay confirmed that deleting the final two stubs also requires removing the stale `agents/` row from the directory index. Dependency-lock publication retains its qualified disposition. #5612's native regeneration found the lock current and #5618 only changes the generated lockfile. [Prune run](https://github.com/stranske/Workflows/actions/runs/46379899887/job/141716240687) · [Review finding](https://github.com/stranske/Workflows/pull/5616#discussion_r4736458977) · [Lock regeneration](https://github.com/stranske/Workflows/actions/runs/46363933738/job/141665116820).
+
+The register covers 525 paths added after the frozen inventory. The 198 original workflow decisions remain separate from 121 active GitHub registrations on this read. The two IDs GitHub stopped listing belonged to old root-source paths. The separately installed consumer event hub retains its original placement.
 
 ### December 1 · Monthly workflow audit (#5627)
 
