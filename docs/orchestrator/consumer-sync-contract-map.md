@@ -60,8 +60,16 @@ python -m pytest tests/workflows/test_sync_manifest_delivery.py -v
 | Registered repos | `REGISTERED_CONSUMER_REPOS` env var defines target repos | Repos not in list do NOT receive sync | `grep -A 15 "REGISTERED_CONSUMER_REPOS:" .github/workflows/maint-68-sync-consumer-repos.yml` |
 | Hash comparison | Template hash compared before creating PRs | Unnecessary PRs created when no changes | `grep -n "template_hash" .github/workflows/maint-68-sync-consumer-repos.yml` |
 | Create-only handling | Files with `sync_mode: create_only` seed missing targets and preserve existing targets unless the repository is in the entry's `overwrite_repos` | Existing consumer-owned files overwritten | `grep -n "sync_mode" .github/workflows/maint-68-sync-consumer-repos.yml` |
-| Custom repo skips | The manifest's per-entry `skip_repos` excludes the listed repositories from delivery of that target | An explicitly excluded repository receives the file | `yq '.workflows[] | select(.source == ".github/workflows/pr-00-gate.yml") | .skip_repos' .github/sync-manifest.yml` |
+| Custom repo skips | The manifest's per-entry `skip_repos` excludes the listed repositories from delivery of that target | An explicitly excluded repository receives the file | [Gate exclusions command](#gate-exclusions) |
 | Runtime fetched exclusion | `runtime_fetched` section MUST NOT be processed | Files double-delivered via both copy and runtime | `grep -c "runtime_fetched" .github/workflows/maint-68-sync-consumer-repos.yml` (should be 0) |
+
+#### Gate exclusions
+
+Run this from the repository root to list the receiver exceptions for the Gate workflow.
+
+```bash
+yq '.workflows[] | select(.source == ".github/workflows/pr-00-gate.yml") | .skip_repos' .github/sync-manifest.yml
+```
 
 Maint 68 loads tracker state from the frozen delivery checkout. Its CommonJS
 import resolves both the older directory index and the current sibling
@@ -143,7 +151,7 @@ grep "validate_template_completeness" .github/workflows/health-70-validate-sync-
 
 | Aspect | Expected Behavior | Failure Signal | Validation Command |
 |--------|-------------------|----------------|---------------------|
-| Triggers | Compares on its daily schedule, after a successful scheduled Merge Sync PRs pass on `main`, or on manual dispatch | An eligible event produces no comparison | `grep -A 16 '^on:' .github/workflows/health-68-consumer-sync-drift.yml` |
+| Triggers | Compares on its daily schedule, after a successful scheduled Merge Sync PRs pass on `main`, or on manual dispatch | An eligible event produces no comparison | `yq '{"events": .on, "job_guard": .jobs."check-drift".if}' .github/workflows/health-68-consumer-sync-drift.yml` |
 | Script invocation | Calls `scripts/consumer_sync/check_consumer_sync_drift.py` | Consumer drift not detected | `grep "check_consumer_sync_drift" .github/workflows/health-68-consumer-sync-drift.yml` |
 | Create-only exclusion | Skips actionable drift for `sync_mode: create_only` unless the receiver is in that entry's `overwrite_repos` | Consumer-owned files reported as actionable drift | `python -m pytest tests/scripts/test_check_consumer_sync_drift.py::test_registered_gate_scan_preserves_create_only_and_manifest_exceptions -q` |
 | Artifact upload | Uploads `consumer-sync-drift-report.json` artifact | No artifact for manual inspection | `grep -n "consumer-sync-drift-report" .github/workflows/health-68-consumer-sync-drift.yml` |
@@ -152,7 +160,7 @@ grep "validate_template_completeness" .github/workflows/health-70-validate-sync-
 **Validation**:
 ```bash
 # Check drift detection triggers
-grep -A 16 '^on:' .github/workflows/health-68-consumer-sync-drift.yml
+yq '{"events": .on, "job_guard": .jobs."check-drift".if}' .github/workflows/health-68-consumer-sync-drift.yml
 
 # Verify artifact upload
 grep "upload-artifact" .github/workflows/health-68-consumer-sync-drift.yml

@@ -193,7 +193,9 @@ If any requirement fails, keepalive stays silent—no PR comments. Operators may
   admission. The evaluator also yields to `agents:local-loop` when the
   [local loop owns the PR](../ops/LOCAL_LANES.md). To return it to hosted
   Keepalive, the local writer adds `agents:keepalive` and `autofix`, then removes
-  `agents:local-loop`. In Workflows that removal wakes `evaluate`. In a
+  `agents:local-loop`. Keep an eligible `agent:*` routing label on the Workflows
+  PR. With that label and `agents:keepalive` present, removing local ownership
+  starts the `evaluate` job. In a
   consolidated consumer the PR Event Hub dispatches Gate Followups for an open,
   same-repository PR carrying `agents:keepalive`, with `force_retry=false`.
   The evaluator still checks current ownership, head and duplicate work.

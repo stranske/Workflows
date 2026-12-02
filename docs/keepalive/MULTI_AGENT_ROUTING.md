@@ -67,7 +67,7 @@ For `verify-acceptance` and `fix-verification-gaps`, the evaluator can choose
 a different worker from the implementation agent. An explicit `verifier_agent`
 wins. During automatic selection, the evaluator skips alternatives marked
 `shed` in Orchestrator's current route-weights export, including the usual
-Codex/Claude pairing. A recorded reset ends that hold. A missing reset keeps a
+Codex/Claude pairing. The hold expires when the recorded reset time passes. A missing reset keeps a
 fresh export's hold in effect. If the export is unreadable or stale the
 evaluator warns and proceeds without those holds. If no alternate is available
 it keeps the implementing agent. Read the `evaluate` log to see which case
