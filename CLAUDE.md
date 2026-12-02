@@ -81,7 +81,7 @@ record on GitHub: keepalive, Gate, runner receipts, and Maint 68/71/82 for sync.
 
 ## Workflow PR Checklist
 
-1. Decide whether the change belongs in a reusable workflow, a consumer template, or a consumer repo.
+1. Start with the [repository map](docs/STRUCTURE.md). Choose the owner of the behavior and look for an existing workflow or helper in that family before adding a file. The [architecture](docs/ARCHITECTURE.md) distinguishes a shared reusable workflow from a distributed wrapper and a receiver-owned check.
 2. Update the docs that define the changed contract.
 3. If consumers are affected, update the template files and the sync manifest in the same PR.
 4. For an Actions change, check the [WFv1 naming scheme](docs/WORKFLOW_GUIDE.md#wfv1-naming-scheme) and [dependency map](docs/ci/WORKFLOW_SYSTEM.md#topology-at-a-glance). Trace filename callers, display-name listeners, required check contexts and receiver-specific wrappers. Run `python -m pytest tests/workflows/test_workflow_naming.py tests/docs/test_workflow_source_docs.py`. Update the catalog when an identity or purpose changes and the map when a handoff changes.

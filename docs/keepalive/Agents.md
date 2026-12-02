@@ -18,6 +18,7 @@ Automation agents touching **any** keepalive code path must consult the followin
 
 2. **[`MULTI_AGENT_ROUTING.md`](MULTI_AGENT_ROUTING.md)** — Multi-agent architecture:
    - How `agent:*` labels route to different agent workflows
+   - [Verifier selection](MULTI_AGENT_ROUTING.md#who-verifies-an-open-pr) for an open PR, including capacity holds and fallback
    - Task appendix injection into prompts
    - Adding support for new agents (Claude, Gemini, etc.)
    - Why explicit task injection matters

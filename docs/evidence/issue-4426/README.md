@@ -32,6 +32,8 @@ the manifest entry does not override `source_tree`, so the file that was read is
 `templates/consumer-repo/docs/AGENT_ISSUE_FORMAT.md` (SHA-256 `77aa6980fa432c5f5f69a2d7999bcd76e2f9e6e79f987902ddfc212f26df107c`).
 `docs/AGENT_ISSUE_FORMAT.md` is absent at the repository root.
 
+The [recorded revision](https://github.com/stranske/Workflows/blob/4daaa08a9ea858c2f6b18d76dd2fd1ee1c41dfd3/templates/consumer-repo/docs/AGENT_ISSUE_FORMAT.md) reproduces that digest. In the [contract record](contract-3998.json), `retrieved_sha256` identifies the original evidence and `sha256` identifies the current managed template. The contract test checks that the current template still contains each binding quote.
+
 Binding quotes from that file:
 
 - `### 1. Tasks must name a real, verified file / function / path`

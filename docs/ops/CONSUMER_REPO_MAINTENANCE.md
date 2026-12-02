@@ -242,7 +242,7 @@ all existing required tests, coverage policy and exact-head seal checks.
 
 ### Finding relevance evidence
 
-`sync_pr_merge_contract.js::evaluateSyncFindingDispositions` is the shared
+`evaluateSyncFindingDispositions` in [the sync PR merge contract](../../.github/scripts/consumer_sync/sync_pr_merge_contract.js) is the shared
 pre-seal, final-merge and canary relevance contract. Its four dispositions are
 `shared-source`, `sync-caused`, `unrelated`, and `unknown`. Only `unrelated` is
 nonblocking at this layer. A consumer-owned path can still be a sync-caused
@@ -1752,9 +1752,10 @@ merged candidate and promote stale content. If no open candidate, current
 no-change evidence, or same-plan merged candidate exists, the evidence pass
 fails closed. The remediation is to rerun Maint 68 for the intended immutable
 full plan or source range, never to reuse an older evidence artifact. These
-rules are enforced by `sync_run_contract.js`, `maint71_merge_sync_prs.js`, and
-`sync_pr_merge_contract.js`, with the workflow carrying the immutable fields
-between those boundaries.
+rules are enforced by [the sync run contract](../../.github/scripts/consumer_sync/sync_run_contract.js),
+[the Maint 71 merge helper](../../.github/scripts/consumer_sync/maint71_merge_sync_prs.js)
+and [the sync PR merge contract](../../.github/scripts/consumer_sync/sync_pr_merge_contract.js).
+The workflow carries the immutable fields between those boundaries.
 
 The promotion evidence builder requires a nonempty string `plan_id` and immutable
 `source_commit` on every canary row, with matching plan, scope, range, green

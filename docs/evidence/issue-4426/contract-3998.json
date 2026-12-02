@@ -17,7 +17,9 @@
     "resolved_path": "templates/consumer-repo/docs/AGENT_ISSUE_FORMAT.md",
     "root_path_present": false,
     "resolution": "The docs sync section defaults to the template source tree (scripts/sync_manifest_compiler.py TEMPLATE_SOURCE_SECTIONS). The manifest entry for docs/AGENT_ISSUE_FORMAT.md does not set source_tree, so the cited path resolves to templates/consumer-repo/docs/AGENT_ISSUE_FORMAT.md. docs/AGENT_ISSUE_FORMAT.md is absent at the repository root.",
-    "sha256": "77aa6980fa432c5f5f69a2d7999bcd76e2f9e6e79f987902ddfc212f26df107c",
+    "retrieved_revision": "4daaa08a9ea858c2f6b18d76dd2fd1ee1c41dfd3",
+    "retrieved_sha256": "77aa6980fa432c5f5f69a2d7999bcd76e2f9e6e79f987902ddfc212f26df107c",
+    "sha256": "ffaa1fcd0e51bd923a8da10278dfadaa3824c2358b1670a1bea5b51e8d38c558",
     "binding_quotes": [
       "### 1. Tasks must name a real, verified file / function / path",
       "### 2. Acceptance Criteria must include at least one named, observable test gate",

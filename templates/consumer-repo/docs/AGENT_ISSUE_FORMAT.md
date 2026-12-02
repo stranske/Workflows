@@ -134,7 +134,7 @@ and route to deeper review rather than fabricating.
 |---|---|
 | ❌ **Bad** | `- [ ] Fix the verifier so it handles the worst-case policy correctly` |
 | ❌ **Bad** | `- [ ] Improve CI coverage for the langchain scripts` |
-| ✅ **Good** | `- [ ] In .github/workflows/selftest-ci.yml, replace the single Python run step (line 77, currently python -m pytest tests/workflows/ -v) with an explicit file list that also runs tests/test_verdict_policy.py and tests/scripts/test_pr_verifier_compare.py` |
+| ✅ **Good** | `- [ ] In .github/workflows/selftest-ci.yml, add tests/langchain/test_verdict_policy.py and tests/scripts/pr_verifier/test_pr_verifier_compare.py to the Python run step's explicit file list` |
 | ✅ **Good** | `- [ ] Add pydantic to the pip install line at selftest-ci.yml:73 so scripts/langchain/structured_output.py:8 (from pydantic import BaseModel) resolves under the slim selftest env` |
 
 Rule of thumb: a reviewer who has never seen the repo should be able to open the
@@ -149,7 +149,7 @@ behavior** — not a restatement of the task and not a subjective adjective.
 A qualifying criterion names one of:
 
 - a specific test path / test id (e.g.
-  `tests/test_verdict_policy.py::test_select_verdict_worst_policy`), **or**
+  `tests/langchain/test_verdict_policy.py::test_select_verdict_worst_case_policy`), **or**
 - a specific runnable command written in normal Acceptance Criteria prose (not
   inside a Markdown fenced code block) and its expected observable result (e.g.
   `gh workflow run selftest-ci.yml` → the run log shows a non-zero collected
@@ -287,6 +287,9 @@ request).
 
 ### Worked Example A — CI / contract-test gap (test-shaped)
 
+The workflow snippets and line numbers below illustrate the scenario. The test
+paths point to the current Workflows layout.
+
 ```markdown
 ## Why
 
@@ -295,8 +298,8 @@ run "the repository's own test suite" (`docs/ci/WORKFLOWS.md:215`). But its
 Python leg runs exactly one command — `python -m pytest tests/workflows/ -v`
 (`.github/workflows/selftest-ci.yml:77`). Verified: `pytest tests/workflows/
 --collect-only` returns **0** matches for the load-bearing contract tests
-`test_verdict_policy.py` and `test_pr_verifier_compare.py` — they live at the
-`tests/` root and under `tests/scripts/`, not under `tests/workflows/`. So the
+`tests/langchain/test_verdict_policy.py` and
+`tests/scripts/pr_verifier/test_pr_verifier_compare.py`. So the
 workflow that *names itself* the repo self-test does not cover the contracts it
 exists to protect. This is **latent fragility, not a current break**: I ran the
 targeted contract files and all pass today. Missing behavior: a regression in
@@ -325,8 +328,8 @@ selftest description in `docs/ci/WORKFLOWS.md`.
 
 - [ ] In `.github/workflows/selftest-ci.yml`, replace the single Python run step
   (line 77, currently `python -m pytest tests/workflows/ -v`) with an explicit
-  file list that also runs `tests/test_verdict_policy.py` and the
-  `tests/scripts/test_pr_verifier_*.py` contract files.
+  file list that also runs `tests/langchain/test_verdict_policy.py` and
+  `tests/scripts/pr_verifier/test_pr_verifier_compare.py`.
 - [ ] Add `pydantic` to the `pip install` line at `selftest-ci.yml:73` so
   `scripts/langchain/structured_output.py:8` (`from pydantic import BaseModel`)
   resolves under the slim selftest env.
@@ -345,9 +348,9 @@ selftest description in `docs/ci/WORKFLOWS.md`.
 - [ ] **Deliberate-break gate:** temporarily edit
   `scripts/langchain/verdict_policy.py:12-17` to swap the `VERDICT_SEVERITY`
   ranks of `"concerns": 2` and `"fail": 3`. With this change,
-  `tests/test_verdict_policy.py::test_select_verdict_worst_policy` (asserts
-  `select_verdict(..., policy="worst") == "CONCERNS"`) **must FAIL** in the
-  selftest-ci Python job. Revert the edit after capturing the failure.
+  `tests/langchain/test_verdict_policy.py::test_select_verdict_worst_case_prefers_fail_over_concerns`
+  expects a `FAIL` verdict and must fail when it instead gets `CONCERNS`.
+  Revert the edit after capturing the failure.
 - [ ] The selftest-ci Python job does NOT invoke
   `tests/scripts/test_update_versions_from_pypi.py` (confirm it is absent from
   the run log), so the self-test has no live-PyPI dependency.
@@ -357,7 +360,7 @@ selftest description in `docs/ci/WORKFLOWS.md`.
 - Edit only `.github/workflows/selftest-ci.yml` (the `test-python` job) and one
   bullet in `docs/ci/WORKFLOWS.md:215`.
 - Confirmed-green local reproduction from repo root:
-  `PYTHONPATH=$(pwd) python -m pytest tests/test_verdict_policy.py tests/scripts/test_pr_verifier_compare.py -q` → passes.
+  `PYTHONPATH=$(pwd) python -m pytest tests/langchain/test_verdict_policy.py tests/scripts/pr_verifier/test_pr_verifier_compare.py -q` → passes.
 ```
 
 ### Worked Example B — application behavior gap (live-verification-shaped)

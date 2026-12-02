@@ -29,15 +29,14 @@ artifact count can continue rising until the shorter retention periods elapse.
 
 ## WFv1 Naming Scheme
 
-| Prefix | Purpose | Active Examples |
-| ------ | ------- | ---------------- |
-| `pr-` | Pull-request CI wrappers | [Gate and smoke checks](ci/WORKFLOWS.md#required-merge-gate) |
-| `maint-` | Maintenance, release and distribution | `maint-45-cosmetic-repair.yml`, `maint-46-post-ci.yml`, `maint-52-validate-workflows.yml`, `maint-60-release.yml`, `maint-61-release-please.yml`, `maint-coverage-guard.yml` |
-| `health-` | Repository health & policy checks | `health-40-sweep.yml`, `health-40-repo-selfcheck.yml`, `health-42-actionlint.yml`, `health-44-gate-branch-protection.yml`, `health-50-security-scan.yml` |
-| `agents-` | Agent orchestration entry points | `agents-63-issue-intake.yml`, `agents-64-verify-agent-assignment.yml`, `agents-model-profile-trial.yml`, `agents-80-pr-event-hub.yml`, `agents-81-gate-followups.yml`, `agents-guard.yml`, `agents-pr-meta-v4.yml`, `agents-moderate-connector.yml`, `agents-keepalive-*.yml`, `agents-debug-issue-event.yml` |
-| `reusable-` | Reusable workflows called by other workflows | `reusable-10-ci-python.yml`, `reusable-12-ci-docker.yml`, `reusable-18-autofix.yml`, `reusable-model-profile-trial.yml`, `reusable-agents-issue-bridge.yml` |
-| `selftest-` | Repository checks and reusable workflow tests | [Self-test workflows](ci/WORKFLOWS.md#self-test-harness) |
-| `autofix.yml` | Existing compatibility entry point | `autofix.yml` |
+| Area | Use it for | Example |
+| --- | --- | --- |
+| `pr` | Pull request validation | `pr-11-ci-smoke.yml` |
+| `maint` | Maintenance, releases and distribution | `maint-52-validate-workflows.yml` |
+| `health` | Health and policy checks | `health-42-actionlint.yml` |
+| `agents` | Agent entry points | `agents-63-issue-intake.yml` |
+| `reusable` | Workflows called by other jobs | `reusable-10-ci-python.yml` |
+| `selftest` | Tests of the automation itself | The [two installed self-test harnesses](ci/WORKFLOWS.md#self-test-harness) retain their published names. |
 
 New Workflows definitions and installable wrappers use **`<area>-<NN>-<slug>.yml`**. Choose `pr`, `maint`, `health`, `agents`, `reusable` or `selftest`, two digits and lowercase words separated by hyphens. The Actions `name:` starts with the area and the same two digits, followed by a readable title. Capitalize PR and preserve product names and acronyms. For example, `health-42-actionlint.yml` appears as **Health 42 Actionlint**. Look up an available number in the catalog. Established families can share a number across related files (for example, Gate and its fork-status publisher). A number is an identity, not an execution order.
 
@@ -191,9 +190,9 @@ cat "$preview/topics.json"
 ```
 
 ## Trigger Wiring Tips
-1. When renaming a workflow, update any `workflow_run` consumers. In this roster that includes the Gate summary job.
-2. The orchestrator relies on the workflow names, not just filenames. Keep `name:` fields synchronized with filenames to avoid missing triggers.
-3. Reusable workflows stay invisible in the Actions tab; top-level consumers should include summary steps for observability.
+1. A `workflow_run` listener selects the upstream Actions `name:`. For example, both Maint 46 and Agents Keepalive Loop listen for `Gate` completion. Inside Gate, the `summary` job consumes the other jobs through `needs`. [Dependency map](ci/WORKFLOW_SYSTEM.md#ci-fork-checks-and-repair)
+2. A reusable caller selects the workflow **filename** in `jobs.<id>.uses`. Inspect the caller run for the called jobs and their outputs. A workflow with an additional trigger can also have its own runs.
+3. Trace dispatch commands, listener names and required checks before renaming either the file or its Actions title. [Naming and compatibility](#wfv1-naming-scheme)
 
 ### Failure rollup quick reference
 - Maint46's independent `failure-tracker` job handles completed same-repository Gate runs, including a successful summary with a failed upstream CI leg. Trusted current-run/attempt/head validation precedes issue writes; summary recovery remains a separate path.
@@ -422,12 +421,12 @@ These outputs land in the Actions run summary, with any follow-up issue filed in
 2. **Agent PR promotion:** Read the exact-head eligibility outcome in the [shared closer](ops/LOCAL_LANES.md#lanes-overview) run.
 
 ### Troubleshooting signals
-- **Keepalive not advancing** — confirm Gate success and `agents:keepalive` plus agent label on the PR; inspect `agents-keepalive-loop.yml`.
+- **Keepalive not advancing** — open the evaluator for the PR’s current head. Workflows uses Agents Keepalive Loop and consolidated consumers use Gate Followups. Check its decision, the labels and the selected worker. [Troubleshooting guide](keepalive/KEEPALIVE_TROUBLESHOOTING.md#find-the-right-run)
 - **Branch push blocked** — repository protections blocking automation. Grant the PAT required scopes or adjust branch rules.
 
 ## Maintenance Playbook
 1. PRs rely on the Gate workflow listed above. Keep it green; the post-CI summary will report its status automatically.
-2. Monitor failure tracker issues surfaced by the Gate summary job; it owns the delegation and auto-heal path end to end.
+2. Open Maint 46’s `failure-tracker` job for the Gate run that produced an issue. Its snapshot names the run and attempt. [CI failure tracker](ci-failure-tracker.md)
 3. Maint 52 Validate Workflows lints every PR; use `Health 42 Actionlint` (`workflow_dispatch`) for an Actionlint-only rehearsal of complex workflow edits before pushing.
 4. Dispatch `Maint 45 Cosmetic Repair` when you need a curated pytest + hygiene sweep that opens a helper PR with fixes.
 5. After archiving a workflow, compare the [registered Actions paths and states](archive/ARCHIVE_WORKFLOWS.md#registered-workflows-after-retirement) with the default branch.

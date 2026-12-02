@@ -222,7 +222,7 @@ biggest architectural additions:
   checkpoints, duplicate detection, and freshness checks before issues are
   filed.
 - **Sync/Dependency campaign queue** — [`maint-82-sync-dependency-campaign.yml`](../.github/workflows/maint-82-sync-dependency-campaign.yml)
-  + [`.github/scripts/sync_dependency_campaign.js`](../.github/scripts/sync_dependency_campaign.js)
+  + [the campaign helper](../.github/scripts/consumer_sync/sync_dependency_campaign.js)
   with claim-leases, source-review history, source-freshness tracking, and
   parse contracts so concurrent sync/dependency-bot sweeps don't race or
   auto-close active campaigns.
@@ -232,7 +232,7 @@ biggest architectural additions:
 - **Verifier + Codex CLI freshness monitoring** — [`health-76-codex-cli-freshness.yml`](../.github/workflows/health-76-codex-cli-freshness.yml)
   and `scripts/check_codex_cli_freshness.py`, plus a verifier ledger and
   legacy-model warning suppression.
-- **Action-pin contract** — [`scripts/check_workflow_action_pins.py`](../scripts/check_workflow_action_pins.py)
+- **Action-pin contract** — [the action-pin validator](../scripts/consumer_sync/check_workflow_action_pins.py)
   (PR #1925) enforcing SHA pins for third-party actions across the fleet.
 - **Python 3.12 fleet pin** plus retirement of legacy `CODESPACES_WORKFLOWS`
   token paths in favor of canonical app-auth.
