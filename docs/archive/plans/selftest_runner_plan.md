@@ -1,18 +1,12 @@
 # Consolidated Self-Test Runner Plan
 
-> **Status (2026-11-15, Issue #2728):** Completed. `selftest-reusable-ci.yml` is now the
-> sole self-test workflow and runs on the nightly 06:30 UTC cron as well as
-> `workflow_dispatch`. The legacy wrappers (`maint-43-selftest-pr-comment.yml`,
-> `maint-44-selftest-reusable-ci.yml`, `maint-48-selftest-reusable-ci.yml`,
-> `selftest-pr-comment.yml`, `selftest-reusable-ci.yml`) exist only in git history
-> with their rationale captured in [`ARCHIVE_WORKFLOWS.md`](../archive/ARCHIVE_WORKFLOWS.md).
-> Guardrails in `tests/test_workflow_selftest_consolidation.py` enforce this
-> single-entry inventory.
+> **Status (2026-11-15, Issue #2728):** Completed. The plan below records
+> the original consolidation of the reusable CI scenarios and comment wrappers.
+> The [archive ledger](../ARCHIVE_WORKFLOWS.md) records the retired filenames.
 >
-> **Update (Issue #2814):** The active workflow now lives at
-> `selftest-reusable-ci.yml`, which reuses the same triggers and inputs,
-> delegates each scenario to `reusable-10-ci-python.yml`, and publishes a compact
-> matrix summary described in [`docs/ci/SELFTESTS.md`](SELFTESTS.md).
+> **Update (Issue #2814):** `selftest-reusable-ci.yml` took over the scenarios
+> and their matrix summary. For today's two self-test workflows, their triggers
+> and the validation command, use the [self-test operating guide](../../ci/SELFTESTS.md).
 
 ## Scope and Key Constraints
 - Replace the existing collection of self-test GitHub Actions workflows with a single parameterized runner that can reproduce all current automation entry points (PR comment trigger, reusable CI job, main pipeline, etc.).
@@ -37,6 +31,6 @@
 - [x] Draft the new `.github/workflows/selftest-reusable-ci.yml` with reusable inputs and shared job logic.
 - [x] Implement any supporting composite actions or scripts needed to share logic between matrix entries.
 - [x] Update documentation (`docs/ci/WORKFLOW_SYSTEM.md`, `docs/ci/WORKFLOWS.md`, etc.) to reflect the new runner and migration guidance.
-- [x] Run targeted tests (e.g., `pytest tests/test_workflow_selftest_consolidation.py`) to validate helper logic.
+- [x] Run the consolidation tests to validate helper logic. The [operating guide](../../ci/SELFTESTS.md#maintenance-notes) gives their current command.
 - [x] Remove legacy workflow files once parity is verified and ensure CI remains green.
 - [x] Communicate rollout plan (e.g., changelog note or internal announcement) if required by project governance.

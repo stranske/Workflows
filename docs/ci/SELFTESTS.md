@@ -1,6 +1,13 @@
 # Self-Test Workflow Overview
 
-**Selftest: Reusables** is the repository's optional-feature integration self-test workflow. The workflow fans out to the shared Python CI reusable (`reusable-10-ci-python.yml`) to exercise six optional-feature profiles against a small real consumer fixture on the default parallel Python 3.13/3.14 matrix. The full repository suite belongs to canonical Gate and main/manual Selftest CI, rather than being repeated in every profile.
+Choose the workflow by what you need to verify.
+
+| Workflow | When it runs | What it checks |
+| --- | --- | --- |
+| [Selftest: Reusables](../../.github/workflows/selftest-reusable-ci.yml) | Matching PR paths, nightly at 06:30 UTC, or manual dispatch | Calls [Reusable 10 Python CI](../../.github/workflows/reusable-10-ci-python.yml) with the selected optional-feature profiles. Each profile uses a small consumer fixture on Python 3.13 and 3.14 by default. |
+| [Selftest CI](../../.github/workflows/selftest-ci.yml) | PRs targeting main, pushes to main, or manual dispatch | Checks the Workflows repository. Gate owns the full Python suite on PRs. Selftest CI runs the applicable post-push or manual checks and publishes a Gate tracker replay receipt on manual dispatch. |
+
+The triggers, modes and scenarios below describe **Selftest: Reusables**.
 
 ## Triggers
 
@@ -17,7 +24,7 @@ Manual runs support three presentation modes:
 
 ## Scenario Matrix
 
-The workflow executes six scenarios with `strategy.fail-fast: false` so failures in one combination do not cancel the others. Each scenario prefixes artifacts with `sf-<scenario>-`.
+The workflow defines six scenarios. It runs the selected profiles with `strategy.fail-fast: false` so a failure in one leaves the others running. Each scenario prefixes artifacts with `sf-<scenario>-`.
 
 | Scenario | Metrics | History | Classification | Coverage Δ | Soft Gate | Notes |
 |----------|---------|---------|----------------|------------|-----------|-------|
@@ -62,4 +69,5 @@ The same data is written to `GITHUB_STEP_SUMMARY` as a Markdown table so the Act
 
 - This document replaces the legacy self-test workflow guidance that referenced `selftest-runner.yml` and the `maint-4x` wrappers. Historical context remains in [`ARCHIVE_WORKFLOWS.md`](../archive/ARCHIVE_WORKFLOWS.md).
 - The reusable workflow contract lives in `.github/workflows/reusable-10-ci-python.yml`. Update the scenario expectations here whenever the reusable job starts producing additional artifacts.
+- From the Workflows root, run `python -m pytest tests/workflows/test_workflow_selftest_consolidation.py` to check the scenario runner and its documented contracts. The [completed consolidation plan](../archive/plans/selftest_runner_plan.md) records why the comment wrappers were retired.
 - Keep the artifact prefixes stable (`sf-<scenario>-...`) so verification logic continues to match expected uploads.

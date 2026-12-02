@@ -12,7 +12,7 @@ import yaml
 ARCHIVE_LEDGER_PATH = pathlib.Path("docs/archive/ARCHIVE_WORKFLOWS.md")
 WORKFLOW_SYSTEM_DOC = pathlib.Path("docs/ci/WORKFLOW_SYSTEM.md")
 WORKFLOWS_DOC = pathlib.Path("docs/ci/WORKFLOWS.md")
-RUNNER_PLAN_PATH = pathlib.Path("docs/ci/selftest_runner_plan.md")
+RUNNER_PLAN_PATH = pathlib.Path("docs/archive/plans/selftest_runner_plan.md")
 
 LEGACY_COMMENT_WRAPPERS = (
     "maint-43-selftest-pr-comment.yml",
@@ -154,7 +154,7 @@ def test_workflow_system_documents_shared_admission_and_keepalive_dispatch() -> 
 
 
 def test_selftest_runner_plan_status_highlights_completion() -> None:
-    """Runner plan should mark consolidation completion and spotlight the single workflow."""
+    """The completed plan points readers to the two current self-test entry points."""
 
     plan_text = _normalize(RUNNER_PLAN_PATH.read_text())
     assert (
@@ -163,6 +163,11 @@ def test_selftest_runner_plan_status_highlights_completion() -> None:
     assert (
         SELFTEST_WORKFLOW_NAME in plan_text
     ), "Runner plan should point to the consolidated self-test workflow."
+    guide = (RUNNER_PLAN_PATH.parent / "../../ci/SELFTESTS.md").read_text()
+    assert "(../../ci/SELFTESTS.md)" in plan_text
+    for workflow in (SELFTEST_WORKFLOW, WORKFLOW_DIR / "selftest-ci.yml"):
+        title = _read_workflow(workflow)["name"]
+        assert f"[{title}](../../{workflow.as_posix()})" in guide
 
 
 def test_selftest_runner_inputs_cover_variants() -> None:
