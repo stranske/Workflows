@@ -69,6 +69,7 @@ def test_archive_plans_ledger_links_resolve() -> None:
         "plans/SHORT_TERM_PLAN.md",
         "plans/LONG_TERM_PLAN.md",
         "plans/agent-verifier-v2.md",
+        "plans/selftest_runner_plan.md",
         "plans/langchain-issue-intake-proposal.md",
         "plans/langchain-keepalive-integration.md",
         "plans/langchain-rollout-tasks.md",
