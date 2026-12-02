@@ -3156,9 +3156,12 @@ The CodeRabbit profile uses this finding-only conversation path instead of a
 full-review command. Existing Codex disposition/retry preconditions are unchanged.
 A profile may also list `reassessment_review_request` logins; with the initial
 in-thread request, Maint 71 asks those accounts for a review once, best effort
-(the result reports `review_requested`). The Copilot profile uses this because
-Copilot re-reviews only on request; its failure never blocks, since the thread
-drains through the unanswered-reassessment window.
+(the result reports `review_requested`); its failure never blocks, since the
+thread drains through the unanswered-reassessment window. The Copilot profile
+does not use it (owner decision 2026-12-02): every Copilot review on a sync PR
+spends GitHub AI credits on the owner's personal account, so Copilot findings
+on sync PRs get only the in-thread request and otherwise drain through that
+window.
 
 
 If the originating provider reports a terminal failure instead of completing

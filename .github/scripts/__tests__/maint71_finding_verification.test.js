@@ -730,11 +730,13 @@ test('without the policy window or the attestation flag a completion is still re
   assert.equal(validate(urlKept.finish()).reason, 'originating_completion_missing');
 });
 
-test('checked-in policy gives Copilot a reassessment request and a review request, and a bounded window', () => {
+test('checked-in policy gives Copilot a reassessment request but no review request, and a bounded window', () => {
   const policy = JSON.parse(fs.readFileSync(path.join(__dirname, '../../../config/consumer_sync_review_policy.json'), 'utf8'));
   const copilot = policy.reviewers.find((profile) => profile.id === 'copilot');
   assert.match(copilot.reassessment_comment, /^@[A-Za-z0-9-]+(?:\s+[A-Za-z0-9-]+)*$/);
-  assert.deepEqual(copilot.reassessment_review_request, ['copilot-pull-request-reviewer[bot]']);
+  // Sync PRs do not ask Copilot for a fresh review: each one spends GitHub AI credits on the
+  // owner's account. Unanswered findings drain through the reassessment window instead.
+  assert.equal(copilot.reassessment_review_request, undefined);
   const minutes = policy.finding_verification_fallback.unanswered_reassessment_minutes;
   assert.ok(Number.isFinite(minutes) && minutes > 0 && minutes <= 24 * 60, String(minutes));
 });
