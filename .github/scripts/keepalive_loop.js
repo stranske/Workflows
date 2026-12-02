@@ -3509,12 +3509,31 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const isVerificationReason = reason === 'verify-acceptance' || reason === 'fix-verification-gaps';
     let verifierAgentType = agentType;
     if (isVerificationReason) {
+      let heldAgents = new Set();
+      try {
+        const { loadRouteWeightsWithStatus, formatRouteWeightsStatus, DEFAULT_ROUTE_WEIGHTS_URL } =
+          require('./agent_delegation_policy.js');
+        const loaded = await loadRouteWeightsWithStatus({
+          url: process.env.ROUTE_WEIGHTS_URL || DEFAULT_ROUTE_WEIGHTS_URL,
+        });
+        if (!loaded.document) {
+          // Fail open, but say so: an unreadable export must not read as "no holds".
+          core?.warning?.(`Verification step: capacity holds unreadable, none applied (${formatRouteWeightsStatus(loaded)})`);
+        }
+        heldAgents = heldAgentsFromRouteWeights(loaded.document);
+      } catch (holdError) {
+        core?.warning?.(`Verification step: capacity holds unreadable, none applied (${holdError.message})`);
+      }
+      if (heldAgents.size && core) {
+        core.info(`Verification step: skipping agents the Orchestrator router has shed: ${[...heldAgents].sort().join(', ')}`);
+      }
       const independent = resolveIndependentVerifier({
         agentType,
         configuredVerifier: config.verifier_agent,
         registry: _agentRegistry,
         env: process.env,
         workflowText,
+        heldAgents,
       });
       verifierAgentType = independent.agent;
       if (verifierAgentType !== agentType && core) {
@@ -6224,6 +6243,9 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
  *   5. otherwise the implementing agent itself, reported as `none-available` so the caller can warn.
  * An alternate whose credentials are absent is never chosen by rules 2 and 4: that would turn a
  * self-verification into a failed round.
+ * An agent the Orchestrator router has shed (`heldAgents`) is never chosen by rules 2, 3 and 4 either:
+ * on 2026-11-30 this step ran Codex ~25 times on nine PRs while the owner's Codex hold was in force,
+ * because only intake and agent:auto rotation read the router's capacity export.
  */
 function agentHasCredentials(key, env) {
   const flags = env || {};
@@ -6233,6 +6255,30 @@ function agentHasCredentials(key, env) {
   return flags[`HAS_${String(key).toUpperCase()}_AUTH`] === 'true';
 }
 
+/**
+ * Agents the Orchestrator router has shed in its published route-weights export.
+ *
+ * The hold drains on its own: an entry counts only while its `pacing.period_end` (the provider
+ * reset the router waits for) is in the future, and `fetchRouteWeights` returns null for a stale or
+ * unreadable export, which yields an empty set. So a hold can never outlive the router's own record
+ * of it, and an unmeasurable export fails toward running, not toward holding.
+ */
+function heldAgentsFromRouteWeights(routeWeights, now = Date.now()) {
+  const held = new Set();
+  const capacity = routeWeights && typeof routeWeights === 'object' ? routeWeights.capacity : null;
+  if (!capacity || typeof capacity !== 'object') return held;
+  for (const [key, entry] of Object.entries(capacity)) {
+    const state = typeof entry === 'string' ? entry : entry && entry.state;
+    if (String(state || '').trim().toLowerCase() !== 'shed') continue;
+    const rawEnd = entry && entry.pacing ? entry.pacing.period_end : undefined;
+    // A null or missing reset time means "no recorded end", not "ended at epoch 0".
+    const end = rawEnd === null || rawEnd === undefined || rawEnd === '' ? NaN : Number(rawEnd);
+    if (Number.isFinite(end) && end * 1000 <= now) continue;
+    held.add(String(key).trim().toLowerCase());
+  }
+  return held;
+}
+
 function resolveIndependentVerifier({
   agentType,
   configuredVerifier,
@@ -6240,15 +6286,17 @@ function resolveIndependentVerifier({
   env = process.env,
   workflowText = '',
   random = Math.random,
+  heldAgents = new Set(),
 } = {}) {
   const implementing = normalise(agentType).toLowerCase();
   const explicit = normalise(configuredVerifier).toLowerCase();
   if (explicit) {
     return { agent: explicit, source: 'config' };
   }
+  const held = heldAgents instanceof Set ? heldAgents : new Set(heldAgents || []);
   const agents = (registry && registry.agents) || {};
   const usable = (key) => {
-    if (!key || key === implementing) return false;
+    if (!key || key === implementing || held.has(key)) return false;
     const entry = agents[key];
     if (!entry || entry.enabled === false || !entry.runner_workflow) return false;
     if (!entry.capabilities || entry.capabilities.pr_keepalive !== true) return false;
@@ -6270,7 +6318,7 @@ function resolveIndependentVerifier({
     return { agent: choose(declared), source: declared.length > 1 ? 'registry-random' : 'registry' };
   }
   const historical = { codex: 'claude', claude: 'codex' }[implementing];
-  if (historical) {
+  if (historical && !held.has(historical)) {
     return { agent: historical, source: 'historical' };
   }
   const proven = ['codex', 'claude'].filter(usable);
@@ -6287,6 +6335,7 @@ function resolveIndependentVerifier({
 
 module.exports = {
   resolveIndependentVerifier,
+  heldAgentsFromRouteWeights,
   classifyCompletion,
   loadLatestCompletion,
   acceptanceGatePlan,

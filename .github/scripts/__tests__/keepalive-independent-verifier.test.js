@@ -117,6 +117,30 @@ for (const modulePath of [
     assert.equal(result.source, 'none-available');
   });
 
+  test(`an agent the router has shed is never chosen to verify (${modulePath})`, () => {
+    const heldAgents = new Set(['codex']);
+    for (const agentType of ['cursor', 'muse', 'gemini']) {
+      for (const r of [0, 0.5, 0.99]) {
+        const result = resolve({ agentType, random: () => r, heldAgents });
+        assert.notEqual(result.agent, 'codex', `${agentType} r=${r} picked held codex`);
+        assert.notEqual(result.agent, agentType);
+      }
+    }
+    // The historical Claude -> Codex pairing yields to the hold too (PA#2560, 2026-11-30).
+    const claude = resolve({ agentType: 'claude', heldAgents });
+    assert.notEqual(claude.agent, 'codex');
+    assert.notEqual(claude.agent, 'claude');
+  });
+
+  test(`with every alternate held the implementing agent is kept and flagged (${modulePath})`, () => {
+    const result = resolve({
+      agentType: 'muse',
+      heldAgents: new Set(['codex', 'claude', 'cursor', 'gemini']),
+    });
+    assert.equal(result.agent, 'muse');
+    assert.equal(result.source, 'none-available');
+  });
+
   test(`a repository verifier_agent overrides everything (${modulePath})`, () => {
     const result = resolve({ agentType: 'cursor', configuredVerifier: 'Muse' });
     assert.equal(result.agent, 'muse');
@@ -141,4 +165,31 @@ test('a flow-list string, as the loader would hand it, is split', () => {
   const base = { agentType: 'cursor', registry, env: ALL_AUTH, workflowText: WORKFLOW };
   assert.equal(resolveIndependentVerifier({ ...base, random: () => 0 }).source, 'registry-random');
   assert.equal(resolveIndependentVerifier({ ...base, random: () => 0.99 }).agent, 'codex');
+});
+
+test('the router export yields a hold only while it is current', () => {
+  const { heldAgentsFromRouteWeights } = require('../keepalive_loop');
+  const now = Date.parse('2026-12-02T06:00:00Z');
+  const resetAt = Date.parse('2026-12-04T06:42:25Z') / 1000;
+  const doc = {
+    capacity: {
+      codex: { state: 'shed', pacing: { state: 'shed', period_end: resetAt } },
+      claude: { state: 'ok', pacing: { state: 'ok', period_end: resetAt } },
+      gemini: { state: 'ok' },
+    },
+  };
+  assert.deepEqual([...heldAgentsFromRouteWeights(doc, now)], ['codex']);
+  // The provider reset the router waits for has passed: the hold has drained.
+  assert.equal(heldAgentsFromRouteWeights(doc, resetAt * 1000 + 1).size, 0);
+  // A stale or unreadable export (fetchRouteWeights returns null) holds nothing.
+  assert.equal(heldAgentsFromRouteWeights(null, now).size, 0);
+  assert.equal(heldAgentsFromRouteWeights({}, now).size, 0);
+  // A shed entry with no end time still holds while the export itself is fresh.
+  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { codex: 'shed' } }, now)], ['codex']);
+  // A null reset time is "no recorded end", not epoch 0 (review on Workflows#5632).
+  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { codex: { state: 'shed', pacing: null } } }, now)], ['codex']);
+  assert.deepEqual(
+    [...heldAgentsFromRouteWeights({ capacity: { codex: { state: 'shed', pacing: { period_end: null } } } }, now)],
+    ['codex'],
+  );
 });
