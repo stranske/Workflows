@@ -118,10 +118,12 @@ plan, and replays Maint 68 `phase=promote` with `delivery_scope=auto`. Mutable
 consumer PR text is not an evidence source. Missing or unverifiable signed
 evidence is actionable and fails closed instead of becoming a retry loop.
 
-After a candidate-selector run has complete same-plan evidence and every
-configured candidate was merged or recovered, Maint 71 passes that exact JSON
-to Maint 68 `phase=promote`. Maint 68 in turn dispatches the delivery selector
-after writing non-canary PRs. Neither chain permits an explicit non-canary repo
+Once every configured candidate has green, review-clear evidence for the same
+plan and source, Maint 71 can promote sealed PRs in `campaign_prepared` state.
+It can also recover an earlier merged candidate by matching its immutable
+identity. Maint 71 passes the evidence to Maint 68 `phase=promote`, which
+opens or refreshes the non-canary PRs and dispatches Maint 71's `campaign`
+selector. Receiving defaults change at merge. Neither chain permits an explicit non-canary repo
 through `phase=canary`, and `stranske/Collab-Admin` is excluded from default
 fleet reconciler targets. Its administration-surface delivery may be processed
 only by a `workflow_dispatch` Maint 71 request whose normalized inputs are
@@ -133,15 +135,15 @@ requests continue to exclude it.
 An active review thread remains a hard merge block. Bot authorship on a
 manifest-managed consumer path does not authorize automatic resolution. Repair
 the Workflows source, regenerate through Maint 68, and obtain originating-reviewer
-disposition on the exact head. The only Maint 71 resolution path is an explicit
-`workflows-sync-review-resolution/v1` proof supplied to Maint 71. It
-must name one active thread, PR, exact head, substantive reason, Workflows PR or
-commit evidence URL, merged Workflows source-fix SHA, originating reviewer, and
-in-thread acceptance comment URL. That comment must come from the thread's original
-reviewer on the exact head and contain `<!-- sync-review-accepted:<full-head-sha> -->`.
-Maint 71 verifies the authenticated dispatcher, unchanged head, acceptance,
-active thread, and that the fix is an ancestor of the delivery's recorded source
-commit before resolving that thread.
+disposition on the exact head. Maint 71 requires a
+`workflows-sync-review-resolution/v1` proof for the active thread, PR, head,
+source fix and reviewer. On the originating-reviewer route, the acceptance URL
+identifies the reviewer's in-thread `<!-- sync-review-accepted:<full-head-sha> -->`
+comment. If a targeted reassessment yields no finding disposition, follow the
+[independent finding-verification procedure](CONSUMER_REPO_MAINTENANCE.md#independent-automated-finding-verification-fallback)
+for an eligible policy-backed assessment and its durable acceptance URL.
+Maint 71 validates the proof for the selected mode and rechecks the head,
+thread and source-fix ancestry before resolution.
 General source ancestry, a newer wave, or passing CI alone never clears review
 debt.
 
