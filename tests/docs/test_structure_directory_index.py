@@ -4,7 +4,8 @@ Before 2026-11-28 three layout descriptions (README, docs/README.md, STRUCTURE.m
 disagreed with the tree: STRUCTURE missed about 15 second-level directories, the docs
 index missed 15 of 23 docs/ subdirectories, and the README still described a src/ that
 had changed. Now STRUCTURE's directory index must list exactly the directories that hold
-tracked files at depth one and two, and the other two documents link to it.
+tracked files at depth one and two, with the optional agents bootstrap directory
+documented separately. The other two documents link to it.
 """
 
 from __future__ import annotations
@@ -53,10 +54,22 @@ def _indexed_directories() -> set[str]:
 
 
 def test_index_lists_exactly_the_tracked_directories() -> None:
-    tracked = _tracked_directories()
+    # Issue intake creates this optional directory and Maint 84 can remove its last stub.
+    # Any nested directories still participate in the exact comparison.
+    tracked = _tracked_directories() - {"agents"}
     indexed = _indexed_directories()
     assert sorted(tracked - indexed) == [], "add these directories to docs/STRUCTURE.md"
     assert sorted(indexed - tracked) == [], "these indexed directories no longer exist"
+
+
+def test_optional_bootstrap_directory_names_both_owners() -> None:
+    text = STRUCTURE.read_text(encoding="utf-8")
+    heading = "**Optional bootstrap directory.**"
+    assert heading in text
+    note = text.split(heading, 1)[1].split("\n\n", 1)[0]
+    assert "`agents/`" in note
+    assert "../.github/workflows/reusable-agents-issue-bridge.yml" in note
+    assert "../.github/workflows/maint-84-prune-agent-stubs.yml" in note
 
 
 def test_readme_and_docs_index_point_to_the_one_map() -> None:

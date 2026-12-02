@@ -74,10 +74,15 @@ git archive dc5da58d8a943dbc5900d3346c3706dcbb17ad5e \
 
 ## Directory index
 
-Every top-level and second-level directory, one line each. This is the only layout map:
-the [main README](../README.md) and the [docs index](README.md) link here, and
-`tests/docs/test_structure_directory_index.py` fails when a directory is added, removed
-or renamed without updating this list.
+Every tracked top-level and second-level directory has one row, apart from
+the optional bootstrap directory described below. This is the only layout map.
+The [main README](../README.md) and the [docs index](README.md) link here, and
+`tests/docs/test_structure_directory_index.py` checks the table against the Git index.
+
+**Optional bootstrap directory.** The [issue bridge](../.github/workflows/reusable-agents-issue-bridge.yml)
+creates `agents/` when it writes a bootstrap stub. [Maint 84](../.github/workflows/maint-84-prune-agent-stubs.yml)
+prunes eligible stubs through a reviewed PR. Git drops the directory when the last
+tracked stub is removed. Any subdirectories still require their own table rows.
 
 | Directory | Holds |
 |---|---|
@@ -96,7 +101,6 @@ or renamed without updating this list.
 | `.github/signature-fixtures/` | Inputs for the signature-verify action's self-test |
 | `.github/templates/` | Instruction text that workflows post (keepalive instruction) |
 | `.github/workflows/` | Workflow entry points and reusable workflows ([catalog](ci/WORKFLOWS.md)) |
-| `agents/` | Optional issue stubs created by the issue bridge |
 | `config/` | Live settings (single files at the root) and frozen evaluation corpora |
 | `config/model_eval_snapshots/` | Frozen model-evaluation snapshots (record) |
 | `config/verify_paired/` | Frozen paired-verification corpus (record) |
