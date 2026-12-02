@@ -36,7 +36,7 @@ def test_validation_commands_use_documented_arguments():
     assert "templates/consumer-repo/scripts/check_deliberate_break.py" in module["FOCUSED_RUFF"]
     assert module["template_argv"](python) == [
         "/usr/bin/python3",
-        "scripts/validate_template_completeness.py",
+        "scripts/consumer_sync/validate_template_completeness.py",
         "--workflows-dir",
         ".github/workflows",
         "--template-dir",

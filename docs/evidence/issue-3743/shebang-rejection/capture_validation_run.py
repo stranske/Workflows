@@ -26,7 +26,8 @@ HELPERS = (
     "scripts/check_deliberate_break.py",
     "templates/consumer-repo/scripts/check_deliberate_break.py",
 )
-TEMPLATE_SCRIPT = "scripts/validate_template_completeness.py"
+TEMPLATE_SCRIPT = "scripts/consumer_sync/validate_template_completeness.py"
+LEGACY_TEMPLATE_SCRIPT = "scripts/validate_template_completeness.py"
 BLACK_EXCLUDE = r"(\.workflows-lib|node_modules)"
 BLACK_CACHE = "/tmp/shebang-rejection-validation-black-cache"
 TEMPLATE_SUMMARY = "/tmp/shebang-rejection-validation/template-summary.md"
@@ -70,7 +71,7 @@ HISTORICAL_PATHS = (
 )
 TEMPLATE_DOCUMENTATION = (
     "Health 70 (.github/workflows/health-70-validate-sync-manifest.yml) documents "
-    "scripts/validate_template_completeness.py --workflows-dir .github/workflows "
+    f"{TEMPLATE_SCRIPT} --workflows-dir .github/workflows "
     "--template-dir templates/consumer-repo/.github/workflows "
     "--manifest .github/sync-manifest.yml --source sync-manifest --strict. "
     "docs/orchestrator/consumer-sync-contract-map.md also documents "
@@ -380,7 +381,9 @@ def validate_retained(root: Path) -> dict:
     _require(black["argv"] == black_argv(Path(black["argv"][0])), "black argv")
     _require(black["argv"][1:] == black_argv(Path("black"))[1:], "black flags")
     _require(ruff["argv"] == ruff_argv(Path(ruff["argv"][0])), "ruff argv")
-    _require(template["argv"] == template_argv(Path(template["argv"][0])), "template argv")
+    active_argv = template_argv(Path(template["argv"][0]))
+    legacy_argv = [active_argv[0], LEGACY_TEMPLATE_SCRIPT, *active_argv[2:]]
+    _require(template["argv"] in (active_argv, legacy_argv), "template argv")
     _require(diffcheck["argv"] == diff_argv(), "diff argv")
     for name, record in (
         ("black", black),
