@@ -3491,17 +3491,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       reason = 'rate-limit-exhausted';
     }
 
-    const promptScenario = normalise(config.prompt_scenario);
-    const promptModeOverride = normalise(config.prompt_mode);
-    const promptFileOverride = normalise(config.prompt_file);
-    const promptRoute = resolvePromptRouting({
-      scenario: promptScenario,
-      mode: promptModeOverride,
-      action,
-      reason,
-    });
-    const promptMode = promptModeOverride || promptRoute.mode;
-    const promptFile = promptFileOverride || promptRoute.file;
     // For verification steps, prefer a different agent than the one that did
     // the implementation work.  This avoids the structural problem where the
     // same model that produced the work also verifies it — a conflict of
@@ -3520,7 +3509,10 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
           // Fail open, but say so: an unreadable export must not read as "no holds".
           core?.warning?.(`Verification step: capacity holds unreadable, none applied (${formatRouteWeightsStatus(loaded)})`);
         }
-        heldAgents = heldAgentsFromRouteWeights(loaded.document);
+        // Gap repair uses the same verifier to make implementation changes, so
+        // legacy rows for either task can hold that worker.
+        const taskTypes = reason === 'verify-acceptance' ? ['review'] : ['review', 'implement'];
+        heldAgents = heldAgentsFromRouteWeights(loaded.document, taskTypes);
       } catch (holdError) {
         core?.warning?.(`Verification step: capacity holds unreadable, none applied (${holdError.message})`);
       }
@@ -3536,13 +3528,32 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         heldAgents,
       });
       verifierAgentType = independent.agent;
-      if (verifierAgentType !== agentType && core) {
+      if (independent.source === 'capacity-held') {
+        action = 'defer';
+        reason = 'verification-capacity-held';
+        core?.warning?.(
+          'Verification capacity held (blocked=1, drainable_now=0). ' +
+          'The next Keepalive evaluation will check the router export again.',
+        );
+      } else if (verifierAgentType !== agentType && core) {
         core.info(`Verification step: switching agent from ${agentType} to ${verifierAgentType} for independent verification (${independent.source})`);
       } else if (verifierAgentType === agentType && core) {
         core.warning(`Verification step runs on the implementing agent ${agentType}: no other keepalive-capable agent has credentials in this repository (${independent.source}).`);
       }
     }
     const resolvedAgentType = isVerificationReason ? verifierAgentType : agentType;
+
+    const promptScenario = normalise(config.prompt_scenario);
+    const promptModeOverride = normalise(config.prompt_mode);
+    const promptFileOverride = normalise(config.prompt_file);
+    const promptRoute = resolvePromptRouting({
+      scenario: promptScenario,
+      mode: promptModeOverride,
+      action,
+      reason,
+    });
+    const promptMode = promptModeOverride || promptRoute.mode;
+    const promptFile = promptFileOverride || promptRoute.file;
 
     const requestedExecutionProfile = normalise(config.execution_profile)
       || normalise(process.env.INPUT_EXECUTION_PROFILE)
@@ -4617,10 +4628,18 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       summaryLines.push(
         '',
         '### ⏳ Deferred',
-        'Keepalive deferred due to a transient Gate cancellation (likely rate limits). It will retry later.',
-        '',
-        '**To retry immediately:** Add the `agent:retry` label to this PR',
       );
+      if (baseReason === 'verification-capacity-held') {
+        summaryLines.push(
+          'Verification is deferred by router capacity holds. Keepalive will recheck capacity on the next evaluation.',
+        );
+      } else {
+        summaryLines.push(
+          'Keepalive deferred due to a transient Gate cancellation (likely rate limits). It will retry later.',
+          '',
+          '**To retry immediately:** Add the `agent:retry` label to this PR',
+        );
+      }
     }
 
     // Show failure tracking prominently if there are failures
@@ -6237,13 +6256,15 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
  *   2. the implementing agent's registry `independent_verifier` (one agent or a list): when several
  *      are usable one is picked AT RANDOM, so no proven agent is paired one-to-one with a less
  *      proven one;
- *   3. the historical Codex <-> Claude pairing (kept unconditional so existing behaviour holds);
+ *   3. the historical Codex <-> Claude pairing, if unheld (when the implementer is held, the
+ *      alternate must be usable);
  *   4. otherwise the proven agents (Codex, Claude) that are usable, picked at random, then the
  *      first other usable agent in registry order;
- *   5. otherwise the implementing agent itself, reported as `none-available` so the caller can warn.
+ *   5. otherwise the unheld implementing agent itself, reported as `none-available` so the caller
+ *      can warn, or `capacity-held` to defer if the implementing agent is also held.
  * An alternate whose credentials are absent is never chosen by rules 2 and 4: that would turn a
  * self-verification into a failed round.
- * An agent the Orchestrator router has shed (`heldAgents`) is never chosen by rules 2, 3 and 4 either:
+ * Automatic selection never chooses an agent the Orchestrator router has shed (`heldAgents`):
  * on 2026-11-30 this step ran Codex ~25 times on nine PRs while the owner's Codex hold was in force,
  * because only intake and agent:auto rotation read the router's capacity export.
  */
@@ -6256,25 +6277,41 @@ function agentHasCredentials(key, env) {
 }
 
 /**
- * Agents the Orchestrator router has shed in its published route-weights export.
- *
- * The hold drains on its own: an entry counts only while its `pacing.period_end` (the provider
- * reset the router waits for) is in the future, and `fetchRouteWeights` returns null for a stale or
- * unreadable export, which yields an empty set. So a hold can never outlive the router's own record
- * of it, and an unmeasurable export fails toward running, not toward holding.
+ * Read shed states from the validated export using the router's precedence.
+ * The published state can include an infrastructure, authentication or manual
+ * hold. The nested pacing reset alone cannot clear that aggregate state.
  */
-function heldAgentsFromRouteWeights(routeWeights, now = Date.now()) {
+function heldAgentsFromRouteWeights(routeWeights, taskTypes = null) {
   const held = new Set();
-  const capacity = routeWeights && typeof routeWeights === 'object' ? routeWeights.capacity : null;
-  if (!capacity || typeof capacity !== 'object') return held;
-  for (const [key, entry] of Object.entries(capacity)) {
-    const state = typeof entry === 'string' ? entry : entry && entry.state;
-    if (String(state || '').trim().toLowerCase() !== 'shed') continue;
-    const rawEnd = entry && entry.pacing ? entry.pacing.period_end : undefined;
-    // A null or missing reset time means "no recorded end", not "ended at epoch 0".
-    const end = rawEnd === null || rawEnd === undefined || rawEnd === '' ? NaN : Number(rawEnd);
-    if (Number.isFinite(end) && end * 1000 <= now) continue;
-    held.add(String(key).trim().toLowerCase());
+  if (!routeWeights) return held;
+
+  const { getAgentPoolState } = require('./agent_delegation_policy.js');
+  // Historical callers pass a timestamp as the second argument. Only the
+  // export loader checks freshness, so such callers use the default review task.
+  const relevantTasks = Array.isArray(taskTypes) ? taskTypes : ['review'];
+  const rowsByAgent = new Map();
+  for (const taskType of relevantTasks) {
+    const ranking = routeWeights.task_types?.[taskType]?.ranking;
+    const rankedAgents = new Set();
+    for (const row of Array.isArray(ranking) ? ranking : []) {
+      const key = normalise(row?.agent).toLowerCase();
+      if (!key || rankedAgents.has(key)) continue;
+      rankedAgents.add(key);
+      if (!rowsByAgent.has(key)) rowsByAgent.set(key, []);
+      rowsByAgent.get(key).push(row);
+    }
+  }
+  const candidates = new Set([
+    ...Object.keys(routeWeights.capacity || {}),
+    ...Object.keys(routeWeights.pools || {}),
+    ...Object.keys(routeWeights.pool_capacity || {}),
+    ...rowsByAgent.keys(),
+  ]);
+  for (const name of candidates) {
+    const key = name.trim().toLowerCase();
+    if (key && getAgentPoolState(routeWeights, key, rowsByAgent.get(key)) === 'shed') {
+      held.add(key);
+    }
   }
   return held;
 }
@@ -6317,8 +6354,9 @@ function resolveIndependentVerifier({
   if (declared.length) {
     return { agent: choose(declared), source: declared.length > 1 ? 'registry-random' : 'registry' };
   }
+  const implementingHeld = held.has(implementing);
   const historical = { codex: 'claude', claude: 'codex' }[implementing];
-  if (historical && !held.has(historical)) {
+  if (historical && (implementingHeld ? usable(historical) : !held.has(historical))) {
     return { agent: historical, source: 'historical' };
   }
   const proven = ['codex', 'claude'].filter(usable);
@@ -6329,6 +6367,9 @@ function resolveIndependentVerifier({
   const pick = order.find((key, index) => order.indexOf(key) === index && usable(key));
   if (pick) {
     return { agent: pick, source: 'first-available' };
+  }
+  if (implementingHeld) {
+    return { agent: '', source: 'capacity-held' };
   }
   return { agent: implementing, source: 'none-available' };
 }

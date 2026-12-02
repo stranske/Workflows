@@ -67,11 +67,15 @@ For `verify-acceptance` and `fix-verification-gaps`, the evaluator can choose
 a different worker from the implementation agent. An explicit `verifier_agent`
 wins. During automatic selection, the evaluator skips alternatives marked
 `shed` in Orchestrator's current route-weights export, including the usual
-Codex/Claude pairing. The hold expires when the recorded reset time passes. A missing reset keeps a
-fresh export's hold in effect. If the export is unreadable or stale the
-evaluator warns and proceeds without those holds. If no alternate is available
-it keeps the implementing agent. Read the `evaluate` log to see which case
-applied. [Selection code](../../.github/scripts/keepalive_loop.js) · [Registry integration](../guides/ADD_NEW_AGENT.md)
+Codex/Claude pairing. A fresh export's `shed` state can include a manual or
+authentication hold that lasts beyond the pacing reset. Keepalive honors it
+until the publisher clears it or the export goes stale. If the export is
+unreadable or stale, the evaluator warns and proceeds without those holds.
+
+If no alternate can run, the implementing agent can verify when it is available.
+If that agent is also held, Keepalive defers the work and preserves the
+verification attempt for a later evaluation. Read the `evaluate` log to see
+which route was selected. [Selection code](../../.github/scripts/keepalive_loop.js) · [Registry integration](../guides/ADD_NEW_AGENT.md)
 
 ### Agent-Agnostic Prompt
 
