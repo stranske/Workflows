@@ -42,6 +42,8 @@ New Workflows definitions and installable wrappers use **`<area>-<NN>-<slug>.yml
 
 The filename is used in `jobs.<id>.uses`, file-path filters, dispatch commands and the sync manifest. The display name is used in `workflow_run.workflows`. A per-run `run-name:` and a required job/check context such as Gate's `summary` have different consumers. Search for each before changing an identity. For a distributed path, migrate its callers and verify the receiving heads before removing the old interface.
 
+Project-owned starter files use descriptive template names such as `ci-node-basic.yml`. A project chooses its installed identity. For the organization gallery, keep the workflow and its `.properties.json` metadata on the same basename and retain the named icon. See the [five starter names and callers](ci/WORKFLOWS.md#project-owned-starters).
+
 Add the exact name and purpose to the [catalog](ci/WORKFLOWS.md) and the expected name in [the naming tests](../tests/workflows/test_workflow_naming.py). Update the [dependency map](ci/WORKFLOW_SYSTEM.md#topology-at-a-glance) when a call, event, condition or output changes. Run `python -m pytest tests/workflows/test_workflow_naming.py tests/docs/test_workflow_source_docs.py tests/docs/test_workflow_catalog_consumer_defaults.py`.
 
 See [published naming exceptions](#published-naming-exceptions) for existing identities that callers and operators use. Find the new path for an old dispatch command in the [filename migration table](archive/ARCHIVE_WORKFLOWS.md#november-2026-wfv1-filename-changes).

@@ -1,6 +1,6 @@
 # Workflow Catalog
 
-Use the Actions workflow name or YAML filename to find its definition and purpose. The [Workflows repository inventory](#ci--agents-quick-catalog) covers root workflows, including shared `workflow_call` implementations. The [consumer and integration template inventory](#template-workflow-index) lists the files that run in receiving repositories. The same filename can have different implementations or Actions names in those repositories.
+Use the Actions workflow name or YAML filename to find its definition and purpose. The [Workflows repository inventory](#ci--agents-quick-catalog) covers root workflows, including shared `workflow_call` implementations. The [consumer and integration template inventory](#template-workflow-index) lists the files that run in receiving repositories. The same filename can have different implementations or Actions names in those repositories. The [project-owned starters](#project-owned-starters) are installed separately.
 
 Update this catalog when a workflow is added, renamed or retired. The [system overview](WORKFLOW_SYSTEM.md) explains how workflows interact. The [archive](../archive/ARCHIVE_WORKFLOWS.md) records retirements and their verification.
 
@@ -206,6 +206,18 @@ receives a [separate consumer manifest subset](../orchestrator/consumer-sync-con
 | --- | --- | --- |
 | CI (integration) | [ci.yml](../../templates/integration-repo/.github/workflows/ci.yml) | Runs basic, full coverage and typecheck-only Python CI scenarios, then notifies Workflows of failures. |
 | Notify Workflows on Change | [notify-workflows.yml](../../templates/integration-repo/.github/workflows/notify-workflows.yml) | Validates integration configuration against its template and notifies Workflows when CI configuration changes on main. |
+
+### Project-owned starters
+
+These five workflows run when a project installs them under its own `.github/workflows/`. Choose one CI entry point for the project. The two starters named **CI** serve different runtimes. Before changing an installed name, check the receiver's completion listeners and required checks. The [installation guide](../../templates/README.md) covers customization and the organization gallery.
+
+| Actions name | Template | What the installed workflow runs |
+| --- | --- | --- |
+| CI | [ci-basic.yml](../../templates/ci-basic.yml) | Runs Python lint, formatting, type checks and tests in the project on pull requests, pushes to main and manual requests. |
+| CI Full | [ci-full.yml](../../templates/ci-full.yml) | Runs smoke, lint, type-check and test jobs. Its local CI gate depends on all four. |
+| CI | [ci-node-basic.yml](../../templates/ci-node-basic.yml) | Calls [Reusable 11 CI Node](../../.github/workflows/reusable-11-ci-node.yml) for Node.js and TypeScript checks. |
+| Cosmetic Repair | [cosmetic-repair.yml](../../templates/cosmetic-repair.yml) | On manual dispatch, runs the configured formatters. The write-enabled path can propose the changes in a PR. |
+| Python CI (Workflows) | [python-ci.yml](../../templates/workflow-templates/python-ci.yml) | The gallery starter calls [Reusable 10 CI Python](../../.github/workflows/reusable-10-ci-python.yml) on pushes to main, PRs targeting main and manual requests. Its companion metadata and icon belong with the gallery copy. |
 
 ## Pull Request Gate
 

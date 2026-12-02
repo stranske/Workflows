@@ -21,7 +21,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agent:rate-limited` | Auto-applied | Marks a PR as backing off from a rate-limit failure
 | ~~`agent:codex-invite`~~ | *(deprecated)* | No workflow, script, or tool references this label by name; the generic `agent:<name>-invite` mechanism in `reusable-agents-issue-bridge.yml` still works but this specific label is unmaintained — see detail section below
 | `agent:needs-attention` | Auto-applied | Indicates agent needs human intervention
-| `status:ready` | Issue labeled | Marks issue as ready for agent processing
+| `status:ready` | Issue labeled | Historical Belt readiness marker; carries no current issue-start trigger
 | `agents:format` | Issue labeled | Direct issue formatting
 | `agents:formatted` | Auto-applied | Indicates issue has been formatted
 | `agents:optimize` | Issue labeled | Analyzes issue and posts suggestions
@@ -41,7 +41,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `automerge` | PR labeled | Marks a completed agent PR for Gate Followups' guarded merge (consumer repos; Workflows does not write it)
 | `risk:low` / `risk:medium` / `risk:high` | PR labeled | Risk classification labels (`risk:low` is checked by guarded automerge and `health-40-repo-selfcheck.yml`)
 | `runtime-ac` / runtime verification labels | PR labeled | Blocks external auto-merge until local Orchestrator runtime AC checks pass
-| `status:in-progress` | Issue labeled | Marks an issue claimed by the belt dispatcher/worker
+| `status:in-progress` | Issue labeled | Records an existing legacy Belt claim; merge or the applicable sweep can clear it
 | `from:<agent>` | PR labeled | Records the automation agent that produced the PR
 | `runner:<agent>` | Issue labeled | Retired with Auto-Pilot (#5379): no live workflow reads it
 | `priority:high` / `priority:normal` / `priority:low` | Issue labeled | Opener priority labels used by weekly repo-review and fleet opener selection (synced via `.github/labels-core.yml`)
@@ -375,14 +375,9 @@ Provider classification requires a quota or HTTP 429 signal. Retry timing alone
 
 **Applies to:** Issues
 
-**Trigger:** When applied to an issue with agent labels
-
-**Effect:**
-1. Marks the issue as ready for agent processing
-2. Used in conjunction with `agent:codex` to signal readiness
-3. May trigger the next step in the agent automation pipeline
-
-**Workflow:** `agents-63-issue-intake.yml` (or `agents-issue-intake.yml` in consumers) handles agent intake.
+**Status:** Historical readiness marker from the retired Belt. It supplies no issue-start
+authorization, including on an issue with `agent:codex`. The [shared opener](ops/LOCAL_LANES.md#lanes-overview)
+owns current issue admission and starts.
 
 ---
 
@@ -911,7 +906,7 @@ These labels are used for categorization but do not trigger workflows.
 | `agent:retry` | Manual Gate-followups dispatch | Consolidated only: forces the retry and does not imply automatic label cleanup
 | `agent:rate-limited` | Later progressed completion | Keepalive automatically removes the provider backoff marker
 | `agent:codex` | `agent:codex-invite` | Selects issue-bridge `invite` mode for `agent:codex` when `force_mode: false`; with the default forced input mode, the requested mode still wins
-| `agent:codex` | `status:ready` | Agent begins processing
+| `agent:codex` | `status:ready` | Historical marker only; start depends on current opener admission
 | `agent:needs-attention` | (removed) | Agent resumes processing
 | (none) | `agents:format` | Direct formatting
 | (none) | `agents:optimize` | Analyzes and posts suggestions

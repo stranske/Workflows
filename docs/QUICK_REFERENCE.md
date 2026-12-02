@@ -44,8 +44,8 @@ interchangeable.** Pick by scope first. Full detail:
 2. Confirm no durable blocker remains (`needs-human`, `agent:needs-attention`).
 3. Confirm the PR still has one concrete `agent:<name>` label **and**
    `agents:keepalive`.
-4. Add `agent:retry` if you need an immediate keepalive dispatch (otherwise the
-   next Gate pass resumes it).
+4. For an immediate retry, use the [recovery route for the PR's topology](LABELS.md#agentretry).
+   Otherwise the next eligible Gate or Keepalive event can resume work.
 5. Record why work resumed in the PR/issue.
 
 ---
@@ -55,10 +55,12 @@ interchangeable.** Pick by scope first. Full detail:
 Keepalive nudges an agent through a PR until all acceptance criteria are checked
 complete. It runs in two complementary ways:
 
-- **Event-driven loop** — `agents-keepalive-loop.yml`. Triggers on the **Gate**
-  workflow's `workflow_run: completed`, on `pull_request: labeled`, and on manual
-  `workflow_dispatch`. Each Gate completion re-evaluates the PR and dispatches the
-  next round if unchecked tasks remain.
+- **Event-driven evaluation.** Workflows uses `agents-keepalive-loop.yml` for eligible
+  Gate completions, label additions, removal of `agents:local-loop`, and manual
+  dispatch. A consolidated consumer evaluates eligible events through
+  `agents-81-gate-followups.yml`. Its PR Event Hub dispatches Gate Followups when
+  the local loop removes `agents:local-loop`. The evaluator checks the current
+  PR state before dispatching the next round.
 - **Hourly sweep** — `agents-keepalive-sweep.yml`, cron `23 * * * *`. A round
   ending with zero commits emits no event, so a stalled PR would never be
   re-evaluated; the sweep re-runs the loop only for open, non-draft PRs with
@@ -74,8 +76,11 @@ complete. It runs in two complementary ways:
 2. Gate for the current head SHA completed **successfully**.
 3. The PR body's Automated Status Summary has **unchecked tasks**.
 
-To force one immediate re-dispatch on a healthy PR: add `agent:retry` (keepalive
-consumes and removes it, and co-removes any stale `agent:rate-limited`).
+On a healthy Workflows PR, adding `agent:retry` invokes a forced retry and
+attempts recovery-label cleanup. In a consolidated consumer the label records a
+request. To force the retry there, dispatch `agents-81-gate-followups.yml` with
+`pr_number` and `force_retry=true`, then check whether stale recovery labels
+remain. See the [label contract](LABELS.md#agentretry).
 
 Each non-transient run/fix failure adds `agent:retry` and explicitly dispatches
 a bounded retry while the failure threshold remains. At the threshold (default
@@ -126,7 +131,7 @@ Canonical definitions: [`LABELS.md`](LABELS.md).
 |-------|--------------|
 | `agent:codex` / `agent:claude` | Route the issue/PR to that agent runner |
 | `agent:auto` | Delegate routing to the auto-delegation policy (capacity-stuck recovery) |
-| `agent:retry` | Force one keepalive re-dispatch (auto-removed) |
+| `agent:retry` | Forces a retry in Workflows; records a recovery request in consolidated consumers |
 | `agents:keepalive` | Enable the keepalive loop on a PR |
 | `agents:paused` | Pause keepalive on one PR (canonical) |
 | `agents:max-runs:<K>` | Cap keepalive rounds; `:0` is an explicit hold |
@@ -134,8 +139,8 @@ Canonical definitions: [`LABELS.md`](LABELS.md).
 | `autofix` / `autofix:clean` | Run the formatting/hygiene repair loop |
 | `automerge` | Mark a completed PR for guarded automerge (does not bypass branch protection) |
 | `verify:evaluate` / `verify:compare` | Run the post-merge verifier |
-| `status:ready` | Issue ready for the belt dispatcher |
-| `status:in-progress` | Issue claimed by the belt; cleared after merge or reclaimed after 24 hours without a linked open/merged PR |
+| `status:ready` | Historical Belt readiness marker; current starts depend on shared opener admission |
+| `status:in-progress` | Existing legacy Belt claim; cleared after merge or reclaimed after 24 hours without a linked open/merged PR |
 
 > Labels trigger on the `labeled` event — **re-applying an already-present label
 > does not re-trigger.** Remove and re-add to fire again.
