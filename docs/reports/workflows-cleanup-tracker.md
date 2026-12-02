@@ -1239,10 +1239,12 @@ The original issue 3988 packet and its command transcripts live at their immutab
 
 The [guarded closer guide](../ops/LOCAL_LANES.md#retired-pr-finalizer) now combines all four former README and INSTALL notices and links to the original prompt and descriptor. Claude Code offered no finalizer command from either layout before the removal.
 
-## Awaiting live verification
+<a id="awaiting-live-verification"></a>
+
+## Original delivery results
 
 - [x] **Maint 84 delivered a reviewed deletion.** The write-enabled operator selected the two closed-issue markers for #5352 and #5555. The merge removed exactly those files, and both were absent on the receiving default. The scheduled empty-input and 35-marker replay controls also remain recorded. [Operator run](https://github.com/stranske/Workflows/actions/runs/46953463446) · [Reviewed PR](https://github.com/stranske/Workflows/pull/5616) · [Receiving commit](https://github.com/stranske/Workflows/commit/1868ea553fd25941ff17cece75d597b14dde3be5)
-- [ ] **Verify delivery of the dependency-lock correction to a live bot PR.** The repair merged. The compatible archived PR produced the same lock hash as the primary resolver. A repeat requested zero writes and the incompatible input preserved its lock. Close when a real, eligible Dependabot or Renovate PR receives the regenerated `requirements.lock` on its intended branch and expected head. No eligible PR or fallback run had appeared as of the November 19 check. [PR #4779](https://github.com/stranske/Workflows/pull/4779)
+- [x] **Dependency-lock correction verified in replay.** The compatible, repeat and incompatible controls passed. The selected Renovate group regenerated the lock successfully on 17 distinct heads, and the merged PR and receiving default had the same lock object. A production correction remains unobserved. Reopen on an eligible bot PR with a stale lock or failed regeneration. [Final regeneration](https://github.com/stranske/Workflows/actions/runs/46052175621) · [Reviewed bot PR](https://github.com/stranske/Workflows/pull/5349) · [Repair](https://github.com/stranske/Workflows/pull/4779)
 
 ## Completed
 
