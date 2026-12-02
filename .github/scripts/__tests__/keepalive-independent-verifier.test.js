@@ -186,4 +186,10 @@ test('the router export yields a hold only while it is current', () => {
   assert.equal(heldAgentsFromRouteWeights({}, now).size, 0);
   // A shed entry with no end time still holds while the export itself is fresh.
   assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { codex: 'shed' } }, now)], ['codex']);
+  // A null reset time is "no recorded end", not epoch 0 (review on Workflows#5632).
+  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { codex: { state: 'shed', pacing: null } } }, now)], ['codex']);
+  assert.deepEqual(
+    [...heldAgentsFromRouteWeights({ capacity: { codex: { state: 'shed', pacing: { period_end: null } } } }, now)],
+    ['codex'],
+  );
 });

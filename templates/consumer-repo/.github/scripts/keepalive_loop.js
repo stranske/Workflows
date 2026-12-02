@@ -3511,10 +3511,16 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     if (isVerificationReason) {
       let heldAgents = new Set();
       try {
-        const { fetchRouteWeights, DEFAULT_ROUTE_WEIGHTS_URL } = require('./agent_delegation_policy.js');
-        heldAgents = heldAgentsFromRouteWeights(
-          await fetchRouteWeights({ url: process.env.ROUTE_WEIGHTS_URL || DEFAULT_ROUTE_WEIGHTS_URL }),
-        );
+        const { loadRouteWeightsWithStatus, formatRouteWeightsStatus, DEFAULT_ROUTE_WEIGHTS_URL } =
+          require('./agent_delegation_policy.js');
+        const loaded = await loadRouteWeightsWithStatus({
+          url: process.env.ROUTE_WEIGHTS_URL || DEFAULT_ROUTE_WEIGHTS_URL,
+        });
+        if (!loaded.document) {
+          // Fail open, but say so: an unreadable export must not read as "no holds".
+          core?.warning?.(`Verification step: capacity holds unreadable, none applied (${formatRouteWeightsStatus(loaded)})`);
+        }
+        heldAgents = heldAgentsFromRouteWeights(loaded.document);
       } catch (holdError) {
         core?.warning?.(`Verification step: capacity holds unreadable, none applied (${holdError.message})`);
       }
@@ -6264,7 +6270,9 @@ function heldAgentsFromRouteWeights(routeWeights, now = Date.now()) {
   for (const [key, entry] of Object.entries(capacity)) {
     const state = typeof entry === 'string' ? entry : entry && entry.state;
     if (String(state || '').trim().toLowerCase() !== 'shed') continue;
-    const end = Number(entry && entry.pacing && entry.pacing.period_end);
+    const rawEnd = entry && entry.pacing ? entry.pacing.period_end : undefined;
+    // A null or missing reset time means "no recorded end", not "ended at epoch 0".
+    const end = rawEnd === null || rawEnd === undefined || rawEnd === '' ? NaN : Number(rawEnd);
     if (Number.isFinite(end) && end * 1000 <= now) continue;
     held.add(String(key).trim().toLowerCase());
   }
