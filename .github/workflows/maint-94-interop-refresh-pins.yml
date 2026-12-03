@@ -115,9 +115,13 @@ jobs:
             echo "Refusing to merge: head commit is not a Maint 94 publication." >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          bad_paths="$(git diff-tree --no-commit-id --name-only -r "$head_sha" | grep -v '^tests/fixtures/upstream/' || true)"
+          pr_base="$(gh pr view "$PR_NUMBER" --json baseRefOid --jq .baseRefOid)"
+          if ! git cat-file -e "$pr_base^{commit}" 2>/dev/null; then
+            git fetch origin "$pr_base" 2>/dev/null || true
+          fi
+          bad_paths="$(git diff --name-only "$pr_base" "$head_sha" | grep -v '^tests/fixtures/upstream/' || true)"
           if [ -n "$bad_paths" ]; then
-            echo "Refusing to merge: head commit touches paths outside tests/fixtures/upstream." >>"$GITHUB_STEP_SUMMARY"
+            echo "Refusing to merge: pull request diff touches paths outside tests/fixtures/upstream." >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           pr_is_draft="$(gh pr view "$PR_NUMBER" --json isDraft --jq .isDraft)"
@@ -279,7 +283,12 @@ jobs:
           REFRESH_BRANCH: maint-94/interop-refresh-pins
         run: |
           set -euo pipefail
-          if ! git status --porcelain -- tests/fixtures/upstream | grep -q .; then
+          upstream_status=""
+          if ! upstream_status="$(git status --porcelain -- tests/fixtures/upstream)"; then
+            echo "could not run: git status failed for tests/fixtures/upstream" >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ -z "$upstream_status" ]; then
             python3 - <<'PY'
           import json
           import os
@@ -302,20 +311,42 @@ jobs:
             echo "could not run: no GitHub App token available for pull request publication" >>"$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          remote_branch_sha="$(git ls-remote origin "refs/heads/${REFRESH_BRANCH}" | awk '{print $1}')"
+          if [ -n "$remote_branch_sha" ]; then
+            if ! git fetch origin "${REFRESH_BRANCH}:refs/remotes/origin/${REFRESH_BRANCH}" 2>/dev/null; then
+              git update-ref "refs/remotes/origin/${REFRESH_BRANCH}" "$remote_branch_sha"
+            fi
+            if git diff --quiet "refs/remotes/origin/${REFRESH_BRANCH}" -- tests/fixtures/upstream; then
+              python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          plan = json.loads(Path("interop-pin-plan.json").read_text(encoding="utf-8"))
+          parts = []
+          if plan["shape"] == "producers":
+              parts.append(f"importer@{plan['importer']['main_sha']}")
+          for entry in plan["entries"]:
+              parts.append(f"{entry['name']}@{entry['main_sha']}")
+          line = "unchanged: " + " ".join(parts) + " (refresh branch already matches)\n"
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          prior = summary.read_text(encoding="utf-8") if summary.is_file() else ""
+          summary.write_text(prior + line, encoding="utf-8")
+          PY
+              exit 0
+            fi
+          else
+            git update-ref -d "refs/remotes/origin/${REFRESH_BRANCH}" 2>/dev/null || true
+          fi
           refresh_log="$(cat interop-refresh-output.txt 2>/dev/null || true)"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -B "$REFRESH_BRANCH"
           git add tests/fixtures/upstream
           git commit -m "chore: refresh interop upstream pin copies from main"
-          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch origin "$REFRESH_BRANCH:refs/remotes/origin/$REFRESH_BRANCH" 2>/dev/null || true
-          expected_sha=""
-          if git show-ref --verify --quiet "refs/remotes/origin/$REFRESH_BRANCH"; then
-            expected_sha="$(git rev-parse "refs/remotes/origin/$REFRESH_BRANCH")"
-          fi
-          if [ -n "$expected_sha" ]; then
-            git push --force-with-lease="refs/heads/${REFRESH_BRANCH}:${expected_sha}" origin "HEAD:${REFRESH_BRANCH}"
+          if [ -n "$remote_branch_sha" ]; then
+            git push --force-with-lease="refs/heads/${REFRESH_BRANCH}:${remote_branch_sha}" origin "HEAD:${REFRESH_BRANCH}"
           else
             git push --force-with-lease origin "HEAD:${REFRESH_BRANCH}"
           fi

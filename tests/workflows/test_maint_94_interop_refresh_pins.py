@@ -284,9 +284,14 @@ def test_workflow_merge_binds_publication_not_commit_author() -> None:
     merge_run = _step_run("merge a green refresh")
     assert "authors[0].login" not in merge_run
     assert "maint-94-publication:v1" in merge_run
+    assert "baseRefOid" in merge_run
+    assert "git diff --name-only" in merge_run
+    assert "diff-tree" not in merge_run
     result_run = _step_run("result")
     assert "maint-94-publication:v1" in result_run
     assert "PUBLISHED_SHA" in result_run
+    assert 'upstream_status="$(git status --porcelain' in result_run
+    assert "git ls-remote origin" in result_run
 
 
 def test_workflow_recovers_draft_refresh_prs_before_handoff() -> None:
