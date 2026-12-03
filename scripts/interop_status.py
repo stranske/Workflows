@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import api_client  # noqa: E402
+
 DEFAULT_READERS_CONFIG = ROOT / "config" / "interop_readers.json"
 STAGE_FIXTURES = "fixtures"
 STAGE_REAL_DOCUMENTS = "real_documents"
@@ -128,9 +129,7 @@ def path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
         return False
     if not isinstance(payload, dict):
         raise ReaderUnreadable(repo, f"path {path} response is not a file metadata object")
-    if payload.get("type") != "file":
-        return False
-    return True
+    return payload.get("type") == "file"
 
 
 def main_state(repo: str) -> tuple[str, str]:
