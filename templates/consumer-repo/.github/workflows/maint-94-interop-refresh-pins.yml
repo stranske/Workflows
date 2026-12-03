@@ -119,7 +119,11 @@ jobs:
           if ! git cat-file -e "$pr_base^{commit}" 2>/dev/null; then
             git fetch origin "$pr_base" 2>/dev/null || true
           fi
-          bad_paths="$(git diff --name-only "$pr_base" "$head_sha" | grep -v '^tests/fixtures/upstream/' || true)"
+          if ! merge_base="$(git merge-base "$pr_base" "$head_sha" 2>/dev/null)" || [ -z "$merge_base" ]; then
+            echo "Refusing to merge: could not compute merge base for pull request diff." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bad_paths="$(git diff --name-only "$merge_base" "$head_sha" | grep -v '^tests/fixtures/upstream/' || true)"
           if [ -n "$bad_paths" ]; then
             echo "Refusing to merge: pull request diff touches paths outside tests/fixtures/upstream." >>"$GITHUB_STEP_SUMMARY"
             exit 0
@@ -313,6 +317,7 @@ jobs:
           fi
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           remote_branch_sha="$(git ls-remote origin "refs/heads/${REFRESH_BRANCH}" | awk '{print $1}')"
+          skip_commit_push=false
           if [ -n "$remote_branch_sha" ]; then
             if ! git fetch origin "${REFRESH_BRANCH}:refs/remotes/origin/${REFRESH_BRANCH}" 2>/dev/null; then
               git update-ref "refs/remotes/origin/${REFRESH_BRANCH}" "$remote_branch_sha"
@@ -334,23 +339,28 @@ jobs:
           prior = summary.read_text(encoding="utf-8") if summary.is_file() else ""
           summary.write_text(prior + line, encoding="utf-8")
           PY
-              exit 0
+              skip_commit_push=true
             fi
           else
             git update-ref -d "refs/remotes/origin/${REFRESH_BRANCH}" 2>/dev/null || true
           fi
           refresh_log="$(cat interop-refresh-output.txt 2>/dev/null || true)"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$REFRESH_BRANCH"
-          git add tests/fixtures/upstream
-          git commit -m "chore: refresh interop upstream pin copies from main"
-          if [ -n "$remote_branch_sha" ]; then
-            git push --force-with-lease="refs/heads/${REFRESH_BRANCH}:${remote_branch_sha}" origin "HEAD:${REFRESH_BRANCH}"
+          published_sha=""
+          if [ "$skip_commit_push" = "false" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git checkout -B "$REFRESH_BRANCH"
+            git add tests/fixtures/upstream
+            git commit -m "chore: refresh interop upstream pin copies from main"
+            if [ -n "$remote_branch_sha" ]; then
+              git push --force-with-lease="refs/heads/${REFRESH_BRANCH}:${remote_branch_sha}" origin "HEAD:${REFRESH_BRANCH}"
+            else
+              git push --force-with-lease origin "HEAD:${REFRESH_BRANCH}"
+            fi
+            published_sha="$(git rev-parse HEAD)"
           else
-            git push --force-with-lease origin "HEAD:${REFRESH_BRANCH}"
+            published_sha="$(git rev-parse "refs/remotes/origin/${REFRESH_BRANCH}")"
           fi
-          published_sha="$(git rev-parse HEAD)"
           body_file="$(mktemp)"
           REFRESH_LOG="$refresh_log" PUBLISHED_SHA="$published_sha" python3 - <<'PY' >"$body_file"
           import json

@@ -254,6 +254,9 @@ if argv[:2] == ["pr", "ready"]:
 if argv[:2] == ["pr", "merge"]:
     number = argv[2]
     row = next(row for row in state["open_prs"] if str(row["number"]) == str(number))
+    if row.get("isDraft"):
+        print("refusing to merge draft pull request", file=sys.stderr)
+        raise SystemExit(1)
     row["state"] = "MERGED"
     state.setdefault("merged", []).append(int(number))
     save_state(state)
