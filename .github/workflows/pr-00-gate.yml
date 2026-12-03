@@ -371,11 +371,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
-      - name: Run reusable workflow docs guards
+      - name: Run documentation guards
         run: |
           set -euo pipefail
           tests=()
           for path in \
+            tests/docs/test_tracked_variable_v1_doc.py \
             tests/workflows/test_reusable_workflow_inputs_doc.py \
             tests/workflows/test_reusable_workflow_outputs_doc.py; do
             if [ -f "$path" ]; then
@@ -383,7 +384,7 @@ jobs:
             fi
           done
           if [ "${#tests[@]}" -eq 0 ]; then
-            echo "No reusable workflow docs guard tests found; skipping."
+            echo "No documentation guard tests found; skipping."
             exit 0
           fi
           python -m pip install --upgrade pip pytest pyyaml
