@@ -26,6 +26,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           persist-credentials: false
 
       - name: Mint KEEPALIVE_APP running token
@@ -254,10 +255,6 @@ jobs:
           REFRESH_BRANCH: maint-94/interop-refresh-pins
         run: |
           set -euo pipefail
-          if [ -z "$GH_TOKEN" ]; then
-            echo "could not run: no GitHub App token available for pull request publication" >>"$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
           if ! git status --porcelain -- tests/fixtures/upstream | grep -q .; then
             python3 - <<'PY'
           import json
@@ -276,6 +273,10 @@ jobs:
           summary.write_text(prior + line, encoding="utf-8")
           PY
             exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "could not run: no GitHub App token available for pull request publication" >>"$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
           refresh_log="$(cat interop-refresh-output.txt 2>/dev/null || true)"
           git config user.name "github-actions[bot]"
