@@ -1641,6 +1641,22 @@ review profile before promotion. The selection artifact records the exact
 compiled `plan_id`, desired hash, and prospective affected paths for every
 registered repository before any consumer write.
 
+For a retained one-receiver source delta, invoke the native receipt reader
+from Workflows main with its original run ID and exact compiled plan ID:
+
+```bash
+gh workflow run maint-68-sync-consumer-repos.yml --repo stranske/Workflows \
+  --ref main -f phase=preview -f native_scope_run_id=<original-run-id> \
+  -f expected_plan_id=<full-sha256-plan-id>
+```
+
+Download `native-no-impact-canary-receipt` from the preview run and check
+`run_id`, `run_attempt`, `archive_sha256`, the source range, and the enumerated
+canary projection. The preview runs only the reader and uses its own history
+title even when rejected. A verified no-start receipt does not supply required
+checks or promotion evidence. Normal Maint 71 ownership and exact-plan
+canary evidence still govern any later signed delivery.
+
 Maint 68 supports two immutable plan scopes. `full` compiles every manifest
 entry and is the scheduled drift-reconciliation default. `source-delta`
 compiles the same typed manifest, then selects only entries whose resolved
