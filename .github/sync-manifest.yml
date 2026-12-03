@@ -79,6 +79,9 @@ workflows:
     description: "Autofix workflow - repairs failed/timed-out checks; cancellations do not trigger repairs"
 
   - source: .github/workflows/pr-46-dependency-repair-contract.yml
+    source_tree: template
+    include_repos:
+      - stranske/learning-management-system
     description: "Dependency repair contract - keeps bot PRs bot-owned and validates agent repair promotion provenance"
 
   - source: .github/workflows/agents-issue-intake.yml
@@ -322,6 +325,14 @@ codex_config:
 # Note: These scripts are synced because they're referenced by reusable workflows
 # that run in the consumer repo context
 scripts:
+  - source: overrides/pr46-legacy
+    source_tree: template
+    target: .github/workflows
+    is_directory: true
+    skip_repos:
+      - repo: stranske/learning-management-system
+        reason: "LMS receives the canonical PR 46 template during the verified pilot."
+    description: "Preserve the existing managed PR 46 wrapper on peers during the LMS pilot."
   - source: .github/scripts/gate-fork-status-publication.js
     description: "Validates trusted Gate identity and attempt/head binding; publishes Gate / gate with an authenticated status-id receipt from immutable default-branch code."
 
