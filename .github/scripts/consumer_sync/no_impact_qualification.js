@@ -12,6 +12,8 @@ const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const requireEvidence = (valid, reason) => { if (!valid) throw new Error(reason); };
 const actors = ['stranske', 'stranske-automation-bot', 'github-actions[bot]'];
 const candidate = 'sync/workflows-candidate';
+const gateStatus = 'Gate / gate';
+const actionsAppId = 15368;
 
 async function createPublicReader({ github, core, readRef, registry }) {
   // Actions supplies the Octokit class. A fresh instance has no auth hook
@@ -91,7 +93,7 @@ async function readCompleteInventory(get, repository, resource, field, ref, opti
     if (!Array.isArray(batch) || (field && (!Number.isSafeInteger(count) || count !== expected
         || count < rows.length + batch.length))
         || (field === 'statuses' && result.sha !== ref)) break;
-    if (field) {
+    if (field || resource.endsWith('/statuses')) {
       for (const row of batch) {
         if (!Number.isSafeInteger(row?.id) || seen.has(row.id)) {
           throw new Error(`native_no_impact_incomplete_inventory:${repository}/${resource}`);
@@ -106,20 +108,56 @@ async function readCompleteInventory(get, repository, resource, field, ref, opti
   throw new Error(`native_no_impact_incomplete_inventory:${repository}/${resource}`);
 }
 
-async function verifyGateRun(get, repository, branch, ref, url, jobId) {
+async function verifyGateRun(get, repository, branch, ref, url, { jobId, status }) {
   const components = String(url || '').split('/');
-  const [scheme, blank, host, owner, repo, actions, runs, runId, jobs, job] = components;
+  const [scheme, blank, host, owner, repo, actions, runs, runId, jobs, urlJob] = components;
   requireEvidence(scheme === 'https:' && blank === '' && host === 'github.com'
     && owner + '/' + repo === repository && actions === 'actions' && runs === 'runs'
     && /^[1-9][0-9]*$/.test(runId)
-    && (jobId ? components.length === 10 && jobs === 'job' && job === String(jobId) : components.length === 8),
+    && (jobId ? components.length === 10 && jobs === 'job' && urlJob === String(jobId) : components.length === 8),
   'native_no_impact_gate_link_unverified:' + repository);
   const run = await get(repository, 'actions/runs/' + runId);
   requireEvidence(String(run?.id) === runId && run?.head_sha === ref && run.head_branch === branch
     && run.repository?.full_name === repository && run.head_repository?.full_name === repository
-    && run.path === '.github/workflows/pr-00-gate.yml' && run.status === 'completed' && run.conclusion === 'success',
+    && run.path === '.github/workflows/pr-00-gate.yml' && run.status === 'completed' && run.conclusion === 'success'
+    && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0,
   'native_no_impact_gate_run_unverified:' + repository);
+  const proofJob = jobId
+    ? await get(repository, 'actions/jobs/' + jobId)
+    : (await readCompleteInventory(get, repository,
+      'actions/runs/' + runId + '/attempts/' + run.run_attempt + '/jobs', 'jobs'))
+      .filter(row => row.name === 'gate-summary');
+  const job = jobId ? proofJob : proofJob[0];
+  const reason = 'native_no_impact_gate_job_unverified:' + repository;
+  requireEvidence((jobId ? job?.id === jobId : proofJob.length === 1)
+    && job?.name === 'gate-summary' && String(job.run_id) === runId && job.run_attempt === run.run_attempt
+    && job.head_sha === ref && job.status === 'completed' && job.conclusion === 'success', reason);
+  if (status) {
+    const publication = job.steps?.filter(step => step.name === 'Report Gate commit status');
+    const step = publication?.[0];
+    const published = Date.parse(status.created_at), started = Date.parse(step?.started_at);
+    const completed = Date.parse(step?.completed_at);
+    requireEvidence(publication?.length === 1 && step.status === 'completed' && step.conclusion === 'success'
+      && Number.isFinite(published) && published >= started && published <= completed, reason);
+  }
+  const current = await get(repository, 'actions/runs/' + runId);
+  requireEvidence(current?.id === run.id && current.run_attempt === run.run_attempt && current.head_sha === ref
+    && current.status === 'completed' && current.conclusion === 'success',
+  'native_no_impact_gate_attempt_changed:' + repository);
   return Number(runId);
+}
+
+const permitsGateStatus = (context, app) => context === gateStatus && (app === null || app === actionsAppId);
+
+async function readTrustedGateStatus(get, repository, ref, current) {
+  const complete = await readCompleteInventory(get, repository, `commits/${ref}/statuses`, null, ref);
+  const matches = complete.filter(row => row.id === current.id);
+  const [status] = matches;
+  requireEvidence(matches.length === 1 && status.context === gateStatus && status.state === 'success'
+    && status.target_url === current.target_url
+    && status.creator?.id === 41898282 && status.creator.login === 'github-actions[bot]'
+    && status.creator.type === 'Bot', 'native_no_impact_gate_status_publisher_unverified:' + repository);
+  return status;
 }
 
 async function qualifyPublicCanary({ get, repository, branch, ref, observedBranch, observePolicy }) {
@@ -157,13 +195,14 @@ async function qualifyPublicCanary({ get, repository, branch, ref, observedBranc
       }
       return named;
     })),
-    [...requirements.values()].some(apps => apps.has(null))
+    [...requirements].some(([context, apps]) => apps.has(null) || (context === gateStatus && apps.has(actionsAppId)))
       ? readCompleteInventory(get, repository, `commits/${ref}/status`, 'statuses', ref) : [],
   ]);
   const checks = checkSets.flat();
   const qualified = [...requirements].every(([context, publishers]) => [...publishers].every(app => {
     const matchingChecks = checks.filter(row => row?.name === context && (app === null || row?.app?.id === app));
-    const matchingStatuses = app === null ? statuses.filter(row => row?.context === context) : [];
+    const matchingStatuses = app === null || permitsGateStatus(context, app)
+      ? statuses.filter(row => row?.context === context) : [];
     return matchingChecks.length + matchingStatuses.length > 0
       && [...matchingChecks, ...matchingStatuses].every(row => Number.isSafeInteger(row.id) && row.id > 0)
       && matchingChecks.every(row => row.head_sha === ref && row.status === 'completed'
@@ -172,12 +211,15 @@ async function qualifyPublicCanary({ get, repository, branch, ref, observedBranc
   }));
   if (!qualified) return false;
   const gateRuns = [];
-  for (const row of statuses.filter(row => row.context === 'Gate / gate')) {
-    gateRuns.push(await verifyGateRun(get, repository, branch, ref, row.target_url));
+  const expectedGateApps = requirements.get(gateStatus);
+  const usesGateStatus = expectedGateApps && [...expectedGateApps].some(app => permitsGateStatus(gateStatus, app));
+  for (const row of statuses.filter(row => usesGateStatus && row.context === gateStatus)) {
+    const status = await readTrustedGateStatus(get, repository, ref, row);
+    gateRuns.push(await verifyGateRun(get, repository, branch, ref, row.target_url, { status }));
   }
-  for (const row of checks.filter(row => row.name === 'gate-summary' && row.app?.id === 15368)) {
+  for (const row of checks.filter(row => row.name === 'gate-summary' && row.app?.id === actionsAppId)) {
     requireEvidence(row.conclusion === 'success', 'native_no_impact_gate_check_not_successful:' + repository);
-    gateRuns.push(await verifyGateRun(get, repository, branch, ref, row.details_url, row.id));
+    gateRuns.push(await verifyGateRun(get, repository, branch, ref, row.details_url, { jobId: row.id }));
   }
   requireEvidence(gateRuns.length > 0, 'native_no_impact_gate_binding_absent:' + repository);
   const [repositoryState, finalBranch, finalRules] = await Promise.all([
@@ -199,7 +241,8 @@ async function qualifyPublicCanary({ get, repository, branch, ref, observedBranc
       checks: checks.filter(row => requirements.has(row.name)).map(row => ({
         id: row.id, name: row.name, app: row.app?.id ?? null, conclusion: row.conclusion,
       })).sort((a, b) => a.id - b.id),
-      statuses: statuses.filter(row => requirements.get(row.context)?.has(null)).map(row => ({
+      statuses: statuses.filter(row => requirements.get(row.context)?.has(null)
+        || usesGateStatus && row.context === gateStatus).map(row => ({
         id: row.id, name: row.context, state: row.state,
       })).sort((a, b) => a.id - b.id),
     });

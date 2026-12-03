@@ -41,15 +41,26 @@ function classifySourceDelta({ plan, full, scope, registry }) {
   return { receiver: primary.include_repos[0], primary, dependencies };
 }
 
+// Match Maint 68's ordinary files_differ comparison. Python read_text and
+// splitlines normalize line endings, and only the leading header is ignored.
+function comparableLines(bytes) {
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  const lines = text.split(/\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/u);
+  if (lines.at(-1) === '') lines.pop();
+  const firstContent = lines.findIndex(line => !/^[\p{White_Space}\u001f]*(?:#|$)/u.test(line));
+  return firstContent < 0 ? [] : lines.slice(firstContent);
+}
+
 async function observeSourceDelta({ plan, full, scope, registry, readHead, readBytes }) {
   const { receiver, primary, dependencies } = classifySourceDelta({ plan, full, scope, registry });
   // The trusted artifact binds the digest. Read the same resolved source at
   // its immutable hash too, before using any blob as evidence.
-  const sourceEntries = [primary, ...dependencies];
-  for (const entry of sourceEntries) {
+  let primaryLines;
+  for (const entry of [primary, ...dependencies]) {
     const source = await readBytes('stranske/Workflows', scope.source_commit, entry.resolved_source);
     requireEvidence(Buffer.isBuffer(source) && digest(source) === entry.content_sha256,
       'no_impact_source_blob_mismatch:' + entry.target);
+    if (entry === primary) primaryLines = comparableLines(source);
   }
   const rows = [];
   const batch = async tasks => {
@@ -70,7 +81,7 @@ async function observeSourceDelta({ plan, full, scope, registry, readHead, readB
     }
     if (repo === receiver) {
       const current = await readBytes(repo, head, primary.target);
-      requireEvidence(Buffer.isBuffer(current) && digest(current) !== primary.content_sha256,
+      requireEvidence(Buffer.isBuffer(current) && !isDeepStrictEqual(comparableLines(current), primaryLines),
         'no_impact_receiver_change_not_observed:' + repo);
     }
     return { repo, head, changed_paths: repo === receiver ? [primary.target] : [] };
