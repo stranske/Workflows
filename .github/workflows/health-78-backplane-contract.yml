@@ -29,7 +29,6 @@ on:
       - 'tests/fixtures/backplane/**'
       - 'tests/contracts/**'
       - 'tests/scripts/test_validate_backplane_registry.py'
-      - 'tests/scripts/test_interop_status.py'
       - 'docs/reports/backplane_registry_status.md'
       - '.github/workflows/health-78-backplane-contract.yml'
   push:
@@ -43,7 +42,6 @@ on:
       - 'scripts/interop_status.py'
       - 'docs/reports/backplane_registry_status.md'
       - 'tests/fixtures/backplane/**'
-      - 'tests/scripts/test_interop_status.py'
   # Weekly warning-only freshness surfacing (mirrors the langsmith contract's
   # scheduled path). Reference-run staleness is a ::warning:: here, not a failure,
   # so an aged reference baseline is visible on cadence without wedging CI. Use the

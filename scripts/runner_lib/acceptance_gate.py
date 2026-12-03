@@ -32,10 +32,6 @@ COMMAND_PREFIX = re.compile(
 PINNED_INTERPRETER_PYTEST = re.compile(
     r"^(?:\S*/python(?:3(?:\.\d+)?)?|python3\.\d+)\s+-m\s+pytest(?=\s|$)"
 )
-# Issue #5672 and similar criteria document behavior in prose but name a single pytest
-# node id in the first backtick. A bare node id is still not a gate (#4260); only
-# ``Named test: `tests/...py::...`'' checkboxes normalize to a runnable command.
-PYTEST_NODE_ID = re.compile(r"^tests/.+\.py::.+")
 TIMEOUT_SECONDS = 300
 OUTPUT_BYTES = 2048
 TOTAL_OUTPUT_BYTES = 8192
@@ -65,32 +61,18 @@ CHECKBOX_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+(.*)")
 BULLET_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(?!\[[ xX]\])(.*)")
 
 
-def split_gate_command(command: str) -> list[str]:
-    """Turn a gate command string into argv for ``subprocess`` (no shell)."""
-    argv = shlex.split(command)
-    # PR bodies often write ``-m not slow`` without quoting; shlex splits that into three
-    # tokens and pytest treats ``slow`` as a file path (exit 4, zero tests collected).
-    for index in range(len(argv) - 2):
-        if argv[index] == "-m" and argv[index + 1] == "not" and argv[index + 2] == "slow":
-            argv[index + 1 : index + 3] = ["not slow"]
-            break
-    return argv
-
-
 def extract_commands(markdown: str) -> list[Command]:
     """Read inline backticks and fenced command lines belonging to AC checkboxes.
 
     Without any checkbox in the acceptance section, its top-level bullets are the criteria.
     """
-    commands, saw_checkbox = _scan_acceptance(markdown, CHECKBOX_ITEM, named_test_node_ids=True)
+    commands, saw_checkbox = _scan_acceptance(markdown, CHECKBOX_ITEM)
     if not saw_checkbox:
-        commands, _ = _scan_acceptance(markdown, BULLET_ITEM, named_test_node_ids=False)
+        commands, _ = _scan_acceptance(markdown, BULLET_ITEM)
     return commands
 
 
-def _scan_acceptance(
-    markdown: str, item: re.Pattern[str], *, named_test_node_ids: bool
-) -> tuple[list[Command], bool]:
+def _scan_acceptance(markdown: str, item: re.Pattern[str]) -> tuple[list[Command], bool]:
     commands = []
     saw_item = False
     in_acceptance = False
@@ -136,21 +118,12 @@ def _scan_acceptance(
             continue
         if not active_checkbox:
             continue
-        checkbox_line = line
         candidates = [line.strip()] if fence else re.findall(r"(?<!`)`([^`\n]+)`(?!`)", line)
         for candidate in candidates:
             pinned = PINNED_INTERPRETER_PYTEST.match(candidate)
             original_command = candidate if pinned else None
             if pinned:
                 candidate = "python3 -m pytest" + candidate[pinned.end() :]
-            elif (
-                named_test_node_ids
-                and checkbox_line.strip().startswith("Named test:")
-                and PYTEST_NODE_ID.match(candidate)
-                and not COMMAND_PREFIX.match(candidate)
-            ):
-                original_command = candidate
-                candidate = f'python3 -m pytest -m "not slow" {candidate}'
             if COMMAND_PREFIX.match(candidate):
                 command = Command(criterion, candidate, original_command)
                 if command not in commands:
@@ -169,7 +142,7 @@ def run(commands: list[Command], cwd: str | Path) -> list[Result]:
         with tempfile.TemporaryFile() as output:
             try:
                 process = subprocess.Popen(
-                    split_gate_command(command.command),
+                    shlex.split(command.command),
                     cwd=cwd,
                     env=env,
                     stdout=output,
