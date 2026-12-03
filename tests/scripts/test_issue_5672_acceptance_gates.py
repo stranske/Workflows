@@ -8,8 +8,13 @@ criterion stays manual evidence.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from scripts.runner_lib import acceptance_gate
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+PR_ACCEPTANCE_FIXTURE = FIXTURES / "issue_5672_pr_acceptance.md"
 
 ISSUE_5672_NAMED_TEST_ACCEPTANCE = """
 ## Acceptance Criteria
@@ -75,6 +80,15 @@ def test_issue_5672_pr_body_named_test_prose_extracts_six_gates() -> None:
 def test_issue_5672_named_test_gates_pass() -> None:
     """Named-test acceptance criteria for #5672 are green on this branch."""
     commands = extract_commands(ISSUE_5672_NAMED_TEST_ACCEPTANCE)
+    results = acceptance_gate.run(commands, ".")
+    assert [result.exit_code for result in results] == [0] * 6
+
+
+def test_issue_5672_pr_appendix_fixture_extracts_six_gates() -> None:
+    """PR appendix acceptance block must yield six deterministic gates (not 0/0)."""
+    markdown = PR_ACCEPTANCE_FIXTURE.read_text(encoding="utf-8")
+    commands = extract_commands(markdown)
+    assert len(commands) == 6
     results = acceptance_gate.run(commands, ".")
     assert [result.exit_code for result in results] == [0] * 6
 
