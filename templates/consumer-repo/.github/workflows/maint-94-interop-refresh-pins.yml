@@ -102,14 +102,11 @@ jobs:
               exit 0
               ;;
           esac
-          failed=""
-          while IFS=$'\t' read -r check conclusion; do
-            [ -z "$check" ] && continue
-            if [ "$conclusion" != "SUCCESS" ]; then
-              failed="${check} ${conclusion}"
-              break
-            fi
-          done < <(gh pr checks "$PR_NUMBER" --required 2>/dev/null | awk 'NR>1 {print $1 "\t" $2}')
+          if ! checks_json="$(gh pr checks "$PR_NUMBER" --required --json name,bucket 2>/dev/null)"; then
+            echo "waiting #${PR_NUMBER}: required checks query failed" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          failed="$(jq -r 'map(select((.bucket // "") != "pass")) | if length > 0 then "\(.[0].name) \(.[0].bucket)" else empty end' <<<"$checks_json")"
           if [ -n "$failed" ]; then
             echo "waiting #${PR_NUMBER}: ${failed}" >>"$GITHUB_STEP_SUMMARY"
             exit 0
@@ -287,7 +284,16 @@ jobs:
           git add tests/fixtures/upstream
           git commit -m "chore: refresh interop upstream pin copies from main"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git push --force-with-lease origin "HEAD:${REFRESH_BRANCH}"
+          git fetch origin "$REFRESH_BRANCH:refs/remotes/origin/$REFRESH_BRANCH" 2>/dev/null || true
+          expected_sha=""
+          if git show-ref --verify --quiet "refs/remotes/origin/$REFRESH_BRANCH"; then
+            expected_sha="$(git rev-parse "refs/remotes/origin/$REFRESH_BRANCH")"
+          fi
+          if [ -n "$expected_sha" ]; then
+            git push --force-with-lease="refs/heads/${REFRESH_BRANCH}:${expected_sha}" origin "HEAD:${REFRESH_BRANCH}"
+          else
+            git push --force-with-lease origin "HEAD:${REFRESH_BRANCH}"
+          fi
           body_file="$(mktemp)"
           REFRESH_LOG="$refresh_log" python3 - <<'PY' >"$body_file"
           import json
@@ -315,7 +321,16 @@ jobs:
           existing="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --body-file "$body_file"
+            target_pr="$existing"
           else
             gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file"
+            target_pr="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number')"
           fi
           rm -f "$body_file"
+          pr_is_draft="$(gh pr view "$target_pr" --json isDraft --jq .isDraft)"
+          if [ "$pr_is_draft" = "true" ]; then
+            if ! gh pr ready "$target_pr"; then
+              echo "could not run: failed to mark PR #${target_pr} ready for review" >>"$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          fi
