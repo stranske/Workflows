@@ -109,3 +109,37 @@ test('successful caller and sync job still refuse skipped actual PR creation', a
     context: { repo: { owner: 'stranske', repo: 'Workflows' }, payload: { repository: { id: 30, default_branch: 'main' } } },
   }), /native_no_impact_writer_step_not_executed/);
 });
+
+test('terminal native read rejects a run that retried after its exact attempt archive was authenticated', async () => {
+  const fixture = artifactFixture();
+  const { readFileSync } = require('node:fs');
+  const run = Object.assign(fixture.run, {
+    id: fixture.stage.runId, path: CALLER, event: 'workflow_dispatch', head_branch: 'main',
+    status: 'completed', conclusion: 'success', run_attempt: 1, head_repository: fixture.run.repository,
+    updated_at: '2026-12-03T21:51:00Z',
+    referenced_workflows: [{ sha: fixture.run.head_sha, ref: 'refs/heads/main',
+      path: 'stranske/Workflows/.github/workflows/maint-68-sync-consumer-repos.yml@' + fixture.run.head_sha }],
+  });
+  const jobs = ['qualify', 'stage / verify-native-no-impact', 'stage / Sync ' + RECEIVER].map(name => ({
+    name, run_id: run.id, run_attempt: 1, head_sha: run.head_sha, conclusion: 'success', steps: [
+      { name: 'Create sync PR', status: 'completed', conclusion: 'success' }, ...fixture.job.steps,
+    ],
+  }));
+  let reads = 0, retryAfterArchive = false;
+  const withRetry = call => fixture.withRetry(client => call({ rest: {
+    repos: { getContent: async ({ path }) => ({ data: { encoding: 'base64', content: readFileSync(path).toString('base64') } }) },
+    actions: { ...client.rest.actions,
+      getWorkflowRun: async () => ({ data: ++reads === 2 && retryAfterArchive
+        ? { ...run, run_attempt: 2, status: 'queued', updated_at: '2026-12-03T21:51:01Z' } : run }),
+      listJobsForWorkflowRunAttempt: async () => ({ data: { total_count: jobs.length, jobs } }),
+    },
+  } }));
+  const context = { ...fixture.context, payload: { repository: { id: run.repository.id, default_branch: 'main' } } };
+  const inputs = { stage: { ...fixture.stage, attempt: 1 }, withRetry, context };
+  assert.equal((await verifyWriterRun(inputs)).attempt, 1);
+  assert.equal(reads, 2);
+  reads = 0;
+  retryAfterArchive = true;
+  await assert.rejects(verifyWriterRun(inputs), /native_no_impact_attempt_changed/);
+  assert.equal(reads, 2);
+});

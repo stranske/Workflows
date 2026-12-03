@@ -200,14 +200,14 @@ for (const cleanup of [false, true]) for (const skip of [false, true]) for (cons
     const end = source.indexOf('\n      let candidatePRs =', start);
     assert.ok(start >= 0 && end > start);
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    const execute = new AsyncFunction('cleanupBranches', 'skipObsoleteBranchCleanup', 'nativeLmsCampaign', 'withRetry',
+    const execute = new AsyncFunction('cleanupBranches', 'skipObsoleteBranchCleanup', 'nativeLmsCampaign', 'NATIVE_LMS_RECEIVER', 'withRetry',
       'collectDeletableSyncBranches', 'owner', 'repo', 'prs', 'closedPRs', 'dryRun', 'results',
       'rethrowPrimaryRateLimit', 'console', 'deleteSyncBranch', source.slice(start, end));
     let lists = 0, deletes = 0;
     const client = { paginate: async () => { lists++; return [{ name: 'sync/workflows-old' }]; },
       rest: { repos: { listBranches() {} }, git: { deleteRef: async () => { deletes++; } } } };
     const { collectDeletableSyncBranches } = require('../consumer_sync/sync_pr_merge_contract');
-    await execute(cleanup, skip, scoped, fn => fn(client), collectDeletableSyncBranches, 'stranske', 'Ready',
+    await execute(cleanup, skip, scoped, 'stranske/learning-management-system', fn => fn(client), collectDeletableSyncBranches, 'stranske', 'Ready',
       [], [{ head: { ref: 'sync/workflows-old' } }], false, [], e => { throw e; }, { log() {} }, deleteSyncBranch);
     assert.equal(lists, cleanup && !skip && !scoped ? 1 : 0);
     assert.equal(deletes, cleanup && !skip && !scoped ? 1 : 0);

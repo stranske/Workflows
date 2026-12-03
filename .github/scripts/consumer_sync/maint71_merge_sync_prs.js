@@ -27,8 +27,7 @@ const { reconcileLegacyCanaryHistory, coveredByCurrentBaseline,
 const { SEAL_PRECONDITION_REASONS } = require('../sync_pr_lease_contract');
 const { parseBooleanInput } = require('./sync_pr_merge_contract');
 const ACTIVE_SYNC_STATES = ['queued', 'in_progress', 'waiting', 'pending', 'requested'];
-const { MARKER: NATIVE_LMS_MARKER, RECEIVER: NATIVE_LMS_RECEIVER } =
-  require('./no_impact_handoff');
+const { LMS: NATIVE_LMS_RECEIVER, classifyNativeDelivery } = require('./native_delivery_ownership');
 
 async function recoverCancelledAgentsGuard(args) {
   return require('./maint71_agents_guard_recovery').recoverCancelledAgentsGuard({
@@ -5069,23 +5068,34 @@ async function run({ github, context, core }) {
       const closedPRs = pullRequests.closed;
       let heldNativeLms = false;
       if (repository === NATIVE_LMS_RECEIVER) {
-        syncPRs = syncPRs.filter((pr) => {
-          if (pr.head?.ref !== syncBranchForHash('delivery')) return !nativeLmsCampaign;
+        const selectable = [];
+        for (const pr of syncPRs) {
+          if (pr.head?.ref !== syncBranchForHash('delivery')) {
+            if (!nativeLmsCampaign) selectable.push(pr);
+            continue;
+          }
+          const head = pr.head.sha;
+          const { data: commit } = await withRetry(client => client.rest.repos.getCommit({ owner, repo, ref: head }));
+          const ownership = classifyNativeDelivery({ head, body: pr.body, commit });
           const metadata = syncMetadata(pr);
           const record = parseDeliveryRecord(pr.body || '');
-          if (!pr.body?.includes(NATIVE_LMS_MARKER)) return !nativeLmsCampaign;
-          if (admitsNativeLmsDelivery(pr, metadata, record, owner, repo)) return true;
+          if ((ownership === 'ordinary' && !nativeLmsCampaign)
+              || (ownership === 'native' && admitsNativeLmsDelivery(pr, metadata, record, owner, repo))) {
+            selectable.push(pr);
+            continue;
+          }
           heldNativeLms = true;
           results.push({
-            owner, repo, pr: pr.number, branch: pr.head.ref, head_sha: pr.head.sha,
+            owner, repo, pr: pr.number, branch: pr.head.ref, head_sha: head,
             plan_id: record?.plan_id || metadata?.plan_id,
             source_commit: record?.source_commit || metadata?.source_commit,
             status: 'campaign_authorization_required',
-            delivery_reason: 'native_no_impact_campaign_required',
+            delivery_reason: ownership === 'native' ? 'native_no_impact_campaign_required'
+              : 'native_no_impact_ownership_' + ownership,
             next_command: 'resume-authenticated-lms-campaign',
           });
-          return false;
-        });
+        }
+        syncPRs = selectable;
         if (heldNativeLms && !generatedPrsForSyncSelector(syncPRs, selectedSyncHash).length) {
           continue;
         }
@@ -5111,6 +5121,18 @@ async function run({ github, context, core }) {
           }
   
           for (const branch of branchesToDelete) {
+            if (`${owner}/${repo}` === NATIVE_LMS_RECEIVER && branch === syncBranchForHash('delivery')) {
+              // A closed PR with this branch name does not own a newer, as-yet
+              // unconsumed signed ref. The ordinary LMS writer uses a CAS
+              // when it later disposes of an eligible leftover ref.
+              const head = branches.find(row => row.name === branch)?.commit?.sha;
+              const closed = closedPRs.find(pr => pr.head?.ref === branch && pr.head.sha === head && pr.merged_at);
+              if (!closed || !/^[a-f0-9]{40}$/.test(head || '')) continue;
+              const { data: commit } = await withRetry(client => client.rest.repos.getCommit({ owner, repo, ref: head }));
+              if (classifyNativeDelivery({ head, body: closed.body, commit }) !== 'ordinary') continue;
+              const { data: current } = await withRetry(client => client.rest.git.getRef({ owner, repo, ref: `heads/${branch}` }));
+              if (current?.object?.sha !== head) continue;
+            }
             if (dryRun) {
               console.log(`[DRY RUN] Would delete ${branch}`);
               results.push({

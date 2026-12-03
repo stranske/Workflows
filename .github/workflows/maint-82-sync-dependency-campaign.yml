@@ -364,7 +364,21 @@ jobs:
                     core.warning('Native LMS continuation staged commit differs from its immutable range');
                     continue;
                   }
-                  // This flag only requests independent verification in Maint71.
+                  const runLine = trailers.filter(line => /^Native no-impact producer run: [1-9][0-9]*$/.test(line));
+                  const attemptLine = trailers.filter(line => /^Native no-impact producer attempt: [1-9][0-9]*$/.test(line));
+                  const run_id = Number(runLine[0]?.split(': ')[1]);
+                  const attempt = Number(attemptLine[0]?.split(': ')[1]);
+                  if (runLine.length !== 1 || attemptLine.length !== 1
+                      || !Number.isSafeInteger(run_id) || !Number.isSafeInteger(attempt)) continue;
+                  const { data: run } = await withRetry(client => client.rest.actions.getWorkflowRun({
+                    ...context.repo, run_id,
+                  }));
+                  if (run?.id !== run_id || run.run_attempt !== attempt
+                      || run.status !== 'completed' || run.conclusion !== 'success') {
+                    core.warning('Native LMS writer attempt changed before requesting continuation');
+                    continue;
+                  }
+                  // The native campaign independently checks both runs and their artifacts.
                   inputs.native_lms_continuation = 'true';
                   inputs.cleanup_branches = 'false';
                   inputs.repos = registeredRepos.join(',');

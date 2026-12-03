@@ -15,7 +15,7 @@ const candidate = 'sync/workflows-candidate';
 const gateStatus = 'Gate / gate';
 const actionsAppId = 15368;
 
-async function createPublicReader({ github, core, readRef, registry }) {
+async function createPublicReader({ github, core, readRef, registry, charge }) {
   // Actions supplies the Octokit class. A fresh instance has no auth hook
   // configured with a token; rotation is deliberately disabled for public reads.
   const publicClient = new github.constructor({ retry: { enabled: false } });
@@ -31,7 +31,8 @@ async function createPublicReader({ github, core, readRef, registry }) {
     }
     // Keep one qualification within a normal anonymous rate-limit window.
     // Unenumerated pages reject the proof; no fallback credential is used.
-    requireEvidence(++requests <= 55, 'native_no_impact_public_read_budget_exhausted');
+    if (charge) charge();
+    else requireEvidence(++requests <= 55, 'native_no_impact_public_read_budget_exhausted');
     const [owner, repo] = repository.split('/');
     const route = 'GET /repos/{owner}/{repo}' + (resource ? `/${resource}` : '');
     try {
@@ -241,11 +242,13 @@ async function qualifyPublicCanary({ get, repository, branch, ref, observedBranc
   }
   requireEvidence(gateRuns.length > 0, 'native_no_impact_gate_binding_absent:' + repository);
   const [repositoryState, finalBranch, finalRules] = await Promise.all([
-    get(repository, ''), readBranch(), readRules(),
+    // A write-boundary caller independently rereads native HEAD and requires
+    // its symref to remain main. The original publication authenticated repo metadata.
+    priorPolicy ? null : get(repository, ''), readBranch(), readRules(),
   ]);
   requireHead(finalBranch);
-  if (repositoryState?.full_name !== repository || repositoryState.private !== false
-      || repositoryState.default_branch !== branch) {
+  if (!priorPolicy && (repositoryState?.full_name !== repository || repositoryState.private !== false
+      || repositoryState.default_branch !== branch)) {
     throw new Error(`native_no_impact_canary_head_changed:${repository}`);
   }
   if (!isDeepStrictEqual(before, policy(finalBranch, finalRules))) {

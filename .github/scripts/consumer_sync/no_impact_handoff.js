@@ -2,7 +2,8 @@
 
 const { setTimeout: sleep } = require('node:timers/promises');
 const { createHash } = require('node:crypto');
-const { readFileSync } = require('node:fs');
+const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { readRetainedArchive } = require('../verifier_pending_execution');
 const { createTokenAwareRetry } = require('../github-api-with-retry');
@@ -18,11 +19,11 @@ const CANARIES = require('../../../config/consumer_sync_canaries.json').canaries
 const CALLER = '.github/workflows/maint-68-verified-no-impact-handoff.yml';
 const WRITER = '.github/workflows/maint-68-sync-consumer-repos.yml';
 const FINAL = '.github/workflows/maint-71-merge-sync-prs.yml';
-const MARKER = '<!-- workflows-native-no-impact-delivery/v1 -->';
+const { MARKER, classifyNativeDelivery } = require('./native_delivery_ownership');
 const REF = 'refs/heads/sync/workflows-delivery';
 const REQUIRED_WORKFLOWS = new Map([
   [CALLER, 'e6e0226bc0f8bfc69b399254df275c648ff96c05d0dbc94ae8da0605bcfadbb3'],
-  [WRITER, 'f11f90c35815190b788410ce58a721d1d58d1e674a26aacc93b31dcd8354a145'],
+  [WRITER, '3db082dc48cbe67c4b970bf5d64742ee6ad61b81ddc6351d16e94ebb648b1349'],
 ]);
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -33,6 +34,31 @@ function parseLocator(raw) {
   const runId = Number(match?.[1]);
   need(Number.isSafeInteger(runId), 'native_no_impact_bad_locator');
   return { runId, planId: match[2] };
+}
+
+function successfulRunIdentity(run) {
+  need(Number.isSafeInteger(run?.id) && run.id > 0
+    && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0
+    && sha(run.head_sha) && typeof run.path === 'string' && typeof run.head_branch === 'string'
+    && Number.isSafeInteger(run.repository?.id) && run.head_repository?.id === run.repository.id
+    && run.status === 'completed' && run.conclusion === 'success' && Number.isFinite(Date.parse(run.updated_at)),
+  'native_no_impact_attempt_changed');
+  return { id: run.id, attempt: run.run_attempt, head: run.head_sha, path: run.path, branch: run.head_branch,
+    repository: run.repository.id, updatedAt: run.updated_at };
+}
+
+function assertCurrentRun(expected, run) {
+  need(isDeepStrictEqual(expected, successfulRunIdentity(run)), 'native_no_impact_attempt_changed');
+}
+
+function sharedPublicReadBudget(path, maximum = 60) {
+  return () => {
+    let count = 0;
+    try { count = Number(readFileSync(path, 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    need(Number.isInteger(count) && count >= 0 && count < maximum, 'native_no_impact_public_read_budget_exhausted');
+    writeFileSync(path, String(count + 1), { mode: 0o600 });
+  };
 }
 
 function exactBinding(receipt) {
@@ -114,6 +140,7 @@ async function independentQualification({ github, core, context, locator, regist
     results: projection.rows.filter(item => others.includes(item.repo)).map(row), expectedRepositories: others });
   need(baseline.ok && prior.ok, 'native_no_impact_cannot_construct_normal_evidence');
   return { binding, baseline: baseline.evidence, prior: prior.evidence, projection, attempts,
+    sourceRun: successfulRunIdentity(run),
     receiverBase: projection.rows.find(item => item.repo === RECEIVER).head, archive: receipt.proof.archive_sha256,
     dependencies: receipt.scope.dependency_targets };
 }
@@ -143,8 +170,7 @@ async function verifySignedStage(get) {
   const archive = trailer('Native no-impact archive SHA256');
   const admission = trailer('Native no-impact ownership policy SHA256');
   const record = parseDeliveryRecord(pr.body);
-  need(ref?.ref === REF && ref.object?.sha === head && commit?.sha === head
-    && commit.commit?.verification?.verified === true && commit.commit.verification.reason === 'valid'
+  need(ref?.ref === REF && ref.object?.sha === head && classifyNativeDelivery({ head, body: pr.body, commit }) === 'native'
     && commit.parents?.length === 1 && commit.parents[0].sha === base
     && record?.head_observed_sha === head && record.desired_tree_hash === commit.commit.tree?.sha
     && record.plan_id === binding.plan_id && record.source_commit === binding.source_commit && [runId, attempt, sourceRun].every(id => Number.isSafeInteger(id) && id > 0)
@@ -183,13 +209,18 @@ async function verifyWriterRun({ withRetry, context, stage }) {
     && executed('/ verify-native-no-impact')?.length === 1 && stageJobs?.length === 1
     && steps?.length === 1 && steps[0].status === 'completed' && steps[0].conclusion === 'success',
   'native_no_impact_writer_step_not_executed');
-  for (const [path, expected] of REQUIRED_WORKFLOWS) {
+  const reviewedSources = require('../../../config/consumer_sync_no_impact_writer_sources.json');
+  need(REQUIRED_WORKFLOWS.size === 2 && Object.keys(reviewedSources).length === 6, 'native_no_impact_unreviewed_writer');
+  for (const [path, expected] of [...REQUIRED_WORKFLOWS, ...Object.entries(reviewedSources)]) {
     const { data } = await withRetry(client => client.rest.repos.getContent({ ...context.repo, path, ref: run.head_sha }));
     need(data?.encoding === 'base64' && createHash('sha256').update(Buffer.from(data.content, 'base64')).digest('hex') === expected,
       'native_no_impact_unreviewed_writer');
   }
-  need(REQUIRED_WORKFLOWS.size === 2, 'native_no_impact_unreviewed_writer');
+  const identity = successfulRunIdentity(run);
   await verifyWriterArtifact({ withRetry, context, stage, run, job: stageJobs[0] });
+  const { data: latest } = await lookup();
+  assertCurrentRun(identity, latest);
+  return identity;
 }
 
 async function verifyWriterArtifact({ withRetry, context, stage, run, job }) {
@@ -246,8 +277,8 @@ async function verifyFinalRun({ github, context, core, locator, handoff, evidenc
     && createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === stage.blob
     && 'sha256:' + createHash('sha256').update(bytes).digest('hex') === verified.projection.content_sha256,
   'native_no_impact_signed_blob_mismatch');
-  await verifyWriterRun({ withRetry, context, stage });
-  return { verified, stage, registered };
+  const writerRun = await verifyWriterRun({ withRetry, context, stage });
+  return { verified, stage, registered, writerRun };
 }
 
 async function qualifyForStage({ github, core, context, locator }) {
@@ -267,6 +298,7 @@ async function qualifyForStage({ github, core, context, locator }) {
 function stageInputs(proof) {
   return { ...proof.binding, receiver: proof.projection.receiver,
     archive: proof.archive, admission: proof.projection.ownership_policy_sha256, attempts: proof.attempts,
+    source_run: proof.sourceRun,
     target: proof.projection.target, source_path: proof.projection.target_source,
     receiver_base: proof.receiverBase, previous_ref: proof.previousRef,
     canary_evidence: orderedJson(proof.baseline), prior_evidence: orderedJson(proof.prior),
@@ -286,7 +318,20 @@ async function recheckCampaignAcceptance({ github, core, guard, authorization })
     'native_no_impact_campaign_authorization_changed');
   }
   return withPublicGit(registered, async ({ readRef, readHead }) => {
-    const get = await createPublicReader({ github, core, readRef, registry: new Set(registered) });
+    const { GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, RUNNER_TEMP } = process.env;
+    need(/^[1-9][0-9]*$/.test(GITHUB_RUN_ID || '') && /^[1-9][0-9]*$/.test(GITHUB_RUN_ATTEMPT || '') && RUNNER_TEMP,
+      'native_no_impact_write_budget_identity_missing');
+    // The prepare and commit steps share a runner and unauthenticated window.
+    const charge = sharedPublicReadBudget(join(RUNNER_TEMP, `no-impact-writes-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}`));
+    const get = await createPublicReader({ github, core, readRef, charge,
+      registry: new Set([...registered, 'stranske/Workflows']) });
+    const checkRuns = async () => {
+      const observed = stage ? [guard.sourceRun, guard.writerRun] : [guard.sourceRun];
+      for (const identity of observed) {
+        need(Number.isSafeInteger(identity?.id) && identity.id > 0, 'native_no_impact_attempt_changed');
+        assertCurrentRun(identity, await get('stranske/Workflows', 'actions/runs/' + identity.id));
+      }
+    };
     const dependencies = new Set(guard.dependencies);
     for (const { repository, head, policy } of projection.policies) {
       const owner = projection.owners.find(item => item.repository === repository)?.owner;
@@ -309,6 +354,7 @@ async function recheckCampaignAcceptance({ github, core, guard, authorization })
         catch (error) { if (error.code === 2) return null; throw error; }
       } });
       need(previous === guard.previous_ref, 'native_no_impact_receiver_ref_changed');
+      await checkRuns();
       return;
     }
     const open = await get(RECEIVER, 'pulls', { state: 'open', head: 'stranske:sync/workflows-delivery', per_page: 100, page: 1 });
@@ -318,6 +364,7 @@ async function recheckCampaignAcceptance({ github, core, guard, authorization })
       && pr.head?.repo?.full_name === RECEIVER && pr.base?.repo?.full_name === RECEIVER
       && pr.head.ref === 'sync/workflows-delivery' && pr.base.ref === 'main'
       && await readRef(RECEIVER, REF) === stage.head, 'native_no_impact_receiver_head_changed');
+    await checkRuns();
   });
 }
 
@@ -329,9 +376,9 @@ async function runCampaign({ github, context, core }) {
   'native_no_impact_campaign_wrong_lane');
   const evidence = JSON.parse(env.NO_IMPACT_CAMPAIGN_EVIDENCE || '{}');
   const handoff = JSON.parse(env.NO_IMPACT_CAMPAIGN_HANDOFF || '{}');
-  const { verified, stage, registered } = await verifyFinalRun({ github, context, core, handoff, evidence });
+  const { verified, stage, registered, writerRun } = await verifyFinalRun({ github, context, core, handoff, evidence });
   const guard = { stage, projection: verified.projection, binding: verified.binding, registered,
-    dependencies: verified.dependencies, attempts: verified.attempts };
+    dependencies: verified.dependencies, attempts: verified.attempts, sourceRun: verified.sourceRun, writerRun };
   core.setOutput('guard', JSON.stringify(guard));
   core.setOutput('signed_head', stage.head);
   core.setOutput('signed_pr', String(stage.pr));
@@ -346,4 +393,4 @@ const byRepo = (left, right) => left.repo.localeCompare(right.repo);
 
 module.exports = { MARKER, RECEIVER, REF, CALLER, FINAL, roster, retryClient,
   currentDefaultCaller, parseLocator, exactBinding, matchesBinding, inspectReceiverSlot,
-  independentQualification, verifySignedStage, verifyWriterRun, verifyWriterArtifact, verifyFinalRun, qualifyForStage, stageInputs, recheckCampaignAcceptance, runCampaign };
+  independentQualification, successfulRunIdentity, assertCurrentRun, sharedPublicReadBudget, verifySignedStage, verifyWriterRun, verifyWriterArtifact, verifyFinalRun, qualifyForStage, stageInputs, recheckCampaignAcceptance, runCampaign };

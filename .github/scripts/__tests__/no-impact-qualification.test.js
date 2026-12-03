@@ -185,3 +185,41 @@ test('write boundary reuses exact publication but rechecks the current attempt a
   state.check.id++;
   await assert.rejects(recheck(), /native_no_impact_gate_identity_changed/);
 });
+
+test('two required contexts on all three write-boundary canaries fit one shared REST window', async () => {
+  const { sharedPublicReadBudget } = require('../consumer_sync/no_impact_handoff');
+  const { mkdtempSync, rmSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'no-impact-rest-'));
+  const file = join(root, 'same-runner-budget');
+  let total = 0;
+  try {
+    for (const phase of ['prepare', 'commit']) {
+      const charge = sharedPublicReadBudget(file);
+      const count = () => { charge(); total++; };
+      for (let index = 0; index < 3; index++) {
+        const { state, get } = fixture();
+        const checkName = 'second required check';
+        state.branch.protection.required_status_checks.contexts.push(checkName);
+        state.branch.protection.required_status_checks.checks.push({ context: checkName, app_id: 15368 });
+        const read = (repo, resource, query) => query?.check_name === checkName
+          ? { check_runs: [{ ...state.check, id: nativeJob + 1, name: checkName }], total_count: 1 }
+          : get(repo, resource, query);
+        let policy;
+        const args = { repository, branch: 'main', ref, get: read };
+        assert.equal(await qualifyPublicCanary({ ...args, observePolicy: value => { policy = value; } }), true);
+        count(); // Exact candidate owner PR inventory; ref itself uses Git.
+        assert.equal(await qualifyPublicCanary({ ...args, priorPolicy: policy, priorAttempts: { [nativeRun]: 1 },
+          get: (...params) => { count(); return read(...params); } }), true);
+        // Two of the three installed canaries publish an additional legacy status.
+        if (index < 2) count();
+      }
+      for (let check = 0; check < 3; check++) count(); // Receiver inventory, source run and signed writer run.
+      assert.equal(total, phase === 'prepare' ? 29 : 58);
+    }
+    const resumed = sharedPublicReadBudget(file);
+    resumed(); resumed();
+    assert.throws(resumed, /native_no_impact_public_read_budget_exhausted/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

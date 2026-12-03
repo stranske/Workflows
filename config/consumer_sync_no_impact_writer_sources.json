@@ -1,0 +1,8 @@
+{
+  ".github/scripts/consumer_sync/maint68_scoped_receipt.js": "779eec455fa3fe6db925143ca96c0d27cd3b11d3dd29e575cf2529e2529f5fba",
+  ".github/scripts/consumer_sync/native_delivery_ownership.js": "8df2351b1cc9c987e71c2592dce7023a8ca5cdbc7ee7e4af15ce09c9b8541345",
+  ".github/scripts/consumer_sync/no_impact_git.js": "4489597ceb6a6fe3b2ed18f578cb8f19e4339f2f57e213ffa5b5bee1721a6b30",
+  ".github/scripts/consumer_sync/no_impact_handoff.js": "37ce5c6a5b7b9b598d06f73c0d98a42562c3e87ec1c067264512552a4767b07c",
+  ".github/scripts/consumer_sync/no_impact_qualification.js": "b5845fdc1f45411972731b9b1cc65b71be9ca60ff0cdb1c652bf31186530a504",
+  ".github/scripts/consumer_sync/no_impact_source_delta.js": "74feeb833772eb2b6069ea0290c845714cc02d8df0a77f7f0c4a9191b183d76b"
+}

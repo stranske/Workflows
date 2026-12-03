@@ -24,6 +24,7 @@ async function dispatch(runs, continuations = [continuation], scopedState = null
   const dispatched = [];
   const github = {rest: {actions: {
     listWorkflowRuns: async () => ({data: {workflow_runs: runs}}),
+    getWorkflowRun: async () => ({ data: publication?.run }),
     createWorkflowDispatch: async (params) => dispatched.push(params),
   }, pulls: { list: async () => ({ data: publication ? [publication.pr] : [] }) },
   repos: { getCommit: async () => ({ data: publication?.commit }) } }};
@@ -161,10 +162,13 @@ test('bound LMS continuation requests a fresh native verifier, with both source 
     source_commit: end, lease_expires_at: '2026-12-06T02:09:58Z' };
   const publication = { pr: { head: { sha: head }, body: MARKER + '\n' + formatDeliveryRecord(record) },
     commit: { sha: head, commit: { verification: { verified: true, reason: 'valid' },
-      message: `Consumer-sync plan ID: ${bound.plan_id}\nPlan scope: source-delta\nScope base SHA: ${start}\nSource commit: ${end}` } } };
+      message: `Consumer-sync plan ID: ${bound.plan_id}\nPlan scope: source-delta\nScope base SHA: ${start}\nSource commit: ${end}\nNative no-impact producer run: 71\nNative no-impact producer attempt: 1` } },
+    run: { id: 71, run_attempt: 1, status: 'completed', conclusion: 'success' } };
   const [post] = await dispatch([], [row], null, publication);
   assert.equal(post.inputs.native_lms_continuation, 'true');
   assert.deepEqual(JSON.parse(post.inputs.immutable_handoff_json), bound);
+  const retried = { ...publication, run: { ...publication.run, run_attempt: 2, status: 'queued' } };
+  assert.deepEqual(await dispatch([], [row], null, retried), []);
   for (const key of ['scope_base_sha', 'source_commit']) {
     assert.deepEqual(await dispatch([], [{ ...row, immutable_handoff: { ...bound, [key]: 'f'.repeat(40) } }], null, publication), []);
   }

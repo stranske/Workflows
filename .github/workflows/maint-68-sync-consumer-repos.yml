@@ -292,7 +292,7 @@ jobs:
             }
             core.setOutput('guard', JSON.stringify({
               binding: verified.binding, projection: verified.projection, dependencies: verified.dependencies, attempts: verified.attempts,
-              registered: roster(), receiver_base: verified.receiverBase, previous_ref: verified.previousRef,
+              registered: roster(), receiver_base: verified.receiverBase, previous_ref: verified.previousRef, sourceRun: verified.sourceRun,
             }));
 
   # ============================================================================
@@ -1516,7 +1516,11 @@ jobs:
             }
 
       - name: Checkout native qualification at reviewed workflow SHA
-        if: inputs.native_lms_locator != ''
+        if: >-
+          inputs.native_lms_locator != '' ||
+          (matrix.repo == 'stranske/learning-management-system' &&
+           needs.prepare.outputs.sync_branch == 'sync/workflows-delivery' &&
+           steps.sync.outputs.has_changes == 'true' && inputs.dry_run != true)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -1581,6 +1585,26 @@ jobs:
           # (including the early fetch of an existing sync branch).
           credential_helper="!f() { echo \"username=x-access-token\"; echo \"password=\$GH_TOKEN\"; }; f"
           git config credential.helper "$credential_helper"
+
+          read_lms_delivery_ownership() {
+            local head="$1"
+            local pull="$2"
+            local verification="$3"
+            local message
+            message=$(git show --no-show-signature --no-notes -s --format=%B "$head") || return 1
+            EXISTING_PULL="$pull" EXISTING_HEAD="$head" EXISTING_MESSAGE="$message" \
+              EXISTING_VERIFICATION="$verification" node -e '
+                const { classifyNativeDelivery } = require("../.native-tools/.github/scripts/consumer_sync/native_delivery_ownership");
+                const pr = JSON.parse(process.env.EXISTING_PULL);
+                const verified = JSON.parse(process.env.EXISTING_VERIFICATION);
+                process.stdout.write(classifyNativeDelivery({
+                  head: process.env.EXISTING_HEAD, body: pr.body, commit: {
+                    sha: verified.sha, commit: { message: process.env.EXISTING_MESSAGE,
+                      verification: { verified: verified.verified, reason: verified.verification_reason } },
+                  },
+                }));
+              '
+          }
 
           hold_ready_pr() {
             local pr_number="$1"
@@ -1682,11 +1706,17 @@ jobs:
             existing_verified=$(jq -r '.verified // false' <<<"$existing_verification")
             existing_verification_reason=$(jq -r '.verification_reason // "missing"' <<<"$existing_verification")
             existing_body_file=$(mktemp)
-            gh pr view "$existing_pr" --json body -q .body >"$existing_body_file" || exit 1
-            if [ "$TARGET_REPOSITORY" = stranske/learning-management-system ] &&
-               grep -Fq '<!-- workflows-native-no-impact-delivery/v1 -->' "$existing_body_file"; then
-              echo "::error::The signed no-impact handoff owns this exact delivery."
-              exit 1
+            if [ "$TARGET_REPOSITORY" = stranske/learning-management-system ] && [ "$branch_name" = sync/workflows-delivery ]; then
+              existing_pull=$(gh pr view "$existing_pr" --json body,headRefOid) || exit 1
+              [ "$(jq -r '.headRefOid' <<<"$existing_pull")" = "$existing_head" ] || exit 1
+              ownership=$(read_lms_delivery_ownership "$existing_head" "$existing_pull" "$existing_verification") || exit 1
+              if [ "$ownership" != ordinary ]; then
+                echo "::error::Existing LMS stable head cannot enter the ordinary writer (ownership: $ownership)."
+                exit 1
+              fi
+              jq -er '.body' <<<"$existing_pull" >"$existing_body_file" || exit 1
+            else
+              gh pr view "$existing_pr" --json body -q .body >"$existing_body_file" || exit 1
             fi
             # shellcheck disable=SC2016 # The embedded Node source must remain literal.
             refresh_json=$(
@@ -1774,7 +1804,45 @@ jobs:
 
           # Remote branch exists but no PR was found
           # (likely from a failed previous run) - deleting and recreating
-          if [ -z "$NO_IMPACT_EXPECTED_BASE" ] && [ -z "$existing_pr" ] && git ls-remote --exit-code origin "refs/heads/$branch_name" >/dev/null 2>&1; then
+          if [ -z "$NO_IMPACT_EXPECTED_BASE" ] && [ -z "$existing_pr" ] &&
+             [ "$TARGET_REPOSITORY" = stranske/learning-management-system ] &&
+             [ "$branch_name" = sync/workflows-delivery ]; then
+            stable_ref="refs/heads/$branch_name"
+            remote_ref=$(git ls-remote origin "$stable_ref") || exit 1
+            if [ -n "$remote_ref" ]; then
+              orphan_head=$(cut -f1 <<<"$remote_ref")
+              git fetch origin "$branch_name" || exit 1
+              [ "$(git rev-parse FETCH_HEAD)" = "$orphan_head" ] || exit 1
+              orphan_verification=$(
+                GH_TOKEN="$SIGNED_COMMIT_TOKEN" node \
+                  ../workflows/.github/scripts/create_signed_sync_commit.js \
+                  --operation verify-commit --repository "$TARGET_REPOSITORY" --commit-sha "$orphan_head"
+              ) || exit 1
+              ownership=$(read_lms_delivery_ownership "$orphan_head" '{"body":""}' "$orphan_verification") || exit 1
+              if [ "$ownership" != ordinary ]; then
+                # A native ref is disposable only after its own exact PR was
+                # merged and the merge is in the current default's history.
+                merged_prs=$(gh pr list --state merged --head "$branch_name" \
+                  --json body,headRefOid,isCrossRepository,baseRefName,mergeCommit) || exit 1
+                consumed=$(jq -ce --arg head "$orphan_head" '
+                  [.[] | select(.headRefOid == $head and .isCrossRepository == false and .baseRefName == "main")]
+                  | if length == 1 then .[0] else empty end
+                ' <<<"$merged_prs") || exit 1
+                merged_sha=$(jq -er '.mergeCommit.oid | select(test("^[a-f0-9]{40}$"))' <<<"$consumed") || exit 1
+                default_head=$(git rev-parse HEAD) || exit 1
+                live_default=$(git ls-remote origin HEAD) || exit 1
+                if [ "$(read_lms_delivery_ownership "$orphan_head" "$consumed" "$orphan_verification")" != native ] ||
+                   [ "$(cut -f1 <<<"$live_default")" != "$default_head" ] ||
+                   ! git merge-base --is-ancestor "$merged_sha" "$default_head"; then
+                  echo "::error::Preserving an unconsumed or unverifiable native LMS stable ref."
+                  exit 1
+                fi
+              fi
+              current_pr=$(gh pr list --head "$branch_name" --json number) || exit 1
+              [ "$(jq -r 'length' <<<"$current_pr")" = 0 ] || exit 1
+              git push --force-with-lease="$stable_ref:$orphan_head" origin ":$stable_ref" || exit 1
+            fi
+          elif [ -z "$NO_IMPACT_EXPECTED_BASE" ] && [ -z "$existing_pr" ] && git ls-remote --exit-code origin "refs/heads/$branch_name" >/dev/null 2>&1; then
               echo "Remote branch $branch_name exists but no PR was found."
               echo "Deleting and recreating branch from previous failed run."
             # Delete the remote branch so we can push fresh
