@@ -6,7 +6,6 @@ from pathlib import Path
 from textwrap import dedent
 
 import pytest
-
 from scripts.consumer_sync.check_template_drift import read_allowlist
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
