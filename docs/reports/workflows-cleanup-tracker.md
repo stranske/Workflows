@@ -7,6 +7,14 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### December 3 · LMS Health 45 template ownership
+
+**197/198 original workflows meet acceptance.** Workflows #5701 isolated LMS Guard ownership after the manifest owner merged. The effective files were identical across all 16 receivers, and its two primary Gate jobs finished in 436 and 457 seconds. The older Guard remains in the shared override for the 15 peers. [Ownership change](https://github.com/stranske/Workflows/pull/5701) · [Gate](https://github.com/stranske/Workflows/actions/runs/47209435985)
+
+The first LMS payload missed a routing-label change when the matching commit was more than 100 timeline entries back. The revised template finds that commit and rejects a label change between its two reads. The new source range changes one installed file in LMS. Its required registry already matches, and there are zero removals. Acceptance remains open until managed delivery and a native LMS Guard status on the unchanged PR head. The source Guard already published status 60582247141. [Receiver payload](https://github.com/stranske/Workflows/pull/5702) · [Source writer](https://github.com/stranske/Workflows/actions/runs/47160600933/job/144468606530)
+
+The successor register covers all 550 live paths at 6f6680b8. Maint 94 added two workflow paths and a regression suite. Its current source uses an unsupported GitHub CLI flag when publishing a reader refresh PR. The existing repair includes the CLI correction and requires reconciliation with main. [Maint 94 source](https://github.com/stranske/Workflows/pull/5686) · [Existing repair](https://github.com/stranske/Workflows/pull/5697)
+
 ### December 3 · LMS PR 46 verified on its default branch
 
 Stage 1A reached **197/198**. The managed writer signed one PR 46 workflow change. Its campaign sealed LMS #894, checked all 15 unaffected peers and merged it at 56b4eeba. Travel's default moved before staging, and Ready's moved before commit. Travel's normal Gate qualified its new default. The campaign refused the stale Ready record and independently validated all 15 current observations on the successful attempt. The existing three guide PRs kept their heads and leases. The two primary source Gate jobs took 329 and 453 seconds. [Source repair](https://github.com/stranske/Workflows/pull/5698) · [Travel Gate](https://github.com/stranske/Travel-Plan-Permission/actions/runs/47189614969) · [Signed LMS PR](https://github.com/stranske/learning-management-system/pull/894) · [Managed merge](https://github.com/stranske/Workflows/actions/runs/47192676623)
