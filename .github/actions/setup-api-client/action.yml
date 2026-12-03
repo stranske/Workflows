@@ -137,10 +137,17 @@ runs:
           local alias_tmp
           alias_tmp=$(mktemp)
 
-          local helper_root="${GITHUB_ACTION_PATH:-${GITHUB_WORKSPACE}/.github/actions/setup-api-client}"
-          local alias_helper="${helper_root}/create_vendor_aliases.js"
+          # Try to find create_vendor_aliases.js in various locations
+          local alias_helper=""
+          if [ -n "$GITHUB_ACTION_PATH" ] && [ -f "$GITHUB_ACTION_PATH/create_vendor_aliases.js" ]; then
+            alias_helper="$GITHUB_ACTION_PATH/create_vendor_aliases.js"
+          elif [ -f "${GITHUB_WORKSPACE}/.github/actions/setup-api-client/create_vendor_aliases.js" ]; then
+            alias_helper="${GITHUB_WORKSPACE}/.github/actions/setup-api-client/create_vendor_aliases.js"
+          elif [ -f "${GITHUB_WORKSPACE}/.workflows-lib/.github/actions/setup-api-client/create_vendor_aliases.js" ]; then
+            alias_helper="${GITHUB_WORKSPACE}/.workflows-lib/.github/actions/setup-api-client/create_vendor_aliases.js"
+          fi
           if [ ! -f "$alias_helper" ]; then
-            echo "::error::Missing vendored alias helper: $alias_helper"
+            echo "::error::Missing vendored alias helper: checked $GITHUB_ACTION_PATH, ${GITHUB_WORKSPACE}/.github/actions/setup-api-client, and ${GITHUB_WORKSPACE}/.workflows-lib/.github/actions/setup-api-client"
             rm -f "$alias_tmp"
             return 1
           fi
