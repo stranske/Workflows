@@ -59,6 +59,7 @@ INGEST_SCHEMA_FILES = {
     "mosaic-core/v1": "mosaic-core-v1.schema.json",
     "document-mirror/v1": "document-mirror-v1.schema.json",
     "output-substrate/v1": "output-substrate-v1.schema.json",
+    "render-store/v1": "render-store-v1.schema.json",
 }
 # Tokens that are convention-only (no JSON Schema to load); accepted as declared
 # ingest surfaces but not schema-validated here.
@@ -163,10 +164,14 @@ def _validator_for_schema(schema_dir: Path, name: str) -> Draft202012Validator:
             schema,
             format_checker=_required_format_checker("date-time", "uri"),
         )
-    if name not in {"tracked-variable-v1.schema.json", "fact-set-v1.schema.json"}:
+    if name not in {
+        "tracked-variable-v1.schema.json",
+        "fact-set-v1.schema.json",
+        "render-store-v1.schema.json",
+    }:
         return Draft202012Validator(schema)
     evidence = _load_schema(schema_dir, "evidence-object-v1.schema.json")
-    if name == "tracked-variable-v1.schema.json":
+    if name in {"tracked-variable-v1.schema.json", "render-store-v1.schema.json"}:
         resources = [
             (schema["$id"], Resource.from_contents(schema)),
             (evidence["$id"], Resource.from_contents(evidence)),
@@ -504,6 +509,32 @@ def validate_mirror_manifests(*, paths: list[Path], schema_dir: Path) -> Report:
         ):
             pointer = "/".join(str(p) for p in err.absolute_path)
             report.fail(err.message, f"{path}:/{pointer}")
+    return report
+
+
+def validate_render_stores(*, paths: list[Path], schema_dir: Path) -> Report:
+    """Validate one or more render-store/v1 JSON files against the schema."""
+    report = Report(repo="render-store/v1")
+    validator = _validator_for_schema(schema_dir, "render-store-v1.schema.json")
+    for path in paths:
+        try:
+            document = _load_json(path)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            report.fail(f"cannot load render store {path}: {exc}", str(path))
+            continue
+        for err in sorted(
+            validator.iter_errors(document),
+            key=lambda e: list(e.absolute_path),
+        ):
+            pointer = "/".join(str(p) for p in err.absolute_path)
+            # jsonschema error messages may echo rejected instances (including
+            # confidential evidence excerpts). Only `required` messages are
+            # built from schema property names alone; redact the rest.
+            if err.validator == "required":
+                message = err.message
+            else:
+                message = f"render-store schema validation failed ({err.validator})"
+            report.fail(message, f"{path}:/{pointer}")
     return report
 
 
@@ -925,6 +956,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Validate one or more fact-set/v1 JSON files against the schema and term dictionary.",
     )
     parser.add_argument(
+        "--render-store",
+        type=Path,
+        nargs="+",
+        default=None,
+        help="Validate one or more render-store/v1 JSON files against the schema.",
+    )
+    parser.add_argument(
         "--mirror-manifest",
         type=Path,
         nargs="+",
@@ -941,15 +979,21 @@ def main(argv: list[str] | None = None) -> int:
         args.evidence_objects,
         args.tracked_variables,
         args.fact_set,
+        args.render_store,
         args.mirror_manifest,
     ]
     if sum(bool(mode) for mode in modes) > 1:
         parser.error(
-            "--self-smoke, --evidence-objects, --tracked-variables, --fact-set and --mirror-manifest are mutually exclusive"
+            "--self-smoke, --evidence-objects, --tracked-variables, --fact-set, --render-store"
+            " and --mirror-manifest are mutually exclusive"
         )
 
     standalone_schema_mode = (
-        args.evidence_objects or args.tracked_variables or args.fact_set or args.mirror_manifest
+        args.evidence_objects
+        or args.tracked_variables
+        or args.fact_set
+        or args.render_store
+        or args.mirror_manifest
     )
 
     # Standalone schema validation does not consult participant routing. Keep
@@ -983,6 +1027,12 @@ def main(argv: list[str] | None = None) -> int:
             dictionary_path=args.dictionary,
         )
         label = "fact-set/v1"
+    elif args.render_store:
+        report = validate_render_stores(
+            paths=list(args.render_store),
+            schema_dir=args.schema_dir,
+        )
+        label = "render-store/v1"
     elif args.mirror_manifest:
         report = validate_mirror_manifests(
             paths=list(args.mirror_manifest),
@@ -997,6 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
             args.evidence_objects
             or args.tracked_variables
             or args.fact_set
+            or args.render_store
             or args.mirror_manifest
             or []
         )

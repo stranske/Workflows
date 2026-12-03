@@ -21,6 +21,7 @@ SCHEMAS = {
     "mosaic-core-v1.schema.json": "mosaic-core/v1",
     "document-mirror-v1.schema.json": "document-mirror/v1",
     "output-substrate-v1.schema.json": "output-substrate/v1",
+    "render-store-v1.schema.json": "render-store/v1",
 }
 
 

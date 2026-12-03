@@ -1,0 +1,106 @@
+{
+  "documents": [
+    {
+      "name": "summit_arc_investment_update.pdf",
+      "stable_id": "31b74f7a9b0643538362ccf886dddac2c160216a8a76b1fcdc411df9869477f4"
+    },
+    {
+      "name": "synthetic_lpa.pdf",
+      "stable_id": "b709931830bf21859bb1819e9b0b8b13428a0971699e33ad73bc401e422bf18f"
+    }
+  ],
+  "entries": [
+    {
+      "first": "2024-06-30",
+      "id": "fees.management_fee_rate",
+      "last": "2026-03-04",
+      "mentions": [
+        {
+          "entry_id": "fees.management_fee_rate",
+          "producer": "stranske/Doc-Lineage",
+          "q": "2024-06-30",
+          "src": {
+            "evidence_id": "ffcdeb7f5411589daf345f0f735161f5",
+            "excerpt": "SYNTHETIC LIMITED PARTNERSHIP AGREEMENT Alpha Opportunities Fund IV, L.P. 1. MANAGEMENT FEE The Partnership shall pay the General Partner an annual management fee equal to 1.75% of aggregate Capital Commitments during the Commitment Period, and 1.25% of invested capital thereafter. 2. CARRIED INTEREST Carried interest is 20% of Distributable Proceeds, subject to a preferred return of 8% compounded annually.",
+            "fact_ref": "var:7323c09813a73c34d44ae7c2dbb808dc5fdeba24c1f16694dad9165e54c884b9",
+            "locator": {
+              "order": 1,
+              "page": 0
+            },
+            "method": "text",
+            "schema_version": "evidence-object/v1",
+            "source_id": "b709931830bf21859bb1819e9b0b8b13428a0971699e33ad73bc401e422bf18f"
+          },
+          "step": 0,
+          "text": "1.75% a year (Commitment Period), stated by stranske/Doc-Lineage",
+          "unit": "ratio_per_year",
+          "value": 0.0175
+        },
+        {
+          "entry_id": "fees.management_fee_rate",
+          "producer": "stranske/Doc-Lineage",
+          "q": "2024-06-30",
+          "src": {
+            "evidence_id": "a6d0a63cc011285a5dd25a649487ea9f",
+            "excerpt": "SYNTHETIC LIMITED PARTNERSHIP AGREEMENT Alpha Opportunities Fund IV, L.P. 1. MANAGEMENT FEE The Partnership shall pay the General Partner an annual management fee equal to 1.75% of aggregate Capital Commitments during the Commitment Period, and 1.25% of invested capital thereafter. 2. CARRIED INTEREST Carried interest is 20% of Distributable Proceeds, subject to a preferred return of 8% compounded annually.",
+            "fact_ref": "var:80870eb336347e476abb94b9bb248e3e161bc0db03950ce550c3edd234aaa517",
+            "locator": {
+              "order": 1,
+              "page": 0
+            },
+            "method": "text",
+            "schema_version": "evidence-object/v1",
+            "source_id": "b709931830bf21859bb1819e9b0b8b13428a0971699e33ad73bc401e422bf18f"
+          },
+          "step": 1,
+          "text": "1.25% a year (thereafter), stated by stranske/Doc-Lineage",
+          "unit": "ratio_per_year",
+          "value": 0.0125
+        },
+        {
+          "entry_id": "fees.management_fee_rate",
+          "producer": "stranske/Inv-Man-Intake",
+          "q": "2026-03-04",
+          "src": {
+            "confidence": 0.82,
+            "evidence_id": "evidence:sha256:3f8cdf0ebf07c717aeaea1a780d4a27611bd324d8770cde95fb119d50b5bfac7",
+            "excerpt": "Management Fee: 1.25%",
+            "fact_ref": "var:f889d05ea0b897adb95c8b4e55cc460c0822b5c15e450769567b5ee86682d98e",
+            "locator": {
+              "page": 2
+            },
+            "method": "text",
+            "schema_version": "evidence-object/v1",
+            "source_id": "31b74f7a9b0643538362ccf886dddac2c160216a8a76b1fcdc411df9869477f4"
+          },
+          "text": "1.25% a year, stated by stranske/Inv-Man-Intake",
+          "unit": "ratio_per_year",
+          "value": 0.0125
+        }
+      ],
+      "name": "Management fee rate",
+      "thesis": "Sources differ. stranske/Doc-Lineage (2024-06-30): 1.75% a year, then 1.25% a year. stranske/Inv-Man-Intake (2026-03-04): 1.25% a year."
+    }
+  ],
+  "fund": {
+    "entity_ref": "fund:summit_arc_special_situations",
+    "name": "fund:summit_arc_special_situations"
+  },
+  "gaps": [],
+  "periods": [
+    {
+      "id": "2024-06-30",
+      "kind": "as_of",
+      "label": "2024-06-30",
+      "sort": 1
+    },
+    {
+      "id": "2026-03-04",
+      "kind": "as_of",
+      "label": "2026-03-04",
+      "sort": 2
+    }
+  ],
+  "schema_version": "render-store/v1",
+  "themes": []
+}

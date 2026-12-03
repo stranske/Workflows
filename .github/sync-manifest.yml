@@ -1010,6 +1010,7 @@ scripts:
       - docs/contracts/schemas/mosaic-core-v1.schema.json
       - docs/contracts/schemas/document-mirror-v1.schema.json
       - docs/contracts/schemas/output-substrate-v1.schema.json
+      - docs/contracts/schemas/render-store-v1.schema.json
 
   # GraphQL-based PR context fetcher (medium-effort rate limit optimization)
   - source: .github/scripts/pr-context-graphql.js
@@ -1281,6 +1282,11 @@ docs:
     source_tree: root
     target: docs/contracts/schemas/output-substrate-v1.schema.json
     description: "Output-substrate/v1 schema for vendored renderer wiring and view-bundle pointers"
+
+  - source: docs/contracts/schemas/render-store-v1.schema.json
+    source_tree: root
+    target: docs/contracts/schemas/render-store-v1.schema.json
+    description: "Render-store/v1 schema for the store Manager-Mosaic's importer writes and Deliverable-Render reads"
 
   - source: docs/SETUP_CHECKLIST.md
     target: docs/SETUP_CHECKLIST.md
