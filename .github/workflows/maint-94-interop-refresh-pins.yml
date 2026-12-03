@@ -1,0 +1,321 @@
+name: Maint 94 Interop Refresh Pins
+
+# Weekly refresh of pinned upstream run folders for interop reader repositories.
+# Regenerates copies at each upstream main commit and opens or updates one pull request
+# per reader; merges that pull request on a later run when required checks are green.
+
+on:
+  schedule:
+    - cron: '30 8 * * 1'  # Mondays 08:30 UTC, after Maint 87
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+concurrency:
+  group: maint-94-interop-refresh-pins
+  cancel-in-progress: false
+
+jobs:
+  interop-refresh-pins:
+    name: Refresh interop pin copies from upstream main
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Mint KEEPALIVE_APP running token
+        id: running_keepalive_app_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        continue-on-error: true
+        env:
+          KEEPALIVE_APP_ID: ${{ secrets.KEEPALIVE_APP_ID || '' }}
+          KEEPALIVE_APP_PRIVATE_KEY: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY || '' }}
+        with:
+          client-id: ${{ env.KEEPALIVE_APP_ID }}
+          private-key: ${{ env.KEEPALIVE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Mint WORKFLOWS_APP running token
+        id: running_workflows_app_token
+        if: steps.running_keepalive_app_token.outputs.token == ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        continue-on-error: true
+        env:
+          WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID || '' }}
+          WORKFLOWS_APP_PRIVATE_KEY: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || '' }}
+        with:
+          client-id: ${{ env.WORKFLOWS_APP_ID }}
+          private-key: ${{ env.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Select app writer token
+        id: app_writer
+        env:
+          KEEPALIVE_APP_TOKEN: ${{ steps.running_keepalive_app_token.outputs.token || '' }}
+          WORKFLOWS_APP_TOKEN: ${{ steps.running_workflows_app_token.outputs.token || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEEPALIVE_APP_TOKEN" ]; then
+            echo "token=$KEEPALIVE_APP_TOKEN" >>"$GITHUB_OUTPUT"
+          elif [ -n "$WORKFLOWS_APP_TOKEN" ]; then
+            echo "token=$WORKFLOWS_APP_TOKEN" >>"$GITHUB_OUTPUT"
+          else
+            echo "token=" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: merge a green refresh
+        if: steps.app_writer.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.app_writer.outputs.token }}
+          REFRESH_BRANCH: maint-94/interop-refresh-pins
+        run: |
+          set -euo pipefail
+          pr_json="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number,headRefOid,commits 2>/dev/null || true)"
+          if [ -z "$pr_json" ] || [ "$pr_json" = "[]" ]; then
+            exit 0
+          fi
+          pr_number="$(PR_ROWS="$pr_json" python3 -c 'import json, os; rows=json.loads(os.environ["PR_ROWS"]); print(rows[0]["number"] if rows else "")')"
+          if [ -z "${pr_number:-}" ]; then
+            exit 0
+          fi
+          export PR_NUMBER="$pr_number"
+          head_sha="$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)"
+          author_login="$(gh pr view "$PR_NUMBER" --json commits --jq '.commits[-1].authors[0].login // empty')"
+          case "$author_login" in
+            *"[bot]"*|*"-app["*|github-actions[bot])
+              ;;
+            *)
+              echo "Refusing to merge: head author is not an automation app ($author_login)." >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+          esac
+          failed=""
+          while IFS=$'\t' read -r check conclusion; do
+            [ -z "$check" ] && continue
+            if [ "$conclusion" != "SUCCESS" ]; then
+              failed="${check} ${conclusion}"
+              break
+            fi
+          done < <(gh pr checks "$PR_NUMBER" --required 2>/dev/null | awk 'NR>1 {print $1 "\t" $2}')
+          if [ -n "$failed" ]; then
+            echo "waiting #${PR_NUMBER}: ${failed}" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh pr merge "$PR_NUMBER" --squash --match-head-commit "$head_sha"
+          echo "merged #${PR_NUMBER}" >>"$GITHUB_STEP_SUMMARY"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch origin main
+          git checkout -B main origin/main
+
+      - name: find pins
+        id: find_pins
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/refresh_upstream_fixtures.py ] || [ ! -f tests/fixtures/upstream/PINS.json ]; then
+            echo "not a reader: no PINS.json" >>"$GITHUB_STEP_SUMMARY"
+            echo "reader=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          pins_path = Path("tests/fixtures/upstream/PINS.json")
+          data = json.loads(pins_path.read_text(encoding="utf-8"))
+          plan_path = Path("interop-pin-plan.json")
+
+          def main_sha(repo: str) -> str:
+              proc = subprocess.run(
+                  ["git", "ls-remote", f"https://github.com/{repo}.git", "refs/heads/main"],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.returncode != 0 or not proc.stdout.strip():
+                  summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+                  prior = summary.read_text(encoding="utf-8") if summary.is_file() else ""
+                  summary.write_text(
+                      prior
+                      + f"could not run: git ls-remote https://github.com/{repo}.git refs/heads/main\n{proc.stdout}{proc.stderr}",
+                      encoding="utf-8",
+                  )
+                  sys.exit(1)
+              return proc.stdout.split()[0]
+
+          plan: dict = {"shape": None, "entries": []}
+          if "pins" in data:
+              plan["shape"] = "pins"
+              for pin in data["pins"]:
+                  repo = pin["repo"]
+                  plan["entries"].append(
+                      {
+                          "name": pin["name"],
+                          "repo": repo,
+                          "main_sha": main_sha(repo),
+                          "old_commit": pin["commit"],
+                      }
+                  )
+          elif "producers" in data:
+              plan["shape"] = "producers"
+              importer = data["importer"]
+              plan["importer"] = {
+                  "name": "importer",
+                  "repo": importer["repo"],
+                  "main_sha": main_sha(importer["repo"]),
+                  "old_commit": importer["commit"],
+              }
+              for pin in data["producers"]:
+                  repo = pin["repo"]
+                  plan["entries"].append(
+                      {
+                          "name": pin["name"],
+                          "repo": repo,
+                          "main_sha": main_sha(repo),
+                          "old_commit": pin["commit"],
+                      }
+                  )
+          else:
+              print("could not run: PINS.json has neither pins nor producers", file=sys.stderr)
+              sys.exit(1)
+
+          plan_path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+          PY
+          echo "reader=true" >>"$GITHUB_OUTPUT"
+
+      - name: refresh
+        if: steps.find_pins.outputs.reader == 'true'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          plan = json.loads(Path("interop-pin-plan.json").read_text(encoding="utf-8"))
+          log_path = Path("interop-refresh-output.txt")
+          lines: list[str] = []
+
+          def run_refresh(argv: list[str]) -> None:
+              cmd = ["python", "scripts/refresh_upstream_fixtures.py", *argv]
+              proc = subprocess.run(cmd, capture_output=True, text=True)
+              lines.append(proc.stdout)
+              lines.append(proc.stderr)
+              if proc.returncode != 0:
+                  import os
+
+                  summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+                  text = summary.read_text(encoding="utf-8") if summary.is_file() else ""
+                  summary.write_text(
+                      text
+                      + "could not run: "
+                      + " ".join(cmd)
+                      + "\n"
+                      + proc.stdout
+                      + proc.stderr,
+                      encoding="utf-8",
+                  )
+                  sys.exit(1)
+
+          shape = plan["shape"]
+          if shape == "pins":
+              for entry in plan["entries"]:
+                  run_refresh(["--name", entry["name"], "--commit", entry["main_sha"]])
+          elif shape == "producers":
+              importer = plan["importer"]
+              argv = [f"--commit", f"importer={importer['main_sha']}"]
+              for entry in plan["entries"]:
+                  argv.extend(["--commit", f"{entry['name']}={entry['main_sha']}"])
+              run_refresh(argv)
+          else:
+              print(f"could not run: unknown plan shape {shape!r}", file=sys.stderr)
+              sys.exit(1)
+
+          log_path.write_text("\n".join(line for line in lines if line), encoding="utf-8")
+          PY
+
+      - name: result
+        if: steps.find_pins.outputs.reader == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app_writer.outputs.token }}
+          REFRESH_BRANCH: maint-94/interop-refresh-pins
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "could not run: no GitHub App token available for pull request publication" >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! git status --porcelain -- tests/fixtures/upstream | grep -q .; then
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          plan = json.loads(Path("interop-pin-plan.json").read_text(encoding="utf-8"))
+          parts = []
+          if plan["shape"] == "producers":
+              parts.append(f"importer@{plan['importer']['main_sha']}")
+          for entry in plan["entries"]:
+              parts.append(f"{entry['name']}@{entry['main_sha']}")
+          line = "unchanged: " + " ".join(parts) + "\n"
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          prior = summary.read_text(encoding="utf-8") if summary.is_file() else ""
+          summary.write_text(prior + line, encoding="utf-8")
+          PY
+            exit 0
+          fi
+          refresh_log="$(cat interop-refresh-output.txt 2>/dev/null || true)"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$REFRESH_BRANCH"
+          git add tests/fixtures/upstream
+          git commit -m "chore: refresh interop upstream pin copies from main"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force-with-lease origin "HEAD:${REFRESH_BRANCH}"
+          body_file="$(mktemp)"
+          REFRESH_LOG="$refresh_log" python3 - <<'PY' >"$body_file"
+          import json
+          import os
+          from pathlib import Path
+
+          plan = json.loads(Path("interop-pin-plan.json").read_text(encoding="utf-8"))
+          refresh_log = os.environ.get("REFRESH_LOG", "")
+          lines = [
+              "## Interop upstream pin refresh",
+              "",
+              "The join test on this pull request is the compatibility check: green means the upstream change still joins; red means it broke the join, and the failing test names which.",
+              "",
+              "### Pin movement",
+          ]
+          if plan["shape"] == "producers":
+              importer = plan["importer"]
+              lines.append(f"- importer: {importer['old_commit']} -> {importer['main_sha']}")
+          for entry in plan["entries"]:
+              lines.append(f"- {entry['name']}: {entry['old_commit']} -> {entry['main_sha']}")
+          if refresh_log.strip():
+              lines.extend(["", "### Refresh script output", "", "```", refresh_log.strip(), "```"])
+          print("\n".join(lines))
+          PY
+          existing="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --body-file "$body_file"
+          else
+            gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file"
+          fi
+          rm -f "$body_file"

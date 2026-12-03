@@ -155,6 +155,13 @@ workflows:
     description: "Docs drift fix agent - reports deterministic documentation drift weekly and creates idempotent repair issues only on an explicit apply dispatch"
     template_sync: exact
 
+  - source: .github/workflows/maint-94-interop-refresh-pins.yml
+    description: "Interop refresh pins - weekly regeneration of pinned upstream run folders for Manager-Mosaic and Deliverable-Render, with one refresh pull request per reader"
+    template_sync: exact
+    include_repos:
+      - stranske/Deliverable-Render
+      - stranske/Manager-Mosaic
+
   # Renovate configuration - extends the shared fleet preset (renovate-presets/fleet.json).
   # create_only so a consumer that already onboarded (e.g. a Mend generic config) is not clobbered;
   # supersedes per-repo Renovate onboarding by giving consumers the fleet preset (dev-tool exclusions
