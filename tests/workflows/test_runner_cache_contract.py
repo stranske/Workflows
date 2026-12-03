@@ -350,6 +350,11 @@ def test_octokit_restore_skips_install_and_repairs_incomplete_cache(
     npm = fake_bin / "npm"
     npm.write_text(
         "#!/bin/bash\nset -euo pipefail\n"
+        'test "$1" = install\n'
+        'test "$2" = --prefix\n'
+        'test "$3" != "$PWD"\n'
+        'cd "$3"\n'
+        "shift 3\n"
         'printf "%s\\n" "$*" >> "$INSTALL_LOG"\n'
         'for spec in "$@"; do\n'
         '  case "$spec" in\n'
@@ -368,6 +373,7 @@ def test_octokit_restore_skips_install_and_repairs_incomplete_cache(
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "INSTALL_LOG": str(log),
         "GITHUB_ACTION_PATH": str(action_dir),
+        "RUNNER_TEMP": str(tmp_path),
     }
     env.pop("NODE_PATH", None)
 
@@ -401,7 +407,7 @@ def test_octokit_restore_skips_install_and_repairs_incomplete_cache(
     run_setup(restored)
 
     expected_install = (
-        "install --no-save --location=project @octokit/rest@20.0.2 "
+        "--no-save --no-package-lock --location=project @octokit/rest@20.0.2 "
         "@octokit/plugin-retry@6.0.1 @octokit/plugin-paginate-rest@9.1.5 "
         "@octokit/auth-app@6.0.3 lru-cache@10.4.3"
     )
