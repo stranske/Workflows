@@ -2,7 +2,10 @@
   "packages": {
     ".": {
       "release-type": "simple",
-      "changelog-path": "CHANGELOG.md"
+      "changelog-path": "CHANGELOG.md",
+      "changelog-sections": [
+        {"type": "security", "section": "Security"}
+      ]
     }
   }
 }
