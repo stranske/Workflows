@@ -346,7 +346,18 @@ def test_agents_guard_fork_status_rejects_missing_ambiguous_or_lookalike_guard(j
 
 def test_agents_guard_fork_status_source_and_template_helpers_match():
     assert HELPER.read_bytes() == TEMPLATE_HELPER.read_bytes()
-    assert WORKFLOW.read_bytes() == TEMPLATE_WORKFLOW.read_bytes()
+    root_data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    template_data = yaml.safe_load(TEMPLATE_WORKFLOW.read_text(encoding="utf-8"))
+    assert root_data["name"] == template_data["name"]
+    assert root_data["permissions"] == template_data["permissions"]
+    root_on = root_data.get("on", root_data.get(True, {}))
+    template_on = template_data.get("on", template_data.get(True, {}))
+    assert root_on["workflow_run"] == template_on["workflow_run"]
+    assert "workflow_dispatch" not in template_on
+    root_classify = {k: v for k, v in root_data["jobs"]["classify"].items() if k != "if"}
+    assert root_classify == template_data["jobs"]["classify"]
+    assert root_data["jobs"]["publish"] == template_data["jobs"]["publish"]
+    assert set(template_data["jobs"]) == {"classify", "publish"}
 
 
 def test_agents_guard_fork_status_revalidates_replayed_status_before_returning():
@@ -1357,3 +1368,148 @@ def test_fork_registry_failure_invalidates_prior_success_after_binding_checks(mo
         blocked = _publish_scenario(**options, status_read_drift=drift)
         assert blocked["writes"] == []
         assert "error" in blocked
+
+
+def test_agents_guard_fork_status_readonly_dispatch_job_contract():
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    template_data = yaml.safe_load(TEMPLATE_WORKFLOW.read_text(encoding="utf-8"))
+    template_triggers = template_data.get("on", template_data.get(True, {}))
+    assert "workflow_dispatch" not in template_triggers
+    assert "evaluate_readonly" not in template_data["jobs"]
+    assert "publish_dispatch" not in template_data["jobs"]
+
+    triggers = data.get("on", data.get(True, {}))
+    assert "workflow_run" in triggers
+    assert "workflow_dispatch" in triggers
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert inputs["pr_number"]["required"] is True
+    assert inputs["expected_head_sha"]["required"] is True
+    assert "publish_status" not in inputs
+    assert data["jobs"]["classify"]["if"] == "${{ github.event_name == 'workflow_run' }}"
+
+    readonly = data["jobs"]["evaluate_readonly"]
+    assert readonly["if"] == (
+        "${{ github.event_name == 'workflow_dispatch' &&\n"
+        "    github.event.repository.default_branch != '' &&\n"
+        "    github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&\n"
+        "    github.workflow_ref == format('{0}/.github/workflows/agents-guard-fork-status.yml@{1}', "
+        "github.repository, github.ref) &&\n"
+        "    github.workflow_sha == github.sha }}"
+    )
+    assert readonly["permissions"] == {"contents": "read", "pull-requests": "read"}
+    verify_ref, checkout, evaluate = readonly["steps"]
+    assert verify_ref["name"] == "Verify default-branch workflow provenance"
+    assert "${{" not in verify_ref["with"]["script"]
+    ref_check_harness = r"""
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const failures = [];
+const core = { setFailed: msg => failures.push(String(msg)) };
+process.env.GITHUB_WORKFLOW_REF = input.workflowRef;
+process.env.GITHUB_WORKFLOW_SHA = input.workflowSha;
+const context = {
+  eventName: 'workflow_dispatch',
+  ref: input.ref,
+  sha: input.sha,
+  repo: { owner: 'stranske', repo: 'Workflows' },
+  payload: { repository: { default_branch: input.defaultBranch } },
+};
+new Function('context', 'core', input.script)(context, core);
+process.stdout.write(JSON.stringify({ failures }));
+"""
+    ref_prefix = "stranske/Workflows/.github/workflows/agents-guard-fork-status.yml@"
+    main_ref = "refs/heads/main"
+    feature_ref = "refs/heads/feature-branch"
+    sha = "a" * 40
+    for ref, default_branch, workflow_ref, workflow_sha, expect_ok in (
+        (main_ref, "main", main_ref, sha, True),
+        (feature_ref, "main", feature_ref, sha, False),
+        (main_ref, "main", feature_ref, sha, False),
+        (main_ref, "main", main_ref, "b" * 40, False),
+        ("refs/tags/v1.0.0", "main", "refs/tags/v1.0.0", sha, False),
+        (main_ref, "", main_ref, sha, False),
+    ):
+        completed = subprocess.run(
+            ["node", "-e", ref_check_harness],
+            input=json.dumps(
+                {
+                    "script": verify_ref["with"]["script"],
+                    "ref": ref,
+                    "defaultBranch": default_branch,
+                    "sha": sha,
+                    "workflowRef": ref_prefix + workflow_ref,
+                    "workflowSha": workflow_sha,
+                }
+            ),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        failures = json.loads(completed.stdout)["failures"]
+        assert (len(failures) == 0) is expect_ok, (ref, workflow_ref, workflow_sha, failures)
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert checkout["with"]["persist-credentials"] is False
+    assert ".github/scripts/agents-guard.js" in checkout["with"]["sparse-checkout"]
+    assert ".github/scripts/agents-guard-readonly-eval.js" in checkout["with"]["sparse-checkout"]
+    assert evaluate["env"] == {
+        "PR_NUMBER": "${{ inputs.pr_number }}",
+        "EXPECTED_HEAD_SHA": "${{ inputs.expected_head_sha }}",
+    }
+    assert "${{" not in evaluate["with"]["script"]
+    assert "evaluatePullRequestFromGitHub" in evaluate["with"]["script"]
+
+    assert "publish_dispatch" not in data["jobs"]
+
+
+def test_fork_publisher_preserves_policy_receipt_controls():
+    empty_receipt = (
+        "[guard-pr:4] Trusted Agents Guard was ineligible; preserving any existing verdict "
+        "[guard-policy-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855]"
+    )
+    codex_receipt = (
+        "[guard-pr:4] Trusted Agents Guard completed successfully "
+        "[guard-policy-sha256:c452d2e1354da626e39606d53f8d0a7ed810181ce30d59b21051fed08695779b]"
+    )
+    prior_empty = [
+        {
+            "context": "Health 45 Agents Guard / guard",
+            "state": "success",
+            "description": empty_receipt,
+            "target_url": "https://example.test/runs/8",
+        }
+    ]
+    prior_codex = [
+        {
+            "context": "Health 45 Agents Guard / guard",
+            "state": "success",
+            "description": codex_receipt,
+            "target_url": "https://example.test/runs/9",
+        }
+    ]
+
+    # Unchanged workflow_run fork publisher invalidates mismatched policy receipts and blocks control paths.
+    mismatched = _publish_scenario(
+        statuses=prior_empty,
+        labels=[{"name": "agent:codex"}],
+        evaluated_labels=[{"name": "agent:codex"}],
+    )
+    assert mismatched["result"]["state"] == "failure"
+    assert [w["state"] for w in mismatched["writes"]] == ["failure"]
+
+    revoked = _publish_scenario(
+        statuses=prior_codex,
+        labels=[],
+        evaluate_status="completed",
+        evaluate_conclusion="skipped",
+    )
+    assert revoked["result"]["state"] == "failure"
+    assert [w["state"] for w in revoked["writes"]] == ["failure"]
+    assert "policy changed" in revoked["writes"][0]["description"]
+
+    protected = _publish_scenario(
+        statuses=[],
+        labels=[{"name": "agent:codex"}],
+        evaluated_labels=[{"name": "agent:codex"}],
+        files=[{"filename": ".github/workflows/agents-guard.yml", "status": "modified"}],
+    )
+    assert protected["result"]["state"] == "error"
+    assert [w["state"] for w in protected["writes"]] == ["error"]

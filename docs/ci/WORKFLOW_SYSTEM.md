@@ -213,7 +213,7 @@ explain why a particular status appears in the Checks tab.
   it accepts `agents:allow-change` from Dependabot, Renovate, or repository
   owner/member/collaborator authors. The
   [policy](../AGENTS_POLICY.md#protection-layers) defines each authorization path.
-- **Fork status publication.** The trusted publisher writes fork PR-head statuses. `agents-guard-fork-status.yml` is a trusted default-branch `workflow_run` publisher that validates the exact run, current fork head, latest attempt, and completed `guard` job before publishing `Health 45 Agents Guard / guard`; it never checks out PR code.
+- **Fork status publication.** The trusted publisher writes fork PR-head statuses. `agents-guard-fork-status.yml` is a trusted default-branch `workflow_run` publisher that validates the exact run, current fork head, latest attempt, and completed `guard` job before publishing `Health 45 Agents Guard / guard`; it never checks out PR code. The Workflows source trial proposes read-only manual evaluation on the reviewed default-branch revision.
 - **Merge impact.** The effective main ruleset requires the Gate `summary`.
   Health 45 applies its protected-file policy on eligible events. Inspect the
   exact head and selected job to distinguish a pass, a failure, and a skip.

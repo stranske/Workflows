@@ -161,3 +161,12 @@ template_sha256 = 8295b6299c1ccfbdbffacec5a91396da6494c1454888c4f1b77ffe84d45c97
 divergence = Reviewed 2026-12-03 (#5679): Workflows validates the read-only default-branch route on a real dependency PR under #5670. Consumers retain the installed wrapper pending verified Workflows delivery and a separately scoped LMS pilot.
 divergence_reviewed = 2026-12-03
 fingerprint_refreshed = 2026-12-03
+
+[pair.22]
+main = .github/workflows/agents-guard-fork-status.yml
+template = templates/consumer-repo/.github/workflows/agents-guard-fork-status.yml
+main_sha256 = 87c5dac774ac31d5cdbed20a104f430ca24eaa1521bf3c1cf77a3800dbe8aced
+template_sha256 = a9318c330455403b4c2354497fafc3c46104517a2a64b2528f98dc9ce970cdbb
+divergence = Reviewed 2026-12-03 (#5665): Workflows-only trial adds read-only default-branch dispatch. The reviewed job binds native ref and workflow SHA before evaluating the exact PR head; existing fork status publication behavior and managed consumer scope are preserved.
+divergence_reviewed = 2026-12-03
+fingerprint_refreshed = 2026-12-03

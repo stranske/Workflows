@@ -1936,18 +1936,24 @@ Ineligible normal PR events initialize an explicit successful no-op only after
 the eligibility action succeeds and a complete paginated exact-head status read
 proves no guard verdict exists. Reopened/ready events preserve an existing
 same-head verdict; failed or incomplete lookup fails closed.
-Ineligible privileged label/unlabel events publish
-nothing, preserving the existing same-head verdict (including failure); an absent
-verdict remains missing and blocks delivery. Removing the last agent label must
-never clear an evaluated failure. Failed
-evaluation, missing eligibility, cancellation or blocked changes publish failure.
+Ineligible label/unlabel events publish
+nothing when the existing same-head verdict is non-success or absent, and
+invalidate an existing same-head success when the policy receipt no longer
+matches; an absent verdict remains missing and blocks delivery. Removing the
+last agent label must never clear an evaluated failure. Failed
+evaluation, a failed or missing eligibility check output (as opposed to an
+explicit `should-run=false` ineligible label/unlabel event with no existing
+success verdict), cancellation or blocked changes publish failure.
 The independent `guard` job remains mandatory where declared: its successful
 base-bound label-event result cannot replace a failed or absent PR-head status.
 The inline publisher uses only the workflow token and never imports checked-out
 code or pooled secrets. A denied status write fails the job; fork/token restrictions
-do not authorize bypassing a missing result. The existing privileged-event
-base checkout and safety validator are unchanged. Source and consumer template
-carry the same publisher; delivery stays with Maint 68/71.
+do not authorize bypassing a missing result. Consumer templates keep the existing
+`pull_request_target` label trigger, privileged base checkout, and safety validator
+unchanged (delivery stays with Maint 68/71). Workflows #5665 proposes read-only
+manual evaluation on its default branch. For label events and fork control-file
+changes see the [Guard publication contract](../keepalive/FORK_GATE_STATUS_PUBLICATION.md#health-45-agents-guard-bridge)
+and verify any published verdict on the exact head.
 Evaluated policy receipts and both status publishers derive provider routing
 labels from the enabled top-level entries in `.github/agents/registry.yml`,
 read through the contents API at the PR's immutable base SHA. Nested preflight
