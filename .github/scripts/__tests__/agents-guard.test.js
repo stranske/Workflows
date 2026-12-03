@@ -592,6 +592,20 @@ test('evaluatePullRequestAttribution rejects closed PR, superseded head, drifted
     /changed-file evidence is incomplete/,
   );
   assert.throws(
+    () => evaluatePullRequestAttribution({
+      ...baseArgs,
+      files: [{ filename: '.github/workflows/agents-guard.yml' }],
+    }),
+    /changed-file status is missing or invalid/,
+  );
+  assert.throws(
+    () => evaluatePullRequestAttribution({
+      ...baseArgs,
+      files: [{ filename: '.github/workflows/agents-guard.yml', status: 'MODIFIED' }],
+    }),
+    /changed-file status is missing or invalid/,
+  );
+  assert.throws(
     () => evaluatePullRequestAttribution({ ...baseArgs, expectedLabels: [] }),
     /stale input rejected/,
   );
@@ -727,6 +741,48 @@ test('evaluatePullRequestAttribution enforces current-head CODEOWNER approval on
   assert.equal(approved.blocked, false);
   assert.equal(approved.state, 'success');
   assert.ok(approved.description.includes(`[guard-policy-sha256:${policyFingerprint(['agent:codex'])}]`));
+
+  // Subsequent non-decision comments (on current head or older commit) do not clear approval.
+  const commentedAfterApproval = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [
+      { user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha },
+      { user: { login: 'stranske' }, state: 'COMMENTED', commit_id: forkPr.head.sha },
+      { user: { login: 'stranske' }, state: 'COMMENTED', commit_id: '0'.repeat(40) },
+    ],
+  });
+  assert.equal(commentedAfterApproval.blocked, false);
+  assert.equal(commentedAfterApproval.state, 'success');
+
+  // Explicit blocking decisions or dismissals revoke an earlier current-head approval.
+  for (const revokingState of ['CHANGES_REQUESTED', 'DISMISSED']) {
+    const revoked = evaluatePullRequestAttribution({
+      ...baseArgs,
+      reviews: [
+        { user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha },
+        { user: { login: 'stranske' }, state: revokingState, commit_id: forkPr.head.sha },
+      ],
+    });
+    assert.equal(revoked.blocked, true, revokingState);
+    assert.equal(revoked.state, 'failure', revokingState);
+  }
+
+  // Unanchored approval without commit_id is rejected on fork control files.
+  const unanchored = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED' }],
+  });
+  assert.equal(unanchored.blocked, true);
+  assert.equal(unanchored.state, 'failure');
+
+  // Unowned fork control path fails closed and never falls back to owners of unrelated rules.
+  const unownedControlPath = evaluatePullRequestAttribution({
+    ...baseArgs,
+    files: [{ filename: 'tools/post_ci_summary.py', status: 'modified' }],
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha }],
+  });
+  assert.equal(unownedControlPath.blocked, true);
+  assert.equal(unownedControlPath.state, 'failure');
 });
 
 test('publishPullRequestGuardStatusFromGitHub publishes trusted fork control-file recovery and enforces negative controls', async () => {
@@ -743,11 +799,13 @@ test('publishPullRequestGuardStatusFromGitHub publishes trusted fork control-fil
     files = [{ filename: '.github/workflows/agents-guard.yml', status: 'modified' }],
     labels = [{ name: 'agent:codex' }],
     reviews = [{ user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha }],
+    finalReviews = null,
     statuses = [],
     driftBeforeWrite = false,
   } = {}) => {
     const writes = [];
     let prReads = 0;
+    let reviewReads = 0;
     return {
       writes,
       github: {
@@ -762,7 +820,13 @@ test('publishPullRequestGuardStatusFromGitHub publishes trusted fork control-fil
               return { data: pr };
             },
             listFiles: async () => ({ data: files }),
-            listReviews: async () => ({ data: reviews }),
+            listReviews: async () => {
+              reviewReads += 1;
+              if (finalReviews !== null && reviewReads >= 2) {
+                return { data: finalReviews };
+              }
+              return { data: reviews };
+            },
           },
           issues: {
             listLabelsOnIssue: async () => ({ data: labels }),
@@ -866,4 +930,25 @@ test('publishPullRequestGuardStatusFromGitHub publishes trusted fork control-fil
     /PR binding changed before trusted status publication/,
   );
   assert.equal(driftedClient.writes.length, 0);
+
+  // Dismissed CODEOWNER approval immediately before publication aborts with zero status writes.
+  const dismissedClient = makeClient({
+    files: [{ filename: '.github/scripts/helper.js', status: 'modified' }],
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha }],
+    finalReviews: [{ user: { login: 'stranske' }, state: 'DISMISSED', commit_id: forkPr.head.sha }],
+  });
+  await assert.rejects(
+    () => publishPullRequestGuardStatusFromGitHub({
+      github: dismissedClient.github,
+      owner: 'stranske',
+      repo: 'Workflows',
+      prNumber: 5664,
+      expectedHeadSha: forkPr.head.sha,
+      actor: 'stranske',
+      runId: 9005,
+      runAttempt: 1,
+    }),
+    /Fork control-surface CODEOWNER approval changed before trusted status publication/,
+  );
+  assert.equal(dismissedClient.writes.length, 0);
 });

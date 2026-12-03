@@ -25,6 +25,20 @@ const FORK_CONTROL_FILES = new Set([
   '.github/path-classification.yml',
   'tools/post_ci_summary.py',
 ]);
+const VALID_FILE_STATUSES = new Set([
+  'added',
+  'removed',
+  'modified',
+  'renamed',
+  'copied',
+  'changed',
+  'unchanged',
+]);
+const DECISION_REVIEW_STATES = new Set([
+  'APPROVED',
+  'CHANGES_REQUESTED',
+  'DISMISSED',
+]);
 
 function routingLabelsFromRegistry(text) {
   // Parse only the canonical agents mapping, never execute registry contents.
@@ -127,8 +141,12 @@ function collectValidatedChangedFiles(pr, files) {
     if (!filename || seen.has(filename)) {
       throw new Error('Pull request changed-file evidence is malformed or duplicated');
     }
+    const status = typeof file?.status === 'string' ? file.status : '';
+    if (!VALID_FILE_STATUSES.has(status)) {
+      throw new Error(`Pull request changed-file status is missing or invalid for ${filename}`);
+    }
     seen.add(filename);
-    if (file.status === 'renamed') {
+    if (status === 'renamed') {
       const previous = typeof file.previous_filename === 'string' ? file.previous_filename.trim() : '';
       if (!previous) {
         throw new Error('Renamed file is missing previous_filename');
@@ -174,15 +192,17 @@ function collectCurrentHeadApprovals(reviews, headSha) {
     const state = typeof review.state === 'string'
       ? review.state.trim().toUpperCase()
       : '';
-    if (!login || !state) {
+    if (!login || !DECISION_REVIEW_STATES.has(state)) {
       continue;
     }
-    // Ignore stale approvals anchored to an earlier commit SHA on fork PRs.
+    // Ignore stale or unanchored approvals from earlier commits on fork PRs,
+    // while keeping explicit dismissals and blocking decisions effective.
     const commitId = typeof review.commit_id === 'string' ? review.commit_id.trim() : '';
-    if (commitId && headSha && commitId !== headSha) {
-      if (state !== 'APPROVED') {
-        latestStates.set(login, state);
+    if (state === 'APPROVED') {
+      if (headSha && commitId !== headSha) {
+        continue;
       }
+      latestStates.set(login, 'APPROVED');
       continue;
     }
     latestStates.set(login, state);
@@ -200,35 +220,35 @@ function hasForkControlCodeownerApproval({
   codeownersContent,
   headSha,
 }) {
+  if (!Array.isArray(controlPaths) || controlPaths.length === 0) {
+    return false;
+  }
   const approvedLogins = collectCurrentHeadApprovals(reviews, headSha);
   if (approvedLogins.size === 0) {
     return false;
   }
   const rules = parseCodeowners(codeownersContent || '');
-  const fallbackOwners = new Set();
-  for (const rule of rules) {
-    for (const owner of rule.owners || []) {
-      const normalized = String(owner || '').replace(/^@/, '').trim().toLowerCase();
-      if (normalized && !normalized.includes('/')) {
-        fallbackOwners.add(normalized);
-      }
-    }
-  }
-  if (fallbackOwners.size === 0) {
+  if (rules.length === 0) {
     return false;
   }
   for (const filePath of controlPaths) {
+    const normalizedPath = String(filePath || '').trim().replace(/^\/+/, '');
+    if (!normalizedPath) {
+      return false;
+    }
     let matchedRule = null;
     for (const rule of rules) {
-      if (rule.regex.test(filePath)) {
+      if (rule.regex.test(normalizedPath)) {
         matchedRule = rule;
       }
     }
-    const candidates = matchedRule
-      ? (matchedRule.owners || [])
-        .map((owner) => String(owner || '').replace(/^@/, '').trim().toLowerCase())
-        .filter((owner) => owner && !owner.includes('/'))
-      : [...fallbackOwners];
+    if (!matchedRule) {
+      return false;
+    }
+    const candidates = (matchedRule.owners || [])
+      .filter((owner) => typeof owner === 'string' && owner.trim().startsWith('@'))
+      .map((owner) => owner.trim().slice(1).toLowerCase())
+      .filter((owner) => owner && !owner.includes('/'));
     if (!candidates.some((owner) => approvedLogins.has(owner))) {
       return false;
     }
@@ -647,6 +667,8 @@ async function evaluatePullRequestFromGitHub({
     readOnly: true,
     _changedFilesCount: Number(pr.changed_files),
     _registryText: registryText,
+    _codeownersContent: codeownersContent,
+    _files: files,
   };
 }
 
@@ -759,8 +781,8 @@ async function publishPullRequestGuardStatusFromGitHub({
     }
   }
 
-  // Re-verify open PR binding and current policy labels immediately before write.
-  const [finalPr, finalLabels] = await Promise.all([
+  // Re-verify open PR binding, current policy labels, and approvals immediately before write.
+  const [finalPr, finalLabels, finalReviews] = await Promise.all([
     retry.withRetry((client) => client.rest.pulls.get({
       owner: normalizedOwner,
       repo: normalizedRepo,
@@ -770,6 +792,11 @@ async function publishPullRequestGuardStatusFromGitHub({
       owner: normalizedOwner,
       repo: normalizedRepo,
       issue_number: evaluated.attribution.prNumber,
+    }),
+    paginateWithClient(retry, api.rest.pulls.listReviews, {
+      owner: normalizedOwner,
+      repo: normalizedRepo,
+      pull_number: evaluated.attribution.prNumber,
     }),
   ]);
   if (!finalPr || finalPr.state !== 'open' ||
@@ -783,6 +810,31 @@ async function publishPullRequestGuardStatusFromGitHub({
   const finalPolicyLabels = policyLabelNames(finalLabels, finalRouting);
   if (policyFingerprint(finalPolicyLabels) !== evaluated.policyFingerprint) {
     throw new Error('PR policy labels changed before trusted status publication; stale result rejected');
+  }
+  if (evaluated.eligible && targetState === 'success') {
+    const finalGuard = evaluateGuard({
+      files: evaluated._files,
+      labels: finalLabels,
+      reviews: finalReviews,
+      codeownersContent: evaluated._codeownersContent,
+      protectedPaths,
+      labelName,
+      authorLogin: evaluated.attribution.authorLogin,
+      authorAssociation: evaluated.attribution.authorAssociation,
+      marker,
+      repository: evaluated.attribution.repository,
+    });
+    if (finalGuard.blocked) {
+      throw new Error('PR approval changed before trusted status publication; stale result rejected');
+    }
+    if (evaluated.forkControlPaths.length > 0 && !hasForkControlCodeownerApproval({
+      controlPaths: evaluated.forkControlPaths,
+      reviews: finalReviews,
+      codeownersContent: evaluated._codeownersContent,
+      headSha: evaluated.attribution.headSha,
+    })) {
+      throw new Error('Fork control-surface CODEOWNER approval changed before trusted status publication; stale result rejected');
+    }
   }
 
   if (current?.state === targetState &&

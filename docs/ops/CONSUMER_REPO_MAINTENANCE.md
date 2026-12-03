@@ -1941,7 +1941,9 @@ nothing when the existing same-head verdict is non-success or absent, and
 invalidate an existing same-head success when the policy receipt no longer
 matches; an absent verdict remains missing and blocks delivery. Removing the
 last agent label must never clear an evaluated failure. Failed
-evaluation, missing eligibility, cancellation or blocked changes publish failure.
+evaluation, a failed or missing eligibility check output (as opposed to an
+explicit `should-run=false` ineligible label/unlabel event with no existing
+success verdict), cancellation or blocked changes publish failure.
 The independent `guard` job remains mandatory where declared: its successful
 base-bound label-event result cannot replace a failed or absent PR-head status.
 The inline publisher uses only the workflow token and never imports checked-out
@@ -1950,12 +1952,13 @@ do not authorize bypassing a missing result. Consumer templates keep the existin
 `pull_request_target` label trigger, privileged base checkout, and safety validator
 unchanged (delivery stays with Maint 68/71). In the `stranske/Workflows`
 source-only trial, root `.github/workflows/agents-guard.yml` handles
-`labeled`/`unlabeled` on `pull_request` with trusted `base.sha` checkout
+`labeled`/`unlabeled` on `pull_request` with `base.sha` workspace checkout
 (avoiding GitHub's public-repository `pull_request_target` startup refusal), and
-root `.github/workflows/agents-guard-fork-status.yml` adds default-branch
+root `.github/workflows/agents-guard-fork-status.yml` adds default-branch-only
 `workflow_dispatch` read-only evaluation plus optional maintainer-dispatched
-trusted status publication (`publish_status: true`, requiring current-head
-CODEOWNER approval for fork control-surface edits) without altering the managed
+trusted status publication (`publish_status: true`, requiring explicit per-path
+current-head CODEOWNER approval for fork control-surface edits and revalidating
+approvals immediately before write) without altering the managed
 consumer payload.
 Evaluated policy receipts and both status publishers derive provider routing
 labels from the enabled top-level entries in `.github/agents/registry.yml`,

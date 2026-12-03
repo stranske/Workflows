@@ -6,6 +6,7 @@ from pathlib import Path
 from textwrap import dedent
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -966,6 +967,7 @@ def test_same_head_routing_label_attribution_and_controls():
         guard_path=guard_path,
     )
     assert fork_result["ok"] is True
+    assert fork_result["result"]["eligible"] is True
     assert fork_result["result"]["attribution"]["sameRepository"] is False
     assert fork_result["result"]["state"] == "success"
 
@@ -1006,3 +1008,16 @@ def test_same_head_routing_label_attribution_and_controls():
     assert approved_fork_control["ok"] is True
     assert approved_fork_control["result"]["blocked"] is False
     assert approved_fork_control["result"]["state"] == "success"
+
+    # Inline workflow validator enforces valid GitHub file statuses before evaluateGuard.
+    root_workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/agents-guard.yml").read_text(encoding="utf-8")
+    )
+    eval_step = next(
+        s
+        for s in root_workflow["jobs"]["guard"]["steps"]
+        if s.get("name") == "Evaluate protected file changes"
+    )
+    eval_script = eval_step["with"]["script"]
+    assert "validFileStatuses" in eval_script
+    assert "changed-file status is missing or invalid" in eval_script

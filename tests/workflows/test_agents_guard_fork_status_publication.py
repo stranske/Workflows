@@ -1392,7 +1392,38 @@ def test_agents_guard_fork_status_readonly_dispatch_job_contract():
     readonly = data["jobs"]["evaluate_readonly"]
     assert readonly["if"] == "${{ github.event_name == 'workflow_dispatch' }}"
     assert readonly["permissions"] == {"contents": "read", "pull-requests": "read"}
-    checkout, evaluate = readonly["steps"]
+    verify_ref, checkout, evaluate = readonly["steps"]
+    assert verify_ref["name"] == "Verify default-branch dispatch ref"
+    assert "${{" not in verify_ref["with"]["script"]
+    ref_check_harness = r"""
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const failures = [];
+const core = { setFailed: msg => failures.push(String(msg)) };
+const context = { ref: input.ref, payload: { repository: { default_branch: input.defaultBranch } } };
+new Function('context', 'core', input.script)(context, core);
+process.stdout.write(JSON.stringify({ failures }));
+"""
+    for ref, default_branch, expect_ok in (
+        ("refs/heads/main", "main", True),
+        ("refs/heads/feature-branch", "main", False),
+        ("refs/tags/v1.0.0", "main", False),
+        ("refs/heads/main", "", False),
+    ):
+        completed = subprocess.run(
+            ["node", "-e", ref_check_harness],
+            input=json.dumps(
+                {
+                    "script": verify_ref["with"]["script"],
+                    "ref": ref,
+                    "defaultBranch": default_branch,
+                }
+            ),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        failures = json.loads(completed.stdout)["failures"]
+        assert (len(failures) == 0) is expect_ok, (ref, default_branch, failures)
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert checkout["with"]["persist-credentials"] is False
     assert ".github/scripts/agents-guard.js" in checkout["with"]["sparse-checkout"]
@@ -1407,6 +1438,11 @@ def test_agents_guard_fork_status_readonly_dispatch_job_contract():
 
     publish_dispatch = data["jobs"]["publish_dispatch"]
     assert publish_dispatch["needs"] == "evaluate_readonly"
+    assert "github.event.repository.default_branch != ''" in publish_dispatch["if"]
+    assert (
+        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+        in publish_dispatch["if"]
+    )
     assert "inputs.publish_status == true" in publish_dispatch["if"]
     assert "needs.evaluate_readonly.outputs.head_sha != ''" in publish_dispatch["if"]
     assert publish_dispatch["permissions"] == {

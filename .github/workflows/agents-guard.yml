@@ -1,7 +1,8 @@
-# Protects the agents workflow suite. This guard runs on pull_request for normal
-# checks and checks out the trusted base ref for label changes before evaluating
-# authoritative GitHub API records. Do not remove the safety step – it ensures we
-# never checkout untrusted refs or log repository secrets in privileged contexts.
+# Protects the agents workflow suite. On pull_request events (which run the PR
+# merge branch's workflow definition), label events check out the base SHA so
+# workspace scripts and actions come from the base commit before evaluating
+# authoritative GitHub API records. Keep the pull_request_target safety step so
+# privileged contexts never check out untrusted refs or log repository secrets.
 name: Health 45 Agents Guard
 
 on:
@@ -537,14 +538,27 @@ jobs:
                 !Array.isArray(files) || files.length !== expectedChangedFiles) {
               throw new Error(`Pull request changed-file evidence is incomplete (${files?.length ?? 'missing'}/${expectedChangedFiles}).`);
             }
+            const validFileStatuses = new Set([
+              'added',
+              'removed',
+              'modified',
+              'renamed',
+              'copied',
+              'changed',
+              'unchanged',
+            ]);
             const seenFilenames = new Set();
             for (const file of files) {
               const filename = typeof file?.filename === 'string' ? file.filename.trim() : '';
               if (!filename || seenFilenames.has(filename)) {
                 throw new Error('Pull request changed-file evidence is malformed or duplicated.');
               }
+              const status = typeof file?.status === 'string' ? file.status : '';
+              if (!validFileStatuses.has(status)) {
+                throw new Error(`Pull request changed-file status is missing or invalid for ${filename}.`);
+              }
               seenFilenames.add(filename);
-              if (file.status === 'renamed' && !(typeof file.previous_filename === 'string' && file.previous_filename.trim())) {
+              if (status === 'renamed' && !(typeof file.previous_filename === 'string' && file.previous_filename.trim())) {
                 throw new Error('Renamed pull request file is missing previous_filename.');
               }
             }

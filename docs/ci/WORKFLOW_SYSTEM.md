@@ -202,14 +202,18 @@ explain why a particular status appears in the Checks tab.
 
 #### Health 45 Agents Guard (`agents-guard.yml`)
 
-- **When it runs.** In `stranske/Workflows` (source-only trial), every pull
-  request lifecycle and label event (`pull_request`: `opened`, `reopened`,
-  `synchronize`, `ready_for_review`, `labeled`, `unlabeled`, with trusted
-  `base.sha` checkout on label events) when the PR carries a trusted registry
-  routing label from `.github/agents/registry.yml`. Consumer templates retain
-  `pull_request_target` for `labeled`/`unlabeled`. Protected-file authorization
-  labels such as `agents:allow-change` do not start protected-file evaluation
-  unless a trusted routing label is also present.
+- **When it runs.** In `stranske/Workflows` (source-only trial), the workflow
+  starts on every pull request lifecycle and label event (`pull_request`:
+  `opened`, `reopened`, `synchronize`, `ready_for_review`, `labeled`,
+  `unlabeled`, with `base.sha` workspace checkout on label events). Consumer
+  templates retain `pull_request_target` for `labeled`/`unlabeled`. A trusted
+  registry routing label from `.github/agents/registry.yml` gates
+  protected-file evaluation, not the workflow run itself: ineligible runs skip
+  protected-file evaluation, while the status publisher can still initialize an
+  ordinary no-op or invalidate a stale same-head success after label removal.
+  Protected-file authorization labels such as `agents:allow-change` do not
+  start protected-file evaluation unless a trusted routing label is also
+  present.
 - **What it enforces.** Evaluates authorization and prohibited deletions or
   renames on eligible protected-file changes. The guard accepts Code Owner
   authorship or approval. For changes limited to `uses: owner/action@ref`,
@@ -725,7 +729,7 @@ issuer variable.
 | **Maint 85 Keepalive Durability Export** (`maint-85-keepalive-durability-export.yml`, maintenance bucket) | `schedule` (Mondays 08:30 UTC, before Maint 80 at 09:00), `workflow_dispatch` | Classifies merged keepalive PRs after a grace period and emits Workflows-owned `langsmith-fleet/v1` durability records for Orchestrator outcome ingest. | ⚪ Scheduled/manual | [Keepalive durability export runs](https://github.com/stranske/Workflows/actions/workflows/maint-85-keepalive-durability-export.yml) |
 | **Maint 60 Release** (`maint-60-release.yml`, maintenance bucket) | `push` (tags `v*`) | Move the floating `v1` tag to each new `v1.x` tag (release-please writes the release). | ⚪ Tag-triggered | [Release workflow runs](https://github.com/stranske/Workflows/actions/workflows/maint-60-release.yml) |
 | **Maint 61 Release Please** (`maint-61-release-please.yml`, maintenance bucket) | `push` (`main`) | Open or update the release-please Release PR from Conventional Commits using the manifest seeded at `1.1.2`; merges create changelog updates, tags, and GitHub releases. | ⚪ Automatic on main | [Release Please runs](https://github.com/stranske/Workflows/actions/workflows/maint-61-release-please.yml) |
-| **Agents Guard** (`agents-guard.yml`, agents bucket) | `pull_request` (`opened`, `reopened`, `synchronize`, `ready_for_review`, `labeled`, `unlabeled` with base-SHA checkout on label events in Workflows; consumer templates retain `pull_request_target` for `labeled`/`unlabeled`) when the PR carries a trusted registry routing label from `.github/agents/registry.yml` (protected-file authorization labels such as `agents:allow-change` do not start evaluation unless a routing label is also present) | Evaluate protected-file policy on eligible events. Inspect failures for missing policy requirements or trusted registry evidence. | Policy status **`Health 45 Agents Guard / guard`** | [Agents Guard run history](https://github.com/stranske/Workflows/actions/workflows/agents-guard.yml) |
+| **Agents Guard** (`agents-guard.yml`, agents bucket) | Starts on `pull_request` (`opened`, `reopened`, `synchronize`, `ready_for_review`, `labeled`, `unlabeled` with `base.sha` workspace checkout on label events in Workflows; consumer templates retain `pull_request_target` for `labeled`/`unlabeled`); a trusted registry routing label from `.github/agents/registry.yml` gates protected-file evaluation, not the workflow run (ineligible runs skip evaluation while the publisher can still invalidate stale success; protected-file authorization labels such as `agents:allow-change` do not start evaluation without a routing label) | Evaluate protected-file policy on eligible events. Inspect failures for missing policy requirements or trusted registry evidence. | Policy status **`Health 45 Agents Guard / guard`** | [Agents Guard run history](https://github.com/stranske/Workflows/actions/workflows/agents-guard.yml) |
 | **Agents Auto-Label** (`agents-auto-label.yml`, agents bucket) | `issues` (`opened`) | Automatically apply semantic labels to new issues based on content analysis using label_matcher.py. | ⚪ Event-driven | [Auto-label runs](https://github.com/stranske/Workflows/actions/workflows/agents-auto-label.yml) |
 | **Agents Issue Format Guard** (`agents-issue-format-guard.yml`, agents bucket) | `issues`, `workflow_dispatch` | Validates non-exempt issues against `AGENT_ISSUE_FORMAT` and dispatches `agents-issue-optimizer.yml` format passes within a bounded retry budget. | ⚪ Event-driven | [Issue format guard runs](https://github.com/stranske/Workflows/actions/workflows/agents-issue-format-guard.yml) |
 | **Agents Issue Optimizer** (`agents-issue-optimizer.yml`, agents bucket) | `issues` (labeled), `workflow_dispatch` | Runs issue `analyze`, `apply`, or `format` passes for `agents:optimize`, `agents:apply-suggestions`, and `agents:format`. | ⚪ Event-driven | [Issue optimizer runs](https://github.com/stranske/Workflows/actions/workflows/agents-issue-optimizer.yml) |
