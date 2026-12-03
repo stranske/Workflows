@@ -266,7 +266,7 @@ def test_three_outcomes_print_differently_unchanged(tmp_path: Path) -> None:
     summary = summary_path.read_text(encoding="utf-8")
     assert "unchanged:" in summary
     gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
-    assert "pr create" not in gh_log
+    assert "pr\ncreate" not in gh_log
 
 
 def test_three_outcomes_print_differently_refresh_failure(tmp_path: Path) -> None:
@@ -277,7 +277,7 @@ def test_three_outcomes_print_differently_refresh_failure(tmp_path: Path) -> Non
     summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
     assert "could not run:" in summary
     gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
-    assert "pr create" not in gh_log
+    assert "pr\ncreate" not in gh_log
 
 
 def test_workflow_is_pinned_and_limited_to_readers() -> None:
