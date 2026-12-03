@@ -25,15 +25,18 @@ function prNumber(value) {
   return number;
 }
 
-function localTarget(pr, repository) {
+function localSubject(pr, repository) {
   return Boolean(
     repository.id && repository.default_branch
-      && pr.state === 'open'
       && pr.head?.repo?.id === repository.id
       && pr.base?.repo?.id === repository.id
       && pr.base.ref === repository.default_branch
       && pr.head.ref,
   );
+}
+
+function localTarget(pr, repository) {
+  return pr.state === 'open' && localSubject(pr, repository);
 }
 
 function isCandidate(pr) {
@@ -80,11 +83,31 @@ function gateSubject({ payload, repository, run, attempt, workflow }) {
   if (associations.some(([pr]) => (
     pr.number !== number || pr.base?.repo?.id !== repository.id
     || pr.base.ref !== repository.default_branch || pr.head?.repo?.id !== repository.id
-    || pr.head.ref !== event.head_branch || pr.head.sha !== event.head_sha
+    || pr.head.ref !== event.head_branch || !FULL_SHA.test(pr.head.sha)
   ))) {
     throw new Error('Native Gate association does not match the run PR, repository, refs and head');
   }
-  return { number, head: event.head_sha, headRef: event.head_branch };
+  return {
+    number,
+    head: event.head_sha,
+    headRef: event.head_branch,
+    associationHeads: associations.map(([pr]) => pr.head.sha),
+  };
+}
+
+function obsoleteGateSubject(pr, repository, request) {
+  const sameSubject = localSubject(pr, repository) && pr.number === request.number
+    && pr.head.ref === request.headRef && FULL_SHA.test(pr.head.sha);
+
+  // GitHub can refresh the nested PR projection while the run head stays fixed.
+  if (request.associationHeads.some(sha => (
+    sha !== request.head && (!sameSubject || sha !== pr.head.sha)
+  ))) {
+    throw new Error('Native Gate association head matches neither the Gate run nor the live PR');
+  }
+
+  return sameSubject && (pr.state === 'closed'
+    || (pr.state === 'open' && pr.head.sha !== request.head));
 }
 
 function reconciliationWindow(run, context, repository) {
@@ -173,6 +196,7 @@ async function resolveTargets({
     throw new Error('Unsupported PR 46 event');
   }
   pr ??= await loadPull(request.number);
+  if (eventName === 'workflow_run' && obsoleteGateSubject(pr, repository, request)) return [];
   if (pr.head?.repo?.id && pr.head.repo.id !== repository.id) return [];
   const target = bindPull(pr, repository, request.number, request.head, request.headRef);
   return target ? [target] : [];
