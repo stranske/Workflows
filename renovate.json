@@ -40,7 +40,7 @@
       "allowedVersions": "<3.15"
     },
     {
-      "description": "Vendored minimatch uses file:node_modules paths; weekly lockFileMaintenance must not delete/regenerate this lock (Renovate/npm cannot resolve file: tarballs without the alias tree). Pip-compile still owns requirements.lock on this branch.",
+      "description": "Vendored minimatch uses file:node_modules paths; skip weekly lockFileMaintenance on this lock, allow the preinstall alias hook when Renovate touches it, and normalize resolved metadata afterward.",
       "matchFileNames": [
         ".github/scripts/package-lock.json"
       ],

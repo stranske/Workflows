@@ -1,5 +1,8 @@
 {
   "private": true,
+  "scripts": {
+    "preinstall": "node ../actions/setup-api-client/create_vendor_aliases.js ."
+  },
   "dependencies": {
     "minimatch": "file:node_modules/minimatch"
   }

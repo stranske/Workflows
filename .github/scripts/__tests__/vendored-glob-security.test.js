@@ -47,4 +47,5 @@ test('lock metadata matches the actual vendored versions without prerelease suff
     assert.match(metadata.version, /^\d+\.\d+\.\d+$/);
   }
   assert.equal(lock.packages[''].dependencies.minimatch, 'file:node_modules/minimatch');
+  assert.equal(lock.packages['node_modules/minimatch'].resolved, 'file:node_modules/minimatch');
 });
