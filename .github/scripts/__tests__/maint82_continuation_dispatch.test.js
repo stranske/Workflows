@@ -26,19 +26,10 @@ async function dispatch(runs, continuations = [continuation], scopedState = null
     listWorkflowRuns: async () => ({data: {workflow_runs: runs}}),
     createWorkflowDispatch: async (params) => dispatched.push(params),
   }}};
-  await execute((name) => {
-    if (name.includes('github-api-with-retry')) {
-      return {createTokenAwareRetry: async () => ({withRetry: (call) => call(github)})};
-    }
-    if (name.endsWith('/pr46_lms_native_handoff')) {
-      assert.ok(continuations.some(row => row.immutable_handoff?.plan_id),
-        'ordinary continuations without a handoff do not load the pilot');
-      return require('../consumer_sync/pr46_lms_native_handoff');
-    }
-    assert.match(name, /sync_dependency_campaign\.js$/);
-    const campaign = require('../consumer_sync/sync_dependency_campaign');
-    return scopedState ? campaign : {...campaign, selectMaint71ContinuationRepos: () => ['stranske/Ready']};
-  },
+  await execute((name) => name.includes('github-api-with-retry')
+    ? {createTokenAwareRetry: async () => ({withRetry: (call) => call(github)})}
+    : scopedState ? require('../consumer_sync/sync_dependency_campaign')
+      : {...require('../consumer_sync/sync_dependency_campaign'), selectMaint71ContinuationRepos: () => ['stranske/Ready']},
   {env: {CONTINUATIONS_JSON: JSON.stringify(continuations),
     DELIVERY_HANDOFFS_JSON: JSON.stringify(scopedState?.handoffs || []),
     REGISTERED_REPOS: scopedState?.registered.join(',') || 'stranske/Ready' }},
@@ -136,22 +127,18 @@ test('authored refresh holds blocked peers and dispatches only verified receiver
   assert.deepEqual(full.posts.map(request => request.inputs.repos), [registered.join(',')]);
 });
 
-test('exact LMS campaign continuation preserves the native route and rejects mismatches', async () => {
-  const { BINDING, RECEIVER } = require('../consumer_sync/pr46_lms_native_handoff');
-  const scope = { registered: [RECEIVER, 'stranske/Ready'], handoffs: [] };
-  const pilot = { ...continuation, lane: 'campaign', repository: RECEIVER,
-    immutable_handoff: BINDING, campaign_no_change_evidence_json: JSON.stringify({ results: [] }) };
-  const [request] = await dispatch([], [pilot], scope);
-  assert.equal(request.inputs.native_lms_continuation, 'true');
-  assert.equal(request.inputs.cleanup_branches, 'false');
-  assert.equal(request.inputs.repos, scope.registered.join(','));
-  assert.deepEqual(JSON.parse(request.inputs.immutable_handoff_json), BINDING);
-  assert.equal(request.inputs.campaign_no_change_evidence_json, pilot.campaign_no_change_evidence_json);
-  for (const changed of [
-    { lane: 'dev-tool' }, { repository: 'stranske/Ready' },
-    { immutable_handoff: { ...BINDING, scope_base_sha: 'f'.repeat(40) } },
-    { campaign_no_change_evidence_json: '' },
-  ]) {
-    assert.deepEqual(await dispatch([], [{ ...pilot, ...changed }], scope), []);
-  }
+test('retired LMS continuation cannot dispatch while ordinary work remains eligible', async () => {
+  const retired = {
+    ...continuation, repository: 'stranske/learning-management-system', pr: 894, lane: 'campaign',
+    immutable_handoff: {
+      plan_id: 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1',
+      plan_scope: 'source-delta', scope_base_sha: '70859ce7b5706fa8dbcabda77dfecb18a0d89e38',
+      source_commit: 'a38a0cadea7801fd9aec74e76268f8b0140ed208',
+    },
+    campaign_no_change_evidence_json: '{"results":[]}',
+  };
+  assert.deepEqual(await dispatch([], [retired]), []);
+  const ordinary = await dispatch([], [retired, continuation]);
+  assert.equal(ordinary.length, 1);
+  assert.equal(ordinary[0].inputs.active_sync_hash, 'dev-tool');
 });

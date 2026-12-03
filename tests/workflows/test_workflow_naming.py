@@ -340,7 +340,6 @@ EXPECTED_NAMES = {
     "health-84-langsmith-observability.yml": "Health 84 LangSmith Observability",
     "health-85-ci-time-budget.yml": "Health 85 CI Time Budget",
     "maint-68-sync-consumer-repos.yml": "Maint 68 Sync Consumer Repos",
-    "maint-68-lms-pr46-handoff.yml": "Maint 68 LMS PR 46 Native Handoff",
     "maint-69-sync-integration-repo.yml": "Maint 69 Sync Integration Repo",
     "maint-69-sync-labels.yml": "Maint 69 Sync Labels",
     "maint-60-release.yml": "Maint 60 Release",

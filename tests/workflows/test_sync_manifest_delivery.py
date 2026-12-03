@@ -817,3 +817,31 @@ def test_trend_tested_helpers_skip_removal_while_other_consumers_retire_them() -
         affected = set(row["affected_paths"])
         for target in TREND_TESTED_REMOVAL_SKIP_TARGETS:
             assert (target in affected) == (row["repo"] != "stranske/Trend_Model_Project")
+
+
+def test_retired_lms_promotion_stops_before_selecting_any_writer(tmp_path: Path) -> None:
+    workflow = yaml.safe_load(SYNC_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    step = next(
+        item
+        for item in workflow["jobs"]["prepare"]["steps"]
+        if item.get("name") == "Build phase-gated repo matrix"
+    )
+    output = tmp_path / "github-output"
+    run = subprocess.run(
+        ["bash", "-e", "-c", step["run"].replace("${{ github.event_name }}", "workflow_dispatch")],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "COMPILED_PLAN_ID": "sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1",
+            "REQUESTED_PHASE": "promote",
+            "REPOS_INPUT": "stranske/learning-management-system",
+            "GITHUB_OUTPUT": str(output),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 2
+    assert output.read_text() == "input_refusal=retired_lms_pr46_delivery\n"
+    assert not (tmp_path / "sync-phase-selection.json").exists()
+    assert not SYNC_WORKFLOW_PATH.with_name("maint-68-lms-pr46-handoff.yml").exists()
