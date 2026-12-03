@@ -767,7 +767,7 @@ def test_round2_subprocess_timeout_includes_provider_capacity_waits(
 
     result = coordinator.round2_subprocess_timeout(30, 3, 2, buffer=10)
 
-    assert result == (3 * 2 * 30) + (3 * 123) + 10
+    assert result == (3 * 2 * 30) + (3 * 123) + (3 * 2 * (30 + 75)) + 10
 
 
 def test_coordinate_repo_parent_timeouts_cover_capacity_deferral(
@@ -796,7 +796,7 @@ def test_coordinate_repo_parent_timeouts_cover_capacity_deferral(
     )
 
     assert observed["round-1"] == (2 * 30) + 123 + 1500
-    assert observed["round-2"] == (3 * 2 * 40) + (3 * 123) + 1500
+    assert observed["round-2"] == (3 * 2 * 40) + (3 * 123) + (3 * 2 * (40 + 75)) + 1500
     assert observed["body-writer"] == (2 * 40) + 123 + 600
 
 

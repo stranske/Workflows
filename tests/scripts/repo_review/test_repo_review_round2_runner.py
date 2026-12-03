@@ -1,5 +1,6 @@
 import importlib
 import json
+import subprocess
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -562,8 +563,9 @@ def test_defer_for_claude_capacity_preserves_rejected_wait_evidence(
     )
 
 
-def test_invoke_claude_defers_capacity_without_returning_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("backup_success", [True, False, None])
+def test_invoke_claude_capacity_backup_or_reset_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backup_success: bool | None
 ) -> None:
     log = tmp_path / "claude.log"
     calls: list[int] = []
@@ -608,11 +610,113 @@ def test_invoke_claude_defers_capacity_without_returning_failure(
         additional_dirs=[tmp_path],
         log_file=log,
         timeout=30,
+        capacity_backup=(lambda: backup_success is True) if backup_success is not None else None,
     )
 
     assert ok is True
-    assert len(calls) == 2
-    assert deferred == [reset_at]
+    assert len(calls) == (1 if backup_success else 2)
+    assert deferred == ([] if backup_success else [reset_at])
+
+
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_capacity_backup_validates_complete_turn_and_keeps_actual_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uncertain: bool
+) -> None:
+    repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
+    checkout = tmp_path / "source"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q", checkout], check=True)
+    (checkout / "tracked.txt").write_text("reviewed bytes")
+    subprocess.run(["git", "-C", checkout, "add", "tracked.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            checkout,
+            "-c",
+            "user.name=Review",
+            "-c",
+            "user.email=review@example.com",
+            "commit",
+            "-qm",
+            "source",
+        ],
+        check=True,
+    )
+    head = subprocess.check_output(["git", "-C", checkout, "rev-parse", "HEAD"], text=True).strip()
+    (checkout / "tracked.txt").write_text("uncommitted bytes")
+    for agent, path in agents.items():
+        _write_round1_provenance(path, agent=agent, repo=repo, source_commit=head)
+    dispatcher = tmp_path / "Orchestrator" / "src" / "dispatcher.py"
+    dispatcher.parent.mkdir(parents=True)
+    dispatcher.touch()
+    profiles: list[str] = []
+
+    def offload(**kwargs):
+        profile = kwargs["profile"]
+        profiles.append(profile)
+        assert (kwargs["stage"] / "source" / "tracked.txt").read_text() == "reviewed bytes"
+        alternate = profile == "gemini-4-carbon-high"
+        model = profile if alternate else "composer-2.5"
+        marks = [
+            {
+                "source_agent": agent,
+                "candidate_index": 1,
+                "mark": "agree-keep",
+                "reason": "The reviewed source and test references support this change.",
+            }
+            for agent in (agents if alternate else ["claude"])
+        ]
+        (kwargs["stage"] / "turn.json").write_text(
+            json.dumps(
+                {
+                    "agent": "claude",
+                    "repo": repo,
+                    "turn": 1,
+                    "marks": marks,
+                    "meta_candidate_proposal": {"proposed": False},
+                }
+            )
+        )
+        return {
+            "exit": 0,
+            "run_id": "realistic-receipt",
+            "requested_model": model,
+            "served_model": model,
+            "outcome_uncertain": uncertain,
+        }
+
+    monkeypatch.setattr(runner, "_dispatch_capacity_backup", offload)
+    out_path = runner.round2_turn_path(output_dir, repo, 1, "claude")
+    out_path.parent.mkdir(parents=True)
+    log_file = tmp_path / "claude-turn-1-attempt-1.log"
+    result = runner.run_capacity_backup(
+        repo=repo,
+        turn=1,
+        agent_slot="claude",
+        workspace_root=tmp_path,
+        repo_path=checkout,
+        round1_paths=agents,
+        prior_turn_paths=[],
+        source_commit=head,
+        out_path=out_path,
+        log_file=log_file,
+        timeout=30,
+    )
+    if uncertain:
+        assert result is None
+        assert not out_path.exists()
+        assert profiles == ["cursor-composer-2.5"]
+        return
+    assert result is not None
+    assert profiles == ["cursor-composer-2.5", "gemini-4-carbon-high"]
+    assert result["served_model"] == "gemini-4-carbon-high"
+    manifest, _ = runner.round2_input_manifest(
+        repo=repo, turn=1, agent="claude", round1_paths=agents
+    )
+    assert manifest is not None
+    runner.write_turn_input_manifest(out_path=out_path, input_manifest=manifest, execution=result)
+    assert runner.reusable_turn_output(out_path=out_path, expected_manifest=manifest) == (True, "")
 
 
 def test_compute_convergence_uses_implicit_source_agent_agree_keep() -> None:

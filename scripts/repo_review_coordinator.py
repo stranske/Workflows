@@ -51,6 +51,11 @@ import yaml
 try:
     from scripts.repo_review_evaluator import load_registry
     from scripts.repo_review_round1_schema import validate_findings
+    from scripts.repo_review_round2_runner import (
+        CAPACITY_BACKUP_OVERHEAD_SECONDS,
+        CAPACITY_BACKUP_PROFILES,
+        CAPACITY_BACKUP_TIMEOUT_SECONDS,
+    )
     from scripts.repo_review_round2_schema import validate_converged_set
     from scripts.repo_review_state import (
         STATE_SCHEMA_VERSION,
@@ -63,6 +68,11 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - direct script execution
     from repo_review_evaluator import load_registry  # type: ignore[no-redef]
     from repo_review_round1_schema import validate_findings  # type: ignore[no-redef]
+    from repo_review_round2_runner import (  # type: ignore[no-redef]
+        CAPACITY_BACKUP_OVERHEAD_SECONDS,
+        CAPACITY_BACKUP_PROFILES,
+        CAPACITY_BACKUP_TIMEOUT_SECONDS,
+    )
     from repo_review_round2_schema import validate_converged_set  # type: ignore[no-redef]
     from repo_review_state import (  # type: ignore[no-redef]
         STATE_SCHEMA_VERSION,
@@ -988,12 +998,15 @@ def round2_subprocess_timeout(
 
     ``round2_timeout`` is the per-agent-turn budget (passed as ``--turn-timeout``
     to the runner).  The runner's legitimate worst-case runtime is
-    ``max_turns * n_agents * round2_timeout`` plus the bounded provider reset
-    waits and a fixed buffer for synthesis and overhead.
+    ``max_turns * n_agents * round2_timeout`` plus the bounded backup attempts,
+    provider reset waits, and a fixed buffer for synthesis and overhead.
     """
     return (
         max_turns * n_agents * round2_timeout
         + max_turns * provider_capacity_wait_max_seconds()
+        + max_turns
+        * len(CAPACITY_BACKUP_PROFILES)
+        * (min(round2_timeout, CAPACITY_BACKUP_TIMEOUT_SECONDS) + CAPACITY_BACKUP_OVERHEAD_SECONDS)
         + buffer
     )
 

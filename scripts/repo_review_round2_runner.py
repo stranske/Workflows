@@ -47,7 +47,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -102,6 +105,12 @@ DEFAULT_TURN_TIMEOUT_SECONDS = 1800  # 30 min
 DEFAULT_RETRIES = 2
 META_PATTERN_OVERLAP_FLOOR = 0.5  # ≥ half the supporting refs in common
 DEFAULT_PROVIDER_CAPACITY_WAIT_MAX_SECONDS = 6 * 60 * 60
+CAPACITY_BACKUP_PROFILES = (
+    ("cursor", "cursor-composer-2.5", "composer-2.5"),
+    ("gemini", "gemini-4-carbon-high", "gemini-4-carbon-high"),
+)
+CAPACITY_BACKUP_TIMEOUT_SECONDS = 8 * 60
+CAPACITY_BACKUP_OVERHEAD_SECONDS = 75  # source snapshot and dispatcher startup
 PROVIDER_CAPACITY_WAIT_GRACE_SECONDS = 90
 _CLAUDE_CAPACITY_MARKERS = (
     "you've hit your session limit",
@@ -294,6 +303,23 @@ def reusable_turn_output(*, out_path: Path, expected_manifest: dict[str, Any]) -
     if not isinstance(saved, dict):
         return False, "input manifest must be an object"
     output_sha256 = saved.pop("output_sha256", None)
+    execution = saved.pop("execution", None)
+    if execution is not None and (
+        not isinstance(execution, dict)
+        or execution.get("output_sha256") != output_sha256
+        or not execution.get("run_id")
+        or execution.get("outcome_uncertain")
+        or expected_manifest.get("agent") != "claude"
+        or execution.get("source_commit")
+        != expected_manifest.get("round1", {}).get("claude", {}).get("source_commit")
+        or not any(
+            execution.get("profile_id") == profile
+            and execution.get("requested_model") == model
+            and (execution.get("served_model") or execution.get("cli_selected_model")) == model
+            for _, profile, model in CAPACITY_BACKUP_PROFILES
+        )
+    ):
+        return False, "invalid backup execution receipt"
     if saved != expected_manifest:
         return False, "input manifest does not match current round-1/protocol inputs"
     if not isinstance(output_sha256, str) or not output_sha256:
@@ -333,9 +359,16 @@ def verify_turn_input_binding(
     return [] if reusable else [reuse_error]
 
 
-def write_turn_input_manifest(*, out_path: Path, input_manifest: dict[str, Any]) -> None:
+def write_turn_input_manifest(
+    *,
+    out_path: Path,
+    input_manifest: dict[str, Any],
+    execution: dict[str, Any] | None = None,
+) -> None:
     """Record the exact inputs and output bytes that make a turn reusable."""
     receipt = {**input_manifest, "output_sha256": _sha256_file(out_path)}
+    if execution is not None:
+        receipt["execution"] = {**execution, "output_sha256": receipt["output_sha256"]}
     manifest_path = round2_input_manifest_path(out_path)
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -987,6 +1020,7 @@ def invoke_claude(
     log_file: Path,
     timeout: int,
     progress_files: tuple[Path, ...] = (),
+    capacity_backup: Callable[[], bool] | None = None,
 ) -> tuple[bool, str]:
     binary = _resolve_claude_binary()
     if binary is None:
@@ -1023,6 +1057,8 @@ def invoke_claude(
         reset_at = claude_capacity_reset_at(log_file)
         if reset_at is None:
             break
+        if capacity_backup is not None and capacity_backup():
+            return True, f"validated round-2 backup after Claude capacity limit: {log_file}"
         deferred, note = defer_for_claude_capacity(log_file, reset_at)
         if not deferred:
             return False, note
@@ -1049,6 +1085,7 @@ def invoke_agent(
     timeout: int,
     progress_files: tuple[Path, ...] = (),
     codex_purpose: str = "review",
+    capacity_backup: Callable[[], bool] | None = None,
 ) -> tuple[bool, str]:
     """Dispatch to the right invoker by agent_label.
 
@@ -1075,8 +1112,195 @@ def invoke_agent(
             log_file=log_file,
             timeout=timeout,
             progress_files=progress_files,
+            **({"capacity_backup": capacity_backup} if capacity_backup is not None else {}),
         )
     return False, f"unknown agent label {agent_label!r} (base {base!r})"
+
+
+def _dispatch_capacity_backup(
+    *,
+    dispatcher_dir: Path,
+    workspace_root: Path,
+    stage: Path,
+    agent: str,
+    profile: str,
+    prompt: str,
+    repo: str,
+    timeout: int,
+) -> dict[str, Any]:
+    """Use the audited Orchestrator API and retain its model and outcome receipt."""
+    adapter = """
+import json
+import sys
+from dispatcher import offload
+
+request = json.load(sys.stdin)
+print(json.dumps(offload(**request), default=str))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", adapter],
+        cwd=dispatcher_dir,
+        input=json.dumps(
+            {
+                "agent": agent,
+                "profile_id": profile,
+                "prompt": prompt,
+                "cwd": str(stage),
+                "timeout": timeout,
+                "task_type": "review",
+                "subject_id": repo,
+                "write_boundary": {"protect": [str(workspace_root)], "allow": []},
+                "max_network_retries": 0,
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=timeout + 45,
+    )
+    lines = result.stdout.splitlines()
+    receipt = json.loads(lines[-1]) if lines else None
+    if not isinstance(receipt, dict):
+        raise ValueError("Orchestrator returned no backup receipt")
+    return receipt
+
+
+def run_capacity_backup(
+    *,
+    repo: str,
+    turn: int,
+    agent_slot: str,
+    workspace_root: Path,
+    repo_path: Path,
+    round1_paths: dict[str, Path],
+    prior_turn_paths: list[Path],
+    source_commit: str,
+    out_path: Path,
+    log_file: Path,
+    timeout: int,
+) -> dict[str, Any] | None:
+    """Recover a capacity-limited Claude slot with an isolated, validated turn."""
+    dispatcher_dir = workspace_root / "Orchestrator" / "src"
+    if not (dispatcher_dir / "dispatcher.py").is_file():
+        return None
+    if out_path.exists() or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", source_commit):
+        return None
+    for previous in log_file.parent.glob(f"{agent_slot}-turn-{turn}-attempt-*.log.backup-*.json"):
+        try:
+            if json.loads(previous.read_text(encoding="utf-8")).get("outcome_uncertain"):
+                return None
+        except (AttributeError, OSError, ValueError):
+            return None
+    timeout = min(timeout, CAPACITY_BACKUP_TIMEOUT_SECONDS)
+    for agent, profile, model in CAPACITY_BACKUP_PROFILES:
+        receipt_path = log_file.with_name(f"{log_file.name}.backup-{profile}.json")
+        try:
+            with tempfile.TemporaryDirectory(prefix="repo-review-backup-") as directory:
+                stage = Path(directory)
+                snapshot = stage / "source"
+                snapshot.mkdir()
+                with tempfile.TemporaryFile() as archive:
+                    subprocess.run(
+                        ["git", "-C", str(repo_path), "archive", source_commit],
+                        stdout=archive,
+                        check=True,
+                        timeout=30,
+                    )
+                    archive.seek(0)
+                    with tarfile.open(fileobj=archive) as tracked_files:
+                        tracked_files.extractall(snapshot, filter="data")
+                staged_paths = {
+                    path: stage / path.name for path in (PROMPT_FILE, PROTOCOL_FILE, SCHEMA_FILE)
+                }
+                staged_paths.update(
+                    {path: stage / f"findings-{label}.json" for label, path in round1_paths.items()}
+                )
+                staged_paths.update(
+                    {path: stage / f"{path.parent.name}-{path.name}" for path in prior_turn_paths}
+                )
+                for source, destination in staged_paths.items():
+                    shutil.copyfile(source, destination)
+                expected_marks = set(index_round1_candidates(round1_paths))
+                turn_path = stage / "turn.json"
+                inputs = ", ".join(path.name for path in staged_paths.values())
+                prompt = (
+                    f"Complete turn {turn} for {repo} at {source_commit} as an explicit backup "
+                    f"for the {agent_slot} protocol slot. Read the canonical protocol and schema, "
+                    f"then both findings and negotiation history: {inputs}. Verify evidence "
+                    "against the isolated tracked source under source/. The map is unavailable "
+                    "in this snapshot. Do not clone, use GitHub, or alter the source or inputs. "
+                    f'Write only turn.json, using "agent": "{agent_slot}" as the protocol slot '
+                    "identifier. Record exactly one justified mark per candidate from both "
+                    "findings. Acknowledge uncertainty where the source does not support a claim."
+                )
+                print(f"[round2] {repo}: turn {turn} trying {profile} after Claude capacity limit")
+                result = _dispatch_capacity_backup(
+                    dispatcher_dir=dispatcher_dir,
+                    workspace_root=workspace_root,
+                    stage=stage,
+                    agent=agent,
+                    profile=profile,
+                    prompt=prompt,
+                    repo=repo,
+                    timeout=timeout,
+                )
+                receipt = {
+                    key: result.get(key)
+                    for key in (
+                        "exit",
+                        "run_id",
+                        "log",
+                        "requested_model",
+                        "served_model",
+                        "cli_selected_model",
+                        "outcome_uncertain",
+                        "usage",
+                        "error",
+                    )
+                }
+                receipt.update(profile_id=profile, source_commit=source_commit)
+                if result.get("outcome_uncertain"):
+                    receipt_path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+                    return None
+                if (
+                    result.get("exit") == 0
+                    and result.get("run_id")
+                    and result.get("requested_model") == model
+                    and (result.get("served_model") or result.get("cli_selected_model")) == model
+                    and turn_path.is_file()
+                    and not turn_path.is_symlink()
+                ):
+                    data = load_turn(turn_path)
+                    errors = validate_turn_output(data, expected_repo=repo)
+                    if not errors:
+                        marks = [
+                            CandidateKey(mark["source_agent"], mark["candidate_index"])
+                            for mark in data["marks"]
+                        ]
+                        if (
+                            data["agent"] == agent_slot
+                            and data["turn"] == turn
+                            and len(marks) == len(expected_marks)
+                            and set(marks) == expected_marks
+                        ):
+                            receipt_path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+                            with out_path.open("x", encoding="utf-8") as handle:
+                                handle.write(turn_path.read_text(encoding="utf-8"))
+                            print(f"[round2] {repo}: turn {turn} accepted backup {profile}")
+                            return receipt
+                    receipt["validation_errors"] = errors or [
+                        "slot, turn or mark coverage mismatch"
+                    ]
+                receipt_path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        except subprocess.TimeoutExpired as exc:
+            receipt_path.write_text(
+                json.dumps({"error": str(exc), "outcome_uncertain": True}) + "\n",
+                encoding="utf-8",
+            )
+            return None
+        except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            receipt_path.write_text(json.dumps({"error": str(exc)}) + "\n", encoding="utf-8")
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1189,6 +1413,28 @@ def run_one_turn(
         last_error = ""
         for attempt in range(1, retries + 2):
             log_file = log_dir / f"{agent_label}-turn-{turn}-attempt-{attempt}.log"
+            execution: dict[str, Any] | None = None
+
+            def capacity_backup(
+                manifest: dict[str, Any] = expected_manifest,
+                attempt_log: Path = log_file,
+            ) -> bool:
+                nonlocal execution
+                execution = run_capacity_backup(
+                    repo=repo,
+                    turn=turn,
+                    agent_slot=agent_label,
+                    workspace_root=workspace_root,
+                    repo_path=repo_path,
+                    round1_paths=agents,
+                    prior_turn_paths=prior_turn_paths,
+                    source_commit=manifest["round1"][agent_label]["source_commit"],
+                    out_path=out_path,
+                    log_file=attempt_log,
+                    timeout=timeout,
+                )
+                return execution is not None
+
             ok, info = invoke_agent(
                 agent_label,
                 prompt,
@@ -1197,6 +1443,7 @@ def run_one_turn(
                 log_file=log_file,
                 timeout=timeout,
                 progress_files=(out_path,),
+                **({"capacity_backup": capacity_backup} if agent_label == "claude" else {}),
             )
             if ok and out_path.is_file():
                 current_manifest, current_manifest_error = round2_input_manifest(
@@ -1233,6 +1480,7 @@ def run_one_turn(
                     write_turn_input_manifest(
                         out_path=out_path,
                         input_manifest=current_manifest,
+                        execution=execution,
                     )
                 except OSError as exc:
                     last_error = f"cannot write round-2 input manifest: {exc}"
