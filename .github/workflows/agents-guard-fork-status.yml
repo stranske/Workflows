@@ -10,13 +10,18 @@ name: Agents Guard Fork Status Publisher
   workflow_dispatch:
     inputs:
       pr_number:
-        description: 'Open pull request number for read-only default-branch Guard evaluation'
+        description: 'Open pull request number for default-branch Guard evaluation'
         required: true
         type: string
       expected_head_sha:
         description: 'Expected 40-character PR head commit SHA (fail closed if superseded)'
         required: true
         type: string
+      publish_status:
+        description: 'Publish Health 45 Agents Guard / guard commit status after trusted evaluation (default: false, read-only)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -150,6 +155,10 @@ jobs:
       contents: read
       pull-requests: read
     runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.evaluate.outputs.pr_number }}
+      head_sha: ${{ steps.evaluate.outputs.head_sha }}
+      blocked: ${{ steps.evaluate.outputs.blocked }}
     steps:
       - name: Checkout trusted default-branch evaluator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -158,6 +167,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/agents-guard.js
+            .github/scripts/agents-guard-readonly-eval.js
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
             .github/scripts/github-rate-limited-wrapper.js
@@ -165,23 +175,19 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Evaluate PR against authoritative GitHub records
+        id: evaluate
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          PUBLISH_STATUS: ${{ inputs.publish_status }}
         with:
           github-token: ${{ github.token }}
           script: |
-            const { evaluatePullRequestFromGitHub } = require('./.github/scripts/agents-guard.js');
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
-            const retry = await createTokenAwareRetry({
+            const { evaluatePullRequestFromGitHub } = require('./.github/scripts/agents-guard-readonly-eval.js');
+            const result = await evaluatePullRequestFromGitHub({
               github,
               core,
-              env: {},
-              task: 'agents-guard-readonly-evaluation',
-            });
-            const result = await evaluatePullRequestFromGitHub({
-              github: retry.github,
               owner: context.repo.owner,
               repo: context.repo.repo,
               prNumber: process.env.PR_NUMBER,
@@ -189,6 +195,9 @@ jobs:
               actor: context.actor,
               requireActor: true,
             });
+            core.setOutput('pr_number', String(result.attribution.prNumber));
+            core.setOutput('head_sha', result.attribution.headSha);
+            core.setOutput('blocked', result.blocked ? 'true' : 'false');
             core.info('AGENTS_GUARD_READONLY_EVALUATION=' + JSON.stringify({
               schema: 'agents-guard-readonly-evaluation/v1',
               read_only: result.readOnly,
@@ -200,6 +209,63 @@ jobs:
               summary: result.evaluation.summary,
               failure_reasons: result.evaluation.failureReasons,
             }));
-            if (result.blocked) {
+            const publishRequested = String(process.env.PUBLISH_STATUS || '').toLowerCase() === 'true';
+            if (result.blocked && !publishRequested) {
               core.setFailed(result.evaluation.summary);
+            }
+
+  publish_dispatch:
+    name: publish trusted dispatched Agents Guard status
+    needs: evaluate_readonly
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+      inputs.publish_status == true &&
+      needs.evaluate_readonly.outputs.head_sha != '' }}
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    concurrency:
+      group: >-
+        ${{ format('agents-guard-status-{0}', needs.evaluate_readonly.outputs.head_sha) }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted default-branch publisher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/agents-guard.js
+            .github/scripts/agents-guard-readonly-eval.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
+          sparse-checkout-cone-mode: false
+
+      - name: Publish exact-head Agents Guard status from trusted evaluation
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ needs.evaluate_readonly.outputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ needs.evaluate_readonly.outputs.head_sha }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const { publishPullRequestGuardStatusFromGitHub } = require('./.github/scripts/agents-guard-readonly-eval.js');
+            const result = await publishPullRequestGuardStatusFromGitHub({
+              github,
+              core,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              prNumber: process.env.PR_NUMBER,
+              expectedHeadSha: process.env.EXPECTED_HEAD_SHA,
+              actor: context.actor,
+              requireActor: true,
+              runId: context.runId,
+              serverUrl: context.serverUrl,
+            });
+            if (result.blocked || result.state === 'failure') {
+              core.setFailed(result.evaluation?.summary || result.description);
             }

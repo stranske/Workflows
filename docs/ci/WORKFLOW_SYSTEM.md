@@ -202,18 +202,21 @@ explain why a particular status appears in the Checks tab.
 
 #### Health 45 Agents Guard (`agents-guard.yml`)
 
-- **When it runs.** Every pull request (`pull_request`) plus label changes via
-  `pull_request_target` (`labeled`, `unlabeled`) when the PR carries a trusted
-  registry routing label from `.github/agents/registry.yml`. Protected-file
-  authorization labels such as `agents:allow-change` do not start
-  protected-file evaluation unless a trusted routing label is also present.
+- **When it runs.** In `stranske/Workflows` (source-only trial), every pull
+  request lifecycle and label event (`pull_request`: `opened`, `reopened`,
+  `synchronize`, `ready_for_review`, `labeled`, `unlabeled`, with trusted
+  `base.sha` checkout on label events) when the PR carries a trusted registry
+  routing label from `.github/agents/registry.yml`. Consumer templates retain
+  `pull_request_target` for `labeled`/`unlabeled`. Protected-file authorization
+  labels such as `agents:allow-change` do not start protected-file evaluation
+  unless a trusted routing label is also present.
 - **What it enforces.** Evaluates authorization and prohibited deletions or
   renames on eligible protected-file changes. The guard accepts Code Owner
   authorship or approval. For changes limited to `uses: owner/action@ref`,
   it accepts `agents:allow-change` from Dependabot, Renovate, or repository
   owner/member/collaborator authors. The
   [policy](../AGENTS_POLICY.md#protection-layers) defines each authorization path.
-- **Fork status publication.** The trusted publisher writes fork PR-head statuses. `agents-guard-fork-status.yml` is a trusted default-branch `workflow_run` publisher that validates the exact run, current fork head, latest attempt, and completed `guard` job before publishing `Health 45 Agents Guard / guard`; it never checks out PR code.
+- **Fork status publication.** The trusted publisher writes fork PR-head statuses. `agents-guard-fork-status.yml` is a trusted default-branch `workflow_run` publisher that validates the exact run, current fork head, latest attempt, and completed `guard` job before publishing `Health 45 Agents Guard / guard`; it never checks out PR code. In `stranske/Workflows` (source-only trial), it also provides `workflow_dispatch` default-branch evaluation (read-only by default) and optional maintainer-dispatched trusted status publication (`publish_status: true`, requiring current-head CODEOWNER approval for fork control-surface changes).
 - **Merge impact.** The effective main ruleset requires the Gate `summary`.
   Health 45 applies its protected-file policy on eligible events. Inspect the
   exact head and selected job to distinguish a pass, a failure, and a skip.
@@ -722,7 +725,7 @@ issuer variable.
 | **Maint 85 Keepalive Durability Export** (`maint-85-keepalive-durability-export.yml`, maintenance bucket) | `schedule` (Mondays 08:30 UTC, before Maint 80 at 09:00), `workflow_dispatch` | Classifies merged keepalive PRs after a grace period and emits Workflows-owned `langsmith-fleet/v1` durability records for Orchestrator outcome ingest. | ⚪ Scheduled/manual | [Keepalive durability export runs](https://github.com/stranske/Workflows/actions/workflows/maint-85-keepalive-durability-export.yml) |
 | **Maint 60 Release** (`maint-60-release.yml`, maintenance bucket) | `push` (tags `v*`) | Move the floating `v1` tag to each new `v1.x` tag (release-please writes the release). | ⚪ Tag-triggered | [Release workflow runs](https://github.com/stranske/Workflows/actions/workflows/maint-60-release.yml) |
 | **Maint 61 Release Please** (`maint-61-release-please.yml`, maintenance bucket) | `push` (`main`) | Open or update the release-please Release PR from Conventional Commits using the manifest seeded at `1.1.2`; merges create changelog updates, tags, and GitHub releases. | ⚪ Automatic on main | [Release Please runs](https://github.com/stranske/Workflows/actions/workflows/maint-61-release-please.yml) |
-| **Agents Guard** (`agents-guard.yml`, agents bucket) | `pull_request` (`opened`, `reopened`, `synchronize`, `ready_for_review`); `pull_request_target` (`labeled`, `unlabeled`) when the PR carries a trusted registry routing label from `.github/agents/registry.yml` (protected-file authorization labels such as `agents:allow-change` do not start evaluation unless a routing label is also present) | Evaluate protected-file policy on eligible events. Inspect failures for missing policy requirements or trusted registry evidence. | Policy status **`Health 45 Agents Guard / guard`** | [Agents Guard run history](https://github.com/stranske/Workflows/actions/workflows/agents-guard.yml) |
+| **Agents Guard** (`agents-guard.yml`, agents bucket) | `pull_request` (`opened`, `reopened`, `synchronize`, `ready_for_review`, `labeled`, `unlabeled` with base-SHA checkout on label events in Workflows; consumer templates retain `pull_request_target` for `labeled`/`unlabeled`) when the PR carries a trusted registry routing label from `.github/agents/registry.yml` (protected-file authorization labels such as `agents:allow-change` do not start evaluation unless a routing label is also present) | Evaluate protected-file policy on eligible events. Inspect failures for missing policy requirements or trusted registry evidence. | Policy status **`Health 45 Agents Guard / guard`** | [Agents Guard run history](https://github.com/stranske/Workflows/actions/workflows/agents-guard.yml) |
 | **Agents Auto-Label** (`agents-auto-label.yml`, agents bucket) | `issues` (`opened`) | Automatically apply semantic labels to new issues based on content analysis using label_matcher.py. | ⚪ Event-driven | [Auto-label runs](https://github.com/stranske/Workflows/actions/workflows/agents-auto-label.yml) |
 | **Agents Issue Format Guard** (`agents-issue-format-guard.yml`, agents bucket) | `issues`, `workflow_dispatch` | Validates non-exempt issues against `AGENT_ISSUE_FORMAT` and dispatches `agents-issue-optimizer.yml` format passes within a bounded retry budget. | ⚪ Event-driven | [Issue format guard runs](https://github.com/stranske/Workflows/actions/workflows/agents-issue-format-guard.yml) |
 | **Agents Issue Optimizer** (`agents-issue-optimizer.yml`, agents bucket) | `issues` (labeled), `workflow_dispatch` | Runs issue `analyze`, `apply`, or `format` passes for `agents:optimize`, `agents:apply-suggestions`, and `agents:format`. | ⚪ Event-driven | [Issue optimizer runs](https://github.com/stranske/Workflows/actions/workflows/agents-issue-optimizer.yml) |

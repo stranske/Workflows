@@ -824,7 +824,7 @@ def test_agents_policy_pointer_and_links_resolve():
             assert fragment in _heading_slugs(policy_text)
 
 
-def _run_attribution_eval(payload, guard_path=".github/scripts/agents-guard.js"):
+def _run_attribution_eval(payload, guard_path=".github/scripts/agents-guard-readonly-eval.js"):
     script = """
 const fs = require('fs');
 const path = require('path');
@@ -849,15 +849,12 @@ try {
 
 
 @skip_if_no_node
-@pytest.mark.parametrize(
-    "guard_path",
-    [
-        ".github/scripts/agents-guard.js",
-        "templates/consumer-repo/.github/scripts/agents-guard.js",
-    ],
-    ids=["source", "consumer-template"],
-)
-def test_same_head_routing_label_attribution_and_controls(guard_path):
+def test_same_head_routing_label_attribution_and_controls():
+    guard_path = ".github/scripts/agents-guard-readonly-eval.js"
+    # Shared agents-guard.js remains byte-identical to its consumer template during the Workflows-only trial.
+    assert (REPO_ROOT / ".github/scripts/agents-guard.js").read_bytes() == (
+        REPO_ROOT / "templates/consumer-repo/.github/scripts/agents-guard.js"
+    ).read_bytes()
     registry_text = (REPO_ROOT / ".github/agents/registry.yml").read_text(encoding="utf-8")
     head_sha = "92590e3ea1d01c48c24b4f79cd2bf62304db44fe"
     base_sha = "3124550aefb1e4bcefc0c9df03c5c78cfd8ba697"
@@ -949,9 +946,11 @@ def test_same_head_routing_label_attribution_and_controls(guard_path):
         assert rejected["ok"] is False
         assert expected_error in rejected["message"]
 
-    # Fork PR attribution stays distinguishable while evaluating cleanly.
+    # Fork PR attribution stays distinguishable and enforces CODEOWNER approval on control files.
     fork_pr = {
         **pr,
+        "user": {"login": "contributor"},
+        "author_association": "NONE",
         "head": {"sha": head_sha, "repo": {"id": 999, "full_name": "contributor/Workflows"}},
     }
     fork_result = _run_attribution_eval(
@@ -969,3 +968,41 @@ def test_same_head_routing_label_attribution_and_controls(guard_path):
     assert fork_result["ok"] is True
     assert fork_result["result"]["attribution"]["sameRepository"] is False
     assert fork_result["result"]["state"] == "success"
+
+    unapproved_fork_control = _run_attribution_eval(
+        {
+            "pr": fork_pr,
+            "files": [{"filename": ".github/scripts/helper.js", "status": "modified"}],
+            "labels": [{"name": "agent:gemini"}],
+            "reviews": [],
+            "codeownersContent": ".github/workflows/** @stranske\n.github/scripts/** @stranske\n",
+            "registryText": registry_text,
+            "expectedHeadSha": head_sha,
+            "actor": "stranske",
+            "requireActor": True,
+        },
+        guard_path=guard_path,
+    )
+    assert unapproved_fork_control["ok"] is True
+    assert unapproved_fork_control["result"]["blocked"] is True
+    assert unapproved_fork_control["result"]["state"] == "failure"
+
+    approved_fork_control = _run_attribution_eval(
+        {
+            "pr": fork_pr,
+            "files": [{"filename": ".github/scripts/helper.js", "status": "modified"}],
+            "labels": [{"name": "agent:gemini"}],
+            "reviews": [
+                {"user": {"login": "stranske"}, "state": "APPROVED", "commit_id": head_sha}
+            ],
+            "codeownersContent": ".github/workflows/** @stranske\n.github/scripts/** @stranske\n",
+            "registryText": registry_text,
+            "expectedHeadSha": head_sha,
+            "actor": "stranske",
+            "requireActor": True,
+        },
+        guard_path=guard_path,
+    )
+    assert approved_fork_control["ok"] is True
+    assert approved_fork_control["result"]["blocked"] is False
+    assert approved_fork_control["result"]["state"] == "success"

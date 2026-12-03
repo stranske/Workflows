@@ -106,12 +106,6 @@ function hasCurrentReceipt(description, labels, prNumber, routingLabels) {
     description.endsWith(policyReceipt(labels, routingLabels));
 }
 
-function hasSamePrPolicyReceipt(description, prNumber) {
-  return typeof description === 'string' &&
-    description.startsWith(prReceipt(prNumber)) &&
-    / \[guard-policy-sha256:[0-9a-f]{64}\]$/.test(description);
-}
-
 function withPolicyReceipt(description, labels, prNumber, routingLabels) {
   const prefix = prReceipt(prNumber);
   const receipt = policyReceipt(labels, routingLabels);
@@ -402,7 +396,6 @@ async function publishGuardForkStatus({ github, context, core }) {
   }
   const current = existing[0];
   let reconciliationFailure = false;
-  let priorPolicyMismatch = false;
   let result;
   if (registryUnavailable) {
     // Trusted policy evidence cannot retain a prior green required context.
@@ -421,19 +414,12 @@ async function publishGuardForkStatus({ github, context, core }) {
     typeof current.description !== 'string' ||
     !hasCurrentReceipt(current.description, pr.labels, pr.number, routingLabels)
   )) {
-    const canEvaluateFreshForkRecovery = !sameRepository &&
-      run.status === 'completed' &&
-      hasSamePrPolicyReceipt(current.description, pr.number);
-    if (canEvaluateFreshForkRecovery) {
-      priorPolicyMismatch = true;
-    } else {
-      result = {
-        state: 'failure',
-        description: 'Health 45 Agents Guard policy changed; fresh evaluation required.',
-        evaluated: false,
-      };
-      reconciliationFailure = true;
-    }
+    result = {
+      state: 'failure',
+      description: 'Health 45 Agents Guard policy changed; fresh evaluation required.',
+      evaluated: false,
+    };
+    reconciliationFailure = true;
   }
   if (!reconciliationFailure && run.status !== 'completed') {
     throw new Error('Agents Guard run is not completed');
@@ -443,7 +429,7 @@ async function publishGuardForkStatus({ github, context, core }) {
     return { state: 'skipped', description: 'Same-repository PR reconciliation' };
   }
 
-  const directAuthority = !reconciliationFailure && !priorPolicyMismatch &&
+  const directAuthority = !reconciliationFailure &&
     ['success', 'failure', 'error'].includes(current?.state)
     ? await canonicalDirectGuardStatus({ current, github, retry, owner, repo, repository, context })
     : false;
@@ -457,87 +443,70 @@ async function publishGuardForkStatus({ github, context, core }) {
   }
 
   if (!reconciliationFailure) {
-    const stalePolicyFallback = () => ({
-      state: 'failure',
-      description: 'Health 45 Agents Guard policy changed; fresh evaluation required.',
-      evaluated: false,
+    const files = await paginate(retry, github.rest.pulls.listFiles, {
+      owner, repo, pull_number: pr.number,
     });
-    try {
-      const files = await paginate(retry, github.rest.pulls.listFiles, {
-        owner, repo, pull_number: pr.number,
-      });
-      const changedPaths = collectChangedPaths(pr, files);
-      const jobs = run.status === 'completed'
-        ? await jobsForAttempt({ github, retry, owner, repo, run })
-        : [];
-      result = publicationState({ run, jobs, changedFiles: changedPaths });
+    const changedPaths = collectChangedPaths(pr, files);
+    const jobs = run.status === 'completed'
+      ? await jobsForAttempt({ github, retry, owner, repo, run })
+      : [];
+    result = publicationState({ run, jobs, changedFiles: changedPaths });
 
-      // A force-push or rerun after file pagination must never bless a stale
-      // success. Reconciliation failure above intentionally remains writable.
-      run = await getFreshRun({ retry, owner, repo, runId: payloadRun.id });
-      pr = (await retry.withRetry(client =>
-        client.rest.pulls.get({ owner, repo, pull_number: pr.number })
-      )).data;
-      validateBinding({ run, workflow, pr, repository });
-      assertRunUnchanged(evaluatedRun, run);
-      if (
-        pr.head.sha !== evaluatedPr.headSha ||
-        Number(pr.base?.repo?.id) !== Number(evaluatedPr.baseRepoId) ||
-        pr.base?.ref !== evaluatedPr.baseRef || pr.base?.sha !== registryBaseSha ||
-        Number(pr.changed_files) !== evaluatedPr.changedFiles
-      ) {
-        throw new Error('Pull request binding changed before publication');
+    // A force-push or rerun after file pagination must never bless a stale
+    // success. Reconciliation failure above intentionally remains writable.
+    run = await getFreshRun({ retry, owner, repo, runId: payloadRun.id });
+    pr = (await retry.withRetry(client =>
+      client.rest.pulls.get({ owner, repo, pull_number: pr.number })
+    )).data;
+    validateBinding({ run, workflow, pr, repository });
+    assertRunUnchanged(evaluatedRun, run);
+    if (
+      pr.head.sha !== evaluatedPr.headSha ||
+      Number(pr.base?.repo?.id) !== Number(evaluatedPr.baseRepoId) ||
+      pr.base?.ref !== evaluatedPr.baseRef || pr.base?.sha !== registryBaseSha ||
+      Number(pr.changed_files) !== evaluatedPr.changedFiles
+    ) {
+      throw new Error('Pull request binding changed before publication');
+    }
+    await assertLatestAttempt({ github, retry, owner, repo, run });
+    if (result.state === 'success' && result.evaluated === true) {
+      // Missing/ambiguous attempt metadata is a failed evaluation, not a
+      // transport abort: replace any stale same-head success before returning.
+      let evaluatedFingerprint;
+      try {
+        evaluatedFingerprint = evaluatedPolicyFingerprint(jobs);
+      } catch {
+        result = {
+          state: 'failure',
+          description: 'Evaluated policy receipt missing or ambiguous; fresh evaluation required.',
+          evaluated: false,
+        };
       }
-      await assertLatestAttempt({ github, retry, owner, repo, run });
-      if (result.state === 'success' && result.evaluated === true) {
-        // Missing/ambiguous attempt metadata is a failed evaluation, not a
-        // transport abort: replace any stale same-head success before returning.
-        let evaluatedFingerprint;
-        try {
-          evaluatedFingerprint = evaluatedPolicyFingerprint(jobs);
-        } catch {
-          result = {
-            state: 'failure',
-            description: 'Evaluated policy receipt missing or ambiguous; fresh evaluation required.',
-            evaluated: false,
-          };
-        }
-        if (result.state === 'success' &&
-            evaluatedFingerprint !== policyFingerprint(policyLabelNames(pr.labels, routingLabels))) {
-          result = {
-            state: 'failure',
-            description: 'Evaluated policy labels differ from current policy; fresh evaluation required.',
-            evaluated: false,
-          };
-        }
+      if (result.state === 'success' &&
+          evaluatedFingerprint !== policyFingerprint(policyLabelNames(pr.labels, routingLabels))) {
+        result = {
+          state: 'failure',
+          description: 'Evaluated policy labels differ from current policy; fresh evaluation required.',
+          evaluated: false,
+        };
       }
-      if (priorPolicyMismatch && !(result.state === 'success' && result.evaluated === true)) {
-        if (result.state === 'success') {
-          result = stalePolicyFallback();
-        }
+    }
+    if (result.state === 'success') {
+      result = { ...result, description: withPolicyReceipt(result.description, pr.labels, pr.number, routingLabels) };
+    }
+    if (result.state === 'success' && result.evaluated === false) {
+      if (!current && policyLabelNames(pr.labels, routingLabels).some(label => routingLabels.has(label))) {
+        result = {
+          state: 'failure',
+          description: 'Health 45 Agents Guard routing is now eligible; fresh evaluation required.',
+          evaluated: false,
+        };
+      } else if (current) {
+        // A fork no-op preserves a current terminal verdict. Current success was
+        // already receipt-validated above; non-success remains authoritative.
+        core.info('Fork no-op preserves existing exact-head guard verdict.');
+        return result;
       }
-      if (result.state === 'success') {
-        result = { ...result, description: withPolicyReceipt(result.description, pr.labels, pr.number, routingLabels) };
-      }
-      if (!priorPolicyMismatch && result.state === 'success' && result.evaluated === false) {
-        if (!current && policyLabelNames(pr.labels, routingLabels).some(label => routingLabels.has(label))) {
-          result = {
-            state: 'failure',
-            description: 'Health 45 Agents Guard routing is now eligible; fresh evaluation required.',
-            evaluated: false,
-          };
-        } else if (current) {
-          // A fork no-op preserves a current terminal verdict. Current success was
-          // already receipt-validated above; non-success remains authoritative.
-          core.info('Fork no-op preserves existing exact-head guard verdict.');
-          return result;
-        }
-      }
-    } catch (error) {
-      if (!priorPolicyMismatch || pr?.state !== 'open' || pr?.head?.sha !== evaluatedPr.headSha) {
-        throw error;
-      }
-      result = stalePolicyFallback();
     }
   }
   // Only the latest status for this context can suppress a replay.

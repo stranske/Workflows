@@ -1936,18 +1936,27 @@ Ineligible normal PR events initialize an explicit successful no-op only after
 the eligibility action succeeds and a complete paginated exact-head status read
 proves no guard verdict exists. Reopened/ready events preserve an existing
 same-head verdict; failed or incomplete lookup fails closed.
-Ineligible privileged label/unlabel events publish
-nothing, preserving the existing same-head verdict (including failure); an absent
-verdict remains missing and blocks delivery. Removing the last agent label must
-never clear an evaluated failure. Failed
+Ineligible label/unlabel events publish
+nothing when the existing same-head verdict is non-success or absent, and
+invalidate an existing same-head success when the policy receipt no longer
+matches; an absent verdict remains missing and blocks delivery. Removing the
+last agent label must never clear an evaluated failure. Failed
 evaluation, missing eligibility, cancellation or blocked changes publish failure.
 The independent `guard` job remains mandatory where declared: its successful
 base-bound label-event result cannot replace a failed or absent PR-head status.
 The inline publisher uses only the workflow token and never imports checked-out
 code or pooled secrets. A denied status write fails the job; fork/token restrictions
-do not authorize bypassing a missing result. The existing privileged-event
-base checkout and safety validator are unchanged. Source and consumer template
-carry the same publisher; delivery stays with Maint 68/71.
+do not authorize bypassing a missing result. Consumer templates keep the existing
+`pull_request_target` label trigger, privileged base checkout, and safety validator
+unchanged (delivery stays with Maint 68/71). In the `stranske/Workflows`
+source-only trial, root `.github/workflows/agents-guard.yml` handles
+`labeled`/`unlabeled` on `pull_request` with trusted `base.sha` checkout
+(avoiding GitHub's public-repository `pull_request_target` startup refusal), and
+root `.github/workflows/agents-guard-fork-status.yml` adds default-branch
+`workflow_dispatch` read-only evaluation plus optional maintainer-dispatched
+trusted status publication (`publish_status: true`, requiring current-head
+CODEOWNER approval for fork control-surface edits) without altering the managed
+consumer payload.
 Evaluated policy receipts and both status publishers derive provider routing
 labels from the enabled top-level entries in `.github/agents/registry.yml`,
 read through the contents API at the PR's immutable base SHA. Nested preflight

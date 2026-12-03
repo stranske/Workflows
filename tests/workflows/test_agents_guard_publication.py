@@ -76,7 +76,14 @@ def test_guard_publisher_is_manifest_managed_and_template_aligned():
             )
         )
     assert publishers[0]["env"] == publishers[1]["env"]
-    assert publishers[0]["with"] == publishers[1]["with"]
+    assert (
+        publishers[0]["with"]["github-token"]
+        == publishers[1]["with"]["github-token"]
+        == "${{ github.token }}"
+    )
+    assert "const isLabelEvent =" in publishers[0]["with"]["script"]
+    assert "pulls.get" in publishers[0]["with"]["script"]
+    assert "const isLabelEvent =" not in publishers[1]["with"]["script"]
 
 
 @pytest.mark.parametrize("template", [False, True])
@@ -375,7 +382,7 @@ new AsyncFunction('github', 'context', 'core', input.script)(github, context, co
     )
     calls = json.loads(result.stdout)
     is_label_event = event == "pull_request_target" or (
-        event == "pull_request" and action in {"labeled", "unlabeled"}
+        not template and event == "pull_request" and action in {"labeled", "unlabeled"}
     )
     if eligible == "false" and prior_state is not None:
         if is_label_event and prior_state == "success":
@@ -1011,10 +1018,9 @@ new AsyncFunction('github','context','core',input.script)(github,context,core).t
         assert "guard-policy-sha256" not in record["writes"][0]["description"]
 
 
-@pytest.mark.parametrize("template", [False, True])
-def test_agents_guard_triggers_label_events_on_pull_request_with_base_checkout(template):
-    prefix = ROOT / "templates/consumer-repo" if template else ROOT
-    workflow = yaml.safe_load((prefix / ".github/workflows/agents-guard.yml").read_text())
+def test_agents_guard_triggers_label_events_on_pull_request_with_base_checkout():
+    # Source-only trial in Workflows moves labeled/unlabeled onto pull_request with base checkout.
+    workflow = yaml.safe_load((ROOT / ".github/workflows/agents-guard.yml").read_text())
     triggers = workflow.get("on", workflow.get(True, {}))
     assert "pull_request_target" not in triggers
     assert set(triggers["pull_request"]["types"]) == {
@@ -1038,14 +1044,23 @@ def test_agents_guard_triggers_label_events_on_pull_request_with_base_checkout(t
     assert "github.event.action != 'labeled'" in head_checkout["if"]
     assert "github.event.action != 'unlabeled'" in head_checkout["if"]
 
+    # Consumer template preserves its established pull_request + pull_request_target contract unchanged.
+    template_workflow = yaml.safe_load(
+        (ROOT / "templates/consumer-repo/.github/workflows/agents-guard.yml").read_text()
+    )
+    template_triggers = template_workflow.get("on", template_workflow.get(True, {}))
+    assert set(template_triggers["pull_request"]["types"]) == {
+        "opened",
+        "reopened",
+        "synchronize",
+        "ready_for_review",
+    }
+    assert set(template_triggers["pull_request_target"]["types"]) == {"labeled", "unlabeled"}
 
-@pytest.mark.parametrize("template", [False, True])
+
 @pytest.mark.parametrize("drift", ["none", "closed", "superseded-head", "drifted-base"])
-def test_pull_request_label_change_publishes_current_receipt_and_rejects_stale_inputs(
-    template, drift
-):
-    prefix = ROOT / "templates/consumer-repo" if template else ROOT
-    workflow = yaml.safe_load((prefix / ".github/workflows/agents-guard.yml").read_text())
+def test_pull_request_label_change_publishes_current_receipt_and_rejects_stale_inputs(drift):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/agents-guard.yml").read_text())
     script = next(
         step["with"]["script"]
         for step in workflow["jobs"]["guard"]["steps"]

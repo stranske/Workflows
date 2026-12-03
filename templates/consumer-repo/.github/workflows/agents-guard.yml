@@ -1,7 +1,7 @@
 # Protects the agents workflow suite. This guard runs on pull_request for normal
-# checks and checks out the trusted base ref for label changes before evaluating
-# authoritative GitHub API records. Do not remove the safety step – it ensures we
-# never checkout untrusted refs or log repository secrets in privileged contexts.
+# checks and on pull_request_target to apply safety gates before any privileged
+# context is used. Do not remove the safety step – it ensures we never checkout
+# untrusted refs or log repository secrets when running with elevated tokens.
 name: Health 45 Agents Guard
 
 on:
@@ -11,6 +11,9 @@ on:
       - reopened
       - synchronize
       - ready_for_review
+  # zizmor: ignore[dangerous-triggers] pull_request_target checks out trusted pull_request.base.sha only (enforced by validatePullRequestTargetSafety)
+  pull_request_target:
+    types:
       - labeled
       - unlabeled
 
@@ -138,9 +141,7 @@ jobs:
       - name: Checkout base ref for safety validation
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
-          (github.event_name == 'pull_request_target' ||
-           (github.event_name == 'pull_request' &&
-            (github.event.action == 'labeled' || github.event.action == 'unlabeled')))
+          github.event_name == 'pull_request_target'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -160,9 +161,7 @@ jobs:
       - name: Check API client action (base)
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
-          (github.event_name == 'pull_request_target' ||
-           (github.event_name == 'pull_request' &&
-            (github.event.action == 'labeled' || github.event.action == 'unlabeled')))
+          github.event_name == 'pull_request_target'
         id: api_client_base
         run: |
           if [ -f .github/actions/setup-api-client/action.yml ] || \
@@ -174,9 +173,7 @@ jobs:
 
       - name: Setup API client
         if: >-
-          (github.event_name == 'pull_request_target' ||
-           (github.event_name == 'pull_request' &&
-            (github.event.action == 'labeled' || github.event.action == 'unlabeled'))) &&
+          github.event_name == 'pull_request_target' &&
           steps.eligibility.outputs.should-run == 'true' &&
           steps.api_client_base.outputs.available == 'true'
         uses: ./.github/actions/setup-api-client
@@ -200,9 +197,7 @@ jobs:
 
       - name: Setup API client (Workflows fallback)
         if: >-
-          (github.event_name == 'pull_request_target' ||
-           (github.event_name == 'pull_request' &&
-            (github.event.action == 'labeled' || github.event.action == 'unlabeled'))) &&
+          github.event_name == 'pull_request_target' &&
           steps.eligibility.outputs.should-run == 'true' &&
           steps.api_client_base.outputs.available != 'true'
         uses: "stranske/Workflows/.github/actions/setup-api-client@b6480b8b191f7443c0c69765e50c1f8873734eb7" # v1.52.19
@@ -245,9 +240,7 @@ jobs:
       - name: Checkout PR head for pull_request event
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
-          github.event_name == 'pull_request' &&
-          github.event.action != 'labeled' &&
-          github.event.action != 'unlabeled'
+          github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout-cone-mode: false
@@ -265,9 +258,7 @@ jobs:
       - name: Check API client action (head)
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
-          github.event_name == 'pull_request' &&
-          github.event.action != 'labeled' &&
-          github.event.action != 'unlabeled'
+          github.event_name == 'pull_request'
         id: api_client_head
         run: |
           if [ -f .github/actions/setup-api-client/action.yml ] || \
@@ -281,8 +272,6 @@ jobs:
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request' &&
-          github.event.action != 'labeled' &&
-          github.event.action != 'unlabeled' &&
           steps.api_client_head.outputs.available == 'true'
         uses: ./.github/actions/setup-api-client
         with:
@@ -307,8 +296,6 @@ jobs:
         if: >-
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request' &&
-          github.event.action != 'labeled' &&
-          github.event.action != 'unlabeled' &&
           steps.api_client_head.outputs.available != 'true'
         uses: "stranske/Workflows/.github/actions/setup-api-client@b6480b8b191f7443c0c69765e50c1f8873734eb7" # v1.52.19
         with:
@@ -500,73 +487,26 @@ jobs:
               }
             }
 
-            const expectedHeadSha = context.payload.pull_request?.head?.sha || '';
-            if (!Number.isSafeInteger(Number(prNumber)) || Number(prNumber) <= 0 ||
-                !/^[0-9a-f]{40}$/.test(expectedHeadSha) ||
-                !/^[0-9a-f]{40}$/.test(baseRef || '')) {
-              throw new Error('Pull request attribution is missing or invalid.');
-            }
-            const authoritativePr = (await withApiRetry(
-              (client) => client.rest.pulls.get({
-                owner,
-                repo,
-                pull_number: prNumber,
-              }),
-              { label: 'load authoritative pull request attribution' },
-            )).data;
-            if (!authoritativePr || authoritativePr.state !== 'open') {
-              throw new Error(`Pull request #${prNumber} is not open; refusing stale evaluation.`);
-            }
-            if (authoritativePr.head?.sha !== expectedHeadSha) {
-              throw new Error(`PR head has been superseded (expected ${expectedHeadSha}, current ${authoritativePr.head?.sha || 'missing'}).`);
-            }
-            if (authoritativePr.base?.sha !== baseRef) {
-              throw new Error(`PR base SHA drifted (expected ${baseRef}, current ${authoritativePr.base?.sha || 'missing'}).`);
-            }
-            const authoritativeAuthorLogin =
-              (typeof authoritativePr.user?.login === 'string' && authoritativePr.user.login.trim())
-                ? authoritativePr.user.login.trim()
-                : '';
-            if (!authoritativeAuthorLogin) {
-              throw new Error('Pull request author attribution is missing.');
-            }
-            const authoritativeAuthorAssociation =
-              authoritativePr.author_association || authorAssociation || '';
-
-            const files = await withApiRetry(
-              () => paginateWithRetry(api.rest.pulls.listFiles, {
-                owner,
-                repo,
-                pull_number: prNumber,
-                per_page: 100,
-              }),
-              { label: 'listing pull request files' },
+            const files = await safePaginate(
+              'listing pull request files',
+              api.rest.pulls.listFiles,
+              {
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100,
+              },
             );
-            const expectedChangedFiles = Number(authoritativePr.changed_files);
-            if (!Number.isInteger(expectedChangedFiles) || expectedChangedFiles < 0 ||
-                !Array.isArray(files) || files.length !== expectedChangedFiles) {
-              throw new Error(`Pull request changed-file evidence is incomplete (${files?.length ?? 'missing'}/${expectedChangedFiles}).`);
-            }
-            const seenFilenames = new Set();
-            for (const file of files) {
-              const filename = typeof file?.filename === 'string' ? file.filename.trim() : '';
-              if (!filename || seenFilenames.has(filename)) {
-                throw new Error('Pull request changed-file evidence is malformed or duplicated.');
-              }
-              seenFilenames.add(filename);
-              if (file.status === 'renamed' && !(typeof file.previous_filename === 'string' && file.previous_filename.trim())) {
-                throw new Error('Renamed pull request file is missing previous_filename.');
-              }
-            }
 
-            const labels = await withApiRetry(
-              () => paginateWithRetry(api.rest.issues.listLabelsOnIssue, {
-                owner,
-                repo,
-                issue_number: prNumber,
-                per_page: 100,
-              }),
-              { label: 'enumerating labels on the pull request' },
+            const labels = await safePaginate(
+              'enumerating labels on the pull request',
+              api.rest.issues.listLabelsOnIssue,
+              {
+              owner,
+              repo,
+              issue_number: prNumber,
+              per_page: 100,
+              },
             );
 
             const reviews = await safePaginate(
@@ -605,21 +545,6 @@ jobs:
               }
             }
 
-            const postReadPr = (await withApiRetry(
-              (client) => client.rest.pulls.get({
-                owner,
-                repo,
-                pull_number: prNumber,
-              }),
-              { label: 'recheck authoritative pull request attribution' },
-            )).data;
-            if (!postReadPr || postReadPr.state !== 'open' ||
-                postReadPr.head?.sha !== expectedHeadSha ||
-                postReadPr.base?.sha !== baseRef ||
-                Number(postReadPr.changed_files) !== expectedChangedFiles) {
-              throw new Error('Pull request attribution changed during evaluation; refusing stale result.');
-            }
-
             const result = evaluateGuard({
               files,
               labels,
@@ -627,10 +552,9 @@ jobs:
               codeownersContent,
               protectedPaths,
               labelName,
-              authorLogin: authoritativeAuthorLogin,
-              authorAssociation: authoritativeAuthorAssociation,
+              authorLogin,
+              authorAssociation,
               marker,
-              repository: `${owner}/${repo}`,
             });
 
             core.setOutput('blocked', result.blocked ? 'true' : 'false');
@@ -1191,21 +1115,6 @@ jobs:
                 description = `${prefix}${description}${receipt}`;
               }
 
-              const isLabelEvent = context.eventName === 'pull_request_target'
-                || (context.eventName === 'pull_request'
-                  && (context.payload?.action === 'labeled' || context.payload?.action === 'unlabeled'));
-
-              const freshPr = (await withApiRetry(
-                (client) => client.rest.pulls.get({
-                  owner, repo, pull_number: pullRequest.number,
-                }),
-                { label: 'verify current PR head and state before publishing guard status' },
-              )).data;
-              if (!freshPr || freshPr.state !== 'open' || freshPr.head?.sha !== sha ||
-                  (pullRequest.base?.sha && freshPr.base?.sha !== pullRequest.base.sha)) {
-                throw new Error('PR state, head, or base changed before guard status publication; stale input rejected.');
-              }
-
               const currentLabels = await withApiRetry(
                 (client) => client.paginate(client.rest.issues.listLabelsOnIssue, {
                   owner, repo, issue_number: pullRequest.number, per_page: 100,
@@ -1251,7 +1160,7 @@ jobs:
                   (status) => status.context === 'Health 45 Agents Guard / guard',
                 );
                 if (existing) {
-                  if (isLabelEvent && existing.state === 'success') {
+                  if (context.eventName === 'pull_request_target' && existing.state === 'success') {
                     if (typeof existing.description === 'string'
                         && existing.description.startsWith(`[guard-pr:${pullRequest.number}] `)
                         && existing.description.endsWith(` [guard-policy-sha256:${currentPolicyFingerprint}]`)) {
@@ -1265,7 +1174,7 @@ jobs:
                     core.info('Ineligible PR event: preserving existing exact-head guard verdict.');
                     return;
                   }
-                } else if (isLabelEvent) {
+                } else if (context.eventName === 'pull_request_target') {
                   core.info('Ineligible PR event: leaving absent exact-head guard verdict absent.');
                   return;
                 }

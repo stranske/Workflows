@@ -5,11 +5,14 @@ const assert = require('node:assert/strict');
 
 const {
   evaluateGuard,
+  validatePullRequestTargetSafety,
+} = require('../agents-guard');
+const {
   evaluatePullRequestAttribution,
   evaluatePullRequestFromGitHub,
   policyFingerprint,
-  validatePullRequestTargetSafety,
-} = require('../agents-guard');
+  publishPullRequestGuardStatusFromGitHub,
+} = require('../agents-guard-readonly-eval');
 
 const protectedFile = {
   filename: '.github/workflows/agents-foo.yml',
@@ -680,4 +683,187 @@ test('evaluatePullRequestFromGitHub evaluates read-only and rejects mid-flight h
     }),
     /PR policy labels changed during evaluation/,
   );
+});
+
+test('evaluatePullRequestAttribution enforces current-head CODEOWNER approval on fork control files', () => {
+  const forkPr = buildAuthoritativePr({
+    user: { login: 'external-contributor' },
+    author_association: 'NONE',
+    head: {
+      sha: '92590e3ea1d01c48c24b4f79cd2bf62304db44fe',
+      repo: { id: 999, full_name: 'external-contributor/Workflows' },
+    },
+  });
+  const baseArgs = {
+    pr: forkPr,
+    files: [{ filename: '.github/scripts/helper.js', status: 'modified' }],
+    labels: [{ name: 'agent:codex' }],
+    codeownersContent: '.github/workflows/** @stranske\n.github/scripts/** @stranske\n',
+    registryText: sampleRegistryText,
+    expectedHeadSha: forkPr.head.sha,
+    actor: 'stranske',
+    requireActor: true,
+  };
+
+  // Unapproved fork control-file change is blocked.
+  const unapproved = evaluatePullRequestAttribution({ ...baseArgs, reviews: [] });
+  assert.equal(unapproved.blocked, true);
+  assert.equal(unapproved.state, 'failure');
+  assert.ok(!unapproved.description.includes('guard-policy-sha256'));
+
+  // Stale-commit CODEOWNER approval on an earlier SHA is blocked.
+  const staleApproval = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED', commit_id: '0'.repeat(40) }],
+  });
+  assert.equal(staleApproval.blocked, true);
+  assert.equal(staleApproval.state, 'failure');
+
+  // Current-head CODEOWNER approval allows trusted recovery.
+  const approved = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha }],
+  });
+  assert.equal(approved.blocked, false);
+  assert.equal(approved.state, 'success');
+  assert.ok(approved.description.includes(`[guard-policy-sha256:${policyFingerprint(['agent:codex'])}]`));
+});
+
+test('publishPullRequestGuardStatusFromGitHub publishes trusted fork control-file recovery and enforces negative controls', async () => {
+  const forkPr = buildAuthoritativePr({
+    user: { login: 'external-contributor' },
+    author_association: 'NONE',
+    head: {
+      sha: '92590e3ea1d01c48c24b4f79cd2bf62304db44fe',
+      repo: { id: 999, full_name: 'external-contributor/Workflows' },
+    },
+  });
+  const makeClient = ({
+    pr = forkPr,
+    files = [{ filename: '.github/workflows/agents-guard.yml', status: 'modified' }],
+    labels = [{ name: 'agent:codex' }],
+    reviews = [{ user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha }],
+    statuses = [],
+    driftBeforeWrite = false,
+  } = {}) => {
+    const writes = [];
+    let prReads = 0;
+    return {
+      writes,
+      github: {
+        paginate: async (method, params) => (await method(params)).data,
+        rest: {
+          pulls: {
+            get: async () => {
+              prReads += 1;
+              if (driftBeforeWrite && prReads >= 3) {
+                return { data: { ...pr, head: { ...pr.head, sha: 'e'.repeat(40) } } };
+              }
+              return { data: pr };
+            },
+            listFiles: async () => ({ data: files }),
+            listReviews: async () => ({ data: reviews }),
+          },
+          issues: {
+            listLabelsOnIssue: async () => ({ data: labels }),
+          },
+          repos: {
+            getContent: async ({ path: filePath, ref }) => {
+              assert.equal(ref, pr.base.sha);
+              if (filePath === '.github/agents/registry.yml') {
+                return { data: { type: 'file', encoding: 'base64', content: Buffer.from(sampleRegistryText).toString('base64') } };
+              }
+              return { data: { type: 'file', encoding: 'base64', content: Buffer.from('.github/workflows/** @stranske\n.github/scripts/** @stranske\n').toString('base64') } };
+            },
+            listCommitStatusesForRef: async () => ({ data: statuses }),
+            createCommitStatus: async (params) => {
+              writes.push(params);
+              return { data: { id: 777, ...params } };
+            },
+          },
+        },
+      },
+    };
+  };
+
+  // Approved fork control-file edit publishes current success receipt.
+  const approvedClient = makeClient();
+  const approved = await publishPullRequestGuardStatusFromGitHub({
+    github: approvedClient.github,
+    owner: 'stranske',
+    repo: 'Workflows',
+    prNumber: 5664,
+    expectedHeadSha: forkPr.head.sha,
+    actor: 'stranske',
+    runId: 9001,
+    runAttempt: 1,
+  });
+  assert.equal(approved.published, true);
+  assert.equal(approved.state, 'success');
+  assert.equal(approvedClient.writes.length, 1);
+  assert.equal(approvedClient.writes[0].state, 'success');
+  assert.equal(approvedClient.writes[0].context, 'Health 45 Agents Guard / guard');
+  assert.ok(approvedClient.writes[0].description.endsWith(`[guard-policy-sha256:${policyFingerprint(['agent:codex'])}]`));
+
+  // Protected-file deletion publishes failure without policy receipt even with approval.
+  const deletedClient = makeClient({
+    files: [{ filename: '.github/workflows/agents-guard.yml', status: 'removed' }],
+  });
+  const deleted = await publishPullRequestGuardStatusFromGitHub({
+    github: deletedClient.github,
+    owner: 'stranske',
+    repo: 'Workflows',
+    prNumber: 5664,
+    expectedHeadSha: forkPr.head.sha,
+    actor: 'stranske',
+    runId: 9002,
+    runAttempt: 1,
+  });
+  assert.equal(deleted.published, true);
+  assert.equal(deleted.blocked, true);
+  assert.equal(deleted.state, 'failure');
+  assert.equal(deletedClient.writes[0].state, 'failure');
+  assert.ok(!deletedClient.writes[0].description.includes('guard-policy-sha256'));
+
+  // Ineligible dispatch after removing routing label invalidates stale green receipt.
+  const revokedClient = makeClient({
+    files: [{ filename: 'docs/guide.md', status: 'modified' }],
+    labels: [],
+    statuses: [{
+      context: 'Health 45 Agents Guard / guard',
+      state: 'success',
+      description: `[guard-pr:5664] Health 45 Agents Guard passed. [guard-policy-sha256:${policyFingerprint(['agent:codex'])}]`,
+      target_url: 'https://github.com/stranske/Workflows/actions/runs/8000',
+    }],
+  });
+  const revoked = await publishPullRequestGuardStatusFromGitHub({
+    github: revokedClient.github,
+    owner: 'stranske',
+    repo: 'Workflows',
+    prNumber: 5664,
+    expectedHeadSha: forkPr.head.sha,
+    actor: 'stranske',
+    runId: 9003,
+    runAttempt: 1,
+  });
+  assert.equal(revoked.published, true);
+  assert.equal(revoked.state, 'failure');
+  assert.ok(revokedClient.writes[0].description.includes('policy changed'));
+
+  // Head drift immediately before publication aborts with zero status writes.
+  const driftedClient = makeClient({ driftBeforeWrite: true });
+  await assert.rejects(
+    () => publishPullRequestGuardStatusFromGitHub({
+      github: driftedClient.github,
+      owner: 'stranske',
+      repo: 'Workflows',
+      prNumber: 5664,
+      expectedHeadSha: forkPr.head.sha,
+      actor: 'stranske',
+      runId: 9004,
+      runAttempt: 1,
+    }),
+    /PR binding changed before trusted status publication/,
+  );
+  assert.equal(driftedClient.writes.length, 0);
 });
