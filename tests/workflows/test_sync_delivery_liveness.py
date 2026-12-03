@@ -1,19 +1,15 @@
-import re
 import threading
 from pathlib import Path
 
+import yaml
+
 
 def _top_level_concurrency(source: str) -> tuple[str, str]:
-    match = re.search(
-        r"^concurrency:\n"
-        r"  group: (?P<group>[^\n]+)\n"
-        r"  cancel-in-progress: (?P<cancel>[^\n]+)$",
-        source,
-        flags=re.MULTILINE,
-    )
-    assert match, "workflow must declare the stable-PR writer concurrency contract"
-    assert "queue:" not in source, "workflow must use supported concurrency syntax"
-    return match.group("group"), match.group("cancel")
+    workflow = yaml.load(source, Loader=yaml.BaseLoader)
+    concurrency = workflow.get("concurrency", {})
+    assert "group" in concurrency, "workflow must declare the stable-PR writer concurrency contract"
+    assert "queue" not in concurrency, "workflow must use supported concurrency syntax"
+    return concurrency["group"], concurrency["cancel-in-progress"]
 
 
 def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch_window():
@@ -22,8 +18,12 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
     maint68_group, maint68_cancel = _top_level_concurrency(maint68)
     maint71_group, maint71_cancel = _top_level_concurrency(maint71)
 
-    expected_group = "consumer-sync-stable-pr-writers-${{ github.repository }}"
-    assert maint68_group == expected_group
+    maint68_writer_group = "consumer-sync-stable-pr-writers-${{ github.repository }}"
+    assert maint68_group == (
+        "${{ inputs.native_scope_run_id && "
+        "format('consumer-sync-receipt-{0}', github.run_id) || "
+        "format('consumer-sync-stable-pr-writers-{0}', github.repository) }}"
+    )
     # Maint 71 keeps every writer run in the shared group; only the request-only
     # reassessment event (no body/head write) is routed to its own group so the next
     # Maint 82 dispatch cannot silently replace a queued request (2026-11-06).
@@ -70,7 +70,7 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
     def maint68_writer() -> None:
         assert final_read.wait(timeout=2)
         maint68_attempting.set()
-        with group_lock(maint68_group):
+        with group_lock(maint68_writer_group):
             maint68_mutated.set()
 
     lifecycle = threading.Thread(target=maint71_writer)
@@ -85,6 +85,35 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
     assert not lifecycle.is_alive()
     assert not refresh.is_alive()
     assert maint68_mutated.is_set()
+
+
+def test_maint68_receipt_preview_never_enters_delivery_jobs():
+    source = Path(".github/workflows/maint-68-sync-consumer-repos.yml").read_text()
+    workflow = yaml.load(source, Loader=yaml.BaseLoader)
+    jobs = workflow["jobs"]
+    title = workflow["run-name"]
+    assert title.startswith(
+        "${{ inputs.native_scope_run_id && 'Maint 68 native receipt preview' || "
+    )
+    assert (
+        "format('Maint 68 {0} {1}', inputs.phase || 'canary', inputs.delivery_scope || 'auto')"
+        in title
+    )
+    assert title.count("${{ !inputs.native_scope_run_id && ") == 5
+    assert "(!inputs.native_scope_run_id && format('source=" in title
+    receipt = jobs["verify-scope-receipt"]
+    assert "github.event_name == 'workflow_dispatch'" in receipt["if"]
+    assert "inputs.native_scope_run_id != ''" in receipt["if"]
+    assert "github.event.repository.default_branch" in receipt["if"]
+    assert receipt["permissions"] == {"actions": "read", "contents": "read"}
+    assert "secrets." not in str(receipt)
+    for action in (step["uses"] for step in receipt["steps"] if "uses" in step):
+        pin = action.partition("@")[2]
+        assert len(pin) == 40 and set(pin) <= set("0123456789abcdef"), action
+    assert "env: {}" in receipt["steps"][1]["with"]["script"]
+    for name, job in jobs.items():
+        if name != "verify-scope-receipt":
+            assert "inputs.native_scope_run_id == ''" in job["if"], name
 
 
 def test_stable_writer_concurrency_documents_pending_replacement_and_replay():
