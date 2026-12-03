@@ -1325,6 +1325,17 @@ def test_mosaic_consumer_validates_unit_and_statements() -> None:
     assert any("ingested-as-mosaic-core/v1" in v.message for v in report.violations)
 
 
+@pytest.mark.parametrize("as_of", ["2026-02-30", "2026-99-99"])
+def test_mosaic_consumer_rejects_impossible_statement_date(as_of: str) -> None:
+    record = json.loads((FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text())
+    record["statements"][0]["as_of"] = as_of
+    report = _validate_mosaic_consumer(record)
+    assert not report.conformant
+    assert any(
+        "ingested-as-mosaic-core/v1" in v.message and as_of in v.message for v in report.violations
+    )
+
+
 @pytest.mark.parametrize("checked_at", ["yesterday", "2026-02-30T12:00:00Z", "2026-09-19T12:00:00"])
 def test_mosaic_consumer_rejects_invalid_timestamp(checked_at: str) -> None:
     record = json.loads((FIXTURES / "valid_mosaic_thesis_check.json").read_text())
