@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const nativeReceipts = require('../consumer_sync/maint68_scoped_receipt');
-const { awaitVerifiedProducer, locator, observeSignedStage, readGuideOwner, collectNoImpactBaselines, qualifyPublicCanary, readPublicConsumer,
+const { awaitVerifiedProducer, locator, matchesTemplateBlob, observeSignedStage, readGuideOwner, collectNoImpactBaselines, qualifyPublicCanary, createPublicReader,
   requiredCheckPublishers, verifyProducer, verifyPromotionInputs } = require('../consumer_sync/pr46_lms_native_handoff');
 
 const canaries = ['stranske/One', 'stranske/Two'];
@@ -18,7 +18,10 @@ function fixture(t, options = {}) {
   const proof = { run_id: 45, archive_sha256: 'd'.repeat(64),
     no_impact_canary_projection: { receiver, target: '.github/workflows/pr-46-dependency-repair-contract.yml', canaries, registered_consumers: options.roster || registeredRepos } };
   t.mock.method(nativeReceipts, 'readScopedCanaryReceipt', async () =>
-    ({ ...binding, state: options.state || 'not_started', proof }));
+    ({ ...binding, state: options.state || 'not_started', proof, plan: { entries: [{
+      resolved_source: 'templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml',
+      content_sha256: `sha256:${'a'.repeat(64)}`,
+    }] } }));
   const withRetry = fn => fn({ rest: {
     actions: { getWorkflowRun: ({ run_id }) => ({ data: { id: run_id } }) },
   } });
@@ -134,13 +137,21 @@ test('same-head qualification refuses a classic or ruleset publisher changing du
   }
 });
 
-test('consumer public observation never sends authorization and fails closed on denial', async t => {
-  const send = t.mock.method(globalThis, 'fetch', async () => ({ ok: false, status: 403 }));
-  await assert.rejects(readPublicConsumer('stranske/One', 'branches/main'), /public_read_failed.*HTTP403/);
-  const [url, options] = send.mock.calls[0].arguments;
-  assert.equal(url.href, 'https://api.github.com/repos/stranske/One/branches/main');
-  assert.equal(options.headers.Authorization, undefined);
-  assert.equal(options.redirect, 'error');
+test('consumer public observation uses a fresh anonymous wrapped client and fails closed on denial', async () => {
+  const seen = [];
+  class AnonymousClient {
+    constructor(options) { seen.push(options); }
+    async request(route, options) {
+      seen.push({ route, options });
+      throw Object.assign(new Error('denied'), { status: 403 });
+    }
+  }
+  const read = await createPublicReader({ github: { constructor: AnonymousClient } });
+  await assert.rejects(read('stranske/One', 'branches/main'), /public_read_failed.*HTTP403/);
+  assert.deepEqual(seen[0], { retry: { enabled: false } });
+  assert.equal(seen[1].route, 'GET /repos/{owner}/{repo}/branches/main');
+  assert.equal(seen[1].options.headers.Authorization, undefined);
+  assert.equal(seen[1].options.request.redirect, 'error');
 });
 
 test('preview compares every row across both supported evidence representations', async t => {
@@ -240,6 +251,7 @@ test('final stage proof binds the signed attempt and exactly one receiver file',
         head: { sha: head, ref: 'sync/workflows-delivery', repo: { full_name: receiver } },
         base: { sha: base, ref: 'main', repo: { full_name: receiver } } }];
       if (resource.endsWith('/files')) return paths;
+      if (resource.startsWith('git/ref/')) return { ref: 'refs/heads/sync/workflows-delivery', object: { sha: head } };
       return { sha: head, parents: [{ sha: base }],
         commit: { message, verification: { reason: 'valid', verified: signed } } };
     };
@@ -266,7 +278,9 @@ test('actual caller/callee metadata shape must include successful writer jobs an
     referenced_workflows: [{ path: `stranske/Workflows/${reusable}@${sha}`, ref: 'refs/heads/main', sha }] };
   const jobs = ['qualify', 'Stage qualified LMS PR 46 using the signed writer / verify-native-lms',
     `Stage qualified LMS PR 46 using the signed writer / Sync ${receiver}`]
-    .map(name => ({ name, run_id: id, run_attempt: attempt, head_sha: sha, conclusion: 'success' }));
+    .map(name => ({ name, run_id: id, run_attempt: attempt, head_sha: sha, conclusion: 'success',
+      steps: name.endsWith(`/ Sync ${receiver}`) ?
+        [{ name: 'Create sync PR', status: 'completed', conclusion: 'success' }] : [] }));
   const read = ({ rows = jobs, modify = false } = {}) => fn => fn({ rest: {
     actions: { getWorkflowRun: async () => ({ data: run }),
       listJobsForWorkflowRunAttempt: async ({ attempt_number }) => {
@@ -284,6 +298,90 @@ test('actual caller/callee metadata shape must include successful writer jobs an
     /staging_jobs_unverified/);
   await assert.rejects(verifyProducer({ withRetry: read({ rows: [...jobs.slice(0, 2),
     { ...jobs[2], conclusion: 'skipped' }] }), context, runId: id, attempt }), /staging_jobs_unverified/);
+  await assert.rejects(verifyProducer({ withRetry: read({ rows: [...jobs.slice(0, 2),
+    { ...jobs[2], steps: [{ name: 'Create sync PR', status: 'completed', conclusion: 'skipped' }] }] }),
+  context, runId: id, attempt }), /staging_jobs_unverified/);
   await assert.rejects(verifyProducer({ withRetry: read({ modify: true }), context, runId: id, attempt }),
     /staging_workflow_unreviewed/);
+});
+
+test('final campaign rereads all peer defaults and rejects omitted peer drift before the writer', async () => {
+  const { createHash } = require('node:crypto');
+  const { recheckCampaignAcceptance } = require('../consumer_sync/pr46_lms_native_handoff');
+  const nativeCanaries = require('../../../config/consumer_sync_canaries.json').canaries.map(row => row.repo);
+  const omitted = Array.from({ length: 12 }, (_, i) => `stranske/Peer-${i}`);
+  const expectedHead = 'f'.repeat(40);
+  const signedHead = 'a'.repeat(40);
+  const authorizedPeers = [...nativeCanaries, ...omitted];
+  const campaign = { results: authorizedPeers.map(repo => ({
+    repo, head_sha: expectedHead, plan_id: realPlan, source_commit: liveSource,
+  })) };
+  const authorization = { authorized: true, plan_id: realPlan, source_commit: liveSource,
+    rows: [{ repository: receiver, pr: 9, head_sha: signedHead },
+      ...authorizedPeers.map(repository => ({ repository, no_change: true }))] };
+  const policies = nativeCanaries.map(repo => [repo, {
+    publishers: [['Gate', [15368]]], classic: { enabled: true }, rulesetFlags: [],
+  }]);
+  const guideDigest = createHash('sha256').update(JSON.stringify({ owners: [], policies })).digest('hex');
+  const inspect = (moved, seen) => async (repository, resource) => {
+    if (repository === receiver) {
+      if (!resource) return { full_name: receiver, private: false, default_branch: 'main' };
+      if (resource === 'branches/main') return { name: 'main', commit: { sha: moved === receiver ? 'c'.repeat(40) : expectedHead } };
+      if (resource === 'pulls') return [{ number: 9, state: 'open',
+        head: { sha: signedHead, ref: 'sync/workflows-delivery', repo: { full_name: receiver } },
+        base: { sha: expectedHead, ref: 'main', repo: { full_name: receiver } } }];
+      if (resource.startsWith('git/ref/')) return { ref: 'refs/heads/sync/workflows-delivery', object: { sha: signedHead } };
+      if (resource.endsWith('/files')) return [{ filename: '.github/workflows/pr-46-dependency-repair-contract.yml',
+        status: 'modified', sha: 'c'.repeat(40) }];
+      return { sha: signedHead, parents: [{ sha: expectedHead }], commit: {
+        message: [`Consumer-sync plan ID: ${realPlan}`, `Source commit: ${liveSource}`, 'Native LMS producer run: 99',
+          'Native LMS producer attempt: 1', 'Native LMS source receipt run: 47135140568',
+          `Native LMS archive SHA256: ${'d'.repeat(64)}`, `Native LMS guide ownership SHA256: ${guideDigest}`].join('\n'),
+        verification: { verified: true, reason: 'valid' },
+      } };
+    }
+    switch (resource) {
+    case '': return { full_name: repository, private: false, default_branch: 'main' };
+    case 'branches/main': return { ...classicProtection('Gate', 15368), name: 'main', commit: { sha: expectedHead } };
+    case 'rules/branches/main':
+    case 'pulls': return [];
+    case `commits/${expectedHead}/check-runs`: return { total_count: 1,
+      check_runs: [check('Gate', 15368, expectedHead)] };
+    case 'commits':
+      seen.push(repository);
+      return [{ sha: repository === moved ? 'e'.repeat(40) : expectedHead }];
+    default: throw new Error(`unexpected peer read ${resource}`);
+    }
+  };
+  const input = { campaign, authorization, signedHead, signedBase: expectedHead, signedPr: 9, guideDigest };
+  const peerReads = [];
+  await recheckCampaignAcceptance({ ...input, get: inspect('', peerReads) });
+  assert.deepEqual(peerReads.sort(), omitted.sort());
+  await assert.rejects(
+    recheckCampaignAcceptance({ ...input, get: inspect(omitted[0], []) }),
+    /campaign_peer_head_changed:stranske\/Peer-/,
+  );
+  await assert.rejects(recheckCampaignAcceptance({ ...input, get: inspect(receiver, []) }), /campaign_receiver_changed/);
+});
+
+
+test('real plan verifies the resolved template instead of the distinct root PR 46 workflow', t => {
+  const { execFileSync, spawnSync } = require('node:child_process');
+  if (spawnSync('git', ['cat-file', '-e', liveSource]).status !== 0) {
+    t.skip('Immutable plan source object is outside this shallow checkout');
+    return;
+  }
+  const digest = 'sha256:ff6e834d9cc610f60f86f8432095c9d6fbc6bcd9f37223c2cbf2f04c213ecf94';
+  const target = '.github/workflows/pr-46-dependency-repair-contract.yml';
+  const read = path => ({
+    type: 'file', encoding: 'base64',
+    sha: execFileSync('git', ['rev-parse', `${liveSource}:${path}`], { encoding: 'utf8' }).trim(),
+    content: execFileSync('git', ['show', `${liveSource}:${path}`]).toString('base64'),
+  });
+  const expected = read(`templates/consumer-repo/${target}`);
+  const root = read(target);
+  assert.equal(expected.sha, '512e46f525ce29b7ef72ba9ba9315053de2cd58f');
+  assert.notEqual(root.sha, expected.sha);
+  assert.equal(matchesTemplateBlob(expected, expected.sha, digest), true);
+  assert.equal(matchesTemplateBlob(root, root.sha, digest), false);
 });

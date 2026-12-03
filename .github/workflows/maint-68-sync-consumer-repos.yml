@@ -1717,11 +1717,6 @@ jobs:
             # The manifest target list includes files skipped for this consumer.
             # Only staged paths will survive when the stable branch is rebuilt.
             git diff --cached --name-only > ../staged_sync_targets.txt
-            if [ -n "$PR46_EXPECTED_BASE" ] &&
-              [ "$(cat ../staged_sync_targets.txt)" != .github/workflows/pr-46-dependency-repair-contract.yml ]; then
-              echo "::error::Native LMS delivery must stage exactly the PR 46 workflow."
-              exit 1
-            fi
             python3 ../workflows/scripts/guard_stable_plan_rotation.py \
               --repo . \
               --old-base "$existing_base" \
@@ -1731,6 +1726,17 @@ jobs:
                 echo "::error::Source-delta rotation would discard an outstanding stable PR payload."
                 exit 1
               }
+          fi
+
+          if [ -n "$PR46_EXPECTED_BASE" ]; then
+            pr46_target=.github/workflows/pr-46-dependency-repair-contract.yml
+            pr46_source=$(jq -er --arg target "$pr46_target"               '.entries[] | select(.target == $target) | .resolved_source' ../manifest.json) || exit 1
+            if [ "$pr46_source" != "templates/consumer-repo/$pr46_target" ] ||
+              [ "$(git diff --cached --name-only)" != "$pr46_target" ] ||
+              [ "$(git rev-parse ":$pr46_target")" != "$(git -C ../workflows rev-parse "HEAD:$pr46_source")" ]; then
+              echo "::error::Native LMS index does not contain exactly the reviewed PR 46 workflow blob."
+              exit 1
+            fi
           fi
 
           desired_tree_hash=$(git write-tree)
@@ -1906,6 +1912,19 @@ jobs:
               fi
               git push --quiet \
                 --force-with-lease="refs/heads/$branch_name:$existing_head" \
+                origin "$signed_commit_sha:refs/heads/$branch_name"
+            elif [ -n "$PR46_EXPECTED_BASE" ]; then
+              native_remote_head=$(git ls-remote origin HEAD) || exit 1
+              if [ "$(cut -f1 <<<"$native_remote_head")" != "$PR46_EXPECTED_BASE" ]; then
+                echo "::error::Native LMS base changed before stable-ref publication."
+                exit 1
+              fi
+              native_remote_ref=$(git ls-remote origin "refs/heads/$branch_name") || exit 1
+              if [ -n "$native_remote_ref" ]; then
+                echo "::error::Native LMS stable ref already exists."
+                exit 1
+              fi
+              git push --quiet --force-with-lease="refs/heads/$branch_name:" \
                 origin "$signed_commit_sha:refs/heads/$branch_name"
             else
               git push --quiet origin "$signed_commit_sha:refs/heads/$branch_name"
@@ -2508,6 +2527,7 @@ jobs:
           (inputs.native_lms_locator == '' || steps.baseline.outputs.native_lms_staged == 'true')
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          NATIVE_LMS_LOCATOR: ${{ inputs.native_lms_locator }}
           SYNC_PHASE: ${{ needs.prepare.outputs.phase }}
           CLEANUP_BRANCHES_INPUT: ${{ inputs.cleanup_branches }}
           PLAN_ID: ${{ needs.prepare.outputs.plan_id }}
@@ -2558,6 +2578,7 @@ jobs:
               inputs.campaign_no_change_evidence_json =
                 process.env.CAMPAIGN_NO_CHANGE_EVIDENCE_JSON || '';
             }
+            if (process.env.NATIVE_LMS_LOCATOR) inputs.native_lms_continuation = 'true';
             if (activeSyncHash === 'campaign') inputs.repos = nonAdminRepos.join(',');
             await withRetry((client) => client.rest.actions.createWorkflowDispatch({
               owner: context.repo.owner,

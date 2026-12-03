@@ -36,6 +36,10 @@ on:
     types: [merge-sync-prs, maint71-review-reassessment]
   workflow_dispatch:
     inputs:
+      native_lms_continuation:
+        description: Independently verify the signed LMS PR 46 continuation
+        type: boolean
+        default: false
       repos:
         description: "Repos to check (comma-separated, or 'all')"
         required: false
@@ -190,12 +194,12 @@ permissions:
 # Maint 82 dispatch (2026-11-06: three of five requests cancelled before any job ran),
 # so it serializes only with other reassessment requests (its job-level group).
 concurrency:
-  group: ${{ inputs.agents_guard_recovery_json == '' && github.event.action == 'maint71-review-reassessment' && format('maint71-review-reassessment-dispatch-{0}', github.repository) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
+  group: ${{ inputs.native_lms_continuation && format('consumer-sync-native-lms-preflight-{0}', github.run_id) || inputs.agents_guard_recovery_json == '' && github.event.action == 'maint71-review-reassessment' && format('maint71-review-reassessment-dispatch-{0}', github.repository) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
   cancel-in-progress: false
 
 jobs:
   recover_agents_guard:
-    if: ${{ inputs.agents_guard_recovery_json != '' && github.ref == 'refs/heads/main' }}
+    if: ${{ inputs.native_lms_continuation != true && inputs.agents_guard_recovery_json != '' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -248,7 +252,7 @@ jobs:
           if-no-files-found: error
   verify-native-lms-campaign:
     if: >-
-      github.event_name == 'workflow_dispatch' &&
+      inputs.native_lms_continuation == true && github.event_name == 'workflow_dispatch' &&
       contains(inputs.immutable_handoff_json, 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1')
     permissions:
       actions: read
@@ -258,6 +262,7 @@ jobs:
     outputs:
       signed_head: ${{ steps.proof.outputs.signed_head }}
       signed_pr: ${{ steps.proof.outputs.signed_pr }}
+      signed_base: ${{ steps.proof.outputs.receiver_base }}
       guide_digest: ${{ steps.proof.outputs.guide_digest }}
       peer_rows: ${{ steps.proof.outputs.peer_rows }}
     steps:
@@ -280,7 +285,12 @@ jobs:
     needs: verify-native-lms-campaign
     if: >-
       !cancelled() && needs.verify-native-lms-campaign.result != 'failure' &&
+      (inputs.native_lms_continuation != true || needs.verify-native-lms-campaign.result == 'success') &&
       github.event.action != 'maint71-review-reassessment' && inputs.agents_guard_recovery_json == ''
+    concurrency:
+      group: ${{ inputs.native_lms_continuation && format('consumer-sync-stable-pr-writers-{0}', github.repository) || format('consumer-sync-merge-job-{0}', github.run_id) }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     env:
       MAINT68_RECEIPT_CACHE: ${{ github.ref == 'refs/heads/main' && '.cache/maint68-scoped-receipts' || '' }}
@@ -576,6 +586,10 @@ jobs:
         # sync-pr-merge-report report-only-mode behavior.
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          PR46_NATIVE_CAMPAIGN: ${{ needs.verify-native-lms-campaign.result == 'success' && inputs.native_lms_continuation }}
+          PR46_SIGNED_HEAD: ${{ needs.verify-native-lms-campaign.outputs.signed_head }}
+          PR46_SIGNED_PR: ${{ needs.verify-native-lms-campaign.outputs.signed_pr }}
+          PR46_SIGNED_BASE: ${{ needs.verify-native-lms-campaign.outputs.signed_base }}
           REPOS_INPUT: ${{ needs.verify-native-lms-campaign.outputs.signed_head != '' && 'stranske/learning-management-system' || inputs.repos || github.event.client_payload.repos || 'all' }}
           AUTO_MERGE_INPUT: ${{ inputs.auto_merge }}
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
@@ -751,6 +765,7 @@ jobs:
           }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          PR46_NATIVE_CAMPAIGN: ${{ needs.verify-native-lms-campaign.result == 'success' && inputs.native_lms_continuation }}
           REPOS_INPUT: ${{ needs.verify-native-lms-campaign.outputs.signed_head != '' && 'stranske/learning-management-system' || inputs.repos || github.event.client_payload.repos || 'all' }}
           AUTO_MERGE_INPUT: "true"
           DRY_RUN_INPUT: "false"
@@ -758,6 +773,7 @@ jobs:
           ACTIVE_SYNC_HASH_INPUT: campaign
           PR46_SIGNED_HEAD: ${{ needs.verify-native-lms-campaign.outputs.signed_head }}
           PR46_SIGNED_PR: ${{ needs.verify-native-lms-campaign.outputs.signed_pr }}
+          PR46_SIGNED_BASE: ${{ needs.verify-native-lms-campaign.outputs.signed_base }}
           PR46_GUIDE_DIGEST: ${{ needs.verify-native-lms-campaign.outputs.guide_digest }}
           EXPECTED_PLAN_ID_INPUT: ${{ steps.handoff.outputs.expected_plan_id }}
           EXPECTED_PLAN_SCOPE_INPUT: ${{ steps.handoff.outputs.expected_plan_scope }}
@@ -778,12 +794,13 @@ jobs:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
             if (process.env.PR46_SIGNED_HEAD) {
-              const { recheckCampaignAcceptance } = require('./.github/scripts/consumer_sync/pr46_lms_native_handoff');
+              const { createPublicReader, recheckCampaignAcceptance } = require('./.github/scripts/consumer_sync/pr46_lms_native_handoff');
               await recheckCampaignAcceptance({
                 campaign: JSON.parse(process.env.CAMPAIGN_NO_CHANGE_EVIDENCE_JSON),
                 authorization: JSON.parse(process.env.CAMPAIGN_COMMIT_AUTHORIZATION_JSON),
                 signedHead: process.env.PR46_SIGNED_HEAD, signedPr: Number(process.env.PR46_SIGNED_PR),
-                guideDigest: process.env.PR46_GUIDE_DIGEST,
+                signedBase: process.env.PR46_SIGNED_BASE,
+                guideDigest: process.env.PR46_GUIDE_DIGEST, get: await createPublicReader({ github, core }),
               });
             }
             const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");

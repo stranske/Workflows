@@ -151,7 +151,7 @@ const SOURCE_WORKFLOWS = new Set([
   // Receipt-only preview excludes writer jobs and leaves the delivery path unchanged.
   '418429b588728af4d7f1ffab8edeeaf62b8b43b40cde2e46c604c6f37e97ddde',
   // A pinned one-receiver no-effect canary still produces native inventory and skips every consumer.
-  'fd01b25578022f84f91512c975a7b69053b3bd38043b6c1cb1952a6ea81444f8',
+  '9622c71290b80370968893954439172fab696122e332b89af3befe9e43f78de7',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates }) {

@@ -31,7 +31,9 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
     # Maint 82 dispatch cannot silently replace a queued request (2026-11-06).
     # Guard recovery remains a writer even when a reusable caller inherits that event.
     assert maint71_group == (
-        "${{ inputs.agents_guard_recovery_json == '' && "
+        "${{ inputs.native_lms_continuation && "
+        "format('consumer-sync-native-lms-preflight-{0}', github.run_id) || "
+        "inputs.agents_guard_recovery_json == '' && "
         "github.event.action == 'maint71-review-reassessment' && "
         "format('maint71-review-reassessment-dispatch-{0}', github.repository) || "
         "format('consumer-sync-stable-pr-writers-{0}', github.repository) }}"
@@ -348,5 +350,16 @@ def test_exact_pr46_handoff_qualifies_before_shared_writer_and_preserves_peers()
     for key in ("merge", "campaign_commit"):
         assert "'stranske/learning-management-system'" in final[key]["env"]["REPOS_INPUT"]
         assert "needs.verify-native-lms-campaign.result == 'success'" in final[key]["if"]
+    merge_writer = campaign["merge_sync_prs"]
+    assert merge_writer["concurrency"]["queue"] == "max"
+    assert "consumer-sync-stable-pr-writers-{0}" in merge_writer["concurrency"]["group"]
+    assert "needs.verify-native-lms-campaign.result == 'success'" in merge_writer["if"]
+    sync = writer["jobs"]["sync"]
+    stage_script = next(step["run"] for step in sync["steps"] if step.get("id") == "create_pr")
+    assert stage_script.index('git rev-parse ":$pr46_target"') < stage_script.index(
+        "git write-tree"
+    )
+    assert ".resolved_source" in stage_script and "HEAD:$pr46_source" in stage_script
+    assert '--force-with-lease="refs/heads/$branch_name:"' in stage_script
     assert "PR46_PEER_ROWS" in final["campaign_authorization"]["run"]
     assert "recheckCampaignAcceptance" in final["campaign_commit"]["with"]["script"]

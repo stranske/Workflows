@@ -12,6 +12,7 @@ const { buildNoChangeCanaryEvidence, buildNoChangeEvidence } = require('./sync_r
 
 const RECEIVER = 'stranske/learning-management-system';
 const TARGET = '.github/workflows/pr-46-dependency-repair-contract.yml';
+const TEMPLATE = `templates/consumer-repo/${TARGET}`;
 const BINDING = { plan_id: 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1',
   plan_scope: 'source-delta', scope_base_sha: '70859ce7b5706fa8dbcabda77dfecb18a0d89e38',
   source_commit: 'a38a0cadea7801fd9aec74e76268f8b0140ed208' };
@@ -23,7 +24,7 @@ const PREVIEW_WORKFLOW = '.github/workflows/maint-68-lms-pr46-handoff.yml';
 const WRITER_WORKFLOW = '.github/workflows/maint-68-sync-consumer-repos.yml';
 const REVIEWED_WORKFLOWS = new Map([
   [PREVIEW_WORKFLOW, '973dff6fb505d2dc133b9ac6426aeefad26047005ec5cb0141b6736c82fdc56b'],
-  [WRITER_WORKFLOW, 'fd01b25578022f84f91512c975a7b69053b3bd38043b6c1cb1952a6ea81444f8'],
+  [WRITER_WORKFLOW, '9622c71290b80370968893954439172fab696122e332b89af3befe9e43f78de7'],
 ]);
 
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
@@ -31,14 +32,26 @@ const sameRoster = (left, right) => Array.isArray(left) && Array.isArray(right)
   && new Set(left).size === left.length && new Set(right).size === right.length
   && JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
 
-async function readPublicConsumer(repository, resource, query = {}) {
-  const suffix = new URLSearchParams(query);
-  const url = new URL(`repos/${repository}${resource ? `/${resource}` : ''}`, 'https://api.github.com/');
-  if (suffix.size) url.search = suffix;
-  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000),
-    headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } });
-  if (!response.ok) throw new Error(`native_no_impact_public_read_failed:${repository}/${resource}:HTTP${response.status}`);
-  return response.json();
+async function createPublicReader({ github, core }) {
+  // Actions supplies the Octokit class. A fresh instance has no auth hook
+  // configured with a token; rotation is deliberately disabled for public reads.
+  const publicClient = new github.constructor({ retry: { enabled: false } });
+  const { withRetry } = await createTokenAwareRetry({ github: publicClient, core, env: {},
+    tokenRegistry: { isInitialized: () => false }, task: 'pr46-public-consumer-read' });
+  return async (repository, resource, query = {}) => {
+    const [owner, repo] = repository.split('/');
+    const route = 'GET /repos/{owner}/{repo}' + (resource ? `/${resource}` : '');
+    try {
+      const { data } = await withRetry(client => client.request(route, {
+        ...query, owner, repo, headers: { 'X-GitHub-Api-Version': '2022-11-28' },
+        request: { timeout: 15000, retries: 0, redirect: 'error' },
+      }), { maxRetries: 0 });
+      return data;
+    } catch (error) {
+      throw new Error(`native_no_impact_public_read_failed:${repository}/${resource}:HTTP${error.status || 'unknown'}`,
+        { cause: error });
+    }
+  };
 }
 
 function requiredCheckPublishers(branchState, rules) {
@@ -102,7 +115,7 @@ async function readCompleteInventory(get, repository, resource, field, ref, opti
   throw new Error(`native_no_impact_incomplete_inventory:${repository}/${resource}`);
 }
 
-async function qualifyPublicCanary({ get = readPublicConsumer, repository, branch, ref, observedBranch, observePolicy }) {
+async function qualifyPublicCanary({ get, repository, branch, ref, observedBranch, observePolicy }) {
   const branchPath = encodeURIComponent(branch);
   const readBranch = () => get(repository, `branches/${branchPath}`);
   const readRules = () => readCompleteInventory(get, repository, `rules/branches/${branchPath}`);
@@ -198,7 +211,7 @@ function ownerDigest(owners) {
 }
 
 async function collectNoImpactBaselines({
-  withRetry, context, runId, binding, registeredRepos, canaries, get = readPublicConsumer, final = false, cooperate = false,
+  withRetry, context, runId, binding, registeredRepos, canaries, get, final = false, cooperate = false,
 }) {
   const need = (condition, reason) => { if (!condition) throw new Error(reason); };
   const read = async (group, method, args) => (await withRetry(client =>
@@ -214,9 +227,11 @@ async function collectNoImpactBaselines({
     withRetry, context, run, candidates: canaries, defaultBranch,
   });
   const projection = receipt.proof?.no_impact_canary_projection;
+  const entry = receipt.plan?.entries?.[0];
   need(run?.id === runId && receipt.state === 'not_started' && projection
     && Object.entries(binding).every(([key, value]) => receipt[key] === value)
-    && projection.receiver === RECEIVER && projection.target === TARGET
+    && projection.receiver === RECEIVER && projection.target === TARGET && entry?.resolved_source === TEMPLATE
+    && /^sha256:[a-f0-9]{64}$/.test(entry.content_sha256 || '')
     && sameRoster(projection.canaries, canaries)
     && sameRoster(projection.registered_consumers, registeredRepos),
   'native_no_impact_receipt_or_registry_mismatch');
@@ -280,7 +295,7 @@ async function collectNoImpactBaselines({
     expectedRepositories: registeredRepos.filter(repo => repo !== projection.receiver && !checked.has(repo)) });
   need(baseline.ok && prior.ok, 'native_no_impact_standard_evidence_invalid');
   const native = { run_id: receipt.proof.run_id, archive_sha256: receipt.proof.archive_sha256, ...binding };
-  return { receiver: projection.receiver, receiverBase, guideDigest: ownerDigest({ owners, policies }), baseline: baseline.evidence, prior: prior.evidence, native };
+  return { receiver: projection.receiver, receiverBase, templateDigest: entry.content_sha256, guideDigest: ownerDigest({ owners, policies }), baseline: baseline.evidence, prior: prior.evidence, native };
 }
 
 function verifyPromotionInputs(verified, { receiver, canaryEvidence, priorEvidence }) {
@@ -320,7 +335,7 @@ function authenticateProducer(run, context, runId, attempt) {
   return run.head_sha;
 }
 
-async function observeSignedStage({ get = readPublicConsumer }) {
+async function observeSignedStage({ get }) {
   const pulls = await get(RECEIVER, 'pulls', { state: 'open',
     head: 'stranske:sync/workflows-delivery', per_page: 100, page: 1 });
   const [pull] = Array.isArray(pulls) ? pulls : [];
@@ -330,9 +345,10 @@ async function observeSignedStage({ get = readPublicConsumer }) {
       || pull.base.ref !== 'main' || !sha(pull.base.sha) || !sha(pull.head.sha)) {
     throw new Error('pr46_native_signed_delivery_missing_or_changed');
   }
-  const [commit, files] = await Promise.all([
+  const [commit, files, ref] = await Promise.all([
     get(RECEIVER, `commits/${pull.head.sha}`),
     get(RECEIVER, `pulls/${pull.number}/files`, { per_page: 100, page: 1 }),
+    get(RECEIVER, 'git/ref/heads/sync%2Fworkflows-delivery'),
   ]);
   const message = commit?.commit?.message || '';
   const unique = pattern => {
@@ -344,7 +360,8 @@ async function observeSignedStage({ get = readPublicConsumer }) {
   const originalRunId = Number(unique(/^Native LMS source receipt run: ([1-9][0-9]*)$/gm));
   const guideDigest = unique(/^Native LMS guide ownership SHA256: ([a-f0-9]{64})$/gm);
   const archive = unique(/^Native LMS archive SHA256: ([a-f0-9]{64})$/gm);
-  if (commit?.sha !== pull.head.sha || commit.commit?.verification?.verified !== true
+  if (ref?.ref !== 'refs/heads/sync/workflows-delivery' || ref?.object?.sha !== pull.head.sha
+      || commit?.sha !== pull.head.sha || commit.commit?.verification?.verified !== true
       || commit.commit.verification.reason !== 'valid'
       || commit.parents?.length !== 1 || commit.parents[0]?.sha !== pull.base.sha
       || !Number.isSafeInteger(runId) || !Number.isSafeInteger(attempt) || !Number.isSafeInteger(originalRunId) || !archive || !guideDigest
@@ -357,9 +374,11 @@ async function observeSignedStage({ get = readPublicConsumer }) {
   return { runId, attempt, originalRunId, archive, guideDigest, base: pull.base.sha, blob: files[0].sha, head: pull.head.sha, pr: pull.number };
 }
 
-function confirmedGitBlob(file) {
-  const bytes = Buffer.from(file?.content || '', 'base64');
-  return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+function matchesTemplateBlob(file, blobSha, digest) {
+  if (file?.type !== 'file' || file.encoding !== 'base64' || file.sha !== blobSha) return false;
+  const bytes = Buffer.from(file.content || '', 'base64');
+  return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === blobSha
+    && `sha256:${createHash('sha256').update(bytes).digest('hex')}` === digest;
 }
 
 async function awaitVerifiedProducer({ read, context, runId, attempt, wait = sleep }) {
@@ -381,10 +400,13 @@ async function verifyProducer({ withRetry, context, runId, attempt }) {
   const ref = await awaitVerifiedProducer({ read, context, runId, attempt });
   const { data: jobs } = await withRetry(client => client.rest.actions.listJobsForWorkflowRunAttempt(
     { ...context.repo, run_id: runId, attempt_number: attempt, per_page: 100 }));
-  const suffix = (name) => jobs?.jobs?.filter(row => row.name.endsWith(name)
-    && row.run_id === runId && row.run_attempt === attempt && row.head_sha === ref && row.conclusion === 'success').length === 1;
-  if (jobs?.total_count !== jobs?.jobs?.length || !suffix('qualify')
-      || !suffix('/ verify-native-lms') || !suffix(`/ Sync ${RECEIVER}`)) {
+  const completed = (name) => jobs?.jobs?.filter(row => row.name.endsWith(name)
+    && row.run_id === runId && row.run_attempt === attempt && row.head_sha === ref && row.conclusion === 'success');
+  const stageJobs = completed(`/ Sync ${RECEIVER}`);
+  const executed = stageJobs?.[0]?.steps?.filter(step => step.name === 'Create sync PR');
+  if (jobs?.total_count !== jobs?.jobs?.length || completed('qualify')?.length !== 1
+      || completed('/ verify-native-lms')?.length !== 1 || stageJobs?.length !== 1
+      || executed?.length !== 1 || executed[0].status !== 'completed' || executed[0].conclusion !== 'success') {
     throw new Error('pr46_native_staging_jobs_unverified');
   }
   for (const [path, digest] of REVIEWED_WORKFLOWS) {
@@ -396,11 +418,28 @@ async function verifyProducer({ withRetry, context, runId, attempt }) {
   }
 }
 
-async function recheckCampaignAcceptance({ campaign, authorization, signedHead, signedPr, guideDigest, get = readPublicConsumer }) {
+async function recheckCampaignAcceptance({ campaign, authorization, signedHead, signedPr, signedBase, guideDigest, get }) {
   const canaries = require('../../../config/consumer_sync_canaries.json').canaries.map(row => row.repo);
   const target = authorization?.rows?.filter(row => Number(row.pr) > 0);
-  if (target?.length !== 1 || target[0].repository !== RECEIVER || target[0].pr !== signedPr
-      || target[0].head_sha !== signedHead) throw new Error('pr46_native_campaign_authorization_changed');
+  if (authorization?.authorized !== true || authorization.plan_id !== BINDING.plan_id
+      || authorization.source_commit !== BINDING.source_commit || target?.length !== 1
+      || target[0].repository !== RECEIVER || target[0].pr !== signedPr || target[0].head_sha !== signedHead) {
+    throw new Error('pr46_native_campaign_authorization_changed');
+  }
+  const verifiedPeers = authorization.rows.filter(row => row.no_change === true).map(row => row.repository);
+  if (verifiedPeers.length + 1 !== authorization.rows.length
+      || !sameRoster(verifiedPeers, campaign.results?.map(row => row.repo))
+      || campaign.results.some(row => row.plan_id !== BINDING.plan_id
+        || row.source_commit !== BINDING.source_commit || !sha(row.head_sha))) {
+    throw new Error('pr46_native_campaign_peer_binding_changed');
+  }
+  for (const row of campaign.results) {
+    if (canaries.includes(row.repo)) continue;
+    const tip = await get(row.repo, 'commits', { per_page: 1 });
+    if (!Array.isArray(tip) || tip.length !== 1 || tip[0]?.sha !== row.head_sha) {
+      throw new Error(`pr46_native_campaign_peer_head_changed:${row.repo}`);
+    }
+  }
   const owners = [];
   const policies = [];
   for (const repository of canaries) {
@@ -416,6 +455,14 @@ async function recheckCampaignAcceptance({ campaign, authorization, signedHead, 
     if (owner) owners.push(owner);
   }
   if (ownerDigest({ owners, policies }) !== guideDigest) throw new Error('pr46_native_campaign_guide_ownership_changed');
+  const [receiver, branch, stage] = await Promise.all([
+    get(RECEIVER, ''), get(RECEIVER, 'branches/main'), observeSignedStage({ get }),
+  ]);
+  if (receiver?.full_name !== RECEIVER || receiver.private !== false || receiver.default_branch !== 'main'
+      || branch?.name !== 'main' || branch.commit?.sha !== signedBase || stage.base !== signedBase
+      || stage.head !== signedHead || stage.pr !== signedPr || stage.guideDigest !== guideDigest) {
+    throw new Error('pr46_native_campaign_receiver_changed');
+  }
 }
 
 async function runWorkflow({ github, context, core, mode }) {
@@ -426,7 +473,8 @@ async function runWorkflow({ github, context, core, mode }) {
       || env.GITHUB_WORKFLOW_REF !== `stranske/Workflows/${expectedWorkflow}@${defaultRef}`) {
     throw new Error('pr46_native_default_branch_caller_required');
   }
-  const stage = mode === 'final' ? await observeSignedStage({}) : null;
+  const get = await createPublicReader({ github, core });
+  const stage = mode === 'final' ? await observeSignedStage({ get }) : null;
   const originalRunId = stage ? stage.originalRunId : locator(env.PR46_LOCATOR);
   const registeredRepos = execFileSync('python3', ['scripts/list_registered_consumer_repos.py'],
     { encoding: 'utf8' }).trim().split('\n');
@@ -438,7 +486,7 @@ async function runWorkflow({ github, context, core, mode }) {
       || env.PR46_SOURCE !== BINDING.source_commit || env.PR46_PHASE !== 'promote'
       || env.PR46_CLEANUP !== 'false')) throw new Error('pr46_native_staging_binding_changed');
   const verified = await collectNoImpactBaselines({ withRetry, context, canaries,
-    registeredRepos, binding: BINDING, runId: originalRunId, final: mode === 'final', cooperate: true });
+    registeredRepos, binding: BINDING, runId: originalRunId, get, final: mode === 'final', cooperate: true });
   const check = validateCanaryEvidence(verified.baseline.results, canaries);
   if (!check.ok) throw new Error(`native_no_impact_canary_evidence_invalid:${check.errors.join(', ')}`);
   if (mode === 'final') {
@@ -454,8 +502,8 @@ async function runWorkflow({ github, context, core, mode }) {
       canaryEvidence: carried.filter(row => canaries.includes(row.repo)),
       priorEvidence: carried.filter(row => !canaries.includes(row.repo)) });
     const { data: blob } = await withRetry(client =>
-      client.rest.repos.getContent({ ...context.repo, path: TARGET, ref: BINDING.source_commit }));
-    if (blob?.type !== 'file' || blob.sha !== stage.blob || confirmedGitBlob(blob) !== stage.blob
+      client.rest.repos.getContent({ ...context.repo, path: TEMPLATE, ref: BINDING.source_commit }));
+    if (!matchesTemplateBlob(blob, stage.blob, verified.templateDigest)
         || stage.base !== verified.receiverBase || stage.archive !== verified.native.archive_sha256
         || stage.guideDigest !== verified.guideDigest) {
       throw new Error('pr46_native_staged_tree_or_receipt_mismatch');
@@ -485,5 +533,5 @@ async function runWorkflow({ github, context, core, mode }) {
   core.notice(`Qualified ${verified.receiver}@${verified.receiverBase} for ${BINDING.plan_id}`);
 }
 
-module.exports = { authenticateProducer, awaitVerifiedProducer, locator, collectNoImpactBaselines, observeSignedStage, qualifyPublicCanary, readPublicConsumer,
+module.exports = { BINDING, RECEIVER, authenticateProducer, awaitVerifiedProducer, locator, matchesTemplateBlob, collectNoImpactBaselines, observeSignedStage, qualifyPublicCanary, createPublicReader,
   readGuideOwner, recheckCampaignAcceptance, requiredCheckPublishers, runWorkflow, verifyProducer, verifyPromotionInputs };
