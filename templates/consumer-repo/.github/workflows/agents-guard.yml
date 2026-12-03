@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &pinned_lms_helpers
           repository: stranske/Workflows
-          ref: 2d27c5624c9553852a8d196c2d16f313138a12a1 # reviewed Workflows source merge
+          ref: 60d8cb340d16fd8a9b0449b5b09304083128fd6d # reviewed Workflows exact-head timeline correction
           path: .health45-trusted-helpers
           persist-credentials: false
           sparse-checkout-cone-mode: false
@@ -76,15 +76,16 @@ jobs:
             const GUARD_WORKFLOW = '.github/workflows/agents-guard.yml';
 
             const TIMELINE_QUERY = `
-              query ($owner: String!, $repo: String!, $number: Int!) {
+              query ($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
                 repository(owner: $owner, name: $repo) {
                   pullRequest(number: $number) {
                     number state headRefOid baseRefOid
                     labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
-                    timelineItems(last: 100, itemTypes: [
+                    timelineItems(last: 100, before: $cursor, itemTypes: [
                       LABELED_EVENT, UNLABELED_EVENT, PULL_REQUEST_COMMIT,
                       HEAD_REF_FORCE_PUSHED_EVENT, HEAD_REF_RESTORED_EVENT
                     ]) {
+                      pageInfo { hasPreviousPage startCursor }
                       nodes {
                         __typename
                         ... on PullRequestCommit { commit { oid } }
@@ -160,10 +161,40 @@ jobs:
               }
 
               const readTimeline = async () => {
-                const response = await retry.withRetry(
-                  (client) => client.graphql(TIMELINE_QUERY, { owner, repo, number }),
-                );
-                return response.repository?.pullRequest;
+                let newest;
+                let nodes = [];
+                let cursor;
+                const seenCursors = new Set();
+                for (;;) {
+                  const response = await retry.withRetry(
+                    (client) => client.graphql(TIMELINE_QUERY, { owner, repo, number, cursor }),
+                  );
+                  const page = response.repository?.pullRequest;
+                  if (!newest && page?.number === number && ['CLOSED', 'MERGED'].includes(page.state)) {
+                    return page;
+                  }
+                  if (page?.number !== number || page?.state !== 'OPEN' ||
+                      page.headRefOid !== head || page.baseRefOid !== base) {
+                    throw new Error('Native PR timeline does not match the evaluated head and base.');
+                  }
+                  const { nodes: pageNodes, pageInfo } = page.timelineItems || {};
+                  if (!Array.isArray(pageNodes) || typeof pageInfo?.hasPreviousPage !== 'boolean') {
+                    throw new Error('Native PR timeline pagination is incomplete.');
+                  }
+                  newest ??= page;
+                  nodes = [...pageNodes, ...nodes];
+                  const anchored = pageNodes.some((event) =>
+                    (event?.__typename === 'PullRequestCommit' && event.commit?.oid === head) ||
+                    (event?.__typename === 'HeadRefForcePushedEvent' && event.afterCommit?.oid === head));
+                  if (anchored || !pageInfo.hasPreviousPage) {
+                    return { ...newest, timelineItems: { ...newest.timelineItems, nodes } };
+                  }
+                  cursor = pageInfo.startCursor;
+                  if (!cursor || seenCursors.has(cursor)) {
+                    throw new Error('Native PR timeline pagination did not advance.');
+                  }
+                  seenCursors.add(cursor);
+                }
               };
               const previous = process.env.READ_CURRENT_STATUS === 'true'
                 ? (await retry.paginateWithRetry(retry.github.rest.repos.listCommitStatusesForRef,

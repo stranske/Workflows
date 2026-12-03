@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const test = require('node:test');
 const { evaluateRoutingWakeup } = require('../agents-guard-routing-wakeup.js');
 
@@ -185,4 +187,110 @@ test('rapid routing and sync labels can reconcile the real current same-head eve
   assert.equal(assessment.state, 'success');
   assert.equal(evidence.change.id, labelEvent.id);
   assert.equal(evidence.head, head);
+});
+
+function lmsReceiverTimelineFixture({ changedPolicy = false } = {}) {
+  const root = join(__dirname, '../../..');
+  const text = readFileSync(join(root, 'templates/consumer-repo/.github/workflows/agents-guard.yml'), 'utf8');
+  const marker = '          script: &resolve_lms_evidence |\n';
+  const start = text.indexOf(marker) + marker.length;
+  const end = text.indexOf('\n  guard:', start);
+  assert.ok(start >= marker.length && end > start);
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const preflight = new AsyncFunction('github', 'context', 'core', 'require', 'process',
+    text.slice(start, end).split('\n').map(line => line.slice(12)).join('\n'));
+  const trustedPrefix = './.health45-trusted-helpers/.github/scripts/';
+  const loadTrusted = name => {
+    assert.ok(name.startsWith(trustedPrefix));
+    return require(join(root, '.github/scripts', name.slice(trustedPrefix.length)));
+  };
+
+  // Native LMS Event Hub run 46815483677 and open #891. The label history is modeled.
+  const repository = { id: 1248800035, full_name: 'stranske/learning-management-system', default_branch: 'main' };
+  const workflow = { id: 282663604, name: 'Agents PR Event Hub', path: '.github/workflows/agents-80-pr-event-hub.yml' };
+  const headSha = '140478117fd935c69deb76ee64cd21a8c5583424';
+  const baseSha = '83c2befe3a4056907db2c9dc22756dbb2951c099';
+  const pr = {
+    number: 891, state: 'open', changed_files: 1,
+    user: { login: 'stranske' }, author_association: 'OWNER',
+    head: { sha: headSha, ref: 'deps/sync-dev-versions-603944739f05', repo: repository },
+    base: { sha: baseSha, ref: 'main', repo: repository },
+  };
+  const run = {
+    id: 46815483677, workflow_id: workflow.id, path: workflow.path, event: 'pull_request',
+    status: 'completed', run_attempt: 1, head_sha: headSha, head_branch: pr.head.ref,
+    created_at: '2026-12-02T05:13:08Z', repository, head_repository: repository,
+    actor, triggering_actor: actor, pull_requests: [pr],
+  };
+  const sha = '89f5c9b84d4b7f0b605101b5dff323fc971a8846';
+  const context = {
+    repo: { owner: 'stranske', repo: 'learning-management-system' },
+    ref: 'refs/heads/main', sha, eventName: 'workflow_run',
+    payload: { action: 'completed', repository, workflow, workflow_run: run },
+  };
+  const label = { name: 'agent:codex' };
+  const routeEvent = { ...labelEvent, label, id: 'modeled-existing-head-route', createdAt: run.created_at };
+  const olderRows = Array.from({ length: 120 }, (_, number) => ({
+    ...routeEvent, label: { name: 'dependencies' }, id: `non-policy-${number}`,
+  }));
+  const fullTimeline = [{ __typename: 'PullRequestCommit', commit: { oid: headSha } }, ...olderRows, routeEvent];
+  const cursors = [];
+  let snapshots = 0;
+  const github = {
+    paginate: async (method, arguments_) => (await method(arguments_)).data,
+    graphql: async (_query, { cursor }) => {
+      cursors.push(cursor ?? null);
+      if (!cursor) snapshots += 1;
+      const right = cursor ? Number(cursor) : fullTimeline.length;
+      const left = Math.max(0, right - 100);
+      const labels = changedPolicy && snapshots > 1 ? [label, { name: 'agents:allow-change' }] : [label];
+      return { repository: { pullRequest: {
+        number: pr.number, state: 'OPEN', headRefOid: headSha, baseRefOid: baseSha,
+        labels: { nodes: labels, pageInfo: { hasNextPage: false } },
+        timelineItems: {
+          nodes: structuredClone(fullTimeline.slice(left, right)),
+          pageInfo: { hasPreviousPage: left > 0, startCursor: String(left) },
+        },
+      } } };
+    },
+    rest: {
+      actions: {
+        getWorkflow: async () => ({ data: workflow }),
+        getWorkflowRun: async () => ({ data: run }),
+      },
+      pulls: {
+        get: async () => ({ data: pr }),
+        listFiles: async () => ({ data: [{ filename: 'requirements.lock', status: 'modified' }] }),
+        listReviews: async () => ({ data: [] }),
+      },
+      issues: { listLabelsOnIssue: async () => ({ data: [label] }) },
+      repos: {
+        getContent: async ({ ref, path }) => {
+          assert.equal(ref, baseSha);
+          const content = path === '.github/agents/registry.yml'
+            ? 'agents:\n  codex:\n    enabled: true\n' : '* @stranske\n';
+          return { data: { type: 'file', encoding: 'base64', content: Buffer.from(content).toString('base64') } };
+        },
+      },
+    },
+  };
+  const outputs = {};
+  const core = { info() {}, setOutput: (key, value) => { outputs[key] = value; } };
+  const env = { GITHUB_WORKFLOW_SHA: sha,
+    GITHUB_WORKFLOW_REF: repository.full_name + '/.github/workflows/agents-guard.yml@refs/heads/main' };
+  return { outputs, cursors, check: () => preflight(github, context, core, loadTrusted, { env }) };
+}
+
+test('LMS receiver finds the unchanged head on a preceding native timeline page', async () => {
+  const h = lmsReceiverTimelineFixture();
+  await h.check();
+  assert.equal(h.outputs.head_sha, '140478117fd935c69deb76ee64cd21a8c5583424');
+  assert.equal(JSON.parse(h.outputs.evidence).change.id, 'modeled-existing-head-route');
+  assert.deepEqual(h.cursors, [null, '22', null, '22']);
+});
+
+test('LMS receiver fails closed if native labels change between paginated snapshots', async () => {
+  const h = lmsReceiverTimelineFixture({ changedPolicy: true });
+  await assert.rejects(h.check(), /routing-label evidence changed before Guard publication/);
+  assert.deepEqual(h.outputs, {});
 });

@@ -56,9 +56,12 @@ github.paginate=async(method,params)=>method===github.rest.actions.listWorkflowR
 
 
 def legacy_condition(condition):
-    # The Workflows-only trusted wakeup has separate native job and checkout checks.
+    # Both trusted wakeups have separate native job and checkout checks.
     return condition.replace(
         "(github.event_name == 'workflow_run' && needs.routing_preflight.result == 'success') || ",
+        "",
+    ).replace(
+        "(github.event_name == 'workflow_run' && steps.routing_refresh.outcome == 'success') || ",
         "",
     )
 
@@ -69,8 +72,7 @@ def legacy_script(script):
         return script
     last = script.index("const pullRequest = context.payload.pull_request;")
     return (script[:first] + script[last:]).replace(
-        "(client) => createGuardStatus(client, {",
-        "(client) => client.rest.repos.createCommitStatus({",
+        "createGuardStatus(client, {", "client.rest.repos.createCommitStatus({"
     )
 
 
@@ -96,10 +98,15 @@ def test_guard_publisher_is_manifest_managed_and_template_aligned():
         )
     source_env = dict(publishers[0]["env"])
     assert source_env.pop("ROUTING_EVIDENCE") == "${{ needs.routing_preflight.outputs.evidence }}"
-    assert source_env == publishers[1]["env"]
-    source_script = dict(publishers[0]["with"])
-    source_script["script"] = legacy_script(source_script["script"])
-    assert source_script == publishers[1]["with"]
+    receiver_env = dict(publishers[1]["env"])
+    assert receiver_env.pop("ROUTING_EVIDENCE") == "${{ needs.routing_preflight.outputs.evidence }}"
+    assert receiver_env.pop("REFRESHED_EVIDENCE") == "${{ steps.routing_refresh.outputs.evidence }}"
+    assert receiver_env.pop("ROUTING_RESULT") == "${{ steps.routing_refresh.outputs.result }}"
+    assert source_env == receiver_env
+    source_script, receiver_script = [dict(step["with"]) for step in publishers]
+    for publisher in (source_script, receiver_script):
+        publisher["script"] = legacy_script(publisher["script"])
+    assert source_script == receiver_script
 
 
 @pytest.mark.parametrize("template", [False, True])
