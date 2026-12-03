@@ -440,6 +440,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: |
             /.gitignore
@@ -474,7 +475,8 @@ jobs:
             commit -qm 'Synthetic Autofix fixture baseline'
       - name: Run the standalone Autofix composite
         id: autofix
-        uses: ./.github/actions/autofix
+        # Pinned actionlint lacks $/ support; checkout binds this action to github.sha.
+        uses: ./.github/actions/autofix # zizmor: ignore[self-repository]
       - name: Require the exact edit and consume all three outputs
         env:
           FIXED: ${{ steps.autofix.outputs.changed }}
@@ -504,6 +506,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: |
             /.github/actions/export-load-balancer-tokens/action.yml
@@ -512,7 +515,8 @@ jobs:
             /.github/scripts/token_load_balancer.js
           sparse-checkout-cone-mode: false
       - name: Call the exporter with both rotation inputs omitted
-        uses: ./.github/actions/export-load-balancer-tokens
+        # Pinned actionlint lacks $/ support; checkout binds both calls to github.sha.
+        uses: ./.github/actions/export-load-balancer-tokens # zizmor: ignore[self-repository]
       - name: Require absence and prepare the masked inert inputs
         id: synthetic
         run: |
@@ -528,7 +532,7 @@ jobs:
           printf '%s\n' "$json" > "$RUNNER_TEMP/stage4-rotation.json"
           printf 'json=%s\nkeys=%s\n' "$json" "$keys" >> "$GITHUB_OUTPUT"
       - name: Call the exporter with both inert rotation inputs
-        uses: ./.github/actions/export-load-balancer-tokens
+        uses: ./.github/actions/export-load-balancer-tokens # zizmor: ignore[self-repository]
         with:
           token_rotation_json: ${{ steps.synthetic.outputs.json }}
           token_rotation_env_keys: ${{ steps.synthetic.outputs.keys }}
@@ -583,7 +587,7 @@ jobs:
             /templates/consumer-repo/.github/scripts/autofix_emit_report.py
             /tests/fixtures/stage4_qualification/emit_fallback.py
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Execute and verify the authored fallback report step
