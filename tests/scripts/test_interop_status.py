@@ -363,6 +363,29 @@ def test_path_directory_listing_is_not_passing(
     assert rc == 0
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        pytest.param({"type": "file"}, True, id="file"),
+        pytest.param({"type": "dir"}, False, id="directory-metadata"),
+        pytest.param([{"type": "file"}], False, id="directory-listing"),
+    ],
+)
+def test_path_exists_requires_file_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, str] | list[dict[str, str]],
+    expected: bool,
+) -> None:
+    def fake_github_response(method: str, path: str) -> tuple[int, str]:
+        assert method == "GET"
+        assert path == "/repos/stranske/Manager-Mosaic/contents/tests/target?ref=abc123"
+        return 200, json.dumps(payload)
+
+    monkeypatch.setattr(is_, "_github_response", fake_github_response)
+
+    assert is_.path_exists("stranske/Manager-Mosaic", "tests/target", ref="abc123") is expected
+
+
 def test_unreadable_reader_does_not_retain_partial_totals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
