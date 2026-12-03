@@ -157,8 +157,8 @@ fingerprint_refreshed = 2026-11-29
 main = .github/workflows/pr-46-dependency-repair-contract.yml
 template = templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml
 main_sha256 = d2086580caafe3b83452bf282a280486fda39a1f3bd8741f92dee579c5ceaa38
-template_sha256 = 8295b6299c1ccfbdbffacec5a91396da6494c1454888c4f1b77ffe84d45c974c
-divergence = Reviewed 2026-12-03 (#5679): Workflows validates the read-only default-branch route on a real dependency PR under #5670. Consumers retain the installed wrapper pending verified Workflows delivery and a separately scoped LMS pilot.
+template_sha256 = 1d30b05d44fa9ef2e38074e881e2ba5a34955d69c49af5d30acb43db56d5be8e
+divergence = Reviewed 2026-12-03 (#5670). Workflows resolves the contract in its defining repository. The LMS pilot template pins both its trusted resolver checkout and reusable contract to the same reviewed Workflows revision. Other managed receivers retain the legacy wrapper during the pilot.
 divergence_reviewed = 2026-12-03
 fingerprint_refreshed = 2026-12-03
 

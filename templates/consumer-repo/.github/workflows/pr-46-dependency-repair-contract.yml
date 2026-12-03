@@ -1,59 +1,129 @@
 name: PR 46 Dependency Repair Contract
 
 on:
-  # zizmor: ignore[dangerous-triggers] trusted reusable workflow reads only
-  # PR metadata and git objects
-  pull_request_target:
-    # `labeled`/`unlabeled` are required: the controlled promotion workflow
-    # applies the two trust labels after the PR is opened, so without them the
-    # `opened` run skips the contract and the required check stays satisfied
-    # while provenance is never validated.
-    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+  # zizmor: ignore[dangerous-triggers] Trusted default-branch code; no PR working tree, cache or artifact.
+  workflow_run:
+    workflows: [Gate]
+    types: [completed]
+  schedule:
+    # Reconcile controlled promotion label edits outside Gate's event coverage.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open same-repository PR number
+        type: string
+        required: true
+      expected_head:
+        description: Full expected PR head SHA
+        type: string
+        required: true
 
 permissions:
   contents: read
   pull-requests: read
 
-concurrency:
-  group: dependency-repair-contract-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
-  contract:
+  resolve:
+    name: Resolve exact dependency PR subjects
     if: >-
-      github.event.pull_request.user.login == 'renovate[bot]' ||
-      github.event.pull_request.user.login == 'dependabot[bot]' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-       (startsWith(github.event.pull_request.head.ref, 'renovate/') ||
-        startsWith(github.event.pull_request.head.ref, 'dependabot/'))) ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-       contains(github.event.pull_request.body || '', '<!-- dependency-repair-promotion:v1') &&
-       contains(github.event.pull_request.labels.*.name, 'dependency:repair-promotion') &&
-       (contains(github.event.pull_request.labels.*.name, 'workflow:source-dependabot') ||
-        contains(github.event.pull_request.labels.*.name, 'workflow_source_dependabot')))
-    uses: stranske/Workflows/.github/workflows/reusable-19-dependency-repair-contract.yml@main
-
-  # `contract` is gated on the two trust labels, and a skipped job reports
-  # success. Without this guard a same-repository promotion marker whose labels
-  # were never applied — or were removed again — would merge with no provenance
-  # validation at all. Fail closed instead.
-  unauthorized-promotion-marker:
-    if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.login != 'renovate[bot]' &&
-      github.event.pull_request.user.login != 'dependabot[bot]' &&
-      contains(github.event.pull_request.body || '', '<!-- dependency-repair-promotion:v1') &&
-      !(contains(github.event.pull_request.labels.*.name, 'dependency:repair-promotion') &&
-        (contains(github.event.pull_request.labels.*.name, 'workflow:source-dependabot') ||
-         contains(github.event.pull_request.labels.*.name, 'workflow_source_dependabot')))
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
+    outputs:
+      targets: ${{ steps.resolve.outputs.targets }}
     steps:
-      - name: Reject an unauthorized promotion marker
-        run: |
-          echo "::error::This pull request carries a dependency-repair-promotion marker" \
-            "without both controlled promotion labels (dependency:repair-promotion and" \
-            "workflow:source-dependabot). The provenance contract therefore cannot run." \
-            "Remove the marker, or let the controlled promotion workflow apply the trust" \
-            "labels so PR 46 can validate the source PR, ancestry, and patch identity."
-          exit 1
+      - name: Checkout the default-branch resolver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: stranske/Workflows
+          ref: 2f6e2232888a95e4b72d9e54071de814a8d7e610
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/setup-api-client/action.yml
+            .github/scripts/dependency-repair-pr-route.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
+          sparse-checkout-cone-mode: false
+      - name: Set up the read-only workflow token
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+          skip_deps: 'true'
+      - name: Bind native run to live PR or reconcile open PRs
+        id: resolve
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        with:
+          github-token: ${{ env.GITHUB_TOKEN || github.token }}
+          script: |
+            const { resolveTargets } = require('./.github/scripts/dependency-repair-pr-route.js');
+            const { createRateLimitedGithub } = require('./.github/scripts/github-rate-limited-wrapper.js');
+            const client = await createRateLimitedGithub({
+              github,
+              core,
+              // Use the authenticated workflow client without a rotation pool.
+              env: {},
+              task: 'dependency-repair-pr-resolver',
+            });
+            // These Actions metadata endpoints are public. Keep the token at the
+            // contract's existing contents/pull-requests read scope.
+            const actions = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions`;
+            const readPublic = async path => {
+              const response = await fetch(`${actions}/${path}`, {
+                headers: { Accept: 'application/vnd.github+json' },
+                redirect: 'error',
+                signal: AbortSignal.timeout(12000),
+              });
+              if (!response.ok) throw new Error(`GitHub Actions metadata read failed: HTTP ${response.status}`);
+              return response.json();
+            };
+            const loadPull = async pull_number => (await client.rest.pulls.get({
+              ...context.repo, pull_number,
+            })).data;
+            const listPulls = base => (async function* () {
+              for await (const response of client.paginate.iterator(client.rest.pulls.list, {
+                ...context.repo, base, state: 'open', sort: 'updated', direction: 'desc', per_page: 100,
+              })) yield response.data;
+            })();
+            const listOpenPullsByHead = (headRef, base) => client.rest.pulls.list({
+              ...context.repo, base, head: `${context.repo.owner}:${headRef}`,
+              state: 'open', page: 1, per_page: 1,
+            });
+            const listTimeline = issue_number => (async function* () {
+              for await (const response of client.paginate.iterator(client.rest.issues.listEventsForTimeline, {
+                ...context.repo, issue_number, per_page: 100,
+              })) yield response.data;
+            })();
+            const targets = await resolveTargets({
+              context,
+              getRun: id => readPublic(`runs/${id}`),
+              getAttempt: (id, attempt) => readPublic(`runs/${id}/attempts/${attempt}`),
+              getWorkflow: () => readPublic('workflows/pr-00-gate.yml'),
+              loadPull,
+              listPulls,
+              listOpenPullsByHead,
+              listTimeline,
+              manual: { number: process.env.PR_NUMBER, head: process.env.EXPECTED_HEAD },
+            });
+            core.setOutput('targets', JSON.stringify(targets));
+            core.info(`PR 46 selected ${targets.length} exact subjects.`);
+
+  contract:
+    name: Dependency repair PR ${{ matrix.target.number }} at ${{ matrix.target.head }}
+    needs: resolve
+    if: needs.resolve.outputs.targets != '' && needs.resolve.outputs.targets != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        target: ${{ fromJSON(needs.resolve.outputs.targets) }}
+    uses: stranske/Workflows/.github/workflows/reusable-19-dependency-repair-contract.yml@2f6e2232888a95e4b72d9e54071de814a8d7e610
+    with:
+      pr_number: ${{ format('{0}', matrix.target.number) }}
+      expected_head: ${{ matrix.target.head }}
