@@ -9,11 +9,11 @@ Choose the workflow by what you need to verify.
 
 ## Stage 4 qualification in Selftest CI
 
-Open a same-repository PR to `main` from a branch named `codex/stage4-hosted-qualification-*` to run the three independent jobs. Other PRs and default-branch pushes skip them. The jobs use read-only checkouts without saved checkout credentials.
+On the default branch, dispatch Selftest CI with `stage4_qualification` enabled to run only the three independent jobs. Use `gh workflow run selftest-ci.yml --ref main -f stage4_qualification=true` or select the input in the Actions UI. A same-repository PR to `main` from a `codex/stage4-hosted-qualification-*` branch also exercises candidate changes before merge. The jobs use read-only checkouts without saved checkout credentials.
 
 - **Standalone Autofix fixture** calls the published composite directly on a small editable fixture. It consumes `changed`, `remaining_issues`, and `new_issues` and checks the exact tracked diff.
-- **Optional token-export controls** call the published exporter without an operator input and with a masked inert marker. The downstream checks verify absence and equality without printing the environment.
-- **Managed fallback report** runs the authored Reusable 18 report step in a temporary consumer directory that lacks a resident emitter. It validates the managed emitter's enriched JSON and retains `autofix_report.json` in `stage4-managed-autofix-report`.
+- **Optional token-export controls** call the published exporter with `token_rotation_json` and `token_rotation_env_keys` omitted and then with masked inert values. The downstream checks verify absence, exact bytes, and selection by the offline rotation consumer.
+- **Managed fallback report** compares the source and portable emitter bytes and runs the authored Reusable 18 report step in a temporary consumer directory that lacks a resident emitter. It validates the managed emitter's enriched JSON and retains `autofix_report.json` in `stage4-managed-autofix-report`.
 
 Read the three jobs and the fallback archive on the same Selftest CI run. These results qualify the exercised paths with synthetic inputs. Operator adoption and live Autofix publication have separate production evidence.
 

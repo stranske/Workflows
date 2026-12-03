@@ -6,18 +6,24 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      stage4_qualification:
+        description: Run only the three read-only Stage 4 qualification jobs on the default branch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: selftest-ci-${{ github.repository }}-${{ github.ref }}
+  group: selftest-ci-${{ github.repository }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.stage4_qualification && '-stage4' || '' }}
   cancel-in-progress: true
 
 jobs:
   classify:
     name: classify changed paths
+    if: github.event_name != 'workflow_dispatch' || !inputs.stage4_qualification
     runs-on: ubuntu-latest
     outputs:
       is_docs_only: >-
@@ -257,7 +263,7 @@ jobs:
     # and the intentionally separate autofix/PyPI slow compatibility matrix.
     name: Python Tests
     needs: [classify, release-evidence, python-ci, guide-python, autofix-compatibility]
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || !inputs.stage4_qualification) }}
     runs-on: ubuntu-latest
     steps:
       - name: Require the applicable Python checks
@@ -370,7 +376,7 @@ jobs:
   # are excluded. The production settlement and both sinks execute in the tests.
   verifier-settlement-smoke:
     name: verifier settlement failed-upload trace
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.stage4_qualification
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -423,8 +429,10 @@ jobs:
   stage4-standalone-autofix:
     name: Stage 4 standalone Autofix fixture
     if: >-
-      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.head_ref, 'codex/stage4-hosted-qualification-')
+      (github.event_name == 'workflow_dispatch' && inputs.stage4_qualification &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'codex/stage4-hosted-qualification-'))
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -485,8 +493,10 @@ jobs:
   stage4-optional-token:
     name: Stage 4 optional token-export controls
     if: >-
-      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.head_ref, 'codex/stage4-hosted-qualification-')
+      (github.event_name == 'workflow_dispatch' && inputs.stage4_qualification &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'codex/stage4-hosted-qualification-'))
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -495,32 +505,69 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: /.github/actions/export-load-balancer-tokens/action.yml
+          sparse-checkout: |
+            /.github/actions/export-load-balancer-tokens/action.yml
+            /.github/scripts/error_classifier.js
+            /.github/scripts/github-api-with-retry.js
+            /.github/scripts/token_load_balancer.js
           sparse-checkout-cone-mode: false
-      - name: Call the exporter with the operator input omitted
+      - name: Call the exporter with both rotation inputs omitted
         uses: ./.github/actions/export-load-balancer-tokens
-      - name: Require absence and prepare a masked inert marker
+      - name: Require absence and prepare the masked inert inputs
         id: synthetic
         run: |
-          test -z "${OWNER_PR_PAT+x}${GITHUB_TOKEN+x}${GH_TOKEN+x}${TOKEN_ROTATION_JSON+x}"
-          marker="stage4-inert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          printf '::add-mask::%s\n' "$marker"
-          printf 'marker=%s\n' "$marker" >> "$GITHUB_OUTPUT"
-      - name: Call the exporter with the inert operator input
+          test -z "${OWNER_PR_PAT+x}${GITHUB_TOKEN+x}${GH_TOKEN+x}${TOKEN_ROTATION_JSON+x}${TOKEN_ROTATION_ENV_KEYS+x}"
+          token="stage4-json-inert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          excluded="stage4-excluded-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          keys=$(printf '%s, %s' STAGE4_ENV_MARKER OWNER_PR_PAT)
+          json=$(jq -cn --arg token "$token" --arg excluded "$excluded" \
+            '{pats:[{id:"STAGE4_JSON_MARKER",token:$token},{id:"OWNER_PR_PAT",token:$excluded}]}')
+          for marker in "$token" "$excluded" "$keys" "$json"; do
+            printf '::add-mask::%s\n' "$marker"
+          done
+          printf '%s\n' "$json" > "$RUNNER_TEMP/stage4-rotation.json"
+          printf 'json=%s\nkeys=%s\n' "$json" "$keys" >> "$GITHUB_OUTPUT"
+      - name: Call the exporter with both inert rotation inputs
         uses: ./.github/actions/export-load-balancer-tokens
         with:
-          owner_pr_pat: ${{ steps.synthetic.outputs.marker }}
-      - name: Require the exact marker without printing the environment
+          token_rotation_json: ${{ steps.synthetic.outputs.json }}
+          token_rotation_env_keys: ${{ steps.synthetic.outputs.keys }}
+      - name: Check exact bytes and run the offline rotation consumer
         run: |
-          test -z "${GITHUB_TOKEN+x}${GH_TOKEN+x}${TOKEN_ROTATION_JSON+x}"
-          test "${OWNER_PR_PAT:-}" = "stage4-inert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          echo 'Optional operator input was absent when omitted and present when supplied.'
+          test -z "${OWNER_PR_PAT+x}${GITHUB_TOKEN+x}${GH_TOKEN+x}"
+          test "${TOKEN_ROTATION_JSON:-}" = "$(cat "$RUNNER_TEMP/stage4-rotation.json")"
+          test "${TOKEN_ROTATION_ENV_KEYS:-}" = "$(printf '%s, %s' STAGE4_ENV_MARKER OWNER_PR_PAT)"
+          node <<'NODE'
+          const { collectTokenSecrets } = require('./.github/scripts/github-api-with-retry.js');
+          const { TOKEN_ROTATION_JSON, TOKEN_ROTATION_ENV_KEYS, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+          const suffix = '-' + GITHUB_RUN_ID + '-' + GITHUB_RUN_ATTEMPT;
+          const envMarker = 'stage4-env-inert' + suffix;
+          try {
+            const secrets = collectTokenSecrets({
+              TOKEN_ROTATION_JSON, TOKEN_ROTATION_ENV_KEYS,
+              STAGE4_ENV_MARKER: envMarker,
+            });
+            const entries = JSON.parse(secrets.TOKEN_ROTATION_JSON).pats;
+            const expectedToken = 'stage4-json-inert' + suffix;
+            if (entries.length !== 1 || entries[0].id !== 'STAGE4_JSON_MARKER' || entries[0].token !== expectedToken
+                || secrets.TOKEN_ROTATION_ENV_KEYS !== 'STAGE4_ENV_MARKER'
+                || secrets.STAGE4_ENV_MARKER !== envMarker || secrets.OWNER_PR_PAT !== undefined) {
+              throw new Error('rotation mismatch');
+            }
+          } catch {
+            console.error('Offline rotation consumer did not select the expected inert entries.');
+            process.exit(1);
+          }
+          console.log('Both rotation inputs round-tripped exactly and the offline consumer selected the inert entries.');
+          NODE
 
   stage4-fallback-report:
     name: Stage 4 managed fallback report
     if: >-
-      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.head_ref, 'codex/stage4-hosted-qualification-')
+      (github.event_name == 'workflow_dispatch' && inputs.stage4_qualification &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'codex/stage4-hosted-qualification-'))
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -533,6 +580,7 @@ jobs:
             /.github/scripts/autofix_emit_report.py
             /.github/workflows/reusable-18-autofix.yml
             /requirements.txt
+            /templates/consumer-repo/.github/scripts/autofix_emit_report.py
             /tests/fixtures/stage4_qualification/emit_fallback.py
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@v7
@@ -540,6 +588,7 @@ jobs:
           python-version: '3.14'
       - name: Execute and verify the authored fallback report step
         run: |
+          cmp .github/scripts/autofix_emit_report.py templates/consumer-repo/.github/scripts/autofix_emit_report.py
           python -m pip install "$(grep -E '^pyyaml==' requirements.txt)"
           python tests/fixtures/stage4_qualification/emit_fallback.py "$RUNNER_TEMP/autofix_report.json"
       - name: Upload the verified fallback JSON
@@ -552,7 +601,7 @@ jobs:
 
   gate-tracker-replay:
     name: Gate tracker replay receipt
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.stage4_qualification }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
