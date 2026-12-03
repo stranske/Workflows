@@ -366,6 +366,6 @@ def test_exact_pr46_handoff_qualifies_before_shared_writer_and_preserves_peers()
     durable = workflow("maint-82-sync-dependency-campaign")
     durable_source = str(durable)
     assert "inputs.native_lms_continuation = 'true'" in durable_source
-    assert "Object.entries(nativeLmsPlan).every" in durable_source
+    assert "Object.entries(nativeLms.BINDING).every" in durable_source
     assert "PR46_PEER_ROWS" in final["campaign_authorization"]["run"]
     assert "recheckCampaignAcceptance" in final["campaign_commit"]["with"]["script"]

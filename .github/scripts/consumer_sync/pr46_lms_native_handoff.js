@@ -220,11 +220,12 @@ async function readGuideOwner(get, repository, cooperate, previous, recheck = fa
   if (!cooperate || pulls.length !== 1 || pull.state !== 'open' || pull.head?.repo?.full_name !== repository
       || pull.base?.repo?.full_name !== repository || pull.head.ref !== 'sync/workflows-candidate'
       || pull.base.ref !== 'main' || !sha(head) || record?.source_commit !== GUIDE_SOURCE
-      || record.head_observed_sha !== head || !mergeEligibility(record, { planId: GUIDE_PLAN, repository }).eligible) {
+      || record.head_observed_sha !== head || !sha(record.desired_tree_hash)
+      || !mergeEligibility(record, { planId: GUIDE_PLAN, repository }).eligible) {
     throw new Error(reason);
   }
   const owner = { repository, pr: pull.number, head, lease: record.lease_expires_at,
-    generation: record.generation, state: record.delivery_state };
+    generation: record.generation, state: record.delivery_state, desired_tree_hash: record.desired_tree_hash };
   if (previous && !isDeepStrictEqual(previous, owner)) throw new Error(reason);
   // Ref and lease are live. The already verified unchanged commit head is
   // content-addressed, so its signature and tree need only one read per phase.

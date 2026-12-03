@@ -26,10 +26,19 @@ async function dispatch(runs, continuations = [continuation], scopedState = null
     listWorkflowRuns: async () => ({data: {workflow_runs: runs}}),
     createWorkflowDispatch: async (params) => dispatched.push(params),
   }}};
-  await execute((name) => name.includes('github-api-with-retry')
-    ? {createTokenAwareRetry: async () => ({withRetry: (call) => call(github)})}
-    : scopedState ? require('../consumer_sync/sync_dependency_campaign')
-      : {...require('../consumer_sync/sync_dependency_campaign'), selectMaint71ContinuationRepos: () => ['stranske/Ready']},
+  await execute((name) => {
+    if (name.includes('github-api-with-retry')) {
+      return {createTokenAwareRetry: async () => ({withRetry: (call) => call(github)})};
+    }
+    if (name.endsWith('/pr46_lms_native_handoff')) {
+      assert.ok(continuations.some(row => row.immutable_handoff?.plan_id),
+        'ordinary continuations without a handoff do not load the pilot');
+      return require('../consumer_sync/pr46_lms_native_handoff');
+    }
+    assert.match(name, /sync_dependency_campaign\.js$/);
+    const campaign = require('../consumer_sync/sync_dependency_campaign');
+    return scopedState ? campaign : {...campaign, selectMaint71ContinuationRepos: () => ['stranske/Ready']};
+  },
   {env: {CONTINUATIONS_JSON: JSON.stringify(continuations),
     DELIVERY_HANDOFFS_JSON: JSON.stringify(scopedState?.handoffs || []),
     REGISTERED_REPOS: scopedState?.registered.join(',') || 'stranske/Ready' }},
@@ -125,4 +134,24 @@ test('authored refresh holds blocked peers and dispatches only verified receiver
   assert.deepEqual(scoped.posts.map(request => request.inputs.repos), [ready.repository]);
   const full = await observe([recovered]);
   assert.deepEqual(full.posts.map(request => request.inputs.repos), [registered.join(',')]);
+});
+
+test('exact LMS campaign continuation preserves the native route and rejects mismatches', async () => {
+  const { BINDING, RECEIVER } = require('../consumer_sync/pr46_lms_native_handoff');
+  const scope = { registered: [RECEIVER, 'stranske/Ready'], handoffs: [] };
+  const pilot = { ...continuation, lane: 'campaign', repository: RECEIVER,
+    immutable_handoff: BINDING, campaign_no_change_evidence_json: JSON.stringify({ results: [] }) };
+  const [request] = await dispatch([], [pilot], scope);
+  assert.equal(request.inputs.native_lms_continuation, 'true');
+  assert.equal(request.inputs.cleanup_branches, 'false');
+  assert.equal(request.inputs.repos, scope.registered.join(','));
+  assert.deepEqual(JSON.parse(request.inputs.immutable_handoff_json), BINDING);
+  assert.equal(request.inputs.campaign_no_change_evidence_json, pilot.campaign_no_change_evidence_json);
+  for (const changed of [
+    { lane: 'dev-tool' }, { repository: 'stranske/Ready' },
+    { immutable_handoff: { ...BINDING, scope_base_sha: 'f'.repeat(40) } },
+    { campaign_no_change_evidence_json: '' },
+  ]) {
+    assert.deepEqual(await dispatch([], [{ ...pilot, ...changed }], scope), []);
+  }
 });

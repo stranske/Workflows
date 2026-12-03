@@ -231,7 +231,18 @@ test('the exact disjoint guide can remain open; foreign, moved, unsigned or expi
       tree: { sha: tree }, verification: { verified, reason: 'valid' } },
     files: [{ filename: 'docs/contracts/tracked-variable-v1.md', sha: 'caf4ad39a18dac63b5ffe1445289d3339ef92b83' }] };
   };
-  assert.equal((await readGuideOwner(observe(), repo, true)).head, head);
+  const original = await readGuideOwner(observe(), repo, true);
+  assert.equal(original.head, head);
+  const cached = async (repository, resource) => {
+    assert.ok(!resource.startsWith('commits/'), 'the immutable commit is already verified');
+    return observe()(repository, resource);
+  };
+  assert.deepEqual(await readGuideOwner(cached, repo, true, original), original);
+  const updatedRecord = { ...baseRecord, desired_tree_hash: 'd'.repeat(40) };
+  await assert.rejects(readGuideOwner(observe({ record: updatedRecord }), repo, true, original), /canary_occupied/);
+  const reobserved = await readGuideOwner(observe({ record: updatedRecord }), repo, true, null, true);
+  assert.notDeepEqual(reobserved, original);
+  assert.equal(reobserved.desired_tree_hash, updatedRecord.desired_tree_hash);
   await assert.rejects(readGuideOwner(observe(), repo, false), /canary_occupied/);
   for (const inputs of [
     { record: { ...baseRecord, plan_id: realPlan } }, { ref: 'c'.repeat(40) }, { verified: false },
