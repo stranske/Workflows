@@ -61,6 +61,7 @@ function gateSubject({ payload, repository, run, attempt, workflow }) {
   if (
     !event || !Number.isSafeInteger(event.id) || event.id <= 0
     || !Number.isSafeInteger(event.run_attempt) || event.run_attempt <= 0
+    || typeof event.head_branch !== 'string'
     || !Number.isSafeInteger(workflow.id) || workflow.id <= 0
     || workflow.name !== 'Gate' || workflow.path !== GATE_PATH
     || event.workflow_id !== workflow.id || payload.workflow?.id !== workflow.id
@@ -76,6 +77,7 @@ function gateSubject({ payload, repository, run, attempt, workflow }) {
     throw new Error('Native Gate run identity, completed attempt or exact head is unavailable');
   }
   const associations = [event, run, attempt].map(row => row.pull_requests);
+  if (associations.every(rows => Array.isArray(rows) && rows.length === 0)) return null;
   if (associations.some(rows => !Array.isArray(rows) || rows.length !== 1)) {
     throw new Error('Native Gate run does not identify exactly one pull request');
   }
@@ -135,7 +137,7 @@ async function hasRoutingEdit(events, { start, end }) {
 }
 
 async function resolveTargets({
-  context, getRun, getAttempt, getWorkflow, loadPull, listPulls, listTimeline, manual,
+  context, getRun, getAttempt, getWorkflow, loadPull, listPulls, listOpenPullsByHead, listTimeline, manual,
 }) {
   const { eventName, payload, ref } = context;
   const repository = payload.repository;
@@ -192,6 +194,16 @@ async function resolveTargets({
       getWorkflow(),
     ]);
     request = gateSubject({ payload, repository, run, attempt, workflow });
+    if (request === null) {
+      // An empty association cannot select a PR. Prove the branch has no open PR
+      // before treating the notification as obsolete.
+      const response = await listOpenPullsByHead(event.head_branch, repository.default_branch);
+      if (response?.status !== 200 || !Array.isArray(response.data)
+          || response.data.length !== 0 || !response.headers || response.headers.link) {
+        throw new Error('Native Gate run has no PR association and the exact open-PR lookup did not return an empty result');
+      }
+      return [];
+    }
   } else {
     throw new Error('Unsupported PR 46 event');
   }

@@ -90,6 +90,10 @@ jobs:
                 ...context.repo, base, state: 'open', sort: 'updated', direction: 'desc', per_page: 100,
               })) yield response.data;
             })();
+            const listOpenPullsByHead = (headRef, base) => client.rest.pulls.list({
+              ...context.repo, base, head: `${context.repo.owner}:${headRef}`,
+              state: 'open', page: 1, per_page: 1,
+            });
             const listTimeline = issue_number => (async function* () {
               for await (const response of client.paginate.iterator(client.rest.issues.listEventsForTimeline, {
                 ...context.repo, issue_number, per_page: 100,
@@ -102,6 +106,7 @@ jobs:
               getWorkflow: () => readPublic('workflows/pr-00-gate.yml'),
               loadPull,
               listPulls,
+              listOpenPullsByHead,
               listTimeline,
               manual: { number: process.env.PR_NUMBER, head: process.env.EXPECTED_HEAD },
             });
