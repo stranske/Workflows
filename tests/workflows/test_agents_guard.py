@@ -852,10 +852,15 @@ try {
 @skip_if_no_node
 def test_same_head_routing_label_attribution_and_controls():
     guard_path = ".github/scripts/agents-guard-readonly-eval.js"
-    # Shared agents-guard.js remains byte-identical to its consumer template during the Workflows-only trial.
-    assert (REPO_ROOT / ".github/scripts/agents-guard.js").read_bytes() == (
-        REPO_ROOT / "templates/consumer-repo/.github/scripts/agents-guard.js"
-    ).read_bytes()
+    shared_guard = REPO_ROOT / ".github/scripts/agents-guard.js"
+    template_guard = REPO_ROOT / "templates/consumer-repo/.github/scripts/agents-guard.js"
+    main_guard = subprocess.check_output(
+        ["git", "show", "origin/main:.github/scripts/agents-guard.js"],
+        cwd=REPO_ROOT,
+    )
+    shared_bytes = shared_guard.read_bytes()
+    assert shared_bytes == template_guard.read_bytes()
+    assert shared_bytes == main_guard
     registry_text = (REPO_ROOT / ".github/agents/registry.yml").read_text(encoding="utf-8")
     head_sha = "92590e3ea1d01c48c24b4f79cd2bf62304db44fe"
     base_sha = "3124550aefb1e4bcefc0c9df03c5c78cfd8ba697"

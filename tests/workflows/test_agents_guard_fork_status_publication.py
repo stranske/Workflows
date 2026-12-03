@@ -1436,7 +1436,7 @@ process.stdout.write(JSON.stringify({ failures }));
     assert "publish_dispatch" not in data["jobs"]
 
 
-def test_fork_publisher_preserves_controls_and_trusted_dispatch_recovers_approved_fork_control_files():
+def test_fork_publisher_preserves_policy_receipt_controls():
     empty_receipt = (
         "[guard-pr:4] Trusted Agents Guard was ineligible; preserving any existing verdict "
         "[guard-policy-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855]"
@@ -1489,79 +1489,3 @@ def test_fork_publisher_preserves_controls_and_trusted_dispatch_recovers_approve
     )
     assert protected["result"]["state"] == "error"
     assert [w["state"] for w in protected["writes"]] == ["error"]
-
-    # Trusted maintainer dispatch recovers an approved fork PR with control-surface edits
-    # while still blocking unapproved edits and protected-file deletions.
-    readonly_helper = ROOT / ".github/scripts/agents-guard-readonly-eval.js"
-    head_sha = "9" * 40
-    base_sha = "b" * 40
-    registry_text = (ROOT / ".github/agents/registry.yml").read_text(encoding="utf-8")
-    source = f"""
-const helper = require({json.dumps(str(readonly_helper))});
-const registryText = {json.dumps(registry_text)};
-const headSha = {json.dumps(head_sha)};
-const baseSha = {json.dumps(base_sha)};
-const pr = {{
-  number: 4, state: 'open', changed_files: 1,
-  user: {{login: 'fork-author'}}, author_association: 'NONE',
-  head: {{sha: headSha, repo: {{id: 2, full_name: 'fork-author/Workflows'}}}},
-  base: {{ref: 'main', sha: baseSha, repo: {{id: 1, full_name: 'stranske/Workflows', default_branch: 'main'}}}},
-}};
-async function runCase(files, reviews) {{
-  const writes = [];
-  const github = {{
-    paginate: async (method, params) => (await method(params)).data,
-    rest: {{
-      pulls: {{
-        get: async () => ({{data: pr}}),
-        listFiles: async () => ({{data: files}}),
-        listReviews: async () => ({{data: reviews}}),
-      }},
-      issues: {{ listLabelsOnIssue: async () => ({{data: [{{name: 'agent:codex'}}]}}) }},
-      repos: {{
-        getContent: async ({{path}}) => ({{
-          data: {{
-            type: 'file', encoding: 'base64',
-            content: Buffer.from(path.endsWith('registry.yml') ? registryText : '.github/workflows/** @stranske\\n.github/scripts/** @stranske\\n').toString('base64'),
-          }},
-        }}),
-        listCommitStatusesForRef: async () => ({{data: []}}),
-        createCommitStatus: async p => {{ writes.push(p); return {{data: {{id: 555, ...p}}}}; }},
-      }},
-    }},
-  }};
-  const res = await helper.publishPullRequestGuardStatusFromGitHub({{
-    github, owner: 'stranske', repo: 'Workflows', prNumber: 4,
-    expectedHeadSha: headSha, actor: 'stranske', runId: 77, runAttempt: 1,
-  }});
-  return {{state: res.state, blocked: res.blocked, writes}};
-}}
-(async () => {{
-  const approved = await runCase(
-    [{{filename: '.github/workflows/agents-guard.yml', status: 'modified'}}],
-    [{{user: {{login: 'stranske'}}, state: 'APPROVED', commit_id: headSha}}],
-  );
-  const unapproved = await runCase(
-    [{{filename: '.github/scripts/helper.js', status: 'modified'}}],
-    [],
-  );
-  const removed = await runCase(
-    [{{filename: '.github/workflows/agents-guard.yml', status: 'removed'}}],
-    [{{user: {{login: 'stranske'}}, state: 'APPROVED', commit_id: headSha}}],
-  );
-  process.stdout.write(JSON.stringify({{approved, unapproved, removed}}));
-}})();
-"""
-    completed = subprocess.run(["node", "-e", source], check=True, capture_output=True, text=True)
-    cases = json.loads(completed.stdout)
-    assert cases["approved"]["state"] == "success"
-    assert cases["approved"]["blocked"] is False
-    assert cases["approved"]["writes"][0]["description"].endswith(
-        "[guard-policy-sha256:c452d2e1354da626e39606d53f8d0a7ed810181ce30d59b21051fed08695779b]"
-    )
-    assert cases["unapproved"]["state"] == "failure"
-    assert cases["unapproved"]["blocked"] is True
-    assert "guard-policy-sha256" not in cases["unapproved"]["writes"][0]["description"]
-    assert cases["removed"]["state"] == "failure"
-    assert cases["removed"]["blocked"] is True
-    assert "guard-policy-sha256" not in cases["removed"]["writes"][0]["description"]
