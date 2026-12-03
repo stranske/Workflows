@@ -65,6 +65,10 @@ jobs:
               workflowRef: process.env.GITHUB_WORKFLOW_REF,
               workflowSha: process.env.GITHUB_WORKFLOW_SHA,
             });
+            if (!result) {
+              core.info('No applicable same-head routing change to reconcile.');
+              return;
+            }
             core.setOutput('evidence', JSON.stringify(result.evidence));
 
   guard:
@@ -898,23 +902,29 @@ jobs:
             if (context.eventName === 'workflow_run') {
               const { evaluateRoutingWakeup } = require('./.github/scripts/agents-guard-routing-wakeup.js');
               const { GUARD_CONTEXT } = require('./.github/scripts/agents-guard-readonly-eval.js');
+              const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
               const expected = JSON.parse(process.env.ROUTING_EVIDENCE || 'null');
               if (!expected || !/^[0-9a-f]{40}$/.test(expected.head) ||
                   expected.head !== context.payload.workflow_run.head_sha) {
                 throw new Error('Missing exact-head routing evidence from the read-only job.');
               }
-              const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {
-                owner, repo, ref: expected.head, per_page: 100,
+              const retry = await createTokenAwareRetry({
+                github, core, env: {}, task: 'agents-guard-routing-publication',
               });
+              const statuses = await retry.paginateWithRetry(
+                retry.github.rest.repos.listCommitStatusesForRef,
+                { owner, repo, ref: expected.head, per_page: 100 },
+              );
               const previous = statuses.find((status) => status.context === GUARD_CONTEXT);
-              const { assessment, evidence } = await evaluateRoutingWakeup({
+              const refreshed = await evaluateRoutingWakeup({
                 github, context, core,
                 workflowRef: process.env.GITHUB_WORKFLOW_REF,
                 workflowSha: process.env.GITHUB_WORKFLOW_SHA,
               });
-              if (JSON.stringify(evidence) !== JSON.stringify(expected)) {
+              if (!refreshed || JSON.stringify(refreshed.evidence) !== JSON.stringify(expected)) {
                 throw new Error('Routing evidence changed after read-only verification; status withheld.');
               }
+              const { assessment, evidence } = refreshed;
 
               const currentReceipt = previous?.description?.startsWith(`[guard-pr:${evidence.pr}] `) &&
                 previous.description.endsWith(` [guard-policy-sha256:${evidence.policyFingerprint}]`);
@@ -923,13 +933,20 @@ jobs:
                 return;
               }
               const state = assessment.eligible ? assessment.state : 'failure';
+              if (state === 'success' && previous?.state === 'success' && currentReceipt &&
+                  previous.creator?.login === 'github-actions[bot]' &&
+                  Number.isSafeInteger(previous.id) && previous.id > 0 &&
+                  Date.parse(previous.created_at) > Date.parse(evidence.change.createdAt)) {
+                core.info(`Current exact-head policy already has status ${previous.id}; duplicate skipped.`);
+                return;
+              }
               const description = assessment.eligible
                 ? assessment.description
                 : `[guard-pr:${evidence.pr}] Health 45 Agents Guard policy changed; fresh evaluation required.`;
-              const response = await createGuardStatus(github, {
+              const response = await retry.withRetry((client) => createGuardStatus(client, {
                 owner, repo, sha: evidence.head, state, context: GUARD_CONTEXT,
                 description, target_url: process.env.TARGET_URL,
-              });
+              }), { maxRetries: 0 });
               core.info('AGENTS_GUARD_TRUSTED_ROUTING_PUBLICATION=' + JSON.stringify({
                 ...evidence, state, statusId: response.data.id,
                 workflowRef: process.env.GITHUB_WORKFLOW_REF,

@@ -105,7 +105,7 @@ test('rejects unrelated, rerun, and feature-ref wakeups', async () => {
   for (const fields of [{ path: '.github/workflows/pr-00-gate.yml' }, { run_attempt: 2 }, { event: 'workflow_run' }]) {
     await assert.rejects(
       evaluateRoutingWakeup(fixture({ updateRun: (run) => Object.assign(run, fields) })),
-      /not bound to one current/,
+      /does not match the installed Keepalive workflow/,
     );
   }
   const subject = fixture();
@@ -124,7 +124,7 @@ test('rejects a changed head, actor or later routing-label event before publicat
     const subject = fixture({ updateTimeline: (pull, reads) => {
       if (reads === 2) update(pull);
     } });
-    await assert.rejects(evaluateRoutingWakeup(subject), /cannot be bound/);
+    await assert.rejects(evaluateRoutingWakeup(subject), /evidence changed before Guard publication/);
   }
 });
 
@@ -133,4 +133,32 @@ test('rejects a policy label that changes after the REST assessment', async () =
     if (reads === 2) pull.labels.nodes.push({ name: 'agents:allow-change' });
   } });
   await assert.rejects(evaluateRoutingWakeup(subject), /evidence changed before Guard publication/);
+});
+
+const syncEvent = {
+  ...labelEvent,
+  id: 'sync-event',
+  createdAt: '2026-11-27T01:45:27Z',
+  label: { name: 'sync:delivery-ready' },
+};
+
+test('cleanly skips a native non-routing-only wakeup and a fork', async () => {
+  const onlySync = fixture({ updateTimeline: (pull) => {
+    pull.timelineItems.nodes[1] = syncEvent;
+  } });
+  assert.equal(await evaluateRoutingWakeup(onlySync), null);
+
+  const fork = fixture({ updateRun: (run) => {
+    run.head_repository = { id: 42, full_name: 'someone/Workflows' };
+    run.pull_requests = [];
+  } });
+  assert.equal(await evaluateRoutingWakeup(fork), null);
+});
+
+test('rapid routing and sync labels can reconcile the real current same-head event', async () => {
+  const subject = fixture({ updateTimeline: (pull) => pull.timelineItems.nodes.push(syncEvent) });
+  const { assessment, evidence } = await evaluateRoutingWakeup(subject);
+  assert.equal(assessment.state, 'success');
+  assert.equal(evidence.change.id, labelEvent.id);
+  assert.equal(evidence.head, head);
 });

@@ -1057,7 +1057,8 @@ def test_default_routing_wakeup_uses_the_existing_exact_head_publisher():
     )
     harness = r"""
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-const evidence = { pr: 5304, head: 'a'.repeat(40), policyFingerprint: 'b'.repeat(64) };
+const evidence = { pr: 5304, head: 'a'.repeat(40), policyFingerprint: 'b'.repeat(64),
+  change: { createdAt: '2026-11-27T01:45:26Z' } };
 const expected = JSON.stringify(evidence);
 process.env.ROUTING_EVIDENCE = expected;
 process.env.TARGET_URL = 'https://github.com/stranske/Workflows/actions/runs/42';
@@ -1074,6 +1075,7 @@ const github = {
 const constants = { GUARD_CONTEXT: 'Health 45 Agents Guard / guard' };
 const modules = (name) => {
   if (name.endsWith('agents-guard-readonly-eval.js')) return constants;
+  if (name.endsWith('github-api-with-retry.js')) return require(name);
   return { evaluateRoutingWakeup: async () => ({
     evidence: input.stale ? { ...evidence, policyFingerprint: 'c'.repeat(64) } : evidence,
     assessment: { eligible: input.eligible, blocked: false, state: 'success',
@@ -1093,8 +1095,18 @@ const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
     context = "Health 45 Agents Guard / guard"
+    valid = {
+        "id": 60342666692,
+        "creator": {"login": "github-actions[bot]"},
+        "context": context,
+        "state": "success",
+        "description": "[guard-pr:5304] Policy passed. [guard-policy-sha256:" + "b" * 64 + "]",
+        "created_at": "2026-11-27T01:45:30Z",
+    }
     for eligible, stale, previous, outcome in (
         (True, False, [], "success"),
+        (True, False, [valid], None),
+        (True, False, [{**valid, "created_at": "2026-11-27T01:45:25Z"}], "success"),
         (True, True, [], None),
         (False, False, [], None),
         (False, False, [{"context": context, "state": "success", "description": "old"}], "failure"),

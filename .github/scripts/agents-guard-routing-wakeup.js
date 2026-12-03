@@ -8,6 +8,8 @@ const {
   policyLabelNames,
 } = require('./agents-guard-readonly-eval.js');
 
+const { createTokenAwareRetry } = require('./github-api-with-retry.js');
+
 const WAKEUP_WORKFLOW = '.github/workflows/agents-keepalive-loop.yml';
 const GUARD_WORKFLOW = '.github/workflows/agents-guard.yml';
 const TIMELINE_QUERY = `
@@ -41,6 +43,9 @@ const TIMELINE_QUERY = `
 
 function latestRoutingChange({ pull, routingLabels, head, base, number, actorId, createdAt }) {
   const timeline = pull?.timelineItems?.nodes;
+  if (pull?.number === number && ['CLOSED', 'MERGED'].includes(pull.state)) {
+    return null;
+  }
   if (pull?.number !== number || pull?.state !== 'OPEN' ||
       pull?.headRefOid !== head || pull?.baseRefOid !== base || !Array.isArray(timeline)) {
     throw new Error('Native PR timeline does not match the evaluated head and base.');
@@ -67,11 +72,16 @@ function latestRoutingChange({ pull, routingLabels, head, base, number, actorId,
     }
   }
 
-  if (precedingHead !== head || !change?.id || change.actorId !== actorId ||
-      !(Date.parse(change.createdAt) <= Date.parse(createdAt))) {
-    throw new Error('The native routing-label event cannot be bound to the wakeup actor and unchanged head.');
+  if (!change) return null;
+  if (precedingHead !== head || !change.id || !Number.isSafeInteger(change.actorId) ||
+      !Number.isFinite(Date.parse(change.createdAt)) || !Number.isFinite(Date.parse(createdAt))) {
+    throw new Error('The native routing-label event cannot be bound to the unchanged head.');
   }
-  return change;
+  // The producer is a wakeup. Reconcile a real current change without attributing
+  // its action to a run whose native metadata does not identify the triggering label.
+  return change.actorId === actorId && Date.parse(change.createdAt) <= Date.parse(createdAt)
+    ? change
+    : null;
 }
 
 async function evaluateRoutingWakeup({ github, context, core, workflowRef, workflowSha }) {
@@ -89,9 +99,13 @@ async function evaluateRoutingWakeup({ github, context, core, workflowRef, workf
   if (!Number.isSafeInteger(wakeup?.id) || wakeup.id <= 0) {
     throw new Error('Native wakeup run ID is missing.');
   }
+  const retry = await createTokenAwareRetry({
+    github, core, env: {}, task: 'agents-guard-routing-wakeup',
+  });
   const [{ data: run }, { data: workflow }] = await Promise.all([
-    github.rest.actions.getWorkflowRun({ owner, repo, run_id: wakeup.id }),
-    github.rest.actions.getWorkflow({ owner, repo, workflow_id: 'agents-keepalive-loop.yml' }),
+    retry.withRetry((client) => client.rest.actions.getWorkflowRun({ owner, repo, run_id: wakeup.id })),
+    retry.withRetry((client) =>
+      client.rest.actions.getWorkflow({ owner, repo, workflow_id: 'agents-keepalive-loop.yml' })),
   ]);
   const actor = run.actor;
   const subject = run.pull_requests?.length === 1 ? run.pull_requests[0] : null;
@@ -101,7 +115,15 @@ async function evaluateRoutingWakeup({ github, context, core, workflowRef, workf
   if (run.id !== wakeup.id || run.workflow_id !== workflow.id || workflow.path !== WAKEUP_WORKFLOW ||
       run.path !== WAKEUP_WORKFLOW || run.status !== 'completed' || run.event !== 'pull_request' ||
       run.run_attempt !== 1 || run.run_attempt !== wakeup.run_attempt || run.head_sha !== wakeup.head_sha ||
-      run.repository?.id !== repository.id || run.head_repository?.id !== repository.id ||
+      run.repository?.id !== repository.id) {
+    throw new Error('Native wakeup does not match the installed Keepalive workflow and attempt.');
+  }
+  const headRepositoryId = run.head_repository?.id;
+  if (Number.isSafeInteger(headRepositoryId) && headRepositoryId > 0 &&
+      headRepositoryId !== repository.id) {
+    return null;
+  }
+  if (headRepositoryId !== repository.id ||
       subject?.base?.repo?.id !== repository.id || subject?.head?.repo?.id !== repository.id ||
       subject.head.sha !== head || subject.head.ref !== run.head_branch ||
       subject.base.ref !== repository.default_branch || !/^[0-9a-f]{40}$/.test(base || '') ||
@@ -111,22 +133,34 @@ async function evaluateRoutingWakeup({ github, context, core, workflowRef, workf
   }
 
   const readTimeline = async () => {
-    const response = await github.graphql(TIMELINE_QUERY, { owner, repo, number });
+    const response = await retry.withRetry(
+      (client) => client.graphql(TIMELINE_QUERY, { owner, repo, number }),
+    );
     return response.repository?.pullRequest;
   };
   const before = await readTimeline();
+  if (before?.number === number && ['CLOSED', 'MERGED'].includes(before.state)) {
+    return null;
+  }
+  const { data: registry } = await retry.withRetry((client) => client.rest.repos.getContent({
+    owner, repo, path: '.github/agents/registry.yml', ref: base,
+  }));
+  if (registry?.type !== 'file' || registry.encoding !== 'base64') {
+    throw new Error('Trusted base registry is unavailable for the routing wakeup.');
+  }
+  const routingLabels = routingLabelsFromRegistry(Buffer.from(registry.content, 'base64').toString('utf8'));
+  const input = { routingLabels, head, base, number, actorId: actor.id, createdAt: run.created_at };
+  const change = latestRoutingChange({ ...input, pull: before });
+  if (!change) return null;
   const assessment = await evaluatePullRequestFromGitHub({
     github, core, owner, repo, prNumber: number,
     expectedHeadSha: head, expectedBaseSha: base,
     expectedDefaultBranch: repository.default_branch, requireDefaultBase: true,
     actor: actor.login, requireActor: true,
   });
-  const routingLabels = routingLabelsFromRegistry(assessment._registryText);
-  const input = { routingLabels, head, base, number, actorId: actor.id, createdAt: run.created_at };
-  const change = latestRoutingChange({ ...input, pull: before });
   const after = await readTimeline();
   const finalChange = latestRoutingChange({ ...input, pull: after });
-  if (change.id !== finalChange.id || after.labels?.pageInfo?.hasNextPage !== false ||
+  if (change.id !== finalChange?.id || after.labels?.pageInfo?.hasNextPage !== false ||
       policyFingerprint(policyLabelNames(after.labels.nodes, routingLabels)) !==
         assessment.policyFingerprint ||
       assessment.policyLabels.includes(change.label) !== (change.type === 'LabeledEvent')) {

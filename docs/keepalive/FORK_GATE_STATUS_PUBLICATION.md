@@ -62,10 +62,13 @@ Workflows #5665 proposes a read-only manual trial. After the reviewed workflow i
 
 The Workflows source follow-on uses the native completion of an ordinary
 `Agents Keepalive Loop` label run as a wakeup for its existing Health 45 status
-writer. The Guard verifies run and PR identity plus the real same-head routing
-label change from GitHub records. It evaluates on its immutable default-branch
-revision, rechecks policy before publication, and records the exact returned
-status ID. The Guard reads neither Keepalive outputs nor code from the PR.
+writer. It verifies the native run and PR identity, then independently
+reconciles the latest real routing-label change on that unchanged head. The
+wakeup may come from unrelated label activity. The Guard evaluates on its
+immutable default-branch revision, rechecks current policy before publication,
+and skips a duplicate when the exact head already has the same fresh verdict.
+A new publication records the returned status ID. Keepalive outputs and PR
+code play no part in the verdict.
 Fork and consumer publication keep their established routes.
 
 
