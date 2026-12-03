@@ -2,6 +2,13 @@ name: Reusable 19 Dependency Repair Contract
 
 on:
   workflow_call:
+    inputs:
+      pr_number:
+        type: string
+        default: ''
+      expected_head:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -14,6 +21,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Resolve selected source pull request
+        if: inputs.pr_number == '' && inputs.expected_head == ''
         id: source
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
@@ -33,6 +41,7 @@ jobs:
             core.setOutput('source_pr', String(sourcePr));
 
       - name: Checkout pull request repository without executing it
+        if: inputs.pr_number == '' && inputs.expected_head == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -40,30 +49,59 @@ jobs:
           path: subject
           persist-credentials: true
 
+      - name: Resolve the reusable workflow revision
+        id: contract_revision
+        env:
+          # The pinned workflow linter predates the job's workflow_sha field.
+          JOB_METADATA: ${{ toJSON(job) }}
+        run: |
+          set -euo pipefail
+          if ! sha=$(jq -er '.workflow_sha | strings | select(test("^[0-9a-f]{40}$"))' <<< "$JOB_METADATA"); then
+            echo "::error::GitHub did not supply a full commit SHA for the reusable workflow."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Checkout trusted contract implementation
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stranske/Workflows
-          ref: main
+          ref: ${{ steps.contract_revision.outputs.sha }}
           sparse-checkout: |
             .github/scripts/dependency-repair-contract.js
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
             .github/scripts/token_load_balancer.js
+            .github/scripts/dependency-repair-pr-route.js
           sparse-checkout-cone-mode: false
           path: contract-source
           persist-credentials: false
+
+      - name: Verify trusted contract revision
+        working-directory: contract-source
+        env:
+          EXPECTED_SHA: ${{ steps.contract_revision.outputs.sha }}
+        run: |
+          set -euo pipefail
+          actual_sha=$(git rev-parse HEAD)
+          if [[ "$actual_sha" != "$EXPECTED_SHA" ]]; then
+            echo "::error::The contract checkout does not match the reusable workflow revision."
+            exit 1
+          fi
+          echo "Trusted contract revision: $actual_sha"
 
       - name: Fetch source pull request history
         working-directory: subject
         env:
           SOURCE_PR: ${{ steps.source.outputs.source_pr }}
+        if: inputs.pr_number == '' && inputs.expected_head == ''
         run: |
           set -euo pipefail
           git fetch --no-tags origin \
             "+refs/pull/${SOURCE_PR}/head:refs/remotes/pull/${SOURCE_PR}"
 
       - name: Validate dependency repair provenance
+        if: inputs.pr_number == '' && inputs.expected_head == ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
@@ -92,3 +130,16 @@ jobs:
               withRetry: retry.withRetry,
               paginateWithRetry: retry.paginateWithRetry,
             });
+
+      - name: Evaluate exact PR head from trusted default-branch code
+        if: inputs.pr_number != '' || inputs.expected_head != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        with:
+          script: |
+            const { runExactDependencyContract } = require(
+              './contract-source/.github/scripts/dependency-repair-pr-route.js'
+            );
+            await runExactDependencyContract({ context, github, core });
