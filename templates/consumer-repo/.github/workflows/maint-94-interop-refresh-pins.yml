@@ -94,15 +94,39 @@ jobs:
           fi
           export PR_NUMBER="$pr_number"
           head_sha="$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)"
-          author_login="$(gh pr view "$PR_NUMBER" --json commits --jq '.commits[-1].authors[0].login // empty')"
-          case "$author_login" in
-            *"[bot]"*|*"-app["*|github-actions[bot])
-              ;;
-            *)
-              echo "Refusing to merge: head author is not an automation app ($author_login)." >>"$GITHUB_STEP_SUMMARY"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch origin "$REFRESH_BRANCH"
+          branch_tip="$(git rev-parse "refs/remotes/origin/$REFRESH_BRANCH")"
+          if [ "$branch_tip" != "$head_sha" ]; then
+            echo "Refusing to merge: refresh branch tip does not match pull request head." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          pr_body="$(gh pr view "$PR_NUMBER" --json body --jq -r .body)"
+          marker="maint-94-publication:v1 head=${head_sha}"
+          if ! grep -qF "$marker" <<<"$pr_body"; then
+            echo "Refusing to merge: missing Maint 94 publication marker for head ${head_sha}." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! git cat-file -e "$head_sha^{commit}" 2>/dev/null; then
+            git fetch origin "$head_sha" 2>/dev/null || true
+          fi
+          commit_subject="$(git log -1 --format=%s "$head_sha" 2>/dev/null || true)"
+          if [ "$commit_subject" != "chore: refresh interop upstream pin copies from main" ]; then
+            echo "Refusing to merge: head commit is not a Maint 94 publication." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bad_paths="$(git diff-tree --no-commit-id --name-only -r "$head_sha" | grep -v '^tests/fixtures/upstream/' || true)"
+          if [ -n "$bad_paths" ]; then
+            echo "Refusing to merge: head commit touches paths outside tests/fixtures/upstream." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          pr_is_draft="$(gh pr view "$PR_NUMBER" --json isDraft --jq .isDraft)"
+          if [ "$pr_is_draft" = "true" ]; then
+            if ! gh pr ready "$PR_NUMBER"; then
+              echo "waiting #${PR_NUMBER}: could not recover draft pull request" >>"$GITHUB_STEP_SUMMARY"
               exit 0
-              ;;
-          esac
+            fi
+          fi
           if ! checks_json="$(gh pr checks "$PR_NUMBER" --required --json name,bucket 2>/dev/null)"; then
             echo "waiting #${PR_NUMBER}: required checks query failed" >>"$GITHUB_STEP_SUMMARY"
             exit 0
@@ -295,8 +319,9 @@ jobs:
           else
             git push --force-with-lease origin "HEAD:${REFRESH_BRANCH}"
           fi
+          published_sha="$(git rev-parse HEAD)"
           body_file="$(mktemp)"
-          REFRESH_LOG="$refresh_log" python3 - <<'PY' >"$body_file"
+          REFRESH_LOG="$refresh_log" PUBLISHED_SHA="$published_sha" python3 - <<'PY' >"$body_file"
           import json
           import os
           from pathlib import Path
@@ -317,6 +342,14 @@ jobs:
               lines.append(f"- {entry['name']}: {entry['old_commit']} -> {entry['main_sha']}")
           if refresh_log.strip():
               lines.extend(["", "### Refresh script output", "", "```", refresh_log.strip(), "```"])
+          published_sha = os.environ.get("PUBLISHED_SHA", "").strip()
+          if published_sha:
+              lines.extend(
+                  [
+                      "",
+                      f"<!-- maint-94-publication:v1 head={published_sha} -->",
+                  ]
+              )
           print("\n".join(lines))
           PY
           existing="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number // empty')"

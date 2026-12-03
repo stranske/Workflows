@@ -280,6 +280,15 @@ def test_three_outcomes_print_differently_refresh_failure(tmp_path: Path) -> Non
     assert "pr\ncreate" not in gh_log
 
 
+def test_workflow_merge_binds_publication_not_commit_author() -> None:
+    merge_run = _step_run("merge a green refresh")
+    assert "authors[0].login" not in merge_run
+    assert "maint-94-publication:v1" in merge_run
+    result_run = _step_run("result")
+    assert "maint-94-publication:v1" in result_run
+    assert "PUBLISHED_SHA" in result_run
+
+
 def test_workflow_is_pinned_and_limited_to_readers() -> None:
     external_uses = [
         step["uses"]
