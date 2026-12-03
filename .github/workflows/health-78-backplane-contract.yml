@@ -136,9 +136,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -o pipefail
+          set +e
           python scripts/interop_status.py --text | tee artifacts/backplane-contract/interop-status.txt
+          interop_rc=${PIPESTATUS[0]}
           cat artifacts/backplane-contract/interop-status.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "$interop_rc"
 
       - name: Publish freshness tracker
         id: publish-freshness-tracker
