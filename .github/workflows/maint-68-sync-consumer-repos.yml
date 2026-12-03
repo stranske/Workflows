@@ -86,6 +86,57 @@ on:
         type: string
         required: false
 
+  workflow_call:
+    inputs:
+      native_lms_locator:
+        type: string
+        required: true
+      native_lms_archive:
+        type: string
+        required: true
+      native_lms_guide_digest:
+        type: string
+        required: true
+      native_lms_receiver_base:
+        type: string
+        required: true
+      repos:
+        type: string
+        default: stranske/learning-management-system
+      phase:
+        type: string
+        default: promote
+      delivery_scope:
+        type: string
+        default: source-delta
+      scope_base_sha:
+        type: string
+        default: 70859ce7b5706fa8dbcabda77dfecb18a0d89e38
+      scope_head_sha:
+        type: string
+        default: a38a0cadea7801fd9aec74e76268f8b0140ed208
+      expected_plan_id:
+        type: string
+        default: sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1
+      cleanup_branches:
+        type: boolean
+        default: false
+      canary_evidence_json:
+        type: string
+        required: true
+      prior_campaign_no_change_evidence_json:
+        type: string
+        required: true
+    secrets:
+      OWNER_PR_PAT:
+        required: false
+      SERVICE_BOT_PAT:
+        required: false
+      WORKFLOWS_APP_ID:
+        required: true
+      WORKFLOWS_APP_PRIVATE_KEY:
+        required: true
+
 permissions:
   contents: read
 
@@ -118,7 +169,7 @@ env:
 concurrency:
   # The receipt-only preview has no writer jobs and must not displace a
   # queued delivery. All ordinary modes retain the exact shared group.
-  group: ${{ inputs.native_scope_run_id && format('consumer-sync-receipt-{0}', github.run_id) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
+  group: ${{ inputs.native_lms_locator && format('consumer-sync-native-lms-callee-{0}', github.run_id) || inputs.native_scope_run_id && format('consumer-sync-receipt-{0}', github.run_id) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
   cancel-in-progress: false
 
 jobs:
@@ -186,12 +237,48 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  verify-native-lms:
+    if: inputs.native_lms_locator != '' && inputs.native_scope_run_id == ''
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Requalify after acquiring the stable writer group
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR46_LOCATOR: ${{ inputs.native_lms_locator }}
+          PR46_ARCHIVE_SHA: ${{ inputs.native_lms_archive }}
+          PR46_GUIDE_DIGEST: ${{ inputs.native_lms_guide_digest }}
+          PR46_RECEIVER_BASE: ${{ inputs.native_lms_receiver_base }}
+          PR46_CANARY_EVIDENCE: ${{ inputs.canary_evidence_json }}
+          PR46_PRIOR_EVIDENCE: ${{ inputs.prior_campaign_no_change_evidence_json }}
+          PR46_REPOS: ${{ inputs.repos }}
+          PR46_PLAN: ${{ inputs.expected_plan_id }}
+          PR46_SCOPE: ${{ inputs.delivery_scope }}
+          PR46_BASE: ${{ inputs.scope_base_sha }}
+          PR46_SOURCE: ${{ inputs.scope_head_sha }}
+          PR46_PHASE: ${{ inputs.phase }}
+          PR46_CLEANUP: ${{ inputs.cleanup_branches }}
+        with:
+          script: |
+            const { runWorkflow } = require('./.github/scripts/consumer_sync/pr46_lms_native_handoff');
+            await runWorkflow({ github, context, core, mode: 'stage' });
+
   # ============================================================================
   # PREPARE: Load manifest and build repo matrix
   # ============================================================================
   prepare:
     name: Prepare sync from manifest
-    if: inputs.native_scope_run_id == ''
+    needs: verify-native-lms
+    if: >-
+      !cancelled() && inputs.native_scope_run_id == '' &&
+      (inputs.native_lms_locator == '' || needs.verify-native-lms.result == 'success')
     runs-on: ubuntu-latest
     outputs:
       refresh_allowed: ${{ steps.refresh.outputs.allowed }}
@@ -447,6 +534,12 @@ jobs:
                 || process.env.EXPECTED_PLAN_ID !== process.env.PLAN_ID)) {
               throw new Error('Requested immutable recovery plan differs from the actual compiled plan');
             }
+            if (process.env.PLAN_ID === 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1') {
+              // This immutable copy projects no effects to any canary. Produce a
+              // fresh native receipt without starting a consumer or continuation.
+              core.setOutput('allowed', 'false');
+              return;
+            }
             const { preserveFrozenCanaryRefresh, readCanaryRefreshState, reportCanaryRefreshDiagnostics } = require('./.delivery-tools/.github/scripts/consumer_sync/maint71_merge_sync_prs');
             const { createTokenAwareRetry } = require('./.delivery-tools/.github/scripts/github-api-with-retry');
             const { withRetry } = await createTokenAwareRetry({
@@ -503,6 +596,8 @@ jobs:
           REQUESTED_PHASE: ${{ inputs.phase || 'canary' }}
           REPOS_INPUT: ${{ inputs.repos }}
           TEMPLATE_HASH: ${{ steps.manifest.outputs.template_hash }}
+          NATIVE_LMS_LOCATOR: ${{ inputs.native_lms_locator }}
+          COMPILED_PLAN_ID: ${{ steps.manifest.outputs.plan_id }}
         run: |
           if [ -n "$REPOS_INPUT" ]; then
             repos="$REPOS_INPUT"
@@ -514,6 +609,11 @@ jobs:
           # a later explicit run with Maint 71's plan-bound evidence; no workflow waits
           # for cross-repo CI inside this run.
           phase="$REQUESTED_PHASE"
+          if [ "$phase" = promote ] && [ "$COMPILED_PLAN_ID" = sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1 ] &&
+            [ -z "$NATIVE_LMS_LOCATOR" ]; then
+            echo "input_refusal=pr46_native_handoff_required" >> "$GITHUB_OUTPUT"
+            exit 2
+          fi
           selected_repos_args=()
           if [ -n "$REPOS_INPUT" ]; then
             selected_repos_args=(--selected-repos "$repos")
@@ -727,6 +827,8 @@ jobs:
 
       - name: Record exact consumer base
         id: consumer_base
+        env:
+          PR46_EXPECTED_BASE: ${{ inputs.native_lms_receiver_base }}
         run: |
           set -euo pipefail
           consumer_head_sha=$(git -C consumer rev-parse HEAD)
@@ -734,6 +836,10 @@ jobs:
             echo "::error::Unable to resolve the consumer base commit"
             exit 1
           }
+          if [ -n "$PR46_EXPECTED_BASE" ] && [ "$consumer_head_sha" != "$PR46_EXPECTED_BASE" ]; then
+            echo "::error::Native LMS delivery default HEAD changed before staging."
+            exit 1
+          fi
           echo "sha=$consumer_head_sha" >> "$GITHUB_OUTPUT"
 
       - name: Download manifest
@@ -1334,6 +1440,10 @@ jobs:
           SYNC_BRANCH: ${{ needs.prepare.outputs.sync_branch }}
           FORCE: ${{ inputs.force || false }}
           CHANGES_COUNT: ${{ steps.sync.outputs.changes_count || '0' }}
+          PR46_EXPECTED_BASE: ${{ inputs.native_lms_receiver_base }}
+          PR46_ARCHIVE_SHA: ${{ inputs.native_lms_archive }}
+          PR46_GUIDE_DIGEST: ${{ inputs.native_lms_guide_digest }}
+          PR46_LOCATOR: ${{ inputs.native_lms_locator }}
         run: |
           cd consumer
           if [ ! -f "../sync_targets.txt" ] || [ ! -r "../sync_targets.txt" ]; then
@@ -1415,6 +1525,15 @@ jobs:
             | jq -r --arg branch "$branch_name" \
               '.[] | select(.headRefName == $branch and .isCrossRepository == false) | .number' \
             | head -n 1 || echo "")
+          if [ -n "$PR46_EXPECTED_BASE" ]; then
+            [ "$branch_name" = sync/workflows-delivery ] || exit 1
+            current_pr=$(gh pr list --head "$branch_name" --json number) || exit 1
+            current_ref=$(git ls-remote origin "refs/heads/$branch_name") || exit 1
+            if [ "$(jq -r 'length' <<<"$current_pr")" != 0 ] || [ -n "$current_ref" ]; then
+              echo "::error::Native LMS delivery slot became occupied."
+              exit 1
+            fi
+          fi
           existing_head=""
           existing_base=""
           existing_tree=""
@@ -1531,9 +1650,14 @@ jobs:
             echo "Existing PR #$existing_pr refreshable=${existing_refreshable} reason=${existing_refresh_reason}"
           fi
 
+
           # Remote branch exists but no PR was found
           # (likely from a failed previous run) - deleting and recreating
           if [ -z "$existing_pr" ] && git ls-remote --exit-code origin "refs/heads/$branch_name" >/dev/null 2>&1; then
+              if [ -n "$PR46_EXPECTED_BASE" ]; then
+                echo "::error::A native LMS delivery ref appeared before signing."
+                exit 1
+              fi
               echo "Remote branch $branch_name exists but no PR was found."
               echo "Deleting and recreating branch from previous failed run."
             # Delete the remote branch so we can push fresh
@@ -1552,6 +1676,14 @@ jobs:
 
           # Create the current-generation branch from the current consumer base.
           base_sha=$(git rev-parse HEAD)
+          if [ -n "$PR46_EXPECTED_BASE" ]; then
+            native_remote_head=$(git ls-remote origin HEAD) || exit 1
+            if [ "$base_sha" != "$PR46_EXPECTED_BASE" ] ||
+              [ "$(cut -f1 <<<"$native_remote_head")" != "$PR46_EXPECTED_BASE" ]; then
+              echo "::error::Native LMS delivery default HEAD changed immediately before signing."
+              exit 1
+            fi
+          fi
           if [ -n "$existing_pr" ]; then
             # A stable PR may contain a branch-update merge or another commit.
             # Its immediate parent is not necessarily the base of its full
@@ -1585,6 +1717,11 @@ jobs:
             # The manifest target list includes files skipped for this consumer.
             # Only staged paths will survive when the stable branch is rebuilt.
             git diff --cached --name-only > ../staged_sync_targets.txt
+            if [ -n "$PR46_EXPECTED_BASE" ] &&
+              [ "$(cat ../staged_sync_targets.txt)" != .github/workflows/pr-46-dependency-repair-contract.yml ]; then
+              echo "::error::Native LMS delivery must stage exactly the PR 46 workflow."
+              exit 1
+            fi
             python3 ../workflows/scripts/guard_stable_plan_rotation.py \
               --repo . \
               --old-base "$existing_base" \
@@ -1726,6 +1863,10 @@ jobs:
           Source commit: $PLAN_SOURCE_COMMIT
           $promotion_evidence_line
           COMMIT_MESSAGE
+            if [ -n "$PR46_EXPECTED_BASE" ]; then
+              printf 'Native LMS producer run: %s\nNative LMS producer attempt: %s\nNative LMS source receipt run: %s\nNative LMS archive SHA256: %s\nNative LMS guide ownership SHA256: %s\n' \
+                "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${PR46_LOCATOR%% *}" "$PR46_ARCHIVE_SHA" "$PR46_GUIDE_DIGEST" >> "$commit_message_file"
+            fi
 
             GH_TOKEN="$SIGNED_COMMIT_TOKEN" node \
               ../workflows/.github/scripts/create_signed_sync_commit.js \
@@ -2018,7 +2159,9 @@ jobs:
     name: Generate summary
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
-    if: always() && inputs.native_scope_run_id == ''
+    if: >-
+      always() && inputs.native_scope_run_id == '' &&
+      (inputs.native_lms_locator == '' || needs.prepare.result == 'success')
     permissions:
       actions: read
       checks: write
@@ -2249,6 +2392,7 @@ jobs:
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
           CANARY_EVIDENCE_JSON: ${{ inputs.canary_evidence_json || '' }}
           PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ inputs.prior_campaign_no_change_evidence_json || '' }}
+          NATIVE_LMS_LOCATOR: ${{ inputs.native_lms_locator }}
           REFRESH_MATRIX: ${{ needs.prepare.outputs.repos }}
         run: |
           node <<'NODE'
@@ -2274,6 +2418,14 @@ jobs:
                   fs.readFileSync(path.join(resultsDir, name), 'utf8'),
                 ))
             : [];
+          if (process.env.NATIVE_LMS_LOCATOR) {
+            const [result] = results;
+            if (results.length !== 1 || result?.repo !== 'stranske/learning-management-system') {
+              throw new Error('Native LMS stage did not return one exact receiver result');
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT,
+              `native_lms_staged=${Number.isSafeInteger(result.pr) && result.pr > 0}\n`);
+          }
           const baseline = buildNoChangeCanaryEvidence({
             results,
             expectedCanaries,
@@ -2341,7 +2493,9 @@ jobs:
           NODE
 
       - name: Setup API client
-        if: steps.legacy_hold.outputs.present != 'true'
+        if: >-
+          steps.legacy_hold.outputs.present != 'true' &&
+          (inputs.native_lms_locator == '' || steps.baseline.outputs.native_lms_staged == 'true')
         uses: ./.github/actions/setup-api-client
         with:
           github_token: ${{ github.token }}
@@ -2349,7 +2503,9 @@ jobs:
           service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
 
       - name: Dispatch Maint 71 for the generated lane
-        if: steps.legacy_hold.outputs.present != 'true'
+        if: >-
+          steps.legacy_hold.outputs.present != 'true' &&
+          (inputs.native_lms_locator == '' || steps.baseline.outputs.native_lms_staged == 'true')
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           SYNC_PHASE: ${{ needs.prepare.outputs.phase }}
@@ -2424,7 +2580,9 @@ jobs:
       issues: write
     # A refused dispatch input (needs.prepare.outputs.input_refusal) is
     # reported by report-refusal below and never opens or comments on the alert.
-    if: failure() && inputs.native_scope_run_id == '' && needs.prepare.outputs.input_refusal == ''
+    if: >-
+      failure() && inputs.native_scope_run_id == '' && needs.prepare.outputs.input_refusal == '' &&
+      (inputs.native_lms_locator == '' || needs.prepare.result == 'success')
     steps:
       - name: Checkout
         uses: actions/checkout@v7

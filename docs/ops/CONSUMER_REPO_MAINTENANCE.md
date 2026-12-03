@@ -1629,6 +1629,53 @@ Each normalized copy record adds its resolved `source_tree`, `resolved_source`,
 Directory content hashes are computed from a sorted relative-path/content
 inventory, so identical inputs produce byte-identical JSON.
 
+#### LMS PR 46 native handoff
+
+Once the reviewed dispatcher is installed on Workflows main, use **Maint 68 LMS
+PR 46 Native Handoff** for this pilot. Supply one `receipt` value containing the
+[original Maint 68 run ID](https://github.com/stranske/Workflows/actions/runs/47135140568)
+and the exact compiled plan ID, separated by one space.
+
+```bash
+gh workflow run maint-68-lms-pr46-handoff.yml --repo stranske/Workflows --ref main \
+  -f 'receipt=47135140568 sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1'
+```
+
+The qualification job authenticates the original run and retained receipt,
+including its archive SHA, exact source range, target and registered roster. It
+reads the current default heads of omitted peers and checks the configured
+canaries' required-check publishers on their exact heads. It records matching
+peer evidence without writing to peer repositories. An occupied LMS delivery
+slot or an unverified peer owner or check publisher stops qualification. A
+pending branch or retained receipt alone supplies no delivery authority.
+
+Qualification calls Maint 68's existing signed writer for LMS alone. After it
+acquires the normal writer group, it rechecks qualification, the LMS default
+head and receipt digest before staging exactly
+`.github/workflows/pr-46-dependency-repair-contract.yml`. The normal sync job
+uses its existing repository-scoped Workflows App credential and ready-for-review
+delivery PR. This procedure uses the existing GitHub credentials and requires no
+paid model or review-provider credentials.
+
+Follow the signed LMS PR from the native handoff run and inspect the downstream
+**Merge Sync PRs** campaign. Maint 71 verifies the completed staging attempt,
+GitHub's commit signature, the PR number, head, base, single changed blob and
+receipt provenance. Its prepare pass applies the normal exact-head review,
+required-check and seal rules. Its commit pass requires same-run authorization
+for the prepared LMS head and the current read-only evidence for every omitted
+peer. Check `sync-campaign-commit-authorization.json` in the
+`sync-pr-merge-and-canary-evidence` artifact and the final consumer merge result.
+Read back the merged LMS PR and workflow blob on the receiver's default branch.
+Record the original run and archive digest, staging run and attempt, signed PR
+head, Maint 71 result and final installed blob together.
+
+Confirm a hosted PR 46 verdict on the installed LMS workflow before closing the
+pilot. Retire this handoff after the one delivery is verified, or re-evaluate
+its scope and evidence through normal review if delivery is still pending and
+the source, peer ownership, receiver base or required checks change. The locator
+is bound to this plan. Future deliveries use their own reviewed source and the
+normal Maint 68 and Maint 71 path.
+
 #### Canary-Gated Fan-out
 
 Maint 68 separates a sync plan into `preview`, `canary`, and `promote` phases.

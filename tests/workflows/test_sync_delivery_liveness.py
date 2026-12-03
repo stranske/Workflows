@@ -20,7 +20,9 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
 
     maint68_writer_group = "consumer-sync-stable-pr-writers-${{ github.repository }}"
     assert maint68_group == (
-        "${{ inputs.native_scope_run_id && "
+        "${{ inputs.native_lms_locator && "
+        "format('consumer-sync-native-lms-callee-{0}', github.run_id) || "
+        "inputs.native_scope_run_id && "
         "format('consumer-sync-receipt-{0}', github.run_id) || "
         "format('consumer-sync-stable-pr-writers-{0}', github.repository) }}"
     )
@@ -314,3 +316,37 @@ def test_maint71_provisions_the_shared_manifest_renderer_runtime():
     assert workflow.index("name: Setup delivery renderer Python") < workflow.index(
         "name: Check and merge sync PRs"
     )
+
+
+def test_exact_pr46_handoff_qualifies_before_shared_writer_and_preserves_peers():
+    def workflow(name):
+        return yaml.load(Path(f".github/workflows/{name}.yml").read_text(), Loader=yaml.BaseLoader)
+
+    caller = workflow("maint-68-lms-pr46-handoff")
+    writer = workflow("maint-68-sync-consumer-repos")
+    campaign = workflow("maint-71-merge-sync-prs")["jobs"]
+    assert set(caller["on"]["workflow_dispatch"]["inputs"]) == {"receipt"}
+    assert "native_lms_locator" not in writer["on"]["workflow_dispatch"]["inputs"]
+    proof = caller["jobs"]["qualify"]
+    stage = caller["jobs"]["stage"]
+    assert "concurrency" not in caller and "concurrency" not in proof
+    assert "secrets." not in str(proof)
+    assert stage["needs"] == "qualify" and "needs.qualify.result == 'success'" in stage["if"]
+    assert stage["uses"] == "./.github/workflows/maint-68-sync-consumer-repos.yml"
+    assert stage["concurrency"] == {
+        "group": "consumer-sync-stable-pr-writers-${{ github.repository }}",
+        "cancel-in-progress": "false",
+        "queue": "max",
+    }
+    assert writer["jobs"]["prepare"]["needs"] == "verify-native-lms"
+    assert "needs.verify-native-lms.result == 'success'" in writer["jobs"]["prepare"]["if"]
+    final_read = campaign["verify-native-lms-campaign"]
+    for job in (proof, writer["jobs"]["verify-native-lms"], final_read):
+        assert job["permissions"] == {"actions": "read", "contents": "read"}
+        assert "secrets." not in str(job)
+    final = {step["id"]: step for step in campaign["merge_sync_prs"]["steps"] if "id" in step}
+    for key in ("merge", "campaign_commit"):
+        assert "'stranske/learning-management-system'" in final[key]["env"]["REPOS_INPUT"]
+        assert "needs.verify-native-lms-campaign.result == 'success'" in final[key]["if"]
+    assert "PR46_PEER_ROWS" in final["campaign_authorization"]["run"]
+    assert "recheckCampaignAcceptance" in final["campaign_commit"]["with"]["script"]
