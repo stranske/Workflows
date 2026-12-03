@@ -333,49 +333,61 @@ jobs:
                 core.notice('Retired LMS PR 46 campaign continuation remains closed');
                 continue;
               }
-              const { MARKER, RECEIVER } = require('./.github/scripts/consumer_sync/no_impact_handoff');
-              if (selector === 'campaign' && continuation.repository === RECEIVER && handoff.plan_scope === 'source-delta') {
-                const [owner, repo] = RECEIVER.split('/');
-                const { data: pulls } = await withRetry(client => client.rest.pulls.list({
-                  owner, repo, state: 'open', head: owner + ':sync/workflows-delivery', per_page: 100,
-                }));
-                if (!Array.isArray(pulls) || pulls.length > 1) {
-                  core.warning('LMS delivery ownership is ambiguous');
-                  continue;
-                }
-                if (pulls[0]?.body?.includes(MARKER)) {
+              const { LMS, STABLE, readContinuationOwnership } =
+                require('./.github/scripts/consumer_sync/native_delivery_ownership');
+              const directLms = continuation.repository === LMS &&
+                (continuation.branch === STABLE || ['campaign', 'delivery'].includes(selector));
+              const groupedLms = !directLms && ['campaign', 'delivery'].includes(selector) &&
+                inputs.repos?.split(',').includes(LMS) && handoff.plan_id && handoff.source_commit
+                ? deliveryHandoffs.filter(record => record?.repository === LMS && record.branch === STABLE &&
+                    ['plan_id', 'plan_scope', 'scope_base_sha', 'source_commit'].every(
+                      field => (record[field] || '') === (handoff[field] || ''))) : [];
+              if (groupedLms.length > 1) {
+                core.warning('LMS continuation held because grouped ownership is ambiguous');
+                continue;
+              }
+              const subject = directLms ? continuation : groupedLms[0];
+              if (subject) {
+                const observe = async () => {
+                  try { return await readContinuationOwnership({ withRetry, continuation: subject }); }
+                  catch (_) { return { ownership: 'unreadable' }; }
+                };
+                const { ownership, pull, commit } = await observe();
+                if (ownership !== 'ordinary') {
+                  if (ownership !== 'native' || !directLms || pull.state !== 'open' ||
+                      selector !== 'campaign' || handoff.plan_scope !== 'source-delta') {
+                    core.warning(`LMS continuation held at ownership boundary (${ownership})`);
+                    continue;
+                  }
                   const { parseDeliveryRecord } = require('./.github/scripts/sync_pr_lease_contract');
-                  const record = parseDeliveryRecord(pulls[0].body);
+                  const record = parseDeliveryRecord(pull.body);
                   if (record?.plan_id !== handoff.plan_id || record.source_commit !== handoff.source_commit
                       || !inputs.campaign_no_change_evidence_json) {
                     core.warning('Native LMS continuation lacks exact campaign evidence');
                     continue;
                   }
-                  const head = pulls[0].head?.sha;
-                  if (!/^[a-f0-9]{40}$/.test(head || '')) continue;
-                  const { data: commit } = await withRetry(client => client.rest.repos.getCommit({ owner, repo, ref: head }));
-                  const trailers = commit.commit?.message?.split('\n') || [];
-                  if (commit.sha !== head || commit.commit?.verification?.verified !== true ||
-                      commit.commit.verification.reason !== 'valid' ||
-                      !trailers.includes(`Consumer-sync plan ID: ${handoff.plan_id}`) ||
+                  const trailers = commit.commit.message.split('\n');
+                  if (!trailers.includes(`Consumer-sync plan ID: ${handoff.plan_id}`) ||
                       !trailers.includes(`Plan scope: ${handoff.plan_scope}`) ||
                       !trailers.includes(`Scope base SHA: ${handoff.scope_base_sha}`) ||
                       !trailers.includes(`Source commit: ${handoff.source_commit}`)) {
                     core.warning('Native LMS continuation staged commit differs from its immutable range');
                     continue;
                   }
-                  const runLine = trailers.filter(line => /^Native no-impact producer run: [1-9][0-9]*$/.test(line));
-                  const attemptLine = trailers.filter(line => /^Native no-impact producer attempt: [1-9][0-9]*$/.test(line));
-                  const run_id = Number(runLine[0]?.split(': ')[1]);
-                  const attempt = Number(attemptLine[0]?.split(': ')[1]);
-                  if (runLine.length !== 1 || attemptLine.length !== 1
-                      || !Number.isSafeInteger(run_id) || !Number.isSafeInteger(attempt)) continue;
+                  const run_id = Number(trailers.find(line => line.startsWith('Native no-impact producer run: ')).split(': ')[1]);
+                  const attempt = Number(trailers.find(line => line.startsWith('Native no-impact producer attempt: ')).split(': ')[1]);
+                  if (!Number.isSafeInteger(run_id) || !Number.isSafeInteger(attempt)) continue;
                   const { data: run } = await withRetry(client => client.rest.actions.getWorkflowRun({
                     ...context.repo, run_id,
                   }));
                   if (run?.id !== run_id || run.run_attempt !== attempt
                       || run.status !== 'completed' || run.conclusion !== 'success') {
                     core.warning('Native LMS writer attempt changed before requesting continuation');
+                    continue;
+                  }
+                  const fresh = await observe();
+                  if (fresh.ownership !== 'native' || fresh.pull.state !== 'open' || fresh.pull.body !== pull.body) {
+                    core.warning('Native LMS ownership changed before requesting continuation');
                     continue;
                   }
                   // The native campaign independently checks both runs and their artifacts.

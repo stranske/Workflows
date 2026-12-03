@@ -227,16 +227,25 @@ async function qualifyPublicCanary({ get, repository, branch, ref, observedBranc
       && Number.isSafeInteger(attempt) && attempt > 0, 'native_no_impact_gate_identity_changed:' + repository);
     return attempt;
   };
+  // Check and status publishers can point to the same exact native run.
+  // Reuse that read within this write phase only; every new phase gets a
+  // fresh map and each context still validates its own publisher and ID.
+  const phaseRuns = new Map();
+  const readGate = (repository, resource, options) => {
+    if (!priorPolicy || !/^actions\/runs\/[1-9][0-9]*$/.test(resource)) return get(repository, resource, options);
+    if (!phaseRuns.has(resource)) phaseRuns.set(resource, get(repository, resource, options));
+    return phaseRuns.get(resource);
+  };
   for (const row of statuses.filter(row => usesGateStatus && row.context === gateStatus)) {
     const knownAttempt = priorGate(row.target_url, row.id, priorPolicy?.statuses);
     const status = knownAttempt === undefined ? await readTrustedGateStatus(get, repository, ref, row) : row;
-    gateRuns.push(await verifyGateRun(get, repository, branch, ref, row.target_url, {
+    gateRuns.push(await verifyGateRun(readGate, repository, branch, ref, row.target_url, {
       status, knownAttempt, observeAttempt,
     }));
   }
   for (const row of checks.filter(row => row.name === 'gate-summary' && row.app?.id === actionsAppId)) {
     requireEvidence(row.conclusion === 'success', 'native_no_impact_gate_check_not_successful:' + repository);
-    gateRuns.push(await verifyGateRun(get, repository, branch, ref, row.details_url, {
+    gateRuns.push(await verifyGateRun(readGate, repository, branch, ref, row.details_url, {
       jobId: row.id, knownAttempt: priorGate(row.details_url, row.id, priorPolicy?.checks), observeAttempt,
     }));
   }

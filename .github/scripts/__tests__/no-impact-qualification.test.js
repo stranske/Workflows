@@ -223,3 +223,36 @@ test('two required contexts on all three write-boundary canaries fit one shared 
     assert.throws(resumed, /native_no_impact_public_read_budget_exhausted/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('two native contexts for one Gate run consume one run read in each separate write phase', async () => {
+  const { state, get } = fixture();
+  const name = 'Gate / gate';
+  const id = 60573811692;
+  const status = { id, context: name, state: 'success',
+    target_url: `https://github.com/${repository}/actions/runs/${nativeRun}` };
+  const branches = state.branch.protection.required_status_checks;
+  branches.contexts.push(name);
+  branches.checks.push({ context: name, app_id: 15368 });
+  const priorPolicy = {
+    gateRuns: [nativeRun], checks: [{ id: nativeJob }], statuses: [{ id }],
+  };
+  const queried = [];
+  let reads = 0;
+  const qualify = () => qualifyPublicCanary({
+    repository, branch: 'main', ref, priorPolicy, priorAttempts: { [nativeRun]: 1 },
+    get: (repo, path, query) => {
+      if (path === 'actions/runs/' + nativeRun) reads++;
+      if (path === 'commits/' + ref + '/status') return { statuses: [status], total_count: 1, sha: ref };
+      if (query?.check_name) queried.push(query.check_name);
+      return get(repo, path, query);
+    },
+  });
+  assert.equal(await qualify(), true);
+  assert.equal(reads, 1);
+  assert.deepEqual(queried.sort(), ['Gate / gate', 'gate-summary']);
+  assert.equal(await qualify(), true);
+  assert.equal(reads, 2);
+  state.run.run_attempt = 2;
+  await assert.rejects(qualify(), /native_no_impact_gate_attempt_changed/);
+  assert.equal(reads, 3);
+});

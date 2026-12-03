@@ -1,6 +1,7 @@
 'use strict';
 
 const LMS = 'stranske/learning-management-system';
+const STABLE = 'sync/workflows-delivery';
 const MARKER = '<!-- workflows-native-no-impact-delivery/v1 -->';
 
 const trailers = [
@@ -29,4 +30,41 @@ function classifyNativeDelivery({ head, body, commit }) {
   return 'native';
 }
 
-module.exports = { LMS, MARKER, classifyNativeDelivery };
+// The dispatch step supplies its existing createTokenAwareRetry client so
+// ownership reads use the same credential and rate-limit handling as dispatch.
+async function readContinuationOwnership({ withRetry, continuation }) {
+  const { pr: number, head_sha: head, branch } = continuation;
+  if (!Number.isSafeInteger(number) || number <= 0 || branch !== STABLE
+      || !/^[a-f0-9]{40}$/.test(head || '')) return { ownership: 'unreadable' };
+
+  const [owner, repo] = LMS.split('/');
+  const repoArgs = { owner, repo };
+  const read = async fn => (await withRetry(fn)).data;
+  const matches = pull => pull?.number === number && pull.head?.sha === head && pull.head.ref === STABLE
+    && pull.head.repo?.full_name === LMS && pull.base?.repo?.full_name === LMS && pull.base.ref === 'main';
+  const pull = await read(client => client.rest.pulls.get({ ...repoArgs, pull_number: number }));
+  if (!matches(pull) || !['open', 'closed'].includes(pull.state)) return { ownership: 'unreadable' };
+
+  const open = await read(client => client.rest.pulls.list({
+    ...repoArgs, state: 'open', head: owner + ':' + STABLE, per_page: 100,
+  }));
+  const refs = await read(client => client.rest.git.listMatchingRefs({
+    ...repoArgs, ref: 'heads/' + STABLE,
+  }));
+  if (!Array.isArray(open) || !Array.isArray(refs) || refs.some(ref => typeof ref?.ref !== 'string')) {
+    return { ownership: 'unreadable' };
+  }
+  const stable = refs.filter(ref => ref?.ref === 'refs/heads/' + STABLE);
+  const expectedOpen = pull.state === 'open';
+  // A closed intent must not displace a live successor or a signed orphan.
+  if (stable.length > 1 || (stable.length && stable[0]?.object?.sha !== head)
+      || (expectedOpen && (stable.length !== 1 || open.length !== 1 || !matches(open[0])
+        || open[0].state !== 'open' || open[0].body !== pull.body))
+      || (!expectedOpen && open.length)) return { ownership: 'conflict' };
+
+  const commit = await read(client => client.rest.repos.getCommit({ ...repoArgs, ref: head }));
+  const ownership = classifyNativeDelivery({ head, body: pull.body, commit });
+  return { ownership, pull, commit };
+}
+
+module.exports = { LMS, STABLE, MARKER, classifyNativeDelivery, readContinuationOwnership };
