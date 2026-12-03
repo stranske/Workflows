@@ -289,6 +289,16 @@ def test_workflow_merge_binds_publication_not_commit_author() -> None:
     assert "PUBLISHED_SHA" in result_run
 
 
+def test_workflow_recovers_draft_refresh_prs_before_handoff() -> None:
+    result_run = _step_run("result")
+    assert 'target_pr="$existing"' in result_run
+    assert 'gh pr view "$target_pr" --json isDraft' in result_run
+    assert 'gh pr ready "$target_pr"' in result_run
+    merge_run = _step_run("merge a green refresh")
+    assert 'gh pr view "$PR_NUMBER" --json isDraft' in merge_run
+    assert 'gh pr ready "$PR_NUMBER"' in merge_run
+
+
 def test_workflow_is_pinned_and_limited_to_readers() -> None:
     external_uses = [
         step["uses"]
