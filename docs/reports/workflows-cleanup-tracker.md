@@ -7,6 +7,12 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### December 3 · PR 46 source verification
+
+Workflows PR 46 again delivers an exact-head dependency provenance verdict. The installed Gate-completion route rejected three human commits on Renovate PR #5618. An operator dispatch reproduced the result, and a dispatch naming the previous head stopped before the validator ran. Receiving delivery is open. [Automatic evaluation](https://github.com/stranske/Workflows/actions/runs/47119531117/job/144299634096) · [Stale-head control](https://github.com/stranske/Workflows/actions/runs/47119766194)
+
+A later Gate completion on ordinary PR #5667 encountered a superseded head. Its required Gate passed and the provenance worker skipped. The PR 46 resolver reported a failure for the obsolete notification. That false alarm is tracked separately from the dependency verdict. [Required Gate](https://github.com/stranske/Workflows/actions/runs/47118570596) · [Resolver](https://github.com/stranske/Workflows/actions/runs/47120370045)
+
 ### December 3 UTC · Public PR event policy
 
 GitHub refused all 64 observed `pull_request_target` runs in the scoped window from 23:38 to 00:45 UTC across five active repositories. Three Renovate PRs qualified for PR 46, and two supported label changes qualified for Health 45. In each case the expected evaluation did not run on the original event. The keep decisions stand. Functional acceptance is reopened for the source and receiver template of both workflows. The grouped decisions specify what a reviewer must see to close each row. [Dependency contract run](https://github.com/stranske/learning-management-system/actions/runs/47001723881) · [Guard run](https://github.com/stranske/Workflows/actions/runs/47005722251) · [GitHub event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
@@ -770,13 +776,13 @@ Counts use the November 19 inventory. A completed decision has evidence for keep
 
 | Stage | Completed files | Completed folders | Completed workflows |
 |---|---:|---:|---:|
-| 1A · Workflow purpose and efficiency | — | — | 194/198 completed · 0 drainable now · 4 blocked · 4 pending checks have a recorded structural decision |
+| 1A · Workflow purpose and efficiency | — | — | 195/198 completed · 0 drainable now · 3 blocked · 3 pending checks have a recorded structural decision |
 | 1B · Root files | 27/27 | — | — |
 | 2 · Evidence and archives | 2,901/2,901 | 220/220 | — |
 | 3 · Scripts, tools and packages | 752/752 | 43/43 | — |
 | 4 · Workflow source trees, templates, tests and configuration | 1,537/1,540 | 167/177 | — |
 | 5 · Other documentation, instructions, configuration and final sweep | 334/334 | 46/47 | — |
-| **Total** | **5,551/5,554** | **476/487** | **194/198** |
+| **Total** | **5,551/5,554** | **476/487** | **195/198** |
 
 **Directory organization.** 953 completed file decisions fall under 2 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
 
@@ -786,8 +792,8 @@ Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a fo
 |---|---:|
 | [Keep in current role](workflow-decisions.md#keep) | 122 |
 | [Verified removals and consolidations of workflow definitions](workflow-decisions.md#retire) | 28 |
-| [Other verified decisions](workflow-decisions.md#verified) | 44 |
-| [Awaiting verification](workflow-decisions.md#waiting) | 4 |
+| [Other verified decisions](workflow-decisions.md#verified) | 45 |
+| [Awaiting verification](workflow-decisions.md#waiting) | 3 |
 | [In review](workflow-decisions.md#review) | 0 |
 | [Proposed changes](workflow-decisions.md#proposed) | 0 |
 
