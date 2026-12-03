@@ -13,7 +13,7 @@ const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required ch
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
   // The signed Guard handoff still keeps native previews read-only.
-  '38343bcc12127b0e45522a3c74ab4d65eba129573a5475929b0b7ea4262c9a39',
+  '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
   '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
 ]);
 const PREPARE = 'Prepare sync from manifest';
@@ -111,7 +111,7 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
   // The Guard shipment adds a promotion check; the frozen-source canary inputs are preserved.
-  '38343bcc12127b0e45522a3c74ab4d65eba129573a5475929b0b7ea4262c9a39',
+  '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
   // The read-only no-impact preview does not change the ordinary producer's source binding.
   '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
   // Frozen-source validation precedes force; source checkout and consumption remain bound.
