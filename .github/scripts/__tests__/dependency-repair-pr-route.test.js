@@ -43,13 +43,9 @@ function sampleRoute() {
   return { pr, opts: routeFixture(pr, run, structuredClone(run), workflow) };
 }
 
-test('Gate completion binds its PR and live head and refuses stale or missing identity', async () => {
+test('Gate completion binds its PR and live head and refuses invalid run identity', async () => {
   const { pr, opts } = sampleRoute();
   assert.deepEqual(await resolveTargets(opts), [{ number: pr.number, head: pr.head.sha }]);
-  await assert.rejects(resolveTargets({
-    ...opts,
-    loadPull: async () => ({ ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } }),
-  }), /exact head does not match/);
   const attempt = await opts.getAttempt();
   await assert.rejects(resolveTargets({
     ...opts,
@@ -59,6 +55,47 @@ test('Gate completion binds its PR and live head and refuses stale or missing id
     ...opts,
     getAttempt: async () => ({ ...attempt, run_attempt: 2 }),
   }), /attempt or exact head is unavailable/);
+});
+
+test('an ordinary superseded Gate produces no target when the live PR confirms the updated association', async () => {
+  const { pr, opts } = sampleRoute();
+  const olderPr = { ...pr, head: { ...pr.head, ref: 'docs/example' }, user: { login: 'maintainer' } };
+  const current = { ...olderPr, head: { ...olderPr.head, sha: 'b'.repeat(40) } };
+  const run = {
+    ...await opts.getRun(),
+    head_branch: olderPr.head.ref,
+    pull_requests: [{ ...olderPr, head: current.head }],
+  };
+  const event = { ...run, pull_requests: [olderPr] };
+  const request = routeFixture(current, run, structuredClone(run), opts.context.payload.workflow);
+  request.context.payload.workflow_run = event;
+  assert.deepEqual(await resolveTargets(request), []);
+  const closed = { ...olderPr, state: 'closed' };
+  assert.deepEqual(await resolveTargets(routeFixture(closed, event, event, opts.context.payload.workflow)), []);
+  await assert.rejects(resolveTargets({
+    ...request, loadPull: async () => ({ ...current, number: current.number + 1 }),
+  }), /association head matches neither/);
+});
+
+test('a superseded eligible Gate never selects the newer head and still needs matching native evidence', async () => {
+  const { pr, opts } = sampleRoute();
+  const current = {
+    ...pr,
+    head: { ...pr.head, sha: 'b'.repeat(40) },
+    body: '<!-- dependency-repair-promotion:v1 {} -->',
+    labels: [{ name: 'dependency:repair-promotion' }, { name: 'workflow:source-dependabot' }],
+  };
+  const request = { ...opts, loadPull: async () => current };
+  assert.deepEqual(await resolveTargets(request), []);
+
+  const run = await opts.getRun();
+  const unexplained = { ...run.pull_requests[0], head: { ...pr.head, sha: 'c'.repeat(40) } };
+  await assert.rejects(resolveTargets({
+    ...request, getRun: async () => ({ ...run, pull_requests: [unexplained] }),
+  }), /association head matches neither/);
+  await assert.rejects(resolveTargets({
+    ...request, getAttempt: async () => ({ ...run, pull_requests: [run.pull_requests[0], unexplained] }),
+  }), /exactly one pull request/);
 });
 
 test('manual dispatch binds both inputs on the default branch', async () => {
@@ -72,6 +109,10 @@ test('manual dispatch binds both inputs on the default branch', async () => {
   await assert.rejects(resolveTargets({
     ...opts, context: { ...context, ref: 'refs/heads/topic' }, manual,
   }), /default branch/);
+  await assert.rejects(resolveTargets({
+    ...opts, context, manual,
+    loadPull: async () => ({ ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } }),
+  }), /exact head does not match/);
 });
 
 test('two adjacent reconciliation windows select a native routing-label removal once and skip ordinary PRs', async () => {
