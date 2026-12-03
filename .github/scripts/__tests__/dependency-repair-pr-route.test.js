@@ -57,6 +57,55 @@ test('Gate completion binds its PR and live head and refuses invalid run identit
   }), /attempt or exact head is unavailable/);
 });
 
+test('empty native associations skip only after a successful empty open-PR lookup', async () => {
+  const { pr, opts } = sampleRoute();
+  const emptyGate = { ...await opts.getRun(), pull_requests: [] };
+  const request = routeFixture(pr, emptyGate, structuredClone(emptyGate), opts.context.payload.workflow);
+  const ok = { status: 200, data: [], headers: {} };
+  const lookups = [];
+  const unexpectedLoad = async () => assert.fail('an unassociated Gate must not load a PR');
+  assert.deepEqual(await resolveTargets({
+    ...request,
+    loadPull: unexpectedLoad,
+    listOpenPullsByHead: async (head, base) => { lookups.push({ head, base }); return ok; },
+  }), []);
+  assert.deepEqual(lookups, [{ head: pr.head.ref, base: pr.base.ref }]);
+
+  for (const response of [
+    { ...ok, data: [pr] },
+    { ...ok, data: {} },
+    { ...ok, status: 304 },
+    { ...ok, headers: { link: 'next page' } },
+  ]) {
+    await assert.rejects(resolveTargets({
+      ...request, loadPull: unexpectedLoad, listOpenPullsByHead: async () => response,
+    }), /exact open-PR lookup/);
+  }
+  await assert.rejects(resolveTargets({
+    ...request,
+    listOpenPullsByHead: async () => { throw new Error('GitHub API unavailable'); },
+  }), /GitHub API unavailable/);
+});
+
+test('missing, mixed or inconsistent Gate evidence stops before the branch lookup', async () => {
+  const { pr, opts } = sampleRoute();
+  const original = await opts.getRun();
+  const emptyGate = { ...original, pull_requests: [] };
+  const request = routeFixture(pr, emptyGate, structuredClone(emptyGate), opts.context.payload.workflow);
+  const listOpenPullsByHead = async () => assert.fail('invalid evidence must not trigger a lookup');
+  for (const attempt of [
+    { ...emptyGate, pull_requests: undefined },
+    original,
+    { ...original, pull_requests: [...original.pull_requests, ...original.pull_requests] },
+  ]) {
+    await assert.rejects(resolveTargets({ ...request, getAttempt: async () => attempt, listOpenPullsByHead }),
+      /exactly one pull request/);
+  }
+  await assert.rejects(resolveTargets({
+    ...request, getAttempt: async () => ({ ...emptyGate, run_attempt: 2 }), listOpenPullsByHead,
+  }), /attempt or exact head is unavailable/);
+});
+
 test('an ordinary superseded Gate produces no target when the live PR confirms the updated association', async () => {
   const { pr, opts } = sampleRoute();
   const olderPr = { ...pr, head: { ...pr.head, ref: 'docs/example' }, user: { login: 'maintainer' } };
