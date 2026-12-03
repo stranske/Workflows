@@ -43,9 +43,8 @@
       "description": "Keep periodic lock maintenance away from the vendored scripts lock, whose minimatch dependency is checked in under node_modules.",
       "matchManagers": ["npm"],
       "matchFileNames": [".github/scripts/package-lock.json"],
-      "lockFileMaintenance": {
-        "enabled": false
-      }
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "enabled": false
     }
   ],
   "ignorePaths": [

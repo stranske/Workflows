@@ -183,6 +183,10 @@ def test_integration_sync_api_setup_isolated_from_source_package(tmp_path: Path)
         """#!/bin/bash
 set -euo pipefail
 test "$PWD" = "$GITHUB_WORKSPACE/workflows/.github"
+test "$1" = install
+test "$2" = --prefix
+test "$3" != "$PWD"
+cd "$3"
 test "$(cat package.json)" = '{"private":true}'
 mkdir -p node_modules/test-api-client
 printf '%s\n' '{"exports":{"require":"./index.cjs","import":"./index.mjs"}}' > node_modules/test-api-client/package.json
@@ -197,6 +201,7 @@ printf '%s\n' 'export default true;' > node_modules/test-api-client/index.mjs
         "GITHUB_ENV": str(env_file),
         "GITHUB_WORKSPACE": str(workspace),
         "GITHUB_ACTION_PATH": str(action_dir),
+        "RUNNER_TEMP": str(tmp_path),
         "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
     }
     for step in action["runs"]["steps"][:2]:
