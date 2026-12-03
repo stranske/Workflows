@@ -328,39 +328,20 @@ def test_graphql_malformed_data_unreadable(
     assert rc == 2
 
 
+@pytest.mark.parametrize("body", [[{"type": "file", "name": "test_join.py"}], {"type": "dir"}])
 def test_path_directory_listing_is_not_passing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, body: list[dict[str, str]] | dict[str, str]
 ) -> None:
-    config = _write_readers_config(tmp_path, ["stranske/Manager-Mosaic"])
-    _patch_happy_path(monkeypatch, states={"stranske/Manager-Mosaic": "SUCCESS"})
+    monkeypatch.setattr(is_, "_github_response", lambda *args: (200, json.dumps(body)))
 
-    def fake_path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
-        return path != "tests/"
+    assert not is_.path_exists("stranske/Manager-Mosaic", "tests/", ref="abc123")
 
-    monkeypatch.setattr(is_, "path_exists", fake_path_exists)
 
-    extra = {
-        "joins": [
-            {
-                "id": "Jbad",
-                "stage": "fixtures",
-                "upstream": "stranske/Doc-Lineage",
-                "test": "tests/::bogus",
-            }
-        ]
-    }
+def test_path_metadata_missing_type_is_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(is_, "_github_response", lambda *args: (200, '{"name": "test_join.py"}'))
 
-    def fake_read_joins(repo: str) -> dict[str, Any] | None:
-        return extra
-
-    monkeypatch.setattr(is_, "read_joins", fake_read_joins)
-
-    rc = is_.main(["--text", "--readers-config", str(config)])
-    out = capsys.readouterr().out
-    first_line = out.splitlines()[0]
-
-    assert "on reference runs 0 / 1" in first_line
-    assert rc == 0
+    with pytest.raises(is_.ReaderUnreadable, match="not a file metadata object"):
+        is_.path_exists("stranske/Manager-Mosaic", "tests/test_join.py", ref="abc123")
 
 
 def test_unreadable_reader_does_not_retain_partial_totals(
