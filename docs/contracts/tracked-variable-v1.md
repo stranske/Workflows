@@ -6,9 +6,9 @@ thesis monitoring claims share one wire shape; vocabulary files differ by
 `ontology_family` only.
 
 > **Status: P0 landing (under human review).** Schema:
-> [`tracked-variable-v1.schema.json`](./schemas/tracked-variable-v1.schema.json).
+> [`tracked-variable-v1.schema.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/tracked-variable-v1.schema.json).
 > Program context: [`research-backplane-contract.md`](https://github.com/stranske/Workflows/blob/main/docs/contracts/research-backplane-contract.md) (Workflows-only; deliberately not synced to consumers).
-> Embedded evidence: [`evidence-object-v1.schema.json`](./schemas/evidence-object-v1.schema.json).
+> Embedded evidence: [`evidence-object-v1.schema.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/evidence-object-v1.schema.json).
 
 ## Design Decision
 
@@ -18,7 +18,7 @@ supersession. Workflows owns the schema and validator; domain repos own vocabula
 data and extractors.
 
 - Every `tracked-variable/v1` object **must** carry an embedded `evidence` object
-  conforming to [`evidence-object/v1`](./schemas/evidence-object-v1.schema.json)
+  conforming to [`evidence-object/v1`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/evidence-object-v1.schema.json)
   (required `method` and `excerpt`).
 - Every object **must** carry dual provenance anchors:
   `provenance.document` (primary page navigation) and `provenance.mirror` (local
@@ -31,7 +31,7 @@ data and extractors.
 | Field | Requirement |
 | --- | --- |
 | `schema_version` | Must be the literal `tracked-variable/v1`. |
-| `evidence` | **Required.** Embedded [`evidence-object/v1`](./schemas/evidence-object-v1.schema.json) with `method` and `excerpt` present. |
+| `evidence` | **Required.** Embedded [`evidence-object/v1`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/evidence-object-v1.schema.json) with `method` and `excerpt` present. |
 | `provenance` | **Required** object with both `document` and `mirror` sub-objects. |
 | `provenance.document` | Primary source anchor (`source_id`, optional `locator.page` for PDFs). |
 | `provenance.mirror` | Local mirror anchor (`mirror_root`, `blob_path`, `page_anchor`). |
