@@ -180,6 +180,16 @@ function changedForkControlPaths(files) {
   return [...new Set(paths)].sort();
 }
 
+function filterDecisionReviews(reviews) {
+  return (reviews || []).filter((review) => {
+    if (!review || typeof review !== 'object') {
+      return false;
+    }
+    const state = typeof review.state === 'string' ? review.state.trim().toUpperCase() : '';
+    return DECISION_REVIEW_STATES.has(state);
+  });
+}
+
 function collectCurrentHeadApprovals(reviews, headSha) {
   const latestStates = new Map();
   for (const review of reviews || []) {
@@ -419,7 +429,7 @@ function evaluatePullRequestAttribution({
   const evaluation = evaluateGuard({
     files,
     labels,
-    reviews,
+    reviews: filterDecisionReviews(reviews),
     codeownersContent,
     protectedPaths,
     labelName,
@@ -684,6 +694,7 @@ module.exports = {
   collectValidatedChangedFiles,
   isForkControlPath,
   changedForkControlPaths,
+  filterDecisionReviews,
   hasForkControlCodeownerApproval,
   validatePullRequestAttribution,
   evaluatePullRequestAttribution,

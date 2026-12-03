@@ -1026,3 +1026,58 @@ def test_same_head_routing_label_attribution_and_controls():
     eval_script = eval_step["with"]["script"]
     assert "validFileStatuses" in eval_script
     assert "changed-file status is missing or invalid" in eval_script
+    assert "decisionReviewStates" in eval_script
+    assert "guardReviews" in eval_script
+
+    protected_reviews = _run_attribution_eval(
+        {
+            "pr": {
+                **pr,
+                "user": {"login": "contributor"},
+                "author_association": "NONE",
+                "changed_files": 1,
+            },
+            "files": [{"filename": ".github/workflows/agents-foo.yml", "status": "modified"}],
+            "labels": [],
+            "reviews": [
+                {"user": {"login": "stranske"}, "state": "APPROVED"},
+                {"user": {"login": "stranske"}, "state": "COMMENTED"},
+            ],
+            "codeownersContent": ".github/workflows/agents-foo.yml @stranske\n",
+            "registryText": registry_text,
+            "expectedHeadSha": head_sha,
+            "actor": "stranske",
+            "requireActor": True,
+        },
+        guard_path=guard_path,
+    )
+    assert protected_reviews["ok"] is True
+    assert protected_reviews["result"]["blocked"] is False
+    assert protected_reviews["result"]["state"] == "success"
+
+    for revoking_state in ("CHANGES_REQUESTED", "DISMISSED"):
+        revoked = _run_attribution_eval(
+            {
+                "pr": {
+                    **pr,
+                    "user": {"login": "contributor"},
+                    "author_association": "NONE",
+                    "changed_files": 1,
+                },
+                "files": [{"filename": ".github/workflows/agents-foo.yml", "status": "modified"}],
+                "labels": [],
+                "reviews": [
+                    {"user": {"login": "stranske"}, "state": "APPROVED"},
+                    {"user": {"login": "stranske"}, "state": revoking_state},
+                ],
+                "codeownersContent": ".github/workflows/agents-foo.yml @stranske\n",
+                "registryText": registry_text,
+                "expectedHeadSha": head_sha,
+                "actor": "stranske",
+                "requireActor": True,
+            },
+            guard_path=guard_path,
+        )
+        assert revoked["ok"] is True
+        assert revoked["result"]["blocked"] is True
+        assert revoked["result"]["state"] == "failure"

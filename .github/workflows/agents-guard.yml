@@ -628,10 +628,18 @@ jobs:
               throw new Error('Pull request attribution changed during evaluation; refusing stale result.');
             }
 
+            const decisionReviewStates = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
+            const guardReviews = reviews.filter((review) => {
+              const state = typeof review?.state === 'string'
+                ? review.state.trim().toUpperCase()
+                : '';
+              return decisionReviewStates.has(state);
+            });
+
             const result = evaluateGuard({
               files,
               labels,
-              reviews,
+              reviews: guardReviews,
               codeownersContent,
               protectedPaths,
               labelName,

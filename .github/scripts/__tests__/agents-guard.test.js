@@ -698,6 +698,45 @@ test('evaluatePullRequestFromGitHub evaluates read-only and rejects mid-flight h
   );
 });
 
+test('evaluatePullRequestAttribution retains protected workflow approval through non-decision comments', () => {
+  const pr = buildAuthoritativePr({
+    user: { login: 'contributor' },
+    author_association: 'NONE',
+  });
+  const baseArgs = {
+    pr,
+    files: [{ filename: '.github/workflows/agents-foo.yml', status: 'modified' }],
+    labels: [],
+    codeownersContent: '.github/workflows/agents-foo.yml @owner',
+    registryText: sampleRegistryText,
+    expectedHeadSha: pr.head.sha,
+    actor: 'stranske',
+    requireActor: true,
+  };
+
+  const commentedAfterApproval = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [
+      { user: { login: 'owner' }, state: 'APPROVED' },
+      { user: { login: 'owner' }, state: 'COMMENTED' },
+    ],
+  });
+  assert.equal(commentedAfterApproval.blocked, false);
+  assert.equal(commentedAfterApproval.state, 'success');
+
+  for (const revokingState of ['CHANGES_REQUESTED', 'DISMISSED']) {
+    const revoked = evaluatePullRequestAttribution({
+      ...baseArgs,
+      reviews: [
+        { user: { login: 'owner' }, state: 'APPROVED' },
+        { user: { login: 'owner' }, state: revokingState },
+      ],
+    });
+    assert.equal(revoked.blocked, true, revokingState);
+    assert.equal(revoked.state, 'failure', revokingState);
+  }
+});
+
 test('evaluatePullRequestAttribution enforces current-head CODEOWNER approval on fork control files', () => {
   const forkPr = buildAuthoritativePr({
     user: { login: 'external-contributor' },
