@@ -60,6 +60,19 @@ The installed Guard declares `pull_request_target` for label changes. GitHub's c
 
 Workflows #5665 proposes a read-only manual trial. After the reviewed workflow is on the default branch, dispatch it on that branch with the exact PR number and expected head SHA. Accept an assessment only after checking the native run's selected default ref and reviewed workflow SHA, then compare the receipt's PR, head, base, actor and labels with current GitHub records. The reviewed job skips other refs. A workflow definition modified on a feature branch can change its own conditions, so a receipt from such a run has no authority. The trial produces an assessment and leaves existing commit statuses alone.
 
+The Workflows source follow-on uses the native completion of an ordinary
+`Agents Keepalive Loop` label run as a wakeup for its existing Health 45 status
+writer. It verifies the native run and PR identity, then independently
+reconciles the latest real routing-label change on that unchanged head. The
+wakeup may come from unrelated label activity. The Guard evaluates on its
+immutable default-branch revision, joins the shared head queue after read-only
+classification, and rechecks policy before publication. It skips duplicate
+success and blocking verdicts when fresh evidence and status already match.
+A new publication records the returned status ID. Keepalive outputs and PR
+code play no part in the verdict.
+Fork and consumer publication keep their established routes.
+
+
 ## Live protection audit (2026-09-28)
 
 The opener queried active rulesets and legacy branch protection before this
