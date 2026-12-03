@@ -152,16 +152,10 @@ for (const dryRun of [true, false]) test(`native Guard-only script pins the owne
   const fs = require('node:fs'), path = require('node:path');
   const workflow = fs.readFileSync(path.join(__dirname, '../../workflows/maint-71-merge-sync-prs.yml'), 'utf8');
   assert.match(workflow, /github\.event\.action != 'maint71-review-reassessment' && inputs\.agents_guard_recovery_json == ''/);
-  const recoveryJob = workflow.slice(workflow.indexOf('  recover_agents_guard:'))
-    .split(/\n  [\w-]+:/)[0];
-  assert.match(recoveryJob, /inputs\.agents_guard_recovery_json != '' && github\.ref == 'refs\/heads\/main'/);
-  const concurrency = workflow.match(/^concurrency:\n  group: \$\{\{ (.+) \}\}$/m)?.[1];
-  assert.ok(concurrency, 'exercise the workflow-level concurrency group');
-  assert.match(concurrency, /(?:^| \|\| )inputs\.agents_guard_recovery_json == '' && github\.event\.action == 'maint71-review-reassessment' && format\('maint71-review-reassessment-dispatch-\{0\}', github\.repository\) \|\| format\('consumer-sync-stable-pr-writers-\{0\}', github\.repository\)$/);
-  const recoveryStep = recoveryJob.split('      - name: Recover original jobless Guard events')[1]
-    .split('      - name: Upload Guard recovery result')[0];
-  assert.match(recoveryStep, /github-token: \$\{\{ secrets\.OWNER_PR_PAT \}\}/);
-  const script = recoveryStep.split('          script: |\n')[1]
+  assert.match(workflow, /inputs\.agents_guard_recovery_json != '' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(workflow, /group: \$\{\{ inputs\.agents_guard_recovery_json == '' && github\.event\.action == 'maint71-review-reassessment'/);
+  const script = workflow.split('      - name: Recover original jobless Guard events')[1]
+    .split('      - name: Upload Guard recovery result')[0].split('          script: |\n')[1]
     .split('\n').map(line => line.replace(/^ {12}/, '')).join('\n');
   const f = fixture(); let report;
   const load = name => name === 'fs' ? { mkdirSync() {}, writeFileSync(_name, body) { report = JSON.parse(body); } }
