@@ -7,6 +7,10 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### December 3 UTC · Public PR event policy
+
+GitHub refused all 64 observed `pull_request_target` runs in the scoped window from 23:38 to 00:45 UTC across five active repositories. Three Renovate PRs qualified for PR 46, and two supported label changes qualified for Health 45. In each case the expected evaluation did not run on the original event. The keep decisions stand. Functional acceptance is reopened for the source and receiver template of both workflows. The grouped decisions specify what a reviewer must see to close each row. [Dependency contract run](https://github.com/stranske/learning-management-system/actions/runs/47001723881) · [Guard run](https://github.com/stranske/Workflows/actions/runs/47005722251) · [GitHub event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+
 ### December 2 · Matched weekly measurement and remaining delivery
 
 The 17-repository comparison completed two seven-day UTC windows. The baseline ran from November 18 13:48:10 through November 25 13:48:10. The second ran from November 25 14:45:10 through December 2 14:45:10. Both right endpoints are exclusive. The 57-minute rollout gap is outside both windows.
@@ -766,13 +770,13 @@ Counts use the November 19 inventory. A completed decision has evidence for keep
 
 | Stage | Completed files | Completed folders | Completed workflows |
 |---|---:|---:|---:|
-| 1A · Workflow purpose and efficiency | — | — | 198/198 completed · 0 drainable now · 0 blocked · 0 pending checks have a recorded structural decision |
+| 1A · Workflow purpose and efficiency | — | — | 194/198 completed · 0 drainable now · 4 blocked · 4 pending checks have a recorded structural decision |
 | 1B · Root files | 27/27 | — | — |
 | 2 · Evidence and archives | 2,901/2,901 | 220/220 | — |
 | 3 · Scripts, tools and packages | 752/752 | 43/43 | — |
-| 4 · Workflow source trees, templates, tests and configuration | 1,537/1,540 | 169/177 | — |
+| 4 · Workflow source trees, templates, tests and configuration | 1,537/1,540 | 167/177 | — |
 | 5 · Other documentation, instructions, configuration and final sweep | 334/334 | 46/47 | — |
-| **Total** | **5,551/5,554** | **478/487** | **198/198** |
+| **Total** | **5,551/5,554** | **476/487** | **194/198** |
 
 **Directory organization.** 953 completed file decisions fall under 2 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
 
@@ -780,10 +784,10 @@ Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a fo
 
 | Workflow disposition | Count |
 |---|---:|
-| [Keep in current role](workflow-decisions.md#keep) | 126 |
+| [Keep in current role](workflow-decisions.md#keep) | 122 |
 | [Verified removals and consolidations of workflow definitions](workflow-decisions.md#retire) | 28 |
 | [Other verified decisions](workflow-decisions.md#verified) | 44 |
-| [Awaiting verification](workflow-decisions.md#waiting) | 0 |
+| [Awaiting verification](workflow-decisions.md#waiting) | 4 |
 | [In review](workflow-decisions.md#review) | 0 |
 | [Proposed changes](workflow-decisions.md#proposed) | 0 |
 

@@ -425,23 +425,14 @@ For the gate pattern to work:
 
 ### Workflow Permissions
 
-**Critical for reusable workflows:** The repository must have write permissions enabled.
-
-1. Go to Settings → Actions → General
-2. Scroll to "Workflow permissions"
-3. Select **"Read and write permissions"**
-4. Check **"Allow GitHub Actions to create and approve pull requests"**
-5. Click Save
-
-Without these settings, workflows calling reusable workflows from this repo will fail
-with `startup_failure` status and no useful error message.
-
-**Via API (for automation):**
-```bash
-gh api repos/OWNER/REPO/actions/permissions/workflow -X PUT --input - << 'EOF'
-{"default_workflow_permissions": "write", "can_approve_pull_request_reviews": true}
-EOF
-```
+Declare the permissions each calling job needs. A reusable workflow can use or
+reduce the access it receives from its caller. For example, the
+[PR 46 dependency contract](../.github/workflows/pr-46-dependency-repair-contract.yml)
+requests read access to repository contents and pull requests. A job that
+publishes a commit status needs the permission for that write on its calling
+chain. Check the failing job and its event before changing repository defaults.
+[GitHub’s reusable workflow permissions](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#nesting-reusable-workflows)
+· [Diagnose a zero-job startup failure](#startup-failure-no-error-message)
 
 ### Consumer Repo Setup: Required Scripts
 
@@ -742,26 +733,25 @@ concurrency:
 
 ### Startup Failure (No Error Message)
 
-**Cause:** Repository workflow permissions set to "Read" instead of "Read and write".
+Open the run summary and read **Annotations**. A run can fail before GitHub
+creates a job or log. To look for a parser, job-graph or action-resolution error
+on the same head and run, use the single-run diagnostic.
 
-**Symptoms:**
-- Workflow shows `startup_failure` status
-- No error message or logs available
-- Same workflow works in other repositories
-- Only affects workflows calling reusable workflows
-
-**Fix:** Update repository workflow permissions:
-1. Go to Settings → Actions → General
-2. Set "Workflow permissions" to **"Read and write permissions"**
-3. Enable **"Allow GitHub Actions to create and approve pull requests"**
-
-**Capture the hidden startup error (file-parse / job-graph phase):**
 ```bash
 python scripts/workflow_startup_failure_diagnostic.py --repo OWNER/REPO --run-id RUN_ID
 ```
 
-This inspects check-runs for the same head SHA/run ID and prints the parser error
-title/summary text that is not visible in `actions/runs/<id>/jobs`.
+For a public repository with a zero-job `pull_request_target` startup failure
+and no matching check run, the diagnostic prints the run link in `next_check`
+and exits with code 2. The cause still needs confirmation from the run page.
+If the annotation names GitHub’s default event policy, the event was blocked
+before the workflow could request a token. Consult the repository’s Actions
+policy owner about the affected workflow. If the annotation names a reusable
+workflow permission, compare the permission requested by the called workflow
+with the permission supplied by its caller.
+
+[GitHub’s default event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+· [Workflow execution policies](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
 
 The same diagnostic also recognizes `action_required` runs with zero jobs.
 When the run event is a public-fork `pull_request` and `head_repository.fork`

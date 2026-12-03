@@ -143,7 +143,7 @@ explain why a particular status appears in the Checks tab.
 | **Health 40 Sweep** (`health-40-sweep.yml`) | Monday 05:05 UTC and daily 06:25 UTC schedules, manual dispatch | ❌ Informational hygiene | Actionlint on the weekly run or manual dispatch. Liveness and [stale issue claim cleanup](#stale-issue-claim-cleanup) on both schedules and manual dispatch. | Actions tab → workflow → **Run workflow** |
 | **Health 42 Actionlint** (`health-42-actionlint.yml`) | Manual dispatch (or via `workflow_call` from the sweep) | ❌ Informational linting | Check annotations in the associated workflow run | Actions tab → workflow → **Run workflow** (set `REPORTER` inputs if needed) |
 | **Health 44 Gate Branch Protection** (`health-44-gate-branch-protection.yml`) | Pull requests to `main`, reusable calls, and dispatches including from Health 40 Repo Selfcheck | Ruleset audit and enforcement | [Health 44 run history](https://github.com/stranske/Workflows/actions/workflows/health-44-gate-branch-protection.yml) and the run's protection snapshots | Actions tab → workflow → **Run workflow** |
-| **Health 45 Agents Guard** (`agents-guard.yml`) | PR lifecycle and label events. The eligibility step reads the routing labels from the registry. | Policy check for eligible PRs | Commit status **`Health 45 Agents Guard / guard`** | Checks tab → **Health 45 Agents Guard** → **Re-run** after updating labels/reviews |
+| **Health 45 Agents Guard** (`agents-guard.yml`) | PR lifecycle and label events. The eligibility step reads the routing labels from the registry. | Policy check for eligible PRs | Commit status **`Health 45 Agents Guard / guard`** | Check the event, exact head and protected-file evaluation in the Guard job. For a zero-job label event, inspect the run annotation. |
 > ℹ️ **Merge-gating recap.**
 > - Gate's **`summary`** job blocks every pull request by default. Gate also
 >   publishes the duplicate **`Gate / gate`** commit status.
@@ -219,6 +219,13 @@ explain why a particular status appears in the Checks tab.
   exact head and selected job to distinguish a pass, a failure, and a skip.
   Missing trusted evidence can also fail evaluation. [Agents Workflow
   Protection Policy](../AGENTS_POLICY.md#how-to-verify-required-checks)
+
+A public repository’s Actions event policy can prevent the Guard label listener or
+the PR 46 dependency repair contract from starting. Inspect the original run’s
+**Annotations** before requesting a rerun. On a label change, check that the
+policy evaluation actually ran on that head. A successful Guard run from before
+the label change cannot confirm that evaluation. For an eligible dependency PR,
+look for the contract job on its current head. [Startup failure diagnostic](../INTEGRATION_GUIDE.md#startup-failure-no-error-message)
 
 ### How to re-run only these workflows
 

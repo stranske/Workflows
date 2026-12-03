@@ -175,7 +175,7 @@ def diagnose_startup_failure(repo: str, run_id: int) -> dict[str, Any]:
     approval_hold = None
     if run_payload.get("conclusion") == "action_required" and jobs_count == 0:
         approval_hold = _classify_zero_job_approval_hold(repo, run_id, run_payload)
-    return {
+    report = {
         "repo": repo,
         "run_id": run_id,
         "run_name": run_payload.get("name", ""),
@@ -186,6 +186,27 @@ def diagnose_startup_failure(repo: str, run_id: int) -> dict[str, Any]:
         "approval_hold": approval_hold,
         "startup_failures": findings,
     }
+    repository = run_payload.get("repository")
+    if (
+        run_payload.get("conclusion") == "startup_failure"
+        and run_payload.get("event") == "pull_request_target"
+        and isinstance(repository, dict)
+        and repository.get("private") is False
+        and jobs_payload.get("jobs") == []
+        and not findings
+    ):
+        report["next_check"] = {
+            "run_url": f"https://github.com/{repo}/actions/runs/{run_id}",
+            "instruction": (
+                "Read Annotations on the run summary. If GitHub names the public "
+                "pull_request_target policy, check the policy for this workflow."
+            ),
+            "policy_reference": (
+                "https://docs.github.com/en/actions/reference/security/"
+                "securely-using-pull_request_target#default-policy-for-pull_request_target"
+            ),
+        }
+    return report
 
 
 def _head_repository_is_fork(repo: str, run_payload: dict[str, Any]) -> bool | None:
@@ -760,6 +781,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if report["startup_failures"]:
         return 0
+    if report.get("next_check"):
+        print("Cause unconfirmed. See next_check for the run annotation.", file=sys.stderr)
+        return 2
     print(
         "No matching startup_failure check-runs or zero-job approval hold found " "for this run.",
         file=sys.stderr,
