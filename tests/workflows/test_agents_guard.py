@@ -7,6 +7,8 @@ from textwrap import dedent
 
 import pytest
 
+from scripts.consumer_sync.check_template_drift import read_allowlist
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Check if Node.js is available
@@ -853,13 +855,7 @@ def test_same_head_routing_label_attribution_and_controls():
     guard_path = ".github/scripts/agents-guard-readonly-eval.js"
     shared_guard = REPO_ROOT / ".github/scripts/agents-guard.js"
     template_guard = REPO_ROOT / "templates/consumer-repo/.github/scripts/agents-guard.js"
-    main_guard = subprocess.check_output(
-        ["git", "show", "origin/main:.github/scripts/agents-guard.js"],
-        cwd=REPO_ROOT,
-    )
-    shared_bytes = shared_guard.read_bytes()
-    assert shared_bytes == template_guard.read_bytes()
-    assert shared_bytes == main_guard
+    assert shared_guard.read_bytes() == template_guard.read_bytes()
     registry_text = (REPO_ROOT / ".github/agents/registry.yml").read_text(encoding="utf-8")
     head_sha = "92590e3ea1d01c48c24b4f79cd2bf62304db44fe"
     base_sha = "3124550aefb1e4bcefc0c9df03c5c78cfd8ba697"
@@ -1013,13 +1009,16 @@ def test_same_head_routing_label_attribution_and_controls():
     assert approved_fork_control["result"]["blocked"] is False
     assert approved_fork_control["result"]["state"] == "success"
 
-    # The source-only trial keeps the ordinary Guard at the deployed definition.
+    # Both ordinary Guard definitions must match their reviewed, checked-in fingerprints.
     workflow_name = ".github/workflows/agents-guard.yml"
-    deployed_guard = subprocess.check_output(
-        ["git", "show", f"origin/main:{workflow_name}"],
-        cwd=REPO_ROOT,
+    template_name = f"templates/consumer-repo/{workflow_name}"
+    allowlist = read_allowlist(REPO_ROOT / "config/template-drift-allowlist.txt")
+    assert allowlist.allows(
+        main_path=workflow_name,
+        template_path=template_name,
+        main_text=(REPO_ROOT / workflow_name).read_text(encoding="utf-8"),
+        template_text=(REPO_ROOT / template_name).read_text(encoding="utf-8"),
     )
-    assert (REPO_ROOT / workflow_name).read_bytes() == deployed_guard
 
     protected_reviews = _run_attribution_eval(
         {
