@@ -425,23 +425,14 @@ For the gate pattern to work:
 
 ### Workflow Permissions
 
-**Critical for reusable workflows:** The repository must have write permissions enabled.
-
-1. Go to Settings → Actions → General
-2. Scroll to "Workflow permissions"
-3. Select **"Read and write permissions"**
-4. Check **"Allow GitHub Actions to create and approve pull requests"**
-5. Click Save
-
-Without these settings, workflows calling reusable workflows from this repo will fail
-with `startup_failure` status and no useful error message.
-
-**Via API (for automation):**
-```bash
-gh api repos/OWNER/REPO/actions/permissions/workflow -X PUT --input - << 'EOF'
-{"default_workflow_permissions": "write", "can_approve_pull_request_reviews": true}
-EOF
-```
+Declare the permissions each calling job needs. A reusable workflow can use or
+reduce the access it receives from its caller. For example, the
+[PR 46 dependency contract](../.github/workflows/pr-46-dependency-repair-contract.yml)
+requests read access to repository contents and pull requests. A job that
+publishes a commit status needs the permission for that write on its calling
+chain. Check the failing job and its event before changing repository defaults.
+[GitHub’s reusable workflow permissions](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#nesting-reusable-workflows)
+· [Diagnose a zero-job startup failure](#startup-failure-no-error-message)
 
 ### Consumer Repo Setup: Required Scripts
 
