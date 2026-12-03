@@ -20,7 +20,7 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
 
     maint68_writer_group = "consumer-sync-stable-pr-writers-${{ github.repository }}"
     assert maint68_group == (
-        "${{ inputs.native_scope_run_id && "
+        "${{ (inputs.no_impact_preview || inputs.native_scope_run_id) && "
         "format('consumer-sync-receipt-{0}', github.run_id) || "
         "format('consumer-sync-stable-pr-writers-{0}', github.repository) }}"
     )
@@ -93,14 +93,14 @@ def test_maint68_receipt_preview_never_enters_delivery_jobs():
     jobs = workflow["jobs"]
     title = workflow["run-name"]
     assert title.startswith(
-        "${{ inputs.native_scope_run_id && 'Maint 68 native receipt preview' || "
+        "${{ inputs.no_impact_preview && 'Maint 68 verified no-impact preview' || "
     )
     assert (
         "format('Maint 68 {0} {1}', inputs.phase || 'canary', inputs.delivery_scope || 'auto')"
         in title
     )
-    assert title.count("${{ !inputs.native_scope_run_id && ") == 5
-    assert "(!inputs.native_scope_run_id && format('source=" in title
+    assert title.count("${{ !inputs.no_impact_preview && !inputs.native_scope_run_id && ") == 5
+    assert "(!inputs.no_impact_preview && !inputs.native_scope_run_id && format('source=" in title
     receipt = jobs["verify-scope-receipt"]
     assert "github.event_name == 'workflow_dispatch'" in receipt["if"]
     assert "inputs.native_scope_run_id != ''" in receipt["if"]
@@ -111,6 +111,13 @@ def test_maint68_receipt_preview_never_enters_delivery_jobs():
         pin = action.partition("@")[2]
         assert len(pin) == 40 and set(pin) <= set("0123456789abcdef"), action
     assert "env: {}" in receipt["steps"][1]["with"]["script"]
+    assert "readNoImpactPreview" in receipt["steps"][1]["with"]["script"]
+    assert "qualifySourceDelta" in receipt["steps"][1]["with"]["script"]
+    assert workflow["permissions"] == {"contents": "read"}
+    assert jobs["prepare"]["steps"][0]["if"] == "inputs.no_impact_preview"
+    for name, job in jobs.items():
+        if name != "prepare":
+            assert "!inputs.no_impact_preview" in job["if"], name
     for name, job in jobs.items():
         if name != "verify-scope-receipt":
             assert "inputs.native_scope_run_id == ''" in job["if"], name

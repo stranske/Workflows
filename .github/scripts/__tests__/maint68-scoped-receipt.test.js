@@ -9,7 +9,7 @@ const { createHash } = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const { readScopedCanaryReceipt } = require('../consumer_sync/maint68_scoped_receipt');
+const { readNoImpactPreview, readScopedCanaryReceipt } = require('../consumer_sync/maint68_scoped_receipt');
 const ROOT = path.resolve(__dirname, '../../..');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const workflow = require('node:fs').readFileSync(path.join(ROOT, '.github/workflows/maint-68-sync-consumer-repos.yml'));
@@ -532,4 +532,66 @@ test('native read refusal retains bounded operation and HTTP status for safe dia
   const f=fixture();f.args.withRetry=async()=>{const error=new Error('private native error token-must-not-log');error.status=403;throw error;};
   const result=await f.read();assert.equal(result.state,'unknown');
   assert.equal(result.proof.last_read,'actions.getWorkflowRunAttempt');assert.equal(result.proof.http_status,403);
+});
+
+function previewFixture() {
+  const f = noImpactFixture();
+  f.run.display_title = 'Maint 68 verified no-impact preview';
+  f.run.repository.full_name = 'stranske/Workflows';
+  f.args.context.repo.owner = 'stranske';
+  f.run.updated_at = '2026-10-27T22:02:00Z';
+  const prepare = f.jobs[0];
+  Object.assign(prepare, { status: 'completed', conclusion: 'success' });
+  const upload = prepare.steps.find(step => step.name === 'Upload plan and prospective-diff evidence');
+  upload.name = 'Upload no-impact source delta evidence';
+  for (const name of ['Require exact default-branch no-impact preview',
+    'Qualify exact default heads, dependencies and required checks']) {
+    prepare.steps.push({ name, status: 'completed', conclusion: 'success' });
+  }
+  for (const name of ['Validate sync files', 'Generate summary', 'Create failure issue',
+    'Report refused dispatch input', 'Close resolved failure alert', 'Read native no-impact canary receipt']) {
+    f.jobs.push({ ...f.jobs[1], id: 80 + f.jobs.length, name });
+  }
+  Object.assign(f.phase, { phase: 'preview', selected_repos: [], matrix: { repo: [] } });
+  const primary = f.plan.entries[0];
+  const projection = { receiver: primary.include_repos[0], target: primary.target,
+    target_source: primary.resolved_source, content_sha256: primary.content_sha256,
+    rows: f.phase.prospective_diffs.map(row =>
+      ({ repo: row.repo, head: 'd'.repeat(40), changed_paths: row.affected_paths })),
+    owners: f.args.candidates.map(repository => ({ repository, owner: null })),
+    policies: f.args.candidates.map(repository =>
+      ({ repository, head: 'd'.repeat(40), policy: { gateRuns: [20] } })),
+  };
+  const rebuild = () => {
+    projection.ownership_policy_sha256 = sha(json({ owners: projection.owners, policies: projection.policies }).trimEnd());
+    f.files['sync-no-impact-projection.json'] = json(projection);
+    f.rebuild();
+  };
+  rebuild();
+  return { ...f, prepare, projection, rebuild, read: () => readNoImpactPreview(f.args) };
+}
+
+test('verified preview authenticates the original read-only run and exact native archive', async () => {
+  const f = previewFixture();
+  const receipt = await f.read();
+  assert.equal(receipt.state, 'preview_verified', receipt.reason);
+  assert.equal(receipt.plan_id, f.plan.plan_id);
+  assert.equal(receipt.proof.projection.receiver, 'stranske/learning-management-system');
+  assert.equal(receipt.proof.projection.rows.length, 16);
+  assert.equal(receipt.proof.archive_sha256, f.artifact.digest.slice(7));
+});
+
+for (const [name, change, reason] of [
+  ['replayed attempt', f => { f.run.run_attempt = 2; }, 'native_no_impact_preview_origin'],
+  ['writer ran', f => { f.jobs[1].conclusion = 'success'; }, 'native_no_impact_preview_jobs'],
+  ['missing Gate provenance', f => { f.projection.policies[0].policy.gateRuns = []; }, 'native_no_impact_preview_projection'],
+  ['stale head in a Gate row', f => { f.projection.policies[0].head = 'f'.repeat(40); }, 'native_no_impact_preview_projection'],
+  ['omitted peer', f => { f.projection.rows.pop(); }, 'native_no_impact_preview_projection'],
+  ['expired artifact', f => { f.artifact.expired = true; }, 'native_scope_artifact_identity_mismatch'],
+]) test('verified preview rejects ' + name, async () => {
+  const f = previewFixture();
+  change(f);
+  f.rebuild();
+  const receipt = await f.read();
+  assert.deepEqual([receipt.state, receipt.reason], ['unknown', reason]);
 });
