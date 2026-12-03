@@ -282,6 +282,42 @@ def test_main_returns_2_when_no_startup_failure(monkeypatch, capsys) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("event", "private", "conclusion", "jobs", "expected"),
+    [
+        ("pull_request_target", False, "startup_failure", [], True),
+        ("pull_request_target", True, "startup_failure", [], False),
+        ("pull_request_target", None, "startup_failure", [], False),
+        ("pull_request", False, "startup_failure", [], False),
+        ("pull_request_target", False, "success", [], False),
+        ("pull_request_target", False, "startup_failure", [{"id": 1}], False),
+    ],
+)
+def test_run_annotation_guidance(monkeypatch, capsys, event, private, conclusion, jobs, expected):
+    responses = iter(
+        [
+            {
+                "head_sha": "abc",
+                "event": event,
+                "conclusion": conclusion,
+                "repository": {"private": private},
+            },
+            {"jobs": jobs},
+            {"check_runs": []},
+        ]
+    )
+    monkeypatch.setattr(diag, "_gh_api", lambda path: next(responses))
+
+    assert diag.main(["--repo", "owner/repo", "--run-id", "111"]) == 2
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert ("next_check" in report) is expected
+    if expected:
+        assert report["next_check"]["run_url"] == "https://github.com/owner/repo/actions/runs/111"
+        assert "Annotations" in report["next_check"]["instruction"]
+        assert "Cause unconfirmed" in captured.err
+
+
 def test_diagnose_zero_job_action_required_as_web_approval_hold(monkeypatch) -> None:
     responses = [
         {
