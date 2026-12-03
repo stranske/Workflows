@@ -1165,6 +1165,23 @@ print(json.dumps(offload(**request), default=str))
     return receipt
 
 
+def _write_tracked_snapshot(tracked_files: tarfile.TarFile, snapshot: Path) -> None:
+    """Materialize reviewable source files without archive links or metadata."""
+    root = snapshot.resolve()
+    for member in tracked_files:
+        if not member.isreg():
+            continue
+        destination = (root / member.name).resolve()
+        if not destination.is_relative_to(root):
+            raise ValueError(f"source archive member escapes snapshot: {member.name}")
+        contents = tracked_files.extractfile(member)
+        if contents is None:
+            raise ValueError(f"source archive member has no readable contents: {member.name}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with contents, destination.open("xb") as target:
+            shutil.copyfileobj(contents, target)
+
+
 def run_capacity_backup(
     *,
     repo: str,
@@ -1208,7 +1225,7 @@ def run_capacity_backup(
                     )
                     archive.seek(0)
                     with tarfile.open(fileobj=archive) as tracked_files:
-                        tracked_files.extractall(snapshot, filter="data")
+                        _write_tracked_snapshot(tracked_files, snapshot)
                 staged_paths = {
                     path: stage / path.name for path in (PROMPT_FILE, PROTOCOL_FILE, SCHEMA_FILE)
                 }

@@ -1,6 +1,8 @@
 import importlib
+import io
 import json
 import subprocess
+import tarfile
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -616,6 +618,23 @@ def test_invoke_claude_capacity_backup_or_reset_wait(
     assert ok is True
     assert len(calls) == (1 if backup_success else 2)
     assert deferred == ([] if backup_success else [reset_at])
+
+
+def test_capacity_backup_snapshot_rejects_escape(tmp_path: Path) -> None:
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tracked_files:
+        member = tarfile.TarInfo("../unexpected.txt")
+        member.size = 4
+        tracked_files.addfile(member, io.BytesIO(b"test"))
+    archive.seek(0)
+    with (
+        tarfile.open(fileobj=archive) as tracked_files,
+        pytest.raises(ValueError, match="escapes snapshot"),
+    ):
+        runner._write_tracked_snapshot(tracked_files, snapshot)
+    assert not (tmp_path / "unexpected.txt").exists()
 
 
 @pytest.mark.parametrize("uncertain", [False, True])
