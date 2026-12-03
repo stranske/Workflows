@@ -420,6 +420,136 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  stage4-standalone-autofix:
+    name: Stage 4 standalone Autofix fixture
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'codex/stage4-hosted-qualification-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.gitignore
+            /.github/actions/autofix/action.yml
+            /.github/workflows/autofix-versions.env
+          sparse-checkout-cone-mode: false
+      - name: Create an isolated editable project
+        run: |
+          mkdir -p src tests
+          cat > pyproject.toml <<'EOF'
+          [build-system]
+          requires = ["setuptools>=82.0.1", "wheel>=0.47.0"]
+          build-backend = "setuptools.build_meta"
+
+          [project]
+          name = "workflows-stage4-fixture"
+          version = "0.0.0"
+
+          [project.optional-dependencies]
+          dev = []
+
+          [tool.setuptools]
+          packages = []
+
+          [tool.isort]
+          extend_skip = [".autofix-venv"]
+          EOF
+          printf 'VALUE={"enabled":True}\n' > src/eligible.py
+          printf 'VALUE = False\n' > src/unchanged.py
+          git add --sparse --force -- pyproject.toml src/eligible.py src/unchanged.py
+          git -c user.name='Selftest fixture' -c user.email='selftest@example.invalid' \
+            commit -qm 'Synthetic Autofix fixture baseline'
+      - name: Run the standalone Autofix composite
+        id: autofix
+        uses: ./.github/actions/autofix
+      - name: Require the exact edit and consume all three outputs
+        env:
+          FIXED: ${{ steps.autofix.outputs.changed }}
+          REMAINING: ${{ steps.autofix.outputs.remaining_issues }}
+          NEW: ${{ steps.autofix.outputs.new_issues }}
+        run: |
+          test "$FIXED" = true
+          test "$REMAINING" = 0
+          test "$NEW" = 0
+          git diff --cached --exit-code
+          test "$(git diff --name-only)" = src/eligible.py
+          printf 'VALUE = {"enabled": True}\n' | cmp - src/eligible.py
+          printf 'VALUE = False\n' | cmp - src/unchanged.py
+          echo 'Standalone Autofix changed only the eligible tracked file and reported zero residuals.'
+
+  stage4-optional-token:
+    name: Stage 4 optional token-export controls
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'codex/stage4-hosted-qualification-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: /.github/actions/export-load-balancer-tokens/action.yml
+          sparse-checkout-cone-mode: false
+      - name: Call the exporter with the operator input omitted
+        uses: ./.github/actions/export-load-balancer-tokens
+      - name: Require absence and prepare a masked inert marker
+        id: synthetic
+        run: |
+          test -z "${OWNER_PR_PAT+x}${GITHUB_TOKEN+x}${GH_TOKEN+x}${TOKEN_ROTATION_JSON+x}"
+          marker="stage4-inert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf '::add-mask::%s\n' "$marker"
+          printf 'marker=%s\n' "$marker" >> "$GITHUB_OUTPUT"
+      - name: Call the exporter with the inert operator input
+        uses: ./.github/actions/export-load-balancer-tokens
+        with:
+          owner_pr_pat: ${{ steps.synthetic.outputs.marker }}
+      - name: Require the exact marker without printing the environment
+        run: |
+          test -z "${GITHUB_TOKEN+x}${GH_TOKEN+x}${TOKEN_ROTATION_JSON+x}"
+          test "${OWNER_PR_PAT:-}" = "stage4-inert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo 'Optional operator input was absent when omitted and present when supplied.'
+
+  stage4-fallback-report:
+    name: Stage 4 managed fallback report
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'codex/stage4-hosted-qualification-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/scripts/autofix_emit_report.py
+            /.github/workflows/reusable-18-autofix.yml
+            /requirements.txt
+            /tests/fixtures/stage4_qualification/emit_fallback.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Execute and verify the authored fallback report step
+        run: |
+          python -m pip install "$(grep -E '^pyyaml==' requirements.txt)"
+          python tests/fixtures/stage4_qualification/emit_fallback.py "$RUNNER_TEMP/autofix_report.json"
+      - name: Upload the verified fallback JSON
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stage4-managed-autofix-report
+          path: ${{ runner.temp }}/autofix_report.json
+          if-no-files-found: error
+          retention-days: 14
+
   gate-tracker-replay:
     name: Gate tracker replay receipt
     if: ${{ github.event_name == 'workflow_dispatch' }}
