@@ -1,8 +1,7 @@
-# Protects the agents workflow suite. On pull_request events (which run the PR
-# merge branch's workflow definition), label events check out the base SHA so
-# workspace scripts and actions come from the base commit before evaluating
-# authoritative GitHub API records. Keep the pull_request_target safety step so
-# privileged contexts never check out untrusted refs or log repository secrets.
+# Protects the agents workflow suite. This guard runs on pull_request for normal
+# checks and on pull_request_target to apply safety gates before any privileged
+# context is used. Do not remove the safety step – it ensures we never checkout
+# untrusted refs or log repository secrets when running with elevated tokens.
 name: Health 45 Agents Guard
 
 on:
@@ -12,6 +11,11 @@ on:
       - reopened
       - synchronize
       - ready_for_review
+      - labeled
+      - unlabeled
+  # zizmor: ignore[dangerous-triggers] pull_request_target checks out trusted pull_request.base.sha only (enforced by validatePullRequestTargetSafety)
+  pull_request_target:
+    types:
       - labeled
       - unlabeled
 

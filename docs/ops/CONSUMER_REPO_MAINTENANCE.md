@@ -1951,14 +1951,15 @@ code or pooled secrets. A denied status write fails the job; fork/token restrict
 do not authorize bypassing a missing result. Consumer templates keep the existing
 `pull_request_target` label trigger, privileged base checkout, and safety validator
 unchanged (delivery stays with Maint 68/71). In the `stranske/Workflows`
-source-only trial, root `.github/workflows/agents-guard.yml` handles
-`labeled`/`unlabeled` on `pull_request` with `base.sha` workspace checkout
-(avoiding GitHub's public-repository `pull_request_target` startup refusal), and
-root `.github/workflows/agents-guard-fork-status.yml` adds default-branch-only
-`workflow_dispatch` read-only evaluation plus optional maintainer-dispatched
-trusted status publication (`publish_status: true`, requiring explicit per-path
-current-head CODEOWNER approval for fork control-surface edits and revalidating
-approvals immediately before write) without altering the managed
+source-only trial, root `.github/workflows/agents-guard.yml` handles label events
+on both `pull_request` (with `base.sha` workspace checkout, avoiding public-repository
+zero-job startup refusal for most label changes) and `pull_request_target`
+(for trusted fork control-file change recovery with privileged base checkout and
+safety validation), while root `.github/workflows/agents-guard-fork-status.yml`
+adds default-branch-only `workflow_dispatch` read-only evaluation plus optional
+maintainer-dispatched trusted status publication (`publish_status: true`, requiring
+explicit per-path current-head CODEOWNER approval for fork control-surface edits
+and revalidating approvals immediately before write) without altering the managed
 consumer payload.
 Evaluated policy receipts and both status publishers derive provider routing
 labels from the enabled top-level entries in `.github/agents/registry.yml`,

@@ -1019,15 +1019,20 @@ new AsyncFunction('github','context','core',input.script)(github,context,core).t
 
 
 def test_agents_guard_triggers_label_events_on_pull_request_with_base_checkout():
-    # Source-only trial in Workflows moves labeled/unlabeled onto pull_request with base checkout.
+    # Source-only trial in Workflows handles label events on both pull_request (with base checkout)
+    # and pull_request_target (for trusted fork control-file recovery).
     workflow = yaml.safe_load((ROOT / ".github/workflows/agents-guard.yml").read_text())
     triggers = workflow.get("on", workflow.get(True, {}))
-    assert "pull_request_target" not in triggers
+    assert "pull_request_target" in triggers
     assert set(triggers["pull_request"]["types"]) == {
         "opened",
         "reopened",
         "synchronize",
         "ready_for_review",
+        "labeled",
+        "unlabeled",
+    }
+    assert set(triggers["pull_request_target"]["types"]) == {
         "labeled",
         "unlabeled",
     }
@@ -1040,6 +1045,7 @@ def test_agents_guard_triggers_label_events_on_pull_request_with_base_checkout()
     )
     assert "github.event.action == 'labeled'" in base_checkout["if"]
     assert "github.event.action == 'unlabeled'" in base_checkout["if"]
+    assert "github.event_name == 'pull_request_target'" in base_checkout["if"]
     assert base_checkout["with"]["ref"] == "${{ github.event.pull_request.base.sha }}"
     assert "github.event.action != 'labeled'" in head_checkout["if"]
     assert "github.event.action != 'unlabeled'" in head_checkout["if"]
