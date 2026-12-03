@@ -38,6 +38,25 @@
         "python"
       ],
       "allowedVersions": "<3.15"
+    },
+    {
+      "description": "Vendored minimatch uses file:node_modules paths; weekly lockFileMaintenance must not delete/regenerate this lock (Renovate/npm cannot resolve file: tarballs without the alias tree). Pip-compile still owns requirements.lock on this branch.",
+      "matchFileNames": [
+        ".github/scripts/package-lock.json"
+      ],
+      "lockFileMaintenance": {
+        "enabled": false
+      },
+      "ignoreScripts": false,
+      "postUpgradeTasks": {
+        "commands": [
+          "node .github/scripts/ensure-vendored-npm-lock.js --normalize-only"
+        ],
+        "fileFilters": [
+          ".github/scripts/package-lock.json"
+        ],
+        "executionMode": "update"
+      }
     }
   ],
   "ignorePaths": [
