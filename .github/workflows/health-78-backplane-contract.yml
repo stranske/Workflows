@@ -22,11 +22,14 @@ on:
       - 'docs/contracts/document-identity-conventions.md'
       - 'docs/contracts/schemas/**'
       - 'config/backplane_participants.json'
+      - 'config/interop_readers.json'
       - 'scripts/validate_run_contract.py'
       - 'scripts/validate_backplane_registry.py'
+      - 'scripts/interop_status.py'
       - 'tests/fixtures/backplane/**'
       - 'tests/contracts/**'
       - 'tests/scripts/test_validate_backplane_registry.py'
+      - 'tests/scripts/test_interop_status.py'
       - 'docs/reports/backplane_registry_status.md'
       - '.github/workflows/health-78-backplane-contract.yml'
   push:
@@ -34,10 +37,13 @@ on:
     paths:
       - 'docs/contracts/schemas/**'
       - 'config/backplane_participants.json'
+      - 'config/interop_readers.json'
       - 'scripts/validate_run_contract.py'
       - 'scripts/validate_backplane_registry.py'
+      - 'scripts/interop_status.py'
       - 'docs/reports/backplane_registry_status.md'
       - 'tests/fixtures/backplane/**'
+      - 'tests/scripts/test_interop_status.py'
   # Weekly warning-only freshness surfacing (mirrors the langsmith contract's
   # scheduled path). Reference-run staleness is a ::warning:: here, not a failure,
   # so an aged reference baseline is visible on cadence without wedging CI. Use the
@@ -124,6 +130,15 @@ jobs:
           fi
           python scripts/validate_backplane_registry.py --json ${enforce_flag} \
             | tee artifacts/backplane-contract/registry-status.json
+
+      - name: Interop join status (report-only)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          python scripts/interop_status.py --text | tee artifacts/backplane-contract/interop-status.txt
+          cat artifacts/backplane-contract/interop-status.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish freshness tracker
         id: publish-freshness-tracker

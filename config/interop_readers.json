@@ -1,0 +1,7 @@
+{
+  "schema_version": "interop-readers/v1",
+  "readers": [
+    "stranske/Manager-Mosaic",
+    "stranske/Deliverable-Render"
+  ]
+}
