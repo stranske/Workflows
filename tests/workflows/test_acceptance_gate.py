@@ -414,6 +414,21 @@ def test_node_test_and_python3_pytest_are_gates_but_node_ids_are_not():
     ]
 
 
+def test_split_gate_command_preserves_pytest_not_slow_marker():
+    command = (
+        "python3 -m pytest -m not slow "
+        "tests/scripts/test_interop_status.py::test_counts_reference_run_joins"
+    )
+    assert acceptance_gate.split_gate_command(command) == [
+        "python3",
+        "-m",
+        "pytest",
+        "-m",
+        "not slow",
+        "tests/scripts/test_interop_status.py::test_counts_reference_run_joins",
+    ]
+
+
 def test_python3_pytest_gate_gets_the_gate_venv(tmp_path, monkeypatch, gate_venv_is_test_python):
     calls = []
 

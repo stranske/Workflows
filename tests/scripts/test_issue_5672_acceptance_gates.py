@@ -49,7 +49,7 @@ def test_issue_5672_legacy_named_test_backticks_are_gates() -> None:
     assert extract_commands(legacy) == [
         Command(
             0,
-            "python3 -m pytest -m not slow "
+            'python3 -m pytest -m "not slow" '
             "tests/scripts/test_interop_status.py::test_counts_reference_run_joins",
             "tests/scripts/test_interop_status.py::test_counts_reference_run_joins",
         )

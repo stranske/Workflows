@@ -65,6 +65,18 @@ CHECKBOX_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+(.*)")
 BULLET_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(?!\[[ xX]\])(.*)")
 
 
+def split_gate_command(command: str) -> list[str]:
+    """Turn a gate command string into argv for ``subprocess`` (no shell)."""
+    argv = shlex.split(command)
+    # PR bodies often write ``-m not slow`` without quoting; shlex splits that into three
+    # tokens and pytest treats ``slow`` as a file path (exit 4, zero tests collected).
+    for index in range(len(argv) - 2):
+        if argv[index] == "-m" and argv[index + 1] == "not" and argv[index + 2] == "slow":
+            argv[index + 1 : index + 3] = ["not slow"]
+            break
+    return argv
+
+
 def extract_commands(markdown: str) -> list[Command]:
     """Read inline backticks and fenced command lines belonging to AC checkboxes.
 
@@ -138,7 +150,7 @@ def _scan_acceptance(
                 and not COMMAND_PREFIX.match(candidate)
             ):
                 original_command = candidate
-                candidate = f"python3 -m pytest -m not slow {candidate}"
+                candidate = f'python3 -m pytest -m "not slow" {candidate}'
             if COMMAND_PREFIX.match(candidate):
                 command = Command(criterion, candidate, original_command)
                 if command not in commands:
@@ -157,7 +169,7 @@ def run(commands: list[Command], cwd: str | Path) -> list[Result]:
         with tempfile.TemporaryFile() as output:
             try:
                 process = subprocess.Popen(
-                    shlex.split(command.command),
+                    split_gate_command(command.command),
                     cwd=cwd,
                     env=env,
                     stdout=output,
