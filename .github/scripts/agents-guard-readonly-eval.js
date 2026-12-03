@@ -623,7 +623,7 @@ async function evaluatePullRequestFromGitHub({
     }
   }
 
-  const evaluated = evaluatePullRequestAttribution({
+  const evaluationInput = {
     pr,
     files,
     labels,
@@ -642,10 +642,11 @@ async function evaluatePullRequestFromGitHub({
     protectedPaths,
     labelName,
     marker,
-  });
+  };
+  const evaluated = evaluatePullRequestAttribution(evaluationInput);
 
-  // Re-read PR and current labels after evaluation to reject mid-flight drift.
-  const [freshPr, freshLabels] = await Promise.all([
+  // Re-read PR, policy labels, and reviews before returning an assessment.
+  const [freshPr, freshLabels, freshReviews] = await Promise.all([
     retry.withRetry((client) => client.rest.pulls.get({
       owner: normalizedOwner,
       repo: normalizedRepo,
@@ -655,6 +656,11 @@ async function evaluatePullRequestFromGitHub({
       owner: normalizedOwner,
       repo: normalizedRepo,
       issue_number: num,
+    }),
+    paginateWithClient(retry, api.rest.pulls.listReviews, {
+      owner: normalizedOwner,
+      repo: normalizedRepo,
+      pull_number: num,
     }),
   ]);
 
@@ -671,8 +677,16 @@ async function evaluatePullRequestFromGitHub({
     throw new Error('PR policy labels changed during evaluation; stale result rejected');
   }
 
+  const freshEvaluation = evaluatePullRequestAttribution({
+    ...evaluationInput,
+    reviews: freshReviews,
+  });
+  if (freshEvaluation.blocked !== evaluated.blocked) {
+    throw new Error('PR review decision changed during evaluation; stale result rejected');
+  }
+
   return {
-    ...evaluated,
+    ...freshEvaluation,
     readOnly: true,
     _changedFilesCount: Number(pr.changed_files),
     _registryText: registryText,

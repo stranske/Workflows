@@ -711,6 +711,69 @@ test('evaluatePullRequestFromGitHub evaluates read-only and rejects mid-flight h
   );
 });
 
+test('evaluatePullRequestFromGitHub rejects a change in final review decisions', async () => {
+  const pr = buildAuthoritativePr({
+    head: { sha: 'a'.repeat(40), repo: { id: 2, full_name: 'contributor/Workflows' } },
+  });
+  const getAssessment = (finalState) => {
+    let reviewCalls = 0;
+    const github = {
+      paginate: async (method, params) => (await method(params)).data,
+      rest: {
+        pulls: {
+          get: async () => ({ data: pr }),
+          listFiles: async () => ({
+            data: [{ filename: '.github/scripts/helper.js', status: 'modified' }],
+          }),
+          listReviews: async () => ({
+            data: [{
+              user: { login: 'stranske' },
+              state: ++reviewCalls === 1 ? 'APPROVED' : finalState,
+              commit_id: pr.head.sha,
+            }],
+          }),
+        },
+        issues: {
+          listLabelsOnIssue: async () => ({ data: [{ name: 'agent:codex' }] }),
+        },
+        repos: {
+          getContent: async ({ path, ref }) => {
+            assert.equal(ref, pr.base.sha);
+            const text = path === '.github/agents/registry.yml'
+              ? sampleRegistryText
+              : '.github/scripts/** @stranske\n';
+            return { data: { type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') } };
+          },
+        },
+      },
+    };
+    return {
+      assessment: evaluatePullRequestFromGitHub({
+        github,
+        owner: 'stranske',
+        repo: 'Workflows',
+        prNumber: pr.number,
+        expectedHeadSha: pr.head.sha,
+        actor: 'stranske',
+        requireActor: true,
+      }),
+      reviewCalls: () => reviewCalls,
+    };
+  };
+
+  for (const finalState of ['DISMISSED', 'CHANGES_REQUESTED']) {
+    const revoked = getAssessment(finalState);
+    await assert.rejects(revoked.assessment, /PR review decision changed during evaluation/);
+    assert.equal(revoked.reviewCalls(), 2);
+  }
+
+  const stable = getAssessment('APPROVED');
+  const result = await stable.assessment;
+  assert.equal(result.state, 'success');
+  assert.equal(result.readOnly, true);
+  assert.equal(stable.reviewCalls(), 2);
+});
+
 test('evaluatePullRequestAttribution retains protected workflow approval through non-decision comments', () => {
   const pr = buildAuthoritativePr({
     user: { login: 'contributor' },
