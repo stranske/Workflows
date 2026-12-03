@@ -45,6 +45,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.list_registered_consumer_repos import extract_repos  # noqa: E402
 from scripts.sync_manifest_compiler import (  # noqa: E402
+    DirectorySourceInventory,
     ManifestCompileError,
     ManifestEntry,
     compile_manifest,
@@ -86,23 +87,58 @@ def match_pattern(entry: ManifestEntry) -> str:
     return f"{entry.target}/**" if entry.is_directory else entry.target
 
 
+def ownership_patterns(
+    entries: list[ManifestEntry], directories: DirectorySourceInventory
+) -> dict[str, tuple[str, ...]]:
+    targets = {entry.target for entry in entries}
+    patterns: dict[str, tuple[str, ...]] = {}
+    for entry in entries:
+        overlaps = entry.is_directory and not entry.prune and any(
+            target != entry.target
+            and (target.startswith(entry.target + "/") or entry.target.startswith(target + "/"))
+            for target in targets
+        )
+        if not overlaps:
+            patterns[entry.target] = (match_pattern(entry),)
+            continue
+
+        # A non-pruning overlay owns the tracked files it copies. A directory
+        # glob would also claim distinct consumer-owned files in its target tree.
+        source = directories.root / entry.resolved_source
+        leaves = directories.files(source, tracked_only=True)
+        if not leaves:
+            raise ManifestCompileError([f"directory overlay has no tracked source files: {source}"])
+        patterns[entry.target] = tuple(
+            f"{entry.target}/{leaf.relative_to(source).as_posix()}" for leaf in leaves
+        )
+    return patterns
+
+
 def managed_paths_by_repo(
-    entries: list[ManifestEntry], consumers: list[str]
+    entries: list[ManifestEntry], consumers: list[str], directories: DirectorySourceInventory
 ) -> dict[str, list[str]]:
     """Map each consumer repo to the manifest-managed paths Renovate must skip."""
     by_repo: dict[str, list[str]] = {}
+    patterns = ownership_patterns(entries, directories)
     for repo in consumers:
         if repo == SOURCE_REPO or repo.casefold() in OWNER_EXCLUDED_REPOS:
             continue
         managed = sorted(
-            {match_pattern(entry) for entry in entries if is_overwrite_managed(entry, repo)}
+            {
+                pattern
+                for entry in entries
+                if is_overwrite_managed(entry, repo)
+                for pattern in patterns[entry.target]
+            }
         )
         if managed:
             by_repo[repo] = managed
     return by_repo
 
 
-def build_package_rules(entries: list[ManifestEntry], consumers: list[str]) -> list[dict[str, Any]]:
+def build_package_rules(
+    entries: list[ManifestEntry], consumers: list[str], directories: DirectorySourceInventory
+) -> list[dict[str, Any]]:
     """Emit a shared base rule plus per-repo deltas.
 
     Every rule disables, so the rules are purely additive: a repo's effective
@@ -110,7 +146,7 @@ def build_package_rules(entries: list[ManifestEntry], consumers: list[str]) -> l
     a fraction of the size of one full path list per repo without needing an
     ``enabled: true`` override, which would be order-sensitive.
     """
-    by_repo = managed_paths_by_repo(entries, consumers)
+    by_repo = managed_paths_by_repo(entries, consumers, directories)
     if not by_repo:
         return []
 
@@ -159,14 +195,15 @@ def build_preset(
     sync_workflow: Path,
     repo_root: Path,
 ) -> dict[str, Any]:
-    compiled = compile_manifest(manifest, repo_root=repo_root)
+    directories = DirectorySourceInventory(repo_root)
+    compiled = compile_manifest(manifest, repo_root=repo_root, directories=directories)
     consumers = extract_repos(sync_workflow)
     if not consumers:
         raise ValueError(f"No registered consumer repos found in {sync_workflow}")
     return {
         "$schema": "https://docs.renovatebot.com/renovate-schema.json",
         "description": PRESET_DESCRIPTION,
-        "packageRules": build_package_rules(compiled.all_entries(), consumers),
+        "packageRules": build_package_rules(compiled.all_entries(), consumers, directories),
     }
 
 
