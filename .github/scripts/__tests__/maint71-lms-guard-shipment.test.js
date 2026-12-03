@@ -248,3 +248,37 @@ test('ordinary campaign prepares a verified sealed LMS payload and refuses late 
     });
   }
 });
+
+test('after a merge, campaign recovery checks the sealed signed head and live LMS tree without writes', async t => {
+  for (const change of ['none', 'different seal', 'other merge tree', 'unrelated main']) {
+    await t.test(change, async subtest => {
+      const h = harness(subtest, { ACTIVE_SYNC_HASH_INPUT: 'campaign' });
+      const merged = 'd'.repeat(40);
+      const current = change === 'unrelated main' ? 'e'.repeat(40) : merged;
+      h.qualify.mock.mockImplementation(async () => ({ canaryEvidence, peerEvidence, installedHead: current }));
+      const delivery = receiverDelivery();
+      const pr = delivery.pr;
+      Object.assign(pr, { state: 'closed', merged: true, merged_at: new Date().toISOString(), merge_commit_sha: merged });
+      pr.body = replaceDeliveryRecord(pr.body, { delivery_state: 'sealed', sealed_at: pr.created_at,
+        review_started_at: pr.created_at, sealed_head_sha: change === 'different seal' ? merged : head });
+      const github = receiverApi(h, delivery, [{ filename: guard, status: 'modified', sha: SHIPMENT.receiver_blob }]);
+      github.rest.pulls.list = async ({ state, head: filter }) => ({
+        data: state === 'closed' && filter === 'stranske:sync/workflows-delivery' ? [pr] : [],
+      });
+      github.rest.git.getCommit = async ({ commit_sha }) => ({ data: commit_sha === head ? delivery.commit :
+        { sha: merged, tree: { sha: change === 'other merge tree' ? current : tree } } });
+      github.rest.git.getRef = async () => ({ data: { object: { sha: current } } });
+      github.rest.repos = { compareCommitsWithBasehead: async () => ({ data: { status: 'diverged' } }) };
+      github.graphql = async () => ({ repository: { object:
+        { signature: { isValid: true, state: 'VALID', wasSignedByGitHub: true } } } });
+      await run({ core: h.core, context, github });
+      const row = h.readReport().results.find(value => value.repo === 'learning-management-system');
+      if (change === 'none') {
+        assert.equal(row?.evidence_source, 'campaign-prepare-recovery', JSON.stringify(row));
+        assert.equal(row.head_sha, head);
+      } else {
+        assert.equal(row?.status, 'error', JSON.stringify(row));
+      }
+    });
+  }
+});

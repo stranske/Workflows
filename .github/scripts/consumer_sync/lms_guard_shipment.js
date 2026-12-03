@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
+const { createTokenAwareRetry } = require('../github-api-with-retry');
 const receiptReader = require('./maint68_scoped_receipt');
 const qualification = require('./no_impact_qualification');
 const publicGit = require('./no_impact_git');
@@ -76,13 +77,13 @@ function comparablePath(value) {
     && value.split('/').every(part => part && part !== '.' && part !== '..');
 }
 
-async function verifyPeerMove({ repo, from, to }, managed, github) {
+async function verifyPeerMove({ repo, from, to }, managed, withRetry) {
   ensure(sha(from) && sha(to), `lms_guard_shipment_peer_head_invalid:${repo}`);
   const [owner, name] = repo.split('/');
   const request = { timeout: 15000, retries: 0 };
-  const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
+  const { data: comparison } = await withRetry(client => client.rest.repos.compareCommitsWithBasehead({
     owner, repo: name, basehead: `${from}...${to}`, page: 1, per_page: 100, request,
-  });
+  }), READ_RETRY);
   const commits = comparison?.commits;
   const files = comparison?.files;
   ensure(comparison?.base_commit?.sha === from && comparison.behind_by === 0
@@ -98,15 +99,20 @@ async function verifyPeerMove({ repo, from, to }, managed, github) {
   `lms_guard_shipment_peer_compare_incomplete:${repo}`);
   const carry = noChangeCarriesToHead({ comparison, managed, fromSha: from, toSha: to });
   ensure(carry.ok, `lms_guard_shipment_peer_carry_refused:${repo}:${carry.reason}`);
-  const { data: ref } = await github.rest.git.getRef({ owner, repo: name, ref: 'heads/main', request });
+  const { data: ref } = await withRetry(client => client.rest.git.getRef({
+    owner, repo: name, ref: 'heads/main', request,
+  }), READ_RETRY);
   ensure(ref?.ref === MAIN && ref.object?.sha === to, `lms_guard_shipment_peer_head_changed:${repo}`);
 }
 
-async function verifyLiveProjection(original, current, plan, github) {
+async function verifyLiveProjection(original, current, plan, withRetry, installedHead) {
   const currentRows = new Map(current.rows.map(row => [row.repo, row]));
   const moved = [];
   const rows = original.rows.map(row => {
     const live = currentRows.get(row.repo);
+    if (installedHead && row.repo === SHIPMENT.receiver) {
+      return { ...row, head: installedHead, changed_paths: [] };
+    }
     if (!live || row.head === live.head || row.repo === SHIPMENT.receiver
       || SHIPMENT.canaries.includes(row.repo) || row.changed_paths.length || live.changed_paths.length) {
       return row;
@@ -117,7 +123,7 @@ async function verifyLiveProjection(original, current, plan, github) {
   ensure(qualification.orderedJson({ ...original, rows }) === qualification.orderedJson(current),
     'lms_guard_shipment_live_projection_changed');
   const managed = { paths: plan.entries.map(entry => entry.target), directories: [] };
-  await Promise.all(moved.map(move => verifyPeerMove(move, managed, github)));
+  await Promise.all(moved.map(move => verifyPeerMove(move, managed, withRetry)));
 }
 
 function buildPeerEvidence(projection) {
@@ -140,13 +146,16 @@ function buildPeerEvidence(projection) {
   };
 }
 
-async function qualifyShipment({ github, core, context, withRetry, registry, canaries, binding }) {
+async function qualifyShipment({ github, core, context, registry, canaries, binding, campaign = false }) {
   ensure(WORKFLOW_REFS.has(process.env.GITHUB_WORKFLOW_REF) && context?.ref === MAIN
     && context.eventName === 'workflow_dispatch'
     && `${context.repo?.owner}/${context.repo?.repo}` === REPOSITORY
     && context.payload?.repository?.default_branch === 'main', 'lms_guard_shipment_untrusted_workflow');
   ensure(sameBinding(binding) && isDeepStrictEqual(canaries, SHIPMENT.canaries)
     && Array.isArray(registry) && registry.length === 16, 'lms_guard_shipment_binding_mismatch');
+  const { withRetry } = await createTokenAwareRetry({
+    github, core, env: {}, tokenRegistry: { isInitialized: () => false }, task: 'lms-guard-shipment-read',
+  });
   const run = await readProducer(withRetry);
   const receipt = await receiptReader.readNoImpactPreview({
     withRetry, context, run, candidates: canaries, defaultBranch: 'main',
@@ -167,10 +176,19 @@ async function qualifyShipment({ github, core, context, withRetry, registry, can
 
   // The trusted workflow's existing client reads canary metadata. Git remains
   // credential-free and source Actions/archive reads keep their existing reader.
+  let installedHead = null;
   const projection = await qualification.qualifySourceDelta({
     github, core, plan, full, scope, registry, canaries, receivers: [SHIPMENT.receiver], authenticatedMetadata: true,
+    allowInstalledReceiver: campaign,
     withGit: (repositories, qualify) => publicGit.withPublicGit(repositories, async reads => {
       const current = await qualify(reads);
+      const live = current?.rows?.find(row => row.repo === SHIPMENT.receiver);
+      if (campaign && live && !live.changed_paths.length) {
+        ensure(sha(live.head) && live.head !== SHIPMENT.receiver_base
+          && gitBlob(await reads.readBytes(SHIPMENT.receiver, live.head, GUARD)) === SHIPMENT.receiver_blob,
+        'lms_guard_shipment_installed_blob_mismatch');
+        installedHead = live.head;
+      }
       const [candidate, installed] = await Promise.all([
         reads.readBytes(REPOSITORY, SHIPMENT.source_commit, SOURCE_GUARD),
         reads.readBytes(SHIPMENT.receiver, SHIPMENT.receiver_base, GUARD),
@@ -180,11 +198,11 @@ async function qualifyShipment({ github, core, context, withRetry, registry, can
       return current;
     }),
   });
-  await verifyLiveProjection(original, projection, plan, github);
+  await verifyLiveProjection(original, projection, plan, withRetry, installedHead);
   const finalRun = await readProducer(withRetry);
   ensure(finalRun.updated_at === run.updated_at, 'lms_guard_shipment_producer_changed');
 
-  return { projection, ...buildPeerEvidence(projection) };
+  return { projection, installedHead, ...buildPeerEvidence(projection) };
 }
 
 module.exports = { SHIPMENT, qualifyShipment };

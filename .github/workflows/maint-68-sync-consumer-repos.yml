@@ -484,7 +484,7 @@ jobs:
             }
             const canaries = require('./.delivery-tools/config/consumer_sync_canaries.json').canaries.map(row => row.repo);
             const qualification = await qualifyShipment({
-              github, core, context, withRetry: fn => fn(github), canaries,
+              github, core, context, canaries,
               registry: process.env.REGISTERED_CONSUMER_REPOS.trim().split(/\s+/),
               binding: { plan_id: process.env.SOURCE_PLAN, plan_scope: process.env.SOURCE_SCOPE,
                 scope_base_sha: process.env.SOURCE_BASE, source_commit: process.env.SOURCE_HEAD },

@@ -76,7 +76,6 @@ function fixture(t) {
   } }, repos: {}, git: {} } };
   state.args = {
     github, core: {}, registry, canaries: [...SHIPMENT.canaries], binding,
-    withRetry: fn => fn(github),
     context: { ref: MAIN, eventName: 'workflow_dispatch', repo: { owner: 'stranske', repo: 'Workflows' },
       payload: { repository: { default_branch: 'main' } } },
   };

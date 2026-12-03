@@ -141,7 +141,8 @@ test('receiver projection matches ordinary writer and dependencies remain byte-i
   const scope = { mode: 'source-delta', plan_id: plan.plan_id, full_plan_id: full.plan_id,
     source_commit: source, base_sha: 'b'.repeat(40), matched_changed_paths: [primary.resolved_source],
     dependency_targets: [registryPath] };
-  const observe = (installed, peerRegistry = registryBytes) => observeSourceDelta({
+  const observe = (installed, peerRegistry = registryBytes, allowInstalledReceiver = false) => observeSourceDelta({
+    allowInstalledReceiver,
     plan, full, scope, registry: [receiver, repository], readHead: async () => ref,
     readBytes: async (repo, head, path) => {
       if (repo === sourceRepo) {
@@ -154,6 +155,10 @@ test('receiver projection matches ordinary writer and dependencies remain byte-i
     },
   });
 
+  await assert.rejects(observe(guard), /no_impact_receiver_change_not_observed/);
+  assert.deepEqual((await observe(guard, registryBytes, true)).rows.map(row => row.changed_paths), [[], []]);
+  await assert.rejects(observe(Buffer.concat([Buffer.from('# extra header\n'), guard]), registryBytes, true),
+    /no_impact_receiver_change_not_observed/);
   const changed = await observe('# Previous Guide\r\nname: Agents Guard\r\non: workflow_dispatch\r\n');
   assert.deepEqual(changed.rows.map(row => row.changed_paths), [[target], []]);
   await assert.rejects(observe('# Previous Guide\n  # old header\n\nname: Agents Guard\non: pull_request\n'),

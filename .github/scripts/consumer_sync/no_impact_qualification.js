@@ -21,15 +21,10 @@ const metadataPaths = [
 ];
 
 async function createPublicReader({ github, core, readRef, registry, authenticatedMetadata = false }) {
-  let request = (route, params) => github.request(route, params);
-  if (!authenticatedMetadata) {
-    // Actions supplies the Octokit class. A fresh instance has no auth hook
-    // configured with a token; rotation is deliberately disabled for public reads.
-    const publicClient = new github.constructor({ retry: { enabled: false } });
-    const { withRetry } = await createTokenAwareRetry({ github: publicClient, core, env: {},
-      tokenRegistry: { isInitialized: () => false }, task: 'native-no-impact-public-read' });
-    request = (route, params) => withRetry(client => client.request(route, params), { maxRetries: 0 });
-  }
+  // Pin every read to the selected client; ambient credentials never rotate into a proof.
+  const readClient = authenticatedMetadata ? github : new github.constructor({ retry: { enabled: false } });
+  const { withRetry } = await createTokenAwareRetry({ github: readClient, core, env: {},
+    tokenRegistry: { isInitialized: () => false }, task: 'native-no-impact-metadata-read' });
   let requests = 0;
   return async (repository, resource, query = {}) => {
     if (!registry.has(repository)) throw new Error('native_no_impact_repository_not_registered');
@@ -46,10 +41,10 @@ async function createPublicReader({ github, core, readRef, registry, authenticat
     const [owner, repo] = repository.split('/');
     const route = 'GET /repos/{owner}/{repo}' + (resource ? `/${resource}` : '');
     try {
-      const { data } = await request(route, {
+      const { data } = await withRetry(client => client.request(route, {
         ...query, owner, repo, headers: { 'X-GitHub-Api-Version': '2022-11-28' },
         request: { timeout: 15000, retries: 0, redirect: 'error' },
-      });
+      }), { maxRetries: 0 });
       return data;
     } catch (error) {
       throw new Error(`native_no_impact_public_read_failed:${repository}/${resource}:HTTP${error.status || 'unknown'}`,
@@ -299,13 +294,13 @@ async function readCandidateOwner(get, repository, applicable, previous) {
 }
 
 async function qualifySourceDelta({ github, core, plan, full, scope, registry, canaries, receivers,
-  withGit = withPublicGit, authenticatedMetadata = false }) {
+  withGit = withPublicGit, authenticatedMetadata = false, allowInstalledReceiver = false }) {
   const { receiver, dependencies } = classifySourceDelta({ plan, full, scope, registry });
   requireEvidence(receivers.length === 1 && receivers.includes(receiver) && !canaries.includes(receiver)
     && canaries.length === 3 && new Set(canaries).size === canaries.length
     && canaries.every(repo => registry.includes(repo)), 'native_no_impact_unapproved_receiver_or_canaries');
   return withGit(registry, async reads => {
-    const projection = await observeSourceDelta({ plan, full, scope, registry, ...reads });
+    const projection = await observeSourceDelta({ plan, full, scope, registry, ...reads, allowInstalledReceiver });
     const get = await createPublicReader({ github, core, readRef: reads.readRef, authenticatedMetadata,
       registry: new Set(authenticatedMetadata ? canaries : registry) });
     return qualifyObservedProjection({ projection, canaries, dependencies, get, readHead: reads.readHead });

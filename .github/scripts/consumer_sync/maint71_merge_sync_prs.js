@@ -4545,8 +4545,8 @@ async function run({ github, context, core }) {
     throw new Error('lms_guard_shipment_campaign_roster_mismatch');
   }
   const qualifiedShipment = scopedShipment ? await shipment.qualifyShipment({
-    github, core, context, withRetry, registry: registeredRepos, canaries: expectedCanaryRepos,
-    binding: shipmentBinding,
+    github, core, context, registry: registeredRepos, canaries: expectedCanaryRepos,
+    binding: shipmentBinding, campaign: !shipmentCandidate,
   }) : null;
   const qualifiedShipmentRows = qualifiedShipment
     ? shipmentCandidate ? qualifiedShipment.canaryEvidence.results : qualifiedShipment.peerEvidence.results
@@ -5130,6 +5130,55 @@ async function run({ github, context, core }) {
       const syncPRs = prs.filter((pr) => isTrustedGeneratedDeliveryPr(pr, trustedSyncActors));
       const closedPRs = pullRequests.closed;
   
+      if (qualifiedShipment?.installedHead) {
+        // The installed projection can only produce a read-only completion receipt.
+        const branch = syncBranchForHash('delivery');
+        const auth = campaignAuthorizationRowForRepository(campaignCommitAuthorization, repository);
+        const identity = { branch, planId: expectedPlanId, sourceCommit: expectedSourceCommit };
+        if (auth) Object.assign(identity, { prNumber: auth.pr, headSha: auth.head_sha });
+        const matches = closedPRs.filter(pr => selectLatestMergedSyncPr([pr], trustedSyncActors, identity));
+        if (matches.length !== 1 || (!prepareOnly && !auth) || prs.some(pr => pr.head?.ref === branch)) {
+          throw new Error('lms_guard_shipment_recovery_owner_unverified');
+        }
+        const { data: pr } = await withRetry(client => client.rest.pulls.get({
+          owner, repo, pull_number: matches[0].number,
+        }));
+        const seal = parseDeliveryRecord(pr.body || '');
+        if (!pr.merged || pr.state !== 'closed' || !pr.merged_at
+          || !selectLatestMergedSyncPr([pr], trustedSyncActors, identity)
+          || pr.number !== matches[0].number || pr.head.sha !== matches[0].head.sha
+          || seal?.delivery_state !== 'sealed' || seal.sealed_head_sha !== pr.head.sha
+          || seal.head_observed_sha !== pr.head.sha || !seal.generation
+          || (auth && (auth.no_change || auth.delivery_generation !== seal.generation))) {
+          throw new Error('lms_guard_shipment_recovery_seal_mismatch');
+        }
+        const readCommit = async commit_sha => (await withRetry(client => client.rest.git.getCommit({
+          owner, repo, commit_sha,
+        }))).data;
+        const [commit, merged] = await Promise.all([readCommit(pr.head.sha), readCommit(pr.merge_commit_sha)]);
+        await assertLmsGuardDelivery({ withRetry, owner, repo, pr, commit, metadata: syncMetadata(pr),
+          canaryEvidence: qualifiedShipment.canaryEvidence, shipment: shipment.SHIPMENT });
+        if (!commit.tree?.sha || seal.desired_tree_hash !== commit.tree.sha
+          || merged.sha !== pr.merge_commit_sha || merged.tree?.sha !== commit.tree.sha) {
+          throw new Error('lms_guard_shipment_recovery_merge_tree_mismatch');
+        }
+        const current = qualifiedShipment.installedHead;
+        if (merged.sha !== current) {
+          const { data: compare } = await withRetry(client => client.rest.repos.compareCommitsWithBasehead({
+            owner, repo, basehead: merged.sha + '...' + current, per_page: 1,
+          }));
+          if (compare.status !== 'ahead' || compare.behind_by !== 0 || compare.merge_base_commit?.sha !== merged.sha) {
+            throw new Error('lms_guard_shipment_recovery_merge_unreachable');
+          }
+        }
+        const { data: ref } = await withRetry(client => client.rest.git.getRef({ owner, repo, ref: 'heads/main' }));
+        if (ref.object?.sha !== current) throw new Error('lms_guard_shipment_recovery_default_moved');
+        results.push({ owner, repo, pr: pr.number, branch, head_sha: pr.head.sha, delivery_generation: seal.generation,
+          plan_id: expectedPlanId, source_commit: expectedSourceCommit, status: 'merged',
+          evidence_source: prepareOnly ? 'campaign-prepare-recovery' : 'campaign-commit-recovery' });
+        continue;
+      }
+
       if (cleanupBranches && !skipObsoleteBranchCleanup) {
         try {
           const branches = await withRetry((client) => client.paginate(
@@ -5429,7 +5478,7 @@ async function run({ github, context, core }) {
             trustedSyncActors,
             recoveryIdentity,
           );
-          if (mergedCampaign) {
+          if (mergedCampaign && !scopedShipment) {
             const mergedDelivery = parseDeliveryRecord(mergedCampaign.body || '');
             const deliveryGeneration = authRow?.delivery_generation
               || mergedDelivery?.generation
