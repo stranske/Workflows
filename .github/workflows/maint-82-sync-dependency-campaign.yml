@@ -308,10 +308,6 @@ jobs:
               inputs.active_sync_hash = selector;
               if (key) inputs.continuation_key = key;
               const handoff = continuation.immutable_handoff || {};
-              if (handoff.plan_id === 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1') {
-                core.notice('Ignoring historical continuation for retired LMS PR 46 delivery');
-                continue;
-              }
               if (handoff.plan_id && handoff.source_commit) {
                 inputs.immutable_handoff_json = JSON.stringify(handoff);
               }
@@ -332,6 +328,73 @@ jobs:
                   continue;
                 }
                 inputs.repos = scopedRepos.join(',');
+              }
+              if (handoff.plan_id === 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1') {
+                core.notice('Retired LMS PR 46 campaign continuation remains closed');
+                continue;
+              }
+              const { LMS, STABLE, readContinuationOwnership } =
+                require('./.github/scripts/consumer_sync/native_delivery_ownership');
+              const directLms = continuation.repository === LMS &&
+                (continuation.branch === STABLE || ['campaign', 'delivery'].includes(selector));
+              const groupedLms = !directLms && ['campaign', 'delivery'].includes(selector) &&
+                inputs.repos?.split(',').includes(LMS) && handoff.plan_id && handoff.source_commit
+                ? deliveryHandoffs.filter(record => record?.repository === LMS && record.branch === STABLE &&
+                    ['plan_id', 'plan_scope', 'scope_base_sha', 'source_commit'].every(
+                      field => (record[field] || '') === (handoff[field] || ''))) : [];
+              if (groupedLms.length > 1) {
+                core.warning('LMS continuation held because grouped ownership is ambiguous');
+                continue;
+              }
+              const subject = directLms ? continuation : groupedLms[0];
+              if (subject) {
+                const observe = async () => {
+                  try { return await readContinuationOwnership({ withRetry, continuation: subject }); }
+                  catch (_) { return { ownership: 'unreadable' }; }
+                };
+                const { ownership, pull, commit } = await observe();
+                if (ownership !== 'ordinary') {
+                  if (ownership !== 'native' || !directLms || pull.state !== 'open' ||
+                      selector !== 'campaign' || handoff.plan_scope !== 'source-delta') {
+                    core.warning(`LMS continuation held at ownership boundary (${ownership})`);
+                    continue;
+                  }
+                  const { parseDeliveryRecord } = require('./.github/scripts/sync_pr_lease_contract');
+                  const record = parseDeliveryRecord(pull.body);
+                  if (record?.plan_id !== handoff.plan_id || record.source_commit !== handoff.source_commit
+                      || !inputs.campaign_no_change_evidence_json) {
+                    core.warning('Native LMS continuation lacks exact campaign evidence');
+                    continue;
+                  }
+                  const trailers = commit.commit.message.split('\n');
+                  if (!trailers.includes(`Consumer-sync plan ID: ${handoff.plan_id}`) ||
+                      !trailers.includes(`Plan scope: ${handoff.plan_scope}`) ||
+                      !trailers.includes(`Scope base SHA: ${handoff.scope_base_sha}`) ||
+                      !trailers.includes(`Source commit: ${handoff.source_commit}`)) {
+                    core.warning('Native LMS continuation staged commit differs from its immutable range');
+                    continue;
+                  }
+                  const run_id = Number(trailers.find(line => line.startsWith('Native no-impact producer run: ')).split(': ')[1]);
+                  const attempt = Number(trailers.find(line => line.startsWith('Native no-impact producer attempt: ')).split(': ')[1]);
+                  if (!Number.isSafeInteger(run_id) || !Number.isSafeInteger(attempt)) continue;
+                  const { data: run } = await withRetry(client => client.rest.actions.getWorkflowRun({
+                    ...context.repo, run_id,
+                  }));
+                  if (run?.id !== run_id || run.run_attempt !== attempt
+                      || run.status !== 'completed' || run.conclusion !== 'success') {
+                    core.warning('Native LMS writer attempt changed before requesting continuation');
+                    continue;
+                  }
+                  const fresh = await observe();
+                  if (fresh.ownership !== 'native' || fresh.pull.state !== 'open' || fresh.pull.body !== pull.body) {
+                    core.warning('Native LMS ownership changed before requesting continuation');
+                    continue;
+                  }
+                  // The native campaign independently checks both runs and their artifacts.
+                  inputs.native_lms_continuation = 'true';
+                  inputs.cleanup_branches = 'false';
+                  inputs.repos = registeredRepos.join(',');
+                }
               }
               await withRetry((client) => client.rest.actions.createWorkflowDispatch({
                 owner: context.repo.owner,

@@ -153,7 +153,7 @@ for (const dryRun of [true, false]) test(`native Guard-only script pins the owne
   const workflow = fs.readFileSync(path.join(__dirname, '../../workflows/maint-71-merge-sync-prs.yml'), 'utf8');
   assert.match(workflow, /github\.event\.action != 'maint71-review-reassessment' && inputs\.agents_guard_recovery_json == ''/);
   assert.match(workflow, /inputs\.agents_guard_recovery_json != '' && github\.ref == 'refs\/heads\/main'/);
-  assert.match(workflow, /group: \$\{\{ inputs\.agents_guard_recovery_json == '' && github\.event\.action == 'maint71-review-reassessment'/);
+  assert.match(workflow, /group: \$\{\{ inputs\.native_lms_continuation && .*inputs\.agents_guard_recovery_json == '' && github\.event\.action == 'maint71-review-reassessment'/);
   const script = workflow.split('      - name: Recover original jobless Guard events')[1]
     .split('      - name: Upload Guard recovery result')[0].split('          script: |\n')[1]
     .split('\n').map(line => line.replace(/^ {12}/, '')).join('\n');

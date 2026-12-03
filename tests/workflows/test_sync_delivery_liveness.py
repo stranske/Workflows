@@ -22,7 +22,7 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
 
     maint68_writer_group = "consumer-sync-stable-pr-writers-${{ github.repository }}"
     assert maint68_group == (
-        "${{ (inputs.no_impact_preview || inputs.native_scope_run_id) && "
+        "${{ (inputs.no_impact_preview || inputs.native_scope_run_id || inputs.native_lms_locator) && "
         "format('consumer-sync-receipt-{0}', github.run_id) || "
         "format('consumer-sync-stable-pr-writers-{0}', github.repository) }}"
     )
@@ -31,7 +31,9 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
     # Maint 82 dispatch cannot silently replace a queued request (2026-11-06).
     # Guard recovery remains a writer even when a reusable caller inherits that event.
     assert maint71_group == (
-        "${{ inputs.agents_guard_recovery_json == '' && "
+        "${{ inputs.native_lms_continuation && "
+        "format('consumer-sync-native-lms-preflight-{0}', github.run_id) || "
+        "inputs.agents_guard_recovery_json == '' && "
         "github.event.action == 'maint71-review-reassessment' && "
         "format('maint71-review-reassessment-dispatch-{0}', github.repository) || "
         "format('consumer-sync-stable-pr-writers-{0}', github.repository) }}"

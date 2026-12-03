@@ -163,3 +163,96 @@ test('receiver projection matches ordinary writer and dependencies remain byte-i
   await assert.rejects(observe('name: Old Guard\n', Buffer.from('# another registry header\nagents: {}\n')),
     /no_impact_dependency_changed/);
 });
+
+test('write boundary reuses exact publication but rechecks the current attempt and effective policy', async () => {
+  const { state, get, qualify } = fixture();
+  assert.equal(await qualify(), true);
+  const priorPolicy = state.policyObservations[0];
+  const reads = [];
+  const recheck = () => qualifyPublicCanary({
+    repository, branch: 'main', ref, priorPolicy, priorAttempts: { [nativeRun]: 1 },
+    get: (repo, path, args) => { reads.push(path); return get(repo, path, args); },
+    observePolicy: current => assert.deepEqual(current, priorPolicy),
+  });
+  assert.equal(await recheck(), true);
+  assert.equal(reads.filter(path => path === 'rules/branches/main').length, 2);
+  assert.equal(reads.filter(path => path === 'branches/main').length, 2);
+  assert.equal(reads.filter(path => path.startsWith('actions/jobs/')).length, 0);
+  assert.equal(reads.filter(path => path.startsWith('actions/runs/')).length, 1);
+  state.run.run_attempt++;
+  await assert.rejects(recheck(), /native_no_impact_gate_attempt_changed/);
+  state.run.run_attempt--;
+  state.check.id++;
+  await assert.rejects(recheck(), /native_no_impact_gate_identity_changed/);
+});
+
+test('two required contexts on all three write-boundary canaries fit one shared REST window', async () => {
+  const { sharedPublicReadBudget } = require('../consumer_sync/no_impact_handoff');
+  const { mkdtempSync, rmSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'no-impact-rest-'));
+  const file = join(root, 'same-runner-budget');
+  let total = 0;
+  try {
+    for (const phase of ['prepare', 'commit']) {
+      const charge = sharedPublicReadBudget(file);
+      const count = () => { charge(); total++; };
+      for (let index = 0; index < 3; index++) {
+        const { state, get } = fixture();
+        const checkName = 'second required check';
+        state.branch.protection.required_status_checks.contexts.push(checkName);
+        state.branch.protection.required_status_checks.checks.push({ context: checkName, app_id: 15368 });
+        const read = (repo, resource, query) => query?.check_name === checkName
+          ? { check_runs: [{ ...state.check, id: nativeJob + 1, name: checkName }], total_count: 1 }
+          : get(repo, resource, query);
+        let policy;
+        const args = { repository, branch: 'main', ref, get: read };
+        assert.equal(await qualifyPublicCanary({ ...args, observePolicy: value => { policy = value; } }), true);
+        count(); // Exact candidate owner PR inventory; ref itself uses Git.
+        assert.equal(await qualifyPublicCanary({ ...args, priorPolicy: policy, priorAttempts: { [nativeRun]: 1 },
+          get: (...params) => { count(); return read(...params); } }), true);
+        // Two of the three installed canaries publish an additional legacy status.
+        if (index < 2) count();
+      }
+      for (let check = 0; check < 3; check++) count(); // Receiver inventory, source run and signed writer run.
+      assert.equal(total, phase === 'prepare' ? 29 : 58);
+    }
+    const resumed = sharedPublicReadBudget(file);
+    resumed(); resumed();
+    assert.throws(resumed, /native_no_impact_public_read_budget_exhausted/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('two native contexts for one Gate run consume one run read in each separate write phase', async () => {
+  const { state, get } = fixture();
+  const name = 'Gate / gate';
+  const id = 60573811692;
+  const status = { id, context: name, state: 'success',
+    target_url: `https://github.com/${repository}/actions/runs/${nativeRun}` };
+  const branches = state.branch.protection.required_status_checks;
+  branches.contexts.push(name);
+  branches.checks.push({ context: name, app_id: 15368 });
+  const priorPolicy = {
+    gateRuns: [nativeRun], checks: [{ id: nativeJob }], statuses: [{ id }],
+  };
+  const queried = [];
+  let reads = 0;
+  const qualify = () => qualifyPublicCanary({
+    repository, branch: 'main', ref, priorPolicy, priorAttempts: { [nativeRun]: 1 },
+    get: (repo, path, query) => {
+      if (path === 'actions/runs/' + nativeRun) reads++;
+      if (path === 'commits/' + ref + '/status') return { statuses: [status], total_count: 1, sha: ref };
+      if (query?.check_name) queried.push(query.check_name);
+      return get(repo, path, query);
+    },
+  });
+  assert.equal(await qualify(), true);
+  assert.equal(reads, 1);
+  assert.deepEqual(queried.sort(), ['Gate / gate', 'gate-summary']);
+  assert.equal(await qualify(), true);
+  assert.equal(reads, 2);
+  state.run.run_attempt = 2;
+  await assert.rejects(qualify(), /native_no_impact_gate_attempt_changed/);
+  assert.equal(reads, 3);
+});

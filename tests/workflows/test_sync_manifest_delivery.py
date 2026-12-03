@@ -339,8 +339,8 @@ def test_sync_fanout_is_canary_gated_and_promotion_is_plan_bound() -> None:
     assert prepare["outputs"]["sync_branch"] == "${{ steps.repos.outputs.sync_branch }}"
     assert prepare["outputs"]["has_plan_items"] == "${{ steps.manifest.outputs.has_plan_items }}"
     assert sync["if"] == (
-        "${{ !inputs.no_impact_preview && inputs.native_scope_run_id == '' && "
-        "needs.prepare.outputs.phase != 'preview' && "
+        "${{ !cancelled() && needs.prepare.result == 'success' && needs.validate.result == 'success' && "
+        "!inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.prepare.outputs.phase != 'preview' && "
         "needs.prepare.outputs.has_plan_items == 'true' && "
         "needs.prepare.outputs.refresh_allowed != 'false' }}"
     )
@@ -598,7 +598,10 @@ def test_maint68_reuses_stable_delivery_pr_without_resetting_an_unchanged_head()
     assert 'gh pr ready "$existing_pr" --undo' not in source
     assert '--force-with-lease="refs/heads/$branch_name:$existing_head"' in source
     assert source.count("--json number,headRefName,isCrossRepository") == 2
-    assert source.count(".isCrossRepository == false") == 2
+    assert source.count(".isCrossRepository == false") == 3
+    assert (
+        '.headRefOid == $head and .isCrossRepository == false and .baseRefName == "main"' in source
+    )
     commit_push_guard = source.index('if [ "$matching_existing" != "true" ]; then')
     assert (
         source.index(
@@ -619,7 +622,12 @@ def test_maint68_reuses_stable_delivery_pr_without_resetting_an_unchanged_head()
     signed_helper_lines = [
         index for index, line in enumerate(source_lines) if "create_signed_sync_commit.js" in line
     ]
-    assert len(signed_helper_lines) == 4
+    assert len(signed_helper_lines) == 5
+    assert (
+        '--operation verify-commit --repository "$TARGET_REPOSITORY" --commit-sha "$orphan_head"'
+        in source
+    )
+    assert 'git push --force-with-lease="$stable_ref:$orphan_head" origin ":$stable_ref"' in source
     assert all(
         source_lines[index - 1].strip() == 'GH_TOKEN="$SIGNED_COMMIT_TOKEN" node \\'
         for index in signed_helper_lines

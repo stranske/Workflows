@@ -1,0 +1,71 @@
+name: Maint 68 Verified No-impact Handoff
+run-name: Maint 68 verified no-impact handoff
+
+on:
+  workflow_dispatch:
+    inputs:
+      receipt:
+        description: Original native preview run ID and exact plan digest separated by a space
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    if: github.repository == 'stranske/Workflows' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      qualification: ${{ steps.proof.outputs.qualification }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Independently qualify the native receipt
+        id: proof
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          RECEIPT: ${{ inputs.receipt }}
+        with:
+          script: |
+            const { qualifyForStage, stageInputs } = require('./.github/scripts/consumer_sync/no_impact_handoff');
+            const proof = await qualifyForStage({ github, core, context, locator: process.env.RECEIPT });
+            core.setOutput('qualification', JSON.stringify(stageInputs(proof)));
+
+  stage:
+    name: Stage verified no-impact using the signed writer
+    needs: qualify
+    if: needs.qualify.result == 'success' && needs.qualify.outputs.qualification != ''
+    concurrency:
+      group: consumer-sync-stable-pr-writers-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: write
+      checks: write
+      contents: read
+      issues: write
+    uses: ./.github/workflows/maint-68-sync-consumer-repos.yml
+    with:
+      native_lms_locator: ${{ inputs.receipt }}
+      native_lms_qualification: ${{ needs.qualify.outputs.qualification }}
+      repos: ${{ fromJSON(needs.qualify.outputs.qualification).receiver }}
+      phase: promote
+      delivery_scope: source-delta
+      scope_base_sha: ${{ fromJSON(needs.qualify.outputs.qualification).scope_base_sha }}
+      scope_head_sha: ${{ fromJSON(needs.qualify.outputs.qualification).source_commit }}
+      expected_plan_id: ${{ fromJSON(needs.qualify.outputs.qualification).plan_id }}
+      cleanup_branches: false
+      canary_evidence_json: ${{ fromJSON(needs.qualify.outputs.qualification).canary_evidence }}
+      prior_campaign_no_change_evidence_json: ${{ fromJSON(needs.qualify.outputs.qualification).prior_evidence }}
+    secrets:
+      OWNER_PR_PAT: ${{ secrets.OWNER_PR_PAT }}
+      SERVICE_BOT_PAT: ${{ secrets.SERVICE_BOT_PAT }}
+      WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID }}
+      WORKFLOWS_APP_PRIVATE_KEY: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}

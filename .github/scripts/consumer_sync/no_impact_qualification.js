@@ -15,7 +15,7 @@ const candidate = 'sync/workflows-candidate';
 const gateStatus = 'Gate / gate';
 const actionsAppId = 15368;
 
-async function createPublicReader({ github, core, readRef, registry }) {
+async function createPublicReader({ github, core, readRef, registry, charge }) {
   // Actions supplies the Octokit class. A fresh instance has no auth hook
   // configured with a token; rotation is deliberately disabled for public reads.
   const publicClient = new github.constructor({ retry: { enabled: false } });
@@ -31,7 +31,8 @@ async function createPublicReader({ github, core, readRef, registry }) {
     }
     // Keep one qualification within a normal anonymous rate-limit window.
     // Unenumerated pages reject the proof; no fallback credential is used.
-    requireEvidence(++requests <= 55, 'native_no_impact_public_read_budget_exhausted');
+    if (charge) charge();
+    else requireEvidence(++requests <= 55, 'native_no_impact_public_read_budget_exhausted');
     const [owner, repo] = repository.split('/');
     const route = 'GET /repos/{owner}/{repo}' + (resource ? `/${resource}` : '');
     try {
@@ -108,7 +109,7 @@ async function readCompleteInventory(get, repository, resource, field, ref, opti
   throw new Error(`native_no_impact_incomplete_inventory:${repository}/${resource}`);
 }
 
-async function verifyGateRun(get, repository, branch, ref, url, { jobId, status }) {
+async function verifyGateRun(get, repository, branch, ref, url, { jobId, status, knownAttempt, observeAttempt }) {
   const components = String(url || '').split('/');
   const [scheme, blank, host, owner, repo, actions, runs, runId, jobs, urlJob] = components;
   requireEvidence(scheme === 'https:' && blank === '' && host === 'github.com'
@@ -122,6 +123,10 @@ async function verifyGateRun(get, repository, branch, ref, url, { jobId, status 
     && run.path === '.github/workflows/pr-00-gate.yml' && run.status === 'completed' && run.conclusion === 'success'
     && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0,
   'native_no_impact_gate_run_unverified:' + repository);
+  if (knownAttempt !== undefined) {
+    requireEvidence(run.run_attempt === knownAttempt, 'native_no_impact_gate_attempt_changed:' + repository);
+    return Number(runId);
+  }
   const proofJob = jobId
     ? await get(repository, 'actions/jobs/' + jobId)
     : (await readCompleteInventory(get, repository,
@@ -144,6 +149,7 @@ async function verifyGateRun(get, repository, branch, ref, url, { jobId, status 
   requireEvidence(current?.id === run.id && current.run_attempt === run.run_attempt && current.head_sha === ref
     && current.status === 'completed' && current.conclusion === 'success',
   'native_no_impact_gate_attempt_changed:' + repository);
+  if (observeAttempt) observeAttempt(Number(runId), run.run_attempt);
   return Number(runId);
 }
 
@@ -160,7 +166,7 @@ async function readTrustedGateStatus(get, repository, ref, current) {
   return status;
 }
 
-async function qualifyPublicCanary({ get, repository, branch, ref, observedBranch, observePolicy }) {
+async function qualifyPublicCanary({ get, repository, branch, ref, observedBranch, observePolicy, observeAttempt, priorPolicy, priorAttempts }) {
   const branchPath = encodeURIComponent(branch);
   const readBranch = () => get(repository, `branches/${branchPath}`);
   const readRules = () => readCompleteInventory(get, repository, `rules/branches/${branchPath}`);
@@ -213,21 +219,45 @@ async function qualifyPublicCanary({ get, repository, branch, ref, observedBranc
   const gateRuns = [];
   const expectedGateApps = requirements.get(gateStatus);
   const usesGateStatus = expectedGateApps && [...expectedGateApps].some(app => permitsGateStatus(gateStatus, app));
+  const priorGate = (url, id, rows) => {
+    if (!priorPolicy) return undefined;
+    const runId = Number(String(url || '').split('/')[7]);
+    const attempt = priorAttempts?.[runId];
+    requireEvidence(rows?.some(row => row.id === id) && priorPolicy.gateRuns?.includes(runId)
+      && Number.isSafeInteger(attempt) && attempt > 0, 'native_no_impact_gate_identity_changed:' + repository);
+    return attempt;
+  };
+  // Check and status publishers can point to the same exact native run.
+  // Reuse that read within this write phase only; every new phase gets a
+  // fresh map and each context still validates its own publisher and ID.
+  const phaseRuns = new Map();
+  const readGate = (repository, resource, options) => {
+    if (!priorPolicy || !/^actions\/runs\/[1-9][0-9]*$/.test(resource)) return get(repository, resource, options);
+    if (!phaseRuns.has(resource)) phaseRuns.set(resource, get(repository, resource, options));
+    return phaseRuns.get(resource);
+  };
   for (const row of statuses.filter(row => usesGateStatus && row.context === gateStatus)) {
-    const status = await readTrustedGateStatus(get, repository, ref, row);
-    gateRuns.push(await verifyGateRun(get, repository, branch, ref, row.target_url, { status }));
+    const knownAttempt = priorGate(row.target_url, row.id, priorPolicy?.statuses);
+    const status = knownAttempt === undefined ? await readTrustedGateStatus(get, repository, ref, row) : row;
+    gateRuns.push(await verifyGateRun(readGate, repository, branch, ref, row.target_url, {
+      status, knownAttempt, observeAttempt,
+    }));
   }
   for (const row of checks.filter(row => row.name === 'gate-summary' && row.app?.id === actionsAppId)) {
     requireEvidence(row.conclusion === 'success', 'native_no_impact_gate_check_not_successful:' + repository);
-    gateRuns.push(await verifyGateRun(get, repository, branch, ref, row.details_url, { jobId: row.id }));
+    gateRuns.push(await verifyGateRun(readGate, repository, branch, ref, row.details_url, {
+      jobId: row.id, knownAttempt: priorGate(row.details_url, row.id, priorPolicy?.checks), observeAttempt,
+    }));
   }
   requireEvidence(gateRuns.length > 0, 'native_no_impact_gate_binding_absent:' + repository);
   const [repositoryState, finalBranch, finalRules] = await Promise.all([
-    get(repository, ''), readBranch(), readRules(),
+    // A write-boundary caller independently rereads native HEAD and requires
+    // its symref to remain main. The original publication authenticated repo metadata.
+    priorPolicy ? null : get(repository, ''), readBranch(), readRules(),
   ]);
   requireHead(finalBranch);
-  if (repositoryState?.full_name !== repository || repositoryState.private !== false
-      || repositoryState.default_branch !== branch) {
+  if (!priorPolicy && (repositoryState?.full_name !== repository || repositoryState.private !== false
+      || repositoryState.default_branch !== branch)) {
     throw new Error(`native_no_impact_canary_head_changed:${repository}`);
   }
   if (!isDeepStrictEqual(before, policy(finalBranch, finalRules))) {
@@ -288,7 +318,7 @@ async function readCandidateOwner(get, repository, applicable, previous) {
 }
 
 async function qualifySourceDelta({ github, core, plan, full, scope, registry, canaries, receivers,
-  withGit = withPublicGit }) {
+  withGit = withPublicGit, observeGateAttempt }) {
   const { receiver, dependencies } = classifySourceDelta({ plan, full, scope, registry });
   requireEvidence(receivers.length === 1 && receivers.includes(receiver) && !canaries.includes(receiver)
     && canaries.length === 3 && new Set(canaries).size === canaries.length
@@ -296,11 +326,11 @@ async function qualifySourceDelta({ github, core, plan, full, scope, registry, c
   return withGit(registry, async reads => {
     const projection = await observeSourceDelta({ plan, full, scope, registry, ...reads });
     const get = await createPublicReader({ github, core, registry: new Set(registry), readRef: reads.readRef });
-    return qualifyObservedProjection({ projection, canaries, dependencies, get, readHead: reads.readHead });
+    return qualifyObservedProjection({ projection, canaries, dependencies, get, readHead: reads.readHead, observeGateAttempt });
   });
 }
 
-async function qualifyObservedProjection({ projection, canaries, dependencies, get, readHead }) {
+async function qualifyObservedProjection({ projection, canaries, dependencies, get, readHead, observeGateAttempt }) {
   const applicable = new Set(dependencies.map(entry => entry.target));
   const owners = [], policies = [];
   for (const repository of canaries) {
@@ -309,6 +339,7 @@ async function qualifyObservedProjection({ projection, canaries, dependencies, g
     requireEvidence(sha(observed?.head) && await qualifyPublicCanary({
       get, repository, branch: 'main', ref: observed.head,
       observePolicy: policy => policies.push({ repository, head: observed.head, policy }),
+      observeAttempt: observeGateAttempt ? (run, attempt) => observeGateAttempt(repository, run, attempt) : undefined,
     }), 'native_no_impact_required_checks_not_ready:' + repository);
     owners.push({ repository, owner });
   }
