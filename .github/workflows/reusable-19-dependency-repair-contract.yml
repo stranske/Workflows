@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stranske/Workflows
-          ref: main
+          ref: ${{ job.workflow_sha }}
           sparse-checkout: |
             .github/scripts/dependency-repair-contract.js
             .github/scripts/error_classifier.js
@@ -53,6 +53,19 @@ jobs:
           sparse-checkout-cone-mode: false
           path: contract-source
           persist-credentials: false
+
+      - name: Verify trusted contract revision
+        working-directory: contract-source
+        env:
+          EXPECTED_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha=$(git rev-parse HEAD)
+          if [[ "$actual_sha" != "$EXPECTED_SHA" ]]; then
+            echo "::error::The contract checkout does not match the reusable workflow revision."
+            exit 1
+          fi
+          echo "Trusted contract revision: $actual_sha"
 
       - name: Fetch source pull request history
         working-directory: subject

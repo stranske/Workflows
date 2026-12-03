@@ -75,7 +75,9 @@ identity before the promotion can merge.
 ## Machine-enforced contract
 
 `PR 46 Dependency Repair Contract` runs only for dependency-bot PRs and marked
-promotion PRs.
+promotion PRs. Reusable 19 loads the validator from the Workflows commit that
+defines its job. The **Verify trusted contract revision** step checks and prints
+that commit before the validator runs.
 
 For bot PRs, it permits:
 
