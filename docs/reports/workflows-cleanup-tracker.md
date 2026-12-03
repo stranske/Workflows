@@ -7,6 +7,14 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### December 3 · LMS PR 46 verified on its default branch
+
+Stage 1A reached **197/198**. The managed writer signed one PR 46 workflow change. Its campaign sealed LMS #894, checked all 15 unaffected peers and merged it at 56b4eeba. Travel's default moved before staging, and Ready's moved before commit. Travel's normal Gate qualified its new default. The campaign refused the stale Ready record and independently validated all 15 current observations on the successful attempt. The existing three guide PRs kept their heads and leases. The two primary source Gate jobs took 329 and 453 seconds. [Source repair](https://github.com/stranske/Workflows/pull/5698) · [Travel Gate](https://github.com/stranske/Travel-Plan-Permission/actions/runs/47189614969) · [Signed LMS PR](https://github.com/stranske/learning-management-system/pull/894) · [Managed merge](https://github.com/stranske/Workflows/actions/runs/47192676623)
+
+The installed workflow returned two native provenance verdicts from ordinary Gate completions. It passed the single Renovate commit on #885 at 452597a0 and rejected the unclassified commit on #889 at 8cb8a856. A separate stale-head request stopped in the resolver before evaluation. Both verdicts name the installed merge and trusted validator revision 2f6e2232. [Bot-only pass](https://github.com/stranske/learning-management-system/actions/runs/47193150198/job/144563940265) · [Mixed-author rejection](https://github.com/stranske/learning-management-system/actions/runs/47193105829/job/144563787496) · [Stale-head refusal](https://github.com/stranske/learning-management-system/actions/runs/47192941087)
+
+LMS Health 45 is the remaining workflow acceptance. On the manifest owner's latest integration tree d0562bbd the first prepared change alters zero managed bytes, and the second changes only the LMS Guard across 16 receivers. The receiving writer retains its existing permissions. The five open folder decisions depend on that remaining receiving outcome. The original 28 delivery checks stand at 27 production and one replay-qualified. [Manifest owner](https://github.com/stranske/Workflows/pull/5686)
+
 ### December 3 · Health 45 published on Workflows
 
 The trusted default-branch Guard published status 60582247141 on tracker PR #5695 after a real routing-label change. The head stayed at 0b106a722. The job recorded the policy fingerprint, originating Keepalive run and status ID, and GitHub returned the same result on the PR commit. The installed Guard used its existing publication permissions. [Publication job](https://github.com/stranske/Workflows/actions/runs/47160600933/job/144468606530) · [Originating Keepalive run](https://github.com/stranske/Workflows/actions/runs/47160395436)
@@ -788,13 +796,13 @@ Counts use the November 19 inventory. A completed decision has evidence for keep
 
 | Stage | Completed files | Completed folders | Completed workflows |
 |---|---:|---:|---:|
-| 1A · Workflow purpose and efficiency | — | — | 196/198 completed · 0 drainable now · 2 blocked · 2 pending checks have a recorded structural decision |
+| 1A · Workflow purpose and efficiency | — | — | 197/198 completed · 0 drainable now · 1 blocked · 1 pending checks have a recorded structural decision |
 | 1B · Root files | 27/27 | — | — |
 | 2 · Evidence and archives | 2,901/2,901 | 220/220 | — |
 | 3 · Scripts, tools and packages | 752/752 | 43/43 | — |
 | 4 · Workflow source trees, templates, tests and configuration | 1,540/1,540 | 173/177 | — |
 | 5 · Other documentation, instructions, configuration and final sweep | 334/334 | 46/47 | — |
-| **Total** | **5,554/5,554** | **482/487** | **196/198** |
+| **Total** | **5,554/5,554** | **482/487** | **197/198** |
 
 **Directory organization.** 345 completed file decisions fall under 1 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
 
@@ -804,8 +812,8 @@ Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a fo
 |---|---:|
 | [Keep in current role](workflow-decisions.md#keep) | 122 |
 | [Verified removals and consolidations of workflow definitions](workflow-decisions.md#retire) | 28 |
-| [Other verified decisions](workflow-decisions.md#verified) | 46 |
-| [Awaiting verification](workflow-decisions.md#waiting) | 2 |
+| [Other verified decisions](workflow-decisions.md#verified) | 47 |
+| [Awaiting verification](workflow-decisions.md#waiting) | 1 |
 | [In review](workflow-decisions.md#review) | 0 |
 | [Proposed changes](workflow-decisions.md#proposed) | 0 |
 
