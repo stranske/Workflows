@@ -92,7 +92,9 @@ def _write_fake_gh(bin_dir: Path) -> Path:
     log = bin_dir / "gh-calls.txt"
 
     def record_call() -> None:
-        log.write_text(log.read_text(encoding="utf-8") + " ".join(os.sys.argv) + "\n", encoding="utf-8")
+        log.write_text(
+            log.read_text(encoding="utf-8") + " ".join(os.sys.argv) + "\n", encoding="utf-8"
+        )
 
     gh = bin_dir / "gh"
     gh.write_text(
@@ -187,7 +189,9 @@ def _recorded_refresh_runs(tmp_path: Path) -> list[list[str]]:
     record = tmp_path / "recorded_refresh.jsonl"
     if not record.is_file():
         return []
-    return [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [
+        json.loads(line) for line in record.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
 
 
 @pytest.mark.parametrize(
@@ -233,13 +237,21 @@ def test_three_outcomes_print_differently_unchanged(tmp_path: Path) -> None:
     subprocess.run(["git", "config", "user.name", "test"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(
-        ["git", "commit", "-m", "seed", "--allow-empty"], cwd=tmp_path, check=True, capture_output=True
+        ["git", "commit", "-m", "seed", "--allow-empty"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
     )
 
     find = _run_step(tmp_path, "find pins", pins=PINS_SHAPE_PINS)
     assert find.returncode == 0, find.stderr
     subprocess.run(["git", "add", "tests/fixtures/upstream", "scripts"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "commit", "-m", "seed reader fixtures"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "seed reader fixtures"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
     refresh = _run_step(tmp_path, "refresh", pins=PINS_SHAPE_PINS, refresh_exit=0, setup=False)
     assert refresh.returncode == 0, refresh.stderr
 
@@ -269,7 +281,6 @@ def test_three_outcomes_print_differently_refresh_failure(tmp_path: Path) -> Non
 
 
 def test_workflow_is_pinned_and_limited_to_readers() -> None:
-    document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     external_uses = [
         step["uses"]
         for step in _workflow_steps()

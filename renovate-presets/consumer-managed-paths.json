@@ -287,7 +287,7 @@
       "enabled": false
     },
     {
-      "description": "stranske/Deliverable-Render additionally has 8 manifest-managed path(s) that at least one other consumer owns via include_repos, skip_repos, create_only, or an overwrite_repos opt-in.",
+      "description": "stranske/Deliverable-Render additionally has 9 manifest-managed path(s) that at least one other consumer owns via include_repos, skip_repos, create_only, or an overwrite_repos opt-in.",
       "matchRepositories": [
         "stranske/Deliverable-Render"
       ],
@@ -297,6 +297,7 @@
         ".github/scripts/node_modules/brace-expansion/**",
         ".github/scripts/node_modules/minimatch/**",
         ".github/scripts/package.json",
+        ".github/workflows/maint-94-interop-refresh-pins.yml",
         "AGENTS.md",
         "CLAUDE.md",
         "src/deliverable_render/store/evidence-object-v1.schema.json"
@@ -318,7 +319,7 @@
       "enabled": false
     },
     {
-      "description": "stranske/Manager-Mosaic additionally has 8 manifest-managed path(s) that at least one other consumer owns via include_repos, skip_repos, create_only, or an overwrite_repos opt-in.",
+      "description": "stranske/Manager-Mosaic additionally has 9 manifest-managed path(s) that at least one other consumer owns via include_repos, skip_repos, create_only, or an overwrite_repos opt-in.",
       "matchRepositories": [
         "stranske/Manager-Mosaic"
       ],
@@ -328,6 +329,7 @@
         ".github/scripts/node_modules/brace-expansion/**",
         ".github/scripts/node_modules/minimatch/**",
         ".github/scripts/package.json",
+        ".github/workflows/maint-94-interop-refresh-pins.yml",
         "AGENTS.md",
         "CLAUDE.md",
         "src/manager_mosaic/schemas/evidence-object-v1.schema.json"
