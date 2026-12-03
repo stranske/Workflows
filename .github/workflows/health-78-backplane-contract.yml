@@ -132,6 +132,7 @@ jobs:
             | tee artifacts/backplane-contract/registry-status.json
 
       - name: Interop join status (report-only)
+        if: ${{ !cancelled() }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

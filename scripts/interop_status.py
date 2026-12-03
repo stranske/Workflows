@@ -183,6 +183,8 @@ query($owner: String!, $name: String!) {
     if not isinstance(oid, str) or not oid:
         raise ReaderUnreadable(repo, "GraphQL default branch commit oid missing")
     rollup = target.get("statusCheckRollup")
+    if rollup is None and "statusCheckRollup" in target:
+        return "NO_STATUS", oid
     if not isinstance(rollup, dict):
         raise ReaderUnreadable(repo, "GraphQL statusCheckRollup missing")
     state = rollup.get("state")
