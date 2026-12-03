@@ -105,6 +105,21 @@ for (const alias of seen) {
   }
   const destination = path.join(installDir, sanitized);
   const normalizedDestination = resolveInsideInstallDir(destination, sanitized);
+
+  // Check if destination already exists and resolves to the expected source
+  if (fs.existsSync(normalizedDestination)) {
+    const resolvedDestination = fs.existsSync(normalizedDestination) && fs.lstatSync(normalizedDestination).isSymbolicLink()
+      ? fs.readlinkSync(normalizedDestination)
+      : null;
+    const resolvedSource = path.relative(path.dirname(normalizedDestination), source);
+
+    if (resolvedDestination === resolvedSource) {
+      // Pre-existing alias already points to the expected source, leave it in place
+      process.stderr.write(`::notice::setup-api-client: Pre-existing alias "${sanitized}" already resolves to expected vendored package; leaving in place.\n`);
+      continue;
+    }
+  }
+
   const destinationDir = path.dirname(normalizedDestination);
   fs.rmSync(normalizedDestination, { recursive: true, force: true });
   fs.mkdirSync(destinationDir, { recursive: true });

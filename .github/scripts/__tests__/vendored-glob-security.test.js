@@ -49,3 +49,61 @@ test('lock metadata matches the actual vendored versions without prerelease suff
   assert.equal(lock.packages[''].dependencies.minimatch, 'file:node_modules/minimatch');
   assert.equal(lock.packages['node_modules/minimatch'].resolved, 'file:node_modules/minimatch');
 });
+
+test('create_vendor_aliases preserves pre-existing alias pointing to vendored package', () => {
+  const helperPath = path.resolve(__dirname, '../../actions/setup-api-client/create_vendor_aliases.js');
+  const scriptsDir = path.resolve(__dirname, '..');
+
+  // Verify minimatch symlink exists and points to node_modules/minimatch
+  const minimatchLink = path.join(scriptsDir, 'minimatch');
+  assert.ok(fs.existsSync(minimatchLink));
+  assert.ok(fs.lstatSync(minimatchLink).isSymbolicLink());
+  assert.equal(fs.readlinkSync(minimatchLink), 'node_modules/minimatch');
+
+  // Run create_vendor_aliases.js on the scripts directory
+  const result = spawnSync(process.execPath, [helperPath, scriptsDir], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), '', 'Should output empty string when pre-existing alias is preserved');
+
+  // Verify minimatch symlink is still intact and unchanged
+  assert.ok(fs.existsSync(minimatchLink));
+  assert.ok(fs.lstatSync(minimatchLink).isSymbolicLink());
+  assert.equal(fs.readlinkSync(minimatchLink), 'node_modules/minimatch');
+});
+
+test('create_vendor_aliases creates and outputs new alias for missing vendored dep', () => {
+  const helperPath = path.resolve(__dirname, '../../actions/setup-api-client/create_vendor_aliases.js');
+
+  // Create a temporary directory with package.json that references a vendored dep
+  const tmpDir = fs.mkdtempSync(path.join('/tmp', 'venda-'));
+  try {
+    const pkgPath = path.join(tmpDir, 'package.json');
+    fs.writeFileSync(pkgPath, JSON.stringify({
+      private: true,
+      dependencies: {
+        'brace-expansion': 'file:node_modules/brace-expansion'
+      }
+    }, null, 2));
+
+    // Create node_modules with brace-expansion
+    const nodeModulesDir = path.join(tmpDir, 'node_modules');
+    const braceExpansionDir = path.join(nodeModulesDir, 'brace-expansion');
+    fs.mkdirSync(braceExpansionDir, { recursive: true });
+    fs.writeFileSync(path.join(braceExpansionDir, 'package.json'), JSON.stringify({
+      name: 'brace-expansion',
+      version: '5.0.12'
+    }, null, 2));
+
+    // Run create_vendor_aliases.js
+    const result = spawnSync(process.execPath, [helperPath, tmpDir], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'brace-expansion', 'Should output the created alias name');
+
+    // Verify the alias was created
+    const aliasPath = path.join(tmpDir, 'brace-expansion');
+    assert.ok(fs.existsSync(aliasPath));
+    assert.ok(fs.statSync(aliasPath).isDirectory());
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
