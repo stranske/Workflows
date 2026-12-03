@@ -1,6 +1,0 @@
-paths:
-  .github/workflows/reusable-19-dependency-repair-contract.yml:
-    # actionlint 1.7.12 predates job.workflow_sha on GitHub.com.
-    # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context
-    ignore:
-      - '^property "workflow_sha" is not defined in object type \{check_run_id: number; container:'

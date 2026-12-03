@@ -40,11 +40,24 @@ jobs:
           path: subject
           persist-credentials: true
 
+      - name: Resolve the reusable workflow revision
+        id: contract_revision
+        env:
+          # The pinned workflow linter predates the job's workflow_sha field.
+          JOB_METADATA: ${{ toJSON(job) }}
+        run: |
+          set -euo pipefail
+          if ! sha=$(jq -er '.workflow_sha | strings | select(test("^[0-9a-f]{40}$"))' <<< "$JOB_METADATA"); then
+            echo "::error::GitHub did not supply a full commit SHA for the reusable workflow."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Checkout trusted contract implementation
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stranske/Workflows
-          ref: ${{ job.workflow_sha }}
+          ref: ${{ steps.contract_revision.outputs.sha }}
           sparse-checkout: |
             .github/scripts/dependency-repair-contract.js
             .github/scripts/error_classifier.js
@@ -57,7 +70,7 @@ jobs:
       - name: Verify trusted contract revision
         working-directory: contract-source
         env:
-          EXPECTED_SHA: ${{ job.workflow_sha }}
+          EXPECTED_SHA: ${{ steps.contract_revision.outputs.sha }}
         run: |
           set -euo pipefail
           actual_sha=$(git rev-parse HEAD)
