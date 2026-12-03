@@ -1388,24 +1388,45 @@ def test_agents_guard_fork_status_readonly_dispatch_job_contract():
     assert data["jobs"]["classify"]["if"] == "${{ github.event_name == 'workflow_run' }}"
 
     readonly = data["jobs"]["evaluate_readonly"]
-    assert readonly["if"] == "${{ github.event_name == 'workflow_dispatch' }}"
+    assert readonly["if"] == (
+        "${{ github.event_name == 'workflow_dispatch' &&\n"
+        "    github.event.repository.default_branch != '' &&\n"
+        "    github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&\n"
+        "    github.workflow_ref == format('{0}/.github/workflows/agents-guard-fork-status.yml@{1}', "
+        "github.repository, github.ref) &&\n"
+        "    github.workflow_sha == github.sha }}"
+    )
     assert readonly["permissions"] == {"contents": "read", "pull-requests": "read"}
     verify_ref, checkout, evaluate = readonly["steps"]
-    assert verify_ref["name"] == "Verify default-branch dispatch ref"
+    assert verify_ref["name"] == "Verify default-branch workflow provenance"
     assert "${{" not in verify_ref["with"]["script"]
     ref_check_harness = r"""
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const failures = [];
 const core = { setFailed: msg => failures.push(String(msg)) };
-const context = { ref: input.ref, payload: { repository: { default_branch: input.defaultBranch } } };
+process.env.GITHUB_WORKFLOW_REF = input.workflowRef;
+process.env.GITHUB_WORKFLOW_SHA = input.workflowSha;
+const context = {
+  eventName: 'workflow_dispatch',
+  ref: input.ref,
+  sha: input.sha,
+  repo: { owner: 'stranske', repo: 'Workflows' },
+  payload: { repository: { default_branch: input.defaultBranch } },
+};
 new Function('context', 'core', input.script)(context, core);
 process.stdout.write(JSON.stringify({ failures }));
 """
-    for ref, default_branch, expect_ok in (
-        ("refs/heads/main", "main", True),
-        ("refs/heads/feature-branch", "main", False),
-        ("refs/tags/v1.0.0", "main", False),
-        ("refs/heads/main", "", False),
+    ref_prefix = "stranske/Workflows/.github/workflows/agents-guard-fork-status.yml@"
+    main_ref = "refs/heads/main"
+    feature_ref = "refs/heads/feature-branch"
+    sha = "a" * 40
+    for ref, default_branch, workflow_ref, workflow_sha, expect_ok in (
+        (main_ref, "main", main_ref, sha, True),
+        (feature_ref, "main", feature_ref, sha, False),
+        (main_ref, "main", feature_ref, sha, False),
+        (main_ref, "main", main_ref, "b" * 40, False),
+        ("refs/tags/v1.0.0", "main", "refs/tags/v1.0.0", sha, False),
+        (main_ref, "", main_ref, sha, False),
     ):
         completed = subprocess.run(
             ["node", "-e", ref_check_harness],
@@ -1414,6 +1435,9 @@ process.stdout.write(JSON.stringify({ failures }));
                     "script": verify_ref["with"]["script"],
                     "ref": ref,
                     "defaultBranch": default_branch,
+                    "sha": sha,
+                    "workflowRef": ref_prefix + workflow_ref,
+                    "workflowSha": workflow_sha,
                 }
             ),
             text=True,
@@ -1421,7 +1445,7 @@ process.stdout.write(JSON.stringify({ failures }));
             check=True,
         )
         failures = json.loads(completed.stdout)["failures"]
-        assert (len(failures) == 0) is expect_ok, (ref, default_branch, failures)
+        assert (len(failures) == 0) is expect_ok, (ref, workflow_ref, workflow_sha, failures)
     assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert checkout["with"]["persist-credentials"] is False
     assert ".github/scripts/agents-guard.js" in checkout["with"]["sparse-checkout"]

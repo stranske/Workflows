@@ -51,11 +51,11 @@ fingerprint_refreshed = 2026-11-21
 # identically; existing divergence and its review date remain unchanged.
 main = .github/workflows/agents-guard.yml
 template = templates/consumer-repo/.github/workflows/agents-guard.yml
-main_sha256 = 077a5d3dd453fceef172feb24a8ece07ef4d7e15367f3fbac7e0c8b3f730c9d8
+main_sha256 = 4b3d3ff2c2c487f6f86c6d7f0b49edca3749bd330cd97407390d3fb21af8a5c4
 template_sha256 = 5bb5276f225cdc0e6f35e360c1c674f5a74ce7ed55bcb13f748f53f3b3a3e8d0
-divergence = Reviewed 2026-12-03 (#5665): the Workflows-only trial evaluates same-head routing-label changes using the trusted base and filters non-decision reviews before evaluating protected paths. It preserves the read-only operator evaluator. The managed consumer template retains the installed event and review behavior pending source acceptance and a receiving pilot. The current public-repository policy refuses the target event before a job starts.
-divergence_reviewed = 2026-12-03
-fingerprint_refreshed = 2026-12-03
+divergence = Scoped GitHub App token minting 2026-11-29 (#5561): consumer-only WORKFLOWS_APP create-github-app-token step adds repositories and minimum permission-contents: read; fingerprints refreshed only, existing divergence unchanged and not re-reviewed. Prior: Zizmor dangerous-triggers audit 2026-11-29 (#5554): identical inline ignore[dangerous-triggers] reason added above pull_request_target on root and consumer template; existing divergence unchanged and not re-reviewed. Prior: Explicit registry enabled requirement 2026-10-16: identical eight-parser finish-entry validation and current PR/run/attempt binding for registry-error corrective publication, with actions read for run evidence and REST ref-suffixed path/canonical workflow identity binding; existing source/consumer divergence unchanged and not re-reviewed. Prior divergence: Trusted registry retry/failure publication 2026-10-16: identical helper and inline publisher transforms applied to root and consumer; existing consumer pins/App-token setup divergence unchanged and not re-reviewed. Prior divergence: client-id rename 2026-08-24: every create-github-app-token step moved from the deprecated `app-id` input to `client-id`, applied identically to root and consumer, with the secret VALUE unchanged (the action forwards either input to the same appId slot -- main.js:21, lib/main.js:37). Fingerprints refreshed for that change; the divergence itself is unchanged and was NOT re-reviewed, which is why divergence_reviewed keeps its old date. Prior divergence unchanged: Named-secrets rollout 2026-08-23: both surfaces now pass named setup-api-client secret inputs instead of the whole-secrets-context blob, applied identically to root and consumer, and scoped to each workflow's DECLARED workflow_call secrets where that context is a closed set. Removing that handoff is the demonstrated remedy for GitHub's suspicious-workflow hold (agents-dedup then ran at run_attempt 1 with nothing approved after 22 days held). Prior divergence unchanged: Intentional divergence re-baselined 2026-06-30: root and consumer guard workflows differ for pinned consumer actions/App-token setup; stranske/Workflows digest pins were refreshed together in root and consumer guard surfaces after Renovate moved the Workflows digest to ebef44a. Fingerprints refreshed 2026-11-28: retired agents:auto-pilot special-casing removed identically from root and consumer (cohesion A3); existing divergence unchanged and not re-reviewed.
+divergence_reviewed = 2026-06-30
+fingerprint_refreshed = 2026-11-30
 
 [pair.11]
 # 2026-09-02: refreshed after recursion-guard comment accuracy fix; root and consumer
@@ -156,8 +156,8 @@ fingerprint_refreshed = 2026-11-29
 [pair.21]
 main = .github/workflows/agents-guard-fork-status.yml
 template = templates/consumer-repo/.github/workflows/agents-guard-fork-status.yml
-main_sha256 = 90333a704e7ec65beb24d1903feb923da03487b6f1df34b72d85ef4f949427ac
+main_sha256 = 87c5dac774ac31d5cdbed20a104f430ca24eaa1521bf3c1cf77a3800dbe8aced
 template_sha256 = a9318c330455403b4c2354497fafc3c46104517a2a64b2528f98dc9ce970cdbb
-divergence = Reviewed 2026-12-03 (#5665): Workflows-only hosted trial adds default-branch workflow_dispatch read-only evaluation (evaluate_readonly) without status publication; removed publish_dispatch job per P1 review thread 4782615365 to preserve read-only trial contract. Consumer template stays unchanged so source-delta sync selects zero entries and zero removals until a separate receiver rollout decision.
+divergence = Reviewed 2026-12-03 (#5665): Workflows-only trial adds read-only default-branch dispatch. The reviewed job binds native ref and workflow SHA before evaluating the exact PR head; existing fork status publication behavior and managed consumer scope are preserved.
 divergence_reviewed = 2026-12-03
 fingerprint_refreshed = 2026-12-03

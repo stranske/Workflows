@@ -1,7 +1,5 @@
 // @ts-check
-// Workflows-only authoritative PR attribution evaluator and maintainer-dispatched
-// trusted status publisher for Health 45 Agents Guard (source-only trial; not
-// listed in .github/sync-manifest.yml).
+// Workflows-only read-only PR attribution evaluator for Health 45 Agents Guard.
 
 'use strict';
 
@@ -530,14 +528,15 @@ async function evaluatePullRequestFromGitHub({
   const normalizedOwner = String(owner || '').trim();
   const normalizedRepo = String(repo || '').trim();
   const num = Number(prNumber);
+  const normalizedExpectedHead = String(expectedHeadSha || '').trim();
   if (!normalizedOwner || !normalizedRepo) {
     throw new Error('Repository owner and name are required');
   }
   if (!Number.isSafeInteger(num) || num <= 0) {
     throw new Error('Pull request number is missing or invalid');
   }
-  if (expectedHeadSha && !SHA40_REGEX.test(String(expectedHeadSha).trim())) {
-    throw new Error('Expected head SHA is invalid');
+  if (!SHA40_REGEX.test(normalizedExpectedHead)) {
+    throw new Error('Expected 40-character head SHA is required');
   }
   if (expectedBaseSha && !SHA40_REGEX.test(String(expectedBaseSha).trim())) {
     throw new Error('Expected base SHA is invalid');
@@ -565,8 +564,8 @@ async function evaluatePullRequestFromGitHub({
   if (!pr || pr.state !== 'open') {
     throw new Error(`Pull request #${num} is not open (state: ${pr?.state || 'unknown'})`);
   }
-  if (expectedHeadSha && pr.head?.sha !== String(expectedHeadSha).trim()) {
-    throw new Error(`PR head has been superseded (expected ${expectedHeadSha}, current ${pr.head?.sha || 'missing'})`);
+  if (pr.head?.sha !== normalizedExpectedHead) {
+    throw new Error(`PR head has been superseded (expected ${normalizedExpectedHead}, current ${pr.head?.sha || 'missing'})`);
   }
   if (expectedBaseSha && pr.base?.sha !== String(expectedBaseSha).trim()) {
     throw new Error(`PR base SHA drifted (expected ${expectedBaseSha}, current ${pr.base?.sha || 'missing'})`);
@@ -632,7 +631,7 @@ async function evaluatePullRequestFromGitHub({
     codeownersContent,
     registryText,
     expectedPrNumber: num,
-    expectedHeadSha: expectedHeadSha || pr.head.sha,
+    expectedHeadSha: normalizedExpectedHead,
     expectedBaseSha: expectedBaseSha || baseRefSha,
     expectedRepository,
     expectedDefaultBranch,

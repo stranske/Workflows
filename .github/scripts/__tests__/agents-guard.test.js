@@ -653,6 +653,19 @@ test('evaluatePullRequestFromGitHub evaluates read-only and rejects mid-flight h
     },
   });
 
+  await assert.rejects(
+    () => evaluatePullRequestFromGitHub({
+      github: makeGithub(),
+      owner: 'stranske',
+      repo: 'Workflows',
+      prNumber: 5664,
+      actor: 'stranske',
+      requireActor: true,
+    }),
+    /Expected 40-character head SHA is required/,
+  );
+  assert.equal(prCalls, 0);
+
   const ok = await evaluatePullRequestFromGitHub({
     github: makeGithub(),
     owner: 'stranske',

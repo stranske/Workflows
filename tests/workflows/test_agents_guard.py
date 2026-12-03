@@ -1014,20 +1014,13 @@ def test_same_head_routing_label_attribution_and_controls():
     assert approved_fork_control["result"]["blocked"] is False
     assert approved_fork_control["result"]["state"] == "success"
 
-    # Inline workflow validator enforces valid GitHub file statuses before evaluateGuard.
-    root_workflow = yaml.safe_load(
-        (REPO_ROOT / ".github/workflows/agents-guard.yml").read_text(encoding="utf-8")
+    # The source-only trial keeps the ordinary Guard at the deployed definition.
+    workflow_name = ".github/workflows/agents-guard.yml"
+    deployed_guard = subprocess.check_output(
+        ["git", "show", f"origin/main:{workflow_name}"],
+        cwd=REPO_ROOT,
     )
-    eval_step = next(
-        s
-        for s in root_workflow["jobs"]["guard"]["steps"]
-        if s.get("name") == "Evaluate protected file changes"
-    )
-    eval_script = eval_step["with"]["script"]
-    assert "validFileStatuses" in eval_script
-    assert "changed-file status is missing or invalid" in eval_script
-    assert "decisionReviewStates" in eval_script
-    assert "guardReviews" in eval_script
+    assert (REPO_ROOT / workflow_name).read_bytes() == deployed_guard
 
     protected_reviews = _run_attribution_eval(
         {

@@ -145,7 +145,12 @@ jobs:
 
   evaluate_readonly:
     name: evaluate PR Guard policy (read-only)
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.event.repository.default_branch != '' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          github.workflow_ref == format('{0}/.github/workflows/agents-guard-fork-status.yml@{1}', github.repository, github.ref) &&
+          github.workflow_sha == github.sha }}
     permissions:
       contents: read
       pull-requests: read
@@ -155,16 +160,20 @@ jobs:
       head_sha: ${{ steps.evaluate.outputs.head_sha }}
       blocked: ${{ steps.evaluate.outputs.blocked }}
     steps:
-      - name: Verify default-branch dispatch ref
+      - name: Verify default-branch workflow provenance
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const defaultBranch = String(context.payload.repository?.default_branch || '').trim();
             const expectedRef = defaultBranch ? `refs/heads/${defaultBranch}` : '';
-            if (!expectedRef || context.ref !== expectedRef) {
-              core.setFailed(
-                `Manual dispatch must run on the default branch (${expectedRef || 'unknown'}); got ${context.ref || 'missing'}.`,
-              );
+            const expectedWorkflowRef =
+              `${context.repo.owner}/${context.repo.repo}/.github/workflows/agents-guard-fork-status.yml@${expectedRef}`;
+            if (context.eventName !== 'workflow_dispatch' ||
+                !expectedRef || context.ref !== expectedRef ||
+                process.env.GITHUB_WORKFLOW_REF !== expectedWorkflowRef ||
+                !/^[0-9a-f]{40}$/.test(context.sha || '') ||
+                process.env.GITHUB_WORKFLOW_SHA !== context.sha) {
+              core.setFailed('Manual Guard evaluation requires the default-branch workflow at the dispatch SHA.');
             }
 
       - name: Checkout trusted default-branch evaluator
@@ -200,6 +209,8 @@ jobs:
               expectedHeadSha: process.env.EXPECTED_HEAD_SHA,
               actor: context.actor,
               requireActor: true,
+              expectedDefaultBranch: context.payload.repository.default_branch,
+              requireDefaultBase: true,
             });
             core.setOutput('pr_number', String(result.attribution.prNumber));
             core.setOutput('head_sha', result.attribution.headSha);
@@ -207,6 +218,8 @@ jobs:
             core.info('AGENTS_GUARD_READONLY_EVALUATION=' + JSON.stringify({
               schema: 'agents-guard-readonly-evaluation/v1',
               read_only: result.readOnly,
+              workflow_ref: process.env.GITHUB_WORKFLOW_REF,
+              workflow_sha: process.env.GITHUB_WORKFLOW_SHA,
               attribution: result.attribution,
               eligible: result.eligible,
               blocked: result.blocked,

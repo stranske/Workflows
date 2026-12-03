@@ -1950,11 +1950,10 @@ The inline publisher uses only the workflow token and never imports checked-out
 code or pooled secrets. A denied status write fails the job; fork/token restrictions
 do not authorize bypassing a missing result. Consumer templates keep the existing
 `pull_request_target` label trigger, privileged base checkout, and safety validator
-unchanged (delivery stays with Maint 68/71). In the
-source-only trial, the ordinary Guard can refresh the status for a same-repository
-routing-label change. The manual evaluator is read-only. For a fork PR that
-changes a workflow, script or action, follow the [Guard publication contract](../keepalive/FORK_GATE_STATUS_PUBLICATION.md#health-45-agents-guard-bridge)
-and verify the verdict on the exact head.
+unchanged (delivery stays with Maint 68/71). Workflows #5665 proposes read-only
+manual evaluation on its default branch. For label events and fork control-file
+changes see the [Guard publication contract](../keepalive/FORK_GATE_STATUS_PUBLICATION.md#health-45-agents-guard-bridge)
+and verify any published verdict on the exact head.
 Evaluated policy receipts and both status publishers derive provider routing
 labels from the enabled top-level entries in `.github/agents/registry.yml`,
 read through the contents API at the PR's immutable base SHA. Nested preflight
