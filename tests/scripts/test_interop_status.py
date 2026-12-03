@@ -335,9 +335,7 @@ def test_path_directory_listing_is_not_passing(
     _patch_happy_path(monkeypatch, states={"stranske/Manager-Mosaic": "SUCCESS"})
 
     def fake_path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
-        if path == "tests/":
-            return False
-        return True
+        return path != "tests/"
 
     monkeypatch.setattr(is_, "path_exists", fake_path_exists)
 
