@@ -12,6 +12,7 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  'f11f90c35815190b788410ce58a721d1d58d1e674a26aacc93b31dcd8354a145',
   '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
 ]);
 const PREPARE = 'Prepare sync from manifest';
@@ -108,6 +109,7 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
+  'f11f90c35815190b788410ce58a721d1d58d1e674a26aacc93b31dcd8354a145',
   // The read-only no-impact preview does not change the ordinary producer's source binding.
   '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
   // Frozen-source validation precedes force; source checkout and consumption remain bound.
@@ -230,6 +232,7 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
       // read-only dispatch. Refuse unknown, executed, or ambiguous jobs.
       const skipped = jobs.filter(job => job.name !== PREPARE);
       const names = [...expected, 'Sync ${{ matrix.repo }}'];
+      if (workflow.bytes.toString('utf8').includes('  verify-native-no-impact:')) names.push('verify-native-no-impact');
       need(skipped.length === names.length && names.every(name => skipped.filter(job => job.name === name).length === 1)
         && skipped.every(job => job.run_id === actual.id && job.head_sha === actual.head_sha
           && job.status === 'completed' && job.conclusion === 'skipped')

@@ -549,7 +549,8 @@ function previewFixture() {
     prepare.steps.push({ name, status: 'completed', conclusion: 'success' });
   }
   for (const name of ['Validate sync files', 'Generate summary', 'Create failure issue',
-    'Report refused dispatch input', 'Close resolved failure alert', 'Read native no-impact canary receipt']) {
+    'Report refused dispatch input', 'Close resolved failure alert', 'Read native no-impact canary receipt',
+    'verify-native-no-impact']) {
     f.jobs.push({ ...f.jobs[1], id: 80 + f.jobs.length, name });
   }
   Object.assign(f.phase, { phase: 'preview', selected_repos: [], matrix: { repo: [] } });

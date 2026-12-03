@@ -27,6 +27,8 @@ const { reconcileLegacyCanaryHistory, coveredByCurrentBaseline,
 const { SEAL_PRECONDITION_REASONS } = require('../sync_pr_lease_contract');
 const { parseBooleanInput } = require('./sync_pr_merge_contract');
 const ACTIVE_SYNC_STATES = ['queued', 'in_progress', 'waiting', 'pending', 'requested'];
+const { MARKER: NATIVE_LMS_MARKER, RECEIVER: NATIVE_LMS_RECEIVER } =
+  require('./no_impact_handoff');
 
 async function recoverCancelledAgentsGuard(args) {
   return require('./maint71_agents_guard_recovery').recoverCancelledAgentsGuard({
@@ -4458,6 +4460,48 @@ async function run({ github, context, core }) {
     manuallyReconcilableRepos,
   });
   
+  const nativeGuard = process.env.NO_IMPACT_GUARD ? JSON.parse(process.env.NO_IMPACT_GUARD) : null;
+  const nativePlan = nativeGuard?.binding;
+  const nativeLmsCampaign = process.env.NO_IMPACT_NATIVE_CAMPAIGN === 'true'
+    && context.eventName === 'workflow_dispatch'
+    && `${context.repo.owner}/${context.repo.repo}` === 'stranske/Workflows'
+    && context.payload.repository?.default_branch
+    && context.ref === `refs/heads/${context.payload.repository.default_branch}`
+    && requestedSyncHash === 'campaign'
+    && expectedPlanId === nativePlan?.plan_id
+    && expectedPlanScope === nativePlan?.plan_scope
+    && expectedScopeBaseSha === nativePlan?.scope_base_sha
+    && expectedSourceCommit === nativePlan?.source_commit
+    && targetRepos.length === 1 && targetRepos[0] === NATIVE_LMS_RECEIVER;
+  const nativeLmsBase = process.env.NO_IMPACT_SIGNED_BASE || '';
+
+  // Authenticated workflow outputs bind the one pilot PR before any ordinary
+  // selection can close, review, seal, or merge it. Commit must also carry the
+  // normal same-job authorization, with only LMS mutable in the full roster.
+  function admitsNativeLmsDelivery(pr, metadata, record, owner, repo) {
+    if (!nativeLmsCampaign || String(pr.number) !== process.env.NO_IMPACT_SIGNED_PR
+      || !/^[a-f0-9]{40}$/.test(pr.head?.sha || '') || pr.head.sha !== process.env.NO_IMPACT_SIGNED_HEAD
+      || !/^[a-f0-9]{40}$/.test(nativeLmsBase) || pr.base?.sha !== nativeLmsBase
+      || pr.base?.ref !== 'main'
+      || !validateExpectedCandidateIdentity({ metadata, deliveryRecord: record,
+        expectedPlanId, expectedPlanScope, expectedScopeBaseSha, expectedSourceCommit,
+        repository: NATIVE_LMS_RECEIVER }).ok) return false;
+    if (prepareOnly) return true;
+
+    const authorization = campaignCommitAuthorization;
+    if (!hasCampaignCommitAuthorization(authorization)
+      || authorization.plan_id !== expectedPlanId || authorization.source_commit !== expectedSourceCommit
+      || registeredRepos.length !== 16 || new Set(registeredRepos).size !== 16
+      || authorization.rows.length !== registeredRepos.length
+      || new Set(authorization.rows.map(row => row?.repository)).size !== registeredRepos.length
+      || authorization.rows.some(row => !registeredRepos.includes(row?.repository)
+        || (row.repository !== NATIVE_LMS_RECEIVER && row.no_change !== true))) return false;
+    return campaignAuthorizationAllowsMerge({ authorization, result: {
+      owner, repo, pr: pr.number, head_sha: pr.head.sha, branch: pr.head.ref,
+      delivery_generation: record.generation,
+    } });
+  }
+
   console.log(`Registered consumer repos: ${registeredRepos.join(', ')}`);
   console.log(`Processing repos: ${targetRepos.join(', ')}`);
   console.log(`Auto-merge: ${autoMerge}, Dry run: ${dryRun}`);
@@ -4788,10 +4832,12 @@ async function run({ github, context, core }) {
     requireSealedDelivery = false,
     requireVerifiedHead = false,
     requireGeneratedDeliveryGate = false,
+    nativeLmsDelivery = null,
   }) {
     const data = await withReviewReadRetry((client) => client.graphql(
       `query($owner: String!, $repo: String!, $number: Int!, $head: GitObjectID!) {
         repository(owner: $owner, name: $repo) {
+          ${nativeLmsDelivery ? 'nativeLmsDefault: ref(qualifiedName: "refs/heads/main") { target { oid } }' : ''}
           object(oid: $head) {
             ... on Commit {
               signature { isValid state wasSignedByGitHub }
@@ -4801,6 +4847,7 @@ async function run({ github, context, core }) {
             state
             mergedAt
             headRefOid
+            ${nativeLmsDelivery ? 'baseRefOid' : ''}
             body
             createdAt
             updatedAt
@@ -4837,6 +4884,21 @@ async function run({ github, context, core }) {
         activeReviewThreads: -1,
         freshHeadSha: freshPr?.headRefOid || '',
       };
+    }
+    if (nativeLmsDelivery) {
+      const record = parseDeliveryRecord(freshPr.body);
+      if (freshPr.baseRefOid !== nativeLmsDelivery.base
+        || data.repository.nativeLmsDefault?.target?.oid !== nativeLmsDelivery.base
+        || record?.plan_id !== nativeLmsDelivery.plan_id
+        || record.source_commit !== nativeLmsDelivery.source_commit
+        || record.generation !== nativeLmsDelivery.generation) {
+        return {
+          ok: false,
+          reason: 'native_no_impact_campaign_binding_changed',
+          activeReviewThreads: -1,
+          freshHeadSha: freshPr.headRefOid,
+        };
+      }
     }
     if (expectMerged && !(freshPr?.mergedAt || freshPr?.state === 'MERGED')) {
       return {
@@ -5003,10 +5065,33 @@ async function run({ github, context, core }) {
           cleanupBranches || selectedSyncHash === 'candidate' || requestedSyncHash === 'campaign',
       });
       const prs = pullRequests.open;
-      const syncPRs = prs.filter((pr) => isTrustedGeneratedDeliveryPr(pr, trustedSyncActors));
+      let syncPRs = prs.filter((pr) => isTrustedGeneratedDeliveryPr(pr, trustedSyncActors));
       const closedPRs = pullRequests.closed;
+      let heldNativeLms = false;
+      if (repository === NATIVE_LMS_RECEIVER) {
+        syncPRs = syncPRs.filter((pr) => {
+          if (pr.head?.ref !== syncBranchForHash('delivery')) return !nativeLmsCampaign;
+          const metadata = syncMetadata(pr);
+          const record = parseDeliveryRecord(pr.body || '');
+          if (!pr.body?.includes(NATIVE_LMS_MARKER)) return !nativeLmsCampaign;
+          if (admitsNativeLmsDelivery(pr, metadata, record, owner, repo)) return true;
+          heldNativeLms = true;
+          results.push({
+            owner, repo, pr: pr.number, branch: pr.head.ref, head_sha: pr.head.sha,
+            plan_id: record?.plan_id || metadata?.plan_id,
+            source_commit: record?.source_commit || metadata?.source_commit,
+            status: 'campaign_authorization_required',
+            delivery_reason: 'native_no_impact_campaign_required',
+            next_command: 'resume-authenticated-lms-campaign',
+          });
+          return false;
+        });
+        if (heldNativeLms && !generatedPrsForSyncSelector(syncPRs, selectedSyncHash).length) {
+          continue;
+        }
+      }
   
-      if (cleanupBranches && !skipObsoleteBranchCleanup) {
+      if (cleanupBranches && !skipObsoleteBranchCleanup && !nativeLmsCampaign) {
         try {
           const branches = await withRetry((client) => client.paginate(
             client.rest.repos.listBranches,
@@ -5579,6 +5664,8 @@ async function run({ github, context, core }) {
           || fullPr.head?.ref !== pr.head?.ref
           || fullPr.head?.sha !== pr.head?.sha
           || fullPr.base?.ref !== pr.base?.ref
+          || (nativeLmsCampaign && repository === NATIVE_LMS_RECEIVER
+            && fullPr.base?.sha !== nativeLmsBase)
           || fullPr.user?.login !== pr.user?.login
           || fullPr.body !== pr.body
           || !isTrustedGeneratedDeliveryPr(fullPr, trustedSyncActors);
@@ -6519,6 +6606,9 @@ async function run({ github, context, core }) {
         }
       }
 
+      const nativeLmsDelivery = nativeLmsCampaign && repository === NATIVE_LMS_RECEIVER
+        ? { base: nativeLmsBase, generation: selection.deliveryRecord.generation, ...nativePlan }
+        : null;
       const finalGate = await confirmExactHeadReviewClear({
         owner,
         repo,
@@ -6527,6 +6617,7 @@ async function run({ github, context, core }) {
         requireSealedDelivery: stableDelivery && !recoveredMergedCandidate,
         requireVerifiedHead: generatedDeliveryRequiresVerifiedHead(pr.head.ref),
         requireGeneratedDeliveryGate: !recoveredMergedCandidate,
+        nativeLmsDelivery,
       });
       adoptFinalCheckEvidence(deliveryContext, finalGate);
       if (!finalGate.ok) {
@@ -6713,6 +6804,7 @@ async function run({ github, context, core }) {
                 requireSealedDelivery: stableDelivery,
                 requireVerifiedHead: generatedDeliveryRequiresVerifiedHead(pr.head.ref),
                 requireGeneratedDeliveryGate: true,
+                nativeLmsDelivery,
               });
               adoptFinalCheckEvidence(deliveryContext, retryGate);
               if (!retryGate.ok) {

@@ -20,14 +20,17 @@ const execute = compile(step);
 const refresh = compile(refreshStep);
 const continuation = {lane: 'dev-tool', continuation_key: 'same-key', repository: 'stranske/Ready', pr: 1};
 
-async function dispatch(runs, continuations = [continuation], scopedState = null) {
+async function dispatch(runs, continuations = [continuation], scopedState = null, publication = null) {
   const dispatched = [];
   const github = {rest: {actions: {
     listWorkflowRuns: async () => ({data: {workflow_runs: runs}}),
     createWorkflowDispatch: async (params) => dispatched.push(params),
-  }}};
+  }, pulls: { list: async () => ({ data: publication ? [publication.pr] : [] }) },
+  repos: { getCommit: async () => ({ data: publication?.commit }) } }};
   await execute((name) => name.includes('github-api-with-retry')
     ? {createTokenAwareRetry: async () => ({withRetry: (call) => call(github)})}
+    : name.endsWith('no_impact_handoff') ? require('../consumer_sync/no_impact_handoff')
+    : name.endsWith('sync_pr_lease_contract') ? require('../sync_pr_lease_contract')
     : scopedState ? require('../consumer_sync/sync_dependency_campaign')
       : {...require('../consumer_sync/sync_dependency_campaign'), selectMaint71ContinuationRepos: () => ['stranske/Ready']},
   {env: {CONTINUATIONS_JSON: JSON.stringify(continuations),
@@ -141,4 +144,28 @@ test('retired LMS continuation cannot dispatch while ordinary work remains eligi
   const ordinary = await dispatch([], [retired, continuation]);
   assert.equal(ordinary.length, 1);
   assert.equal(ordinary[0].inputs.active_sync_hash, 'dev-tool');
+});
+
+test('bound LMS continuation requests a fresh native verifier, with both source endpoints preserved', async () => {
+  const { MARKER, RECEIVER } = require('../consumer_sync/no_impact_handoff');
+  const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
+  const end = '3562ab63febeb2134e57b6191ed3892050449186';
+  const start = 'c4302cebccec3fd6c2f56715e16f55f93037a739';
+  const bound = { plan_id: 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104',
+    plan_scope: 'source-delta', source_commit: end, scope_base_sha: start };
+  const row = { ...continuation, repository: RECEIVER, lane: 'campaign', immutable_handoff: bound,
+    campaign_no_change_evidence_json: '{"results":[]}' };
+  const head = 'b'.repeat(40);
+  const record = { durable_issue_url: 'https://github.com/stranske/Workflows/issues/1836',
+    plan_id: bound.plan_id, generation: 'generation', repository: RECEIVER, desired_tree_hash: 'e'.repeat(40),
+    source_commit: end, lease_expires_at: '2026-12-06T02:09:58Z' };
+  const publication = { pr: { head: { sha: head }, body: MARKER + '\n' + formatDeliveryRecord(record) },
+    commit: { sha: head, commit: { verification: { verified: true, reason: 'valid' },
+      message: `Consumer-sync plan ID: ${bound.plan_id}\nPlan scope: source-delta\nScope base SHA: ${start}\nSource commit: ${end}` } } };
+  const [post] = await dispatch([], [row], null, publication);
+  assert.equal(post.inputs.native_lms_continuation, 'true');
+  assert.deepEqual(JSON.parse(post.inputs.immutable_handoff_json), bound);
+  for (const key of ['scope_base_sha', 'source_commit']) {
+    assert.deepEqual(await dispatch([], [{ ...row, immutable_handoff: { ...bound, [key]: 'f'.repeat(40) } }], null, publication), []);
+  }
 });

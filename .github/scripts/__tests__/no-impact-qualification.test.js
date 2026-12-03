@@ -163,3 +163,25 @@ test('receiver projection matches ordinary writer and dependencies remain byte-i
   await assert.rejects(observe('name: Old Guard\n', Buffer.from('# another registry header\nagents: {}\n')),
     /no_impact_dependency_changed/);
 });
+
+test('write boundary reuses exact publication but rechecks the current attempt and effective policy', async () => {
+  const { state, get, qualify } = fixture();
+  assert.equal(await qualify(), true);
+  const priorPolicy = state.policyObservations[0];
+  const reads = [];
+  const recheck = () => qualifyPublicCanary({
+    repository, branch: 'main', ref, priorPolicy, priorAttempts: { [nativeRun]: 1 },
+    get: (repo, path, args) => { reads.push(path); return get(repo, path, args); },
+    observePolicy: current => assert.deepEqual(current, priorPolicy),
+  });
+  assert.equal(await recheck(), true);
+  assert.equal(reads.filter(path => path === 'rules/branches/main').length, 2);
+  assert.equal(reads.filter(path => path === 'branches/main').length, 2);
+  assert.equal(reads.filter(path => path.startsWith('actions/jobs/')).length, 0);
+  assert.equal(reads.filter(path => path.startsWith('actions/runs/')).length, 1);
+  state.run.run_attempt++;
+  await assert.rejects(recheck(), /native_no_impact_gate_attempt_changed/);
+  state.run.run_attempt--;
+  state.check.id++;
+  await assert.rejects(recheck(), /native_no_impact_gate_identity_changed/);
+});

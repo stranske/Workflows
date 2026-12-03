@@ -308,10 +308,6 @@ jobs:
               inputs.active_sync_hash = selector;
               if (key) inputs.continuation_key = key;
               const handoff = continuation.immutable_handoff || {};
-              if (handoff.plan_id === 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1') {
-                core.notice('Ignoring historical continuation for retired LMS PR 46 delivery');
-                continue;
-              }
               if (handoff.plan_id && handoff.source_commit) {
                 inputs.immutable_handoff_json = JSON.stringify(handoff);
               }
@@ -332,6 +328,47 @@ jobs:
                   continue;
                 }
                 inputs.repos = scopedRepos.join(',');
+              }
+              if (handoff.plan_id === 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1') {
+                core.notice('Retired LMS PR 46 campaign continuation remains closed');
+                continue;
+              }
+              const { MARKER, RECEIVER } = require('./.github/scripts/consumer_sync/no_impact_handoff');
+              if (selector === 'campaign' && continuation.repository === RECEIVER && handoff.plan_scope === 'source-delta') {
+                const [owner, repo] = RECEIVER.split('/');
+                const { data: pulls } = await withRetry(client => client.rest.pulls.list({
+                  owner, repo, state: 'open', head: owner + ':sync/workflows-delivery', per_page: 100,
+                }));
+                if (!Array.isArray(pulls) || pulls.length > 1) {
+                  core.warning('LMS delivery ownership is ambiguous');
+                  continue;
+                }
+                if (pulls[0]?.body?.includes(MARKER)) {
+                  const { parseDeliveryRecord } = require('./.github/scripts/sync_pr_lease_contract');
+                  const record = parseDeliveryRecord(pulls[0].body);
+                  if (record?.plan_id !== handoff.plan_id || record.source_commit !== handoff.source_commit
+                      || !inputs.campaign_no_change_evidence_json) {
+                    core.warning('Native LMS continuation lacks exact campaign evidence');
+                    continue;
+                  }
+                  const head = pulls[0].head?.sha;
+                  if (!/^[a-f0-9]{40}$/.test(head || '')) continue;
+                  const { data: commit } = await withRetry(client => client.rest.repos.getCommit({ owner, repo, ref: head }));
+                  const trailers = commit.commit?.message?.split('\n') || [];
+                  if (commit.sha !== head || commit.commit?.verification?.verified !== true ||
+                      commit.commit.verification.reason !== 'valid' ||
+                      !trailers.includes(`Consumer-sync plan ID: ${handoff.plan_id}`) ||
+                      !trailers.includes(`Plan scope: ${handoff.plan_scope}`) ||
+                      !trailers.includes(`Scope base SHA: ${handoff.scope_base_sha}`) ||
+                      !trailers.includes(`Source commit: ${handoff.source_commit}`)) {
+                    core.warning('Native LMS continuation staged commit differs from its immutable range');
+                    continue;
+                  }
+                  // This flag only requests independent verification in Maint71.
+                  inputs.native_lms_continuation = 'true';
+                  inputs.cleanup_branches = 'false';
+                  inputs.repos = registeredRepos.join(',');
+                }
               }
               await withRetry((client) => client.rest.actions.createWorkflowDispatch({
                 owner: context.repo.owner,
