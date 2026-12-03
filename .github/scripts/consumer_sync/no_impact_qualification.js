@@ -14,13 +14,17 @@ const actors = ['stranske', 'stranske-automation-bot', 'github-actions[bot]'];
 const candidate = 'sync/workflows-candidate';
 const gateStatus = 'Gate / gate';
 const actionsAppId = 15368;
+const metadataPaths = [
+  /^(?:branches\/main|rules\/branches\/main|pulls)$/,
+  /^commits\/[0-9a-f]{40}(?:\/(?:check-runs|status(?:es)?))?$/,
+  /^actions\/(?:jobs\/[1-9][0-9]*|runs\/[1-9][0-9]*(?:\/attempts\/[1-9][0-9]*\/jobs)?)$/,
+];
 
-async function createPublicReader({ github, core, readRef, registry }) {
-  // Actions supplies the Octokit class. A fresh instance has no auth hook
-  // configured with a token; rotation is deliberately disabled for public reads.
-  const publicClient = new github.constructor({ retry: { enabled: false } });
-  const { withRetry } = await createTokenAwareRetry({ github: publicClient, core, env: {},
-    tokenRegistry: { isInitialized: () => false }, task: 'native-no-impact-public-read' });
+async function createPublicReader({ github, core, readRef, registry, authenticatedMetadata = false }) {
+  // Pin every read to the selected client; ambient credentials never rotate into a proof.
+  const readClient = authenticatedMetadata ? github : new github.constructor({ retry: { enabled: false } });
+  const { withRetry } = await createTokenAwareRetry({ github: readClient, core, env: {},
+    tokenRegistry: { isInitialized: () => false }, task: 'native-no-impact-metadata-read' });
   let requests = 0;
   return async (repository, resource, query = {}) => {
     if (!registry.has(repository)) throw new Error('native_no_impact_repository_not_registered');
@@ -29,8 +33,10 @@ async function createPublicReader({ github, core, readRef, registry }) {
       const ref = `refs/${decodeURIComponent(resource.slice('git/ref/'.length))}`;
       return { ref, object: { sha: await readRef(repository, ref) } };
     }
-    // Keep one qualification within a normal anonymous rate-limit window.
-    // Unenumerated pages reject the proof; no fallback credential is used.
+    // Both modes cap request count and credentials never fall back or rotate.
+    // The authenticated shipment can read only the metadata used by this proof.
+    requireEvidence(!authenticatedMetadata || resource === '' || metadataPaths.some(path => path.test(resource)),
+      'native_no_impact_metadata_route_unapproved');
     requireEvidence(++requests <= 55, 'native_no_impact_public_read_budget_exhausted');
     const [owner, repo] = repository.split('/');
     const route = 'GET /repos/{owner}/{repo}' + (resource ? `/${resource}` : '');
@@ -288,14 +294,15 @@ async function readCandidateOwner(get, repository, applicable, previous) {
 }
 
 async function qualifySourceDelta({ github, core, plan, full, scope, registry, canaries, receivers,
-  withGit = withPublicGit }) {
+  withGit = withPublicGit, authenticatedMetadata = false, allowInstalledReceiver = false }) {
   const { receiver, dependencies } = classifySourceDelta({ plan, full, scope, registry });
   requireEvidence(receivers.length === 1 && receivers.includes(receiver) && !canaries.includes(receiver)
     && canaries.length === 3 && new Set(canaries).size === canaries.length
     && canaries.every(repo => registry.includes(repo)), 'native_no_impact_unapproved_receiver_or_canaries');
   return withGit(registry, async reads => {
-    const projection = await observeSourceDelta({ plan, full, scope, registry, ...reads });
-    const get = await createPublicReader({ github, core, registry: new Set(registry), readRef: reads.readRef });
+    const projection = await observeSourceDelta({ plan, full, scope, registry, ...reads, allowInstalledReceiver });
+    const get = await createPublicReader({ github, core, readRef: reads.readRef, authenticatedMetadata,
+      registry: new Set(authenticatedMetadata ? canaries : registry) });
     return qualifyObservedProjection({ projection, canaries, dependencies, get, readHead: reads.readHead });
   });
 }

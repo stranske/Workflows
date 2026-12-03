@@ -180,10 +180,8 @@ permissions:
 
 # Maint 68 and Maint 71 are both whole-body/head writers for the same stable
 # consumer PRs.  The shared repository-scoped group is the serialization
-# boundary for the final-read-to-PATCH window; do not partition it by workflow,
-# selector, phase, plan, generation, head, or ref. GitHub retains at most one
-# pending holder and may replace it with a newer arrival; durable reconciliation
-# must replay displaced work from its immutable inputs.
+# boundary for the final-read-to-PATCH window. Writers queue in this group
+# so an arriving shipment does not displace a pending delivery.
 # The request-only maint71-review-reassessment event is not a body/head writer: it
 # reads the bound delivery and posts one thread reply (plus a best-effort review
 # request). In the shared group a queued request was silently replaced by the next
@@ -192,6 +190,7 @@ permissions:
 concurrency:
   group: ${{ inputs.agents_guard_recovery_json == '' && github.event.action == 'maint71-review-reassessment' && format('maint71-review-reassessment-dispatch-{0}', github.repository) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   recover_agents_guard:

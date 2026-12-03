@@ -51,7 +51,7 @@ function comparableLines(bytes) {
   return firstContent < 0 ? [] : lines.slice(firstContent);
 }
 
-async function observeSourceDelta({ plan, full, scope, registry, readHead, readBytes }) {
+async function observeSourceDelta({ plan, full, scope, registry, readHead, readBytes, allowInstalledReceiver = false }) {
   const { receiver, primary, dependencies } = classifySourceDelta({ plan, full, scope, registry });
   // The trusted artifact binds the digest. Read the same resolved source at
   // its immutable hash too, before using any blob as evidence.
@@ -79,12 +79,15 @@ async function observeSourceDelta({ plan, full, scope, registry, readHead, readB
       requireEvidence(Buffer.isBuffer(bytes) && digest(bytes) === entry.content_sha256,
         'no_impact_dependency_changed:' + repo + ':' + entry.target);
     }
+    const changed = [];
     if (repo === receiver) {
       const current = await readBytes(repo, head, primary.target);
-      requireEvidence(Buffer.isBuffer(current) && !isDeepStrictEqual(comparableLines(current), primaryLines),
+      requireEvidence(Buffer.isBuffer(current), 'no_impact_receiver_blob_missing:' + repo);
+      if (!isDeepStrictEqual(comparableLines(current), primaryLines)) changed.push(primary.target);
+      else requireEvidence(allowInstalledReceiver && digest(current) === primary.content_sha256,
         'no_impact_receiver_change_not_observed:' + repo);
     }
-    return { repo, head, changed_paths: repo === receiver ? [primary.target] : [] };
+    return { repo, head, changed_paths: changed };
   };
   for (let index = 0; index < registry.length; index += 4) {
     rows.push(...await batch(registry.slice(index, index + 4).map(observe)));

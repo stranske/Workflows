@@ -10,7 +10,7 @@ def _top_level_concurrency(source: str) -> tuple[str, str]:
     workflow = yaml.load(source, Loader=yaml.BaseLoader)
     concurrency = workflow.get("concurrency", {})
     assert "group" in concurrency, "workflow must declare the stable-PR writer concurrency contract"
-    assert "queue" not in concurrency, "workflow must use supported concurrency syntax"
+    assert concurrency["queue"] == "max", "an arriving writer must preserve pending deliveries"
     return concurrency["group"], concurrency["cancel-in-progress"]
 
 
@@ -130,8 +130,8 @@ def test_stable_writer_concurrency_documents_pending_replacement_and_replay():
     topology_guide = Path("docs/ci/WORKFLOWS.md").read_text()
     maint82 = Path(".github/workflows/maint-82-sync-dependency-campaign.yml").read_text()
 
-    assert "at most one pending run" in maintenance_guide
-    assert "mutual exclusion, not a lossless" in maintenance_guide
+    assert "`queue: max` to retain pending deliveries" in maintenance_guide
+    assert "`queue: max`" in topology_guide
     assert "rerun" in maintenance_guide
     assert "the original normal selector with the same immutable inputs" in maintenance_guide
     assert "persisted transient handoffs" in maintenance_guide
