@@ -23,10 +23,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: agents-guard-status-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
   routing_preflight:
     name: verify native routing-label wakeup (read-only)
@@ -38,6 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       evidence: ${{ steps.resolve.outputs.evidence }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
     steps:
       - name: Checkout trusted routing-label evaluator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,12 +67,19 @@ jobs:
               return;
             }
             core.setOutput('evidence', JSON.stringify(result.evidence));
+            core.setOutput('head_sha', result.evidence.head);
 
   guard:
     needs: routing_preflight
     if: >-
       ${{ always() && (github.event_name != 'workflow_run' ||
-          (needs.routing_preflight.result == 'success' && needs.routing_preflight.outputs.evidence != '')) }}
+          (needs.routing_preflight.result == 'success' &&
+           needs.routing_preflight.outputs.head_sha != '')) }}
+    concurrency:
+      group: >-
+        ${{ format('agents-guard-status-{0}',
+          github.event.pull_request.head.sha || needs.routing_preflight.outputs.head_sha || github.run_id) }}
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: read
@@ -933,16 +937,26 @@ jobs:
                 return;
               }
               const state = assessment.eligible ? assessment.state : 'failure';
-              if (state === 'success' && previous?.state === 'success' && currentReceipt &&
+              let description = assessment.eligible
+                ? assessment.description
+                : `[guard-pr:${evidence.pr}] Health 45 Agents Guard policy changed; fresh evaluation required.`;
+              if (assessment.eligible && state === 'failure') {
+                const { createHash } = require('node:crypto');
+                const stableEvidence = JSON.stringify({ ...evidence, wakeupRunId: undefined });
+                const digest = createHash('sha256').update(stableEvidence).digest('hex');
+                const suffix = ` [guard-result-sha256:${digest}]`;
+                description = description.slice(0, 140 - suffix.length).trimEnd() + suffix;
+              }
+
+              const identicalVerdict = state === 'success' ? currentReceipt : previous?.description === description;
+              if (previous?.state === state && identicalVerdict &&
                   previous.creator?.login === 'github-actions[bot]' &&
                   Number.isSafeInteger(previous.id) && previous.id > 0 &&
                   Date.parse(previous.created_at) > Date.parse(evidence.change.createdAt)) {
                 core.info(`Current exact-head policy already has status ${previous.id}; duplicate skipped.`);
+                if (assessment.blocked) core.setFailed(assessment.evaluation.summary);
                 return;
               }
-              const description = assessment.eligible
-                ? assessment.description
-                : `[guard-pr:${evidence.pr}] Health 45 Agents Guard policy changed; fresh evaluation required.`;
               const response = await retry.withRetry((client) => createGuardStatus(client, {
                 owner, repo, sha: evidence.head, state, context: GUARD_CONTEXT,
                 description, target_url: process.env.TARGET_URL,

@@ -65,8 +65,9 @@ The Workflows source follow-on uses the native completion of an ordinary
 writer. It verifies the native run and PR identity, then independently
 reconciles the latest real routing-label change on that unchanged head. The
 wakeup may come from unrelated label activity. The Guard evaluates on its
-immutable default-branch revision, rechecks current policy before publication,
-and skips a duplicate when the exact head already has the same fresh verdict.
+immutable default-branch revision, joins the shared head queue after read-only
+classification, and rechecks policy before publication. It skips duplicate
+success and blocking verdicts when fresh evidence and status already match.
 A new publication records the returned status ID. Keepalive outputs and PR
 code play no part in the verdict.
 Fork and consumer publication keep their established routes.

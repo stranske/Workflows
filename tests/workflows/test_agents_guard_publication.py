@@ -1030,6 +1030,26 @@ new AsyncFunction('github','context','core',input.script)(github,context,core).t
         assert "guard-policy-sha256" not in record["writes"][0]["description"]
 
 
+def test_routing_preflight_stays_outside_the_shared_publication_queue():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/agents-guard.yml").read_text())
+    fork = yaml.safe_load((ROOT / ".github/workflows/agents-guard-fork-status.yml").read_text())
+    assert "concurrency" not in workflow
+    assert "concurrency" not in workflow["jobs"]["routing_preflight"]
+    guard = workflow["jobs"]["guard"]
+    group = guard["concurrency"]
+    assert group["cancel-in-progress"] is False
+    assert "agents-guard-status-" in group["group"]
+    assert "github.event.pull_request.head.sha" in group["group"]
+    assert "needs.routing_preflight.outputs.head_sha" in group["group"]
+    assert "workflow_run.head_sha" not in group["group"]
+    assert guard["needs"] == "routing_preflight"
+    assert "needs.routing_preflight.result == 'success'" in guard["if"]
+    assert "needs.routing_preflight.outputs.head_sha != ''" in guard["if"]
+    fork_group = fork["jobs"]["publish"]["concurrency"]
+    assert "agents-guard-status-" in fork_group["group"]
+    assert fork_group["cancel-in-progress"] is False
+
+
 def test_default_routing_wakeup_uses_the_existing_exact_head_publisher():
     workflow = yaml.safe_load((ROOT / ".github/workflows/agents-guard.yml").read_text())
     assert workflow[True]["workflow_run"] == {
@@ -1057,17 +1077,19 @@ def test_default_routing_wakeup_uses_the_existing_exact_head_publisher():
     )
     harness = r"""
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-const evidence = { pr: 5304, head: 'a'.repeat(40), policyFingerprint: 'b'.repeat(64),
-  change: { createdAt: '2026-11-27T01:45:26Z' } };
-const expected = JSON.stringify(evidence);
-process.env.ROUTING_EVIDENCE = expected;
+let current = { pr: 5304, head: 'a'.repeat(40), policyFingerprint: 'b'.repeat(64), wakeupRunId: 42,
+  change: { createdAt: '2026-11-27T01:45:26Z' }, failureReasons: input.blocked ? ['Approval required'] : [] };
+const evidence = current;
+process.env.ROUTING_EVIDENCE = JSON.stringify(evidence);
 process.env.TARGET_URL = 'https://github.com/stranske/Workflows/actions/runs/42';
 const context = { repo: { owner: 'stranske', repo: 'Workflows' }, eventName: 'workflow_run',
   payload: { workflow_run: { head_sha: evidence.head } } };
 const createRecords = [];
 const messages = [];
+const failures = [];
+let previous = input.previous;
 const github = {
-  paginate: async () => input.previous,
+  paginate: async () => previous,
   rest: { repos: { listCommitStatusesForRef() {},
     createCommitStatus: async (params) => { createRecords.push(params); return { data: { id: 1234 } }; }
   } }
@@ -1075,23 +1097,35 @@ const github = {
 const constants = { GUARD_CONTEXT: 'Health 45 Agents Guard / guard' };
 const modules = (name) => {
   if (name.endsWith('agents-guard-readonly-eval.js')) return constants;
-  if (name.endsWith('github-api-with-retry.js')) return require(name);
+  if (name === 'node:crypto' || name.endsWith('github-api-with-retry.js')) return require(name);
   return { evaluateRoutingWakeup: async () => ({
-    evidence: input.stale ? { ...evidence, policyFingerprint: 'c'.repeat(64) } : evidence,
-    assessment: { eligible: input.eligible, blocked: false, state: 'success',
-      description: '[guard-pr:5304] Policy passed. [guard-policy-sha256:' + evidence.policyFingerprint + ']' },
+    evidence: input.stale ? { ...current, policyFingerprint: 'c'.repeat(64) } : current,
+    assessment: { eligible: input.eligible, blocked: !!input.blocked,
+      state: input.blocked ? 'failure' : 'success',
+      description: input.blocked ? '[guard-pr:5304] Approval required' :
+        '[guard-pr:5304] Policy passed. [guard-policy-sha256:' + current.policyFingerprint + ']',
+      evaluation: { summary: 'Approval required' } },
   }) };
 };
-const core = { info: (message) => messages.push(message), setFailed: (message) => { throw Error(message); } };
+const core = { info: (message) => messages.push(message), setFailed: (message) => failures.push(message) };
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 (async () => {
   let error = null;
   try {
-    await new AsyncFunction('github', 'context', 'core', 'require', input.script)(github, context, core, modules);
+    const execute = new AsyncFunction('github', 'context', 'core', 'require', input.script);
+    await execute(github, context, core, modules);
+    if (input.repeat) {
+      previous = [{ ...createRecords[0], id: 1234, creator: { login: 'github-actions[bot]' },
+        created_at: '2026-11-27T01:45:30Z' }];
+      current = { ...current, wakeupRunId: 43,
+        failureReasons: input.repeat === 'changed' ? ['Protected file deleted'] : current.failureReasons };
+      process.env.ROUTING_EVIDENCE = JSON.stringify(current);
+      await execute(github, context, core, modules);
+    }
   } catch (e) {
     error = e.message;
   }
-  process.stdout.write(JSON.stringify({ createRecords, messages, error }));
+  process.stdout.write(JSON.stringify({ createRecords, messages, failures, error }));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
     context = "Health 45 Agents Guard / guard"
@@ -1140,3 +1174,28 @@ const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
             )
             receipt = json.loads(evidence["messages"][0].split("=", 1)[1])
             assert receipt["statusId"] == 1234
+
+    for repeat, expected_writes in (("same", 1), ("changed", 2)):
+        result = subprocess.run(
+            ["node", "-e", harness],
+            input=json.dumps(
+                {
+                    "script": step["with"]["script"],
+                    "eligible": True,
+                    "previous": [],
+                    "blocked": True,
+                    "repeat": repeat,
+                }
+            ),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        evidence = json.loads(result.stdout)
+        assert evidence["error"] is None
+        assert evidence["failures"] == ["Approval required", "Approval required"]
+        assert len(evidence["createRecords"]) == expected_writes
+        assert all(record["state"] == "failure" for record in evidence["createRecords"])
+        assert all(
+            "guard-result-sha256:" in record["description"] for record in evidence["createRecords"]
+        )
