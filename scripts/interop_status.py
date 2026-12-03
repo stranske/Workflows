@@ -10,10 +10,13 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
-
-from scripts import api_client
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import api_client  # noqa: E402
 DEFAULT_READERS_CONFIG = ROOT / "config" / "interop_readers.json"
 STAGE_FIXTURES = "fixtures"
 STAGE_REAL_DOCUMENTS = "real_documents"
@@ -93,24 +96,44 @@ def read_joins(repo: str) -> dict[str, Any] | None:
     joins = payload.get("joins")
     if not isinstance(joins, list):
         raise ReaderUnreadable(repo, "interop/joins.json missing a joins list")
+    for index, join in enumerate(joins):
+        if not isinstance(join, dict):
+            raise ReaderUnreadable(repo, f"interop/joins.json joins[{index}] is not an object")
+        stage = join.get("stage")
+        if stage is not None and not isinstance(stage, str):
+            raise ReaderUnreadable(
+                repo, f"interop/joins.json joins[{index}].stage must be a string"
+            )
     return payload
 
 
-def path_exists(repo: str, path: str) -> bool:
+def path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
     owner, name = _split_repo(repo)
     api_path = f"/repos/{owner}/{name}/contents/{path}"
+    if ref:
+        api_path = f"{api_path}?ref={quote(ref, safe='')}"
     try:
-        status, _body = _github_response("GET", api_path)
+        status, body = _github_response("GET", api_path)
     except RuntimeError as exc:
         raise ReaderUnreadable(repo, f"checking path {path} failed: {exc}") from exc
     if status == 404:
         return False
     if status != 200:
         raise ReaderUnreadable(repo, f"HTTP {status} checking path {path}")
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise ReaderUnreadable(repo, f"path {path} response is not valid JSON: {exc}") from exc
+    if isinstance(payload, list):
+        return False
+    if not isinstance(payload, dict):
+        raise ReaderUnreadable(repo, f"path {path} response is not a file metadata object")
+    if payload.get("type") != "file":
+        return False
     return True
 
 
-def main_state(repo: str) -> str:
+def main_state(repo: str) -> tuple[str, str]:
     owner, name = _split_repo(repo)
     query = """
 query($owner: String!, $name: String!) {
@@ -118,6 +141,7 @@ query($owner: String!, $name: String!) {
     defaultBranchRef {
       target {
         ... on Commit {
+          oid
           statusCheckRollup { state }
         }
       }
@@ -140,17 +164,32 @@ query($owner: String!, $name: String!) {
     except json.JSONDecodeError as exc:
         raise ReaderUnreadable(repo, f"GraphQL response is not valid JSON: {exc}") from exc
 
+    if not isinstance(payload, dict):
+        raise ReaderUnreadable(repo, "GraphQL response is not a JSON object")
     if payload.get("errors"):
         raise ReaderUnreadable(repo, f"GraphQL errors: {payload['errors']}")
-    repository = payload.get("data", {}).get("repository")
-    if not repository:
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise ReaderUnreadable(repo, "GraphQL response missing data object")
+    repository = data.get("repository")
+    if not isinstance(repository, dict):
         raise ReaderUnreadable(repo, "GraphQL returned no repository")
-    target = (repository.get("defaultBranchRef") or {}).get("target") or {}
-    rollup = target.get("statusCheckRollup") or {}
+    default_ref = repository.get("defaultBranchRef")
+    if not isinstance(default_ref, dict):
+        raise ReaderUnreadable(repo, "GraphQL defaultBranchRef missing")
+    target = default_ref.get("target")
+    if not isinstance(target, dict):
+        raise ReaderUnreadable(repo, "GraphQL default branch target missing")
+    oid = target.get("oid")
+    if not isinstance(oid, str) or not oid:
+        raise ReaderUnreadable(repo, "GraphQL default branch commit oid missing")
+    rollup = target.get("statusCheckRollup")
+    if not isinstance(rollup, dict):
+        raise ReaderUnreadable(repo, "GraphQL statusCheckRollup missing")
     state = rollup.get("state")
     if not isinstance(state, str):
         raise ReaderUnreadable(repo, "default branch statusCheckRollup.state missing")
-    return state
+    return state, oid
 
 
 def _test_file_path(test_ref: str) -> str:
@@ -188,7 +227,7 @@ def assess_readers(readers: list[str]) -> dict[str, Any]:
             continue
 
         try:
-            state = main_state(repo)
+            state, ref_sha = main_state(repo)
         except ReaderUnreadable as exc:
             unreadable.append({"repo": repo, "reason": exc.reason})
             reader_rows.append({"repo": repo, "kind": "unreadable", "reason": exc.reason})
@@ -199,6 +238,10 @@ def assess_readers(readers: list[str]) -> dict[str, Any]:
         passing = 0
         main_ok = state == "SUCCESS"
         reader_broke = False
+        stage_deltas = {
+            STAGE_REAL_DOCUMENTS: {"declared": 0, "passing": 0},
+            STAGE_FIXTURES: {"declared": 0, "passing": 0},
+        }
 
         for join in joins:
             if not isinstance(join, dict):
@@ -207,16 +250,16 @@ def assess_readers(readers: list[str]) -> dict[str, Any]:
             if stage not in COUNTED_STAGES:
                 continue
             declared += 1
-            totals[stage]["declared"] += 1
+            stage_deltas[stage]["declared"] += 1
             test_ref = join.get("test")
             if not isinstance(test_ref, str):
                 continue
             if not main_ok:
                 continue
             try:
-                if path_exists(repo, _test_file_path(test_ref)):
+                if path_exists(repo, _test_file_path(test_ref), ref=ref_sha):
                     passing += 1
-                    totals[stage]["passing"] += 1
+                    stage_deltas[stage]["passing"] += 1
             except ReaderUnreadable as exc:
                 unreadable.append({"repo": repo, "reason": exc.reason})
                 reader_rows.append({"repo": repo, "kind": "unreadable", "reason": exc.reason})
@@ -225,6 +268,10 @@ def assess_readers(readers: list[str]) -> dict[str, Any]:
 
         if reader_broke:
             continue
+
+        for counted_stage in COUNTED_STAGES:
+            totals[counted_stage]["declared"] += stage_deltas[counted_stage]["declared"]
+            totals[counted_stage]["passing"] += stage_deltas[counted_stage]["passing"]
 
         reader_rows.append(
             {
