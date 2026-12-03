@@ -1954,8 +1954,10 @@ unchanged (delivery stays with Maint 68/71). In the `stranske/Workflows`
 source-only trial, root `.github/workflows/agents-guard.yml` handles label events
 on both `pull_request` (with `base.sha` workspace checkout, avoiding public-repository
 zero-job startup refusal for most label changes) and `pull_request_target`
-(for trusted fork control-file change recovery with privileged base checkout and
-safety validation), while root `.github/workflows/agents-guard-fork-status.yml`
+(for trusted fork control-file change recovery: the inline publisher on these
+`pull_request_target` events is the status writer, because fork `pull_request`
+label runs skip it and the `workflow_run` fork publisher refuses control-surface
+edits), while root `.github/workflows/agents-guard-fork-status.yml`
 adds default-branch-only `workflow_dispatch` read-only evaluation without altering
 the managed consumer payload.
 Evaluated policy receipts and both status publishers derive provider routing
