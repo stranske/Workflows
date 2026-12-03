@@ -2,7 +2,7 @@
 #    uv pip compile --python-version=3.13 --extra=dev --extra=langchain --universal --output-file=requirements.lock pyproject.toml requirements.txt
 aiohappyeyeballs==2.7.1
     # via aiohttp
-aiohttp==3.14.3
+aiohttp==3.14.5
     # via langchain-community
 aiosignal==1.4.0
     # via aiohttp
@@ -12,7 +12,7 @@ anthropic==0.125.0
     # via
     #   workflows (pyproject.toml)
     #   langchain-anthropic
-anyio==4.15.1
+anyio==4.16.0
     # via
     #   workflows (pyproject.toml)
     #   anthropic
@@ -20,7 +20,7 @@ anyio==4.15.1
     #   httpx2
     #   langsmith
     #   openai
-ast-serialize==0.12.1
+ast-serialize==0.13.1
     # via mypy
 attrs==26.1.0
     # via
@@ -38,15 +38,14 @@ certifi==2026.11.20
     #   requests
 cfgv==3.5.0
     # via pre-commit
-charset-normalizer==3.4.9
+charset-normalizer==3.5.3
     # via
     #   docformatter
     #   requests
-click==8.4.2
+click==8.5.1
     # via black
 colorama==0.4.6 ; sys_platform == 'win32'
     # via
-    #   click
     #   pytest
     #   tqdm
 coverage==7.18.0
@@ -55,7 +54,7 @@ coverage==7.18.0
     #   pytest-cov
 defusedxml==0.7.1
     # via workflows (pyproject.toml)
-distlib==0.4.3
+distlib==0.4.4
     # via virtualenv
 distro==1.9.0
     # via
@@ -72,7 +71,7 @@ faiss-cpu==1.16.0
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-filelock==3.32.0
+filelock==4.3.2
     # via
     #   python-discovery
     #   virtualenv
@@ -82,15 +81,13 @@ frozenlist==1.8.0
     # via
     #   aiohttp
     #   aiosignal
-greenlet==3.5.4 ; platform_machine == 'AMD64' or platform_machine == 'WIN32' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'ppc64le' or platform_machine == 'win32' or platform_machine == 'x86_64'
-    # via sqlalchemy
 h11==0.16.0
     # via
     #   httpcore
     #   httpcore2
 httpcore==1.0.9
     # via httpx
-httpcore2==2.16.2 ; sys_platform != 'emscripten'
+httpcore2==2.17.0 ; sys_platform != 'emscripten'
     # via httpx2
 httpx==0.29.0
     # via
@@ -101,32 +98,32 @@ httpx==0.29.0
     #   openai
 httpx-sse==0.4.3
     # via langchain-community
-httpx2==2.16.2
+httpx2==2.17.0
     # via langsmith
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
-hypothesis==6.161.5
+hypothesis==6.170.27
     # via workflows (pyproject.toml)
-identify==2.6.19
+identify==2.6.20
     # via pre-commit
-idna==3.18
+idna==3.20
     # via
     #   anyio
     #   httpx
     #   httpx2
     #   requests
     #   yarl
-iniconfig==2.3.0
+iniconfig==2.3.1
     # via pytest
 isort==9.0.2
     # via workflows (pyproject.toml)
-jiter==0.16.0
+jiter==0.19.0
     # via
     #   anthropic
     #   openai
-jsonpatch==1.33
+jsonpatch==1.48
     # via langchain-core
-jsonpointer==3.1.1
+jsonpointer==3.12
     # via jsonpatch
 jsonschema==4.26.0
     # via workflows (pyproject.toml)
@@ -140,7 +137,7 @@ langchain-anthropic==1.7.13
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-classic==1.0.8
+langchain-classic==1.1.0
     # via langchain-community
 langchain-community==0.4.2
     # via
@@ -168,9 +165,9 @@ langchain-protocol==0.0.22
     # via
     #   langchain-core
     #   langgraph-sdk
-langchain-text-splitters==1.1.2
+langchain-text-splitters==1.2.0
     # via langchain-classic
-langgraph==1.2.24
+langgraph==1.2.25
     # via langchain
 langgraph-checkpoint==4.3.2
     # via
@@ -180,27 +177,28 @@ langgraph-prebuilt==1.1.3
     # via langgraph
 langgraph-sdk==0.4.14
     # via langgraph
-langsmith==0.16.2
+langsmith==0.16.6
     # via
     #   langchain-classic
     #   langchain-community
     #   langchain-core
-librt==0.16.0 ; platform_python_implementation != 'PyPy'
+librt==0.17.0 ; platform_python_implementation != 'PyPy'
     # via mypy
 mccabe==0.7.0
     # via flake8
-multidict==6.7.1
+multidict==7.2.1
     # via
     #   aiohttp
     #   yarl
 mypy==2.4.1
     # via workflows (pyproject.toml)
-mypy-extensions==1.1.0
+mypy-extensions==1.2.0
     # via
     #   black
     #   isort
+    #   librt
     #   mypy
-nodeenv==1.10.0
+nodeenv==1.12.0
     # via pre-commit
 numpy==2.5.5
     # via
@@ -213,13 +211,13 @@ openai==2.54.0
     # via
     #   workflows (pyproject.toml)
     #   langchain-openai
-orjson==3.11.9
+orjson==3.13.0
     # via
     #   langgraph-sdk
     #   langsmith
-ormsgpack==1.12.2
+ormsgpack==1.13.1
     # via langgraph-checkpoint
-packaging==26.2
+packaging==26.4
     # via
     #   workflows (pyproject.toml)
     #   black
@@ -227,6 +225,7 @@ packaging==26.2
     #   langchain-core
     #   langsmith
     #   pytest
+    #   virtualenv
 pandas==3.1.1
     # via
     #   -r requirements.txt
@@ -235,18 +234,17 @@ pathspec==1.1.1
     # via
     #   black
     #   mypy
-platformdirs==4.11.0
+platformdirs==4.14.9
     # via
     #   black
-    #   python-discovery
     #   virtualenv
-pluggy==1.6.0
+pluggy==1.7.0
     # via
     #   pytest
     #   pytest-cov
 pre-commit==4.7.0
     # via workflows (pyproject.toml)
-propcache==0.5.2
+propcache==0.5.4
     # via
     #   aiohttp
     #   yarl
@@ -267,11 +265,11 @@ pydantic==2.14.4
     #   pydantic-settings
 pydantic-core==2.50.5
     # via pydantic
-pydantic-settings==2.14.2
+pydantic-settings==2.16.3
     # via langchain-community
 pyflakes==4.1.0
     # via flake8
-pygments==2.20.0
+pygments==2.21.0
     # via pytest
 pytest==9.2.0
     # via
@@ -282,11 +280,11 @@ pytest-cov==7.1.0
     # via workflows (pyproject.toml)
 pytest-xdist==3.8.0
     # via workflows (pyproject.toml)
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
     # via pandas
-python-discovery==1.5.0
+python-discovery==1.9.9
     # via virtualenv
-python-dotenv==1.2.2
+python-dotenv==1.2.4
     # via pydantic-settings
 pytokens==0.4.1
     # via black
@@ -303,7 +301,7 @@ referencing==0.37.0
     #   workflows (pyproject.toml)
     #   jsonschema
     #   jsonschema-specifications
-regex==2026.7.19
+regex==2026.12.2
     # via tiktoken
 requests==2.34.2
     # via
@@ -320,16 +318,14 @@ rfc3339-validator==0.1.4
     # via workflows (pyproject.toml)
 rfc3986-validator==0.1.1
     # via workflows (pyproject.toml)
-rpds-py==2026.6.3
+rpds-py==2026.9.1
     # via
     #   jsonschema
     #   referencing
 ruff==0.17.6
     # via workflows (pyproject.toml)
 six==1.17.0
-    # via
-    #   python-dateutil
-    #   rfc3339-validator
+    # via rfc3339-validator
 sniffio==1.3.1
     # via
     #   anthropic
@@ -337,21 +333,21 @@ sniffio==1.3.1
     #   openai
 sortedcontainers==2.4.0
     # via hypothesis
-sqlalchemy==2.0.51
+sqlalchemy==2.1.9
     # via
     #   langchain-classic
     #   langchain-community
-tenacity==9.1.4
+tenacity==9.2.1
     # via
     #   langchain-community
     #   langchain-core
-tiktoken==0.13.0
+tiktoken==0.14.0
     # via langchain-openai
 tomlkit==0.15.3
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-tqdm==4.69.1
+tqdm==4.70.1
     # via openai
 truststore==0.10.5 ; sys_platform != 'emscripten'
     # via
@@ -368,31 +364,34 @@ typing-extensions==4.16.0
     #   openai
     #   pydantic
     #   pydantic-core
+    #   pydantic-settings
     #   sqlalchemy
     #   typing-inspection
 typing-inspection==0.4.5
     # via
     #   pydantic
     #   pydantic-settings
-tzdata==2026.3 ; sys_platform == 'emscripten' or sys_platform == 'win32'
-    # via pandas
-urllib3==2.7.0
+tzdata==2026.6
+    # via
+    #   pandas
+    #   python-dateutil
+urllib3==2.8.0
     # via requests
-uuid-utils==0.17.0
+uuid-utils==0.20.0
     # via
     #   langchain-core
     #   langsmith
-virtualenv==21.7.0
+virtualenv==21.15.14
     # via pre-commit
-websockets==15.0.1
+websockets==17.4
     # via
     #   langgraph-sdk
     #   langsmith
-xxhash==3.8.1
+xxhash==4.1.0
     # via
     #   langgraph
     #   langsmith
-yarl==1.24.5
+yarl==1.25.1
     # via aiohttp
 zstandard==0.25.0
     # via langsmith
