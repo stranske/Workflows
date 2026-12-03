@@ -1608,6 +1608,10 @@ Validated fields for each sync entry:
 | `delivery` | `"copy"` or absent | Runtime-fetched files belong under `runtime_fetched`, not a copy section |
 | `requires` | list of manifest targets, optional | Transitive co-delivery dependencies for source-delta plans; targets must exist and cycles are rejected |
 
+**PR 46 pilot.** Maint 68 delivers [.github/workflows/pr-46-dependency-repair-contract.yml](../../templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml) from the canonical consumer template to `stranske/learning-management-system`. Other managed receivers get the same destination path from the [legacy source](../../templates/consumer-repo/overrides/pr46-legacy/pr-46-dependency-repair-contract.yml). The legacy copy owns this one workflow. Its directory overlay preserves neighboring receiver workflows.
+
+Verify a native dependency provenance verdict on LMS before promoting the canonical template to additional receivers. A fleet promotion can remove the legacy source and its selector once the receiving scopes are authorized and reconciled. [Pilot delivery task](https://github.com/stranske/Workflows/issues/5670)
+
 Removal targets are typed separately and cannot collide with a copy target.
 A removal can declare `skip_repos` using the same repository names or
 `{repo, reason}` mappings as a copy. Maint 68 omits skipped paths from both
