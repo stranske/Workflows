@@ -116,3 +116,7 @@ class TestTrackedVariableV1DocLinks:
         assert 'python "$WORKFLOWS_ROOT/scripts/validate_run_contract.py"' in doc_content
         assert '"$WORKFLOWS_ROOT/docs/contracts/schemas"' in doc_content
         assert '"$WORKFLOWS_ROOT/docs/contracts/dictionary/terms.json"' in doc_content
+
+    def test_documentation_file_extension(self):
+        """Verify the documentation file has the correct extension."""
+        assert DOC_PATH.suffix == ".md"
