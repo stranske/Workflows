@@ -1384,9 +1384,7 @@ def test_agents_guard_fork_status_readonly_dispatch_job_contract():
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert inputs["pr_number"]["required"] is True
     assert inputs["expected_head_sha"]["required"] is True
-    assert inputs["publish_status"]["required"] is False
-    assert inputs["publish_status"]["type"] == "boolean"
-    assert inputs["publish_status"]["default"] is False
+    assert "publish_status" not in inputs
     assert data["jobs"]["classify"]["if"] == "${{ github.event_name == 'workflow_run' }}"
 
     readonly = data["jobs"]["evaluate_readonly"]
@@ -1431,41 +1429,11 @@ process.stdout.write(JSON.stringify({ failures }));
     assert evaluate["env"] == {
         "PR_NUMBER": "${{ inputs.pr_number }}",
         "EXPECTED_HEAD_SHA": "${{ inputs.expected_head_sha }}",
-        "PUBLISH_STATUS": "${{ inputs.publish_status }}",
     }
     assert "${{" not in evaluate["with"]["script"]
     assert "evaluatePullRequestFromGitHub" in evaluate["with"]["script"]
 
-    publish_dispatch = data["jobs"]["publish_dispatch"]
-    assert publish_dispatch["needs"] == "evaluate_readonly"
-    assert "github.event.repository.default_branch != ''" in publish_dispatch["if"]
-    assert (
-        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
-        in publish_dispatch["if"]
-    )
-    assert "inputs.publish_status == true" in publish_dispatch["if"]
-    assert "needs.evaluate_readonly.outputs.head_sha != ''" in publish_dispatch["if"]
-    assert publish_dispatch["permissions"] == {
-        "contents": "read",
-        "pull-requests": "read",
-        "statuses": "write",
-    }
-    assert publish_dispatch["concurrency"] == {
-        "group": "${{ format('agents-guard-status-{0}', needs.evaluate_readonly.outputs.head_sha) }}",
-        "cancel-in-progress": False,
-    }
-    pub_checkout, pub_step = publish_dispatch["steps"]
-    assert pub_checkout["with"]["ref"] == "${{ github.sha }}"
-    assert pub_checkout["with"]["persist-credentials"] is False
-    assert (
-        ".github/scripts/agents-guard-readonly-eval.js" in pub_checkout["with"]["sparse-checkout"]
-    )
-    assert pub_step["env"] == {
-        "PR_NUMBER": "${{ needs.evaluate_readonly.outputs.pr_number }}",
-        "EXPECTED_HEAD_SHA": "${{ needs.evaluate_readonly.outputs.head_sha }}",
-    }
-    assert "${{" not in pub_step["with"]["script"]
-    assert "publishPullRequestGuardStatusFromGitHub" in pub_step["with"]["script"]
+    assert "publish_dispatch" not in data["jobs"]
 
 
 def test_fork_publisher_preserves_controls_and_trusted_dispatch_recovers_approved_fork_control_files():

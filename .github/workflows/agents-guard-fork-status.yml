@@ -17,11 +17,6 @@ name: Agents Guard Fork Status Publisher
         description: 'Expected 40-character PR head commit SHA (fail closed if superseded)'
         required: true
         type: string
-      publish_status:
-        description: 'Publish Health 45 Agents Guard / guard commit status after trusted evaluation (default: false, read-only)'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   actions: read
@@ -192,7 +187,6 @@ jobs:
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
-          PUBLISH_STATUS: ${{ inputs.publish_status }}
         with:
           github-token: ${{ github.token }}
           script: |
@@ -221,65 +215,6 @@ jobs:
               summary: result.evaluation.summary,
               failure_reasons: result.evaluation.failureReasons,
             }));
-            const publishRequested = String(process.env.PUBLISH_STATUS || '').toLowerCase() === 'true';
-            if (result.blocked && !publishRequested) {
+            if (result.blocked) {
               core.setFailed(result.evaluation.summary);
-            }
-
-  publish_dispatch:
-    name: publish trusted dispatched Agents Guard status
-    needs: evaluate_readonly
-    if: >-
-      ${{ github.event_name == 'workflow_dispatch' &&
-      github.event.repository.default_branch != '' &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      inputs.publish_status == true &&
-      needs.evaluate_readonly.outputs.head_sha != '' }}
-    permissions:
-      contents: read
-      pull-requests: read
-      statuses: write
-    concurrency:
-      group: >-
-        ${{ format('agents-guard-status-{0}', needs.evaluate_readonly.outputs.head_sha) }}
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout trusted default-branch publisher
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: |
-            .github/scripts/agents-guard.js
-            .github/scripts/agents-guard-readonly-eval.js
-            .github/scripts/error_classifier.js
-            .github/scripts/github-api-with-retry.js
-            .github/scripts/github-rate-limited-wrapper.js
-            .github/scripts/token_load_balancer.js
-          sparse-checkout-cone-mode: false
-
-      - name: Publish exact-head Agents Guard status from trusted evaluation
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        env:
-          PR_NUMBER: ${{ needs.evaluate_readonly.outputs.pr_number }}
-          EXPECTED_HEAD_SHA: ${{ needs.evaluate_readonly.outputs.head_sha }}
-        with:
-          github-token: ${{ github.token }}
-          script: |
-            const { publishPullRequestGuardStatusFromGitHub } = require('./.github/scripts/agents-guard-readonly-eval.js');
-            const result = await publishPullRequestGuardStatusFromGitHub({
-              github,
-              core,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              prNumber: process.env.PR_NUMBER,
-              expectedHeadSha: process.env.EXPECTED_HEAD_SHA,
-              actor: context.actor,
-              requireActor: true,
-              runId: context.runId,
-              serverUrl: context.serverUrl,
-            });
-            if (result.blocked || result.state === 'failure') {
-              core.setFailed(result.evaluation?.summary || result.description);
             }
