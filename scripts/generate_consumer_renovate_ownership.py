@@ -93,10 +93,14 @@ def ownership_patterns(
     targets = {entry.target for entry in entries}
     patterns: dict[str, tuple[str, ...]] = {}
     for entry in entries:
-        overlaps = entry.is_directory and not entry.prune and any(
-            target != entry.target
-            and (target.startswith(entry.target + "/") or entry.target.startswith(target + "/"))
-            for target in targets
+        overlaps = (
+            entry.is_directory
+            and not entry.prune
+            and any(
+                target != entry.target
+                and (target.startswith(entry.target + "/") or entry.target.startswith(target + "/"))
+                for target in targets
+            )
         )
         if not overlaps:
             patterns[entry.target] = (match_pattern(entry),)

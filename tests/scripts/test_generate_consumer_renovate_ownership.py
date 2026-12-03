@@ -361,18 +361,22 @@ def test_overlapping_directory_owns_only_tracked_leaves(tmp_path, repos):
         tmp_path,
         {
             "version": 1,
-            "workflows": [{
-                "source": target,
-                "description": "legacy receiver",
-                "skip_repos": [repos[1]],
-            }],
-            "scripts": [{
-                "source": "scripts/overlay",
-                "target": ".github/workflows",
-                "description": "receiver overlay",
-                "include_repos": [repos[1]],
-                "is_directory": True,
-            }],
+            "workflows": [
+                {
+                    "source": target,
+                    "description": "legacy receiver",
+                    "skip_repos": [repos[1]],
+                }
+            ],
+            "scripts": [
+                {
+                    "source": "scripts/overlay",
+                    "target": ".github/workflows",
+                    "description": "receiver overlay",
+                    "include_repos": [repos[1]],
+                    "is_directory": True,
+                }
+            ],
         },
     )
     overlay = tmp_path / "scripts" / "overlay"
