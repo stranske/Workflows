@@ -206,10 +206,23 @@ test('the exact ordinary PR produces a receipt and a later head change fails clo
   pr.labels = [];
   pr.body = '';
   const commits = [{ sha, author: { login: 'renovate[bot]' }, commit: { message: 'Update lockfile' } }];
-  const good = await runStep({ pr, commits, fixtureGit: gitRepo });
+  let attempts = 0;
+  const good = await runStep({
+    pr, commits, fixtureGit: gitRepo,
+    loadPull: async () => {
+      if (++attempts === 1) {
+        throw Object.assign(new Error('temporary GitHub API failure'), {
+          status: 503,
+          request: { method: 'GET' },
+        });
+      }
+      return pr;
+    },
+  });
   assert.equal(good.receipt.status, 'passed');
   assert.equal(good.receipt.head, sha);
   assert.deepEqual(good.failures, []);
+  assert.equal(attempts, 4);
 
   let reads = 0;
   const moved = await runStep({

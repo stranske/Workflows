@@ -3,6 +3,7 @@
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createTokenAwareRetry } = require('./github-api-with-retry.js');
 
 const GATE_PATH = '.github/workflows/pr-00-gate.yml';
 const PROMOTION_MARKER = /<!--\s*dependency-repair-promotion:v1\b/;
@@ -188,7 +189,16 @@ async function runExactDependencyContract({ context, github, core, env = process
   const number = prNumber(env.PR_NUMBER);
   const head = env.EXPECTED_HEAD;
   if (!FULL_SHA.test(head || '')) throw new Error('Expected head must be a full lowercase SHA');
-  const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+  const retry = await createTokenAwareRetry({
+    github,
+    core,
+    // The GitHub Script client is already authenticated with the workflow token.
+    env: {},
+    task: 'dependency-repair-contract',
+  });
+  const { data: pr } = await retry.withRetry((client) =>
+    client.rest.pulls.get({ ...context.repo, pull_number: number }),
+  );
   if (!bindPull(pr, repository, number, head)) return;
 
   const contract = require('./dependency-repair-contract.js');
@@ -241,7 +251,9 @@ async function runExactDependencyContract({ context, github, core, env = process
     git(repoPath, ['update-ref', '--no-deref', 'HEAD', head]);
 
     const result = await contract.runDependencyRepairContract({
-      github, core, repoPath,
+      github: retry.github, core, repoPath,
+      withRetry: retry.withRetry,
+      paginateWithRetry: retry.paginateWithRetry,
       context: { repo: context.repo, payload: { ...context.payload, pull_request: pr } },
     });
     if (result.kind === 'unrelated' || result.kind === 'not-a-pull-request') {

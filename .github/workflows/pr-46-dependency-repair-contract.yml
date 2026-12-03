@@ -39,8 +39,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: .github/scripts/dependency-repair-pr-route.js
+          sparse-checkout: |
+            .github/actions/setup-api-client/action.yml
+            .github/scripts/dependency-repair-pr-route.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
           sparse-checkout-cone-mode: false
+      - name: Set up the read-only workflow token
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+          skip_deps: 'true'
       - name: Bind native run to live PR or reconcile open PRs
         id: resolve
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
@@ -48,8 +59,17 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           EXPECTED_HEAD: ${{ inputs.expected_head }}
         with:
+          github-token: ${{ env.GITHUB_TOKEN || github.token }}
           script: |
             const { resolveTargets } = require('./.github/scripts/dependency-repair-pr-route.js');
+            const { createRateLimitedGithub } = require('./.github/scripts/github-rate-limited-wrapper.js');
+            const client = await createRateLimitedGithub({
+              github,
+              core,
+              // Use the authenticated workflow client without a rotation pool.
+              env: {},
+              task: 'dependency-repair-pr-resolver',
+            });
             // These Actions metadata endpoints are public. Keep the token at the
             // contract's existing contents/pull-requests read scope.
             const actions = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions`;
@@ -62,16 +82,16 @@ jobs:
               if (!response.ok) throw new Error(`GitHub Actions metadata read failed: HTTP ${response.status}`);
               return response.json();
             };
-            const loadPull = async pull_number => (await github.rest.pulls.get({
+            const loadPull = async pull_number => (await client.rest.pulls.get({
               ...context.repo, pull_number,
             })).data;
             const listPulls = base => (async function* () {
-              for await (const response of github.paginate.iterator(github.rest.pulls.list, {
+              for await (const response of client.paginate.iterator(client.rest.pulls.list, {
                 ...context.repo, base, state: 'open', sort: 'updated', direction: 'desc', per_page: 100,
               })) yield response.data;
             })();
             const listTimeline = issue_number => (async function* () {
-              for await (const response of github.paginate.iterator(github.rest.issues.listEventsForTimeline, {
+              for await (const response of client.paginate.iterator(client.rest.issues.listEventsForTimeline, {
                 ...context.repo, issue_number, per_page: 100,
               })) yield response.data;
             })();
