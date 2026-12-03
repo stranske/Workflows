@@ -988,6 +988,12 @@ def quarantine_aggregate_outputs(
 # ---------------------------------------------------------------------------
 
 
+def capacity_backup_budget(timeout: int) -> int:
+    return len(CAPACITY_BACKUP_PROFILES) * (
+        min(timeout, CAPACITY_BACKUP_TIMEOUT_SECONDS) + CAPACITY_BACKUP_OVERHEAD_SECONDS
+    )
+
+
 def round2_subprocess_timeout(
     round2_timeout: int,
     max_turns: int,
@@ -1004,9 +1010,7 @@ def round2_subprocess_timeout(
     return (
         max_turns * n_agents * round2_timeout
         + max_turns * provider_capacity_wait_max_seconds()
-        + max_turns
-        * len(CAPACITY_BACKUP_PROFILES)
-        * (min(round2_timeout, CAPACITY_BACKUP_TIMEOUT_SECONDS) + CAPACITY_BACKUP_OVERHEAD_SECONDS)
+        + max_turns * capacity_backup_budget(round2_timeout)
         + buffer
     )
 
@@ -1060,7 +1064,11 @@ def coordinate_repo(
         cwd=workflows_steward_root,
         log_path=repo_log_dir / "round1-runner.log",
         name="round-1",
-        timeout=(2 * round1_timeout) + provider_capacity_wait_max_seconds() + 1500,
+        timeout=(
+            2 * (round1_timeout + capacity_backup_budget(round1_timeout))
+            + provider_capacity_wait_max_seconds()
+            + 1500
+        ),
         repo=repo,
         output_dir=output_dir,
         repair_attempts=repair_attempts,
@@ -1177,7 +1185,12 @@ def coordinate_repo(
         cwd=workflows_steward_root,
         log_path=repo_log_dir / "body-writer.log",
         name="body-writer",
-        timeout=(2 * min(round2_timeout, 60 * 60) + provider_capacity_wait_max_seconds() + 600),
+        timeout=(
+            2 * min(round2_timeout, 60 * 60)
+            + capacity_backup_budget(round2_timeout)
+            + provider_capacity_wait_max_seconds()
+            + 600
+        ),
         repo=repo,
         output_dir=output_dir,
         repair_attempts=repair_attempts,

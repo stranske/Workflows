@@ -51,7 +51,7 @@ from typing import Any
 
 try:
     from scripts.repo_review_evaluator import load_registry
-    from scripts.repo_review_round2_runner import invoke_agent
+    from scripts.repo_review_round2_runner import invoke_agent, run_review_artifact_backup
     from scripts.repo_review_round2_schema import validate_converged_set
     from scripts.repo_review_state import (
         begin_attempt,
@@ -61,7 +61,10 @@ try:
     )
 except ModuleNotFoundError:  # pragma: no cover - direct script execution
     from repo_review_evaluator import load_registry  # type: ignore[no-redef]
-    from repo_review_round2_runner import invoke_agent  # type: ignore[no-redef]
+    from repo_review_round2_runner import (  # type: ignore[no-redef]
+        invoke_agent,
+        run_review_artifact_backup,
+    )
     from repo_review_round2_schema import validate_converged_set  # type: ignore[no-redef]
     from repo_review_state import (  # type: ignore[no-redef]
         begin_attempt,
@@ -564,6 +567,88 @@ def print_validation_result(
     return not schema_errors and not body_failures
 
 
+def backup_body_writer(
+    *,
+    repo: str,
+    repo_path: Path,
+    workspace_root: Path,
+    output_dir: Path,
+    log_path: Path,
+    timeout: int,
+) -> bool:
+    """Ask an isolated backup to draft bodies and run the canonical validator."""
+    target = converged_path(output_dir, repo)
+    try:
+        original = json.loads(target.read_text(encoding="utf-8"))
+        source_commit = subprocess.check_output(
+            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+            text=True,
+            timeout=30,
+        ).strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+    def prepare(stage: Path, staged_output: Path) -> str:
+        tooling_root = Path(__file__).resolve().parent.parent
+        draft_prompt = canonical_body_writer_prompt().read_text(encoding="utf-8")
+        (stage / "body-writer-prompt.md").write_text(draft_prompt, encoding="utf-8")
+        (stage / "validate-bodies.py").write_text(
+            f"""import json
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, {str(tooling_root)!r})
+from scripts.repo_review_body_writer import validate_body_data
+
+data = json.loads(Path({staged_output.name!r}).read_text(encoding="utf-8"))
+schema, bodies, insufficient, written = validate_body_data(
+    data, expected_repo={repo!r}, repo_path=Path("source")
+)
+print(json.dumps({{"schema_errors": schema, "body_errors": bodies,
+                  "insufficient": insufficient, "written": written}}))
+raise SystemExit(bool(schema or bodies))
+""",
+            encoding="utf-8",
+        )
+        return (
+            f"Complete only issue bodies in {staged_output.name} for {repo} at {source_commit}. "
+            "Read body-writer-prompt.md for the format. Use only source/ as the reviewed checkout. "
+            "Keep all non-body data and ordering unchanged. Preserve already-valid bodies. "
+            f"Run {shlex.quote(sys.executable)} validate-bodies.py from the staged directory "
+            "before writing, then rerun and repair listed failures until it exits zero. "
+            "Cite existing paths in Tasks and Implementation Notes. Describe planned artifacts "
+            "in plain prose. Do not use the network or edit files other than the body output."
+        )
+
+    def validate(path: Path) -> list[str]:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data, preservation_errors, restored = restore_non_body_fields(original, data)
+        schema, failures, _, _ = validate_body_data(
+            data, expected_repo=repo, repo_path=path.parent / "source"
+        )
+        if restored:
+            preservation_errors.append("backup changed non-body fields")
+        return [*preservation_errors, *schema, *failures]
+
+    return (
+        run_review_artifact_backup(
+            repo=repo,
+            phase="body-writer",
+            workspace_root=workspace_root,
+            repo_path=repo_path,
+            source_commit=source_commit,
+            out_path=target,
+            log_file=log_path,
+            timeout=timeout,
+            prepare=prepare,
+            validate=validate,
+            replace_existing=True,
+        )
+        is not None
+    )
+
+
 def run_body_writer(
     *,
     repo: str,
@@ -585,6 +670,17 @@ def run_body_writer(
         workflows_steward_root=workflows_steward_root,
     )
     additional_dirs = sorted({workflows_steward_root, output_dir, repo_path})
+
+    def capacity_backup() -> bool:
+        return backup_body_writer(
+            repo=repo,
+            repo_path=repo_path,
+            workspace_root=workspace_root,
+            output_dir=output_dir,
+            log_path=log_path,
+            timeout=timeout,
+        )
+
     return invoke_agent(
         agent,
         prompt,
@@ -594,6 +690,7 @@ def run_body_writer(
         timeout=timeout,
         progress_files=(converged_path(output_dir, repo),),
         codex_purpose="body-writer",
+        **({"capacity_backup": capacity_backup} if agent == "claude" else {}),
     )
 
 

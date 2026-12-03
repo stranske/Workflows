@@ -1012,6 +1012,21 @@ def defer_for_claude_capacity(
     return True, f"deferred until {reset_at.isoformat()}"
 
 
+def claude_model_limit_reached(log_file: Path) -> bool:
+    """Recognize a provider model-limit response without inventing a reset time."""
+    try:
+        message = log_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(
+        re.search(
+            r"^You've reached your [\w .-]{1,64} limit\. Switch to another model\b",
+            message,
+            re.MULTILINE,
+        )
+    )
+
+
 def invoke_claude(
     prompt: str,
     *,
@@ -1055,10 +1070,14 @@ def invoke_claude(
         if result.succeeded or capacity_deferred:
             break
         reset_at = claude_capacity_reset_at(log_file)
+        if (
+            capacity_backup is not None
+            and (reset_at is not None or claude_model_limit_reached(log_file))
+            and capacity_backup()
+        ):
+            return True, f"validated review backup after Claude capacity limit: {log_file}"
         if reset_at is None:
             break
-        if capacity_backup is not None and capacity_backup():
-            return True, f"validated round-2 backup after Claude capacity limit: {log_file}"
         deferred, note = defer_for_claude_capacity(log_file, reset_at)
         if not deferred:
             return False, note
@@ -1182,27 +1201,35 @@ def _write_tracked_snapshot(tracked_files: tarfile.TarFile, snapshot: Path) -> N
             shutil.copyfileobj(contents, target)
 
 
-def run_capacity_backup(
+def run_review_artifact_backup(
     *,
     repo: str,
-    turn: int,
-    agent_slot: str,
+    phase: str,
     workspace_root: Path,
     repo_path: Path,
-    round1_paths: dict[str, Path],
-    prior_turn_paths: list[Path],
     source_commit: str,
     out_path: Path,
     log_file: Path,
     timeout: int,
+    prepare: Callable[[Path, Path], str],
+    validate: Callable[[Path], list[str]],
+    prior_receipts: tuple[Path, ...] = (),
+    replace_existing: bool = False,
 ) -> dict[str, Any] | None:
-    """Recover a capacity-limited Claude slot with an isolated, validated turn."""
+    """Accept a model-attributed artifact from an isolated exact source snapshot."""
     dispatcher_dir = workspace_root / "Orchestrator" / "src"
     if not (dispatcher_dir / "dispatcher.py").is_file():
         return None
-    if out_path.exists() or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", source_commit):
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", source_commit):
         return None
-    for previous in log_file.parent.glob(f"{agent_slot}-turn-{turn}-attempt-*.log.backup-*.json"):
+    if out_path.is_symlink() or out_path.exists() != replace_existing:
+        return None
+    expected_bytes = out_path.read_bytes() if replace_existing else None
+    previous_receipts = (
+        *prior_receipts,
+        *log_file.parent.glob(f"{log_file.name}.backup-*.json"),
+    )
+    for previous in previous_receipts:
         try:
             if json.loads(previous.read_text(encoding="utf-8")).get("outcome_uncertain"):
                 return None
@@ -1226,31 +1253,11 @@ def run_capacity_backup(
                     archive.seek(0)
                     with tarfile.open(fileobj=archive) as tracked_files:
                         _write_tracked_snapshot(tracked_files, snapshot)
-                staged_paths = {
-                    path: stage / path.name for path in (PROMPT_FILE, PROTOCOL_FILE, SCHEMA_FILE)
-                }
-                staged_paths.update(
-                    {path: stage / f"findings-{label}.json" for label, path in round1_paths.items()}
-                )
-                staged_paths.update(
-                    {path: stage / f"{path.parent.name}-{path.name}" for path in prior_turn_paths}
-                )
-                for source, destination in staged_paths.items():
-                    shutil.copyfile(source, destination)
-                expected_marks = set(index_round1_candidates(round1_paths))
-                turn_path = stage / "turn.json"
-                inputs = ", ".join(path.name for path in staged_paths.values())
-                prompt = (
-                    f"Complete turn {turn} for {repo} at {source_commit} as an explicit backup "
-                    f"for the {agent_slot} protocol slot. Read the canonical protocol and schema, "
-                    f"then both findings and negotiation history: {inputs}. Verify evidence "
-                    "against the isolated tracked source under source/. The map is unavailable "
-                    "in this snapshot. Do not clone, use GitHub, or alter the source or inputs. "
-                    f'Write only turn.json, using "agent": "{agent_slot}" as the protocol slot '
-                    "identifier. Record exactly one justified mark per candidate from both "
-                    "findings. Acknowledge uncertainty where the source does not support a claim."
-                )
-                print(f"[round2] {repo}: turn {turn} trying {profile} after Claude capacity limit")
+                staged_output = stage / out_path.name
+                if expected_bytes is not None:
+                    staged_output.write_bytes(expected_bytes)
+                prompt = prepare(stage, staged_output)
+                print(f"[{phase}] {repo}: trying {profile} after Claude capacity limit")
                 result = _dispatch_capacity_backup(
                     dispatcher_dir=dispatcher_dir,
                     workspace_root=workspace_root,
@@ -1284,30 +1291,31 @@ def run_capacity_backup(
                     and result.get("run_id")
                     and result.get("requested_model") == model
                     and (result.get("served_model") or result.get("cli_selected_model")) == model
-                    and turn_path.is_file()
-                    and not turn_path.is_symlink()
+                    and staged_output.is_file()
+                    and not staged_output.is_symlink()
                 ):
-                    data = load_turn(turn_path)
-                    errors = validate_turn_output(data, expected_repo=repo)
+                    errors = validate(staged_output)
                     if not errors:
-                        marks = [
-                            CandidateKey(mark["source_agent"], mark["candidate_index"])
-                            for mark in data["marks"]
-                        ]
-                        if (
-                            data["agent"] == agent_slot
-                            and data["turn"] == turn
-                            and len(marks) == len(expected_marks)
-                            and set(marks) == expected_marks
-                        ):
-                            receipt_path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
-                            with out_path.open("x", encoding="utf-8") as handle:
-                                handle.write(turn_path.read_text(encoding="utf-8"))
-                            print(f"[round2] {repo}: turn {turn} accepted backup {profile}")
-                            return receipt
-                    receipt["validation_errors"] = errors or [
-                        "slot, turn or mark coverage mismatch"
-                    ]
+                        receipt_path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+                        if expected_bytes is not None:
+                            if out_path.is_symlink() or out_path.read_bytes() != expected_bytes:
+                                return None
+                            with tempfile.NamedTemporaryFile(
+                                dir=out_path.parent, delete=False
+                            ) as pending:
+                                pending_path = Path(pending.name)
+                                try:
+                                    pending.write(staged_output.read_bytes())
+                                    pending.flush()
+                                    pending_path.replace(out_path)
+                                finally:
+                                    pending_path.unlink(missing_ok=True)
+                        else:
+                            with out_path.open("xb") as handle:
+                                handle.write(staged_output.read_bytes())
+                        print(f"[{phase}] {repo}: accepted backup {profile}")
+                        return receipt
+                    receipt["validation_errors"] = errors
                 receipt_path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
         except subprocess.TimeoutExpired as exc:
             receipt_path.write_text(
@@ -1318,6 +1326,80 @@ def run_capacity_backup(
         except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
             receipt_path.write_text(json.dumps({"error": str(exc)}) + "\n", encoding="utf-8")
     return None
+
+
+def run_capacity_backup(
+    *,
+    repo: str,
+    turn: int,
+    agent_slot: str,
+    workspace_root: Path,
+    repo_path: Path,
+    round1_paths: dict[str, Path],
+    prior_turn_paths: list[Path],
+    source_commit: str,
+    out_path: Path,
+    log_file: Path,
+    timeout: int,
+) -> dict[str, Any] | None:
+    """Recover a capacity-limited Claude slot with an isolated, validated turn."""
+    expected_marks = set(index_round1_candidates(round1_paths))
+
+    def prepare(stage: Path, staged_output: Path) -> str:
+        staged_paths = {
+            path: stage / path.name for path in (PROMPT_FILE, PROTOCOL_FILE, SCHEMA_FILE)
+        }
+        staged_paths.update(
+            {path: stage / f"findings-{label}.json" for label, path in round1_paths.items()}
+        )
+        staged_paths.update(
+            {path: stage / f"{path.parent.name}-{path.name}" for path in prior_turn_paths}
+        )
+        for source, destination in staged_paths.items():
+            shutil.copyfile(source, destination)
+        inputs = ", ".join(path.name for path in staged_paths.values())
+        return (
+            f"Complete turn {turn} for {repo} at {source_commit} as an explicit backup "
+            f"for the {agent_slot} protocol slot. Read the canonical protocol and schema, "
+            f"then both findings and negotiation history: {inputs}. Verify evidence "
+            "against the isolated tracked source under source/. The map is unavailable "
+            "in this snapshot. Do not clone, use GitHub, or alter the source or inputs. "
+            f'Write only {staged_output.name}, using "agent": "{agent_slot}" as the protocol slot '
+            "identifier. Record exactly one justified mark per candidate from both findings."
+        )
+
+    def validate(path: Path) -> list[str]:
+        data = load_turn(path)
+        errors = validate_turn_output(data, expected_repo=repo)
+        if errors:
+            return errors
+        marks = [
+            CandidateKey(mark["source_agent"], mark["candidate_index"]) for mark in data["marks"]
+        ]
+        if (
+            data["agent"] != agent_slot
+            or data["turn"] != turn
+            or len(marks) != len(expected_marks)
+            or set(marks) != expected_marks
+        ):
+            return ["slot, turn or mark coverage mismatch"]
+        return []
+
+    return run_review_artifact_backup(
+        repo=repo,
+        phase="round2",
+        workspace_root=workspace_root,
+        repo_path=repo_path,
+        source_commit=source_commit,
+        out_path=out_path,
+        log_file=log_file,
+        timeout=timeout,
+        prepare=prepare,
+        validate=validate,
+        prior_receipts=tuple(
+            log_file.parent.glob(f"{agent_slot}-turn-{turn}-attempt-*.log.backup-*.json")
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------

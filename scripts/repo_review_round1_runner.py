@@ -39,6 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 # Re-use agent invocation + state primitives from sibling scripts.
 try:
@@ -50,6 +51,7 @@ try:
     from scripts.repo_review_round1_schema import validate_findings
     from scripts.repo_review_round2_runner import (
         invoke_agent,
+        run_review_artifact_backup,
     )
     from scripts.repo_review_state import (
         begin_attempt,
@@ -70,6 +72,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct script execution
     )
     from repo_review_round2_runner import (  # type: ignore[no-redef]
         invoke_agent,
+        run_review_artifact_backup,
     )
     from repo_review_state import (  # type: ignore[no-redef]
         begin_attempt,
@@ -132,7 +135,12 @@ def validate_findings_provenance(
 
 
 def write_findings_provenance(
-    findings_path: Path, *, repo: str, agent: str, source_commit: str
+    findings_path: Path,
+    *,
+    repo: str,
+    agent: str,
+    source_commit: str,
+    execution: dict[str, Any] | None = None,
 ) -> None:
     path = findings_provenance_path(findings_path)
     path.write_text(
@@ -143,6 +151,7 @@ def write_findings_provenance(
                 "agent": agent,
                 "source_commit": source_commit,
                 "recorded_at": datetime.now(UTC).isoformat(),
+                **({"execution": execution} if execution is not None else {}),
             },
             indent=2,
         )
@@ -582,8 +591,53 @@ def invoke_round1_agent(
         }
     )
 
+    def prepare_backup(stage: Path, staged_output: Path) -> str:
+        for path in (
+            template_path,
+            workflows_steward_root / "docs/ops/REPO_REVIEW_ROUND1_SCHEMA.md",
+            review_inputs,
+            review_inputs.with_name("remote-progress.md"),
+            review_inputs.with_name("archive-progress.md"),
+        ):
+            if path.is_file():
+                shutil.copyfile(path, stage / path.name)
+        return (
+            f"Independently review {repo} at {source_commit} for the {agent} protocol slot. "
+            "Read the staged canonical prompt, schema, and evaluator inputs. Use only source/ "
+            "as the reviewed checkout and verify all citations against its files and tests. "
+            "The GitNexus map is unavailable in this snapshot. Use the staged progress evidence "
+            f"for deduplication. Write only {staged_output.name} with agent set to {agent}. "
+            "Do not use a network or edit source files."
+        )
+
+    def validate_backup(path: Path) -> list[str]:
+        errors = _validate_findings_file(path, expected_repo=repo)
+        if errors:
+            return errors
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return [] if data.get("agent") == agent else ["findings protocol slot does not match"]
+
+    execution: dict[str, Any] | None = None
+
+    def capacity_backup() -> bool:
+        nonlocal execution
+        execution = run_review_artifact_backup(
+            repo=repo,
+            phase="round1",
+            workspace_root=workspace_root,
+            repo_path=repo_path,
+            source_commit=source_commit,
+            out_path=findings_path,
+            log_file=log_path,
+            timeout=timeout,
+            prepare=prepare_backup,
+            validate=validate_backup,
+        )
+        return execution is not None
+
     last_error = ""
     for attempt in range(retries + 1):
+        execution = None
         if findings_path.is_file():
             # Maybe a prior attempt completed (or this is a re-run). Validate
             # before reusing — a stale or malformed findings.json should not
@@ -626,6 +680,7 @@ def invoke_round1_agent(
             log_file=log_path,
             timeout=timeout,
             progress_files=(findings_path,),
+            **({"capacity_backup": capacity_backup} if agent == "claude" else {}),
         )
         if not ok:
             last_error = f"attempt {attempt + 1}: {message}"
@@ -677,6 +732,7 @@ def invoke_round1_agent(
                 repo=repo,
                 agent=agent,
                 source_commit=source_commit,
+                **({"execution": execution} if execution is not None else {}),
             )
         except OSError as exc:
             last_error = f"attempt {attempt + 1}: cannot write findings provenance: {exc}"

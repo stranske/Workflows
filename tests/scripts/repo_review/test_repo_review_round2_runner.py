@@ -566,8 +566,12 @@ def test_defer_for_claude_capacity_preserves_rejected_wait_evidence(
 
 
 @pytest.mark.parametrize("backup_success", [True, False, None])
+@pytest.mark.parametrize("reset_reported", [True, False])
 def test_invoke_claude_capacity_backup_or_reset_wait(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backup_success: bool | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backup_success: bool | None,
+    reset_reported: bool,
 ) -> None:
     log = tmp_path / "claude.log"
     calls: list[int] = []
@@ -579,10 +583,12 @@ def test_invoke_claude_capacity_backup_or_reset_wait(
     def fake_heartbeat(_cmd, **kwargs):
         calls.append(1)
         if len(calls) == 1:
-            kwargs["log_file"].write_text(
-                "You've hit your session limit · resets 8pm (America/Chicago)\n",
-                encoding="utf-8",
+            message = (
+                "You've hit your session limit · resets 8pm (America/Chicago)\n"
+                if reset_reported
+                else "You've reached your Fable limit. Switch to another model, or manage usage credits.\n"
             )
+            kwargs["log_file"].write_text(message, encoding="utf-8")
             return SimpleNamespace(
                 succeeded=False,
                 stuck=False,
@@ -599,7 +605,9 @@ def test_invoke_claude_capacity_backup_or_reset_wait(
         )
 
     monkeypatch.setattr(runner, "run_with_heartbeat", fake_heartbeat)
-    monkeypatch.setattr(runner, "claude_capacity_reset_at", lambda _log: reset_at)
+    monkeypatch.setattr(
+        runner, "claude_capacity_reset_at", lambda _log: reset_at if reset_reported else None
+    )
     monkeypatch.setattr(
         runner,
         "defer_for_claude_capacity",
@@ -615,9 +623,10 @@ def test_invoke_claude_capacity_backup_or_reset_wait(
         capacity_backup=(lambda: backup_success is True) if backup_success is not None else None,
     )
 
-    assert ok is True
-    assert len(calls) == (1 if backup_success else 2)
-    assert deferred == ([] if backup_success else [reset_at])
+    waited = reset_reported and not backup_success
+    assert ok is bool(backup_success or waited)
+    assert len(calls) == (2 if waited else 1)
+    assert deferred == ([reset_at] if waited else [])
 
 
 def test_capacity_backup_snapshot_rejects_escape(tmp_path: Path) -> None:
@@ -686,7 +695,7 @@ def test_capacity_backup_validates_complete_turn_and_keeps_actual_identity(
             }
             for agent in (agents if alternate else ["claude"])
         ]
-        (kwargs["stage"] / "turn.json").write_text(
+        (kwargs["stage"] / "claude.json").write_text(
             json.dumps(
                 {
                     "agent": "claude",
