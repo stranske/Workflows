@@ -17,22 +17,253 @@ on:
       - labeled
       - unlabeled
 
-permissions:
-  actions: read
-  contents: read
-  pull-requests: write
-  statuses: write
+  # zizmor: ignore[dangerous-triggers] Native run metadata only. Recompute with default-branch scripts; never read producer output or code.
+  workflow_run:
+    workflows: [Agents PR Event Hub]
+    types: [completed]
 
-concurrency:
-  group: agents-guard-status-${{ github.event.pull_request.head.sha || github.run_id }}
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
+  routing_preflight:
+    name: verify native routing-label wakeup (read-only)
+    if: >-
+      ${{ github.repository == 'stranske/learning-management-system' &&
+          github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.workflow_id == 282663604 }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      evidence: ${{ steps.resolve.outputs.evidence }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+    steps:
+      - name: Checkout trusted routing-label evaluator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: &pinned_lms_helpers
+          repository: stranske/Workflows
+          ref: 2d27c5624c9553852a8d196c2d16f313138a12a1 # reviewed Workflows source merge
+          path: .health45-trusted-helpers
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/scripts/agents-guard.js
+            .github/scripts/agents-guard-readonly-eval.js
+            .github/scripts/agents-guard-routing-wakeup.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
+
+      - name: Recompute current Guard policy from GitHub records
+        id: resolve
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: &resolve_lms_evidence |
+            const trusted = './.health45-trusted-helpers/.github/scripts/';
+            const {
+              evaluatePullRequestFromGitHub, routingLabelsFromRegistry, policyFingerprint,
+              policyLabelNames, GUARD_CONTEXT,
+            } = require(trusted + 'agents-guard-readonly-eval.js');
+            const { latestRoutingChange } = require(trusted + 'agents-guard-routing-wakeup.js');
+            const { createTokenAwareRetry } = require(trusted + 'github-api-with-retry.js');
+            const workflowRef = process.env.GITHUB_WORKFLOW_REF;
+            const workflowSha = process.env.GITHUB_WORKFLOW_SHA;
+            const HUB_ID = 282663604;
+            const HUB_PATH = '.github/workflows/agents-80-pr-event-hub.yml';
+            const GUARD_WORKFLOW = '.github/workflows/agents-guard.yml';
+
+            const TIMELINE_QUERY = `
+              query ($owner: String!, $repo: String!, $number: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $number) {
+                    number state headRefOid baseRefOid
+                    labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+                    timelineItems(last: 100, itemTypes: [
+                      LABELED_EVENT, UNLABELED_EVENT, PULL_REQUEST_COMMIT,
+                      HEAD_REF_FORCE_PUSHED_EVENT, HEAD_REF_RESTORED_EVENT
+                    ]) {
+                      nodes {
+                        __typename
+                        ... on PullRequestCommit { commit { oid } }
+                        ... on HeadRefForcePushedEvent { afterCommit { oid } }
+                        ... on LabeledEvent {
+                          id createdAt label { name }
+                          actor { ... on User { databaseId } ... on Bot { databaseId } }
+                        }
+                        ... on UnlabeledEvent {
+                          id createdAt label { name }
+                          actor { ... on User { databaseId } ... on Bot { databaseId } }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            `;
+
+            async function evaluateLmsRoutingWakeup() {
+              const { owner, repo } = context.repo;
+              const repository = context.payload.repository;
+              const defaultRef = `refs/heads/${repository?.default_branch || ''}`;
+              if (owner !== 'stranske' || repo !== 'learning-management-system' ||
+                  repository?.id !== 1248800035 || context.eventName !== 'workflow_run' || context.payload.action !== 'completed' ||
+                  !repository?.default_branch || context.ref !== defaultRef ||
+                  workflowRef !== `${owner}/${repo}/${GUARD_WORKFLOW}@${defaultRef}` ||
+                  !/^[0-9a-f]{40}$/.test(context.sha || '') || workflowSha !== context.sha) {
+                throw new Error('The routing-label evaluator must run from the native default-branch Guard revision.');
+              }
+
+              const wakeup = context.payload.workflow_run;
+              if (!Number.isSafeInteger(wakeup?.id) || wakeup.id <= 0 ||
+                  wakeup.workflow_id !== HUB_ID || context.payload.workflow?.id !== HUB_ID) {
+                throw new Error('Native wakeup run ID is missing.');
+              }
+              const retry = await createTokenAwareRetry({
+                github, core, env: {}, task: 'agents-guard-routing-wakeup',
+              });
+              const [{ data: run }, { data: workflow }] = await Promise.all([
+                retry.withRetry((client) => client.rest.actions.getWorkflowRun({ owner, repo, run_id: wakeup.id })),
+                retry.withRetry((client) =>
+                  client.rest.actions.getWorkflow({ owner, repo, workflow_id: HUB_ID })),
+              ]);
+              const actor = run.actor;
+              const subject = run.pull_requests?.length === 1 ? run.pull_requests[0] : null;
+              const head = run.head_sha;
+              const base = subject?.base?.sha;
+              const number = subject?.number;
+              if (run.id !== wakeup.id || run.workflow_id !== HUB_ID || workflow.id !== HUB_ID ||
+                  workflow.name !== 'Agents PR Event Hub' || workflow.path !== HUB_PATH ||
+                  run.path !== HUB_PATH || run.status !== 'completed' || run.event !== 'pull_request' ||
+                  run.run_attempt !== 1 || run.run_attempt !== wakeup.run_attempt || run.head_sha !== wakeup.head_sha ||
+                  run.repository?.id !== repository.id) {
+                throw new Error('Native wakeup does not match the installed LMS Event Hub and attempt.');
+              }
+              const headRepositoryId = run.head_repository?.id;
+              if (Number.isSafeInteger(headRepositoryId) && headRepositoryId > 0 &&
+                  headRepositoryId !== repository.id) {
+                return null;
+              }
+              if (Array.isArray(run.pull_requests) && run.pull_requests.length === 0) {
+                // GitHub can remove association for historical/closed subjects; do not infer a target.
+                return null;
+              }
+              if (headRepositoryId !== repository.id ||
+                  subject?.base?.repo?.id !== repository.id || subject?.head?.repo?.id !== repository.id ||
+                  subject.head.sha !== head || subject.head.ref !== run.head_branch ||
+                  subject.base.ref !== repository.default_branch || !/^[0-9a-f]{40}$/.test(base || '') ||
+                  !Number.isSafeInteger(number) || number <= 0 ||
+                  !Number.isSafeInteger(actor?.id) || !actor.login || run.triggering_actor?.id !== actor.id) {
+                throw new Error('Native wakeup is not bound to one current same-repository PR head.');
+              }
+
+              const readTimeline = async () => {
+                const response = await retry.withRetry(
+                  (client) => client.graphql(TIMELINE_QUERY, { owner, repo, number }),
+                );
+                return response.repository?.pullRequest;
+              };
+              const previous = process.env.READ_CURRENT_STATUS === 'true'
+                ? (await retry.paginateWithRetry(retry.github.rest.repos.listCommitStatusesForRef,
+                    { owner, repo, ref: head, per_page: 100 })).find(status => status.context === GUARD_CONTEXT)
+                : null;
+              const before = await readTimeline();
+              if (before?.number === number && ['CLOSED', 'MERGED'].includes(before.state)) {
+                return null;
+              }
+              const { data: registry } = await retry.withRetry((client) => client.rest.repos.getContent({
+                owner, repo, path: '.github/agents/registry.yml', ref: base,
+              }));
+              if (registry?.type !== 'file' || registry.encoding !== 'base64') {
+                throw new Error('Trusted base registry is unavailable for the routing wakeup.');
+              }
+              const routingLabels = routingLabelsFromRegistry(Buffer.from(registry.content, 'base64').toString('utf8'));
+              const input = { routingLabels, head, base, number, actorId: actor.id, createdAt: run.created_at };
+              const change = latestRoutingChange({ ...input, pull: before });
+              if (!change) return null;
+              const assessment = await evaluatePullRequestFromGitHub({
+                github, core, owner, repo, prNumber: number,
+                expectedHeadSha: head, expectedBaseSha: base,
+                expectedDefaultBranch: repository.default_branch, requireDefaultBase: true,
+                actor: actor.login, requireActor: true,
+              });
+              const after = await readTimeline();
+              const finalChange = latestRoutingChange({ ...input, pull: after });
+              if (change.id !== finalChange?.id || after.labels?.pageInfo?.hasNextPage !== false ||
+                  policyFingerprint(policyLabelNames(after.labels.nodes, routingLabels)) !==
+                    assessment.policyFingerprint ||
+                  assessment.policyLabels.includes(change.label) !== (change.type === 'LabeledEvent')) {
+                throw new Error('Native routing-label evidence changed before Guard publication.');
+              }
+              return {
+                assessment, previous,
+                evidence: {
+                  pr: number, head, base, actorId: actor.id, actor: actor.login, wakeupRunId: run.id,
+                  change, policyFingerprint: assessment.policyFingerprint, blocked: assessment.blocked,
+                  authorLogin: assessment.attribution.authorLogin,
+                  authorAssociation: assessment.attribution.authorAssociation,
+                  hasCodeownerApproval: assessment.evaluation.hasCodeownerApproval,
+                  failureReasons: assessment.evaluation.failureReasons,
+                },
+              };
+            }
+
+            const result = await evaluateLmsRoutingWakeup();
+            if (!result) {
+              core.info('No applicable same-head LMS routing change to reconcile.');
+              return;
+            }
+            core.setOutput('evidence', JSON.stringify(result.evidence));
+            core.setOutput('head_sha', result.evidence.head);
+            if (process.env.READ_CURRENT_STATUS === 'true') {
+              const { assessment, previous } = result;
+              core.setOutput('result', JSON.stringify({
+                eligible: assessment.eligible, state: assessment.state, description: assessment.description,
+                summary: assessment.evaluation.summary,
+                previous: previous && {
+                  id: previous.id, state: previous.state, description: previous.description,
+                  creator: { login: previous.creator?.login }, created_at: previous.created_at,
+                },
+              }));
+            }
+
   guard:
+    needs: routing_preflight
+    if: >-
+      ${{ always() && (github.event_name != 'workflow_run' ||
+          (needs.routing_preflight.result == 'success' &&
+           needs.routing_preflight.outputs.head_sha != '')) }}
+    concurrency:
+      group: >-
+        ${{ format('agents-guard-status-{0}',
+          github.event.pull_request.head.sha || needs.routing_preflight.outputs.head_sha || github.run_id) }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      statuses: write
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout trusted routing-label evaluator for publication
+        if: github.event_name == 'workflow_run'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *pinned_lms_helpers
+
+      - name: Recompute LMS evidence and current native status after taking the publication queue
+        if: github.event_name == 'workflow_run'
+        id: routing_refresh
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          READ_CURRENT_STATUS: 'true'
+        with:
+          script: *resolve_lms_evidence
+
       - name: Checkout eligibility action
+        if: github.event_name != 'workflow_run'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: >-
@@ -45,6 +276,7 @@ jobs:
 
       # Escape hatch: set mode: warning if false-negative skips appear post-merge.
       - name: Resolve trusted registry routing labels
+        if: github.event_name != 'workflow_run'
         id: registry
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
@@ -118,6 +350,7 @@ jobs:
             }
 
       - name: Check event eligibility
+        if: github.event_name != 'workflow_run'
         id: eligibility
         uses: ./.github/actions/agent-event-eligibility
         with:
@@ -818,9 +1051,13 @@ jobs:
       - name: Report agents guard commit status
         if: >-
           always() && (github.event_name == 'pull_request_target' ||
+          (github.event_name == 'workflow_run' && steps.routing_refresh.outcome == 'success') ||
           github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          ROUTING_EVIDENCE: ${{ needs.routing_preflight.outputs.evidence }}
+          REFRESHED_EVIDENCE: ${{ steps.routing_refresh.outputs.evidence }}
+          ROUTING_RESULT: ${{ steps.routing_refresh.outputs.result }}
           ELIGIBLE: ${{ steps.eligibility.outputs.should-run }}
           EVALUATE_OUTCOME: ${{ steps.evaluate.outcome }}
           JOB_STATUS: ${{ job.status }}
@@ -830,11 +1067,73 @@ jobs:
           TARGET_URL: >-
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
-          # The publisher executes no checkout code and needs no pooled secrets.
+          # Uses the existing status writer. The routing route requires no pooled secrets.
           github-token: ${{ github.token }}
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
+            const createGuardStatus = (client, record) => client.rest.repos.createCommitStatus(record);
+
+            if (context.eventName === 'workflow_run') {
+              const trusted = './.health45-trusted-helpers/.github/scripts/';
+              const { GUARD_CONTEXT } = require(trusted + 'agents-guard-readonly-eval.js');
+              const { createTokenAwareRetry } = require(trusted + 'github-api-with-retry.js');
+              if (!process.env.ROUTING_EVIDENCE ||
+                  process.env.REFRESHED_EVIDENCE !== process.env.ROUTING_EVIDENCE ||
+                  !process.env.ROUTING_RESULT) {
+                throw new Error('LMS routing evidence changed after read-only verification; status withheld.');
+              }
+              const evidence = JSON.parse(process.env.REFRESHED_EVIDENCE);
+              if (!/^[0-9a-f]{40}$/.test(evidence.head || '') ||
+                  evidence.head !== context.payload.workflow_run.head_sha) {
+                throw new Error('Missing exact-head LMS routing evidence from the read-only job.');
+              }
+              const assessment = JSON.parse(process.env.ROUTING_RESULT);
+              const { previous } = assessment;
+              const retry = await createTokenAwareRetry({
+                github, core, env: {}, task: 'agents-guard-lms-routing-publication',
+              });
+
+              const currentReceipt = previous?.description?.startsWith(`[guard-pr:${evidence.pr}] `) &&
+                previous.description.endsWith(` [guard-policy-sha256:${evidence.policyFingerprint}]`);
+              if (!assessment.eligible && (previous?.state !== 'success' || currentReceipt)) {
+                core.info('Ineligible routing change leaves the existing exact-head status in place.');
+                return;
+              }
+              const state = assessment.eligible ? assessment.state : 'failure';
+              let description = assessment.eligible
+                ? assessment.description
+                : `[guard-pr:${evidence.pr}] Health 45 Agents Guard policy changed; fresh evaluation required.`;
+              if (assessment.eligible && state === 'failure') {
+                const { createHash } = require('node:crypto');
+                const stableEvidence = JSON.stringify({ ...evidence, wakeupRunId: undefined });
+                const digest = createHash('sha256').update(stableEvidence).digest('hex');
+                const suffix = ` [guard-result-sha256:${digest}]`;
+                description = description.slice(0, 140 - suffix.length).trimEnd() + suffix;
+              }
+
+              const identicalVerdict = state === 'success' ? currentReceipt : previous?.description === description;
+              if (previous?.state === state && identicalVerdict &&
+                  previous.creator?.login === 'github-actions[bot]' &&
+                  Number.isSafeInteger(previous.id) && previous.id > 0 &&
+                  Date.parse(previous.created_at) > Date.parse(evidence.change.createdAt)) {
+                core.info(`Current exact-head policy already has status ${previous.id}; duplicate skipped.`);
+                if (evidence.blocked) core.setFailed(assessment.summary);
+                return;
+              }
+              const response = await retry.withRetry((client) => createGuardStatus(client, {
+                owner, repo, sha: evidence.head, state, context: GUARD_CONTEXT,
+                description, target_url: process.env.TARGET_URL,
+              }), { maxRetries: 0 });
+              core.info('AGENTS_GUARD_TRUSTED_ROUTING_PUBLICATION=' + JSON.stringify({
+                ...evidence, state, statusId: response.data.id,
+                workflowRef: process.env.GITHUB_WORKFLOW_REF,
+                workflowSha: process.env.GITHUB_WORKFLOW_SHA,
+              }));
+              if (evidence.blocked) core.setFailed(assessment.summary);
+              return;
+            }
+
             const pullRequest = context.payload.pull_request;
             const sha = pullRequest?.head?.sha;
 
@@ -1045,7 +1344,7 @@ jobs:
                 // Only a current PR/run attempt may invalidate earlier success.
                 // Stale or incomplete bindings must not write a corrective verdict.
                 await assertCorrectiveWriteBinding();
-                await withApiRetry(client => client.rest.repos.createCommitStatus({
+                await withApiRetry(client => createGuardStatus(client, {
                   owner, repo, sha, state: 'failure',
                   context: 'Health 45 Agents Guard / guard',
                   description: `[guard-pr:${pullRequest.number}] Trusted registry evidence unavailable; fresh evaluation required.`,
@@ -1181,7 +1480,7 @@ jobs:
               }
               finalizeDescription(currentPolicyFingerprint);
               await withApiRetry(
-                (client) => client.rest.repos.createCommitStatus({
+                (client) => createGuardStatus(client, {
                   owner,
                   repo,
                   sha,
