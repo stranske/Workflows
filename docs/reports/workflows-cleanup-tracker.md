@@ -7,6 +7,18 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### December 3 · Health 45 published on Workflows
+
+The trusted default-branch Guard published status 60582247141 on tracker PR #5695 after a real routing-label change. The head stayed at 0b106a722. The job recorded the policy fingerprint, originating Keepalive run and status ID, and GitHub returned the same result on the PR commit. The installed Guard used its existing publication permissions. [Publication job](https://github.com/stranske/Workflows/actions/runs/47160600933/job/144468606530) · [Originating Keepalive run](https://github.com/stranske/Workflows/actions/runs/47160395436)
+
+Both Workflows source entries now pass. The two outstanding entries are the LMS Health 45 Guard and LMS PR 46 dependency provenance workflow. The review has accepted 196 of 198 workflows, all 5,554 original files and 482 of 487 folders. The remaining five directories are the receiving-template workflow tree and its ancestors, including the repository root.
+
+### December 3 · Hosted Stage 4 qualification
+
+All 5,554 original files now have a placement decision and acceptance evidence. A default-branch Selftest exercised standalone Autofix on a misformatted fixture, checked the optional operator inputs both omitted and supplied with inert values, and uploaded a fallback-generated report when the fixture had no resident emitter. The downloaded report identified the expected PR and file, and its digest matched GitHub’s artifact record. These are hosted synthetic checks. Ordinary adopter demand for these three exact paths remains unobserved. [Run and jobs](https://github.com/stranske/Workflows/actions/runs/47157452527) · [Report artifact](https://github.com/stranske/Workflows/actions/runs/47157452527/artifacts/15752525411)
+
+Four folders reached acceptance with those checks. The standalone composites keep their public action directories and the portable emitter stays with the receiving template scripts. At this point the review had accepted 480 of 487 original folders and 195 of 198 workflow entries.
+
 ### December 3 · PR 46 source verification
 
 Workflows PR 46 again delivers an exact-head dependency provenance verdict. The installed Gate-completion route rejected three human commits on Renovate PR #5618. An operator dispatch reproduced the result, and a dispatch naming the previous head stopped before the validator ran. Receiving delivery is open. [Automatic evaluation](https://github.com/stranske/Workflows/actions/runs/47119531117/job/144299634096) · [Stale-head control](https://github.com/stranske/Workflows/actions/runs/47119766194)
@@ -776,15 +788,15 @@ Counts use the November 19 inventory. A completed decision has evidence for keep
 
 | Stage | Completed files | Completed folders | Completed workflows |
 |---|---:|---:|---:|
-| 1A · Workflow purpose and efficiency | — | — | 195/198 completed · 0 drainable now · 3 blocked · 3 pending checks have a recorded structural decision |
+| 1A · Workflow purpose and efficiency | — | — | 196/198 completed · 0 drainable now · 2 blocked · 2 pending checks have a recorded structural decision |
 | 1B · Root files | 27/27 | — | — |
 | 2 · Evidence and archives | 2,901/2,901 | 220/220 | — |
 | 3 · Scripts, tools and packages | 752/752 | 43/43 | — |
-| 4 · Workflow source trees, templates, tests and configuration | 1,537/1,540 | 167/177 | — |
+| 4 · Workflow source trees, templates, tests and configuration | 1,540/1,540 | 173/177 | — |
 | 5 · Other documentation, instructions, configuration and final sweep | 334/334 | 46/47 | — |
-| **Total** | **5,551/5,554** | **476/487** | **195/198** |
+| **Total** | **5,554/5,554** | **482/487** | **196/198** |
 
-**Directory organization.** 953 completed file decisions fall under 2 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
+**Directory organization.** 345 completed file decisions fall under 1 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
 
 Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a folder and the remaining documentation. A folder closes after its descendants have decisions. Final reconciliation also covers changes since the inventory and a fresh run of all three agent routes.
 
@@ -792,8 +804,8 @@ Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a fo
 |---|---:|
 | [Keep in current role](workflow-decisions.md#keep) | 122 |
 | [Verified removals and consolidations of workflow definitions](workflow-decisions.md#retire) | 28 |
-| [Other verified decisions](workflow-decisions.md#verified) | 45 |
-| [Awaiting verification](workflow-decisions.md#waiting) | 3 |
+| [Other verified decisions](workflow-decisions.md#verified) | 46 |
+| [Awaiting verification](workflow-decisions.md#waiting) | 2 |
 | [In review](workflow-decisions.md#review) | 0 |
 | [Proposed changes](workflow-decisions.md#proposed) | 0 |
 
