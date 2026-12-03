@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
 SCHEMA_DIR = Path(__file__).resolve().parent.parent.parent / "docs" / "contracts" / "schemas"
@@ -31,7 +31,7 @@ def _load(name: str) -> dict:
 def _validator(name: str) -> Draft202012Validator:
     schema = _load(name)
     if name not in {"tracked-variable-v1.schema.json", "fact-set-v1.schema.json"}:
-        return Draft202012Validator(schema)
+        return Draft202012Validator(schema, format_checker=FormatChecker())
     fact_set = schema if name == "fact-set-v1.schema.json" else _load("fact-set-v1.schema.json")
     tracked = (
         schema
@@ -46,7 +46,7 @@ def _validator(name: str) -> Draft202012Validator:
             (evidence["$id"], Resource.from_contents(evidence)),
         ]
     )
-    return Draft202012Validator(schema, registry=registry)
+    return Draft202012Validator(schema, registry=registry, format_checker=FormatChecker())
 
 
 @pytest.mark.parametrize("name,const", SCHEMAS.items())
@@ -368,9 +368,7 @@ def test_mosaic_conflict_requires_two_distinct_facts(kind: str) -> None:
 def test_mosaic_fact_unit_and_discrepancy_statements() -> None:
     """Test that unit on Fact and statements on Discrepancy validate correctly."""
     # Both new fixtures validate
-    fact_with_unit = json.loads(
-        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
-    )
+    fact_with_unit = json.loads((FIXTURES / "valid_mosaic_fact_with_unit.json").read_text())
     assert not _mosaic_errors(fact_with_unit)
 
     discrepancy_with_statements = json.loads(
@@ -383,16 +381,12 @@ def test_mosaic_fact_unit_and_discrepancy_statements() -> None:
     assert not _mosaic_errors(_mosaic_fixture("discrepancy"))
 
     # Invalid fact: empty unit string
-    fact_empty_unit = json.loads(
-        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
-    )
+    fact_empty_unit = json.loads((FIXTURES / "valid_mosaic_fact_with_unit.json").read_text())
     fact_empty_unit["unit"] = ""
     assert _mosaic_errors(fact_empty_unit)
 
     # Invalid fact: unit is a number, not a string
-    fact_number_unit = json.loads(
-        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
-    )
+    fact_number_unit = json.loads((FIXTURES / "valid_mosaic_fact_with_unit.json").read_text())
     fact_number_unit["unit"] = 123
     assert _mosaic_errors(fact_number_unit)
 
@@ -437,6 +431,19 @@ def test_mosaic_fact_unit_and_discrepancy_statements() -> None:
     )
     disc_bad_as_of["statements"][0]["as_of"] = "June 2024"
     assert _mosaic_errors(disc_bad_as_of)
+
+    # Invalid discrepancy: impossible dates (calendar validation)
+    disc_impossible_date_1 = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    disc_impossible_date_1["statements"][0]["as_of"] = "2026-02-30"
+    assert _mosaic_errors(disc_impossible_date_1)
+
+    disc_impossible_date_2 = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    disc_impossible_date_2["statements"][0]["as_of"] = "2026-13-45"
+    assert _mosaic_errors(disc_impossible_date_2)
 
     # Invalid discrepancy: empty fact_ids in statement
     disc_empty_fact_ids = json.loads(

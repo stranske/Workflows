@@ -227,7 +227,7 @@
       "required": ["producer", "as_of", "unit", "values", "fact_ids"],
       "properties": {
         "producer": {"type": "string", "minLength": 1},
-        "as_of": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        "as_of": {"type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
         "unit": {"type": "string", "minLength": 1},
         "values": {"type": "array", "minItems": 1, "items": {"type": "number"}},
         "fact_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
