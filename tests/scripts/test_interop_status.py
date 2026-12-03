@@ -167,9 +167,7 @@ def _graphql_main_success_body() -> str:
         {
             "data": {
                 "repository": {
-                    "defaultBranchRef": {
-                        "target": {"statusCheckRollup": {"state": "SUCCESS"}}
-                    }
+                    "defaultBranchRef": {"target": {"statusCheckRollup": {"state": "SUCCESS"}}}
                 }
             }
         }
