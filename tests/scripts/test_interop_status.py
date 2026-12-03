@@ -162,24 +162,51 @@ def test_unreadable_reader_is_not_zero(
     assert rc_json == 2
 
 
+def _graphql_main_success_body() -> str:
+    return json.dumps(
+        {
+            "data": {
+                "repository": {
+                    "defaultBranchRef": {
+                        "target": {"statusCheckRollup": {"state": "SUCCESS"}}
+                    }
+                }
+            }
+        }
+    )
+
+
 def test_absent_joins_file_declares_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, READERS)
-    _patch_happy_path(monkeypatch)
-
-    def fake_read_joins(repo: str) -> dict[str, Any] | None:
-        if repo == "stranske/Workflows":
-            return None
-        if repo == "stranske/Manager-Mosaic":
-            return MOSAIC_JOINS
-        if repo == "stranske/Deliverable-Render":
-            return RENDER_JOINS
-        return None
-
     readers = ["stranske/Workflows", "stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
     config = _write_readers_config(tmp_path, readers)
-    monkeypatch.setattr(is_, "read_joins", fake_read_joins)
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+
+    mosaic_raw = json.dumps(MOSAIC_JOINS)
+    render_raw = json.dumps(RENDER_JOINS)
+
+    def fake_github_response(
+        method: str,
+        path: str,
+        *,
+        accept: str = "application/vnd.github+json",
+        payload: dict[str, Any] | None = None,
+    ) -> tuple[int, str]:
+        if method == "GET" and path.endswith("/contents/interop/joins.json"):
+            if path == "/repos/stranske/Workflows/contents/interop/joins.json":
+                return 404, ""
+            if path == "/repos/stranske/Manager-Mosaic/contents/interop/joins.json":
+                return 200, mosaic_raw
+            if path == "/repos/stranske/Deliverable-Render/contents/interop/joins.json":
+                return 200, render_raw
+        if method == "GET" and "/contents/" in path:
+            return 200, "ok"
+        if method == "POST" and path == "/graphql":
+            return 200, _graphql_main_success_body()
+        raise AssertionError(f"unexpected GitHub request: {method} {path}")
+
+    monkeypatch.setattr(is_, "_github_response", fake_github_response)
 
     rc = is_.main(["--text", "--readers-config", str(config)])
     out = capsys.readouterr().out
