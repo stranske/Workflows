@@ -368,9 +368,7 @@ def test_mosaic_conflict_requires_two_distinct_facts(kind: str) -> None:
 def test_mosaic_fact_unit_and_discrepancy_statements() -> None:
     """Test that unit on Fact and statements on Discrepancy validate correctly."""
     # Both new fixtures validate
-    fact_with_unit = json.loads(
-        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
-    )
+    fact_with_unit = json.loads((FIXTURES / "valid_mosaic_fact_with_unit.json").read_text())
     assert not _mosaic_errors(fact_with_unit)
 
     discrepancy_with_statements = json.loads(
@@ -383,16 +381,12 @@ def test_mosaic_fact_unit_and_discrepancy_statements() -> None:
     assert not _mosaic_errors(_mosaic_fixture("discrepancy"))
 
     # Invalid fact: empty unit string
-    fact_empty_unit = json.loads(
-        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
-    )
+    fact_empty_unit = json.loads((FIXTURES / "valid_mosaic_fact_with_unit.json").read_text())
     fact_empty_unit["unit"] = ""
     assert _mosaic_errors(fact_empty_unit)
 
     # Invalid fact: unit is a number, not a string
-    fact_number_unit = json.loads(
-        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
-    )
+    fact_number_unit = json.loads((FIXTURES / "valid_mosaic_fact_with_unit.json").read_text())
     fact_number_unit["unit"] = 123
     assert _mosaic_errors(fact_number_unit)
 

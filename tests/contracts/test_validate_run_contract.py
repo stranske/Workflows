@@ -1303,9 +1303,7 @@ def test_mosaic_consumer_rejects_malformed_fact() -> None:
 def test_mosaic_consumer_validates_unit_and_statements() -> None:
     """Test that mosaic consumer validates unit and statements fields."""
     # Both new fixtures are conformant
-    fact_with_unit = json.loads(
-        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
-    )
+    fact_with_unit = json.loads((FIXTURES / "valid_mosaic_fact_with_unit.json").read_text())
     report = _validate_mosaic_consumer(fact_with_unit)
     assert report.conformant, [v.message for v in report.violations]
     assert report.role == "consumer"
@@ -1320,9 +1318,7 @@ def test_mosaic_consumer_validates_unit_and_statements() -> None:
     assert not report.skipped
 
     # Invalid fact: empty unit string should not be conformant
-    fact_empty_unit = json.loads(
-        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
-    )
+    fact_empty_unit = json.loads((FIXTURES / "valid_mosaic_fact_with_unit.json").read_text())
     fact_empty_unit["unit"] = ""
     report = _validate_mosaic_consumer(fact_empty_unit)
     assert not report.conformant
