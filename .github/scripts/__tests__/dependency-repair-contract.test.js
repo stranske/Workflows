@@ -698,6 +698,35 @@ test('negative control: truncated commit list ending in the right tip fails clos
   assert.deepEqual(result.reasons, ['evaluated commit list is incomplete (1 of 3 commits)']);
 });
 
+test('dependency-bot provenance requires the official commit count before and after evaluation', async () => {
+  const pull = {
+    number: 886,
+    head: { ref: 'renovate/non-major-updates', sha: LMS_886_HEAD },
+    commits: 1,
+  };
+  const noCount = { ...pull, commits: undefined };
+  const context = {
+    repo: { owner: 'stranske', repo: 'learning-management-system' },
+    payload: { pull_request: pull },
+  };
+  const commitsByNumber = {
+    886: [{ sha: LMS_886_HEAD, author: { login: 'renovate[bot]' } }],
+  };
+  for (const [initial, final, expectedReason] of [
+    [noCount, noCount, 'live pull request commit count is missing'],
+    [pull, noCount, 're-read pull request commit count is missing'],
+  ]) {
+    const api = mockGitHub({
+      pullResponsesByNumber: { 886: [initial, final] },
+      commitsByNumber,
+    });
+    const result = await evaluateDependencyRepairContract({ ...api, context });
+    assert.equal(result.kind, 'scope-binding');
+    assert.equal(result.blocked, true);
+    assert.deepEqual(result.reasons, [expectedReason]);
+  }
+});
+
 test('negative control: duplicate SHAs padding a commit list to payload count fails closed', async () => {
   const pull = {
     number: 5618,
@@ -1015,7 +1044,7 @@ test('historical promotion prefix and genuine solver repair pass end-to-end with
   }
 });
 
-test('negative controls on promotion PR: mid-read metadata mutation, missing trust labels, truncated commits, and tampered patch fail closed', async () => {
+test('negative controls on promotion PR: mid-read metadata mutation, missing trust labels, truncated commits, and tampered patch fail closed', async (t) => {
   const fixture = createTempPromotionRepo();
   try {
     const marker = buildPromotionMarker({
@@ -1070,6 +1099,23 @@ test('negative controls on promotion PR: mid-read metadata mutation, missing tru
       [fixture.sourceBotSha]: { parents: [{ sha: fixture.sourceBaseSha }], files: [{ filename: 'requirements.lock' }] },
       [fixture.promotionFirstSha]: { parents: [{ sha: fixture.promotionBaseSha }], files: [{ filename: 'requirements.lock' }] },
     };
+    async function evaluate(eventPull, overrides = {}) {
+      const api = mockGitHub({
+        pullsByNumber: { 5618: sourcePull, 5691: eventPull },
+        commitsByNumber: baseCommits,
+        commitDetailsBySha: baseCommitDetails,
+        ...overrides,
+      });
+      const result = await evaluateDependencyRepairContract({
+        ...api,
+        context: {
+          repo: { owner: 'stranske', repo: 'Workflows' },
+          payload: { pull_request: eventPull },
+        },
+        repoPath: fixture.repoPath,
+      });
+      return { result, pullGetCalls: api.pullGetCalls, listCommitCalls: api.listCommitCalls };
+    }
 
     // 1. Mid-read promotion metadata change (trust label removed + marker altered) must fail closed.
     {
@@ -1078,22 +1124,8 @@ test('negative controls on promotion PR: mid-read metadata mutation, missing tru
         labels: [{ name: 'workflow:source-dependabot' }],
         body: 'Marker removed mid-read',
       };
-      const { github, withRetry, paginateWithRetry } = mockGitHub({
-        pullsByNumber: { 5618: sourcePull },
+      const { result } = await evaluate(validPromotionPull, {
         pullResponsesByNumber: { 5691: [validPromotionPull, mutatedReread] },
-        commitsByNumber: baseCommits,
-        commitDetailsBySha: baseCommitDetails,
-      });
-      const result = await evaluateDependencyRepairContract({
-        github,
-        context: {
-          repo: { owner: 'stranske', repo: 'Workflows' },
-          payload: { pull_request: validPromotionPull },
-        },
-        core: null,
-        repoPath: fixture.repoPath,
-        withRetry,
-        paginateWithRetry,
       });
       assert.equal(result.blocked, true);
       assert.equal(result.kind, 'scope-binding');
@@ -1115,20 +1147,7 @@ test('negative controls on promotion PR: mid-read metadata mutation, missing tru
         },
         labels: [{ name: 'dependency:repair-promotion' }],
       };
-      const { github, withRetry, paginateWithRetry } = mockGitHub({
-        pullsByNumber: { 5691: unauthorizedPromotion },
-      });
-      const result = await evaluateDependencyRepairContract({
-        github,
-        context: {
-          repo: { owner: 'stranske', repo: 'Workflows' },
-          payload: { pull_request: unauthorizedPromotion },
-        },
-        core: null,
-        repoPath: fixture.repoPath,
-        withRetry,
-        paginateWithRetry,
-      });
+      const { result } = await evaluate(unauthorizedPromotion);
       assert.equal(result.blocked, true);
       assert.equal(result.kind, 'promotion');
       assert.ok(
@@ -1143,24 +1162,11 @@ test('negative controls on promotion PR: mid-read metadata mutation, missing tru
 
     // 3. Truncated promotion commit list ending in the right tip must fail closed.
     {
-      const { github, withRetry, paginateWithRetry } = mockGitHub({
-        pullsByNumber: { 5618: sourcePull, 5691: validPromotionPull },
+      const { result } = await evaluate(validPromotionPull, {
         commitsByNumber: {
           ...baseCommits,
           5691: [{ sha: fixture.promotionHeadSha, commit: { message: 'repair' }, author: { login: 'agents-workflows-bot' } }],
         },
-        commitDetailsBySha: baseCommitDetails,
-      });
-      const result = await evaluateDependencyRepairContract({
-        github,
-        context: {
-          repo: { owner: 'stranske', repo: 'Workflows' },
-          payload: { pull_request: validPromotionPull },
-        },
-        core: null,
-        repoPath: fixture.repoPath,
-        withRetry,
-        paginateWithRetry,
       });
       assert.equal(result.blocked, true);
       assert.equal(result.kind, 'scope-binding');
@@ -1178,8 +1184,7 @@ test('negative controls on promotion PR: mid-read metadata mutation, missing tru
         },
         commits: 1,
       };
-      const { github, withRetry, paginateWithRetry } = mockGitHub({
-        pullsByNumber: { 5618: sourcePull, 5691: tamperedPull },
+      const { result } = await evaluate(tamperedPull, {
         commitsByNumber: {
           ...baseCommits,
           5691: [{ sha: fixture.tamperedHeadSha, commit: { message: 'tampered' }, author: { login: 'agents-workflows-bot' } }],
@@ -1188,17 +1193,6 @@ test('negative controls on promotion PR: mid-read metadata mutation, missing tru
           ...baseCommitDetails,
           [fixture.tamperedHeadSha]: { parents: [{ sha: fixture.promotionBaseSha }], files: [] },
         },
-      });
-      const result = await evaluateDependencyRepairContract({
-        github,
-        context: {
-          repo: { owner: 'stranske', repo: 'Workflows' },
-          payload: { pull_request: tamperedPull },
-        },
-        core: null,
-        repoPath: fixture.repoPath,
-        withRetry,
-        paginateWithRetry,
       });
       assert.equal(result.blocked, true);
       assert.equal(result.kind, 'promotion');
@@ -1223,22 +1217,8 @@ test('negative controls on promotion PR: mid-read metadata mutation, missing tru
         },
         commits: 3,
       };
-      const { github, pullGetCalls, withRetry, paginateWithRetry } = mockGitHub({
-        pullsByNumber: { 5618: sourcePull },
+      const { result, pullGetCalls } = await evaluate(validPromotionPull, {
         pullResponsesByNumber: { 5691: [validPromotionPull, movedPromotion] },
-        commitsByNumber: baseCommits,
-        commitDetailsBySha: baseCommitDetails,
-      });
-      const result = await evaluateDependencyRepairContract({
-        github,
-        context: {
-          repo: { owner: 'stranske', repo: 'Workflows' },
-          payload: { pull_request: validPromotionPull },
-        },
-        core: null,
-        repoPath: fixture.repoPath,
-        withRetry,
-        paginateWithRetry,
       });
       assert.equal(pullGetCalls.filter((call) => call.pullNumber === 5691).length, 2);
       assert.equal(result.blocked, true);
@@ -1262,24 +1242,11 @@ test('negative controls on promotion PR: mid-read metadata mutation, missing tru
         ...validPromotionPull,
         body: `Promotion including human commit\n\n${badSourceMarker}\n`,
       };
-      const { github, withRetry, paginateWithRetry } = mockGitHub({
-        pullsByNumber: { 5618: sourcePull, 5691: badPrefixPull },
-        commitsByNumber: baseCommits,
+      const { result } = await evaluate(badPrefixPull, {
         commitDetailsBySha: {
           ...baseCommitDetails,
           [fixture.sourceHuman1Sha]: { files: [{ filename: 'renovate.json' }] },
         },
-      });
-      const result = await evaluateDependencyRepairContract({
-        github,
-        context: {
-          repo: { owner: 'stranske', repo: 'Workflows' },
-          payload: { pull_request: badPrefixPull },
-        },
-        core: null,
-        repoPath: fixture.repoPath,
-        withRetry,
-        paginateWithRetry,
       });
       assert.equal(result.blocked, true);
       assert.equal(result.kind, 'promotion');
@@ -1289,6 +1256,28 @@ test('negative controls on promotion PR: mid-read metadata mutation, missing tru
         ),
       );
     }
+
+    await t.test('missing promotion repository and labels fail before commit reads', async () => {
+      const { result, listCommitCalls } = await evaluate({
+        ...validPromotionPull,
+        head: { ref: validPromotionPull.head.ref, sha: validPromotionPull.head.sha },
+        labels: undefined,
+      });
+      assert.equal(result.blocked, true);
+      assert.equal(listCommitCalls.length, 0);
+      assert.deepEqual(result.reasons, [
+        'promotion PR head repository must match the base repository',
+        'promotion PR must carry dependency:repair-promotion and workflow:source-dependabot labels',
+      ]);
+    });
+
+    await t.test('promotion requires the source pull request commit count', async () => {
+      const { result } = await evaluate(validPromotionPull, {
+        pullsByNumber: { 5618: { ...sourcePull, commits: undefined }, 5691: validPromotionPull },
+      });
+      assert.equal(result.blocked, true);
+      assert.deepEqual(result.reasons, ['source PR #5618 commit count is missing or invalid']);
+    });
   } finally {
     fixture.cleanup();
   }

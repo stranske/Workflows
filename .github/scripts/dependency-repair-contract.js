@@ -111,10 +111,14 @@ function buildPromotionMarker(metadata) {
   return `<!-- ${PROMOTION_MARKER} ${JSON.stringify(metadata)} -->`;
 }
 
-function parsePromotionMarker(body) {
+function findPromotionMarker(body) {
   const source = String(body || '');
   const escaped = PROMOTION_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = source.match(new RegExp(`<!--\\s*${escaped}\\s+(\\{[^\\n]*\\})\\s*-->`));
+  return source.match(new RegExp(`<!--\\s*${escaped}\\s+(\\{[^\\n]*\\})\\s*-->`));
+}
+
+function parsePromotionMarker(body) {
+  const match = findPromotionMarker(body);
   if (!match) {
     return null;
   }
@@ -232,8 +236,8 @@ function extractCommitCount(pull = {}) {
   if (!pull || pull.commits === undefined || pull.commits === null || pull.commits === '') {
     return { present: false, value: null, valid: true };
   }
-  const count = Number(pull.commits);
-  const valid = Number.isInteger(count) && count > 0;
+  const count = pull.commits;
+  const valid = Number.isSafeInteger(count) && count > 0;
   return { present: true, value: valid ? count : null, valid };
 }
 
@@ -272,20 +276,13 @@ function canonicalizeJson(value) {
   return value;
 }
 
-function extractPromotionMarkerRaw(body) {
-  const source = String(body || '');
-  const escaped = PROMOTION_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = source.match(new RegExp(`<!--\\s*${escaped}\\s+(\\{[^\\n]*\\})\\s*-->`));
-  return match ? match[0] : '';
-}
-
 function canonicalPromotionMarkerKey(body) {
   const parsed = parsePromotionMarker(body);
   if (parsed === null) {
     return 'none';
   }
   if (parsed.parseError) {
-    return `malformed:${extractPromotionMarkerRaw(body)}`;
+    return `malformed:${findPromotionMarker(body)?.[0] || ''}`;
   }
   return `json:${JSON.stringify(canonicalizeJson(parsed))}`;
 }
@@ -571,19 +568,8 @@ function validatePullCommitSequence(commits, boundHeadSha, { expectedCommitCount
     errors.push('pull request commit list contains incomplete commit SHAs');
   }
 
-  const seen = new Set();
-  let hasDuplicate = false;
-  for (const sha of shas) {
-    if (!sha) {
-      continue;
-    }
-    if (seen.has(sha)) {
-      hasDuplicate = true;
-      break;
-    }
-    seen.add(sha);
-  }
-  if (hasDuplicate) {
+  const validShas = shas.filter(Boolean);
+  if (new Set(validShas).size !== validShas.length) {
     errors.push('pull request commit list contains duplicate commit SHAs');
   }
 
@@ -803,14 +789,13 @@ async function evaluateDependencyRepairContract({
     };
   }
 
-  const currentResponse = await withRetry((client) =>
-    client.rest.pulls.get({
-      owner,
-      repo,
-      pull_number: pullNumber,
-    })
-  );
-  const current = currentResponse?.data || {};
+  const getPull = async (number) => {
+    const response = await withRetry((client) =>
+      client.rest.pulls.get({ owner, repo, pull_number: number }),
+    );
+    return response?.data || {};
+  };
+  const current = await getPull(pullNumber);
   const scope = bindPullRequestEvaluationScope({
     eventPull,
     livePull: current,
@@ -841,6 +826,31 @@ async function evaluateDependencyRepairContract({
     checkoutHeadSha: scope.checkoutHeadSha,
   };
 
+  async function finalize(result, details = {}) {
+    if (!result.blocked) {
+      const finalPull = await getPull(pullNumber);
+      const reasons = validatePullRequestSnapshotConsistency({
+        initialPull: current,
+        finalPull,
+        boundHeadSha,
+        repository,
+        evaluatedCommitCount: result.evaluatedCommitCount,
+        isPromotion: result.kind === 'promotion',
+      });
+      if (reasons.length > 0) {
+        return {
+          ...result,
+          blocked: true,
+          kind: 'scope-binding',
+          reasons,
+          headSha: '',
+          liveHeadSha: normalizeCommitSha(finalPull.head?.sha) || scope.liveHeadSha,
+        };
+      }
+    }
+    return { ...result, ...details };
+  }
+
   const marker = parsePromotionMarker(current.body || '');
 
   if (!marker && !isDependencyBotPullRequest(current)) {
@@ -852,10 +862,21 @@ async function evaluateDependencyRepairContract({
     };
   }
 
+  const currentCommitCount = extractCommitCount(current);
+  if (!currentCommitCount.present) {
+    return {
+      ...baseIdentity,
+      blocked: true,
+      kind: 'scope-binding',
+      reasons: ['live pull request commit count is missing'],
+      headSha: '',
+    };
+  }
+
   if (!marker) {
     const commits = await listPullCommits(apiContext, owner, repo, pullNumber);
     const sequenceErrors = validatePullCommitSequence(commits, boundHeadSha, {
-      expectedCommitCount: current.commits,
+      expectedCommitCount: currentCommitCount.value,
     });
     if (sequenceErrors.length > 0) {
       return {
@@ -872,43 +893,13 @@ async function evaluateDependencyRepairContract({
     const reasons = unclassified.map(
       (item) => `${item.sha.slice(0, 12)} ${item.subject}: ${item.reason}`,
     );
-    if (reasons.length === 0) {
-      const finalResponse = await withRetry((client) =>
-        client.rest.pulls.get({
-          owner,
-          repo,
-          pull_number: pullNumber,
-        })
-      );
-      const finalPull = finalResponse?.data || {};
-      const rereadErrors = validatePullRequestSnapshotConsistency({
-        initialPull: current,
-        finalPull,
-        boundHeadSha,
-        repository,
-        evaluatedCommitCount: commits.length,
-        isPromotion: false,
-      });
-      if (rereadErrors.length > 0) {
-        return {
-          blocked: true,
-          kind: 'scope-binding',
-          reasons: rereadErrors,
-          ...baseIdentity,
-          headSha: '',
-          liveHeadSha: normalizeCommitSha(finalPull?.head?.sha) || scope.liveHeadSha,
-          evaluatedCommitCount: commits.length,
-        };
-      }
-    }
-    return {
+    return finalize({
       blocked: reasons.length > 0,
       kind: 'dependency-bot',
       reasons,
-      classified,
       ...baseIdentity,
       evaluatedCommitCount: commits.length,
-    };
+    }, { classified });
   }
 
   const reasons = validateMarker(marker);
@@ -920,10 +911,10 @@ async function evaluateDependencyRepairContract({
   if (!headRef.startsWith('agent/deps-repair-')) {
     reasons.push('promotion branch must start with agent/deps-repair-');
   }
-  if (headRepo.present && repository && headRepo.value !== normalizeLogin(repository)) {
+  if (!headRepo.value || !repository || headRepo.value !== normalizeLogin(repository)) {
     reasons.push('promotion PR head repository must match the base repository');
   }
-  if (Array.isArray(current.labels) && !hasPromotionTrustLabels(current.labels)) {
+  if (!hasPromotionTrustLabels(current.labels)) {
     reasons.push(
       'promotion PR must carry dependency:repair-promotion and workflow:source-dependabot labels',
     );
@@ -947,14 +938,11 @@ async function evaluateDependencyRepairContract({
   const normalizedSourceBaseSha = normalizeCommitSha(marker.source_base_sha);
   const normalizedSourceHeadSha = normalizeCommitSha(marker.source_head_sha);
   const normalizedPromotionBaseSha = normalizeCommitSha(marker.promotion_base_sha);
-  const sourceResponse = await withRetry((client) =>
-    client.rest.pulls.get({
-      owner,
-      repo,
-      pull_number: sourceNumber,
-    })
-  );
-  const source = sourceResponse?.data || {};
+  const source = await getPull(sourceNumber);
+  const sourceCommitCount = extractCommitCount(source);
+  if (!sourceCommitCount.valid || !sourceCommitCount.present) {
+    reasons.push(`source PR #${sourceNumber} commit count is missing or invalid`);
+  }
   if (!isDependencyBotPullRequest(source)) {
     reasons.push(`source PR #${sourceNumber} is not dependency-bot-owned`);
   }
@@ -963,7 +951,7 @@ async function evaluateDependencyRepairContract({
   const sourceBoundHead = normalizeCommitSha(source?.head?.sha);
   reasons.push(
     ...validatePullCommitSequence(sourceCommits, sourceBoundHead, {
-      expectedCommitCount: source?.commits,
+      expectedCommitCount: sourceCommitCount.value,
     }),
   );
   const selectedIndex = Array.isArray(sourceCommits)
@@ -1002,7 +990,7 @@ async function evaluateDependencyRepairContract({
 
   const promotionCommits = await listPullCommits(apiContext, owner, repo, pullNumber);
   const promotionSequenceErrors = validatePullCommitSequence(promotionCommits, boundHeadSha, {
-    expectedCommitCount: current.commits,
+    expectedCommitCount: currentCommitCount.value,
   });
   if (promotionSequenceErrors.length > 0) {
     if (reasons.length === 0) {
@@ -1093,41 +1081,7 @@ async function evaluateDependencyRepairContract({
     }
   }
 
-  if (reasons.length === 0) {
-    const finalResponse = await withRetry((client) =>
-      client.rest.pulls.get({
-        owner,
-        repo,
-        pull_number: pullNumber,
-      })
-    );
-    const finalPull = finalResponse?.data || {};
-    const rereadErrors = validatePullRequestSnapshotConsistency({
-      initialPull: current,
-      finalPull,
-      boundHeadSha,
-      repository,
-      evaluatedCommitCount: promotionCommits.length,
-      isPromotion: true,
-    });
-    if (rereadErrors.length > 0) {
-      return {
-        blocked: true,
-        kind: 'scope-binding',
-        reasons: rereadErrors,
-        marker,
-        sourceNumber,
-        sourceHeadSha: normalizedSourceHeadSha,
-        evaluatedCommitCount: promotionCommits.length,
-        repairCommitCount: Math.max(0, promotionCommits.length - 1),
-        ...baseIdentity,
-        headSha: '',
-        liveHeadSha: normalizeCommitSha(finalPull?.head?.sha) || scope.liveHeadSha,
-      };
-    }
-  }
-
-  return {
+  return finalize({
     blocked: reasons.length > 0,
     kind: 'promotion',
     reasons,
@@ -1137,7 +1091,7 @@ async function evaluateDependencyRepairContract({
     evaluatedCommitCount: promotionCommits.length,
     repairCommitCount: Math.max(0, promotionCommits.length - 1),
     ...baseIdentity,
-  };
+  });
 }
 
 async function runDependencyRepairContract(options) {
