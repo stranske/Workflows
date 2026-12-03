@@ -3679,6 +3679,15 @@ together before Maint 68/71 delivery. The current patched chain is minimatch
 10.2.6, brace-expansion 5.0.12 and balanced-match 4.0.4. Brace-expansion requires
 Node 20 or >=22; the current Actions runtime supports that floor, not Node 18.
 
+Setup API Client installs its pinned API dependencies in a temporary npm
+project, then copies the installed packages into the requested scripts
+directory. This keeps the scripts manifest, lock and vendored packages out of
+npm's install resolution, including when a sparse checkout lacks vendor files.
+The Workflows Renovate config disables periodic lock maintenance for the
+scripts lock. The canonical minimatch lock resolution is
+`file:node_modules/minimatch`. Use `node .github/scripts/ensure-vendored-npm-lock.js`
+to repair the known alias paths in a previously generated lock.
+
 Evidence destination parsing preserves non-sentence periods in filenames and
 versions. Bounded prose payloads retain punctuation and opaque quoted literals
 without hiding an independently required sibling destination. Standalone review
