@@ -801,6 +801,15 @@ Completed changes include retiring four archived definitions and moving Health 4
 
 [Read all 198 workflow decisions, their outputs and outstanding checks](workflow-decisions.md).
 
+## December 3 receiving verification
+
+Workflows PR 46 is accepted. The ordinary Gate selected the exact Renovate head on #5618 and the validator rejected its three human-authored commits. [Native verdict](https://github.com/stranske/Workflows/actions/runs/47119531117/job/144299634096)
+
+The LMS-only template reached Workflows main in #5685. Maint 68 compiled its one-file plan, then skipped every sync job. The canaries still hold earlier guide deliveries and the guard found no applicable canary baseline for the LMS-only file. The receiving default still has the previous workflow. [Compiled plan](https://github.com/stranske/Workflows/actions/runs/47135140568/artifacts/15739488847) · [Delivery result](https://github.com/stranske/Workflows/actions/runs/47135140568/job/144355102598) · [Open canary finding](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2569#discussion_r4778936543)
+
+Health 45 evaluated the three current routing labels on Workflows #5630, with the same PR head before and after. The trusted job returned success and its publisher skipped. The source entry requires a published status after a genuine routing-label change. The receiving entry requires the same result from an installed receiver. [Source evaluation](https://github.com/stranske/Workflows/actions/runs/47122620117/job/144310366000) · [Stale-input control](https://github.com/stranske/Workflows/actions/runs/47122915745)
+
+
 ## Hosted orchestration migration
 
 The shared GitHub Actions opener started [Manager-Mosaic #172](https://github.com/stranske/Manager-Mosaic/issues/172) during the Mac pause and [Workflows #5352](https://github.com/stranske/Workflows/issues/5352) on its ordinary schedule. Their linked PRs reached the default branches. The Mac replayed feedback. During the earlier pause the hosted closer and sync ran three successful passes. The Mac replayed all 56 calls with zero rejected. The shared closer performed the two protected merges on the Mac. [Hosted run](https://github.com/stranske/Orchestrator/actions/runs/45917415162)
