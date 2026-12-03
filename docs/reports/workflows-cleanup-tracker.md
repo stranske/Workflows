@@ -7,6 +7,12 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### December 3 · Hosted Stage 4 qualification
+
+All 5,554 original files now have a placement decision and acceptance evidence. A default-branch Selftest exercised standalone Autofix on a misformatted fixture, checked the optional operator inputs both omitted and supplied with inert values, and uploaded a fallback-generated report when the fixture had no resident emitter. The downloaded report identified the expected PR and file, and its digest matched GitHub’s artifact record. These are hosted synthetic checks. Ordinary adopter demand for these three exact paths remains unobserved. [Run and jobs](https://github.com/stranske/Workflows/actions/runs/47157452527) · [Report artifact](https://github.com/stranske/Workflows/actions/runs/47157452527/artifacts/15752525411)
+
+Four folders reached acceptance with those checks. The standalone composites keep their public action directories and the portable emitter stays with the receiving template scripts. The review has accepted 480 of 487 original folders and 195 of 198 workflow entries.
+
 ### December 3 · PR 46 source verification
 
 Workflows PR 46 again delivers an exact-head dependency provenance verdict. The installed Gate-completion route rejected three human commits on Renovate PR #5618. An operator dispatch reproduced the result, and a dispatch naming the previous head stopped before the validator ran. Receiving delivery is open. [Automatic evaluation](https://github.com/stranske/Workflows/actions/runs/47119531117/job/144299634096) · [Stale-head control](https://github.com/stranske/Workflows/actions/runs/47119766194)
@@ -780,11 +786,11 @@ Counts use the November 19 inventory. A completed decision has evidence for keep
 | 1B · Root files | 27/27 | — | — |
 | 2 · Evidence and archives | 2,901/2,901 | 220/220 | — |
 | 3 · Scripts, tools and packages | 752/752 | 43/43 | — |
-| 4 · Workflow source trees, templates, tests and configuration | 1,537/1,540 | 167/177 | — |
+| 4 · Workflow source trees, templates, tests and configuration | 1,540/1,540 | 171/177 | — |
 | 5 · Other documentation, instructions, configuration and final sweep | 334/334 | 46/47 | — |
-| **Total** | **5,551/5,554** | **476/487** | **195/198** |
+| **Total** | **5,554/5,554** | **480/487** | **195/198** |
 
-**Directory organization.** 953 completed file decisions fall under 2 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
+**Directory organization.** 956 completed file decisions fall under 2 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
 
 Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a folder and the remaining documentation. A folder closes after its descendants have decisions. Final reconciliation also covers changes since the inventory and a fresh run of all three agent routes.
 
