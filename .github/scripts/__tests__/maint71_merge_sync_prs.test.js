@@ -1298,12 +1298,17 @@ test('review routing finds the latest source PR behind direct commits across his
   assert.equal(api.comments.length, 1, 'the PR comment must still be deduplicated on retry');
 });
 
-async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, overlappingBlockers = false, guardRecovery = false } = {}) {
+async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, overlappingBlockers = false, guardRecovery = false, nativeLms = false, nativeLmsDefaultMoved = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `maint71-${state}-canary-`));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const repository = require('../../../config/consumer_sync_canaries.json').canaries[0].repo;
+  const { BINDING: pilot, RECEIVER: receiver } = require('../consumer_sync/pr46_lms_native_handoff');
+  const repository = nativeLms ? receiver : require('../../../config/consumer_sync_canaries.json').canaries[0].repo;
   const [owner, repo] = repository.split('/');
-  const head = 'd'.repeat(40), source = 'c'.repeat(40), plan = `sha256:${'a'.repeat(64)}`;
+  const head = 'd'.repeat(40), source = nativeLms ? pilot.source_commit : 'c'.repeat(40);
+  const plan = nativeLms ? pilot.plan_id : `sha256:${'a'.repeat(64)}`;
+  const defaultBefore = 'b'.repeat(40);
+  const scope = nativeLms ? pilot.plan_scope : 'full';
+  const scopeBase = nativeLms ? pilot.scope_base_sha : '';
   t.mock.timers.enable({ apis: ['Date'], now: refreshNow });
   const ageMinutes = overlappingBlockers || ['stale', 'aged_green'].includes(state)
     ? (STALE_CANARY_HOURS + 1) * 60 : 20;
@@ -1318,7 +1323,7 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
   const rerunRefused = state.includes('rerun_refused');
   const reviewRecovery = state.startsWith('seal_review_');
   const alreadySealed = state.startsWith('seal_already_');
-  const delivery = state === 'seal_already_delivery';
+  const delivery = state === 'seal_already_delivery' || nativeLms;
   const olderGreen = state === 'seal_already_green';
   const dispatchError = state.endsWith('_422') ? 422 : state.endsWith('_404') ? 404 : null;
   const rerunError = rerunRefused ? 403 : dispatchError;
@@ -1336,7 +1341,7 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
     created_at: observed, updated_at: observed,
     body: `<!-- workflows-consumer-sync:v1 ${JSON.stringify({
       schema: 'workflows-consumer-sync-pr/v1', consumer_repo: repository,
-      plan_id: plan, plan_scope: 'full', source_commit: source, source_sha: source,
+      plan_id: plan, plan_scope: scope, scope_base_sha: scopeBase, source_commit: source, source_sha: source,
       template_hash: 'generation', sync_phase: delivery ? 'promote' : 'canary',
     })} -->\n` + formatDeliveryRecord({
       schema: 'sync-pr-delivery-record/v1', repository, plan_id: plan,
@@ -1366,7 +1371,7 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
     },
     git: { getRef: async () => ({ data: { object: { sha: head } } }), getCommit: async () => ({ data: {
       sha: head, tree: { sha: 'tree' }, verification: { verified: true, reason: 'valid' },
-      message: `Consumer-sync plan ID: ${plan}\nPlan scope: full\nScope base SHA: full\nSource commit: ${source}`,
+      message: `Consumer-sync plan ID: ${plan}\nPlan scope: ${scope}\nScope base SHA: ${scopeBase || 'full'}\nSource commit: ${source}`,
     } }),
       deleteRef: async () => {},
     },
@@ -1480,8 +1485,11 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
     ];
     throw new Error('unexpected pagination');
   }, graphql: async () => ({ repository: {
+    ...(nativeLms ? { nativeLmsDefault: {
+      target: { oid: nativeLmsDefaultMoved ? 'e'.repeat(40) : defaultBefore },
+    } } : {}),
     object: { signature: { isValid: true, state: 'VALID', wasSignedByGitHub: true } },
-    pullRequest: { state: 'OPEN', headRefOid: head, body: candidate.body,
+    pullRequest: { state: 'OPEN', headRefOid: head, baseRefOid: defaultBefore, body: candidate.body,
     createdAt: observed, updatedAt: observed,
     comments: { pageInfo: { hasNextPage: false }, nodes: [] },
     reviews: { pageInfo: { hasNextPage: false }, nodes: [] },
@@ -1516,11 +1524,24 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
   t.mock.method(retryHelpers, 'withRetry', async (fn) => fn(github));
   const logs = [];
   t.mock.method(console, 'log', (...args) => logs.push(args.join(' ')));
-  const env = { REGISTERED_REPOS_INPUT: repository, REPOS_INPUT: repository,
+  const roster = [repository, ...Array.from({ length: 15 }, (_, index) => `stranske/peer-${index}`)];
+  const env = { REGISTERED_REPOS_INPUT: nativeLms ? roster.join(',') : repository, REPOS_INPUT: repository,
     OWNER_PR_PAT: 'test-owner-token', TRUSTED_SYNC_ACTORS: 'stranske',
     CLEANUP_BRANCHES_INPUT: 'false', AUTO_MERGE_INPUT: 'true', DRY_RUN_INPUT: 'false',
     ACTIVE_SYNC_HASH_INPUT: delivery ? 'delivery' : 'candidate', EXPECTED_PLAN_ID_INPUT: plan,
-    EXPECTED_SOURCE_COMMIT_INPUT: source, EXPECTED_PLAN_SCOPE_INPUT: 'full',
+    EXPECTED_SOURCE_COMMIT_INPUT: source, EXPECTED_PLAN_SCOPE_INPUT: scope,
+    ...(nativeLms ? {
+      ACTIVE_SYNC_HASH_INPUT: 'campaign', EXPECTED_SCOPE_BASE_SHA_INPUT: scopeBase,
+      PR46_NATIVE_CAMPAIGN: 'true', PR46_SIGNED_HEAD: head, PR46_SIGNED_PR: String(candidate.number),
+      PR46_SIGNED_BASE: defaultBefore,
+      CAMPAIGN_COMMIT_AUTHORIZATION_JSON: JSON.stringify({
+        schema: 'workflows.sync-campaign-commit-authorization/v1', authorized: true,
+        plan_id: plan, source_commit: source,
+        rows: [{ repository, pr: candidate.number, branch: candidate.head.ref, head_sha: head,
+          delivery_generation: 'generation' },
+        ...roster.slice(1).map(repository => ({ repository, no_change: true }))],
+      }),
+    } : {}),
     SYNC_PR_MERGE_REPORT_JSON: path.join(dir, 'report.json'),
     EVIDENCE_ONLY_INPUT: 'false', RESOLUTION_ONLY_INPUT: 'false',
     CANARY_BASELINE_EVIDENCE_JSON: state.startsWith('no_change') ? JSON.stringify({
@@ -1541,7 +1562,8 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
     }
   });
   Object.assign(process.env, env);
-  await run({ github, context: { repo: { owner: 'stranske', repo: 'Workflows' }, payload: {},
+  await run({ github, context: { repo: { owner: 'stranske', repo: 'Workflows' },
+    ...(nativeLms ? { ref: 'refs/heads/main', payload: { repository: { default_branch: 'main' } } } : { payload: {} }),
     eventName: 'workflow_dispatch', runId: 4026 }, core: {
     notice() {}, warning() {}, setFailed: (message) => failures.push(message),
     summary: { addRaw(text) { summaries.push(text); return this; }, async write() {} },
@@ -1558,6 +1580,14 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
     ? ['canary_refresh_failed:candidate refresh unavailable'] : [], JSON.stringify(report.results));
   const row = report.results.find((row) => row.owner === owner && row.repo === repo
     && (!['aged_green', 'seal_drained'].includes(state) || guardRecovery || row.status === 'merged'));
+  if (nativeLms) {
+    const result = report.results.find(row => row.pr === candidate.number);
+    assert.equal(result?.status, nativeLmsDefaultMoved ? 'head_changed' : 'merged',
+      JSON.stringify(report.results));
+    if (nativeLmsDefaultMoved) assert.equal(result.gate_reason, 'pr46_native_campaign_binding_changed');
+    assert.equal(merges.length, nativeLmsDefaultMoved ? 0 : 1);
+    return;
+  }
   if (guardRecovery) {
     assert.equal(guardRequests.length, 1, JSON.stringify(report.results));
     assert.equal(row.status, 'checks_pending');
@@ -4992,4 +5022,130 @@ test('outdated reassessment requests one review of the corrected generated workf
   assert.equal((await invoke()).status, 'review_blocked_reassessment_requested');
   assert.equal((await invoke()).status, 'review_blocked_reassessment_reused');
   assert.equal(posts, 1);
+});
+
+test('PR 46 native LMS delivery is held before lifecycle work outside its exact campaign', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maint71-native-lms-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
+  const repository = 'stranske/learning-management-system';
+  const plan = 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1';
+  const base = '70859ce7b5706fa8dbcabda77dfecb18a0d89e38';
+  const source = 'a38a0cadea7801fd9aec74e76268f8b0140ed208';
+  const head = 'd'.repeat(40), receiverBase = 'e'.repeat(40);
+  const registered = [repository, ...Array.from({ length: 15 }, (_, index) => `stranske/peer-${index}`)];
+  const peerRows = registered.slice(1).map(repository => ({ repository, no_change: true }));
+  const ownRow = { repository, pr: 46, branch: 'sync/workflows-delivery', head_sha: head,
+    delivery_generation: 'current-generation' };
+  const dispatch = { eventName: 'workflow_dispatch', ref: 'refs/heads/main', runId: 123,
+    repo: { owner: 'stranske', repo: 'Workflows' }, payload: { repository: { default_branch: 'main' } } };
+  const environment = {
+    OWNER_PR_PAT: 'test-owner-token',
+    TRUSTED_SYNC_ACTORS: 'stranske',
+    REGISTERED_REPOS_INPUT: registered.join(','),
+    REPOS_INPUT: repository,
+    CLEANUP_BRANCHES_INPUT: 'false',
+    AUTO_MERGE_INPUT: 'true',
+    DRY_RUN_INPUT: 'false',
+    SYNC_PR_MERGE_REPORT_JSON: path.join(dir, 'report.json'),
+    ACTIVE_SYNC_HASH_INPUT: '',
+    EXPECTED_PLAN_ID_INPUT: '',
+    EXPECTED_PLAN_SCOPE_INPUT: '',
+    EXPECTED_SCOPE_BASE_SHA_INPUT: '',
+    EXPECTED_SOURCE_COMMIT_INPUT: '',
+    PR46_NATIVE_CAMPAIGN: '',
+    PR46_SIGNED_PR: '',
+    PR46_SIGNED_HEAD: '',
+    PR46_SIGNED_BASE: '',
+    PREPARE_ONLY_INPUT: 'false',
+    CAMPAIGN_COMMIT_AUTHORIZATION_JSON: '',
+  };
+  const exactCampaign = { ACTIVE_SYNC_HASH_INPUT: 'campaign', EXPECTED_PLAN_ID_INPUT: plan,
+    EXPECTED_PLAN_SCOPE_INPUT: 'source-delta', EXPECTED_SCOPE_BASE_SHA_INPUT: base,
+    EXPECTED_SOURCE_COMMIT_INPUT: source };
+  const authenticated = { ...exactCampaign, PR46_NATIVE_CAMPAIGN: 'true',
+    PR46_SIGNED_PR: '46', PR46_SIGNED_HEAD: head, PR46_SIGNED_BASE: receiverBase };
+  const authorize = rows => JSON.stringify({ schema: 'workflows.sync-campaign-commit-authorization/v1',
+    authorized: true, plan_id: plan, source_commit: source, rows });
+  const prior = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+
+  for (const fixture of [
+    { name: 'scheduled', context: { ...dispatch, eventName: 'schedule' } },
+    { name: 'unscoped', context: dispatch },
+    { name: 'delivery', inputs: { ACTIVE_SYNC_HASH_INPUT: 'delivery' } },
+    { name: 'exact plan without verifier', inputs: { ...exactCampaign, PREPARE_ONLY_INPUT: 'true' } },
+    { name: 'exact marker with wrong receiver head',
+      inputs: { ...authenticated, PR46_SIGNED_HEAD: 'b'.repeat(40), PREPARE_ONLY_INPUT: 'true' } },
+    { name: 'exact marker with changed base',
+      inputs: { ...authenticated, PR46_SIGNED_BASE: 'b'.repeat(40), PREPARE_ONLY_INPUT: 'true' } },
+    { name: 'wrong environment range',
+      inputs: { ...authenticated, EXPECTED_SCOPE_BASE_SHA_INPUT: 'b'.repeat(40), PREPARE_ONLY_INPUT: 'true' } },
+    { name: 'partial roster', inputs: { ...authenticated, CAMPAIGN_COMMIT_AUTHORIZATION_JSON: authorize([ownRow]) } },
+    { name: 'wrong generation', inputs: { ...authenticated,
+      CAMPAIGN_COMMIT_AUTHORIZATION_JSON: authorize([{ ...ownRow, delivery_generation: 'old' }, ...peerRows]) } },
+    { name: 'authenticated prepare', advance: true, inputs: { ...authenticated, PREPARE_ONLY_INPUT: 'true' } },
+    { name: 'authenticated full-roster commit', advance: true,
+      inputs: { ...authenticated, CAMPAIGN_COMMIT_AUTHORIZATION_JSON: authorize([ownRow, ...peerRows]) } },
+    { name: 'unrelated LMS delivery', advance: true, ordinary: true, inputs: { ACTIVE_SYNC_HASH_INPUT: 'delivery' } },
+  ]) {
+    const planId = fixture.ordinary ? `sha256:${'f'.repeat(64)}` : plan;
+    const candidate = { number: 46, state: 'open', user: { login: 'stranske' },
+      base: { ref: 'main', sha: receiverBase, repo: { full_name: repository } },
+      head: { ref: 'sync/workflows-delivery', sha: head, repo: { full_name: repository } },
+      body: `<!-- workflows-consumer-sync:v1 ${JSON.stringify({
+        schema: 'workflows-consumer-sync-pr/v1', consumer_repo: repository, plan_id: planId,
+        plan_scope: 'source-delta', scope_base_sha: base, source_commit: source, source_sha: source,
+      })} -->\n` + formatDeliveryRecord({
+        schema: 'sync-pr-delivery-record/v1', repository, plan_id: planId, source_commit: source,
+        generation: ownRow.delivery_generation, desired_tree_hash: 'tree', delivery_state: 'staging',
+        durable_issue_url: 'https://github.com/stranske/Workflows/issues/5670',
+        lease_expires_at: '2099-01-01T00:00:00Z',
+      }) };
+    let lifecycleReads = 0;
+    const writes = [];
+    const mutate = name => async () => { writes.push(name); throw Error('unexpected write: ' + name); };
+    const github = {
+      rest: {
+        users: { getAuthenticated: async () => ({ data: { login: 'test-maintainer' } }) },
+        pulls: { list: async ({ state }) => ({ data: state === 'open' ? [candidate] : [] }),
+          update: mutate('PR update'), merge: mutate('merge') },
+        git: { getCommit: async () => { lifecycleReads += 1; throw Error('lifecycle probe'); },
+          deleteRef: mutate('branch cleanup') },
+        issues: { createComment: mutate('comment'), addLabels: mutate('label') },
+        actions: { createWorkflowDispatch: mutate('dispatch') },
+      },
+      paginate: async (value, args) => (await value(args)).data,
+      graphql: async () => ({ search: { nodes: [], pageInfo: { hasNextPage: false } } }),
+    };
+    Object.assign(process.env, environment, fixture.inputs);
+    const retry = require('../github-api-with-retry');
+    const tokenMock = t.mock.method(retry, 'createTokenAwareRetry', async () => null);
+    const retryMock = t.mock.method(retry, 'withRetry', async fn => fn(github));
+    try {
+      await run({ github, context: fixture.context || dispatch, core: {
+        notice() {}, warning() {}, setFailed() {},
+        summary: { addRaw() { return this; }, async write() {} },
+      } });
+      const report = JSON.parse(fs.readFileSync(process.env.SYNC_PR_MERGE_REPORT_JSON, 'utf8'));
+      assert.equal(lifecycleReads, Number(Boolean(fixture.advance)), fixture.name);
+      assert.deepEqual(writes, [], fixture.name);
+      if (!fixture.advance) assert.ok(report.results.some(row =>
+        row.pr === 46 && row.delivery_reason === 'pr46_native_campaign_required'), fixture.name);
+    } finally {
+      tokenMock.mock.restore();
+      retryMock.mock.restore();
+    }
+  }
+});
+
+test('authenticated PR 46 native LMS commit requires the live default still equal its signed base', async t => {
+  await t.test('same default permits the signed head', child =>
+    assertExecutorCanaryRefresh(child, 'aged_green', { nativeLms: true }));
+  await t.test('moved default refuses the same signed head', child =>
+    assertExecutorCanaryRefresh(child, 'aged_green', { nativeLms: true, nativeLmsDefaultMoved: true }));
 });

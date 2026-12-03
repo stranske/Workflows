@@ -329,6 +329,19 @@ jobs:
                 }
                 inputs.repos = scopedRepos.join(',');
               }
+              const nativeLms = handoff.plan_id &&
+                require('./.github/scripts/consumer_sync/pr46_lms_native_handoff');
+              if (nativeLms && handoff.plan_id === nativeLms.BINDING.plan_id) {
+                if (selector !== 'campaign' || continuation.repository !== nativeLms.RECEIVER
+                    || !inputs.campaign_no_change_evidence_json
+                    || !Object.entries(nativeLms.BINDING).every(([name, value]) => handoff[name] === value)) {
+                  core.warning('Native LMS continuation lacks exact campaign evidence');
+                  continue;
+                }
+                inputs.native_lms_continuation = 'true';
+                inputs.cleanup_branches = 'false';
+                inputs.repos = registeredRepos.join(',');
+              }
               await withRetry((client) => client.rest.actions.createWorkflowDispatch({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
