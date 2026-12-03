@@ -292,8 +292,8 @@ def test_workflow_merge_binds_publication_not_commit_author() -> None:
 def test_workflow_recovers_draft_refresh_prs_before_handoff() -> None:
     result_run = _step_run("result")
     assert 'target_pr="$existing"' in result_run
-    assert 'gh pr view "$target_pr" --json isDraft' in result_run
-    assert 'gh pr ready "$target_pr"' in result_run
+    assert 'gh pr edit "$existing" --body-file "$body_file" --ready' in result_run
+    assert 'gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file" --ready' in result_run
     merge_run = _step_run("merge a green refresh")
     assert 'gh pr view "$PR_NUMBER" --json isDraft' in merge_run
     assert 'gh pr ready "$PR_NUMBER"' in merge_run
