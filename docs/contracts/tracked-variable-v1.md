@@ -43,7 +43,7 @@ may be populated as extractors mature.
 ## `fact-set/v1` Container and Typed Fact Contract
 
 Producers exchanging structured facts emit a `facts.json` file conforming to
-[`fact-set-v1.schema.json`](./schemas/fact-set-v1.schema.json) rather than a bare
+[`fact-set-v1.schema.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/fact-set-v1.schema.json) rather than a bare
 JSON array:
 
 ```json
@@ -58,7 +58,7 @@ JSON array:
 - `schema_version` must be `"fact-set/v1"`.
 - `producer` is a non-empty producer identifier (for example `"stranske/Doc-Lineage"`).
 - `dictionary_version` must match `"version"` in
-  [`docs/contracts/dictionary/terms.json`](./dictionary/terms.json) (`"1"`).
+  [`docs/contracts/dictionary/terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json) (`"1"`).
 - `facts` is an array of `tracked-variable/v1` objects. Bare JSON arrays (`[]`)
   are rejected by `--fact-set`.
 
@@ -74,7 +74,7 @@ and `text_basis` optional:
 | Field | Type / Format | Meaning |
 | --- | --- | --- |
 | `value` | `number` | Canonical numeric value in the dictionary term's `canonical_unit` (e.g. `0.0175` for `1.75%` per year). String rates such as `"1.75%"` and booleans are rejected. |
-| `unit` | `string` (non-empty) | Must equal the term's `canonical_unit` in [`terms.json`](./dictionary/terms.json) (e.g. `"ratio_per_year"`). Validators check the unit label and do **not** guess or rescale magnitudes. |
+| `unit` | `string` (non-empty) | Must equal the term's `canonical_unit` in [`terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json) (e.g. `"ratio_per_year"`). Validators check the unit label and do **not** guess or rescale magnitudes. |
 | `as_reported_value` | `number` | Numeric value as printed in the source document (e.g. `1.75`). |
 | `as_reported_unit` | `string` (non-empty) | Unit label as printed in the source document (e.g. `"percent_per_year"`). |
 | `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date (calendar-checked; invalid dates such as `"2024-02-30"` fail). |
@@ -96,7 +96,7 @@ Stepped terms (such as a two-tier management fee schedule) emit **one
 
 Every record in a `fact-set/v1` file must carry:
 
-- `ontology_key`: a term defined in [`docs/contracts/dictionary/terms.json`](./dictionary/terms.json).
+- `ontology_key`: a term defined in [`docs/contracts/dictionary/terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json).
 - `entity_ref`: canonical entity ID matching `^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$`
   (for example `fund:summit_arc_special_situations`).
 - `document_id`: content-hash document ID matching `^document:[a-f0-9]{64}$`.
@@ -144,29 +144,36 @@ Equivalent aliases for other families:
 
 ## Validation
 
-Offline validation:
+The validator, schemas and term dictionary used below come from the same
+`stranske/Workflows` checkout. Set `WORKFLOWS_ROOT` to its absolute path.
+For `fact-set/v1`, use a revision containing the
+[producer validator and dictionary](https://github.com/stranske/Workflows/commit/29fdcf98d8777a312bdfec8b3ac744548cbe2599).
+You can run both commands from a receiving repository.
+
+To check the example individual claim:
 
 ```bash
-python scripts/validate_run_contract.py \
-  --tracked-variables tests/fixtures/backplane/valid_tracked_variable.json \
-  --schema-dir docs/contracts/schemas
+python "$WORKFLOWS_ROOT/scripts/validate_run_contract.py" \
+  --tracked-variables "$WORKFLOWS_ROOT/tests/fixtures/backplane/valid_tracked_variable.json" \
+  --schema-dir "$WORKFLOWS_ROOT/docs/contracts/schemas"
 ```
 
-Validate a producer's `facts.json` (`fact-set/v1`) against the container schema,
-embedded `tracked-variable/v1` / `evidence-object/v1` schemas, and shared term
-dictionary:
+Set `FACTS_FILE` to the path of the producer’s `facts.json`. Before publishing
+it, check the container schema, embedded facts and evidence, dictionary
+membership, canonical units and step ordering:
 
 ```bash
-python scripts/validate_run_contract.py \
-  --fact-set path/to/facts.json \
-  --schema-dir docs/contracts/schemas \
-  --dictionary docs/contracts/dictionary/terms.json
+python "$WORKFLOWS_ROOT/scripts/validate_run_contract.py" \
+  --fact-set "$FACTS_FILE" \
+  --schema-dir "$WORKFLOWS_ROOT/docs/contracts/schemas" \
+  --dictionary "$WORKFLOWS_ROOT/docs/contracts/dictionary/terms.json"
 ```
 
-When a registry entry declares `ingests: [fact-set/v1]`, the consumer
-conformance check validates the container schema and the embedded evidence
-locators. Use the explicit `--fact-set` command above to check dictionary
-membership, canonical units and step ordering before publishing a fact file.
+For a registered consumer declaring `ingests: [fact-set/v1]`, the hosted
+[backplane conformance workflow](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-backplane-conformance.yml)
+reads the participant’s input and uses the validator, registry and schemas
+from its separate Workflows checkout at `contract_ref` (default `main`).
+That check validates the container schema and embedded evidence locators.
 
 From the Workflows source checkout, run both the individual-claim fixture and
 the fact-set validator cases:
