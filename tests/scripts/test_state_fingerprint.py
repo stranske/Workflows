@@ -22,6 +22,11 @@ class MemoryStorage:
         self.writes.append(fingerprint_hash)
 
 
+def _clear_github_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in state_fingerprint._GITHUB_TOKEN_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+
+
 class FakeResponse:
     def __init__(self, payload: bytes) -> None:
         self.payload = payload
@@ -385,20 +390,29 @@ def test_github_context_raises_without_repository(monkeypatch: pytest.MonkeyPatc
 
 
 def test_github_context_raises_without_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_github_token_env(monkeypatch)
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
-    monkeypatch.delenv("GH_TOKEN", raising=False)
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 
-    with pytest.raises(RuntimeError, match="GH_TOKEN or GITHUB_TOKEN is required"):
+    with pytest.raises(RuntimeError, match="GitHub API token is required"):
         state_fingerprint._github_context()
+
+
+def test_github_context_prefers_pat_over_installation_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_github_token_env(monkeypatch)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("OWNER_PR_PAT", "owner-pat")
+    monkeypatch.setenv("GH_TOKEN", "installation-token")
+
+    assert state_fingerprint._github_context() == ("owner/repo", "owner-pat")
 
 
 def test_github_context_prefers_gh_token_over_github_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """GH_TOKEN takes precedence when both are set -- pins the `or` order in
-    `os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")`.
-    """
+    """GH_TOKEN takes precedence over GITHUB_TOKEN when PAT fallbacks are unset."""
+    _clear_github_token_env(monkeypatch)
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("GH_TOKEN", "gh-token-value")
     monkeypatch.setenv("GITHUB_TOKEN", "github-token-value")
@@ -407,8 +421,8 @@ def test_github_context_prefers_gh_token_over_github_token(
 
 
 def test_github_context_falls_back_to_github_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_github_token_env(monkeypatch)
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
-    monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.setenv("GITHUB_TOKEN", "fallback-token")
 
     assert state_fingerprint._github_context() == ("owner/repo", "fallback-token")
