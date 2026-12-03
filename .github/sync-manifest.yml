@@ -431,6 +431,39 @@ scripts:
 
   - source: .github/scripts/agents-guard.js
     description: "Health 45 agents guard logic used by the workflow protections"
+    skip_repos:
+      - repo: stranske/Counter_Risk
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Deliverable-Render
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Doc-Lineage
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Fine-Art-Archive
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Inv-Man-Intake
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Manager-Database
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Manager-Mosaic
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Orchestrator
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Pension-Data
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Portable-Alpha-Extension-Model
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Ready
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Template
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Travel-Plan-Permission
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/Trend_Model_Project
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/learning-management-system
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
+      - repo: stranske/trip-planner
+        reason: "Workflows#5665 source-only Health 45 trial; defer agents-guard.js rollout until a separate receiver decision."
 
   - source: .github/scripts/coverage-normalize.js
     description: "Normalizes coverage data across different report formats"

@@ -1142,3 +1142,19 @@ new AsyncFunction('github', 'context', 'core', input.script)(github, context, co
         assert record["writes"] == []
         assert record["failures"]
         assert "stale input rejected" in record["failures"][0]
+
+
+def test_agents_guard_script_trial_defers_all_consumer_sync() -> None:
+    """Source-only #5665 trial must not deliver agents-guard.js via source-delta sync."""
+    from scripts.list_registered_consumer_repos import extract_repos
+    from scripts.sync_manifest_compiler import compile_manifest
+
+    registered = set(
+        extract_repos(ROOT / ".github/workflows/maint-68-sync-consumer-repos.yml")
+    )
+    compiled = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
+    entry = next(
+        item for item in compiled.all_entries() if item.source == ".github/scripts/agents-guard.js"
+    )
+    skip = {rule.repo for rule in entry.skip_repos}
+    assert skip == registered
