@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from scripts import interop_status as is_
+
+ROOT = Path(__file__).resolve().parents[2]
+
+MOSAIC_JOINS = {
+    "joins": [
+        {
+            "id": "J1",
+            "stage": "fixtures",
+            "upstream": "stranske/Doc-Lineage",
+            "test": (
+                "tests/test_join_reference_runs.py::"
+                "test_reference_runs_give_one_group_and_one_discrepancy"
+            ),
+        },
+        {
+            "id": "J2",
+            "stage": "fixtures",
+            "upstream": "stranske/Inv-Man-Intake",
+            "test": (
+                "tests/test_join_reference_runs.py::"
+                "test_reference_runs_give_one_group_and_one_discrepancy"
+            ),
+        },
+    ]
+}
+
+RENDER_JOINS = {
+    "joins": [
+        {
+            "id": "J3",
+            "stage": "fixtures",
+            "upstream": "stranske/Manager-Mosaic",
+            "test": (
+                "tests/store/test_join_mosaic_output.py::"
+                "test_committed_store_renders_a_link_to_each_source_page"
+            ),
+        }
+    ]
+}
+
+READERS = ["stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
+
+
+def _write_readers_config(tmp_path: Path, readers: list[str]) -> Path:
+    path = tmp_path / "interop_readers.json"
+    path.write_text(
+        json.dumps({"schema_version": "interop-readers/v1", "readers": readers}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _patch_happy_path(monkeypatch: pytest.MonkeyPatch, states: dict[str, str] | None = None) -> None:
+    states = states or {"stranske/Manager-Mosaic": "SUCCESS", "stranske/Deliverable-Render": "SUCCESS"}
+
+    def fake_read_joins(repo: str) -> dict[str, Any] | None:
+        if repo == "stranske/Manager-Mosaic":
+            return MOSAIC_JOINS
+        if repo == "stranske/Deliverable-Render":
+            return RENDER_JOINS
+        return None
+
+    def fake_path_exists(repo: str, path: str) -> bool:
+        return True
+
+    def fake_main_state(repo: str) -> str:
+        return states.get(repo, "SUCCESS")
+
+    monkeypatch.setattr(is_, "read_joins", fake_read_joins)
+    monkeypatch.setattr(is_, "path_exists", fake_path_exists)
+    monkeypatch.setattr(is_, "main_state", fake_main_state)
+
+
+def test_counts_reference_run_joins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_readers_config(tmp_path, READERS)
+    _patch_happy_path(monkeypatch)
+
+    rc = is_.main(["--text", "--readers-config", str(config)])
+    out = capsys.readouterr().out
+    first_line = out.splitlines()[0]
+
+    assert first_line == "joins passing on real documents 0 / 0; on reference runs 3 / 3"
+    assert rc == 0
+
+
+def test_red_main_counts_declared_not_passing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_readers_config(tmp_path, READERS)
+    _patch_happy_path(
+        monkeypatch,
+        states={"stranske/Manager-Mosaic": "SUCCESS", "stranske/Deliverable-Render": "FAILURE"},
+    )
+
+    rc = is_.main(["--text", "--readers-config", str(config)])
+    out = capsys.readouterr().out
+    first_line = out.splitlines()[0]
+
+    assert "on reference runs 2 / 3" in first_line
+    assert rc == 0
+
+
+def test_missing_test_file_is_not_passing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_readers_config(tmp_path, READERS)
+    _patch_happy_path(monkeypatch)
+
+    def fake_path_exists(repo: str, path: str) -> bool:
+        if path == "tests/store/test_join_mosaic_output.py":
+            return False
+        return True
+
+    monkeypatch.setattr(is_, "path_exists", fake_path_exists)
+
+    rc = is_.main(["--text", "--readers-config", str(config)])
+    out = capsys.readouterr().out
+    first_line = out.splitlines()[0]
+
+    assert "on reference runs 2 / 3" in first_line
+    assert rc == 0
+
+
+def test_unreadable_reader_is_not_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_readers_config(tmp_path, READERS)
+    _patch_happy_path(monkeypatch)
+
+    def fake_read_joins(repo: str) -> dict[str, Any] | None:
+        if repo == "stranske/Deliverable-Render":
+            raise is_.ReaderUnreadable(repo, "forced failure")
+        return MOSAIC_JOINS
+
+    monkeypatch.setattr(is_, "read_joins", fake_read_joins)
+
+    rc = is_.main(["--text", "--readers-config", str(config)])
+    out = capsys.readouterr().out
+    first_line = out.splitlines()[0]
+
+    assert first_line.endswith("; unreadable 1 (stranske/Deliverable-Render)")
+    assert any("UNREADABLE" in line for line in out.splitlines())
+
+    capsys.readouterr()
+    rc_json = is_.main(["--json", "--readers-config", str(config)])
+    report = json.loads(capsys.readouterr().out)
+    assert any(u["repo"] == "stranske/Deliverable-Render" for u in report["unreadable"])
+    assert rc == 2
+    assert rc_json == 2
+
+
+def test_absent_joins_file_declares_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_readers_config(tmp_path, READERS)
+    _patch_happy_path(monkeypatch)
+
+    def fake_read_joins(repo: str) -> dict[str, Any] | None:
+        if repo == "stranske/Workflows":
+            return None
+        if repo == "stranske/Manager-Mosaic":
+            return MOSAIC_JOINS
+        if repo == "stranske/Deliverable-Render":
+            return RENDER_JOINS
+        return None
+
+    readers = ["stranske/Workflows", "stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
+    config = _write_readers_config(tmp_path, readers)
+    monkeypatch.setattr(is_, "read_joins", fake_read_joins)
+
+    rc = is_.main(["--text", "--readers-config", str(config)])
+    out = capsys.readouterr().out
+
+    assert any(line == "stranske/Workflows  declares no joins" for line in out.splitlines())
+    assert rc == 0
+
+    rc_json = is_.main(["--json", "--readers-config", str(config)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["unreadable"] == []
+    assert rc_json == 0
+
+
+def test_real_documents_stage_counted_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_readers_config(tmp_path, ["stranske/Manager-Mosaic"])
+    _patch_happy_path(monkeypatch, states={"stranske/Manager-Mosaic": "SUCCESS"})
+
+    extra = {
+        "joins": MOSAIC_JOINS["joins"]
+        + [
+            {
+                "id": "J9",
+                "stage": "real_documents",
+                "upstream": "stranske/Doc-Lineage",
+                "test": "tests/test_real_doc_join.py::test_one",
+            }
+        ]
+    }
+
+    def fake_read_joins(repo: str) -> dict[str, Any] | None:
+        return extra
+
+    monkeypatch.setattr(is_, "read_joins", fake_read_joins)
+
+    rc = is_.main(["--text", "--readers-config", str(config)])
+    out = capsys.readouterr().out
+    first_line = out.splitlines()[0]
+
+    assert first_line.startswith("joins passing on real documents 1 / 1")
+    assert rc == 0
