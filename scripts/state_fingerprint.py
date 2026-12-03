@@ -114,14 +114,28 @@ def _extract_hash(value: str | None, workflow_name: str) -> str | None:
     return None
 
 
+_GITHUB_TOKEN_ENV_NAMES = (
+    "AGENTS_AUTOMATION_PAT",
+    "ACTIONS_BOT_PAT",
+    "SERVICE_BOT_PAT",
+    "OWNER_PR_PAT",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+)
+
+
 def _github_context() -> tuple[str, str]:
     repo = os.environ.get("GITHUB_REPOSITORY")
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not repo:
         raise RuntimeError("GITHUB_REPOSITORY is required for GitHub storage")
-    if not token:
-        raise RuntimeError("GH_TOKEN or GITHUB_TOKEN is required for GitHub storage")
-    return repo, token
+    for name in _GITHUB_TOKEN_ENV_NAMES:
+        token = (os.environ.get(name) or "").strip()
+        if token:
+            return repo, token
+    raise RuntimeError(
+        "A GitHub API token is required for GitHub storage "
+        f"({', '.join(_GITHUB_TOKEN_ENV_NAMES)})"
+    )
 
 
 class GitHubApi:
