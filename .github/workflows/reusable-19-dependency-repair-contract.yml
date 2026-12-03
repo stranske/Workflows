@@ -2,6 +2,13 @@ name: Reusable 19 Dependency Repair Contract
 
 on:
   workflow_call:
+    inputs:
+      pr_number:
+        type: string
+        default: ''
+      expected_head:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -14,6 +21,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Resolve selected source pull request
+        if: inputs.pr_number == '' && inputs.expected_head == ''
         id: source
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
@@ -33,6 +41,7 @@ jobs:
             core.setOutput('source_pr', String(sourcePr));
 
       - name: Checkout pull request repository without executing it
+        if: inputs.pr_number == '' && inputs.expected_head == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -63,6 +72,7 @@ jobs:
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
             .github/scripts/token_load_balancer.js
+            .github/scripts/dependency-repair-pr-route.js
           sparse-checkout-cone-mode: false
           path: contract-source
           persist-credentials: false
@@ -84,12 +94,14 @@ jobs:
         working-directory: subject
         env:
           SOURCE_PR: ${{ steps.source.outputs.source_pr }}
+        if: inputs.pr_number == '' && inputs.expected_head == ''
         run: |
           set -euo pipefail
           git fetch --no-tags origin \
             "+refs/pull/${SOURCE_PR}/head:refs/remotes/pull/${SOURCE_PR}"
 
       - name: Validate dependency repair provenance
+        if: inputs.pr_number == '' && inputs.expected_head == ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
@@ -118,3 +130,16 @@ jobs:
               withRetry: retry.withRetry,
               paginateWithRetry: retry.paginateWithRetry,
             });
+
+      - name: Evaluate exact PR head from trusted default-branch code
+        if: inputs.pr_number != '' || inputs.expected_head != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        with:
+          script: |
+            const { runExactDependencyContract } = require(
+              './contract-source/.github/scripts/dependency-repair-pr-route.js'
+            );
+            await runExactDependencyContract({ context, github, core });
