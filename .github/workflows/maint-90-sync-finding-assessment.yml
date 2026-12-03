@@ -25,6 +25,10 @@ concurrency:
   group: maint-90-sync-finding-assessment
   cancel-in-progress: false
 
+# The assessment chooses a test command that both regression trees must execute.
+env:
+  MAINT90_NODE_VERSION: "24"
+
 jobs:
   discover:
     runs-on: ubuntu-latest
@@ -84,6 +88,10 @@ jobs:
           path: case/workflows
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ env.MAINT90_NODE_VERSION }}
+          package-manager-cache: false
       - name: Write the assessment prompt
         env:
           ITEM_JSON: ${{ toJSON(matrix.item) }}
@@ -193,7 +201,8 @@ jobs:
           python-version: "3.14"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: "22"
+          node-version: ${{ env.MAINT90_NODE_VERSION }}
+          package-manager-cache: false
       - name: Create the unprivileged test users
         # The runner prepares both trees with trusted git as the runner user,
         # then hands each copy to its own user (fixed, reverted), which runs
