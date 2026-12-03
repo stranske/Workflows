@@ -109,7 +109,7 @@ def _write_stateful_gh(bin_dir: Path, state_path: Path) -> Path:
     log = bin_dir / "gh-calls.txt"
     helper = bin_dir / "gh_stub_state.py"
     helper.write_text(
-        '''
+        """
 import json
 import sys
 from pathlib import Path
@@ -261,7 +261,7 @@ if argv[:2] == ["pr", "merge"]:
 
 print("unhandled gh stub call", argv, file=sys.stderr)
 raise SystemExit(1)
-''',
+""",
         encoding="utf-8",
     )
     gh = bin_dir / "gh"
@@ -374,7 +374,9 @@ def _run_step(
         _write_git_stub(bin_dir)
         _write_fake_gh(bin_dir)
         if gh_state is not None:
-            (bin_dir / "gh-state.json").write_text(json.dumps(gh_state, indent=2) + "\n", encoding="utf-8")
+            (bin_dir / "gh-state.json").write_text(
+                json.dumps(gh_state, indent=2) + "\n", encoding="utf-8"
+            )
 
         fixtures = tmp_path / "tests/fixtures/upstream"
         fixtures.mkdir(parents=True, exist_ok=True)
@@ -414,7 +416,9 @@ def _run_step(
 
     if not setup and gh_state is not None:
         bin_dir = tmp_path / "bin"
-        (bin_dir / "gh-state.json").write_text(json.dumps(gh_state, indent=2) + "\n", encoding="utf-8")
+        (bin_dir / "gh-state.json").write_text(
+            json.dumps(gh_state, indent=2) + "\n", encoding="utf-8"
+        )
 
     return subprocess.run(
         ["bash", "-c", script],
