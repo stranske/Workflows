@@ -92,8 +92,13 @@ def test_maint68_receipt_preview_never_enters_delivery_jobs():
     workflow = yaml.load(source, Loader=yaml.BaseLoader)
     jobs = workflow["jobs"]
     title = workflow["run-name"]
-    assert title.startswith("${{ inputs.native_scope_run_id && 'Maint 68 native receipt preview' || ")
-    assert "format('Maint 68 {0} {1}', inputs.phase || 'canary', inputs.delivery_scope || 'auto')" in title
+    assert title.startswith(
+        "${{ inputs.native_scope_run_id && 'Maint 68 native receipt preview' || "
+    )
+    assert (
+        "format('Maint 68 {0} {1}', inputs.phase || 'canary', inputs.delivery_scope || 'auto')"
+        in title
+    )
     assert title.count("${{ !inputs.native_scope_run_id && ") == 5
     assert "(!inputs.native_scope_run_id && format('source=" in title
     receipt = jobs["verify-scope-receipt"]
