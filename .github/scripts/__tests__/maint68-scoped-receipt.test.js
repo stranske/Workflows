@@ -82,6 +82,94 @@ test('retained no-authorization plus skipped native consumer jobs is confirmed n
   assert.equal(result.plan_scope, 'source-delta');
 });
 
+function json(value) {
+  return JSON.stringify(value, (_, item) => item && !Array.isArray(item) && typeof item === 'object'
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item, 2)
+    .replace(/[^\x00-\x7e]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`) + '\n';
+}
+
+function rehash(plan) {
+  delete plan.plan_id;
+  const stable = JSON.stringify(JSON.parse(json(plan))).replace(/[^\x00-\x7e]/g,
+    character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  plan.plan_id = `sha256:${sha('consumer-sync-plan\0' + stable)}`;
+}
+
+function noImpactFixture() {
+  const f = fixture({ started: false });
+  const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'config/consumer_sync_canaries.json')));
+  const canaries = config.canaries.map(row => row.repo);
+  const registry = workflow.toString().match(/^  REGISTERED_CONSUMER_REPOS: \|\n((?:    [^\n]+\n)+)/m)[1]
+    .trim().split('\n').map(repo => repo.trim());
+  const receiver = 'stranske/learning-management-system';
+  const plan = JSON.parse(f.files['manifest.json']);
+  const full = JSON.parse(f.files['manifest.full.json']);
+  const scope = JSON.parse(f.files['sync-plan-scope.json']);
+  const phase = JSON.parse(f.files['sync-phase-selection.json']);
+  const entry = plan.entries[0];
+  entry.include_repos = [receiver];
+  full.entries[full.entries.findIndex(row => row.target === entry.target)] = entry;
+  rehash(full); rehash(plan);
+  Object.assign(scope, { plan_id: plan.plan_id, full_plan_id: full.plan_id });
+  Object.assign(phase, {
+    canaries: config.canaries, selected_repos: canaries, matrix: { repo: canaries },
+    plan_id: plan.plan_id, promotion_allowed: false,
+    prospective_diffs: registry.map(repo => ({ repo, desired_hash: plan.plan_id,
+      canary: canaries.includes(repo), affected_paths: repo === receiver ? [entry.target] : [] })),
+  });
+  f.args.candidates = canaries;
+  f.run.display_title = f.run.display_title.replace('candidates=owner/a,owner/b', 'candidates=*');
+  f.jobs[0].steps.push({ name: 'Build phase-gated repo matrix', conclusion: 'success' });
+  const continuation = { id: 73, run_id: 70, head_sha: f.run.head_sha,
+    name: 'Start generated delivery reconciliation', status: 'completed', conclusion: 'skipped' };
+  f.jobs.push(continuation);
+  const configBytes = Buffer.from(JSON.stringify(config));
+  const native = f.github.rest.repos.getContent;
+  f.github.rest.repos.getContent = async args => args.path.endsWith('consumer_sync_canaries.json')
+    ? { data: { encoding: 'base64', content: configBytes.toString('base64'),
+      sha: createHash('sha1').update(`blob ${configBytes.length}\0`).update(configBytes).digest('hex') } }
+    : native(args);
+  function rebuild() {
+    for (const [name, value] of Object.entries({ 'manifest.json': plan, 'manifest.full.json': full,
+      'sync-plan-scope.json': scope, 'sync-phase-selection.json': phase })) f.files[name] = json(value);
+    f.rebuild();
+  }
+  rebuild();
+  return { ...f, phase, plan, scope, continuation, rebuild };
+}
+
+test('native no-impact proof binds a complete one-receiver projection to the original skipped attempt', async () => {
+  const result = await noImpactFixture().read();
+  assert.equal(result.state, 'not_started', result.reason);
+  assert.equal(result.proof.no_impact_canary_projection.receiver, 'stranske/learning-management-system');
+  assert.equal(result.proof.no_impact_canary_projection.canaries.length, 3);
+});
+
+for (const [name, change] of [
+  ['missing registered projection', f => { f.phase.prospective_diffs.pop(); }],
+  ['a canary has payload', f => { f.phase.prospective_diffs.find(row => row.canary).affected_paths.push('unexpected'); }],
+  ['a declared removal', f => {
+    f.plan.removals.push({ target: 'old.js' });
+    rehash(f.plan);
+    Object.assign(f.scope, { plan_id: f.plan.plan_id, selected_removal_count: 1,
+      selected_targets: [...f.scope.selected_targets, 'old.js'].sort() });
+    f.phase.plan_id = f.plan.plan_id;
+  }],
+  ['missing continuation history', f => { f.jobs.pop(); }],
+  ['live continuation', f => { f.continuation.conclusion = 'success'; }],
+  ['a rerun', f => { f.run.run_attempt = 2; }],
+  ['stale attempt readback', f => {
+    let reads = 0;
+    f.github.rest.actions.getWorkflowRun = async () => ({ data: { ...f.run, updated_at: String(++reads) } });
+  }],
+]) test(`no-impact evidence is withheld for ${name}`, async () => {
+  const f = noImpactFixture();
+  change(f);
+  f.rebuild();
+  const result = await f.read();
+  assert.ok(!result.proof?.no_impact_canary_projection);
+});
+
 function singleCanaryFixture() {
   const f = fixture();
   f.run.display_title = f.run.display_title.replace('candidates=owner/a,owner/b', 'candidates=owner/a');

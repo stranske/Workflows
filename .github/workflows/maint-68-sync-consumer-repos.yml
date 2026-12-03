@@ -73,6 +73,10 @@ on:
         description: 'Optional immutable compiled plan ID constraint for scoped recovery'
         type: string
         required: false
+      native_scope_run_id:
+        description: 'Preview only: independently read a retained no-impact canary receipt'
+        type: string
+        required: false
       refresh_key:
         description: 'Maint 71 observed consumer base/head refresh identity'
         type: string
@@ -112,15 +116,82 @@ env:
 # pending holder and may replace it with a newer arrival; durable reconciliation
 # must replay displaced work from its immutable inputs.
 concurrency:
-  group: consumer-sync-stable-pr-writers-${{ github.repository }}
+  # The receipt-only preview has no writer jobs and must not displace a
+  # queued delivery. All ordinary modes retain the exact shared group.
+  group: ${{ inputs.native_scope_run_id && format('consumer-sync-receipt-{0}', github.run_id) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
   cancel-in-progress: false
 
 jobs:
+  verify-scope-receipt:
+    name: Read native no-impact canary receipt
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.native_scope_run_id != '' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            config/consumer_sync_canaries.json
+      - name: Verify native run, selected plan and skipped writes
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          RECEIPT_RUN_ID: ${{ inputs.native_scope_run_id }}
+          EXPECTED_PLAN_ID: ${{ inputs.expected_plan_id }}
+          REQUESTED_PHASE: ${{ inputs.phase }}
+        with:
+          script: |
+            const run_id = Number(process.env.RECEIPT_RUN_ID);
+            if (process.env.REQUESTED_PHASE !== 'preview'
+              || !/^[1-9][0-9]*$/.test(process.env.RECEIPT_RUN_ID)
+              || !Number.isSafeInteger(run_id)
+              || !/^sha256:[a-f0-9]{64}$/.test(process.env.EXPECTED_PLAN_ID)) {
+              throw new Error('Receipt-only preview requires an exact run ID and plan ID.');
+            }
+            const { writeFileSync } = require('node:fs');
+            const { readScopedCanaryReceipt } = require('./.github/scripts/consumer_sync/maint68_scoped_receipt');
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry');
+            const { canaries } = require('./config/consumer_sync_canaries.json');
+            const { withRetry } = await createTokenAwareRetry({
+              github, core, env: {}, tokenRegistry: { isInitialized: () => false },
+              task: 'maint68-scoped-receipt-preview',
+            });
+            const { data: run } = await withRetry(client => client.rest.actions.getWorkflowRun({
+              ...context.repo, run_id, request: { timeout: 15000, retries: 0 },
+            }));
+            const { plan, ...receipt } = await readScopedCanaryReceipt({
+              withRetry, context, run, candidates: canaries.map(row => row.repo),
+              defaultBranch: context.payload.repository.default_branch,
+            });
+            if (receipt.state !== 'not_started'
+              || receipt.plan_id !== process.env.EXPECTED_PLAN_ID
+              || !receipt.proof?.no_impact_canary_projection) {
+              throw new Error('Native no-impact canary receipt unavailable for this exact plan.');
+            }
+            const json = JSON.stringify(receipt, null, 2);
+            writeFileSync('native-no-impact-canary-receipt.json', json + '\n');
+            await core.summary.addCodeBlock(json, 'json').write();
+      - name: Upload native no-impact canary receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-no-impact-canary-receipt
+          path: native-no-impact-canary-receipt.json
+          if-no-files-found: error
+          retention-days: 1
+
   # ============================================================================
   # PREPARE: Load manifest and build repo matrix
   # ============================================================================
   prepare:
     name: Prepare sync from manifest
+    if: inputs.native_scope_run_id == ''
     runs-on: ubuntu-latest
     outputs:
       refresh_allowed: ${{ steps.refresh.outputs.allowed }}
@@ -506,6 +577,7 @@ jobs:
   validate:
     name: Validate sync files
     needs: prepare
+    if: inputs.native_scope_run_id == ''
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -592,7 +664,7 @@ jobs:
   sync:
     name: Sync ${{ matrix.repo }}
     needs: [prepare, validate]
-    if: needs.prepare.outputs.phase != 'preview' && needs.prepare.outputs.has_plan_items == 'true' && needs.prepare.outputs.refresh_allowed != 'false'
+    if: inputs.native_scope_run_id == '' && needs.prepare.outputs.phase != 'preview' && needs.prepare.outputs.has_plan_items == 'true' && needs.prepare.outputs.refresh_allowed != 'false'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1946,7 +2018,7 @@ jobs:
     name: Generate summary
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
-    if: always()
+    if: always() && inputs.native_scope_run_id == ''
     permissions:
       actions: read
       checks: write
@@ -2112,6 +2184,7 @@ jobs:
     if: >-
       ${{
         always() &&
+        inputs.native_scope_run_id == '' &&
         needs.prepare.result == 'success' &&
         needs.sync.result == 'success' &&
         needs.prepare.outputs.has_plan_items == 'true' &&
@@ -2351,7 +2424,7 @@ jobs:
       issues: write
     # A refused dispatch input (needs.prepare.outputs.input_refusal) is
     # reported by report-refusal below and never opens or comments on the alert.
-    if: failure() && needs.prepare.outputs.input_refusal == ''
+    if: failure() && inputs.native_scope_run_id == '' && needs.prepare.outputs.input_refusal == ''
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -2485,7 +2558,7 @@ jobs:
     name: Report refused dispatch input
     needs: [prepare]
     runs-on: ubuntu-latest
-    if: failure() && needs.prepare.outputs.input_refusal != ''
+    if: failure() && inputs.native_scope_run_id == '' && needs.prepare.outputs.input_refusal != ''
     steps:
       - name: Report refusal
         env:
@@ -2518,7 +2591,7 @@ jobs:
     # it did not retry the failed operation. Dry runs and previews prove
     # nothing about delivery and never close the alert.
     if: >-
-      ${{ !cancelled() && needs.prepare.result == 'success'
+      ${{ inputs.native_scope_run_id == '' && !cancelled() && needs.prepare.result == 'success'
       && needs.validate.result != 'failure' && needs.validate.result != 'cancelled'
       && (needs.sync.result == 'success'
           || (needs.sync.result == 'skipped' && needs.prepare.outputs.has_plan_items != 'true'))

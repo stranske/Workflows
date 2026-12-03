@@ -10,6 +10,8 @@ const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
 const AUTHORIZE = 'Authorize canary payload mutation';
 const SELECT = 'Build phase-gated repo matrix';
+const CONTINUE = 'Start generated delivery reconciliation';
+const CANARIES = 'config/consumer_sync_canaries.json';
 const MAX_BYTES = 4 * 1024 * 1024;
 // Controllers inject withRetry from createTokenAwareRetry using their existing
 // authenticated client. Bound outer retries as well as each native request.
@@ -58,6 +60,41 @@ function repositories(rows) {
     && new Set(rows).size === rows.length, 'invalid_native_phase_repositories');
   return [...rows].sort();
 }
+function singleReceiverEntry(plan, full, scope) {
+  if (scope.mode !== 'source-delta' || plan.entries.length !== 1 || plan.removals.length) return null;
+  const [entry] = plan.entries;
+  if (entry.delivery !== 'copy' || entry.is_directory !== false || entry.prune
+    || entry.sync_mode !== null || entry.include_repos?.length !== 1
+    || !Array.isArray(entry.skip_repos) || entry.skip_repos.length
+    || !Array.isArray(entry.requires) || entry.requires.length
+    || !full.entries.some(row => canonical(row) === canonical(entry))) return null;
+  return entry;
+}
+
+function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, configured }) {
+  const registryBlock = workflow.match(/^  REGISTERED_CONSUMER_REPOS: \|\n((?:    [^\n]+\n)+)/m);
+  need(registryBlock, 'native_no_impact_registry_unreadable');
+  const registry = repositories(registryBlock[1].trim().split('\n').map(repo => repo.trim()));
+  const canaries = repositories(config?.canaries?.map(row => row.repo));
+  const [receiver] = repositories(entry.include_repos);
+  need(canonical(canaries) === canonical(configured) && canaries.every(repo => registry.includes(repo))
+    && registry.includes(receiver) && !canaries.includes(receiver),
+  'native_no_impact_registry_mismatch');
+  need(phase.version === 1 && phase.promotion_allowed === false
+    && canonical(repositories(phase.canaries?.map(row => row.repo))) === canonical(canaries)
+    && canonical(repositories(phase.matrix?.repo)) === canonical(canaries),
+  'native_no_impact_matrix_mismatch');
+  const rows = phase.prospective_diffs;
+  need(Array.isArray(rows) && canonical(repositories(rows.map(row => row.repo))) === canonical(registry)
+    && rows.every(row => row.desired_hash === plan.plan_id && row.canary === canaries.includes(row.repo)
+      && canonical(row.affected_paths) === canonical(row.repo === receiver ? [entry.target] : [])),
+  'native_no_impact_projection_mismatch');
+
+  // This is evidence of an empty historical canary projection and a run that
+  // did not start. It is neither required-check evidence nor writer authority.
+  return { receiver, target: entry.target, canaries, registered_consumer_count: registry.length };
+}
+
 // Whole reviewed producer versions, including source consumption after the
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
@@ -110,6 +147,8 @@ const SOURCE_WORKFLOWS = new Set([
   // v3.4.0 (f418cff) and actions/download-artifact updated to v8 (9000827). Source resolution,
   // checkout, validation, authorization, and plan publication are unchanged.
   '0621027a837d44cae27958832f75539e589b1f96910a4c1c5281d28a87a10f2b',
+  // Receipt-only preview excludes writer jobs and leaves the delivery path unchanged.
+  '1f177bb069ea0dcfe5a51c8fa60aaa5f3b579f94fe2353b05daa4d23235e17d1',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates }) {
@@ -150,10 +189,11 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
       'native_scope_prepare_mismatch');
     const prepare = prepares[0];
     const step = name => { const found = (prepare.steps || []).filter(row => row.name === name); need(found.length === 1, 'native_scope_step_ambiguous'); return found[0]; };
-    const readSourceFile = async filePath => {
-      proof.last_read = filePath === WORKFLOW ? 'repos.getContent.workflow' : 'repos.getContent.report';
+    const readSourceFile = async (filePath, ref = actual.head_sha) => {
+      proof.last_read = filePath === WORKFLOW ? 'repos.getContent.workflow'
+        : filePath === CANARIES ? 'repos.getContent.canaries' : 'repos.getContent.report';
       const response = await withRetry(client => client.rest.repos.getContent({ ...location, path: filePath,
-        ref: actual.head_sha, request: { timeout: 15000, retries: 0 } }), READ_RETRY);
+        ref, request: { timeout: 15000, retries: 0 } }), READ_RETRY);
       const file = response.data;
       need(file?.encoding === 'base64' && typeof file.content === 'string', 'native_scope_workflow_source_unreadable');
       const bytes = Buffer.from(file.content, 'base64');
@@ -275,6 +315,27 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
       if (auth.conclusion === 'success' && consumers.length === expected.length
         && expected.every(repo => consumers.filter(job => job.name === `Sync ${repo}` && job.run_id === actual.id
           && job.head_sha === actual.head_sha && job.status === 'completed' && job.conclusion === 'success').length === 1)) state = 'completed';
+    }
+    const entry = singleReceiverEntry(plan, full, scope);
+    if (entry && state === 'not_started' && proof.source_identity_bound === true && match[3] === '*') {
+      try {
+        const continuation = jobs.filter(job => job.name === CONTINUE);
+        need(continuation.length === 1 && continuation[0].run_id === actual.id
+          && continuation[0].head_sha === actual.head_sha && continuation[0].status === 'completed'
+          && continuation[0].conclusion === 'skipped' && step(SELECT).conclusion === 'success',
+        'native_no_impact_jobs_unverified');
+        const config = await readSourceFile(CANARIES, scope.source_commit);
+        const projection = proveEmptyCanaryProjection({
+          workflow: workflow.bytes.toString('utf8'), config: JSON.parse(config.bytes),
+          phase, plan, entry, configured,
+        });
+        const final = await read('getWorkflowRun', { run_id: actual.id });
+        need(final.id === actual.id && final.run_attempt === actual.run_attempt
+          && final.head_sha === actual.head_sha && final.status === actual.status
+          && final.conclusion === actual.conclusion && final.updated_at === actual.updated_at,
+        'native_no_impact_attempt_changed');
+        proof.no_impact_canary_projection = { ...projection, canary_config_blob_sha: config.blob };
+      } catch (_) { /* Never turn missing no-impact evidence into promotion authority. */ }
     }
     return { state, ...(state === 'unknown' ? { reason: 'native_scope_effect_disposition_unknown' } : {}),
       plan_id: plan.plan_id, plan_scope: scope.mode, scope_base_sha: scope.base_sha,

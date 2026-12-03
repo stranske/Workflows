@@ -268,9 +268,13 @@ function refreshReceiptDiagnostic(run, receipt = {}, reason = receipt.reason) {
     scope_base_sha: receipt.scope_base_sha, workflow_blob_sha: receipt.proof?.workflow_blob_sha })) {
     if (typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)) result[key] = value;
   }
+  if (result.state === 'not_started' && receipt.proof?.no_impact_canary_projection) {
+    result.no_impact_canary_projection = receipt.proof.no_impact_canary_projection;
+  }
   const operations = ['actions.getWorkflowRunAttempt', 'actions.listJobsForWorkflowRunAttempt',
     'actions.listWorkflowRunArtifacts', 'actions.getArtifact', 'actions.downloadArtifact',
-    'actions.getWorkflowRun', 'repos.getContent.workflow', 'repos.getContent.report'];
+    'actions.getWorkflowRun', 'repos.getContent.workflow', 'repos.getContent.report',
+    'repos.getContent.canaries'];
   if (operations.includes(receipt.proof?.last_read)) result.last_read = receipt.proof.last_read;
   if (Number.isSafeInteger(receipt.proof?.http_status) && receipt.proof.http_status >= 100
     && receipt.proof.http_status <= 599) result.http_status = receipt.proof.http_status;
