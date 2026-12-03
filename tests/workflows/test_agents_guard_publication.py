@@ -55,6 +55,25 @@ github.paginate=async(method,params)=>method===github.rest.actions.listWorkflowR
     return harness.replace("const AsyncFunction", fixture + "\nconst AsyncFunction")
 
 
+def legacy_condition(condition):
+    # The Workflows-only trusted wakeup has separate native job and checkout checks.
+    return condition.replace(
+        "(github.event_name == 'workflow_run' && needs.routing_preflight.result == 'success') || ",
+        "",
+    )
+
+
+def legacy_script(script):
+    first = script.find("const createGuardStatus")
+    if first < 0:
+        return script
+    last = script.index("const pullRequest = context.payload.pull_request;")
+    return (script[:first] + script[last:]).replace(
+        "(client) => createGuardStatus(client, {",
+        "(client) => client.rest.repos.createCommitStatus({",
+    )
+
+
 def test_guard_publisher_is_manifest_managed_and_template_aligned():
     manifest = yaml.safe_load((ROOT / ".github/sync-manifest.yml").read_text())
     entries = [
@@ -75,8 +94,12 @@ def test_guard_publisher_is_manifest_managed_and_template_aligned():
                 if s.get("name") == "Report agents guard commit status"
             )
         )
-    assert publishers[0]["env"] == publishers[1]["env"]
-    assert publishers[0]["with"] == publishers[1]["with"]
+    source_env = dict(publishers[0]["env"])
+    assert source_env.pop("ROUTING_EVIDENCE") == "${{ needs.routing_preflight.outputs.evidence }}"
+    assert source_env == publishers[1]["env"]
+    source_script = dict(publishers[0]["with"])
+    source_script["script"] = legacy_script(source_script["script"])
+    assert source_script == publishers[1]["with"]
 
 
 @pytest.mark.parametrize("template", [False, True])
@@ -90,7 +113,7 @@ def test_guard_publisher_skips_untrusted_fork_pull_request_events(template):
         if item.get("name") == "Report agents guard commit status"
     )
 
-    assert step["if"] == (
+    assert legacy_condition(step["if"]) == (
         "always() && (github.event_name == 'pull_request_target' || "
         "github.event.pull_request.head.repo.full_name == github.repository)"
     )
@@ -129,7 +152,7 @@ def test_fork_boundary_prevents_normal_and_corrective_read_only_writes(template,
     )
     # The comment is anchored to a later head whose condition already matches
     # the current source and template. Its two writes stay inside that step.
-    assert reviewed["condition"] == step["if"]
+    assert reviewed["condition"] == legacy_condition(step["if"])
     assert reviewed["script"].count("createCommitStatus") == 2
     assert (
         historical["token"]
@@ -318,13 +341,13 @@ def test_actual_head_publisher(
         for s in workflow["jobs"]["guard"]["steps"]
         if s.get("name") == "Report agents guard commit status"
     )
-    assert step["if"] == (
+    assert legacy_condition(step["if"]) == (
         "always() && (github.event_name == 'pull_request_target' || "
         "github.event.pull_request.head.repo.full_name == github.repository)"
     )
     assert step["with"]["github-token"] == "${{ github.token }}"
     script = step["with"]["script"]
-    assert "require(" not in script
+    assert "require(" not in legacy_script(script)
     harness = """
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 Object.assign(process.env, input.env);
@@ -954,7 +977,8 @@ new AsyncFunction('github','context','core',input.script)(github,context,core).t
 def test_missing_enabled_corrective_write_requires_fresh_bindings(template, drift, event):
     prefix = ROOT / "templates/consumer-repo" if template else ROOT
     workflow = yaml.safe_load((prefix / ".github/workflows/agents-guard.yml").read_text())
-    assert workflow["permissions"]["actions"] == "read"
+    guard = workflow["jobs"]["guard"]
+    assert guard.get("permissions", workflow["permissions"])["actions"] == "read"
     script = next(
         step["with"]["script"]
         for step in workflow["jobs"]["guard"]["steps"]
@@ -1004,3 +1028,103 @@ new AsyncFunction('github','context','core',input.script)(github,context,core).t
         assert record["writes"][0]["sha"] == "a" * 40
         assert record["writes"][0]["state"] == "failure"
         assert "guard-policy-sha256" not in record["writes"][0]["description"]
+
+
+def test_default_routing_wakeup_uses_the_existing_exact_head_publisher():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/agents-guard.yml").read_text())
+    assert workflow[True]["workflow_run"] == {
+        "workflows": ["Agents Keepalive Loop"],
+        "types": ["completed"],
+    }
+    preflight = workflow["jobs"]["routing_preflight"]
+    assert preflight["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "pull-requests": "read",
+    }
+    assert workflow["permissions"] == {}
+    assert workflow["jobs"]["guard"]["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "pull-requests": "write",
+        "statuses": "write",
+    }
+    assert workflow["jobs"]["guard"]["needs"] == "routing_preflight"
+    step = next(
+        step
+        for step in workflow["jobs"]["guard"]["steps"]
+        if step.get("name") == "Report agents guard commit status"
+    )
+    harness = r"""
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const evidence = { pr: 5304, head: 'a'.repeat(40), policyFingerprint: 'b'.repeat(64) };
+const expected = JSON.stringify(evidence);
+process.env.ROUTING_EVIDENCE = expected;
+process.env.TARGET_URL = 'https://github.com/stranske/Workflows/actions/runs/42';
+const context = { repo: { owner: 'stranske', repo: 'Workflows' }, eventName: 'workflow_run',
+  payload: { workflow_run: { head_sha: evidence.head } } };
+const createRecords = [];
+const messages = [];
+const github = {
+  paginate: async () => input.previous,
+  rest: { repos: { listCommitStatusesForRef() {},
+    createCommitStatus: async (params) => { createRecords.push(params); return { data: { id: 1234 } }; }
+  } }
+};
+const constants = { GUARD_CONTEXT: 'Health 45 Agents Guard / guard' };
+const modules = (name) => {
+  if (name.endsWith('agents-guard-readonly-eval.js')) return constants;
+  return { evaluateRoutingWakeup: async () => ({
+    evidence: input.stale ? { ...evidence, policyFingerprint: 'c'.repeat(64) } : evidence,
+    assessment: { eligible: input.eligible, blocked: false, state: 'success',
+      description: '[guard-pr:5304] Policy passed. [guard-policy-sha256:' + evidence.policyFingerprint + ']' },
+  }) };
+};
+const core = { info: (message) => messages.push(message), setFailed: (message) => { throw Error(message); } };
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+(async () => {
+  let error = null;
+  try {
+    await new AsyncFunction('github', 'context', 'core', 'require', input.script)(github, context, core, modules);
+  } catch (e) {
+    error = e.message;
+  }
+  process.stdout.write(JSON.stringify({ createRecords, messages, error }));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    context = "Health 45 Agents Guard / guard"
+    for eligible, stale, previous, outcome in (
+        (True, False, [], "success"),
+        (True, True, [], None),
+        (False, False, [], None),
+        (False, False, [{"context": context, "state": "success", "description": "old"}], "failure"),
+    ):
+        result = subprocess.run(
+            ["node", "-e", harness],
+            input=json.dumps(
+                {
+                    "script": step["with"]["script"],
+                    "eligible": eligible,
+                    "stale": stale,
+                    "previous": previous,
+                }
+            ),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        evidence = json.loads(result.stdout)
+        if outcome is None:
+            assert evidence["createRecords"] == []
+            assert bool(evidence["error"]) is stale
+        else:
+            assert evidence["error"] is None
+            assert len(evidence["createRecords"]) == 1
+            record = evidence["createRecords"][0]
+            assert (record["state"], record["context"], record["sha"]) == (
+                outcome,
+                context,
+                "a" * 40,
+            )
+            receipt = json.loads(evidence["messages"][0].split("=", 1)[1])
+            assert receipt["statusId"] == 1234
