@@ -822,3 +822,150 @@ def test_agents_policy_pointer_and_links_resolve():
         assert target_path == authoritative_policy.resolve()
         if fragment:
             assert fragment in _heading_slugs(policy_text)
+
+
+def _run_attribution_eval(payload, guard_path=".github/scripts/agents-guard.js"):
+    script = """
+const fs = require('fs');
+const path = require('path');
+const input = JSON.parse(fs.readFileSync(0, 'utf-8'));
+const { evaluatePullRequestAttribution } = require(path.resolve(process.cwd(), process.argv[1]));
+try {
+  const result = evaluatePullRequestAttribution(input);
+  process.stdout.write(JSON.stringify({ ok: true, result }));
+} catch (error) {
+  process.stdout.write(JSON.stringify({ ok: false, message: error.message }));
+}
+"""
+    completed = subprocess.run(
+        ["node", "-e", script, guard_path],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        cwd=REPO_ROOT,
+        check=True,
+    )
+    return json.loads(completed.stdout)
+
+
+@skip_if_no_node
+@pytest.mark.parametrize(
+    "guard_path",
+    [
+        ".github/scripts/agents-guard.js",
+        "templates/consumer-repo/.github/scripts/agents-guard.js",
+    ],
+    ids=["source", "consumer-template"],
+)
+def test_same_head_routing_label_attribution_and_controls(guard_path):
+    registry_text = (REPO_ROOT / ".github/agents/registry.yml").read_text(encoding="utf-8")
+    head_sha = "92590e3ea1d01c48c24b4f79cd2bf62304db44fe"
+    base_sha = "3124550aefb1e4bcefc0c9df03c5c78cfd8ba697"
+    pr = {
+        "number": 5664,
+        "state": "open",
+        "changed_files": 1,
+        "user": {"login": "stranske"},
+        "author_association": "OWNER",
+        "head": {
+            "sha": head_sha,
+            "repo": {"id": 1117447156, "full_name": "stranske/Workflows"},
+        },
+        "base": {
+            "ref": "main",
+            "sha": base_sha,
+            "repo": {"id": 1117447156, "full_name": "stranske/Workflows", "default_branch": "main"},
+        },
+    }
+
+    # Same-head routing-label change produces exact policy receipt.
+    positive = _run_attribution_eval(
+        {
+            "pr": pr,
+            "files": [{"filename": "docs/guide.md", "status": "modified"}],
+            "labels": [{"name": "agent:codex"}],
+            "reviews": [],
+            "codeownersContent": CODEOWNERS_SAMPLE,
+            "registryText": registry_text,
+            "expectedPrNumber": 5664,
+            "expectedHeadSha": head_sha,
+            "expectedBaseSha": base_sha,
+            "expectedRepository": "stranske/Workflows",
+            "actor": "stranske",
+            "requireActor": True,
+        },
+        guard_path=guard_path,
+    )
+    assert positive["ok"] is True
+    assert positive["result"]["eligible"] is True
+    assert positive["result"]["blocked"] is False
+    assert positive["result"]["state"] == "success"
+    assert "[guard-pr:5664]" in positive["result"]["description"]
+    assert (
+        "[guard-policy-sha256:c452d2e1354da626e39606d53f8d0a7ed810181ce30d59b21051fed08695779b]"
+        in positive["result"]["description"]
+    )
+
+    # Protected-file removal cannot produce a successful current verdict.
+    removed = _run_attribution_eval(
+        {
+            "pr": pr,
+            "files": [{"filename": ".github/workflows/agents-guard.yml", "status": "removed"}],
+            "labels": [{"name": "agent:codex"}],
+            "reviews": [{"user": {"login": "stranske"}, "state": "APPROVED"}],
+            "codeownersContent": CODEOWNERS_SAMPLE,
+            "registryText": registry_text,
+            "expectedHeadSha": head_sha,
+            "actor": "stranske",
+            "requireActor": True,
+        },
+        guard_path=guard_path,
+    )
+    assert removed["ok"] is True
+    assert removed["result"]["blocked"] is True
+    assert removed["result"]["state"] == "failure"
+    assert "guard-policy-sha256" not in removed["result"]["description"]
+
+    # Closed PR, superseded head, and stale label snapshot are rejected.
+    for mutation, expected_error in (
+        ({"pr": {**pr, "state": "closed"}}, "not open"),
+        ({"expectedHeadSha": "a" * 40}, "superseded"),
+        ({"expectedLabels": []}, "stale input"),
+        ({"files": []}, "incomplete"),
+    ):
+        rejected = _run_attribution_eval(
+            {
+                "pr": pr,
+                "files": [{"filename": "docs/guide.md", "status": "modified"}],
+                "labels": [{"name": "agent:codex"}],
+                "registryText": registry_text,
+                "expectedHeadSha": head_sha,
+                "actor": "stranske",
+                "requireActor": True,
+                **mutation,
+            },
+            guard_path=guard_path,
+        )
+        assert rejected["ok"] is False
+        assert expected_error in rejected["message"]
+
+    # Fork PR attribution stays distinguishable while evaluating cleanly.
+    fork_pr = {
+        **pr,
+        "head": {"sha": head_sha, "repo": {"id": 999, "full_name": "contributor/Workflows"}},
+    }
+    fork_result = _run_attribution_eval(
+        {
+            "pr": fork_pr,
+            "files": [{"filename": "docs/guide.md", "status": "modified"}],
+            "labels": [{"name": "agent:gemini"}],
+            "registryText": registry_text,
+            "expectedHeadSha": head_sha,
+            "actor": "stranske",
+            "requireActor": True,
+        },
+        guard_path=guard_path,
+    )
+    assert fork_result["ok"] is True
+    assert fork_result["result"]["attribution"]["sameRepository"] is False
+    assert fork_result["result"]["state"] == "success"

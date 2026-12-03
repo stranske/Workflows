@@ -1357,3 +1357,110 @@ def test_fork_registry_failure_invalidates_prior_success_after_binding_checks(mo
         blocked = _publish_scenario(**options, status_read_drift=drift)
         assert blocked["writes"] == []
         assert "error" in blocked
+
+
+def test_agents_guard_fork_status_readonly_dispatch_job_contract():
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    template_data = yaml.safe_load(TEMPLATE_WORKFLOW.read_text(encoding="utf-8"))
+    assert data == template_data
+    triggers = data.get("on", data.get(True, {}))
+    assert "workflow_run" in triggers
+    assert "workflow_dispatch" in triggers
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert inputs["pr_number"]["required"] is True
+    assert inputs["expected_head_sha"]["required"] is True
+    assert data["jobs"]["classify"]["if"] == "${{ github.event_name == 'workflow_run' }}"
+    readonly = data["jobs"]["evaluate_readonly"]
+    assert readonly["if"] == "${{ github.event_name == 'workflow_dispatch' }}"
+    assert readonly["permissions"] == {"contents": "read", "pull-requests": "read"}
+    checkout, evaluate = readonly["steps"]
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert checkout["with"]["persist-credentials"] is False
+    assert ".github/scripts/agents-guard.js" in checkout["with"]["sparse-checkout"]
+    assert evaluate["env"] == {
+        "PR_NUMBER": "${{ inputs.pr_number }}",
+        "EXPECTED_HEAD_SHA": "${{ inputs.expected_head_sha }}",
+    }
+    assert "${{" not in evaluate["with"]["script"]
+    assert "evaluatePullRequestFromGitHub" in evaluate["with"]["script"]
+
+
+def test_fork_same_head_routing_label_change_recovers_and_preserves_negative_controls():
+    empty_receipt = (
+        "[guard-pr:4] Trusted Agents Guard was ineligible; preserving any existing verdict "
+        "[guard-policy-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855]"
+    )
+    codex_receipt = (
+        "[guard-pr:4] Trusted Agents Guard completed successfully "
+        "[guard-policy-sha256:c452d2e1354da626e39606d53f8d0a7ed810181ce30d59b21051fed08695779b]"
+    )
+    prior_empty = [
+        {
+            "context": "Health 45 Agents Guard / guard",
+            "state": "success",
+            "description": empty_receipt,
+            "target_url": "https://example.test/runs/8",
+        }
+    ]
+    prior_codex = [
+        {
+            "context": "Health 45 Agents Guard / guard",
+            "state": "success",
+            "description": codex_receipt,
+            "target_url": "https://example.test/runs/9",
+        }
+    ]
+
+    # Fresh evaluated fork run on same head after adding agent:codex publishes current receipt.
+    recovered = _publish_scenario(
+        statuses=prior_empty,
+        labels=[{"name": "agent:codex"}],
+        evaluated_labels=[{"name": "agent:codex"}],
+    )
+    assert recovered["result"]["state"] == "success"
+    assert len(recovered["writes"]) == 1
+    assert recovered["writes"][0]["state"] == "success"
+    assert recovered["writes"][0]["description"].endswith(
+        "[guard-policy-sha256:c452d2e1354da626e39606d53f8d0a7ed810181ce30d59b21051fed08695779b]"
+    )
+
+    # Removing final routing label (ineligible no-op) invalidates old codex green status.
+    revoked = _publish_scenario(
+        statuses=prior_codex,
+        labels=[],
+        evaluate_status="completed",
+        evaluate_conclusion="skipped",
+    )
+    assert revoked["result"]["state"] == "failure"
+    assert [w["state"] for w in revoked["writes"]] == ["failure"]
+    assert "policy changed" in revoked["writes"][0]["description"]
+
+    # Control-surface edit cannot produce a successful current verdict.
+    protected = _publish_scenario(
+        statuses=prior_empty,
+        labels=[{"name": "agent:codex"}],
+        evaluated_labels=[{"name": "agent:codex"}],
+        files=[{"filename": ".github/workflows/agents-guard.yml", "status": "removed"}],
+    )
+    assert protected["result"]["state"] == "error"
+    assert [w["state"] for w in protected["writes"]] == ["error"]
+
+    # Superseded run on the same head invalidates stale green instead of blessing old run.
+    superseded_run = _publish_scenario(
+        statuses=prior_empty,
+        labels=[{"name": "agent:codex"}],
+        evaluated_labels=[{"name": "agent:codex"}],
+        status_read_drift="newer-run",
+    )
+    assert superseded_run["result"]["state"] == "failure"
+    assert [w["state"] for w in superseded_run["writes"]] == ["failure"]
+
+    # Superseded PR head aborts without writing to the new head.
+    superseded_head = _publish_scenario(
+        statuses=prior_empty,
+        labels=[{"name": "agent:codex"}],
+        evaluated_labels=[{"name": "agent:codex"}],
+        status_read_drift="pr-head",
+    )
+    assert "error" in superseded_head
+    assert superseded_head["writes"] == []

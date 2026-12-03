@@ -7,6 +7,16 @@ name: Agents Guard Fork Status Publisher
     workflows:
       - Health 45 Agents Guard
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Open pull request number for read-only default-branch Guard evaluation'
+        required: true
+        type: string
+      expected_head_sha:
+        description: 'Expected 40-character PR head commit SHA (fail closed if superseded)'
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -15,6 +25,7 @@ permissions:
 jobs:
   classify:
     name: classify canonical Agents Guard run
+    if: ${{ github.event_name == 'workflow_run' }}
     permissions:
       actions: read
     runs-on: ubuntu-latest
@@ -131,3 +142,64 @@ jobs:
           script: |
             const { publishGuardForkStatus } = require('./.github/scripts/agents-guard-fork-status-publication.js');
             await publishGuardForkStatus({ github, context, core });
+
+  evaluate_readonly:
+    name: evaluate PR Guard policy (read-only)
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted default-branch evaluator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/agents-guard.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
+          sparse-checkout-cone-mode: false
+
+      - name: Evaluate PR against authoritative GitHub records
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const { evaluatePullRequestFromGitHub } = require('./.github/scripts/agents-guard.js');
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const retry = await createTokenAwareRetry({
+              github,
+              core,
+              env: {},
+              task: 'agents-guard-readonly-evaluation',
+            });
+            const result = await evaluatePullRequestFromGitHub({
+              github: retry.github,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              prNumber: process.env.PR_NUMBER,
+              expectedHeadSha: process.env.EXPECTED_HEAD_SHA,
+              actor: context.actor,
+              requireActor: true,
+            });
+            core.info('AGENTS_GUARD_READONLY_EVALUATION=' + JSON.stringify({
+              schema: 'agents-guard-readonly-evaluation/v1',
+              read_only: result.readOnly,
+              attribution: result.attribution,
+              eligible: result.eligible,
+              blocked: result.blocked,
+              state: result.state,
+              description: result.description,
+              summary: result.evaluation.summary,
+              failure_reasons: result.evaluation.failureReasons,
+            }));
+            if (result.blocked) {
+              core.setFailed(result.evaluation.summary);
+            }

@@ -245,7 +245,7 @@ const conditionPasses = new Function('workflowGithub', 'always', `return (${expr
   workflowGithub, () => true,
 );
 let writes = 0;
-const github = {paginate: async (method) => method === github.rest.issues.listLabelsOnIssue ? [] : [], rest: {repos: {createCommitStatus: async () => {
+const github = {paginate: async (method) => method === github.rest.issues.listLabelsOnIssue ? [] : [], rest: {pulls: {get: async () => ({data: {...context.payload.pull_request, state: 'open'}})}, repos: {createCommitStatus: async () => {
   writes++;
   if (input.headFullName !== 'owner/repo') throw Error('fork token cannot write statuses');
 }}, issues: {listLabelsOnIssue() {}}}};
@@ -291,6 +291,8 @@ const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
         ("pull_request", "synchronize"),
         ("pull_request", "reopened"),
         ("pull_request", "ready_for_review"),
+        ("pull_request", "labeled"),
+        ("pull_request", "unlabeled"),
         ("pull_request_target", "labeled"),
         ("pull_request_target", "unlabeled"),
     ],
@@ -329,7 +331,7 @@ def test_actual_head_publisher(
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 Object.assign(process.env, input.env);
 const calls = [];
-const github = {rest: {repos: {createCommitStatus: async p => calls.push(p),
+const github = {rest: {pulls: {get: async () => ({data: {...context.payload.pull_request, state: 'open'}})}, repos: {createCommitStatus: async p => calls.push(p),
  listCommitStatusesForRef() {}}, issues: {listLabelsOnIssue() {}}}, paginate: async (method, params) => {
  if (method === github.rest.issues.listLabelsOnIssue) return input.currentLabels;
  if (params.ref !== 'a'.repeat(40)) throw Error('wrong status lookup head');
@@ -372,8 +374,11 @@ new AsyncFunction('github', 'context', 'core', input.script)(github, context, co
         check=True,
     )
     calls = json.loads(result.stdout)
+    is_label_event = event == "pull_request_target" or (
+        event == "pull_request" and action in {"labeled", "unlabeled"}
+    )
     if eligible == "false" and prior_state is not None:
-        if event == "pull_request_target" and prior_state == "success":
+        if is_label_event and prior_state == "success":
             # A final routing-label removal must invalidate a prior same-head
             # green verdict. A fresh eligible event supplies recovery.
             assert len(calls) == 1
@@ -383,7 +388,7 @@ new AsyncFunction('github', 'context', 'core', input.script)(github, context, co
         # An ineligible event cannot clear a non-success terminal verdict.
         assert calls == []
         return
-    if eligible == "false" and event == "pull_request_target":
+    if eligible == "false" and is_label_event:
         # An absent required context remains absent until an eligible run creates it.
         assert calls == []
         return
@@ -471,7 +476,7 @@ def test_actual_head_publisher_binds_evaluated_label_evidence(evaluated_labels, 
     )["with"]["script"]
     harness = r"""
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8')); Object.assign(process.env, input.env);
-const writes = []; const github = {rest: {repos: {createCommitStatus: async p => writes.push(p)}, issues: {listLabelsOnIssue() {}}}, paginate: async method => method === github.rest.issues.listLabelsOnIssue ? [] : []};
+const writes = []; const github = {rest: {pulls: {get: async () => ({data: {...context.payload.pull_request, state: 'open'}})}, repos: {createCommitStatus: async p => writes.push(p)}, issues: {listLabelsOnIssue() {}}}, paginate: async method => method === github.rest.issues.listLabelsOnIssue ? [] : []};
 const context = {repo: {owner:'owner', repo:'repo'}, eventName:'pull_request_target', runId:42, serverUrl:'https://github.com', payload:{pull_request:{number:4, labels:[], head:{sha:'a'.repeat(40)}}}};
 const core = {info(){}, error(){}, setFailed(m){throw Error(m)}}; github.rest.repos.getContent = async params => { if(input.mode==='registry_denied') throw Error('registry unavailable'); if(input.mode==='registry_malformed') return {data:{type:'file',encoding:'none'}}; if(params.ref !== 'b'.repeat(40)) throw Error('untrusted registry ref'); return {data:{type:'file',encoding:'base64',content:"YWdlbnRzOgogIGNvZGV4OgogICAgZW5hYmxlZDogdHJ1ZQogIGNsYXVkZToKICAgIGVuYWJsZWQ6IHRydWUKICBjdXJzb3I6CiAgICBlbmFibGVkOiB0cnVlCiAgZ2VtaW5pOgogICAgZW5hYmxlZDogdHJ1ZQogIGFpZGVyOgogICAgZW5hYmxlZDogZmFsc2UK"}}; };
 context.payload.pull_request.base = {sha:'b'.repeat(40)};
@@ -705,7 +710,7 @@ def test_guard_publisher_fails_closed_only_when_policy_labels_change(
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 Object.assign(process.env, input.env);
 const writes = [];
-const github = {rest: {repos: {createCommitStatus: async p => writes.push(p), listCommitStatusesForRef() {}}, issues: {listLabelsOnIssue() {}}}, paginate: async method => method === github.rest.issues.listLabelsOnIssue ? input.current : [{context: 'Health 45 Agents Guard / guard', state: input.prior}].filter(Boolean)};
+const github = {rest: {pulls: {get: async () => ({data: {...context.payload.pull_request, state: 'open'}})}, repos: {createCommitStatus: async p => writes.push(p), listCommitStatusesForRef() {}}, issues: {listLabelsOnIssue() {}}}, paginate: async method => method === github.rest.issues.listLabelsOnIssue ? input.current : [{context: 'Health 45 Agents Guard / guard', state: input.prior}].filter(Boolean)};
 const context = {repo: {owner: 'owner', repo: 'repo'}, eventName: 'pull_request_target', payload: {pull_request: {number: 4, labels: input.snapshot, head: {sha: 'a'.repeat(40)}}}, serverUrl: 'https://github.com', runId: 42};
 const core = {info() {}, error() {}, setFailed(message) { throw Error(message); }};
 github.rest.repos.getContent = async params => { if(params.ref !== 'b'.repeat(40)) throw Error('untrusted registry ref'); return {data:{type:'file',encoding:'base64',content:"YWdlbnRzOgogIGNvZGV4OgogICAgZW5hYmxlZDogdHJ1ZQogIGNsYXVkZToKICAgIGVuYWJsZWQ6IHRydWUKICBjdXJzb3I6CiAgICBlbmFibGVkOiB0cnVlCiAgZ2VtaW5pOgogICAgZW5hYmxlZDogdHJ1ZQogIGFpZGVyOgogICAgZW5hYmxlZDogZmFsc2UK"}}; };
@@ -781,7 +786,7 @@ def test_ineligible_label_event_requires_matching_policy_receipt(
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 Object.assign(process.env, {ELIGIBLE: 'false', JOB_STATUS: 'success'});
 const writes = [];
-const github = {rest: {repos: {createCommitStatus: async p => writes.push(p), listCommitStatusesForRef() {}}, issues: {listLabelsOnIssue() {}}}, paginate: async method => method === github.rest.issues.listLabelsOnIssue ? input.currentLabels : [{context: 'Health 45 Agents Guard / guard', state: 'success', description: input.description}]};
+const github = {rest: {pulls: {get: async () => ({data: {...context.payload.pull_request, state: 'open'}})}, repos: {createCommitStatus: async p => writes.push(p), listCommitStatusesForRef() {}}, issues: {listLabelsOnIssue() {}}}, paginate: async method => method === github.rest.issues.listLabelsOnIssue ? input.currentLabels : [{context: 'Health 45 Agents Guard / guard', state: 'success', description: input.description}]};
 const context = {repo: {owner: 'owner', repo: 'repo'}, eventName: 'pull_request_target', payload: {pull_request: {number: 4, labels: input.snapshotLabels, head: {sha: 'a'.repeat(40)}}}, serverUrl: 'https://github.com', runId: 42};
 const core = {info() {}, error() {}, setFailed(message) { throw Error(message); }};
 github.rest.repos.getContent = async params => { if(params.ref !== 'b'.repeat(40)) throw Error('untrusted registry ref'); return {data:{type:'file',encoding:'base64',content:"YWdlbnRzOgogIGNvZGV4OgogICAgZW5hYmxlZDogdHJ1ZQogIGNsYXVkZToKICAgIGVuYWJsZWQ6IHRydWUKICBjdXJzb3I6CiAgICBlbmFibGVkOiB0cnVlCiAgZ2VtaW5pOgogICAgZW5hYmxlZDogdHJ1ZQogIGFpZGVyOgogICAgZW5hYmxlZDogZmFsc2UK"}}; };
@@ -1004,3 +1009,115 @@ new AsyncFunction('github','context','core',input.script)(github,context,core).t
         assert record["writes"][0]["sha"] == "a" * 40
         assert record["writes"][0]["state"] == "failure"
         assert "guard-policy-sha256" not in record["writes"][0]["description"]
+
+
+@pytest.mark.parametrize("template", [False, True])
+def test_agents_guard_triggers_label_events_on_pull_request_with_base_checkout(template):
+    prefix = ROOT / "templates/consumer-repo" if template else ROOT
+    workflow = yaml.safe_load((prefix / ".github/workflows/agents-guard.yml").read_text())
+    triggers = workflow.get("on", workflow.get(True, {}))
+    assert "pull_request_target" not in triggers
+    assert set(triggers["pull_request"]["types"]) == {
+        "opened",
+        "reopened",
+        "synchronize",
+        "ready_for_review",
+        "labeled",
+        "unlabeled",
+    }
+    steps = workflow["jobs"]["guard"]["steps"]
+    base_checkout = next(
+        step for step in steps if step.get("name") == "Checkout base ref for safety validation"
+    )
+    head_checkout = next(
+        step for step in steps if step.get("name") == "Checkout PR head for pull_request event"
+    )
+    assert "github.event.action == 'labeled'" in base_checkout["if"]
+    assert "github.event.action == 'unlabeled'" in base_checkout["if"]
+    assert base_checkout["with"]["ref"] == "${{ github.event.pull_request.base.sha }}"
+    assert "github.event.action != 'labeled'" in head_checkout["if"]
+    assert "github.event.action != 'unlabeled'" in head_checkout["if"]
+
+
+@pytest.mark.parametrize("template", [False, True])
+@pytest.mark.parametrize("drift", ["none", "closed", "superseded-head", "drifted-base"])
+def test_pull_request_label_change_publishes_current_receipt_and_rejects_stale_inputs(
+    template, drift
+):
+    prefix = ROOT / "templates/consumer-repo" if template else ROOT
+    workflow = yaml.safe_load((prefix / ".github/workflows/agents-guard.yml").read_text())
+    script = next(
+        step["with"]["script"]
+        for step in workflow["jobs"]["guard"]["steps"]
+        if step.get("name") == "Report agents guard commit status"
+    )
+    harness = r"""
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+Object.assign(process.env, {
+  ELIGIBLE: 'true',
+  EVALUATE_OUTCOME: 'success',
+  BLOCKED: 'false',
+  JOB_STATUS: 'success',
+  EVALUATED_LABELS: JSON.stringify([{name: 'agent:codex'}]),
+});
+const writes = [];
+const failures = [];
+const pr = {
+  number: 5664,
+  state: 'open',
+  labels: [{name: 'agent:codex'}],
+  head: {sha: 'a'.repeat(40), repo: {full_name: 'stranske/Workflows'}},
+  base: {sha: 'b'.repeat(40), ref: 'main', repo: {id: 1, full_name: 'stranske/Workflows'}},
+};
+const freshPr = JSON.parse(JSON.stringify(pr));
+if (input.drift === 'closed') freshPr.state = 'closed';
+if (input.drift === 'superseded-head') freshPr.head.sha = 'c'.repeat(40);
+if (input.drift === 'drifted-base') freshPr.base.sha = 'd'.repeat(40);
+const github = {
+  rest: {
+    pulls: {get: async () => ({data: freshPr})},
+    repos: {
+      getContent: async params => {
+        if (params.ref !== 'b'.repeat(40)) throw Error('untrusted registry ref');
+        return {data: {type: 'file', encoding: 'base64', content: Buffer.from('agents:\n  codex:\n    enabled: true\n  gemini:\n    enabled: true\n').toString('base64')}};
+      },
+      createCommitStatus: async params => writes.push(params),
+      listCommitStatusesForRef() {},
+    },
+    issues: {listLabelsOnIssue() {}},
+  },
+  paginate: async method => method === github.rest.issues.listLabelsOnIssue ? [{name: 'agent:codex'}] : [],
+};
+const context = {
+  repo: {owner: 'stranske', repo: 'Workflows'},
+  eventName: 'pull_request',
+  runId: 42,
+  serverUrl: 'https://github.com',
+  payload: {action: 'labeled', pull_request: pr},
+};
+const core = {info() {}, warning() {}, error() {}, setFailed: message => failures.push(message)};
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+new AsyncFunction('github', 'context', 'core', input.script)(github, context, core)
+  .then(() => process.stdout.write(JSON.stringify({writes, failures})));
+"""
+    completed = subprocess.run(
+        ["node", "-e", harness],
+        input=json.dumps({"script": script, "drift": drift}),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    record = json.loads(completed.stdout)
+    if drift == "none":
+        assert record["failures"] == []
+        assert len(record["writes"]) == 1
+        assert record["writes"][0]["state"] == "success"
+        assert record["writes"][0]["description"].startswith("[guard-pr:5664] ")
+        assert (
+            "[guard-policy-sha256:c452d2e1354da626e39606d53f8d0a7ed810181ce30d59b21051fed08695779b]"
+            in record["writes"][0]["description"]
+        )
+    else:
+        assert record["writes"] == []
+        assert record["failures"]
+        assert "stale input rejected" in record["failures"][0]
