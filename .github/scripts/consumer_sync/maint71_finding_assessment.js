@@ -189,6 +189,8 @@ function buildAssessmentPrompt(candidate, { baseRef, receiverPulls = [] } = {}) 
     'that passes with the fix and fails without it. The runner executes the command without a shell, so',
     'it must start with `python -m pytest`, `pytest`, `node --test` or `npm test --`, and use only paths,',
     'test ids and flags. It runs from the root of the repository you name.',
+    'For Node test names, use a distinctive plain substring, e.g. --test-name-pattern=deferred.',
+    'The command parser rejects quotes, spaces inside arguments and wildcards such as *.',
     '',
     'Reply with exactly one JSON object and nothing else:',
     '{"verdict":"PASS"|"FAIL","rationale":"<at least 40 characters, citing file:line>",',
