@@ -40,10 +40,25 @@ def test_issue_5672_acceptance_exposes_pytest_gates() -> None:
     ]
 
 
-def test_issue_5672_legacy_named_test_backticks_are_not_gates() -> None:
-    """Regression: node-id-only backticks are not deterministic gates."""
+def test_issue_5672_legacy_named_test_backticks_are_gates() -> None:
+    """Issue #5672 prose criteria name pytest node ids under ``Named test:``."""
     legacy = """
 ## Acceptance Criteria
-- [ ] Named test: `tests/scripts/test_interop_status.py::test_counts_reference_run_joins` passes.
+- [ ] Named test: `tests/scripts/test_interop_status.py::test_counts_reference_run_joins` with fixtures.
+"""
+    assert extract_commands(legacy) == [
+        Command(
+            0,
+            "python3 -m pytest -m not slow "
+            "tests/scripts/test_interop_status.py::test_counts_reference_run_joins",
+            "tests/scripts/test_interop_status.py::test_counts_reference_run_joins",
+        )
+    ]
+
+
+def test_bare_node_id_without_named_test_prefix_is_not_a_gate() -> None:
+    legacy = """
+## Acceptance Criteria
+- [ ] `tests/scripts/test_interop_status.py::test_counts_reference_run_joins` passes.
 """
     assert extract_commands(legacy) == []
