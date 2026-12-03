@@ -527,7 +527,14 @@ def validate_render_stores(*, paths: list[Path], schema_dir: Path) -> Report:
             key=lambda e: list(e.absolute_path),
         ):
             pointer = "/".join(str(p) for p in err.absolute_path)
-            report.fail(err.message, f"{path}:/{pointer}")
+            # jsonschema error messages may echo rejected instances (including
+            # confidential evidence excerpts). Only `required` messages are
+            # built from schema property names alone; redact the rest.
+            if err.validator == "required":
+                message = err.message
+            else:
+                message = f"render-store schema validation failed ({err.validator})"
+            report.fail(message, f"{path}:/{pointer}")
     return report
 
 

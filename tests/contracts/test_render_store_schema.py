@@ -108,7 +108,17 @@ def test_render_store_mention_fields_are_optional() -> None:
     assert _errors(store) == []
 
 
-@pytest.mark.parametrize("path", ["/tmp/x.pdf", "../x.pdf", "source/../../x.pdf", "C:\\x.pdf"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/tmp/x.pdf",
+        "../x.pdf",
+        "source/../../x.pdf",
+        "C:\\x.pdf",
+        "..\\outside.pdf",
+        "source\\..\\..\\outside.pdf",
+    ],
+)
 def test_document_paths_are_relative(path: str) -> None:
     schema = {"$ref": _schema()["$id"] + "#/$defs/DocumentPaths"}
     assert _errors(_load(DOCUMENT_PATHS), schema) == []
@@ -137,3 +147,29 @@ def test_cli_render_store_mode(tmp_path: Path) -> None:
     )
     assert bad.returncode == 1
     assert "'fund' is a required property" in bad.stderr
+
+
+def test_cli_render_store_mode_redacts_rejected_excerpts(tmp_path: Path) -> None:
+    secret = "CONFIDENTIAL-" + "x" * 2100
+    store = _load(STORE)
+    _first_mention(store)["src"]["excerpt"] = secret
+    bad_store = tmp_path / "render-store.json"
+    bad_store.write_text(json.dumps(store), encoding="utf-8")
+    report = tmp_path / "report.json"
+    bad = subprocess.run(
+        [
+            sys.executable,
+            str(VALIDATOR),
+            "--render-store",
+            str(bad_store),
+            "--report-json",
+            str(report),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode == 1
+    assert "render-store schema validation failed" in bad.stderr
+    assert "CONFIDENTIAL" not in bad.stdout + bad.stderr
+    assert "CONFIDENTIAL" not in report.read_text(encoding="utf-8")
