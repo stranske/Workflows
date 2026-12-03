@@ -13,15 +13,16 @@ const { createTokenAwareRetry } = require('./github-api-with-retry.js');
 const WAKEUP_WORKFLOW = '.github/workflows/agents-keepalive-loop.yml';
 const GUARD_WORKFLOW = '.github/workflows/agents-guard.yml';
 const TIMELINE_QUERY = `
-  query ($owner: String!, $repo: String!, $number: Int!) {
+  query ($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
     repository(owner: $owner, name: $repo) {
       pullRequest(number: $number) {
         number state headRefOid baseRefOid
         labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
-        timelineItems(last: 100, itemTypes: [
+        timelineItems(last: 100, before: $cursor, itemTypes: [
           LABELED_EVENT, UNLABELED_EVENT, PULL_REQUEST_COMMIT,
           HEAD_REF_FORCE_PUSHED_EVENT, HEAD_REF_RESTORED_EVENT
         ]) {
+          pageInfo { hasPreviousPage startCursor endCursor }
           nodes {
             __typename
             ... on PullRequestCommit { commit { oid } }
@@ -132,11 +133,28 @@ async function evaluateRoutingWakeup({ github, context, core, workflowRef, workf
     throw new Error('Native wakeup is not bound to one current same-repository PR head.');
   }
 
+  const hasHeadAnchor = (nodes) => nodes.some((event) =>
+    (event?.__typename === 'PullRequestCommit' && event.commit?.oid === head) ||
+    (event?.__typename === 'HeadRefForcePushedEvent' && event.afterCommit?.oid === head));
   const readTimeline = async () => {
-    const response = await retry.withRetry(
-      (client) => client.graphql(TIMELINE_QUERY, { owner, repo, number }),
-    );
-    return response.repository?.pullRequest;
+    let pull;
+    let nodes = [];
+    let cursor;
+    for (;;) {
+      const response = await retry.withRetry(
+        (client) => client.graphql(TIMELINE_QUERY, { owner, repo, number, cursor }),
+      );
+      const page = response.repository?.pullRequest;
+      if (!page) return page;
+      const pageNodes = page.timelineItems?.nodes || [];
+      nodes = [...pageNodes, ...nodes];
+      pull = { ...page, timelineItems: { ...page.timelineItems, nodes } };
+      const pageInfo = page.timelineItems?.pageInfo;
+      if (hasHeadAnchor(nodes) || !pageInfo?.hasPreviousPage) break;
+      cursor = pageInfo.startCursor || pageInfo.endCursor;
+      if (!cursor) break;
+    }
+    return pull;
   };
   const before = await readTimeline();
   if (before?.number === number && ['CLOSED', 'MERGED'].includes(before.state)) {
