@@ -1612,6 +1612,8 @@ Validated fields for each sync entry:
 
 [LMS #894](https://github.com/stranske/learning-management-system/pull/894) delivered PR 46. Its [bot-only](https://github.com/stranske/learning-management-system/actions/runs/47193150198/job/144563940265) and [mixed-author](https://github.com/stranske/learning-management-system/actions/runs/47193105829/job/144563787496) runs exercised both outcomes. Health 45 has a separate acceptance check. After signed delivery, verify that an ordinary routing-label change on an unchanged PR head reaches the installed Event Hub and that the Guard publishes a new status ID and matching policy fingerprint on that head. Keep each peer override until the corresponding fleet rollout is authorized and its receiving scopes are reconciled.
 
+For the reviewed LMS Health 45 source range `c4302ceb..3562ab63`, start Maint 71 on the default branch with the ordinary `candidate` selector, the immutable source-delta handoff and `cleanup_branches=false`. Its native preview binds the one Guard file, the current receiving base, and all three canary policies. The ordinary signer advances the merged LMS #894 ref using its observed head. If publication was interrupted after signing, rerunning the same stage recovers the matching signed head. Maint 71 applies the usual seal, review, checks and commit authorization. A changed canary or receiver requires fresh qualification. [Source qualification](https://github.com/stranske/Workflows/actions/runs/47216513586)
+
 Removal targets are typed separately and cannot collide with a copy target.
 A removal can declare `skip_repos` using the same repository names or
 `{repo, reason}` mappings as a copy. Maint 68 omits skipped paths from both
@@ -1900,9 +1902,7 @@ generation, head, or ref: candidate and campaign selectors can target the same
 stable PR, and Maint 68 can refresh that PR while Maint 71 advances its review
 lifecycle. The group admits only one running writer, so a writer paused after
 its final identity read cannot race another writer into a whole-body PATCH.
-GitHub retains at most one pending run in a concurrency group and a newer
-arrival can replace that pending run; this is mutual exclusion, not a lossless
-queue. Maint 82 replays persisted transient handoffs from their immutable
+The shared writer group uses `queue: max` to retain pending deliveries. Maint 82 replays persisted transient handoffs from their immutable
 bindings. If a request was displaced before its handoff was persisted, rerun
 the original normal selector with the same immutable inputs. After any failed
 or cancelled writer, the next holder re-reads the durable

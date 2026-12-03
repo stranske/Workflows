@@ -94,6 +94,7 @@ permissions:
   contents: read
 
 env:
+  LMS_GUARD_PLAN: 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104'
   # Consumer repos registered for automatic sync
   REGISTERED_CONSUMER_REPOS: |
     stranske/Travel-Plan-Permission
@@ -115,15 +116,14 @@ env:
 
 # Maint 68 and Maint 71 are both whole-body/head writers for the same stable
 # consumer PRs.  The shared repository-scoped group is the serialization
-# boundary for the final-read-to-PATCH window; do not partition it by workflow,
-# selector, phase, plan, generation, head, or ref. GitHub retains at most one
-# pending holder and may replace it with a newer arrival; durable reconciliation
-# must replay displaced work from its immutable inputs.
+# boundary for the final-read-to-PATCH window. Queue writers in that same
+# group so a new shipment cannot replace a pending one.
 concurrency:
   # The receipt-only preview has no writer jobs and must not displace a
   # queued delivery. All ordinary modes retain the exact shared group.
   group: ${{ (inputs.no_impact_preview || inputs.native_scope_run_id) && format('consumer-sync-receipt-{0}', github.run_id) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   verify-scope-receipt:
@@ -221,6 +221,8 @@ jobs:
       scope_base_sha: ${{ steps.manifest.outputs.scope_base_sha }}
       source_commit: ${{ steps.manifest.outputs.source_commit }}
       input_refusal: ${{ steps.repos.outputs.input_refusal }}
+      lms_guard: ${{ steps.guard_shipment.outputs.qualified }}
+      lms_peer_evidence: ${{ steps.guard_shipment.outputs.peers }}
       has_plan_items: ${{ steps.manifest.outputs.has_plan_items }}
     steps:
       - name: Require exact default-branch no-impact preview
@@ -449,7 +451,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       - name: Checkout delivery guard at workflow ref
-        if: inputs.no_impact_preview || ((inputs.phase || 'canary') == 'canary' && inputs.dry_run != true)
+        if: inputs.no_impact_preview || ((inputs.phase || 'canary') == 'canary' && inputs.dry_run != true) || (steps.manifest.outputs.plan_id == env.LMS_GUARD_PLAN && inputs.phase == 'promote')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -460,6 +462,41 @@ jobs:
             config/consumer_sync_canaries.json
             config/consumer_sync_no_impact.json
             scripts
+
+      - name: Verify the scoped LMS Guard promotion
+        id: guard_shipment
+        if: steps.manifest.outputs.plan_id == env.LMS_GUARD_PLAN && inputs.phase != 'preview' && !inputs.dry_run
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          SOURCE_BASE: ${{ steps.manifest.outputs.scope_base_sha }}
+          SOURCE_HEAD: ${{ steps.manifest.outputs.source_commit }}
+          SOURCE_SCOPE: ${{ steps.manifest.outputs.plan_scope }}
+          SOURCE_PLAN: ${{ steps.manifest.outputs.plan_id }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const { isDeepStrictEqual } = require('node:util');
+            const { SHIPMENT, qualifyShipment } = require('./.delivery-tools/.github/scripts/consumer_sync/lms_guard_shipment');
+            const inputs = context.payload.inputs;
+            if (inputs.phase !== 'promote' || inputs.repos !== SHIPMENT.receiver
+                || inputs.cleanup_branches !== 'false' || inputs.force === 'true') {
+              throw new Error('LMS Guard needs the qualified Maint 71 candidate and LMS-only promotion');
+            }
+            const canaries = require('./.delivery-tools/config/consumer_sync_canaries.json').canaries.map(row => row.repo);
+            const qualification = await qualifyShipment({
+              github, core, context, withRetry: fn => fn(github), canaries,
+              registry: process.env.REGISTERED_CONSUMER_REPOS.trim().split(/\s+/),
+              binding: { plan_id: process.env.SOURCE_PLAN, plan_scope: process.env.SOURCE_SCOPE,
+                scope_base_sha: process.env.SOURCE_BASE, source_commit: process.env.SOURCE_HEAD },
+            });
+            const incoming = JSON.parse(inputs.canary_evidence_json);
+            const sorted = rows => [...rows].sort((a, b) => a.repo.localeCompare(b.repo));
+            if (incoming.schema !== qualification.canaryEvidence.schema || incoming.version !== 1
+                || !isDeepStrictEqual(sorted(incoming.results), sorted(qualification.canaryEvidence.results))) {
+              throw new Error('Canary evidence differs from the verified native receipt');
+            }
+            core.setOutput('qualified', 'true');
+            core.setOutput('peers', JSON.stringify(qualification.peerEvidence));
 
       - name: Check content refresh guard
         id: refresh
@@ -804,6 +841,15 @@ jobs:
         with:
           path: workflows
           ref: ${{ needs.prepare.outputs.source_commit }}
+
+      - name: Checkout reviewed LMS delivery checks
+        if: needs.prepare.outputs.lms_guard == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .delivery-tools
+          persist-credentials: false
+          sparse-checkout: .github/scripts
 
       - name: Clone consumer repo
         env:
@@ -1417,6 +1463,7 @@ jobs:
         env:
           GH_TOKEN: ${{ env.REPO_TOKEN }}
           SIGNED_COMMIT_TOKEN: ${{ steps.workflows_app_token.outputs.token }}
+          LMS_GUARD: ${{ needs.prepare.outputs.lms_guard }}
           DELIVERY_GENERATION: ${{ needs.prepare.outputs.template_hash }}
           DELIVERY_REPOSITORY: ${{ matrix.repo }}
           SYNC_BRANCH: ${{ needs.prepare.outputs.sync_branch }}
@@ -1621,7 +1668,7 @@ jobs:
 
           # Remote branch exists but no PR was found
           # (likely from a failed previous run) - deleting and recreating
-          if [ -z "$existing_pr" ] && git ls-remote --exit-code origin "refs/heads/$branch_name" >/dev/null 2>&1; then
+          if [ "${LMS_GUARD:-false}" != true ] && [ -z "$existing_pr" ] && git ls-remote --exit-code origin "refs/heads/$branch_name" >/dev/null 2>&1; then
               echo "Remote branch $branch_name exists but no PR was found."
               echo "Deleting and recreating branch from previous failed run."
             # Delete the remote branch so we can push fresh
@@ -1691,6 +1738,31 @@ jobs:
           fi
           matching_existing=false
           migrating_legacy_lifecycle=false
+          if [ "${LMS_GUARD:-false}" = true ]; then
+            inspect_guard_slot() {
+              node ../.delivery-tools/.github/scripts/consumer_sync/lms_guard_stage.js
+            }
+            guard_slot=$(inspect_guard_slot)
+            guard_action=$(jq -er .action <<<"$guard_slot")
+            case "$guard_action" in
+              existing)
+                number=$(jq -er .pr <<<"$guard_slot")
+                [ "$number" = "$existing_pr" ] || exit 1
+                echo "status=existing_pr" >> "$GITHUB_OUTPUT"
+                echo "pr_number=$number" >> "$GITHUB_OUTPUT"
+                echo "pr_url=https://github.com/$TARGET_REPOSITORY/pull/$number" >> "$GITHUB_OUTPUT"
+                exit 0 ;;
+              resume)
+                [ -z "$existing_pr" ] || exit 1
+                existing_head=$(jq -er .head <<<"$guard_slot")
+                git fetch --quiet origin "$existing_head"
+                matching_existing=true
+                head_observed_sha="$existing_head"
+                head_observed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
+              advance) [ -z "$existing_pr" ] || exit 1 ;;
+              *) exit 1 ;;
+            esac
+          fi
           if [ -n "$existing_pr" ] \
             && [ "$existing_refreshable" = "true" ] \
             && [ "$existing_base" = "$base_sha" ] \
@@ -1854,6 +1926,12 @@ jobs:
               git push --quiet \
                 --force-with-lease="refs/heads/$branch_name:$existing_head" \
                 origin "$signed_commit_sha:refs/heads/$branch_name"
+            elif [ "${LMS_GUARD:-false}" = true ]; then
+              [ "$(inspect_guard_slot)" = "$guard_slot" ] || exit 1
+              previous_guard_head=$(jq -er .head <<<"$guard_slot")
+              git merge-base --is-ancestor "$previous_guard_head" "$signed_commit_sha"
+              git push --quiet --force-with-lease="refs/heads/$branch_name:$previous_guard_head" \
+                origin "$signed_commit_sha:refs/heads/$branch_name"
             else
               git push --quiet origin "$signed_commit_sha:refs/heads/$branch_name"
             fi
@@ -1967,6 +2045,11 @@ jobs:
             pr_url="https://github.com/$TARGET_REPOSITORY/pull/$existing_pr"
             status="refreshed_pr"
           else
+            if [ "${LMS_GUARD:-false}" = true ]; then
+              guard_slot=$(inspect_guard_slot)
+              [ "$(jq -er .action <<<"$guard_slot")" = resume ] &&
+                [ "$(jq -er .head <<<"$guard_slot")" = "$head_observed_sha" ] || exit 1
+            fi
             pr_url=$(gh pr create \
               --head "$branch_name" \
               --title "chore: sync workflow templates" \
@@ -2336,7 +2419,7 @@ jobs:
           SCOPE_BASE_SHA: ${{ needs.prepare.outputs.scope_base_sha }}
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
           CANARY_EVIDENCE_JSON: ${{ inputs.canary_evidence_json || '' }}
-          PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ inputs.prior_campaign_no_change_evidence_json || '' }}
+          PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ needs.prepare.outputs.lms_peer_evidence || inputs.prior_campaign_no_change_evidence_json || '' }}
           REFRESH_MATRIX: ${{ needs.prepare.outputs.repos }}
         run: |
           node <<'NODE'
