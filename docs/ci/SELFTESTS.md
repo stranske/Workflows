@@ -7,7 +7,17 @@ Choose the workflow by what you need to verify.
 | [Selftest: Reusables](../../.github/workflows/selftest-reusable-ci.yml) | Matching PR paths, nightly at 06:30 UTC, or manual dispatch | Calls [Reusable 10 Python CI](../../.github/workflows/reusable-10-ci-python.yml) with the selected optional-feature profiles. Each profile uses a small consumer fixture on Python 3.13 and 3.14 by default. |
 | [Selftest CI](../../.github/workflows/selftest-ci.yml) | PRs targeting main, pushes to main, or manual dispatch | Checks the Workflows repository. Gate owns the full Python suite on PRs. Selftest CI runs the applicable post-push or manual checks and publishes a Gate tracker replay receipt on manual dispatch. |
 
-The triggers, modes and scenarios below describe **Selftest: Reusables**.
+## Stage 4 qualification in Selftest CI
+
+On the default branch, dispatch Selftest CI with `stage4_qualification` enabled to run only the three independent jobs. Use `gh workflow run selftest-ci.yml --ref main -f stage4_qualification=true` or select the input in the Actions UI. A same-repository PR to `main` from a `codex/stage4-hosted-qualification-*` branch also exercises candidate changes before merge. The jobs use read-only checkouts without saved checkout credentials.
+
+- **Standalone Autofix fixture** calls the published composite directly on a small editable fixture. It consumes `changed`, `remaining_issues`, and `new_issues` and checks the exact tracked diff.
+- **Optional token-export controls** call the published exporter with `token_rotation_json` and `token_rotation_env_keys` omitted and then with masked inert values. The downstream checks verify absence, exact bytes, and selection by the offline rotation consumer.
+- **Managed fallback report** compares the source and portable emitter bytes and runs the authored Reusable 18 report step in a temporary consumer directory that lacks a resident emitter. It validates the managed emitter's enriched JSON and retains `autofix_report.json` in `stage4-managed-autofix-report`.
+
+Read the three jobs and the fallback archive on the same Selftest CI run. These results qualify the exercised paths with synthetic inputs. Operator adoption and live Autofix publication have separate production evidence.
+
+The remaining sections describe **Selftest: Reusables**.
 
 ## Triggers
 
