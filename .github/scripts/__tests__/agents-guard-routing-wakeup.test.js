@@ -155,6 +155,30 @@ test('cleanly skips a native non-routing-only wakeup and a fork', async () => {
   assert.equal(await evaluateRoutingWakeup(fork), null);
 });
 
+test('paginates backward past 100 label events to find the unchanged head anchor', async () => {
+  const subject = fixture();
+  const labels = Array.from({ length: 150 }, (_, i) => ({
+    ...labelEvent, id: `label-event-${i}`, createdAt: '2026-11-27T01:45:26Z',
+  }));
+  const full = [{ __typename: 'PullRequestCommit', commit: { oid: head } }, ...labels];
+  let calls = 0;
+  subject.github.graphql = async (query, variables) => {
+    calls += 1;
+    const end = variables?.cursor ? Number(variables.cursor) : full.length;
+    const start = Math.max(0, end - 100);
+    return { repository: { pullRequest: {
+      number: 5304, state: 'OPEN', headRefOid: head, baseRefOid: base,
+      labels: { nodes: [{ name: 'agent:auto' }], pageInfo: { hasNextPage: false } },
+      timelineItems: { nodes: structuredClone(full.slice(start, end)),
+        pageInfo: { hasPreviousPage: start > 0, startCursor: String(start), endCursor: String(end) } },
+    } } };
+  };
+  const { assessment, evidence } = await evaluateRoutingWakeup(subject);
+  assert.equal(assessment.state, 'success');
+  assert.equal(evidence.change.id, 'label-event-149');
+  assert.ok(calls >= 4, `expected pagination on both reads, got ${calls} calls`);
+});
+
 test('rapid routing and sync labels can reconcile the real current same-head event', async () => {
   const subject = fixture({ updateTimeline: (pull) => pull.timelineItems.nodes.push(syncEvent) });
   const { assessment, evidence } = await evaluateRoutingWakeup(subject);
