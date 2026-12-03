@@ -1045,16 +1045,13 @@ function evaluatePullRequestAttribution({
   };
 }
 
-async function paginateRecords(github, method, params) {
-  if (typeof github?.paginate === 'function') {
-    return github.paginate(method, { ...params, per_page: 100 });
-  }
-  const response = await method({ ...params, per_page: 100 });
-  return response?.data;
+async function paginateWithClient(retry, method, params) {
+  return retry.paginateWithRetry(method, { ...params, per_page: 100 });
 }
 
 async function evaluatePullRequestFromGitHub({
   github,
+  core = null,
   owner,
   repo,
   prNumber,
@@ -1090,12 +1087,23 @@ async function evaluatePullRequestFromGitHub({
     throw new Error('Expected base SHA is invalid');
   }
 
+  // Use workflow token only (env: {}) so read-only evaluation never rotates
+  // into pooled secrets while retaining bounded retry/backoff.
+  const { createTokenAwareRetry } = require('./github-api-with-retry.js');
+  const retry = await createTokenAwareRetry({
+    github,
+    core,
+    env: {},
+    task: 'agents-guard-readonly-evaluation',
+  });
+  const api = retry.github;
+
   const expectedRepository = `${normalizedOwner}/${normalizedRepo}`;
-  const pr = (await github.rest.pulls.get({
+  const pr = (await retry.withRetry((client) => client.rest.pulls.get({
     owner: normalizedOwner,
     repo: normalizedRepo,
     pull_number: num,
-  })).data;
+  }))).data;
 
   // Fail fast on closed, superseded, or unattributed PRs before paginating.
   if (!pr || pr.state !== 'open') {
@@ -1113,29 +1121,29 @@ async function evaluatePullRequestFromGitHub({
   }
 
   const [files, labels, reviews] = await Promise.all([
-    paginateRecords(github, github.rest.pulls.listFiles, {
+    paginateWithClient(retry, api.rest.pulls.listFiles, {
       owner: normalizedOwner,
       repo: normalizedRepo,
       pull_number: num,
     }),
-    paginateRecords(github, github.rest.issues.listLabelsOnIssue, {
+    paginateWithClient(retry, api.rest.issues.listLabelsOnIssue, {
       owner: normalizedOwner,
       repo: normalizedRepo,
       issue_number: num,
     }),
-    paginateRecords(github, github.rest.pulls.listReviews, {
+    paginateWithClient(retry, api.rest.pulls.listReviews, {
       owner: normalizedOwner,
       repo: normalizedRepo,
       pull_number: num,
     }),
   ]);
 
-  const registryResponse = (await github.rest.repos.getContent({
+  const registryResponse = (await retry.withRetry((client) => client.rest.repos.getContent({
     owner: normalizedOwner,
     repo: normalizedRepo,
     path: '.github/agents/registry.yml',
     ref: baseRefSha,
-  })).data;
+  }))).data;
   if (Array.isArray(registryResponse) || registryResponse?.type !== 'file' || registryResponse?.encoding !== 'base64') {
     throw new Error('Agent registry evidence is incomplete');
   }
@@ -1143,12 +1151,12 @@ async function evaluatePullRequestFromGitHub({
 
   let codeownersContent = '';
   try {
-    const codeownersResponse = (await github.rest.repos.getContent({
+    const codeownersResponse = (await retry.withRetry((client) => client.rest.repos.getContent({
       owner: normalizedOwner,
       repo: normalizedRepo,
       path: '.github/CODEOWNERS',
       ref: baseRefSha,
-    })).data;
+    }))).data;
     if (!Array.isArray(codeownersResponse) && codeownersResponse?.type === 'file') {
       const encoding = codeownersResponse.encoding || 'base64';
       codeownersContent = Buffer.from(codeownersResponse.content || '', encoding).toString('utf8');
@@ -1183,12 +1191,12 @@ async function evaluatePullRequestFromGitHub({
 
   // Re-read PR and current labels after evaluation to reject mid-flight drift.
   const [freshPr, freshLabels] = await Promise.all([
-    github.rest.pulls.get({
+    retry.withRetry((client) => client.rest.pulls.get({
       owner: normalizedOwner,
       repo: normalizedRepo,
       pull_number: num,
-    }).then((response) => response.data),
-    paginateRecords(github, github.rest.issues.listLabelsOnIssue, {
+    })).then((response) => response.data),
+    paginateWithClient(retry, api.rest.issues.listLabelsOnIssue, {
       owner: normalizedOwner,
       repo: normalizedRepo,
       issue_number: num,
