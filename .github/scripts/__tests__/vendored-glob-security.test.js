@@ -81,18 +81,22 @@ for (const prefix of ['', 'templates/consumer-repo']) {
       const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-api-client-test-'));
       t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
       const scriptsDir = path.join(workspace, '.github/scripts');
+      const vendorAlias = path.join(scriptsDir, 'minimatch');
       const vendorManifest = path.join(scriptsDir, 'node_modules/minimatch/package.json');
-      fs.mkdirSync(path.dirname(vendorManifest), { recursive: true });
+      fs.mkdirSync(scriptsDir, { recursive: true });
       if (vendorPresent) {
+        fs.mkdirSync(path.dirname(vendorManifest), { recursive: true });
         fs.writeFileSync(vendorManifest, '{"name":"minimatch","version":"10.2.6"}\n');
-      } else {
-        fs.symlinkSync('node_modules/minimatch', path.join(scriptsDir, 'minimatch'));
       }
+      // Older consumer checkouts can still carry the alias and lifecycle metadata.
+      fs.symlinkSync('node_modules/minimatch', vendorAlias);
       const manifest = JSON.stringify({
         scripts: { preinstall: 'exit 1' },
         dependencies: { minimatch: 'file:node_modules/minimatch' },
       });
-      const lock = fs.readFileSync(path.join(__dirname, '../package-lock.json'));
+      const lockData = JSON.parse(fs.readFileSync(path.join(__dirname, '../package-lock.json'), 'utf8'));
+      lockData.packages[''].hasInstallScript = true;
+      const lock = JSON.stringify(lockData);
       fs.writeFileSync(path.join(scriptsDir, 'package.json'), manifest);
       fs.writeFileSync(path.join(scriptsDir, 'package-lock.json'), lock);
 
@@ -134,15 +138,13 @@ for (const prefix of ['', 'templates/consumer-repo']) {
       assert.ifError(result.error);
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.equal(fs.readFileSync(path.join(scriptsDir, 'package.json'), 'utf8'), manifest);
-      assert.deepEqual(fs.readFileSync(path.join(scriptsDir, 'package-lock.json')), lock);
+      assert.equal(fs.readFileSync(path.join(scriptsDir, 'package-lock.json'), 'utf8'), lock);
       assert.equal(fs.existsSync(path.join(scriptsDir, 'node_modules/.package-lock.json')), false);
       assert.equal(fs.existsSync(fs.readFileSync(path.join(workspace, 'npm-prefix'), 'utf8')), false);
-      assert.equal(fs.existsSync(vendorManifest), vendorPresent);
+      assert.equal(fs.readlinkSync(vendorAlias), 'node_modules/minimatch');
+      assert.equal(fs.existsSync(path.join(vendorAlias, 'package.json')), vendorPresent);
       if (vendorPresent) {
         assert.equal(fs.readFileSync(vendorManifest, 'utf8'), '{"name":"minimatch","version":"10.2.6"}\n');
-        assert.equal(fs.existsSync(path.join(scriptsDir, 'minimatch')), false);
-      } else {
-        assert.equal(fs.readlinkSync(path.join(scriptsDir, 'minimatch')), 'node_modules/minimatch');
       }
       for (const spec of pins) {
         const versionAt = spec.lastIndexOf('@');
