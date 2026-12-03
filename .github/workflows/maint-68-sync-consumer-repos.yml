@@ -1,11 +1,11 @@
 name: Maint 68 Sync Consumer Repos
 run-name: >-
-  Maint 68 ${{ inputs.phase || 'canary' }} ${{ inputs.delivery_scope || 'auto' }}
-  ${{ inputs.phase == 'promote' && inputs.repos && format('repos={0}', inputs.repos) || '' }}
-  ${{ inputs.phase == 'promote' && (fromJSON(inputs.canary_evidence_json || '{"results":[]}').results[0].plan_id || fromJSON(inputs.canary_evidence_json || '{"results":[]}')[0].plan_id) || '' }}
-  ${{ inputs.phase == 'promote' && (fromJSON(inputs.canary_evidence_json || '{"results":[]}').results[0].source_commit || fromJSON(inputs.canary_evidence_json || '{"results":[]}')[0].source_commit) || format('source={0} candidates={1} dry={2}', inputs.scope_head_sha || github.sha, inputs.repos || '*', inputs.dry_run || false) }}
-  ${{ inputs.phase != 'promote' && inputs.refresh_key && format('drift={0}', inputs.refresh_key) || '' }}
-  ${{ inputs.phase != 'promote' && 'guard=delivery-v1' || '' }}
+  ${{ inputs.native_scope_run_id && 'Maint 68 native receipt preview' || format('Maint 68 {0} {1}', inputs.phase || 'canary', inputs.delivery_scope || 'auto') }}
+  ${{ !inputs.native_scope_run_id && inputs.phase == 'promote' && inputs.repos && format('repos={0}', inputs.repos) || '' }}
+  ${{ !inputs.native_scope_run_id && inputs.phase == 'promote' && (fromJSON(inputs.canary_evidence_json || '{"results":[]}').results[0].plan_id || fromJSON(inputs.canary_evidence_json || '{"results":[]}')[0].plan_id) || '' }}
+  ${{ !inputs.native_scope_run_id && inputs.phase == 'promote' && (fromJSON(inputs.canary_evidence_json || '{"results":[]}').results[0].source_commit || fromJSON(inputs.canary_evidence_json || '{"results":[]}')[0].source_commit) || (!inputs.native_scope_run_id && format('source={0} candidates={1} dry={2}', inputs.scope_head_sha || github.sha, inputs.repos || '*', inputs.dry_run || false)) || '' }}
+  ${{ !inputs.native_scope_run_id && inputs.phase != 'promote' && inputs.refresh_key && format('drift={0}', inputs.refresh_key) || '' }}
+  ${{ !inputs.native_scope_run_id && inputs.phase != 'promote' && 'guard=delivery-v1' || '' }}
 
 # Push workflow template updates to registered consumer repositories
 #

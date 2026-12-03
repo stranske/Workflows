@@ -148,7 +148,7 @@ const SOURCE_WORKFLOWS = new Set([
   // checkout, validation, authorization, and plan publication are unchanged.
   '0621027a837d44cae27958832f75539e589b1f96910a4c1c5281d28a87a10f2b',
   // Receipt-only preview excludes writer jobs and leaves the delivery path unchanged.
-  '175a233b28a6725554f5aabee8fdbbf22a810195455591c60df11c65d71005a4',
+  '418429b588728af4d7f1ffab8edeeaf62b8b43b40cde2e46c604c6f37e97ddde',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates }) {

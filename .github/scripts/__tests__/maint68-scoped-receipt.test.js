@@ -337,6 +337,16 @@ test('actual refresh collector admits the native confirmed-not-started same scop
   const state = await refreshThroughNativeFixture(t, fixture({ started: false }));
   assert.equal(state.eligible, true); assert.equal(state.producer_succeeded, false);
 });
+test('rejected native receipt preview never becomes an unverified canary writer', async t => {
+  const f = fixture();
+  f.run.display_title = 'Maint 68 native receipt preview';
+  f.run.conclusion = 'failure';
+  f.state.artifacts.length = 0;
+  const state = await refreshThroughNativeFixture(t, f);
+  assert.equal(state.eligible, true);
+  assert.equal(state.producer_succeeded, false);
+  assert.ok(!f.state.calls.some(call => call.name === 'getWorkflowRunAttempt'));
+});
 test('actual refresh collector holds unknown same-source history instead of repeating it', async t => {
   const f = fixture(); f.artifact.expired = true;
   const state = await refreshThroughNativeFixture(t, f);
