@@ -196,20 +196,23 @@ test('campaign commit preserves requested cleanup while suppressing only repeate
 for (const cleanup of [false, true]) for (const skip of [false, true]) {
   test(`actual obsolete cleanup boundary cleanup=${cleanup}, internal skip=${skip}`, async () => {
     const source = fs.readFileSync(path.join(__dirname, '../consumer_sync/maint71_merge_sync_prs.js'), 'utf8');
-    const start = source.indexOf('      if (cleanupBranches && !skipObsoleteBranchCleanup) {');
+    const start = source.search(/^ {6}if \(cleanupBranches && !skipObsoleteBranchCleanup\b[^\n]*\) \{/m);
     const end = source.indexOf('\n      let candidatePRs =', start);
-    assert.ok(start >= 0 && end > start);
+    assert.ok(start >= 0 && end > start, 'exercise the actual obsolete branch cleanup block');
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    const execute = new AsyncFunction('cleanupBranches', 'skipObsoleteBranchCleanup', 'withRetry',
+    const execute = new AsyncFunction('cleanupBranches', 'skipObsoleteBranchCleanup', 'nativeLmsCampaign', 'withRetry',
       'collectDeletableSyncBranches', 'owner', 'repo', 'prs', 'closedPRs', 'dryRun', 'results',
       'rethrowPrimaryRateLimit', 'console', 'deleteSyncBranch', source.slice(start, end));
-    let lists = 0, deletes = 0;
-    const client = { paginate: async () => { lists++; return [{ name: 'sync/workflows-old' }]; },
-      rest: { repos: { listBranches() {} }, git: { deleteRef: async () => { deletes++; } } } };
     const { collectDeletableSyncBranches } = require('../consumer_sync/sync_pr_merge_contract');
-    await execute(cleanup, skip, fn => fn(client), collectDeletableSyncBranches, 'stranske', 'Ready',
-      [], [{ head: { ref: 'sync/workflows-old' } }], false, [], e => { throw e; }, { log() {} }, deleteSyncBranch);
-    assert.equal(lists, cleanup && !skip ? 1 : 0);
-    assert.equal(deletes, cleanup && !skip ? 1 : 0);
+    for (const nativeLmsCampaign of [false, true]) {
+      let lists = 0, deletes = 0;
+      const client = { paginate: async () => { lists++; return [{ name: 'sync/workflows-old' }]; },
+        rest: { repos: { listBranches() {} }, git: { deleteRef: async () => { deletes++; } } } };
+      await execute(cleanup, skip, nativeLmsCampaign, fn => fn(client), collectDeletableSyncBranches, 'stranske', 'Ready',
+        [], [{ head: { ref: 'sync/workflows-old' } }], false, [], e => { throw e; }, { log() {} }, deleteSyncBranch);
+      const expected = cleanup && !skip && !nativeLmsCampaign ? 1 : 0;
+      assert.equal(lists, expected, `native LMS campaign = ${nativeLmsCampaign}`);
+      assert.equal(deletes, expected, `native LMS campaign = ${nativeLmsCampaign}`);
+    }
   });
 }

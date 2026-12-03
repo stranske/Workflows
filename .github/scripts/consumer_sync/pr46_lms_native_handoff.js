@@ -1,10 +1,11 @@
 'use strict';
 
 const nativeReceipts = require('./maint68_scoped_receipt');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
+const { tmpdir } = require('node:os');
 const { createHash } = require('node:crypto');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { isDeepStrictEqual } = require('node:util');
+const { isDeepStrictEqual, promisify } = require('node:util');
 const { createTokenAwareRetry } = require('../github-api-with-retry');
 const { parseDeliveryRecord, mergeEligibility } = require('../sync_pr_lease_contract');
 const { validateCanaryEvidence } = require('./sync_pr_merge_contract');
@@ -32,13 +33,36 @@ const sameRoster = (left, right) => Array.isArray(left) && Array.isArray(right)
   && new Set(left).size === left.length && new Set(right).size === right.length
   && JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
 
-async function createPublicReader({ github, core }) {
+async function readPublicGitRef(repository, ref = 'HEAD') {
+  if (!/^stranske\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(repository)
+      || !['HEAD', 'refs/heads/sync/workflows-candidate', 'refs/heads/sync/workflows-delivery'].includes(ref)) {
+    throw new Error('pr46_native_public_git_target_unverified');
+  }
+  const { stdout } = await promisify(execFile)('git', ['-c', 'credential.helper=',
+    '-c', 'http.followRedirects=false', 'ls-remote', '--exit-code', '--symref',
+    `https://github.com/${repository}.git`, ref], {
+    cwd: tmpdir(), timeout: 15000, encoding: 'utf8',
+    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '0', GIT_CEILING_DIRECTORIES: tmpdir(), LC_ALL: 'C' },
+  });
+  const matches = stdout.trim().split('\n').map(line => line.split('\t'))
+    .filter(([object, name]) => sha(object) && name === ref);
+  if (matches.length !== 1) throw new Error(`pr46_native_public_git_ref_unknown:${repository}:${ref}`);
+  return matches[0][0];
+}
+
+async function createPublicReader({ github, core, readRef = readPublicGitRef }) {
   // Actions supplies the Octokit class. A fresh instance has no auth hook
   // configured with a token; rotation is deliberately disabled for public reads.
   const publicClient = new github.constructor({ retry: { enabled: false } });
   const { withRetry } = await createTokenAwareRetry({ github: publicClient, core, env: {},
     tokenRegistry: { isInitialized: () => false }, task: 'pr46-public-consumer-read' });
   return async (repository, resource, query = {}) => {
+    if (resource === 'commits' && query.per_page === 1) return [{ sha: await readRef(repository) }];
+    if (resource.startsWith('git/ref/heads/')) {
+      const ref = `refs/${decodeURIComponent(resource.slice('git/ref/'.length))}`;
+      return { ref, object: { sha: await readRef(repository, ref) } };
+    }
     const [owner, repo] = repository.split('/');
     const route = 'GET /repos/{owner}/{repo}' + (resource ? `/${resource}` : '');
     try {
@@ -141,11 +165,19 @@ async function qualifyPublicCanary({ get, repository, branch, ref, observedBranc
   const before = policy(branchState, rules);
   const requirements = before.publishers;
   if (!requirements.size) return false;
-  const [checks, statuses] = await Promise.all([
-    readCompleteInventory(get, repository, `commits/${ref}/check-runs`, 'check_runs', ref, { filter: 'latest' }),
+  const [checkSets, statuses] = await Promise.all([
+    Promise.all([...requirements.keys()].map(async (context) => {
+      const named = await readCompleteInventory(get, repository, `commits/${ref}/check-runs`,
+        'check_runs', ref, { filter: 'latest', check_name: context });
+      if (named.some(row => row.name !== context)) {
+        throw new Error(`native_no_impact_check_name_unknown:${repository}`);
+      }
+      return named;
+    })),
     [...requirements.values()].some(apps => apps.has(null))
       ? readCompleteInventory(get, repository, `commits/${ref}/status`, 'statuses', ref) : [],
   ]);
+  const checks = checkSets.flat();
   const qualified = [...requirements].every(([context, publishers]) => [...publishers].every(app => {
     const matchingChecks = checks.filter(row => row?.name === context && (app === null || row?.app?.id === app));
     const matchingStatuses = app === null ? statuses.filter(row => row?.context === context) : [];
@@ -176,7 +208,7 @@ async function qualifyPublicCanary({ get, repository, branch, ref, observedBranc
   return true;
 }
 
-async function readGuideOwner(get, repository, cooperate) {
+async function readGuideOwner(get, repository, cooperate, previous, recheck = false) {
   const pulls = await get(repository, 'pulls', { state: 'open',
     head: 'stranske:sync/workflows-candidate', per_page: 100, page: 1 });
   if (!Array.isArray(pulls)) throw new Error(`native_no_impact_canary_inventory_unknown:${repository}`);
@@ -191,19 +223,25 @@ async function readGuideOwner(get, repository, cooperate) {
       || record.head_observed_sha !== head || !mergeEligibility(record, { planId: GUIDE_PLAN, repository }).eligible) {
     throw new Error(reason);
   }
+  const owner = { repository, pr: pull.number, head, lease: record.lease_expires_at,
+    generation: record.generation, state: record.delivery_state };
+  if (previous && !isDeepStrictEqual(previous, owner)) throw new Error(reason);
+  // Ref and lease are live. The already verified unchanged commit head is
+  // content-addressed, so its signature and tree need only one read per phase.
   const [commit, ref] = await Promise.all([
-    get(repository, `commits/${head}`), get(repository, 'git/ref/heads/sync%2Fworkflows-candidate'),
+    previous || recheck ? null : get(repository, `commits/${head}`),
+    get(repository, 'git/ref/heads/sync%2Fworkflows-candidate'),
   ]);
+  if (ref?.ref !== 'refs/heads/sync/workflows-candidate' || ref?.object?.sha !== head) throw new Error(reason);
+  if (previous || recheck) return owner;
   const files = commit?.files;
   const message = commit?.commit?.message?.split('\n') || [];
-  if (ref?.ref !== 'refs/heads/sync/workflows-candidate' || ref?.object?.sha !== head
-      || commit?.sha !== head || commit.commit?.verification?.verified !== true
+  if (commit?.sha !== head || commit.commit?.verification?.verified !== true
       || commit.commit.verification.reason !== 'valid' || commit.commit?.tree?.sha !== record.desired_tree_hash
       || !message.includes(`Consumer-sync plan ID: ${GUIDE_PLAN}`) || !message.includes(`Source commit: ${GUIDE_SOURCE}`)
       || !Array.isArray(files) || files.length !== 1 || files[0]?.filename !== GUIDE_PATH
       || files[0]?.sha !== GUIDE_BLOB) throw new Error(reason);
-  return { repository, pr: pull.number, head, lease: record.lease_expires_at,
-    generation: record.generation, state: record.delivery_state };
+  return owner;
 }
 
 function ownerDigest(owners) {
@@ -281,8 +319,9 @@ async function collectNoImpactBaselines({
   }
   const results = [];
   for (const [repo, before] of checked) {
-    const currentOwner = await readGuideOwner(get, repo, cooperate);
-    need(isDeepStrictEqual(currentOwner, owners.find(row => row.repository === repo) || null),
+    const previous = owners.find(row => row.repository === repo) || null;
+    const currentOwner = await readGuideOwner(get, repo, cooperate, previous);
+    need(isDeepStrictEqual(currentOwner, previous),
       `native_no_impact_canary_owner_changed:${repo}`);
     results.push(makeResult(repo, before.ref));
   }
@@ -418,16 +457,17 @@ async function verifyProducer({ withRetry, context, runId, attempt }) {
   }
 }
 
-async function recheckCampaignAcceptance({ campaign, authorization, signedHead, signedPr, signedBase, guideDigest, get }) {
+async function recheckCampaignAcceptance({ campaign, authorization, registeredRepos, signedHead, signedPr, signedBase, guideDigest, get }) {
   const canaries = require('../../../config/consumer_sync_canaries.json').canaries.map(row => row.repo);
   const target = authorization?.rows?.filter(row => Number(row.pr) > 0);
-  if (authorization?.authorized !== true || authorization.plan_id !== BINDING.plan_id
+  if (authorization && (authorization.authorized !== true || authorization.plan_id !== BINDING.plan_id
       || authorization.source_commit !== BINDING.source_commit || target?.length !== 1
-      || target[0].repository !== RECEIVER || target[0].pr !== signedPr || target[0].head_sha !== signedHead) {
+      || target[0].repository !== RECEIVER || target[0].pr !== signedPr || target[0].head_sha !== signedHead)) {
     throw new Error('pr46_native_campaign_authorization_changed');
   }
-  const verifiedPeers = authorization.rows.filter(row => row.no_change === true).map(row => row.repository);
-  if (verifiedPeers.length + 1 !== authorization.rows.length
+  const verifiedPeers = authorization ? authorization.rows.filter(row => row.no_change === true).map(row => row.repository)
+    : registeredRepos.filter(repo => repo !== RECEIVER);
+  if ((authorization && verifiedPeers.length + 1 !== authorization.rows.length)
       || !sameRoster(verifiedPeers, campaign.results?.map(row => row.repo))
       || campaign.results.some(row => row.plan_id !== BINDING.plan_id
         || row.source_commit !== BINDING.source_commit || !sha(row.head_sha))) {
@@ -444,23 +484,26 @@ async function recheckCampaignAcceptance({ campaign, authorization, signedHead, 
   const policies = [];
   for (const repository of canaries) {
     const row = campaign.results?.find(item => item.repo === repository);
-    const state = await get(repository, '');
-    const branch = state?.default_branch;
-    if (state?.full_name !== repository || state.private !== false || !branch || !sha(row?.head_sha)
-        || !await qualifyPublicCanary({ get, repository, branch, ref: row.head_sha,
+    if (!sha(row?.head_sha)
+        || !await qualifyPublicCanary({ get, repository, branch: 'main', ref: row.head_sha,
           observePolicy: policy => policies.push([repository, policy]) })) {
       throw new Error(`pr46_native_campaign_checks_changed:${repository}`);
     }
-    const owner = await readGuideOwner(get, repository, true);
+    const owner = await readGuideOwner(get, repository, true, null, true);
     if (owner) owners.push(owner);
   }
   if (ownerDigest({ owners, policies }) !== guideDigest) throw new Error('pr46_native_campaign_guide_ownership_changed');
-  const [receiver, branch, stage] = await Promise.all([
-    get(RECEIVER, ''), get(RECEIVER, 'branches/main'), observeSignedStage({ get }),
+  const [receiver, tip, pulls, ref] = await Promise.all([
+    get(RECEIVER, ''), get(RECEIVER, 'commits', { per_page: 1 }),
+    get(RECEIVER, 'pulls', { state: 'open', head: 'stranske:sync/workflows-delivery', per_page: 100, page: 1 }),
+    get(RECEIVER, 'git/ref/heads/sync%2Fworkflows-delivery'),
   ]);
+  const [pull] = Array.isArray(pulls) ? pulls : [];
   if (receiver?.full_name !== RECEIVER || receiver.private !== false || receiver.default_branch !== 'main'
-      || branch?.name !== 'main' || branch.commit?.sha !== signedBase || stage.base !== signedBase
-      || stage.head !== signedHead || stage.pr !== signedPr || stage.guideDigest !== guideDigest) {
+      || tip?.length !== 1 || tip[0]?.sha !== signedBase || pulls?.length !== 1 || pull?.number !== signedPr
+      || pull.state !== 'open' || pull.head?.repo?.full_name !== RECEIVER || pull.base?.repo?.full_name !== RECEIVER
+      || pull.head.ref !== 'sync/workflows-delivery' || pull.base.ref !== 'main' || pull.base.sha !== signedBase
+      || pull.head.sha !== signedHead || ref?.ref !== 'refs/heads/sync/workflows-delivery' || ref?.object?.sha !== signedHead) {
     throw new Error('pr46_native_campaign_receiver_changed');
   }
 }
@@ -490,6 +533,10 @@ async function runWorkflow({ github, context, core, mode }) {
   const check = validateCanaryEvidence(verified.baseline.results, canaries);
   if (!check.ok) throw new Error(`native_no_impact_canary_evidence_invalid:${check.errors.join(', ')}`);
   if (mode === 'final') {
+    if (env.PR46_ACTIVE_LANE !== 'campaign' || env.PR46_REPOS !== registeredRepos.join(',')
+        || env.PR46_AUTO_MERGE !== 'true' || env.PR46_DRY_RUN !== 'false' || env.PR46_CLEANUP !== 'false') {
+      throw new Error('pr46_native_campaign_lane_invalid');
+    }
     const handoff = JSON.parse(env.PR46_CAMPAIGN_HANDOFF || '{}');
     if (!Object.entries(BINDING).every(([key, value]) => handoff[key] === value)) {
       throw new Error('pr46_native_campaign_binding_changed');
@@ -533,5 +580,5 @@ async function runWorkflow({ github, context, core, mode }) {
   core.notice(`Qualified ${verified.receiver}@${verified.receiverBase} for ${BINDING.plan_id}`);
 }
 
-module.exports = { BINDING, RECEIVER, authenticateProducer, awaitVerifiedProducer, locator, matchesTemplateBlob, collectNoImpactBaselines, observeSignedStage, qualifyPublicCanary, createPublicReader,
+module.exports = { BINDING, RECEIVER, authenticateProducer, awaitVerifiedProducer, locator, matchesTemplateBlob, collectNoImpactBaselines, observeSignedStage, qualifyPublicCanary, createPublicReader, readPublicGitRef,
   readGuideOwner, recheckCampaignAcceptance, requiredCheckPublishers, runWorkflow, verifyProducer, verifyPromotionInputs };

@@ -274,6 +274,11 @@ jobs:
         id: proof
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          PR46_ACTIVE_LANE: ${{ inputs.active_sync_hash }}
+          PR46_REPOS: ${{ inputs.repos }}
+          PR46_AUTO_MERGE: ${{ inputs.auto_merge }}
+          PR46_DRY_RUN: ${{ inputs.dry_run }}
+          PR46_CLEANUP: ${{ inputs.cleanup_branches }}
           PR46_CAMPAIGN_EVIDENCE: ${{ inputs.campaign_no_change_evidence_json }}
           PR46_CAMPAIGN_HANDOFF: ${{ inputs.immutable_handoff_json }}
         with:
@@ -590,6 +595,7 @@ jobs:
           PR46_SIGNED_HEAD: ${{ needs.verify-native-lms-campaign.outputs.signed_head }}
           PR46_SIGNED_PR: ${{ needs.verify-native-lms-campaign.outputs.signed_pr }}
           PR46_SIGNED_BASE: ${{ needs.verify-native-lms-campaign.outputs.signed_base }}
+          PR46_GUIDE_DIGEST: ${{ needs.verify-native-lms-campaign.outputs.guide_digest }}
           REPOS_INPUT: ${{ needs.verify-native-lms-campaign.outputs.signed_head != '' && 'stranske/learning-management-system' || inputs.repos || github.event.client_payload.repos || 'all' }}
           AUTO_MERGE_INPUT: ${{ inputs.auto_merge }}
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
@@ -619,6 +625,21 @@ jobs:
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
+            if (process.env.PR46_NATIVE_CAMPAIGN === 'true') {
+              const { BINDING, RECEIVER, createPublicReader, recheckCampaignAcceptance } =
+                require('./.github/scripts/consumer_sync/pr46_lms_native_handoff');
+              if (process.env.ACTIVE_SYNC_HASH_INPUT !== 'campaign' || process.env.REPOS_INPUT !== RECEIVER
+                  || process.env.EXPECTED_PLAN_ID_INPUT !== BINDING.plan_id) {
+                throw new Error('pr46_native_campaign_lane_invalid');
+              }
+              await recheckCampaignAcceptance({
+                campaign: JSON.parse(process.env.CAMPAIGN_NO_CHANGE_EVIDENCE_JSON),
+                registeredRepos: process.env.REGISTERED_REPOS_INPUT.split(',').map(repo => repo.trim()).filter(Boolean),
+                signedHead: process.env.PR46_SIGNED_HEAD, signedPr: Number(process.env.PR46_SIGNED_PR),
+                signedBase: process.env.PR46_SIGNED_BASE,
+                guideDigest: process.env.PR46_GUIDE_DIGEST, get: await createPublicReader({ github, core }),
+              });
+            }
             const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");
             await run({ github, context, core });
 

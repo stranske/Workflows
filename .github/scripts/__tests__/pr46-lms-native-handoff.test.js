@@ -101,13 +101,16 @@ test('required check union preserves each publisher for simultaneous rulesets an
 test('a simultaneous ruleset and classic app pin must both have successful exact-head results', async () => {
   const ref = 'f'.repeat(40);
   const rows = [check('Gate', 15368, ref), check('Gate', 999, ref), check('Build', 555, ref)];
-  const get = async (_, path) => ({
+  const get = async (_, path, query) => {
+    const named = rows.filter(row => row.name === query?.check_name);
+    return ({
     '': { full_name: 'stranske/One', private: false, default_branch: 'main' },
     'branches/main': { ...classicProtection('Gate', 15368), name: 'main', commit: { sha: ref } },
     'rules/branches/main': [ruleset('Gate', 239), ruleset('Build', undefined)],
-    [`commits/${ref}/check-runs`]: { check_runs: rows, total_count: rows.length },
+    [`commits/${ref}/check-runs`]: { check_runs: named, total_count: named.length },
     [`commits/${ref}/status`]: { statuses: [], total_count: 0, sha: ref },
-  })[path];
+    })[path];
+  };
   const input = { get, repository: 'stranske/One', branch: 'main', ref };
   assert.equal(await qualifyPublicCanary(input), false);
   rows.push(check('Gate', 239, ref));
@@ -122,7 +125,7 @@ test('same-head qualification refuses a classic or ruleset publisher changing du
   const ref = 'f'.repeat(40);
   for (const source of ['classic', 'ruleset']) {
     let readingChecks = false;
-    const get = async (repository, path) => {
+    const get = async (repository, path, query) => {
       if (!path) return { full_name: repository, private: false, default_branch: 'main' };
       if (path === 'branches/main') {
         const app = readingChecks && source === 'classic' ? 999 : 15368;
@@ -130,7 +133,7 @@ test('same-head qualification refuses a classic or ruleset publisher changing du
       }
       if (path === 'rules/branches/main') return [ruleset('Build', readingChecks && source === 'ruleset' ? 999 : 555)];
       readingChecks = true;
-      return { total_count: 2, check_runs: [check('Gate', 15368, ref), check('Build', 555, ref)] };
+      return { total_count: 1, check_runs: [check(query.check_name, query.check_name === 'Gate' ? 15368 : 555, ref)] };
     };
     await assert.rejects(qualifyPublicCanary({ get, repository: 'stranske/One', branch: 'main', ref }),
       /native_no_impact_canary_policy_changed/);
@@ -326,7 +329,7 @@ test('final campaign rereads all peer defaults and rejects omitted peer drift be
   const inspect = (moved, seen) => async (repository, resource) => {
     if (repository === receiver) {
       if (!resource) return { full_name: receiver, private: false, default_branch: 'main' };
-      if (resource === 'branches/main') return { name: 'main', commit: { sha: moved === receiver ? 'c'.repeat(40) : expectedHead } };
+      if (resource === 'commits') return [{ sha: moved === receiver ? 'c'.repeat(40) : expectedHead }];
       if (resource === 'pulls') return [{ number: 9, state: 'open',
         head: { sha: signedHead, ref: 'sync/workflows-delivery', repo: { full_name: receiver } },
         base: { sha: expectedHead, ref: 'main', repo: { full_name: receiver } } }];
@@ -357,6 +360,10 @@ test('final campaign rereads all peer defaults and rejects omitted peer drift be
   const peerReads = [];
   await recheckCampaignAcceptance({ ...input, get: inspect('', peerReads) });
   assert.deepEqual(peerReads.sort(), omitted.sort());
+  await recheckCampaignAcceptance({ ...input, authorization: undefined, registeredRepos: [...authorizedPeers, receiver],
+    get: inspect('', []) });
+  await assert.rejects(recheckCampaignAcceptance({ ...input, authorization: undefined,
+    registeredRepos: [...authorizedPeers, receiver], get: inspect(omitted[0], []) }), /campaign_peer_head_changed/);
   await assert.rejects(
     recheckCampaignAcceptance({ ...input, get: inspect(omitted[0], []) }),
     /campaign_peer_head_changed:stranske\/Peer-/,
