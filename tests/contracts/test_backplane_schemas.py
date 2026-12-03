@@ -365,6 +365,87 @@ def test_mosaic_conflict_requires_two_distinct_facts(kind: str) -> None:
     assert _mosaic_errors(discrepancy)
 
 
+def test_mosaic_fact_unit_and_discrepancy_statements() -> None:
+    """Test that unit on Fact and statements on Discrepancy validate correctly."""
+    # Both new fixtures validate
+    fact_with_unit = json.loads(
+        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
+    )
+    assert not _mosaic_errors(fact_with_unit)
+
+    discrepancy_with_statements = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    assert not _mosaic_errors(discrepancy_with_statements)
+
+    # Existing fixtures without the new fields still validate
+    assert not _mosaic_errors(_mosaic_fixture("fact"))
+    assert not _mosaic_errors(_mosaic_fixture("discrepancy"))
+
+    # Invalid fact: empty unit string
+    fact_empty_unit = json.loads(
+        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
+    )
+    fact_empty_unit["unit"] = ""
+    assert _mosaic_errors(fact_empty_unit)
+
+    # Invalid fact: unit is a number, not a string
+    fact_number_unit = json.loads(
+        (FIXTURES / "valid_mosaic_fact_with_unit.json").read_text()
+    )
+    fact_number_unit["unit"] = 123
+    assert _mosaic_errors(fact_number_unit)
+
+    # Invalid discrepancy: empty statements array
+    disc_empty_statements = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    disc_empty_statements["statements"] = []
+    assert _mosaic_errors(disc_empty_statements)
+
+    # Invalid discrepancy: statement missing values
+    disc_missing_values = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    del disc_missing_values["statements"][0]["values"]
+    assert _mosaic_errors(disc_missing_values)
+
+    # Invalid discrepancy: empty values array
+    disc_empty_values = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    disc_empty_values["statements"][0]["values"] = []
+    assert _mosaic_errors(disc_empty_values)
+
+    # Invalid discrepancy: values as strings instead of numbers
+    disc_string_values = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    disc_string_values["statements"][0]["values"] = ["1.25%"]
+    assert _mosaic_errors(disc_string_values)
+
+    # Invalid discrepancy: empty unit in statement
+    disc_empty_unit = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    disc_empty_unit["statements"][0]["unit"] = ""
+    assert _mosaic_errors(disc_empty_unit)
+
+    # Invalid discrepancy: invalid as_of format
+    disc_bad_as_of = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    disc_bad_as_of["statements"][0]["as_of"] = "June 2024"
+    assert _mosaic_errors(disc_bad_as_of)
+
+    # Invalid discrepancy: empty fact_ids in statement
+    disc_empty_fact_ids = json.loads(
+        (FIXTURES / "valid_mosaic_discrepancy_with_statements.json").read_text()
+    )
+    disc_empty_fact_ids["statements"][0]["fact_ids"] = []
+    assert _mosaic_errors(disc_empty_fact_ids)
+
+
 @pytest.mark.parametrize("field", ["fact_keys", "evidence_policy", "expected_pattern"])
 def test_mosaic_claim_rejects_invalid_criteria(field: str) -> None:
     claim = _mosaic_fixture("thesis_claim")

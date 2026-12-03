@@ -23,18 +23,24 @@ records. Evidence remains the existing
 | `thesis_check` | `thesis_id`, `claim_id`, `verdict`, `evidence_ids`, `checked_at`, `trigger_source_id` | An attributable evaluation of a specific criterion. |
 
 A Fact `value` is a JSON number, string, boolean, or numeric range object with
-`min` and `max`. Null and arrays are not assertions. A producer normalizes units,
-representation, and range ordering before export; consumers must also check
-`min <= max`. JSON Schema validates structure, not cross-field arithmetic.
+`min` and `max`. Null and arrays are not assertions. An optional non-empty string `unit`
+names the unit of `value` (for example `ratio_per_year`, where 0.0175 means 1.75% a
+year); a reader must not compare two numeric facts whose `unit` strings differ, and must
+not rescale a value. A producer normalizes units, representation, and range ordering
+before export; consumers must also check `min <= max`. JSON Schema validates structure,
+not cross-field arithmetic.
 `status` is `asserted`, `superseded`, or `retracted`. `period` is optional; examples
 are `2025-Q4` and `as_of:2025-12-31`. Generate `fact_id` deterministically from
 `(fact_key, entity_ref, period, normalized_value)` using an unambiguous canonical
 serialization. Consumers must not treat a changed value as the same fact.
 
 A Discrepancy carries the same join coordinates, including optional `period`.
-Its `fact_ids` are unique and nonempty. `numeric_delta`, `sign_conflict`, and
-`narrative_conflict` require at least two competing facts; `missing_in_source`
-may reference a single asserted fact. Severity is `low`, `normal`, or `high`;
+Its `fact_ids` are unique and nonempty. An optional `statements` array holds one
+object per producer, each with `producer`, `as_of`, `unit`, `values` (the statement's
+values in step order) and `fact_ids` (the facts those values came from, in the same
+order); every id in a statement's `fact_ids` also appears in the record's `fact_ids`.
+`numeric_delta`, `sign_conflict`, and `narrative_conflict` require at least two
+competing facts; `missing_in_source` may reference a single asserted fact. Severity is `low`, `normal`, or `high`;
 thresholds belong to consumer comparison policy. Status is `open`,
 `accepted_primary`, `immaterial`, or `resolved`. Every non-open status requires
 a nonempty `resolution_note`. The schema does not authorize an actor to resolve
