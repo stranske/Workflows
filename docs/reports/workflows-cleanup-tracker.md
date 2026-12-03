@@ -7,6 +7,12 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### December 3 · Signed LMS handoff
+
+At 19:55 UTC the managed writer opened LMS #894 for the dependency provenance workflow. GitHub verified the signature on commit 19cd4c27, whose parent is the observed LMS default e5f9bae9. Its only change is the intended workflow blob 512e46f5. The source run rechecked all 15 unaffected repositories, including the three live guide candidates. Travel's default moved during preparation, so its required Gate ran on the new head before the writer proceeded. Source Gate took 329 and 453 seconds against the 600-second checkpoint. [Source repair](https://github.com/stranske/Workflows/pull/5698) · [Travel Gate](https://github.com/stranske/Travel-Plan-Permission/actions/runs/47189614969) · [Signed writer](https://github.com/stranske/Workflows/actions/runs/47189947159/job/144553131453) · [Receiving PR](https://github.com/stranske/learning-management-system/pull/894)
+
+At that checkpoint, workflow acceptance remained 196/198. LMS PR 46 requires a receiving default-branch verdict and stale-head refusal. The two Health 45 changes were tested in isolation. The first changed zero managed bytes, and the second changed only the LMS Guard across 16 receivers. Its manifest still has an active source writer. The five pending folder decisions depend on the two receiving workflow outcomes. [Managed reconciliation](https://github.com/stranske/Workflows/actions/runs/47190319362) · [Manifest owner](https://github.com/stranske/Workflows/pull/5686)
+
 ### December 3 · Health 45 published on Workflows
 
 The trusted default-branch Guard published status 60582247141 on tracker PR #5695 after a real routing-label change. The head stayed at 0b106a722. The job recorded the policy fingerprint, originating Keepalive run and status ID, and GitHub returned the same result on the PR commit. The installed Guard used its existing publication permissions. [Publication job](https://github.com/stranske/Workflows/actions/runs/47160600933/job/144468606530) · [Originating Keepalive run](https://github.com/stranske/Workflows/actions/runs/47160395436)
