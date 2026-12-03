@@ -97,6 +97,9 @@ def test_maint68_receipt_preview_never_enters_delivery_jobs():
     assert "github.event.repository.default_branch" in receipt["if"]
     assert receipt["permissions"] == {"actions": "read", "contents": "read"}
     assert "secrets." not in str(receipt)
+    for action in (step["uses"] for step in receipt["steps"] if "uses" in step):
+        pin = action.partition("@")[2]
+        assert len(pin) == 40 and set(pin) <= set("0123456789abcdef"), action
     assert "env: {}" in receipt["steps"][1]["with"]["script"]
     for name, job in jobs.items():
         if name != "verify-scope-receipt":

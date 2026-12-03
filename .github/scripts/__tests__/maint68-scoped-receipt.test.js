@@ -110,13 +110,15 @@ function noImpactFixture() {
   entry.include_repos = [receiver];
   full.entries[full.entries.findIndex(row => row.target === entry.target)] = entry;
   rehash(full); rehash(plan);
-  Object.assign(scope, { plan_id: plan.plan_id, full_plan_id: full.plan_id });
-  Object.assign(phase, {
-    canaries: config.canaries, selected_repos: canaries, matrix: { repo: canaries },
-    plan_id: plan.plan_id, promotion_allowed: false,
-    prospective_diffs: registry.map(repo => ({ repo, desired_hash: plan.plan_id,
-      canary: canaries.includes(repo), affected_paths: repo === receiver ? [entry.target] : [] })),
-  });
+  scope.plan_id = plan.plan_id;
+  scope.full_plan_id = full.plan_id;
+  phase.canaries = config.canaries;
+  phase.selected_repos = canaries;
+  phase.matrix = { repo: canaries };
+  phase.plan_id = plan.plan_id;
+  phase.promotion_allowed = false;
+  phase.prospective_diffs = registry.map(repo => ({ repo, desired_hash: plan.plan_id,
+    canary: canaries.includes(repo), affected_paths: repo === receiver ? [entry.target] : [] }));
   f.args.candidates = canaries;
   f.run.display_title = f.run.display_title.replace('candidates=owner/a,owner/b', 'candidates=*');
   f.jobs[0].steps.push({ name: 'Build phase-gated repo matrix', conclusion: 'success' });
@@ -151,8 +153,9 @@ for (const [name, change] of [
   ['a declared removal', f => {
     f.plan.removals.push({ target: 'old.js' });
     rehash(f.plan);
-    Object.assign(f.scope, { plan_id: f.plan.plan_id, selected_removal_count: 1,
-      selected_targets: [...f.scope.selected_targets, 'old.js'].sort() });
+    f.scope.plan_id = f.plan.plan_id;
+    f.scope.selected_removal_count = 1;
+    f.scope.selected_targets = [...f.scope.selected_targets, 'old.js'].sort();
     f.phase.plan_id = f.plan.plan_id;
   }],
   ['missing continuation history', f => { f.jobs.pop(); }],
