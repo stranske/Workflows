@@ -231,51 +231,61 @@ def test_refresh_workflow_passes_main_shas_from_pins(
     assert _recorded_refresh_runs(tmp_path) == expected
 
 
-def test_three_outcomes_print_differently_unchanged(tmp_path: Path) -> None:
-    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.name", "test"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
-    subprocess.run(
-        ["git", "commit", "-m", "seed", "--allow-empty"],
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-    )
+@pytest.mark.parametrize(
+    ("refresh_exit", "expect_summary"),
+    [
+        (0, "unchanged:"),
+        (1, "could not run:"),
+    ],
+    ids=["unchanged_no_pr", "refresh_failure_no_pr"],
+)
+def test_three_outcomes_print_differently(
+    tmp_path: Path, refresh_exit: int, expect_summary: str
+) -> None:
+    if refresh_exit == 0:
+        subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True
+        )
+        subprocess.run(["git", "config", "user.name", "test"], cwd=tmp_path, check=True)
+        subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "seed", "--allow-empty"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
 
     find = _run_step(tmp_path, "find pins", pins=PINS_SHAPE_PINS)
     assert find.returncode == 0, find.stderr
-    subprocess.run(["git", "add", "tests/fixtures/upstream", "scripts"], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "commit", "-m", "seed reader fixtures"],
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
+    if refresh_exit == 0:
+        subprocess.run(
+            ["git", "add", "tests/fixtures/upstream", "scripts"], cwd=tmp_path, check=True
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "seed reader fixtures"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    refresh = _run_step(
+        tmp_path, "refresh", pins=PINS_SHAPE_PINS, refresh_exit=refresh_exit, setup=False
     )
-    refresh = _run_step(tmp_path, "refresh", pins=PINS_SHAPE_PINS, refresh_exit=0, setup=False)
-    assert refresh.returncode == 0, refresh.stderr
+    if refresh_exit == 0:
+        assert refresh.returncode == 0, refresh.stderr
+        result = _run_step(
+            tmp_path,
+            "result",
+            env={"GH_TOKEN": "fake-app-token", "REFRESH_BRANCH": "maint-94/interop-refresh-pins"},
+            setup=False,
+        )
+        assert result.returncode == 0, result.stderr
+    else:
+        assert refresh.returncode != 0
 
-    summary_path = tmp_path / "summary.md"
-    result = _run_step(
-        tmp_path,
-        "result",
-        env={"GH_TOKEN": "fake-app-token", "REFRESH_BRANCH": "maint-94/interop-refresh-pins"},
-        setup=False,
-    )
-    assert result.returncode == 0, result.stderr
-    summary = summary_path.read_text(encoding="utf-8")
-    assert "unchanged:" in summary
-    gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
-    assert "pr\ncreate" not in gh_log
-
-
-def test_three_outcomes_print_differently_refresh_failure(tmp_path: Path) -> None:
-    find = _run_step(tmp_path, "find pins", pins=PINS_SHAPE_PINS)
-    assert find.returncode == 0, find.stderr
-    refresh = _run_step(tmp_path, "refresh", pins=PINS_SHAPE_PINS, refresh_exit=1, setup=False)
-    assert refresh.returncode != 0
     summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
-    assert "could not run:" in summary
+    assert expect_summary in summary
     gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
     assert "pr\ncreate" not in gh_log
 
