@@ -1215,6 +1215,7 @@ def run_review_artifact_backup(
     validate: Callable[[Path], list[str]],
     prior_receipts: tuple[Path, ...] = (),
     replace_existing: bool = False,
+    relative_output: Path | None = None,
 ) -> dict[str, Any] | None:
     """Accept a model-attributed artifact from an isolated exact source snapshot."""
     dispatcher_dir = workspace_root / "Orchestrator" / "src"
@@ -1253,7 +1254,10 @@ def run_review_artifact_backup(
                     archive.seek(0)
                     with tarfile.open(fileobj=archive) as tracked_files:
                         _write_tracked_snapshot(tracked_files, snapshot)
-                staged_output = stage / out_path.name
+                staged_output = stage / (relative_output or out_path.name)
+                if not staged_output.resolve().is_relative_to(stage.resolve()):
+                    raise ValueError("backup output path escapes the isolated workspace")
+                staged_output.parent.mkdir(parents=True, exist_ok=True)
                 if expected_bytes is not None:
                     staged_output.write_bytes(expected_bytes)
                 prompt = prepare(stage, staged_output)
@@ -1286,14 +1290,22 @@ def run_review_artifact_backup(
                 if result.get("outcome_uncertain"):
                     receipt_path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
                     return None
-                if (
+                exact_model_completed = (
                     result.get("exit") == 0
                     and result.get("run_id")
                     and result.get("requested_model") == model
                     and (result.get("served_model") or result.get("cli_selected_model")) == model
-                    and staged_output.is_file()
+                )
+                safe_artifact = (
+                    staged_output.resolve().is_relative_to(stage.resolve())
                     and not staged_output.is_symlink()
-                ):
+                    and staged_output.is_file()
+                )
+                if exact_model_completed and not safe_artifact:
+                    receipt["validation_errors"] = [
+                        f"missing regular backup artifact: {staged_output.relative_to(stage)}"
+                    ]
+                elif exact_model_completed:
                     errors = validate(staged_output)
                     if not errors:
                         receipt_path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")

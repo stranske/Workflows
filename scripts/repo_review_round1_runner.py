@@ -606,7 +606,8 @@ def invoke_round1_agent(
             "Read the staged canonical prompt, schema, and evaluator inputs. Use only source/ "
             "as the reviewed checkout and verify all citations against its files and tests. "
             "The GitNexus map is unavailable in this snapshot. Use the staged progress evidence "
-            f"for deduplication. Write only {staged_output.name} with agent set to {agent}. "
+            f"for deduplication. Write only {staged_output.relative_to(stage)} "
+            f"with agent set to {agent}. That is the output path for this isolated pass. "
             "Do not use a network or edit source files."
         )
 
@@ -632,6 +633,7 @@ def invoke_round1_agent(
             timeout=timeout,
             prepare=prepare_backup,
             validate=validate_backup,
+            relative_output=findings_path.relative_to(output_dir),
         )
         return execution is not None
 
