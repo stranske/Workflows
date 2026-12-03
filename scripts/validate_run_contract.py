@@ -152,7 +152,10 @@ def _validator_for_schema(schema_dir: Path, name: str) -> Draft202012Validator:
     if name == "mosaic-core-v1.schema.json":
         # Explicitly request the checker so a missing rfc3339-validator dependency
         # fails instead of silently accepting malformed checked_at timestamps.
-        return Draft202012Validator(schema, format_checker=_required_format_checker("date-time"))
+        # Also check date format for statement as_of fields.
+        return Draft202012Validator(
+            schema, format_checker=_required_format_checker("date-time", "date")
+        )
     if name == "document-mirror-v1.schema.json":
         # Explicitly request URI/date-time checks so malformed resolver links and
         # catalog timestamps cannot pass as conformant.

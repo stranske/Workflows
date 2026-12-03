@@ -1,0 +1,17 @@
+{
+  "schema_version": "mosaic-core/v1",
+  "record_type": "fact",
+  "fact_id": "fact:46b52e60278de2df8ea72cc2e779bd74b8aa78df0722ce09271ef3557bdf3070",
+  "fact_key": "fees.management_fee_rate",
+  "entity_ref": "fund:summit_arc_special_situations",
+  "value": 0.0175,
+  "unit": "ratio_per_year",
+  "period": "as_of:2024-06-30",
+  "status": "asserted",
+  "primary_evidence_id": "ffcdeb7f5411589daf345f0f735161f5",
+  "producer": "stranske/Doc-Lineage",
+  "document_id": "document:b709931830bf21859bb1819e9b0b8b13428a0971699e33ad73bc401e422bf18f",
+  "source_variable_id": "var:7323c09813a73c34d44ae7c2dbb808dc5fdeba24c1f16694dad9165e54c884b9",
+  "step": 0,
+  "step_label": "Commitment Period"
+}

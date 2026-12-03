@@ -1,0 +1,34 @@
+{
+  "schema_version": "mosaic-core/v1",
+  "record_type": "discrepancy",
+  "discrepancy_id": "[\"fees.management_fee_rate\",\"fund:summit_arc_special_situations\",\"latest_statement\"]",
+  "fact_key": "fees.management_fee_rate",
+  "entity_ref": "fund:summit_arc_special_situations",
+  "fact_ids": [
+    "fact:16056b7d08f089ce9faac5fe29f3f87338cd69b6df52a60b4a80c7a49c629aad",
+    "fact:46b52e60278de2df8ea72cc2e779bd74b8aa78df0722ce09271ef3557bdf3070",
+    "fact:d4b02cb2434f2f8361dedac6f2b014cf2b4a93701f504837b352a98da288ae1b"
+  ],
+  "discrepancy_kind": "numeric_delta",
+  "severity": "normal",
+  "status": "open",
+  "statements": [
+    {
+      "producer": "stranske/Doc-Lineage",
+      "as_of": "2024-06-30",
+      "unit": "ratio_per_year",
+      "values": [0.0175, 0.0125],
+      "fact_ids": [
+        "fact:46b52e60278de2df8ea72cc2e779bd74b8aa78df0722ce09271ef3557bdf3070",
+        "fact:16056b7d08f089ce9faac5fe29f3f87338cd69b6df52a60b4a80c7a49c629aad"
+      ]
+    },
+    {
+      "producer": "stranske/Inv-Man-Intake",
+      "as_of": "2026-03-04",
+      "unit": "ratio_per_year",
+      "values": [0.0125],
+      "fact_ids": ["fact:d4b02cb2434f2f8361dedac6f2b014cf2b4a93701f504837b352a98da288ae1b"]
+    }
+  ]
+}
