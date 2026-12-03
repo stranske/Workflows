@@ -354,10 +354,17 @@ jobs:
           PY
           existing="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
-            gh pr edit "$existing" --body-file "$body_file" --ready
+            gh pr edit "$existing" --body-file "$body_file"
             target_pr="$existing"
           else
-            gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file" --ready
+            gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file"
             target_pr="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number')"
+          fi
+          pr_is_draft="$(gh pr view "$target_pr" --json isDraft --jq .isDraft)"
+          if [ "$pr_is_draft" = "true" ]; then
+            if ! gh pr ready "$target_pr"; then
+              echo "could not run: could not recover draft pull request" >>"$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
           fi
           rm -f "$body_file"
