@@ -58,8 +58,13 @@ def _write_readers_config(tmp_path: Path, readers: list[str]) -> Path:
     return path
 
 
-def _patch_happy_path(monkeypatch: pytest.MonkeyPatch, states: dict[str, str] | None = None) -> None:
-    states = states or {"stranske/Manager-Mosaic": "SUCCESS", "stranske/Deliverable-Render": "SUCCESS"}
+def _patch_happy_path(
+    monkeypatch: pytest.MonkeyPatch, states: dict[str, str] | None = None
+) -> None:
+    states = states or {
+        "stranske/Manager-Mosaic": "SUCCESS",
+        "stranske/Deliverable-Render": "SUCCESS",
+    }
 
     def fake_read_joins(repo: str) -> dict[str, Any] | None:
         if repo == "stranske/Manager-Mosaic":
@@ -117,9 +122,7 @@ def test_missing_test_file_is_not_passing(
     _patch_happy_path(monkeypatch)
 
     def fake_path_exists(repo: str, path: str) -> bool:
-        if path == "tests/store/test_join_mosaic_output.py":
-            return False
-        return True
+        return path != "tests/store/test_join_mosaic_output.py"
 
     monkeypatch.setattr(is_, "path_exists", fake_path_exists)
 
