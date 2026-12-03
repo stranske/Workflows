@@ -213,7 +213,9 @@ explain why a particular status appears in the Checks tab.
   it accepts `agents:allow-change` from Dependabot, Renovate, or repository
   owner/member/collaborator authors. The
   [policy](../AGENTS_POLICY.md#protection-layers) defines each authorization path.
-- **Fork status publication.** The trusted publisher writes fork PR-head statuses. `agents-guard-fork-status.yml` is a trusted default-branch `workflow_run` publisher that validates the exact run, current fork head, latest attempt, and completed `guard` job before publishing `Health 45 Agents Guard / guard`; it never checks out PR code. The Workflows source trial proposes read-only manual evaluation on the reviewed default-branch revision.
+- **Fork status publication.** The trusted publisher writes fork PR-head statuses. `agents-guard-fork-status.yml` is a trusted default-branch `workflow_run` publisher that validates the exact run, current fork head, latest attempt, and completed `guard` job before publishing `Health 45 Agents Guard / guard`; it never checks out PR code.
+- **Same-head routing changes.** On Workflows, the ordinary Keepalive PR event wakes the trusted default-branch Guard. Its writer repeats the read-only policy evaluation before publishing. [Source publication](https://github.com/stranske/Workflows/actions/runs/47160600933/job/144468606530)
+- **LMS routing changes.** The managed LMS template listens to completed pull-request runs of its own Agents PR Event Hub. It verifies the Hub, PR head, triggering actor and routing-label event against GitHub. The existing Guard writer rechecks the current policy and records the status ID. [Receiver delivery and verification](../ops/CONSUMER_REPO_MAINTENANCE.md#what-gets-synced)
 - **Merge impact.** The effective main ruleset requires the Gate `summary`.
   Health 45 applies its protected-file policy on eligible events. Inspect the
   exact head and selected job to distinguish a pass, a failure, and a skip.
