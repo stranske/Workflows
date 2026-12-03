@@ -325,7 +325,6 @@ def test_maint71_provisions_the_shared_manifest_renderer_runtime():
     )
 
 
-
 def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
     workflow = yaml.load(
         Path(".github/workflows/maint-68-sync-consumer-repos.yml").read_text(),
@@ -334,12 +333,20 @@ def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
     step = next(step for step in workflow["jobs"]["sync"]["steps"] if step.get("id") == "sync")
     script = step["run"].split("\n", 1)[1].rsplit("\nSYNC_SCRIPT", 1)[0]
     names = {"comparable_lines", "files_differ", "sync_file"}
-    functions = [node for node in ast.parse(script).body
-                 if isinstance(node, ast.FunctionDef) and node.name in names]
+    functions = [
+        node
+        for node in ast.parse(script).body
+        if isinstance(node, ast.FunctionDef) and node.name in names
+    ]
     assert {node.name for node in functions} == names
     namespace = {
-        "Path": Path, "shutil": shutil, "current_repo": "stranske/learning-management-system",
-        "manifest_skip_reason": lambda *_: None, "force": False, "dry_run": False, "changes": [],
+        "Path": Path,
+        "shutil": shutil,
+        "current_repo": "stranske/learning-management-system",
+        "manifest_skip_reason": lambda *_: None,
+        "force": False,
+        "dry_run": False,
+        "changes": [],
     }
     exec(compile(ast.Module(body=functions, type_ignores=[]), "maint68-sync", "exec"), namespace)
     source, receiver = tmp_path / "source.yml", tmp_path / "receiver.yml"
