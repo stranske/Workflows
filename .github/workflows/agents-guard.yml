@@ -16,23 +16,96 @@ on:
     types:
       - labeled
       - unlabeled
+  # zizmor: ignore[dangerous-triggers] Native run metadata only. Recompute with default-branch scripts; never read producer output or code.
+  workflow_run:
+    workflows: [Agents Keepalive Loop]
+    types: [completed]
 
-permissions:
-  actions: read
-  contents: read
-  pull-requests: write
-  statuses: write
-
-concurrency:
-  group: agents-guard-status-${{ github.event.pull_request.head.sha || github.run_id }}
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
+  routing_preflight:
+    name: verify native routing-label wakeup (read-only)
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      evidence: ${{ steps.resolve.outputs.evidence }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+    steps:
+      - name: Checkout trusted routing-label evaluator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/scripts/agents-guard.js
+            .github/scripts/agents-guard-readonly-eval.js
+            .github/scripts/agents-guard-routing-wakeup.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
+
+      - name: Recompute current Guard policy from GitHub records
+        id: resolve
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { evaluateRoutingWakeup } = require('./.github/scripts/agents-guard-routing-wakeup.js');
+            const result = await evaluateRoutingWakeup({
+              github, context, core,
+              workflowRef: process.env.GITHUB_WORKFLOW_REF,
+              workflowSha: process.env.GITHUB_WORKFLOW_SHA,
+            });
+            if (!result) {
+              core.info('No applicable same-head routing change to reconcile.');
+              return;
+            }
+            core.setOutput('evidence', JSON.stringify(result.evidence));
+            core.setOutput('head_sha', result.evidence.head);
+
   guard:
+    needs: routing_preflight
+    if: >-
+      ${{ always() && (github.event_name != 'workflow_run' ||
+          (needs.routing_preflight.result == 'success' &&
+           needs.routing_preflight.outputs.head_sha != '')) }}
+    concurrency:
+      group: >-
+        ${{ format('agents-guard-status-{0}',
+          github.event.pull_request.head.sha || needs.routing_preflight.outputs.head_sha || github.run_id) }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      statuses: write
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout trusted routing-label evaluator for publication
+        if: github.event_name == 'workflow_run'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/scripts/agents-guard.js
+            .github/scripts/agents-guard-readonly-eval.js
+            .github/scripts/agents-guard-routing-wakeup.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
+
       - name: Checkout eligibility action
+        if: github.event_name != 'workflow_run'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: >-
@@ -45,6 +118,7 @@ jobs:
 
       # Escape hatch: set mode: warning if false-negative skips appear post-merge.
       - name: Resolve trusted registry routing labels
+        if: github.event_name != 'workflow_run'
         id: registry
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
@@ -118,6 +192,7 @@ jobs:
             }
 
       - name: Check event eligibility
+        if: github.event_name != 'workflow_run'
         id: eligibility
         uses: ./.github/actions/agent-event-eligibility
         with:
@@ -807,9 +882,11 @@ jobs:
       - name: Report agents guard commit status
         if: >-
           always() && (github.event_name == 'pull_request_target' ||
+          (github.event_name == 'workflow_run' && needs.routing_preflight.result == 'success') ||
           github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/github-script@v9
         env:
+          ROUTING_EVIDENCE: ${{ needs.routing_preflight.outputs.evidence }}
           ELIGIBLE: ${{ steps.eligibility.outputs.should-run }}
           EVALUATE_OUTCOME: ${{ steps.evaluate.outcome }}
           JOB_STATUS: ${{ job.status }}
@@ -824,6 +901,75 @@ jobs:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
+            const createGuardStatus = (client, record) => client.rest.repos.createCommitStatus(record);
+
+            if (context.eventName === 'workflow_run') {
+              const { evaluateRoutingWakeup } = require('./.github/scripts/agents-guard-routing-wakeup.js');
+              const { GUARD_CONTEXT } = require('./.github/scripts/agents-guard-readonly-eval.js');
+              const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+              const expected = JSON.parse(process.env.ROUTING_EVIDENCE || 'null');
+              if (!expected || !/^[0-9a-f]{40}$/.test(expected.head) ||
+                  expected.head !== context.payload.workflow_run.head_sha) {
+                throw new Error('Missing exact-head routing evidence from the read-only job.');
+              }
+              const retry = await createTokenAwareRetry({
+                github, core, env: {}, task: 'agents-guard-routing-publication',
+              });
+              const statuses = await retry.paginateWithRetry(
+                retry.github.rest.repos.listCommitStatusesForRef,
+                { owner, repo, ref: expected.head, per_page: 100 },
+              );
+              const previous = statuses.find((status) => status.context === GUARD_CONTEXT);
+              const refreshed = await evaluateRoutingWakeup({
+                github, context, core,
+                workflowRef: process.env.GITHUB_WORKFLOW_REF,
+                workflowSha: process.env.GITHUB_WORKFLOW_SHA,
+              });
+              if (!refreshed || JSON.stringify(refreshed.evidence) !== JSON.stringify(expected)) {
+                throw new Error('Routing evidence changed after read-only verification; status withheld.');
+              }
+              const { assessment, evidence } = refreshed;
+
+              const currentReceipt = previous?.description?.startsWith(`[guard-pr:${evidence.pr}] `) &&
+                previous.description.endsWith(` [guard-policy-sha256:${evidence.policyFingerprint}]`);
+              if (!assessment.eligible && (previous?.state !== 'success' || currentReceipt)) {
+                core.info('Ineligible routing change leaves the existing exact-head status in place.');
+                return;
+              }
+              const state = assessment.eligible ? assessment.state : 'failure';
+              let description = assessment.eligible
+                ? assessment.description
+                : `[guard-pr:${evidence.pr}] Health 45 Agents Guard policy changed; fresh evaluation required.`;
+              if (assessment.eligible && state === 'failure') {
+                const { createHash } = require('node:crypto');
+                const stableEvidence = JSON.stringify({ ...evidence, wakeupRunId: undefined });
+                const digest = createHash('sha256').update(stableEvidence).digest('hex');
+                const suffix = ` [guard-result-sha256:${digest}]`;
+                description = description.slice(0, 140 - suffix.length).trimEnd() + suffix;
+              }
+
+              const identicalVerdict = state === 'success' ? currentReceipt : previous?.description === description;
+              if (previous?.state === state && identicalVerdict &&
+                  previous.creator?.login === 'github-actions[bot]' &&
+                  Number.isSafeInteger(previous.id) && previous.id > 0 &&
+                  Date.parse(previous.created_at) > Date.parse(evidence.change.createdAt)) {
+                core.info(`Current exact-head policy already has status ${previous.id}; duplicate skipped.`);
+                if (assessment.blocked) core.setFailed(assessment.evaluation.summary);
+                return;
+              }
+              const response = await retry.withRetry((client) => createGuardStatus(client, {
+                owner, repo, sha: evidence.head, state, context: GUARD_CONTEXT,
+                description, target_url: process.env.TARGET_URL,
+              }), { maxRetries: 0 });
+              core.info('AGENTS_GUARD_TRUSTED_ROUTING_PUBLICATION=' + JSON.stringify({
+                ...evidence, state, statusId: response.data.id,
+                workflowRef: process.env.GITHUB_WORKFLOW_REF,
+                workflowSha: process.env.GITHUB_WORKFLOW_SHA,
+              }));
+              if (assessment.blocked) core.setFailed(assessment.evaluation.summary);
+              return;
+            }
+
             const pullRequest = context.payload.pull_request;
             const sha = pullRequest?.head?.sha;
 
@@ -1170,7 +1316,7 @@ jobs:
               }
               finalizeDescription(currentPolicyFingerprint);
               await withApiRetry(
-                (client) => client.rest.repos.createCommitStatus({
+                (client) => createGuardStatus(client, {
                   owner,
                   repo,
                   sha,
