@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +50,7 @@ RENDER_JOINS = {
 }
 
 READERS = ["stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
+STATUS_OID = "abc123deadbeef"
 
 
 def _write_readers_config(tmp_path: Path, readers: list[str]) -> Path:
@@ -74,10 +78,11 @@ def _patch_happy_path(
         return None
 
     def fake_path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
+        assert ref == STATUS_OID
         return True
 
     def fake_main_state(repo: str) -> tuple[str, str]:
-        return states.get(repo, "SUCCESS"), "abc123deadbeef"
+        return states.get(repo, "SUCCESS"), STATUS_OID
 
     monkeypatch.setattr(is_, "read_joins", fake_read_joins)
     monkeypatch.setattr(is_, "path_exists", fake_path_exists)
@@ -162,15 +167,15 @@ def test_unreadable_reader_is_not_zero(
     assert rc_json == 2
 
 
-def _graphql_main_success_body() -> str:
+def _graphql_main_body(rollup: Any) -> str:
     return json.dumps(
         {
             "data": {
                 "repository": {
                     "defaultBranchRef": {
                         "target": {
-                            "oid": "abc123deadbeef",
-                            "statusCheckRollup": {"state": "SUCCESS"},
+                            "oid": STATUS_OID,
+                            "statusCheckRollup": rollup,
                         }
                     }
                 }
@@ -213,10 +218,11 @@ def test_absent_joins_file_declares_none(
             if "/repos/stranske/Deliverable-Render/" in url:
                 return _FakeResponse(200, render_raw)
         if method == "GET" and "/contents/" in url:
+            assert url.endswith(f"?ref={STATUS_OID}")
             file_meta = json.dumps({"type": "file", "name": "test.py", "path": "test.py"})
             return _FakeResponse(200, file_meta)
         if method == "POST" and url.endswith("/graphql"):
-            return _FakeResponse(200, _graphql_main_success_body())
+            return _FakeResponse(200, _graphql_main_body({"state": "SUCCESS"}))
         raise AssertionError(f"unexpected GitHub request: {method} {url}")
 
     monkeypatch.setattr(is_.api_client, "_request_response", fake_request_response)
@@ -328,62 +334,77 @@ def test_graphql_malformed_data_unreadable(
     assert rc == 2
 
 
-def test_path_directory_listing_is_not_passing(
+def test_null_rollup_counts_declared_without_passing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, ["stranske/Manager-Mosaic"])
-    _patch_happy_path(monkeypatch, states={"stranske/Manager-Mosaic": "SUCCESS"})
+    config = _write_readers_config(tmp_path, [READERS[1]])
+    monkeypatch.setattr(is_, "read_joins", lambda repo: RENDER_JOINS)
 
-    def fake_path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
-        return path != "tests/"
-
-    monkeypatch.setattr(is_, "path_exists", fake_path_exists)
-
-    extra = {
-        "joins": [
-            {
-                "id": "Jbad",
-                "stage": "fixtures",
-                "upstream": "stranske/Doc-Lineage",
-                "test": "tests/::bogus",
-            }
-        ]
-    }
-
-    def fake_read_joins(repo: str) -> dict[str, Any] | None:
-        return extra
-
-    monkeypatch.setattr(is_, "read_joins", fake_read_joins)
-
-    rc = is_.main(["--text", "--readers-config", str(config)])
-    out = capsys.readouterr().out
-    first_line = out.splitlines()[0]
-
-    assert "on reference runs 0 / 1" in first_line
-    assert rc == 0
-
-
-@pytest.mark.parametrize(
-    ("payload", "expected"),
-    [
-        pytest.param({"type": "file"}, True, id="file"),
-        pytest.param({"type": "dir"}, False, id="directory-metadata"),
-        pytest.param([{"type": "file"}], False, id="directory-listing"),
-    ],
-)
-def test_path_exists_requires_file_metadata(
-    monkeypatch: pytest.MonkeyPatch,
-    payload: dict[str, str] | list[dict[str, str]],
-    expected: bool,
-) -> None:
-    def fake_github_response(method: str, path: str) -> tuple[int, str]:
-        assert method == "GET"
-        assert path == "/repos/stranske/Manager-Mosaic/contents/tests/target?ref=abc123"
-        return 200, json.dumps(payload)
+    def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
+        assert (method, path) == ("POST", "/graphql")
+        return 200, _graphql_main_body(None)
 
     monkeypatch.setattr(is_, "_github_response", fake_github_response)
 
-    assert is_.path_exists("stranske/Manager-Mosaic", "tests/target", ref="abc123") is expected
+    rc = is_.main(["--json", "--readers-config", str(config)])
+    report = json.loads(capsys.readouterr().out)
+
+    assert rc == 0
+    assert report["fixtures"] == {"declared": 1, "passing": 0}
+    assert report["readers"][0]["main"] == "NO_STATUS"
+    assert report["unreadable"] == []
+
+
+def test_direct_script_without_pythonpath(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _write_readers_config(tmp_path, [])
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/interop_status.py"),
+            "--text",
+            "--readers-config",
+            str(config),
+        ],
+        cwd=tmp_path,
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+
+    assert result.stdout == "joins passing on real documents 0 / 0; on reference runs 0 / 0\n"
+
+
+def test_path_exists_encodes_ref(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_github_response(method: str, path: str) -> tuple[int, str]:
+        assert (method, path) == (
+            "GET",
+            "/repos/stranske/Manager-Mosaic/contents/tests/test_join.py?ref=feature%2Finterop",
+        )
+        return 200, '{"type": "file"}'
+
+    monkeypatch.setattr(is_, "_github_response", fake_github_response)
+
+    assert is_.path_exists(READERS[0], "tests/test_join.py", ref="feature/interop")
+
+
+@pytest.mark.parametrize("body", [[{"type": "file", "name": "test_join.py"}], {"type": "dir"}])
+def test_path_directory_listing_is_not_passing(
+    monkeypatch: pytest.MonkeyPatch, body: list[dict[str, str]] | dict[str, str]
+) -> None:
+    monkeypatch.setattr(is_, "_github_response", lambda *args: (200, json.dumps(body)))
+
+    assert not is_.path_exists("stranske/Manager-Mosaic", "tests/", ref="abc123")
+
+
+def test_path_metadata_missing_type_is_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(is_, "_github_response", lambda *args: (200, '{"name": "test_join.py"}'))
+
+    with pytest.raises(is_.ReaderUnreadable, match="not a file metadata object"):
+        is_.path_exists("stranske/Manager-Mosaic", "tests/test_join.py", ref="abc123")
 
 
 def test_unreadable_reader_does_not_retain_partial_totals(

@@ -127,7 +127,7 @@ def path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
         raise ReaderUnreadable(repo, f"path {path} response is not valid JSON: {exc}") from exc
     if isinstance(payload, list):
         return False
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
         raise ReaderUnreadable(repo, f"path {path} response is not a file metadata object")
     return payload.get("type") == "file"
 
@@ -183,6 +183,8 @@ query($owner: String!, $name: String!) {
     if not isinstance(oid, str) or not oid:
         raise ReaderUnreadable(repo, "GraphQL default branch commit oid missing")
     rollup = target.get("statusCheckRollup")
+    if rollup is None and "statusCheckRollup" in target:
+        return "NO_STATUS", oid
     if not isinstance(rollup, dict):
         raise ReaderUnreadable(repo, "GraphQL statusCheckRollup missing")
     state = rollup.get("state")
