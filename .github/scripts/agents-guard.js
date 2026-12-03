@@ -12,6 +12,11 @@ const DEFAULT_MARKER = '<!-- agents-guard-marker -->';
 const DEFAULT_PROTECTED_PATHS = ['.github/workflows/agents-*.yml'];
 const DEPENDENCY_UPDATE_BOT_LOGINS = new Set(['dependabot[bot]', 'renovate[bot]']);
 const TRUSTED_DEPENDENCY_AUTHOR_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const DECISION_REVIEW_STATES = new Set([
+  'APPROVED',
+  'CHANGES_REQUESTED',
+  'DISMISSED',
+]);
 const LEGACY_ALLOW_REMOVED_PATHS = [
   // Keepalive consolidation retired the standalone keepalive sweeps.
   '.github/workflows/agents-75-keepalive-on-gate.yml',
@@ -367,7 +372,7 @@ function collectLatestApprovals(reviews) {
     }
 
     const state = review.state ? String(review.state).toUpperCase() : '';
-    if (!state) {
+    if (!state || !DECISION_REVIEW_STATES.has(state)) {
       continue;
     }
 

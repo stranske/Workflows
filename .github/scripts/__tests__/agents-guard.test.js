@@ -109,6 +109,23 @@ test('allows protected workflow edits with codeowner review approval', () => {
   assert.equal(result.hasAllowLabel, false);
 });
 
+test('allows protected workflow edits with codeowner review approval followed by comment', () => {
+  const result = evaluateGuard({
+    files: [protectedFile],
+    codeownersContent,
+    authorLogin: 'someone',
+    reviews: [
+      { user: { login: 'owner' }, state: 'APPROVED' },
+      { user: { login: 'owner' }, state: 'COMMENTED' },
+    ],
+  });
+
+  assert.equal(result.blocked, false);
+  assert.equal(result.hasCodeownerApproval, true);
+  assert.equal(result.needsLabel, false);
+  assert.equal(result.needsApproval, false);
+});
+
 test('treats allow-change labels as case-insensitive', () => {
   const result = evaluateGuard({
     files: [protectedFile],
