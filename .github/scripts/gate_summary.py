@@ -59,7 +59,7 @@ def _delivery_seal_from_event(event_path: Path | None) -> tuple[bool, bool, str]
         return False, True, ""
     try:
         payload = json.loads(event_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return False, True, ""
     pull_request = payload.get("pull_request")
     if not isinstance(pull_request, Mapping):
@@ -171,7 +171,7 @@ def _load_summary_records(artifacts_root: Path) -> list[dict]:
     for path in sorted(base.rglob("**/summary.json")):
         try:
             job_name = path.relative_to(artifacts_root).parts[1]
-        except (IndexError, ValueError):
+        except IndexError, ValueError:
             job_name = "unknown"
 
         try:
