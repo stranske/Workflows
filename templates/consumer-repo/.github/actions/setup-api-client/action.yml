@@ -177,6 +177,35 @@ runs:
           cp -R "$NPM_INSTALL_DIR/node_modules/." node_modules/
           echo "✅ @octokit dependencies installed"
         fi
+
+        # pr-context-graphql.js and other workflow scripts declare minimatch in
+        # package-lock.json; the @octokit-only install above does not populate it.
+        if [ -f package-lock.json ] && [ ! -f node_modules/minimatch/package.json ]; then
+          if node -e '
+            const pkg = require("./package.json");
+            const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+            const spec = deps.minimatch;
+            if (!spec || (typeof spec === "string" && spec.startsWith("file:"))) {
+              process.exit(1);
+            }
+          ' 2>/dev/null; then
+            minimatch_version=$(node -p "require('./package-lock.json').packages['node_modules/minimatch'].version")
+            echo "📦 Installing workflow script dependency minimatch@${minimatch_version}"
+            NPM_INSTALL_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/setup-api-client-minimatch.XXXXXX")
+            trap 'rm -rf -- "$NPM_INSTALL_DIR"' EXIT
+            printf '%s\n' '{"private":true}' > "$NPM_INSTALL_DIR/package.json"
+            if [ -f .npmrc ]; then
+              cp .npmrc "$NPM_INSTALL_DIR/.npmrc"
+            fi
+            export npm_config_ignore_scripts=true
+            npm install --prefix "$NPM_INSTALL_DIR" --no-save --no-package-lock --ignore-scripts "minimatch@${minimatch_version}"
+            rm -f "$NPM_INSTALL_DIR/node_modules/.package-lock.json"
+            mkdir -p node_modules
+            cp -R "$NPM_INSTALL_DIR/node_modules/." node_modules/
+            rm -rf -- "$NPM_INSTALL_DIR"
+            trap - EXIT
+          fi
+        fi
     - name: Export NODE_PATH for shared deps
       shell: bash
       run: |
@@ -401,6 +430,7 @@ runs:
             octokit_rest_ready: hasModule('@octokit/rest'),
             octokit_auth_app_ready: hasModule('@octokit/auth-app'),
             lru_cache_ready: hasModule('lru-cache'),
+            minimatch_ready: hasModule('minimatch'),
           },
         };
         process.stdout.write(JSON.stringify(contract));

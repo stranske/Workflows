@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.27](https://github.com/stranske/Workflows/compare/v1.52.26...v1.52.27) (2026-12-04)
+
+
+### Bug Fixes
+
+* **gate:** keep gate_summary multi-except 3.13-safe for consumer black ([#5717](https://github.com/stranske/Workflows/issues/5717)) ([095ad61](https://github.com/stranske/Workflows/commit/095ad61dc78f66fe4aedddfdadf3378e8a992354)), closes [#5716](https://github.com/stranske/Workflows/issues/5716)
+
 ## [1.52.26](https://github.com/stranske/Workflows/compare/v1.52.25...v1.52.26) (2026-12-04)
 
 
