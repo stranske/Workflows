@@ -11,6 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "docs/evidence/issue-3743/shebang-rejection"
 HELPER = "scripts/check_deliberate_break.py"
+TEMPLATE_HELPER = "templates/consumer-repo/scripts/check_deliberate_break.py"
 
 # Same "current" supplementary archives as test_shebang_rejection_delivered_archives.
 CURRENT_SUMMARIES = (
@@ -35,5 +36,20 @@ def test_deliberate_break_helper_matches_recorded_current_binding(summary_path: 
     assert HELPER == "scripts/check_deliberate_break.py"
     spec = json.loads(summary_path.read_text(encoding="utf-8"))["input_sha256"][HELPER]
     data = (ROOT / HELPER).read_bytes()
+    assert _digest(data) == spec["sha256"]
+    assert len(data) == spec["bytes"]
+
+
+@pytest.mark.parametrize(
+    "summary_path",
+    [pytest.param(path, id=path.parent.name) for path in CURRENT_SUMMARIES],
+)
+def test_deliberate_break_template_helper_matches_recorded_current_binding(
+    summary_path: Path,
+) -> None:
+    """Gate 47284571238: synced consumer template must match the same supplementary bindings."""
+    assert TEMPLATE_HELPER == "templates/consumer-repo/scripts/check_deliberate_break.py"
+    spec = json.loads(summary_path.read_text(encoding="utf-8"))["input_sha256"][TEMPLATE_HELPER]
+    data = (ROOT / TEMPLATE_HELPER).read_bytes()
     assert _digest(data) == spec["sha256"]
     assert len(data) == spec["bytes"]
