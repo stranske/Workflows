@@ -1,7 +1,7 @@
 {
   "schema": "issue-5669-acceptance-evidence/v1",
-  "observed_at": "2026-12-04T03:00:00Z",
-  "keepalive_round": 10,
+  "observed_at": "2026-12-04T03:17:45Z",
+  "keepalive_round": 11,
   "source_issue": 5655,
   "source_fix_pr": {
     "number": 5657,
@@ -13,7 +13,7 @@
     "command": "python3 -m pytest -q tests/",
     "local_command": ".venv/bin/python3 -m pytest -q tests/",
     "tested_sha": null,
-    "evidence_branch_sha": "62ac75dda7bbc99f44ee0b84a6d0d79a6d56b648",
+    "evidence_branch_sha": "e307ccaaf991805649be56ad49f665ff1716924b",
     "local_full_attempt_sha": null,
     "local_full_attempt_sha_note": "opener worktree path in log is gone; transcript records no git SHA",
     "source_fix_sha": "41a38b415c31e013220c263fbd2f8336efc5c383",
@@ -361,6 +361,35 @@
       "new_maint71_runs_since_prior_round": {
         "ids": [],
         "note": "gh run list -w maint-71-merge-sync-prs.yml unchanged since round 9; no qualifying #2569 report."
+      }
+    },
+    {
+      "round": 11,
+      "observed_at": "2026-12-04T03:17:45Z",
+      "maint71_runs_checked": [
+        47251552364,
+        47250653320
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47255880663,
+        "head_sha": "e307ccaaf991805649be56ad49f665ff1716924b",
+        "conclusion": "success",
+        "note": "Gate green on PR #5707 head e307ccaa; canonical Python suite still skipped (marker-scoped Python Tests only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47255880383,
+        "conclusion": "success",
+        "note": "Parse and lint workflows succeeded on head e307ccaa."
+      },
+      "new_maint71_runs_since_prior_round": {
+        "ids": [],
+        "note": "gh run list -w maint-71-merge-sync-prs.yml unchanged since round 10; no qualifying #2569 report."
       }
     }
   ],

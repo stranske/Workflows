@@ -1,15 +1,15 @@
-# Issue #5669 exact-source pytest collection (keepalive round 10)
-# collected_at: 2026-12-04T03:00:00Z
+# Issue #5669 exact-source pytest collection (keepalive round 11)
+# collected_at: 2026-12-04T03:17:45Z
 #
 # required_command: python3 -m pytest -q tests/
 # source_fix_sha: 41a38b415c31e013220c263fbd2f8336efc5c383  (#5657 merge)
-# evidence_branch_sha: 62ac75dda7bbc99f44ee0b84a6d0d79a6d56b648  (orch/issue-5669 at readback)
+# evidence_branch_sha: e307ccaaf991805649be56ad49f665ff1716924b  (orch/issue-5669 at readback)
 # full_suite_tested_sha: null  (no full-suite run on record satisfies A1)
 # suite_exclusions: []  (required empty; Gate python-ci jobs use marker exclusions and do not satisfy A1 verbatim)
 #
 # hosted_full_suite_observed: false
 #   No GitHub Actions job log runs the literal command with exit 0 at the merge SHA.
-#   PR #5707 Gate succeeded on head 62ac75dd (run 47252452939) but applies pytest markers; canonical Python suite skipped.
+#   PR #5707 Gate succeeded on head e307ccaa (run 47255880663) but applies pytest markers; canonical Python suite skipped.
 #
 # local_full_attempt: docs/evidence/issue-5669/pytest-local-full-attempt.log  exit_code=1  (carried from round 1)
 # local_full_attempt_sha: unknown  (opener worktree removed; log path only, no SHA in transcript)
