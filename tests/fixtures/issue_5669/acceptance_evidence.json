@@ -1,7 +1,7 @@
 {
   "schema": "issue-5669-acceptance-evidence/v1",
-  "observed_at": "2026-12-04T01:46:20Z",
-  "keepalive_round": 6,
+  "observed_at": "2026-12-04T02:03:17Z",
+  "keepalive_round": 7,
   "source_issue": 5655,
   "source_fix_pr": {
     "number": 5657,
@@ -12,7 +12,7 @@
   "pytest_exact_source": {
     "command": "python3 -m pytest -q tests/",
     "local_command": ".venv/bin/python3 -m pytest -q tests/",
-    "tested_sha": "65cc2f30a9d7e2fca1dc3298f13e9243e85e5c0d",
+    "tested_sha": "a733d77723ab900578349c778da5323c683a29af",
     "source_fix_sha": "41a38b415c31e013220c263fbd2f8336efc5c383",
     "suite_exclusions": [],
     "log_path": "docs/evidence/issue-5669/pytest-exact-source.log",
@@ -215,6 +215,32 @@
         "id": 47244049813,
         "conclusion": "success",
         "note": "Parse and lint workflows succeeded in 17s on head 65cc2f30a."
+      }
+    },
+    {
+      "round": 7,
+      "observed_at": "2026-12-04T02:03:17Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47246350822,
+        "head_sha": "a733d77723ab900578349c778da5323c683a29af",
+        "conclusion": "success",
+        "note": "Gate green on PR #5707 head a733d777; canonical Python suite still skipped (marker-scoped jobs only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47246350576,
+        "conclusion": "success",
+        "note": "Maint 52 Validate Workflows succeeded on head a733d777."
       }
     }
   ],

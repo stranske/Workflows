@@ -1,14 +1,14 @@
-# Issue #5669 exact-source pytest collection (keepalive round 6)
-# collected_at: 2026-12-04T01:46:20Z
+# Issue #5669 exact-source pytest collection (keepalive round 7)
+# collected_at: 2026-12-04T02:03:17Z
 #
 # required_command: python3 -m pytest -q tests/
 # source_fix_sha: 41a38b415c31e013220c263fbd2f8336efc5c383  (#5657 merge)
-# evidence_branch_sha: 65cc2f30a9d7e2fca1dc3298f13e9243e85e5c0d  (orch/issue-5669 at readback)
+# evidence_branch_sha: a733d77723ab900578349c778da5323c683a29af  (orch/issue-5669 at readback)
 # suite_exclusions: []  (required empty; Gate python-ci jobs use marker exclusions and do not satisfy A1 verbatim)
 #
 # hosted_full_suite_observed: false
 #   No GitHub Actions job log on record runs the literal command with exit 0 at the merge SHA.
-#   PR #5707 Gate python ci / python 3.13 succeeded on head 65cc2f30a (run 47244050163) but applies pytest markers; canonical Python suite skipped.
+#   PR #5707 Gate succeeded on head a733d777 (run 47246350822) but applies pytest markers; canonical Python suite skipped.
 #
 # local_full_attempt: docs/evidence/issue-5669/pytest-local-full-attempt.log  exit_code=1  (unchanged from round 1)
 # regression_slice: docs/evidence/issue-5669/pytest-tracked-variable-regression.log  exit_code=0
