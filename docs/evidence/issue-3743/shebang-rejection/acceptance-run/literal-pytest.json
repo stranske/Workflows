@@ -8,12 +8,12 @@
     "-o",
     "addopts="
   ],
-  "cwd": "/home/runner/work/Workflows/Workflows",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5721__opener",
   "attempt": 1,
   "limit_seconds": 120,
   "exit": 0,
-  "stdout": "........                                                                 [100%]\n8 passed in 0.15s\n",
+  "stdout": "........                                                                 [100%]\n8 passed in 0.29s\n",
   "stderr": "",
   "stopped": null,
-  "duration_seconds": 0.817
+  "duration_seconds": 2.437
 }

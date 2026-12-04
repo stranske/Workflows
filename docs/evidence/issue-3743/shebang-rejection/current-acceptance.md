@@ -2,7 +2,7 @@
 
 Historical receipts are `README.md`, `summary.json`, `proof.tar.gz`, `path-lookup/`, and `replay-validation/`.
 Their input hashes describe earlier bytes and are not current acceptance.
-Historical summary input rows that differ from the tree: 7.
+Historical summary input rows that differ from the tree: 13.
 Archive-internal copies in those historical receipts still match their own summaries.
 
 Current acceptance is `acceptance-run/`, `validation-run/`, and `matched-comparison/`.
