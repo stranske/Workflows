@@ -4855,7 +4855,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       // `conflict` rounds: a stuck agent burns fix/conflict rounds without
       // commits too, and excluding them hid those stalled rounds from
       // effectiveness_history so the stall detector under-counted (#2268).
-      const effectivenessEntry = ['run', 'fix', 'conflict'].includes(action) ? {
+      // Omit rounds where the agent never ran so infrastructure interruptions
+      // do not count toward a stall and trigger an agent switch.
+      const effectivenessEntry = ['run', 'fix', 'conflict'].includes(action) &&
+        runResult !== 'skipped' && runResult !== 'cancelled' && !isTransientFailure ? {
         iteration: nextIteration,
         agent: agentType,
         commits: agentCommitSha ? 1 : 0,
