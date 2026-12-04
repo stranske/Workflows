@@ -4857,8 +4857,13 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       // effectiveness_history so the stall detector under-counted (#2268).
       // Omit rounds where the agent never ran so infrastructure interruptions
       // do not count toward a stall and trigger an agent switch.
-      const effectivenessEntry = ['run', 'fix', 'conflict'].includes(action) &&
-        runResult !== 'skipped' && runResult !== 'cancelled' && !isTransientFailure ? {
+      const recordEffectiveness =
+        actionRunsAgent &&
+        agentExecutionStarted !== false &&
+        runResult !== 'skipped' &&
+        runResult !== 'cancelled' &&
+        !(runResult && runResult !== 'success' && transientDetails.category === ERROR_CATEGORIES.transient);
+      const effectivenessEntry = recordEffectiveness ? {
         iteration: nextIteration,
         agent: agentType,
         commits: agentCommitSha ? 1 : 0,
