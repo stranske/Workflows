@@ -28,7 +28,7 @@ function fixture(t) {
   const registry = [SHIPMENT.receiver, ...SHIPMENT.canaries,
     ...Array.from({ length: 12 }, (_, index) => `stranske/receiver-${index}`)];
   const run = {
-    id: 47216513586, run_attempt: 1, head_sha: 'cbba52f01f9861f52641625a1f440f6e096923d9',
+    id: 47234426287, run_attempt: 1, head_sha: '1cbb2e93264c0313209472f53706313021db6e4b',
     path: PRODUCER, event: 'workflow_dispatch', head_branch: 'main',
     status: 'completed', conclusion: 'success', updated_at: '2026-12-03T22:20:25Z',
   };
@@ -47,9 +47,9 @@ function fixture(t) {
     scope: { mode: binding.plan_scope },
     proof: {
       projection, run_id: run.id, run_attempt: run.run_attempt, head_sha: run.head_sha,
-      artifact_id: 15779499798,
-      archive_sha256: '26647e908f5f10418e233b6aff8ca3b1b2cb37f8ac411a47fbfd464aa7226171',
-      prepare_job_id: 144647342373, workflow_blob_sha: '3c045c2fea20c3326eaba7ed5058fd069ea06c0d',
+      artifact_id: 15787806654,
+      archive_sha256: 'f28185112b0a256b51f0c58e04d19940266f075557f4452f2d15f3fd77451b3f',
+      prepare_job_id: 144709653256, workflow_blob_sha: '925cd1214cde5e723590958947a65fa3b01c7701',
     },
   };
   const state = { arguments: [], finalRun: structuredClone(run), live: structuredClone(projection) };
@@ -69,7 +69,7 @@ function fixture(t) {
     return state.live;
   });
   const github = { rest: { actions: { getWorkflowRun: async ({ run_id, owner, repo }) => {
-    assert.deepEqual([run_id, owner, repo], [47216513586, 'stranske', 'Workflows']);
+    assert.deepEqual([run_id, owner, repo], [47234426287, 'stranske', 'Workflows']);
     const data = state.arguments.length === 0 ? run : state.finalRun;
     state.arguments.push('run');
     return { data };

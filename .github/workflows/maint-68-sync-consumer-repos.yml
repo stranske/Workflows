@@ -94,7 +94,7 @@ permissions:
   contents: read
 
 env:
-  LMS_GUARD_PLAN: 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104'
+  LMS_GUARD_PLAN: 'sha256:b7cb0896ec1aaedf1b58a9258e8ac9dfcd327c3e16211864bbc8bf6868c9cbf4'
   # Consumer repos registered for automatic sync
   REGISTERED_CONSUMER_REPOS: |
     stranske/Travel-Plan-Permission
@@ -462,6 +462,12 @@ jobs:
             config/consumer_sync_canaries.json
             config/consumer_sync_no_impact.json
             scripts
+
+      - name: Reject writes for the completed LMS Guard shipment
+        if: steps.manifest.outputs.plan_id == 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104' && inputs.phase != 'preview' && !inputs.dry_run
+        run: |
+          echo 'The signed Guard was delivered in LMS #895.'
+          exit 1
 
       - name: Verify the scoped LMS Guard promotion
         id: guard_shipment

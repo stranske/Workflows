@@ -13,6 +13,7 @@ const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required ch
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
   // The signed Guard handoff still keeps native previews read-only.
+  '56b974ad898c5e8109055cbe215177bdc190f6f5f2afcde9d820ece0122dcddf',
   '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
   '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
 ]);
@@ -111,6 +112,7 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
   // The Guard shipment adds a promotion check; the frozen-source canary inputs are preserved.
+  '56b974ad898c5e8109055cbe215177bdc190f6f5f2afcde9d820ece0122dcddf',
   '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
   // The read-only no-impact preview does not change the ordinary producer's source binding.
   '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
@@ -202,6 +204,8 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
       && actual.repository?.full_name?.toLowerCase() === repository && positive(actual.repository?.id)
       && actual.head_repository?.id === actual.repository.id, 'native_scope_run_mismatch');
     proof.run_id = actual.id; proof.run_attempt = actual.run_attempt; proof.head_sha = actual.head_sha;
+    // GitHub timestamps its run record and its attempt record independently.
+    const initialRun = noImpactPreview ? await read('getWorkflowRun', { run_id: actual.id }) : null;
     const jobs = await pages('listJobsForWorkflowRunAttempt', { run_id: actual.id, attempt_number: actual.run_attempt }, 'jobs');
     const prepares = jobs.filter(job => job.name === PREPARE);
     need(prepares.length === 1 && prepares[0].run_id === actual.id && prepares[0].head_sha === actual.head_sha,
@@ -359,10 +363,15 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
           === canonical([...dependencies.map(entry => entry.target),
             ...(row.repo === receiver ? [primary.target] : [])].sort())),
       'native_no_impact_preview_compiler_projection');
+      const finalAttempt = await read('getWorkflowRunAttempt', {
+        run_id: actual.id, attempt_number: actual.run_attempt,
+      });
       const refreshed = await read('getWorkflowRun', { run_id: actual.id });
-      need(refreshed.id === actual.id && refreshed.run_attempt === actual.run_attempt
-        && refreshed.head_sha === actual.head_sha && refreshed.updated_at === actual.updated_at
-        && refreshed.status === 'completed' && refreshed.conclusion === 'success',
+      const terminal = value => value?.id === actual.id && value.run_attempt === actual.run_attempt
+        && value.head_sha === actual.head_sha && value.status === 'completed' && value.conclusion === 'success'
+        && Number.isFinite(Date.parse(value.updated_at));
+      need([initialRun, refreshed, actual, finalAttempt].every(terminal)
+        && refreshed.updated_at === initialRun.updated_at && finalAttempt.updated_at === actual.updated_at,
       'native_no_impact_preview_attempt_changed');
       return { state: 'preview_verified', plan_id: plan.plan_id, plan_scope: scope.mode,
         scope_base_sha: scope.base_sha, source_commit: scope.source_commit, plan, full, scope,

@@ -536,6 +536,7 @@ test('native read refusal retains bounded operation and HTTP status for safe dia
 
 function previewFixture() {
   const f = noImpactFixture();
+  f.run.updated_at = '2026-12-04T00:14:10Z';
   f.run.display_title = 'Maint 68 verified no-impact preview';
   f.run.repository.full_name = 'stranske/Workflows';
   f.args.context.repo.owner = 'stranske';
@@ -595,3 +596,24 @@ for (const [name, change, reason] of [
   const receipt = await f.read();
   assert.deepEqual([receipt.state, receipt.reason], ['unknown', reason]);
 });
+
+test('a native run and its attempt can finish one second apart while both records stay unchanged', async () => {
+  const f = previewFixture();
+  f.github.rest.actions.getWorkflowRunAttempt = async () => ({
+    data: { ...f.run, updated_at: '2026-12-04T00:14:11Z' },
+  });
+  const receipt = await f.read();
+  assert.equal(receipt.state, 'preview_verified', receipt.reason);
+});
+
+for (const endpoint of ['getWorkflowRun', 'getWorkflowRunAttempt']) {
+  test('changing the native ' + endpoint + ' during verification refuses the preview', async () => {
+    const f = previewFixture();
+    let reads = 0;
+    f.github.rest.actions[endpoint] = async () => ({ data: {
+      ...f.run, updated_at: ++reads === 1 ? f.run.updated_at : '2026-12-04T00:15:00Z',
+    } });
+    const receipt = await f.read();
+    assert.deepEqual([receipt.state, receipt.reason], ['unknown', 'native_no_impact_preview_attempt_changed']);
+  });
+}
