@@ -7311,6 +7311,59 @@ test('updateKeepaliveLoopSummary prints policy_version when exploration delegati
   assert.match(body, /\| Policy version \| exploration-2026-10-06 \|/);
 });
 
+for (const { name, runResult, expectedHistoryLength } of [
+  {
+    name: 'updateKeepaliveLoopSummary leaves effectiveness_history unchanged when the agent run was cancelled',
+    runResult: 'cancelled',
+    expectedHistoryLength: 1,
+  },
+  {
+    name: 'updateKeepaliveLoopSummary still records a no-progress round when the agent ran and failed',
+    runResult: 'failure',
+    expectedHistoryLength: 2,
+  },
+]) {
+  test(name, async () => {
+    const previousEntry = {
+      iteration: 1, agent: 'gemini', commits: 1, tasks: 1, gate: 'pass', files_changed: 1,
+    };
+    const previousBody = formatStateComment({
+      trace: 'trace-effectiveness',
+      iteration: 1,
+      current_agent: 'gemini',
+      effectiveness_history: [previousEntry],
+      tasks: { total: 3, unchecked: 2 },
+    });
+    const github = buildGithubStub({ comments: [{ id: 102, body: previousBody }] });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(3840),
+      core: buildCore(),
+      inputs: {
+        prNumber: 3840,
+        action: 'run',
+        runResult,
+        gateConclusion: 'failure',
+        tasksTotal: 3,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        maxIterations: 10,
+        failureThreshold: 3,
+        agent_type: 'gemini',
+        agent_routing_mode: 'auto',
+        trace: 'trace-effectiveness',
+      },
+    });
+
+    const comment = github.actions.find((entry) => entry.body && parseStateComment(entry.body));
+    assert.ok(comment, 'the updated summary must contain durable state');
+    const { effectiveness_history: history } = parseStateComment(comment.body).data;
+    assert.equal(history.length, expectedHistoryLength);
+    assert.deepEqual(history[0], previousEntry);
+  });
+}
+
 test('updateKeepaliveLoopSummary replaces exploration policy versions and clears them on ranking rounds', async () => {
   const oldVersion = 'exploration-2026-10-06';
   const newVersion = 'exploration-2026-10-13';
