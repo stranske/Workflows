@@ -7361,6 +7361,12 @@ for (const { name, runResult, expectedHistoryLength } of [
     const { effectiveness_history: history } = parseStateComment(comment.body).data;
     assert.equal(history.length, expectedHistoryLength);
     assert.deepEqual(history[0], previousEntry);
+    if (runResult === 'failure') {
+      assert.equal(history[1].commits, 0);
+      assert.equal(history[1].tasks, 0);
+      assert.equal(history[1].files_changed, 0);
+      assert.equal(history[1].gate, 'fail');
+    }
   });
 }
 
