@@ -102,11 +102,17 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _should_fail(report: dict[str, Any]) -> bool:
+    if report["invalid_step_output_references"]:
+        return True
+    return bool(report["added_outputs_vs_baseline"] or report["removed_outputs_vs_baseline"])
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     report = compare_gate_detect_outputs(args.candidate, args.baseline)
     print(json.dumps(report, indent=2))
-    return 1 if report["invalid_step_output_references"] else 0
+    return 1 if _should_fail(report) else 0
 
 
 if __name__ == "__main__":

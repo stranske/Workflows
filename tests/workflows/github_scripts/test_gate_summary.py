@@ -11,6 +11,12 @@ SCRIPT_DIR = Path(__file__).resolve().parents[3] / ".github" / "scripts"
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+if sys.version_info < (3, 14):
+    pytest.skip(
+        "gate_summary uses PEP 758 except syntax required by consumer primary-runtime black",
+        allow_module_level=True,
+    )
+
 import gate_summary  # noqa: E402
 
 
