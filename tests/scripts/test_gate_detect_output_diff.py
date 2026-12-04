@@ -322,17 +322,23 @@ def test_cli_exits_nonzero_when_outputs_removed_vs_baseline(
 ) -> None:
     baseline = _write(
         tmp_path / "baseline.yml",
-        _minimal_detect_workflow("""
+        _minimal_detect_workflow(
+            """
       doc_only: ${{ steps.classify.outputs.doc_only }}
       run_core: ${{ steps.classify.outputs.run_core }}
       reason: ${{ steps.classify.outputs.reason }}
-""", steps="      - id: classify\n"),
+""",
+            steps="      - id: classify\n",
+        ),
     )
     candidate = _write(
         tmp_path / "candidate.yml",
-        _minimal_detect_workflow("""
+        _minimal_detect_workflow(
+            """
       doc_only: ${{ steps.classify.outputs.doc_only }}
-""", steps="      - id: classify\n"),
+""",
+            steps="      - id: classify\n",
+        ),
     )
 
     exit_code = diff.main(["--candidate", str(candidate), "--baseline", str(baseline)])
@@ -350,17 +356,23 @@ def test_cli_exits_nonzero_when_outputs_added_vs_baseline(
 ) -> None:
     baseline = _write(
         tmp_path / "baseline.yml",
-        _minimal_detect_workflow("""
+        _minimal_detect_workflow(
+            """
       doc_only: ${{ steps.classify.outputs.doc_only }}
-""", steps="      - id: classify\n"),
+""",
+            steps="      - id: classify\n",
+        ),
     )
     candidate = _write(
         tmp_path / "candidate.yml",
-        _minimal_detect_workflow("""
+        _minimal_detect_workflow(
+            """
       doc_only: ${{ steps.classify.outputs.doc_only }}
       run_core: ${{ steps.classify.outputs.run_core }}
       reason: ${{ steps.classify.outputs.reason }}
-""", steps="      - id: classify\n"),
+""",
+            steps="      - id: classify\n",
+        ),
     )
 
     exit_code = diff.main(["--candidate", str(candidate), "--baseline", str(baseline)])
@@ -378,17 +390,23 @@ def test_cli_exits_zero_when_outputs_match_baseline(
 ) -> None:
     baseline = _write(
         tmp_path / "baseline.yml",
-        _minimal_detect_workflow("""
+        _minimal_detect_workflow(
+            """
       doc_only: ${{ steps.classify.outputs.doc_only }}
       run_core: ${{ steps.classify.outputs.run_core }}
-""", steps="      - id: classify\n"),
+""",
+            steps="      - id: classify\n",
+        ),
     )
     candidate = _write(
         tmp_path / "candidate.yml",
-        _minimal_detect_workflow("""
+        _minimal_detect_workflow(
+            """
       doc_only: ${{ steps.classify.outputs.doc_only }}
       run_core: ${{ steps.classify.outputs.run_core }}
-""", steps="      - id: classify\n"),
+""",
+            steps="      - id: classify\n",
+        ),
     )
 
     exit_code = diff.main(["--candidate", str(candidate), "--baseline", str(baseline)])
@@ -422,7 +440,10 @@ def test_host_gate_detect_outputs_match_committed_baseline() -> None:
     assert report["invalid_step_output_references"] == {}
     assert report["added_outputs_vs_baseline"] == []
     assert report["removed_outputs_vs_baseline"] == []
-    assert diff.main(["--candidate", str(HOST_GATE_WORKFLOW), "--baseline", str(HOST_DETECT_BASELINE)]) == 0
+    assert (
+        diff.main(["--candidate", str(HOST_GATE_WORKFLOW), "--baseline", str(HOST_DETECT_BASELINE)])
+        == 0
+    )
 
 
 def test_cli_exits_nonzero_when_strict_baseline_detect_output_key_removed(tmp_path: Path) -> None:
@@ -473,7 +494,9 @@ def test_deliberate_break_gate_detect_output_baseline_fixture(tmp_path: Path) ->
     assert "app_baseline_kit_required:" in text
     baseline.write_text(
         "\n".join(
-            line for line in text.splitlines() if not line.strip().startswith("app_baseline_kit_required:")
+            line
+            for line in text.splitlines()
+            if not line.strip().startswith("app_baseline_kit_required:")
         )
         + "\n",
         encoding="utf-8",
