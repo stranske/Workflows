@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 340,
-  "candidate_nodes": 348,
-  "baseline_pass": 340,
-  "candidate_pass": 348,
+  "baseline_nodes": 342,
+  "candidate_nodes": 350,
+  "baseline_pass": 342,
+  "candidate_pass": 350,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -52,26 +52,26 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 622,
-      "candidate_statements": 622,
-      "baseline_branches": 278,
-      "candidate_branches": 278,
-      "statement_universe": 622,
-      "candidate_statement_universe": 622,
-      "branch_universe": 278,
-      "candidate_branch_universe": 278,
+      "baseline_statements": 629,
+      "candidate_statements": 629,
+      "baseline_branches": 280,
+      "candidate_branches": 280,
+      "statement_universe": 629,
+      "candidate_statement_universe": 629,
+      "branch_universe": 280,
+      "candidate_branch_universe": 280,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 622,
-      "candidate_statements": 622,
-      "baseline_branches": 278,
-      "candidate_branches": 278,
-      "statement_universe": 622,
-      "candidate_statement_universe": 622,
-      "branch_universe": 278,
-      "candidate_branch_universe": 278,
+      "baseline_statements": 629,
+      "candidate_statements": 629,
+      "baseline_branches": 280,
+      "candidate_branches": 280,
+      "statement_universe": 629,
+      "candidate_statement_universe": 629,
+      "branch_universe": 280,
+      "candidate_branch_universe": 280,
       "statements_identical": true,
       "branches_identical": true
     }
@@ -85,75 +85,75 @@
       "removed_lines": [],
       "added_branches": [
         [
-          711,
-          718
+          723,
+          730
         ]
       ],
       "removed_branches": []
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "added_lines": [
-        651,
-        652,
-        654,
-        657,
-        658,
+        663,
         664,
-        710,
-        711
+        666,
+        669,
+        670,
+        676,
+        722,
+        723
       ],
       "removed_lines": [],
       "added_branches": [
         [
-          653,
-          654
+          665,
+          666
         ],
         [
-          663,
-          664
+          675,
+          676
         ],
         [
-          709,
-          710
+          721,
+          722
         ],
         [
-          711,
-          718
+          723,
+          730
         ]
       ],
       "removed_branches": []
     }
   },
   "baseline_totals": {
-    "covered_lines": 1082,
-    "num_statements": 1244,
-    "percent_covered": 85.44444444444444,
+    "covered_lines": 1092,
+    "num_statements": 1258,
+    "percent_covered": 85.25852585258527,
     "percent_covered_display": "85",
-    "missing_lines": 162,
+    "missing_lines": 166,
     "excluded_lines": 0,
-    "percent_statements_covered": 86.97749196141478,
+    "percent_statements_covered": 86.80445151033386,
     "percent_statements_covered_display": "87",
-    "num_branches": 556,
+    "num_branches": 560,
     "num_partial_branches": 56,
-    "covered_branches": 456,
-    "missing_branches": 100,
-    "percent_branches_covered": 82.01438848920863,
+    "covered_branches": 458,
+    "missing_branches": 102,
+    "percent_branches_covered": 81.78571428571429,
     "percent_branches_covered_display": "82"
   },
   "candidate_totals": {
-    "covered_lines": 1090,
-    "num_statements": 1244,
-    "percent_covered": 86.16666666666667,
+    "covered_lines": 1100,
+    "num_statements": 1258,
+    "percent_covered": 85.97359735973598,
     "percent_covered_display": "86",
-    "missing_lines": 154,
+    "missing_lines": 158,
     "excluded_lines": 0,
-    "percent_statements_covered": 87.62057877813506,
-    "percent_statements_covered_display": "88",
-    "num_branches": 556,
+    "percent_statements_covered": 87.44038155802862,
+    "percent_statements_covered_display": "87",
+    "num_branches": 560,
     "num_partial_branches": 53,
-    "covered_branches": 461,
-    "missing_branches": 95,
-    "percent_branches_covered": 82.9136690647482,
+    "covered_branches": 463,
+    "missing_branches": 97,
+    "percent_branches_covered": 82.67857142857143,
     "percent_branches_covered_display": "83"
   },
   "expected_added_nodes": [
@@ -804,6 +804,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_key_value_marker_with_unbalanced_quote_raises_named_error",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_managed_runtime_rejects_unrepairable_command_import_context",
         "passed"
       ],
@@ -890,6 +895,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_prose_deliberate_break_colon_is_not_incomplete_marker",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_prose_marker_line_with_unbalanced_quote_is_skipped",
         "passed"
       ],
       [
@@ -2506,6 +2516,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_key_value_marker_with_unbalanced_quote_raises_named_error",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_managed_runtime_rejects_unrepairable_command_import_context",
         "passed"
       ],
@@ -2592,6 +2607,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_prose_deliberate_break_colon_is_not_incomplete_marker",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_prose_marker_line_with_unbalanced_quote_is_skipped",
         "passed"
       ],
       [

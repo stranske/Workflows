@@ -28,6 +28,10 @@ MARKER_RE = re.compile(
     r"(?:<!--\s*)?deliberate-break:\s*(?P<body>.*?)(?:\s*-->)?$",
     re.IGNORECASE,
 )
+MARKER_KEY_ASSIGNMENT_RE = re.compile(
+    r"(?:^|\s)(?:test-id|test-file|break-file|revert-file|command|test|file)\s*=",
+    re.IGNORECASE,
+)
 SECTION_HEADER_RE = re.compile(r"^#{2,6}\s+(.+?)\s*$", re.MULTILINE)
 ASSERTION_DIFF_RE = re.compile(
     r"\b(assert|expect\(|pytest\.raises\(|assert\.)\b",
@@ -98,7 +102,15 @@ def _acceptance_criteria(markdown: str) -> str:
 
 def _parse_key_values(text: str) -> dict[str, str]:
     values: dict[str, str] = {}
-    for token in shlex.split(text):
+    try:
+        tokens = shlex.split(text)
+    except ValueError as exc:
+        if MARKER_KEY_ASSIGNMENT_RE.search(text.replace("_", "-")):
+            raise ValueError(
+                f"deliberate-break marker has unbalanced quote ({exc}); line: {text!r}"
+            ) from exc
+        return {}
+    for token in tokens:
         if "=" not in token:
             continue
         key, value = token.split("=", 1)
