@@ -103,9 +103,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _should_fail(report: dict[str, Any]) -> bool:
-    if report["invalid_step_output_references"]:
-        return True
-    return bool(report["added_outputs_vs_baseline"] or report["removed_outputs_vs_baseline"])
+    return (
+        bool(report["invalid_step_output_references"])
+        or report["added_outputs_vs_baseline"]
+        or report["removed_outputs_vs_baseline"]
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
