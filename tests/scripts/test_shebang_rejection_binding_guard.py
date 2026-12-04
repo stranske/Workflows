@@ -12,7 +12,10 @@ ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "docs/evidence/issue-3743/shebang-rejection"
 HELPER = "scripts/check_deliberate_break.py"
 
+# Same "current" supplementary archives as test_shebang_rejection_delivered_archives.
 CURRENT_SUMMARIES = (
+    EVIDENCE / "archive-inventory-validation/summary.json",
+    EVIDENCE / "comparison-input-validation/summary.json",
     EVIDENCE / "matched-comparison/summary.json",
     EVIDENCE / "raw-comparison-validation/summary.json",
 )
@@ -24,13 +27,10 @@ def _digest(data: bytes) -> str:
 
 @pytest.mark.parametrize(
     "summary_path",
-    [
-        pytest.param(CURRENT_SUMMARIES[0], id="matched-comparison"),
-        pytest.param(CURRENT_SUMMARIES[1], id="raw-comparison-validation"),
-    ],
+    [pytest.param(path, id=path.parent.name) for path in CURRENT_SUMMARIES],
 )
 def test_deliberate_break_helper_matches_recorded_current_binding(summary_path: Path) -> None:
-    """PR #5720 head 48c16e3d changed the helper without refreshing current bindings."""
+    """Gate 47284571238: rebinding evidence (0c05330e) tracks the helper, not a script revert."""
     # Gate test-quality requires a plain assert with a literal expected value.
     assert HELPER == "scripts/check_deliberate_break.py"
     spec = json.loads(summary_path.read_text(encoding="utf-8"))["input_sha256"][HELPER]
