@@ -76,8 +76,28 @@ Collected at the timestamps recorded in
   still unresolved. Issue #5655 has no sync-core comments after the merge (only the
   two automation comments captured in the fixture).
 
+## Keepalive round 4 readback (`2026-12-04T01:01:05Z`)
+
+- **A1:** Unchanged — no hosted full-suite log for literal `python3 -m pytest -q tests/`
+  with empty exclusions at the #5657 merge SHA
+  ([`pytest-exact-source.log`](../../evidence/issue-5669/pytest-exact-source.log)).
+- **A2:** No new successful
+  [`maint-71-merge-sync-prs.yml`](https://github.com/stranske/Workflows/actions/workflows/maint-71-merge-sync-prs.yml)
+  run since round 3; consumer PR
+  [Portable-Alpha-Extension-Model#2569](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2569)
+  head still `d6979b7fb76d4b74b2566db150e438a28fa6cbb5`. Last #2569-bound report remains
+  [47041117724](https://github.com/stranske/Workflows/actions/runs/47041117724) with thread
+  [r4778936543](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2569#discussion_r4778936543).
+- **A3:** Thread r4778936543 still unresolved; no post-merge sync-core comments on #5655.
+- **CI:** Maint 52
+  [47238654956](https://github.com/stranske/Workflows/actions/runs/47238654956) on
+  `6a26ed91` concluded **cancelled** (not a reported actionlint/API-guard violation).
+  Prior Maint 52 on this branch succeeded in 18s
+  ([47232450488](https://github.com/stranske/Workflows/actions/runs/47232450488)).
+  Round 4 push retriggers validation.
+
 Validation:
 
 ```bash
-pytest -q tests/scripts/test_issue_5669_acceptance_evidence.py
+.venv/bin/python3 -m pytest -q tests/scripts/test_issue_5669_acceptance_evidence.py
 ```

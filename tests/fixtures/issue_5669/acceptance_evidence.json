@@ -1,7 +1,7 @@
 {
   "schema": "issue-5669-acceptance-evidence/v1",
-  "observed_at": "2026-12-04T00:45:47Z",
-  "keepalive_round": 3,
+  "observed_at": "2026-12-04T01:01:05Z",
+  "keepalive_round": 4,
   "source_issue": 5655,
   "source_fix_pr": {
     "number": 5657,
@@ -12,7 +12,7 @@
   "pytest_exact_source": {
     "command": "python3 -m pytest -q tests/",
     "local_command": ".venv/bin/python3 -m pytest -q tests/",
-    "tested_sha": "7f0a55fcbaf1e80f94949cae997375fe0c19558b",
+    "tested_sha": "6a26ed917295f6b2b703be290f3ac45062d92569",
     "source_fix_sha": "41a38b415c31e013220c263fbd2f8336efc5c383",
     "suite_exclusions": [],
     "log_path": "docs/evidence/issue-5669/pytest-exact-source.log",
@@ -145,6 +145,25 @@
       "review_thread_4778936543_resolved": false,
       "sync_core_comments_on_5655_after_merge": 0,
       "hosted_pytest_exit_zero_no_exclusions": false
+    },
+    {
+      "round": 4,
+      "observed_at": "2026-12-04T01:01:05Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "maint52_parse_lint_run": {
+        "id": 47238654956,
+        "conclusion": "cancelled",
+        "note": "PR check showed fail; job log completed yq/actionlint/api-guard without annotations. Earlier maint-52 on this branch succeeded in 18s (47232450488)."
+      }
     }
   ],
   "acceptance_status": {

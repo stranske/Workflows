@@ -114,12 +114,14 @@ def test_qualifying_maint71_run_not_yet_observed(receipt: dict) -> None:
     assert ORIGINAL_THREAD in receipt["original_review_thread"]["url"]
 
 
-def test_round_3_readback_still_open(receipt: dict) -> None:
-    assert receipt.get("keepalive_round") == 3
+def test_round_4_readback_still_open(receipt: dict) -> None:
+    assert receipt.get("keepalive_round") == 4
     rounds = receipt.get("readback_rounds") or []
-    assert rounds[-1]["round"] == 3
+    assert rounds[-1]["round"] == 4
     assert rounds[-1]["consumer_pr_2569_head_refreshed_post_5657"] is False
     assert rounds[-1]["maint71_report_on_refreshed_head_without_thread"] is False
+    lint = rounds[-1].get("maint52_parse_lint_run") or {}
+    assert lint.get("conclusion") == "cancelled"
     status = receipt["acceptance_status"]
     assert status["pytest_exit_zero"] is False
     assert status["maint71_without_thread"] is False
