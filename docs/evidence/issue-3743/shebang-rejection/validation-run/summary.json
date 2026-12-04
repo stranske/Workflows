@@ -187,8 +187,8 @@
     },
     "docs/evidence/issue-3743/shebang-rejection/acceptance-run": {
       "kind": "tree",
-      "sha256": "4fd7f24dbe033130807061e06f6a32d9687c179e84387fe07dc95d3d6e9fc271",
-      "bytes": 1315709,
+      "sha256": "3cd7c3257c5e64156797b89de2e8f46e92b6c614bce3fc3f17ebf5f6ad2456d9",
+      "bytes": 1325495,
       "files": 111
     },
     "scripts/check_deliberate_break.py": {
@@ -232,8 +232,8 @@
     "equal_each_other": true,
     "root_equals_origin_main": true,
     "template_equals_origin_main": true,
-    "sha256": "45a9193dc6d115c237471158d0255128289dd5dcc085d4cdecb9f1a294839b27",
-    "bytes": 45981
+    "sha256": "2c9dcd82e9d2b3b0148309d1e22096069322ef1e583a0d61cd38ec4be3077e2c",
+    "bytes": 46414
   },
   "template_documentation": "Health 70 (.github/workflows/health-70-validate-sync-manifest.yml) documents scripts/validate_template_completeness.py --workflows-dir .github/workflows --template-dir templates/consumer-repo/.github/workflows --manifest .github/sync-manifest.yml --source sync-manifest --strict. docs/orchestrator/consumer-sync-contract-map.md also documents --strict --source sync-manifest. Health 73 documents --strict with the script defaults for those paths.",
   "runner_adaptations": [
