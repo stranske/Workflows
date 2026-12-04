@@ -7311,16 +7311,50 @@ test('updateKeepaliveLoopSummary prints policy_version when exploration delegati
   assert.match(body, /\| Policy version \| exploration-2026-10-06 \|/);
 });
 
-for (const { name, runResult, expectedHistoryLength } of [
+for (const { name, action, runResult, agentExecutionStarted, expectedHistoryLength, checkEntry } of [
   {
     name: 'updateKeepaliveLoopSummary leaves effectiveness_history unchanged when the agent run was cancelled',
+    action: 'run',
     runResult: 'cancelled',
+    agentExecutionStarted: undefined,
     expectedHistoryLength: 1,
   },
   {
     name: 'updateKeepaliveLoopSummary still records a no-progress round when the agent ran and failed',
+    action: 'run',
     runResult: 'failure',
+    agentExecutionStarted: undefined,
     expectedHistoryLength: 2,
+    checkEntry: true,
+  },
+  {
+    name: 'updateKeepaliveLoopSummary leaves effectiveness_history unchanged for preflight failure with agent_execution_started false',
+    action: 'run',
+    runResult: 'failure',
+    agentExecutionStarted: false,
+    expectedHistoryLength: 1,
+  },
+  {
+    name: 'updateKeepaliveLoopSummary leaves effectiveness_history unchanged for transient fix failure without start',
+    action: 'fix',
+    runResult: 'failure',
+    agentExecutionStarted: false,
+    expectedHistoryLength: 1,
+  },
+  {
+    name: 'updateKeepaliveLoopSummary leaves effectiveness_history unchanged for transient conflict failure without start',
+    action: 'conflict',
+    runResult: 'failure',
+    agentExecutionStarted: false,
+    expectedHistoryLength: 1,
+  },
+  {
+    name: 'updateKeepaliveLoopSummary records no-progress round for ordinary fix failure with start',
+    action: 'fix',
+    runResult: 'failure',
+    agentExecutionStarted: true,
+    expectedHistoryLength: 2,
+    checkEntry: true,
   },
 ]) {
   test(name, async () => {
@@ -7335,25 +7369,29 @@ for (const { name, runResult, expectedHistoryLength } of [
       tasks: { total: 3, unchecked: 2 },
     });
     const github = buildGithubStub({ comments: [{ id: 102, body: previousBody }] });
+    const inputs = {
+      prNumber: 3840,
+      action,
+      runResult,
+      gateConclusion: 'failure',
+      tasksTotal: 3,
+      tasksUnchecked: 2,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      maxIterations: 10,
+      failureThreshold: 3,
+      agent_type: 'gemini',
+      agent_routing_mode: 'auto',
+      trace: 'trace-effectiveness',
+    };
+    if (agentExecutionStarted !== undefined) {
+      inputs.agent_execution_started = agentExecutionStarted;
+    }
     await updateKeepaliveLoopSummary({
       github,
       context: buildContext(3840),
       core: buildCore(),
-      inputs: {
-        prNumber: 3840,
-        action: 'run',
-        runResult,
-        gateConclusion: 'failure',
-        tasksTotal: 3,
-        tasksUnchecked: 2,
-        keepaliveEnabled: true,
-        autofixEnabled: false,
-        maxIterations: 10,
-        failureThreshold: 3,
-        agent_type: 'gemini',
-        agent_routing_mode: 'auto',
-        trace: 'trace-effectiveness',
-      },
+      inputs,
     });
 
     const comment = github.actions.find((entry) => entry.body && parseStateComment(entry.body));
@@ -7361,7 +7399,7 @@ for (const { name, runResult, expectedHistoryLength } of [
     const { effectiveness_history: history } = parseStateComment(comment.body).data;
     assert.equal(history.length, expectedHistoryLength);
     assert.deepEqual(history[0], previousEntry);
-    if (runResult === 'failure') {
+    if (checkEntry) {
       assert.equal(history[1].commits, 0);
       assert.equal(history[1].tasks, 0);
       assert.equal(history[1].files_changed, 0);

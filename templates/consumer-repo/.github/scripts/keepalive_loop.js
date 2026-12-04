@@ -4013,8 +4013,12 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       action === 'run' &&
       runResult &&
       !['success', 'skipped', 'cancelled'].includes(runResult);
+    const executionFailed =
+      ['run', 'fix', 'conflict'].includes(action) &&
+      runResult &&
+      !['success', 'skipped', 'cancelled'].includes(runResult);
     const isTransientFailure =
-      runFailed && transientDetails.category === ERROR_CATEGORIES.transient;
+      executionFailed && transientDetails.category === ERROR_CATEGORIES.transient;
     const waitLikeAction = action === 'wait' || action === 'defer';
     const waitIsTransientReason = [
       'gate-pending',
@@ -4858,7 +4862,8 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       // Omit rounds where the agent never ran so infrastructure interruptions
       // do not count toward a stall and trigger an agent switch.
       const effectivenessEntry = ['run', 'fix', 'conflict'].includes(action) &&
-        runResult !== 'skipped' && runResult !== 'cancelled' && !isTransientFailure ? {
+        runResult !== 'skipped' && runResult !== 'cancelled' &&
+        !isTransientFailure && agentExecutionStarted !== false ? {
         iteration: nextIteration,
         agent: agentType,
         commits: agentCommitSha ? 1 : 0,
