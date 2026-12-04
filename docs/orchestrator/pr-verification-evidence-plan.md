@@ -45,7 +45,6 @@ The table below is derived from repository files only (workflows, scripts, contr
 
 - `docs/reverification/verification-concerns-1307.md` and `docs/reverification/1307-missing-artifacts.md` document missing or empty verifier context artifacts that block acceptance-criteria review.
 - `docs/analysis/verify-compare-40pr-evaluation-feb-2026.md` recommends persisting `chain_depth` on follow-up artifacts and feeding prior iteration summaries into `followup_issue_generator.py` Round 1.
-- `scripts/gate_detect_output_diff.py` validates detect-job output wiring but is not yet wired into Gate CI as a required check.
 - Runtime acceptance evidence lives in the local Orchestrator path; Workflows only arms labels and merge guards — there is no repo-local artifact proving a runtime AC spec passed.
 - Verifier outputs are not projected into `evidence-object/v1` or cross-linked in a single route-coverage ledger (`docs/contracts/run-contract-v1.md` is opt-in and not wired to verifier yet).
 
@@ -65,6 +64,19 @@ The table below is derived from repository files only (workflows, scripts, contr
 | **Non-goals** | Changing compare-mode prompts or model slots; re-enabling automatic follow-up issue creation; modifying Gate detect routing. |
 
 ### Slice 2 — Gate detect and summary evidence backfill
+
+The Workflows host runs `scripts/gate_detect_output_diff.py` in Gate's `test-quality`
+job against `tests/fixtures/pr-00-gate-known-green-host-detect.yml`. To check the
+failure path, temporarily remove `app_baseline_kit_required` from that fixture and
+run `python -m pytest tests/scripts/test_gate_detect_output_diff.py::test_host_gate_detect_outputs_match_committed_baseline -q -o addopts=`.
+The test fails with the key reported as an addition. Restore the fixture and rerun
+the same command to confirm it passes.
+
+When using Gate's PR-body deliberate-break marker to prove strict CLI behavior,
+select `test_cli_exits_nonzero_when_strict_baseline_detect_output_key_removed`
+with `scripts/gate_detect_output_diff.py` as the break file. Gate runs that test
+against the base and PR revisions. The older invalid-reference test passes on
+both revisions because both reject missing step IDs.
 
 | Field | Detail |
 | --- | --- |
