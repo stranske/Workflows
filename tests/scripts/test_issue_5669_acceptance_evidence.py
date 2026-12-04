@@ -114,18 +114,19 @@ def test_qualifying_maint71_run_not_yet_observed(receipt: dict) -> None:
     assert ORIGINAL_THREAD in receipt["original_review_thread"]["url"]
 
 
-def test_round_5_readback_still_open(receipt: dict) -> None:
-    assert receipt.get("keepalive_round") == 5
+def test_round_6_readback_still_open(receipt: dict) -> None:
+    assert receipt.get("keepalive_round") == 6
     rounds = receipt.get("readback_rounds") or []
-    assert rounds[-1]["round"] == 5
+    assert rounds[-1]["round"] == 6
     assert rounds[-1]["consumer_pr_2569_head_refreshed_post_5657"] is False
     assert rounds[-1]["maint71_report_on_refreshed_head_without_thread"] is False
     assert rounds[-1]["same_head_sync_core_round_observed"] is False
     assert rounds[-1]["sync_core_comments_on_5655_after_merge"] == 0
     lint = rounds[-1].get("maint52_parse_lint_run") or {}
-    assert lint.get("conclusion") == "cancelled"
-    validate = rounds[-1].get("python_ci_validate_inputs_job") or {}
-    assert validate.get("conclusion") == "cancelled"
+    assert lint.get("conclusion") == "success"
+    gate = rounds[-1].get("gate_run_on_head") or {}
+    assert gate.get("conclusion") == "success"
+    assert gate.get("head_sha") == receipt["pytest_exact_source"]["tested_sha"]
     status = receipt["acceptance_status"]
     assert status["pytest_exit_zero"] is False
     assert status["maint71_without_thread"] is False

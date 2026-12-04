@@ -1,7 +1,7 @@
 {
   "schema": "issue-5669-acceptance-evidence/v1",
-  "observed_at": "2026-12-04T01:32:00Z",
-  "keepalive_round": 5,
+  "observed_at": "2026-12-04T01:46:20Z",
+  "keepalive_round": 6,
   "source_issue": 5655,
   "source_fix_pr": {
     "number": 5657,
@@ -12,7 +12,7 @@
   "pytest_exact_source": {
     "command": "python3 -m pytest -q tests/",
     "local_command": ".venv/bin/python3 -m pytest -q tests/",
-    "tested_sha": "6a26ed917295f6b2b703be290f3ac45062d92569",
+    "tested_sha": "65cc2f30a9d7e2fca1dc3298f13e9243e85e5c0d",
     "source_fix_sha": "41a38b415c31e013220c263fbd2f8336efc5c383",
     "suite_exclusions": [],
     "log_path": "docs/evidence/issue-5669/pytest-exact-source.log",
@@ -189,6 +189,32 @@
         "run_id": 47240625764,
         "conclusion": "cancelled",
         "note": "Sibling python ci grammar / Validate inputs passed; this reusable job was cancelled by concurrency, not input validation."
+      }
+    },
+    {
+      "round": 6,
+      "observed_at": "2026-12-04T01:46:20Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47244050163,
+        "head_sha": "65cc2f30a9d7e2fca1dc3298f13e9243e85e5c0d",
+        "conclusion": "success",
+        "note": "Gate and python ci green on PR #5707 head; canonical Python suite job still skipped (marker-scoped jobs only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47244049813,
+        "conclusion": "success",
+        "note": "Parse and lint workflows succeeded in 17s on head 65cc2f30a."
       }
     }
   ],
