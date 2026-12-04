@@ -96,6 +96,22 @@ Collected at the timestamps recorded in
   ([47232450488](https://github.com/stranske/Workflows/actions/runs/47232450488)).
   Round 4 push retriggers validation.
 
+## Keepalive round 5 readback (`2026-12-04T01:32:00Z`)
+
+- **A1:** Unchanged — no hosted full-suite log for literal `python3 -m pytest -q tests/`
+  with empty exclusions at the #5657 merge SHA.
+- **A2:** Consumer PR #2569 head still `d6979b7fb76d4b74b2566db150e438a28fa6cbb5`;
+  no completed maint-71 report on a refreshed head without r4778936543.
+- **A3:** Thread r4778936543 still unresolved; zero post-merge sync-core comments on
+  #5655 recorded separately. Acceptance for **no bump after the next same-head
+  sync-core round** stays **pending** until a refreshed head and that round exist
+  (`no_sync_core_bump_after_same_head_round: false`).
+- **CI:** Head `04051298` showed **Parse and lint workflows** and **python ci /
+  Validate inputs** as failed checks, but job API readback concludes both were
+  **cancelled** (concurrency retriggers), not actionlint or input-validation
+  errors (runs [47240625597](https://github.com/stranske/Workflows/actions/runs/47240625597),
+  job [144739867089](https://github.com/stranske/Workflows/actions/runs/47240625764)).
+
 Validation:
 
 ```bash

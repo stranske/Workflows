@@ -1,7 +1,7 @@
 {
   "schema": "issue-5669-acceptance-evidence/v1",
-  "observed_at": "2026-12-04T01:01:05Z",
-  "keepalive_round": 4,
+  "observed_at": "2026-12-04T01:32:00Z",
+  "keepalive_round": 5,
   "source_issue": 5655,
   "source_fix_pr": {
     "number": 5657,
@@ -164,12 +164,40 @@
         "conclusion": "cancelled",
         "note": "PR check showed fail; job log completed yq/actionlint/api-guard without annotations. Earlier maint-52 on this branch succeeded in 18s (47232450488)."
       }
+    },
+    {
+      "round": 5,
+      "observed_at": "2026-12-04T01:32:00Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "maint52_parse_lint_run": {
+        "id": 47240625597,
+        "conclusion": "cancelled",
+        "note": "Concurrent retriggers on head 04051298; job cancelled before steps ran. Successful maint-52 on branch: 47232450488 (18s)."
+      },
+      "python_ci_validate_inputs_job": {
+        "id": 144739867089,
+        "run_id": 47240625764,
+        "conclusion": "cancelled",
+        "note": "Sibling python ci grammar / Validate inputs passed; this reusable job was cancelled by concurrency, not input validation."
+      }
     }
   ],
   "acceptance_status": {
     "pytest_exit_zero": false,
     "maint71_without_thread": false,
     "finding_cleared": false,
-    "no_sync_core_bump_after_same_head_round": true
+    "sync_core_comments_on_5655_after_merge": 0,
+    "no_sync_core_bump_after_same_head_round": false,
+    "same_head_sync_core_round_observed": false
   }
 }
