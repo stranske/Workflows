@@ -1,7 +1,7 @@
 {
   "schema": "issue-5669-acceptance-evidence/v1",
-  "observed_at": "2026-12-04T02:17:50Z",
-  "keepalive_round": 8,
+  "observed_at": "2026-12-04T02:33:30Z",
+  "keepalive_round": 9,
   "source_issue": 5655,
   "source_fix_pr": {
     "number": 5657,
@@ -13,7 +13,7 @@
     "command": "python3 -m pytest -q tests/",
     "local_command": ".venv/bin/python3 -m pytest -q tests/",
     "tested_sha": null,
-    "evidence_branch_sha": "686bfa27da5b5bdc558576b24396677ecb2c45e7",
+    "evidence_branch_sha": "fddc6b7e845f6e65afa7ae6ef20a36ef8490f25e",
     "local_full_attempt_sha": null,
     "local_full_attempt_sha_note": "opener worktree path in log is gone; transcript records no git SHA",
     "source_fix_sha": "41a38b415c31e013220c263fbd2f8336efc5c383",
@@ -37,6 +37,26 @@
     "post_fix_promote_observed": false
   },
   "maint71_post_merge_success_runs": [
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-04T02:26:10Z",
+      "databaseId": 47251552364,
+      "displayTitle": "Merge Sync PRs [campaign]\nfe638f0ba57163ee7df2",
+      "headSha": "ddcafbc8186117793f3582db496374900482d877",
+      "status": "completed",
+      "updatedAt": "2026-12-04T02:27:44Z",
+      "includes_consumer_pr_2569": false
+    },
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-04T02:19:16Z",
+      "databaseId": 47250653320,
+      "displayTitle": "Merge Sync PRs [campaign]\n",
+      "headSha": "ddcafbc8186117793f3582db496374900482d877",
+      "status": "completed",
+      "updatedAt": "2026-12-04T02:20:11Z",
+      "includes_consumer_pr_2569": false
+    },
     {
       "conclusion": "success",
       "createdAt": "2026-12-03T23:56:00Z",
@@ -277,6 +297,41 @@
         "conclusion": "success",
         "includes_consumer_pr_2569": false,
         "note": "Post-merge candidate run processed PAEM but did not bind open PR #2569 into the merge report."
+      }
+    },
+    {
+      "round": 9,
+      "observed_at": "2026-12-04T02:33:30Z",
+      "maint71_runs_checked": [
+        47251552364,
+        47250653320,
+        47250246639,
+        47231813051
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47250520450,
+        "head_sha": "fddc6b7e845f6e65afa7ae6ef20a36ef8490f25e",
+        "conclusion": "success",
+        "note": "Gate green on PR #5707 head fddc6b7; canonical Python suite still skipped (marker-scoped Python Tests only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47250520223,
+        "conclusion": "success",
+        "note": "Parse and lint workflows succeeded on head fddc6b7."
+      },
+      "new_maint71_campaign_runs": {
+        "ids": [
+          47251552364,
+          47250653320
+        ],
+        "includes_consumer_pr_2569": false,
+        "note": "Campaign runs treat Portable-Alpha-Extension-Model as no-change (canary head 09af563); open sync PR #2569 head remains d6979b7."
       }
     }
   ],
