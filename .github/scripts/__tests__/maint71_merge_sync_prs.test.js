@@ -4993,3 +4993,15 @@ test('outdated reassessment requests one review of the corrected generated workf
   assert.equal((await invoke()).status, 'review_blocked_reassessment_reused');
   assert.equal(posts, 1);
 });
+
+test('retired exact LMS campaign is refused before API and receiver handling', async t => {
+  const { run } = require('../consumer_sync/maint71_merge_sync_prs');
+  const previous = process.env.EXPECTED_PLAN_ID_INPUT;
+  t.after(() => {
+    if (previous === undefined) delete process.env.EXPECTED_PLAN_ID_INPUT;
+    else process.env.EXPECTED_PLAN_ID_INPUT = previous;
+  });
+  process.env.EXPECTED_PLAN_ID_INPUT =
+    'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1';
+  await assert.rejects(run({}), /retired_lms_pr46_delivery/);
+});

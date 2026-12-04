@@ -3,7 +3,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { evaluateGuard, validatePullRequestTargetSafety } = require('../agents-guard');
+const {
+  evaluateGuard,
+  validatePullRequestTargetSafety,
+} = require('../agents-guard');
+const {
+  evaluatePullRequestAttribution,
+  evaluatePullRequestFromGitHub,
+  policyFingerprint,
+} = require('../agents-guard-readonly-eval');
 
 const protectedFile = {
   filename: '.github/workflows/agents-foo.yml',
@@ -468,4 +476,425 @@ test('validatePullRequestTargetSafety throws when workflow file cannot be read',
     }),
     /Failed to read \.github\/workflows\/agents-guard\.yml: no access/,
   );
+});
+
+const sampleRegistryText = [
+  'agents:',
+  '  codex:',
+  '    enabled: true',
+  '  gemini:',
+  '    enabled: true',
+  '  disabled_agent:',
+  '    enabled: false',
+].join('\n');
+
+function buildAuthoritativePr(overrides = {}) {
+  return {
+    number: 5664,
+    state: 'open',
+    changed_files: 1,
+    user: { login: 'stranske' },
+    author_association: 'OWNER',
+    head: {
+      sha: '92590e3ea1d01c48c24b4f79cd2bf62304db44fe',
+      repo: { id: 1117447156, full_name: 'stranske/Workflows' },
+    },
+    base: {
+      ref: 'main',
+      sha: '3124550aefb1e4bcefc0c9df03c5c78cfd8ba697',
+      repo: { id: 1117447156, full_name: 'stranske/Workflows', default_branch: 'main' },
+    },
+    ...overrides,
+  };
+}
+
+test('evaluatePullRequestAttribution produces receipt for same-head routing-label change', () => {
+  const result = evaluatePullRequestAttribution({
+    pr: buildAuthoritativePr(),
+    files: [{ filename: 'docs/guide.md', status: 'modified' }],
+    labels: [{ name: 'agent:codex' }, { name: 'agents:local-loop' }],
+    reviews: [],
+    codeownersContent: '.github/workflows/** @stranske',
+    registryText: sampleRegistryText,
+    expectedPrNumber: 5664,
+    expectedHeadSha: '92590e3ea1d01c48c24b4f79cd2bf62304db44fe',
+    expectedBaseSha: '3124550aefb1e4bcefc0c9df03c5c78cfd8ba697',
+    expectedRepository: 'stranske/Workflows',
+    actor: 'stranske',
+    requireActor: true,
+  });
+
+  assert.equal(result.eligible, true);
+  assert.equal(result.blocked, false);
+  assert.equal(result.state, 'success');
+  assert.equal(result.attribution.sameRepository, true);
+  assert.equal(result.attribution.actor, 'stranske');
+  assert.deepEqual(result.policyLabels, ['agent:codex']);
+  const expectedDigest = policyFingerprint(['agent:codex']);
+  assert.equal(result.policyFingerprint, expectedDigest);
+  assert.equal(
+    result.description,
+    `[guard-pr:5664] Health 45 Agents Guard passed. [guard-policy-sha256:${expectedDigest}]`,
+  );
+});
+
+test('evaluatePullRequestAttribution blocks protected-file removal without success receipt', () => {
+  const result = evaluatePullRequestAttribution({
+    pr: buildAuthoritativePr(),
+    files: [{ filename: '.github/workflows/agents-guard.yml', status: 'removed' }],
+    labels: [{ name: 'agent:codex' }],
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED' }],
+    codeownersContent: '.github/workflows/** @stranske',
+    registryText: sampleRegistryText,
+    expectedHeadSha: '92590e3ea1d01c48c24b4f79cd2bf62304db44fe',
+    actor: 'stranske',
+    requireActor: true,
+  });
+
+  assert.equal(result.eligible, true);
+  assert.equal(result.blocked, true);
+  assert.equal(result.state, 'failure');
+  assert.ok(!result.description.includes('guard-policy-sha256'));
+  assert.ok(result.evaluation.fatalViolations.some((v) => v.includes('was deleted')));
+});
+
+test('evaluatePullRequestAttribution rejects closed PR, superseded head, drifted base, stale labels, and incomplete files', () => {
+  const baseArgs = {
+    pr: buildAuthoritativePr(),
+    files: [{ filename: 'docs/guide.md', status: 'modified' }],
+    labels: [{ name: 'agent:codex' }],
+    registryText: sampleRegistryText,
+    expectedHeadSha: '92590e3ea1d01c48c24b4f79cd2bf62304db44fe',
+    expectedBaseSha: '3124550aefb1e4bcefc0c9df03c5c78cfd8ba697',
+    actor: 'stranske',
+    requireActor: true,
+  };
+
+  assert.throws(
+    () => evaluatePullRequestAttribution({ ...baseArgs, pr: buildAuthoritativePr({ state: 'closed' }) }),
+    /is not open/,
+  );
+  assert.throws(
+    () => evaluatePullRequestAttribution({ ...baseArgs, expectedHeadSha: 'a'.repeat(40) }),
+    /head has been superseded/,
+  );
+  assert.throws(
+    () => evaluatePullRequestAttribution({ ...baseArgs, expectedBaseSha: 'b'.repeat(40) }),
+    /base SHA drifted/,
+  );
+  assert.throws(
+    () => evaluatePullRequestAttribution({ ...baseArgs, actor: '' }),
+    /actor attribution is missing/,
+  );
+  assert.throws(
+    () => evaluatePullRequestAttribution({ ...baseArgs, files: [] }),
+    /changed-file evidence is incomplete/,
+  );
+  assert.throws(
+    () => evaluatePullRequestAttribution({
+      ...baseArgs,
+      files: [{ filename: '.github/workflows/agents-guard.yml' }],
+    }),
+    /changed-file status is missing or invalid/,
+  );
+  assert.throws(
+    () => evaluatePullRequestAttribution({
+      ...baseArgs,
+      files: [{ filename: '.github/workflows/agents-guard.yml', status: 'MODIFIED' }],
+    }),
+    /changed-file status is missing or invalid/,
+  );
+  assert.throws(
+    () => evaluatePullRequestAttribution({ ...baseArgs, expectedLabels: [] }),
+    /stale input rejected/,
+  );
+  assert.throws(
+    () => evaluatePullRequestAttribution({ ...baseArgs, registryText: 'agents:\n  codex:\n' }),
+    /enabled flag is missing/,
+  );
+});
+
+test('evaluatePullRequestFromGitHub evaluates read-only and rejects mid-flight head or label drift', async () => {
+  const pr = buildAuthoritativePr();
+  let prCalls = 0;
+  let labelCalls = 0;
+  const makeGithub = ({ driftHead = false, driftLabels = false, files = [{ filename: 'docs/guide.md', status: 'modified' }] } = {}) => ({
+    paginate: async (method, params) => (await method(params)).data,
+    rest: {
+      pulls: {
+        get: async () => {
+          prCalls += 1;
+          if (driftHead && prCalls > 1) {
+            return { data: { ...pr, head: { ...pr.head, sha: 'f'.repeat(40) } } };
+          }
+          return { data: pr };
+        },
+        listFiles: async () => ({ data: files }),
+        listReviews: async () => ({ data: [] }),
+      },
+      issues: {
+        listLabelsOnIssue: async () => {
+          labelCalls += 1;
+          if (driftLabels && labelCalls > 1) {
+            return { data: [{ name: 'agent:gemini' }] };
+          }
+          return { data: [{ name: 'agent:codex' }] };
+        },
+      },
+      repos: {
+        getContent: async ({ path: filePath, ref }) => {
+          assert.equal(ref, pr.base.sha);
+          if (filePath === '.github/agents/registry.yml') {
+            return { data: { type: 'file', encoding: 'base64', content: Buffer.from(sampleRegistryText).toString('base64') } };
+          }
+          return { data: { type: 'file', encoding: 'base64', content: Buffer.from('.github/workflows/** @stranske\n').toString('base64') } };
+        },
+      },
+    },
+  });
+
+  await assert.rejects(
+    () => evaluatePullRequestFromGitHub({
+      github: makeGithub(),
+      owner: 'stranske',
+      repo: 'Workflows',
+      prNumber: 5664,
+      actor: 'stranske',
+      requireActor: true,
+    }),
+    /Expected 40-character head SHA is required/,
+  );
+  assert.equal(prCalls, 0);
+
+  const ok = await evaluatePullRequestFromGitHub({
+    github: makeGithub(),
+    owner: 'stranske',
+    repo: 'Workflows',
+    prNumber: 5664,
+    expectedHeadSha: pr.head.sha,
+    actor: 'stranske',
+    requireActor: true,
+  });
+  assert.equal(ok.readOnly, true);
+  assert.equal(ok.blocked, false);
+  assert.equal(ok.state, 'success');
+  assert.equal(ok.policyFingerprint, policyFingerprint(['agent:codex']));
+
+  prCalls = 0;
+  labelCalls = 0;
+  await assert.rejects(
+    () => evaluatePullRequestFromGitHub({
+      github: makeGithub({ driftHead: true }),
+      owner: 'stranske',
+      repo: 'Workflows',
+      prNumber: 5664,
+      expectedHeadSha: pr.head.sha,
+      actor: 'stranske',
+      requireActor: true,
+    }),
+    /PR binding changed during evaluation/,
+  );
+
+  prCalls = 0;
+  labelCalls = 0;
+  await assert.rejects(
+    () => evaluatePullRequestFromGitHub({
+      github: makeGithub({ driftLabels: true }),
+      owner: 'stranske',
+      repo: 'Workflows',
+      prNumber: 5664,
+      expectedHeadSha: pr.head.sha,
+      actor: 'stranske',
+      requireActor: true,
+    }),
+    /PR policy labels changed during evaluation/,
+  );
+});
+
+test('evaluatePullRequestFromGitHub rejects a change in final review decisions', async () => {
+  const pr = buildAuthoritativePr({
+    head: { sha: 'a'.repeat(40), repo: { id: 2, full_name: 'contributor/Workflows' } },
+  });
+  const getAssessment = (finalState) => {
+    let reviewCalls = 0;
+    const github = {
+      paginate: async (method, params) => (await method(params)).data,
+      rest: {
+        pulls: {
+          get: async () => ({ data: pr }),
+          listFiles: async () => ({
+            data: [{ filename: '.github/scripts/helper.js', status: 'modified' }],
+          }),
+          listReviews: async () => ({
+            data: [{
+              user: { login: 'stranske' },
+              state: ++reviewCalls === 1 ? 'APPROVED' : finalState,
+              commit_id: pr.head.sha,
+            }],
+          }),
+        },
+        issues: {
+          listLabelsOnIssue: async () => ({ data: [{ name: 'agent:codex' }] }),
+        },
+        repos: {
+          getContent: async ({ path, ref }) => {
+            assert.equal(ref, pr.base.sha);
+            const text = path === '.github/agents/registry.yml'
+              ? sampleRegistryText
+              : '.github/scripts/** @stranske\n';
+            return { data: { type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') } };
+          },
+        },
+      },
+    };
+    return {
+      assessment: evaluatePullRequestFromGitHub({
+        github,
+        owner: 'stranske',
+        repo: 'Workflows',
+        prNumber: pr.number,
+        expectedHeadSha: pr.head.sha,
+        actor: 'stranske',
+        requireActor: true,
+      }),
+      reviewCalls: () => reviewCalls,
+    };
+  };
+
+  for (const finalState of ['DISMISSED', 'CHANGES_REQUESTED']) {
+    const revoked = getAssessment(finalState);
+    await assert.rejects(revoked.assessment, /PR review decision changed during evaluation/);
+    assert.equal(revoked.reviewCalls(), 2);
+  }
+
+  const stable = getAssessment('APPROVED');
+  const result = await stable.assessment;
+  assert.equal(result.state, 'success');
+  assert.equal(result.readOnly, true);
+  assert.equal(stable.reviewCalls(), 2);
+});
+
+test('evaluatePullRequestAttribution retains protected workflow approval through non-decision comments', () => {
+  const pr = buildAuthoritativePr({
+    user: { login: 'contributor' },
+    author_association: 'NONE',
+  });
+  const baseArgs = {
+    pr,
+    files: [{ filename: '.github/workflows/agents-foo.yml', status: 'modified' }],
+    labels: [],
+    codeownersContent: '.github/workflows/agents-foo.yml @owner',
+    registryText: sampleRegistryText,
+    expectedHeadSha: pr.head.sha,
+    actor: 'stranske',
+    requireActor: true,
+  };
+
+  const commentedAfterApproval = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [
+      { user: { login: 'owner' }, state: 'APPROVED' },
+      { user: { login: 'owner' }, state: 'COMMENTED' },
+    ],
+  });
+  assert.equal(commentedAfterApproval.blocked, false);
+  assert.equal(commentedAfterApproval.state, 'success');
+
+  for (const revokingState of ['CHANGES_REQUESTED', 'DISMISSED']) {
+    const revoked = evaluatePullRequestAttribution({
+      ...baseArgs,
+      reviews: [
+        { user: { login: 'owner' }, state: 'APPROVED' },
+        { user: { login: 'owner' }, state: revokingState },
+      ],
+    });
+    assert.equal(revoked.blocked, true, revokingState);
+    assert.equal(revoked.state, 'failure', revokingState);
+  }
+});
+
+test('evaluatePullRequestAttribution enforces current-head CODEOWNER approval on fork control files', () => {
+  const forkPr = buildAuthoritativePr({
+    user: { login: 'external-contributor' },
+    author_association: 'NONE',
+    head: {
+      sha: '92590e3ea1d01c48c24b4f79cd2bf62304db44fe',
+      repo: { id: 999, full_name: 'external-contributor/Workflows' },
+    },
+  });
+  const baseArgs = {
+    pr: forkPr,
+    files: [{ filename: '.github/scripts/helper.js', status: 'modified' }],
+    labels: [{ name: 'agent:codex' }],
+    codeownersContent: '.github/workflows/** @stranske\n.github/scripts/** @stranske\n',
+    registryText: sampleRegistryText,
+    expectedHeadSha: forkPr.head.sha,
+    actor: 'stranske',
+    requireActor: true,
+  };
+
+  // Unapproved fork control-file change is blocked.
+  const unapproved = evaluatePullRequestAttribution({ ...baseArgs, reviews: [] });
+  assert.equal(unapproved.blocked, true);
+  assert.equal(unapproved.state, 'failure');
+  assert.ok(!unapproved.description.includes('guard-policy-sha256'));
+
+  // Stale-commit CODEOWNER approval on an earlier SHA is blocked.
+  const staleApproval = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED', commit_id: '0'.repeat(40) }],
+  });
+  assert.equal(staleApproval.blocked, true);
+  assert.equal(staleApproval.state, 'failure');
+
+  // Current-head CODEOWNER approval allows trusted recovery.
+  const approved = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha }],
+  });
+  assert.equal(approved.blocked, false);
+  assert.equal(approved.state, 'success');
+  assert.ok(approved.description.includes(`[guard-policy-sha256:${policyFingerprint(['agent:codex'])}]`));
+
+  // Subsequent non-decision comments (on current head or older commit) do not clear approval.
+  const commentedAfterApproval = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [
+      { user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha },
+      { user: { login: 'stranske' }, state: 'COMMENTED', commit_id: forkPr.head.sha },
+      { user: { login: 'stranske' }, state: 'COMMENTED', commit_id: '0'.repeat(40) },
+    ],
+  });
+  assert.equal(commentedAfterApproval.blocked, false);
+  assert.equal(commentedAfterApproval.state, 'success');
+
+  // Explicit blocking decisions or dismissals revoke an earlier current-head approval.
+  for (const revokingState of ['CHANGES_REQUESTED', 'DISMISSED']) {
+    const revoked = evaluatePullRequestAttribution({
+      ...baseArgs,
+      reviews: [
+        { user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha },
+        { user: { login: 'stranske' }, state: revokingState, commit_id: forkPr.head.sha },
+      ],
+    });
+    assert.equal(revoked.blocked, true, revokingState);
+    assert.equal(revoked.state, 'failure', revokingState);
+  }
+
+  // Unanchored approval without commit_id is rejected on fork control files.
+  const unanchored = evaluatePullRequestAttribution({
+    ...baseArgs,
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED' }],
+  });
+  assert.equal(unanchored.blocked, true);
+  assert.equal(unanchored.state, 'failure');
+
+  // Unowned fork control path fails closed and never falls back to owners of unrelated rules.
+  const unownedControlPath = evaluatePullRequestAttribution({
+    ...baseArgs,
+    files: [{ filename: 'tools/post_ci_summary.py', status: 'modified' }],
+    reviews: [{ user: { login: 'stranske' }, state: 'APPROVED', commit_id: forkPr.head.sha }],
+  });
+  assert.equal(unownedControlPath.blocked, true);
+  assert.equal(unownedControlPath.state, 'failure');
 });

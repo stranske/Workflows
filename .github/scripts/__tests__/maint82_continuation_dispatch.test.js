@@ -126,3 +126,19 @@ test('authored refresh holds blocked peers and dispatches only verified receiver
   const full = await observe([recovered]);
   assert.deepEqual(full.posts.map(request => request.inputs.repos), [registered.join(',')]);
 });
+
+test('retired LMS continuation cannot dispatch while ordinary work remains eligible', async () => {
+  const retired = {
+    ...continuation, repository: 'stranske/learning-management-system', pr: 894, lane: 'campaign',
+    immutable_handoff: {
+      plan_id: 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1',
+      plan_scope: 'source-delta', scope_base_sha: '70859ce7b5706fa8dbcabda77dfecb18a0d89e38',
+      source_commit: 'a38a0cadea7801fd9aec74e76268f8b0140ed208',
+    },
+    campaign_no_change_evidence_json: '{"results":[]}',
+  };
+  assert.deepEqual(await dispatch([], [retired]), []);
+  const ordinary = await dispatch([], [retired, continuation]);
+  assert.equal(ordinary.length, 1);
+  assert.equal(ordinary[0].inputs.active_sync_hash, 'dev-tool');
+});

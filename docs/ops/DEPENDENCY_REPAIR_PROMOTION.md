@@ -75,7 +75,9 @@ identity before the promotion can merge.
 ## Machine-enforced contract
 
 `PR 46 Dependency Repair Contract` runs only for dependency-bot PRs and marked
-promotion PRs.
+promotion PRs. Reusable 19 loads the validator from the Workflows commit that
+defines its job. The **Verify trusted contract revision** step checks and prints
+that commit before the validator runs.
 
 For bot PRs, it permits:
 
@@ -99,28 +101,31 @@ Later commits are deliberately allowed: those commits are where local coding
 agents provide the repair. Normal CI, active review-thread checks, shared
 template ownership, and dependency security review still apply.
 
-### Why authorization lives in the caller workflow
+### Finding the provenance verdict
 
-`reusable-19-dependency-repair-contract.yml` cannot decline its own invocation:
-a `workflow_call` workflow runs whenever the caller's job runs. The decision of
-*whether* a PR is entitled to the contract therefore has to be a job-level `if:`
-in the caller, `pr-46-dependency-repair-contract.yml`, where the consumer's own
-`pull_request_target` payload (author, head repository, body marker, labels) is
-available. This is not a consumer-template exception: the root copy and
-`templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml`
-are byte-identical and kept that way by `.github/sync-manifest.yml`, so every
-consumer evaluates the same authorization rule against its own PRs.
+In Workflows, a completed Gate run on a same-repository PR targeting the default
+branch wakes PR 46. The default-branch workflow checks the native Gate identity
+and PR association against the live head. Reusable 19 treats Git objects as data
+and records the PR number, exact head, validator revision and provenance verdict
+in the Actions job summary. A failed Gate can still supply the PR identity.
 
-Two properties of that caller-side condition are load-bearing:
+For a marked promotion, PR 46 also checks recent changes to its controlled
+labels. The hourly check skips ordinary dependency PRs. If a Gate is absent,
+a scheduled scan was missed, or a promotion marker was edited independently,
+an operator can run the installed default-branch workflow for the exact PR:
 
-- **It must re-evaluate on label changes.** The promotion labels are applied
-  after the PR is opened, so the caller subscribes to `labeled` and `unlabeled`
-  in addition to `opened`/`reopened`/`synchronize`/`edited`. Without them the
-  `opened` run would skip the job while the marker was still unlabeled, the
-  required check would stay satisfied, and none of the verification above would
-  ever run.
-- **It must require a same-repository head.** Marker text and labels are both
-  reachable from a fork PR, but the contract checks out the head SHA from the
-  base repository, so the marker path is gated on
-  `head.repo.full_name == github.repository` exactly like the branch-prefix
-  path.
+```sh
+gh workflow run pr-46-dependency-repair-contract.yml --repo OWNER/REPO --ref main \
+  -f pr_number=PR_NUMBER -f expected_head=FULL_CURRENT_HEAD_SHA
+```
+
+Open the resulting **PR 46 Dependency Repair Contract** run and compare its
+`PR46_PROVENANCE` receipt with the PR’s current head. A rejection identifies
+the commits or missing authorization that need attention. A job that never
+started provides no verdict.
+
+Consumer repositories still using the managed target-event template require
+the existing same-repository promotion marker and its two controlled labels.
+A public-repository event restriction can stop that installed version before
+it creates a job. Check the receiver's installed workflow before using the
+operator command.

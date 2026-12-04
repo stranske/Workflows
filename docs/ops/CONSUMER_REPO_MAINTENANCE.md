@@ -1608,6 +1608,12 @@ Validated fields for each sync entry:
 | `delivery` | `"copy"` or absent | Runtime-fetched files belong under `runtime_fetched`, not a copy section |
 | `requires` | list of manifest targets, optional | Transitive co-delivery dependencies for source-delta plans; targets must exist and cycles are rejected |
 
+**LMS pilot workflows.** Maint 68 selects the canonical [PR 46 contract](../../templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml) and [Health 45 Guard](../../templates/consumer-repo/.github/workflows/agents-guard.yml) for `stranske/learning-management-system`. The [peer override directory](../../templates/consumer-repo/overrides/pr46-legacy/) supplies those two paths to the other 15 receivers. Its directory overlay preserves neighboring workflows. Both Guard sources declare the agent registry dependency.
+
+[LMS #894](https://github.com/stranske/learning-management-system/pull/894) delivered PR 46. Its [bot-only](https://github.com/stranske/learning-management-system/actions/runs/47193150198/job/144563940265) and [mixed-author](https://github.com/stranske/learning-management-system/actions/runs/47193105829/job/144563787496) runs exercised both outcomes. Health 45 has a separate acceptance check. After signed delivery, verify that an ordinary routing-label change on an unchanged PR head reaches the installed Event Hub and that the Guard publishes a new status ID and matching policy fingerprint on that head. Keep each peer override until the corresponding fleet rollout is authorized and its receiving scopes are reconciled.
+
+For the reviewed LMS Health 45 source range `c4302ceb..3562ab63`, start Maint 71 on the default branch with the ordinary `candidate` selector, the immutable source-delta handoff and `cleanup_branches=false`. Its native preview binds the one Guard file, the current receiving base, and all three canary policies. The ordinary signer advances the merged LMS #894 ref using its observed head. If publication was interrupted after signing, rerunning the same stage recovers the matching signed head. Maint 71 applies the usual seal, review, checks and commit authorization. A changed canary or receiver requires fresh qualification. [Source qualification](https://github.com/stranske/Workflows/actions/runs/47216513586)
+
 Removal targets are typed separately and cannot collide with a copy target.
 A removal can declare `skip_repos` using the same repository names or
 `{repo, reason}` mappings as a copy. Maint 68 omits skipped paths from both
@@ -1636,6 +1642,28 @@ and the fleet's automated-review profiles; at least one must exercise the Codex
 review profile before promotion. The selection artifact records the exact
 compiled `plan_id`, desired hash, and prospective affected paths for every
 registered repository before any consumer write.
+
+For a retained one-receiver source delta, invoke the native receipt reader
+from Workflows main with its original run ID and exact compiled plan ID:
+
+```bash
+gh workflow run maint-68-sync-consumer-repos.yml --repo stranske/Workflows \
+  --ref main -f phase=preview -f native_scope_run_id=<original-run-id> \
+  -f expected_plan_id=<full-sha256-plan-id>
+```
+
+Download `native-no-impact-canary-receipt` from the preview run and check
+`run_id`, `run_attempt`, `archive_sha256`, the source range, and the enumerated
+canary projection. The preview runs only the reader and uses its own history
+title even when rejected. A verified no-start receipt does not supply required
+checks or promotion evidence. Normal Maint 71 ownership and exact-plan
+canary evidence still govern any later signed delivery.
+
+The one-delivery LMS PR 46 pilot was retired after the signed workflow from
+[LMS #894](https://github.com/stranske/learning-management-system/pull/894)
+was installed and exercised on native Gate events. The completed plan remains
+readable through this preview. Its exact archived identity is refused by the
+writer and continuation paths. Later LMS changes use normal managed delivery.
 
 Maint 68 supports two immutable plan scopes. `full` compiles every manifest
 entry and is the scheduled drift-reconciliation default. `source-delta`
@@ -1874,9 +1902,7 @@ generation, head, or ref: candidate and campaign selectors can target the same
 stable PR, and Maint 68 can refresh that PR while Maint 71 advances its review
 lifecycle. The group admits only one running writer, so a writer paused after
 its final identity read cannot race another writer into a whole-body PATCH.
-GitHub retains at most one pending run in a concurrency group and a newer
-arrival can replace that pending run; this is mutual exclusion, not a lossless
-queue. Maint 82 replays persisted transient handoffs from their immutable
+The shared writer group uses `queue: max` to retain pending deliveries. Maint 82 replays persisted transient handoffs from their immutable
 bindings. If a request was displaced before its handoff was persisted, rerun
 the original normal selector with the same immutable inputs. After any failed
 or cancelled writer, the next holder re-reads the durable
@@ -1936,18 +1962,24 @@ Ineligible normal PR events initialize an explicit successful no-op only after
 the eligibility action succeeds and a complete paginated exact-head status read
 proves no guard verdict exists. Reopened/ready events preserve an existing
 same-head verdict; failed or incomplete lookup fails closed.
-Ineligible privileged label/unlabel events publish
-nothing, preserving the existing same-head verdict (including failure); an absent
-verdict remains missing and blocks delivery. Removing the last agent label must
-never clear an evaluated failure. Failed
-evaluation, missing eligibility, cancellation or blocked changes publish failure.
+Ineligible label/unlabel events publish
+nothing when the existing same-head verdict is non-success or absent, and
+invalidate an existing same-head success when the policy receipt no longer
+matches; an absent verdict remains missing and blocks delivery. Removing the
+last agent label must never clear an evaluated failure. Failed
+evaluation, a failed or missing eligibility check output (as opposed to an
+explicit `should-run=false` ineligible label/unlabel event with no existing
+success verdict), cancellation or blocked changes publish failure.
 The independent `guard` job remains mandatory where declared: its successful
 base-bound label-event result cannot replace a failed or absent PR-head status.
 The inline publisher uses only the workflow token and never imports checked-out
 code or pooled secrets. A denied status write fails the job; fork/token restrictions
-do not authorize bypassing a missing result. The existing privileged-event
-base checkout and safety validator are unchanged. Source and consumer template
-carry the same publisher; delivery stays with Maint 68/71.
+do not authorize bypassing a missing result. Consumer templates keep the existing
+`pull_request_target` label trigger, privileged base checkout, and safety validator
+unchanged (delivery stays with Maint 68/71). Workflows #5665 proposes read-only
+manual evaluation on its default branch. For label events and fork control-file
+changes see the [Guard publication contract](../keepalive/FORK_GATE_STATUS_PUBLICATION.md#health-45-agents-guard-bridge)
+and verify any published verdict on the exact head.
 Evaluated policy receipts and both status publishers derive provider routing
 labels from the enabled top-level entries in `.github/agents/registry.yml`,
 read through the contents API at the PR's immutable base SHA. Nested preflight
@@ -3678,6 +3710,15 @@ runtime exports and licenses, and update the source and consumer template trees
 together before Maint 68/71 delivery. The current patched chain is minimatch
 10.2.6, brace-expansion 5.0.12 and balanced-match 4.0.4. Brace-expansion requires
 Node 20 or >=22; the current Actions runtime supports that floor, not Node 18.
+
+Setup API Client installs its pinned API dependencies in a temporary npm
+project, then copies the installed packages into the requested scripts
+directory. This keeps the scripts manifest, lock and vendored packages out of
+npm's install resolution, including when a sparse checkout lacks vendor files.
+The Workflows Renovate config disables periodic lock maintenance for the
+scripts lock. The canonical minimatch lock resolution is
+`file:node_modules/minimatch`. Use `node .github/scripts/ensure-vendored-npm-lock.js`
+to repair the known alias paths in a previously generated lock.
 
 Evidence destination parsing preserves non-sentence periods in filenames and
 versions. Bounded prose payloads retain punctuation and opaque quoted literals
