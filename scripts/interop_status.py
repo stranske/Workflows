@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
+# sys.path bootstrap: tested by test_direct_script_without_pythonpath when PYTHONPATH is unset
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
