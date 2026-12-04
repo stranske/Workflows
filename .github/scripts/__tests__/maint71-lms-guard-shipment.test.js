@@ -108,7 +108,7 @@ function receiverDelivery(promotion = buildCanaryPromotionEvidence(canaryEvidenc
     head_observed_sha: head, head_observed_at: at });
   const metadata = { ...binding, schema: 'workflows-consumer-sync-pr/v1', consumer_repo: SHIPMENT.receiver,
     source_sha: binding.source_commit, sync_phase: 'promote', template_hash: 'guard-generation' };
-  const pr = { number: 895, title: 'chore: sync workflow templates from Workflows repo',
+  const pr = { number: SHIPMENT.previous_pr + 1, title: 'chore: sync workflow templates from Workflows repo',
     body: `<!-- workflows-consumer-sync:v1 ${JSON.stringify(metadata)} -->\n${record}`,
     state: 'open', user: { login: 'stranske' }, created_at: at, updated_at: at, changed_files: 1,
     base: { ref: 'main', sha: SHIPMENT.receiver_base, repo: { full_name: SHIPMENT.receiver } },
@@ -279,6 +279,17 @@ test('after a merge, campaign recovery checks the sealed signed head and live LM
       } else {
         assert.equal(row?.status, 'error', JSON.stringify(row));
       }
+    });
+  }
+});
+
+test('the completed LMS Guard plan cannot be re-entered through an ordinary candidate or campaign', async t => {
+  const complete = 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104';
+  for (const selector of ['candidate', 'campaign']) {
+    await t.test(selector, async subtest => {
+      const h = harness(subtest, { ACTIVE_SYNC_HASH_INPUT: selector, EXPECTED_PLAN_ID_INPUT: complete });
+      await assert.rejects(run({ core: h.core, context, github: { rest: {} } }), /completed in signed LMS #895/);
+      assert.equal(h.qualify.mock.callCount(), 0);
     });
   }
 });

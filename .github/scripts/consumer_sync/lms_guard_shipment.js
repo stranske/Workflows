@@ -20,20 +20,20 @@ const WORKFLOW_REFS = new Set([
 ]);
 const GUARD = '.github/workflows/agents-guard.yml';
 const SOURCE_GUARD = `templates/consumer-repo/${GUARD}`;
-const INSTALLED_GUARD = 'a9a438730572fd2407b13e91898a23959962d359';
+const INSTALLED_GUARD = 'e94b4eb786e9d7dff8cb9e24e2dbfcf77e36278d';
 
 // This receipt admits only the reviewed source range and original read-only run.
 const SHIPMENT = Object.freeze({
-  plan_id: 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104',
+  plan_id: 'sha256:b7cb0896ec1aaedf1b58a9258e8ac9dfcd327c3e16211864bbc8bf6868c9cbf4',
   plan_scope: 'source-delta',
-  scope_base_sha: 'c4302cebccec3fd6c2f56715e16f55f93037a739',
-  source_commit: '3562ab63febeb2134e57b6191ed3892050449186',
+  scope_base_sha: '8048bdff78072c01a23c1ad4ce870a3383f0a8c3',
+  source_commit: '1cbb2e93264c0313209472f53706313021db6e4b',
   receiver: 'stranske/learning-management-system',
-  receiver_base: '89f5c9b84d4b7f0b605101b5dff323fc971a8846',
-  receiver_blob: 'e94b4eb786e9d7dff8cb9e24e2dbfcf77e36278d',
-  previous_ref: '19cd4c27e902fc8334e2558d8c86f64f13e956ab',
-  previous_pr: 894,
-  run_id: 47216513586,
+  receiver_base: '8b60a897bcb633433ca02aecd0223d637dc6d7d9',
+  receiver_blob: '9bb847748ab5c04ce1b38f44bfa23ff17589142a',
+  previous_ref: '08ee447b495ed4bf5dfc22377d25eb111b11395e',
+  previous_pr: 895,
+  run_id: 47234426287,
   canaries: Object.freeze([
     'stranske/Travel-Plan-Permission',
     'stranske/trip-planner',
@@ -42,11 +42,11 @@ const SHIPMENT = Object.freeze({
 });
 const NATIVE = Object.freeze({
   run_attempt: 1,
-  head_sha: 'cbba52f01f9861f52641625a1f440f6e096923d9',
-  artifact_id: 15779499798,
-  archive_sha256: '26647e908f5f10418e233b6aff8ca3b1b2cb37f8ac411a47fbfd464aa7226171',
-  prepare_job_id: 144647342373,
-  workflow_blob_sha: '3c045c2fea20c3326eaba7ed5058fd069ea06c0d',
+  head_sha: '1cbb2e93264c0313209472f53706313021db6e4b',
+  artifact_id: 15787806654,
+  archive_sha256: 'f28185112b0a256b51f0c58e04d19940266f075557f4452f2d15f3fd77451b3f',
+  prepare_job_id: 144709653256,
+  workflow_blob_sha: '925cd1214cde5e723590958947a65fa3b01c7701',
 });
 const BINDING_KEYS = ['plan_id', 'plan_scope', 'scope_base_sha', 'source_commit'];
 const FILE_STATES = new Set(['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged']);

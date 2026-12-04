@@ -10,6 +10,9 @@ from pathlib import Path
 import pytest
 
 EVIDENCE = Path(__file__).resolve().parents[1] / "fixtures/issue_5669/acceptance_evidence.json"
+PYTEST_EXACT_SOURCE_LOG = (
+    Path(__file__).resolve().parents[2] / "docs/evidence/issue-5669/pytest-exact-source.log"
+)
 PYTEST_LOCAL_LOG = (
     Path(__file__).resolve().parents[2] / "docs/evidence/issue-5669/pytest-local-full-attempt.log"
 )
@@ -63,6 +66,7 @@ def test_post_merge_maint71_success_runs_exist(receipt: dict) -> None:
     for run in runs:
         assert run["conclusion"] == "success"
         assert utc(merge_at) < utc(run["createdAt"]) <= utc(receipt["observed_at"])
+        assert run.get("includes_consumer_pr_2569") is False
 
 
 def test_last_paem_maint71_report_still_carries_original_thread(receipt: dict) -> None:
@@ -87,7 +91,12 @@ def test_pytest_exact_source_evidence_recorded(receipt: dict) -> None:
     meta = receipt["pytest_exact_source"]
     assert meta["suite_exclusions"] == []
     assert meta["command"] == "python3 -m pytest -q tests/"
+    assert meta.get("tested_sha") is None
+    assert meta["evidence_branch_sha"]
+    assert meta.get("local_full_attempt_sha") is None
     assert meta["source_fix_sha"] == receipt["source_fix_pr"]["merge_commit_sha"]
+    assert PYTEST_EXACT_SOURCE_LOG.is_file(), "missing exact-source collection log"
+    assert meta["hosted_full_suite_observed"] is False
     assert PYTEST_LOCAL_LOG.is_file(), "missing local full-suite attempt log"
     local = PYTEST_LOCAL_LOG.read_text(encoding="utf-8")
     assert "pytest" in local and "tests/" in local
@@ -106,3 +115,27 @@ def test_qualifying_maint71_run_not_yet_observed(receipt: dict) -> None:
     assert last["id"] not in post_merge_ids
     assert last["includes_thread_4778936543"] is True
     assert ORIGINAL_THREAD in receipt["original_review_thread"]["url"]
+
+
+def test_round_12_readback_still_open(receipt: dict) -> None:
+    assert receipt.get("keepalive_round") == 12
+    rounds = receipt.get("readback_rounds") or []
+    assert rounds[-1]["round"] == 12
+    assert rounds[-1]["consumer_pr_2569_head_refreshed_post_5657"] is False
+    assert rounds[-1]["maint71_report_on_refreshed_head_without_thread"] is False
+    assert rounds[-1]["same_head_sync_core_round_observed"] is False
+    assert rounds[-1]["sync_core_comments_on_5655_after_merge"] == 0
+    lint = rounds[-1].get("maint52_parse_lint_run") or {}
+    assert lint.get("conclusion") == "success"
+    gate = rounds[-1].get("gate_run_on_head") or {}
+    assert gate.get("conclusion") == "success"
+    assert gate.get("head_sha") == receipt["pytest_exact_source"]["evidence_branch_sha"]
+    since = rounds[-1].get("new_maint71_runs_since_prior_round") or {}
+    assert since.get("ids") == []
+    status = receipt["acceptance_status"]
+    assert status["pytest_exit_zero"] is False
+    assert status["maint71_without_thread"] is False
+    assert status["finding_cleared"] is False
+    assert status["sync_core_comments_on_5655_after_merge"] == 0
+    assert status["same_head_sync_core_round_observed"] is False
+    assert status["no_sync_core_bump_after_same_head_round"] is False

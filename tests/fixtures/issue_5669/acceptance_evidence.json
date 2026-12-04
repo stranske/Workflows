@@ -1,6 +1,7 @@
 {
   "schema": "issue-5669-acceptance-evidence/v1",
-  "observed_at": "2026-12-03T22:48:50Z",
+  "observed_at": "2026-12-04T03:31:04Z",
+  "keepalive_round": 12,
   "source_issue": 5655,
   "source_fix_pr": {
     "number": 5657,
@@ -11,7 +12,10 @@
   "pytest_exact_source": {
     "command": "python3 -m pytest -q tests/",
     "local_command": ".venv/bin/python3 -m pytest -q tests/",
-    "tested_sha": "f9feaeb778c387ad48a0d4efee5406f471fe84b3",
+    "tested_sha": null,
+    "evidence_branch_sha": "868439563380bca54d0dbeaa5a33ae1f55fce882",
+    "local_full_attempt_sha": null,
+    "local_full_attempt_sha_note": "opener worktree path in log is gone; transcript records no git SHA",
     "source_fix_sha": "41a38b415c31e013220c263fbd2f8336efc5c383",
     "suite_exclusions": [],
     "log_path": "docs/evidence/issue-5669/pytest-exact-source.log",
@@ -29,9 +33,60 @@
     "dry_run": true,
     "tracked_variable_in_paem_plan": true,
     "consumer_head_at_collection": "d6979b7fb76d4b74b2566db150e438a28fa6cbb5",
-    "consumer_validation_still_legacy_relative_links": true
+    "consumer_validation_still_legacy_relative_links": true,
+    "post_fix_promote_observed": false
   },
   "maint71_post_merge_success_runs": [
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-04T02:26:10Z",
+      "databaseId": 47251552364,
+      "displayTitle": "Merge Sync PRs [campaign]\nfe638f0ba57163ee7df2",
+      "headSha": "ddcafbc8186117793f3582db496374900482d877",
+      "status": "completed",
+      "updatedAt": "2026-12-04T02:27:44Z",
+      "includes_consumer_pr_2569": false
+    },
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-04T02:19:16Z",
+      "databaseId": 47250653320,
+      "displayTitle": "Merge Sync PRs [campaign]\n",
+      "headSha": "ddcafbc8186117793f3582db496374900482d877",
+      "status": "completed",
+      "updatedAt": "2026-12-04T02:20:11Z",
+      "includes_consumer_pr_2569": false
+    },
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-03T23:56:00Z",
+      "databaseId": 47231813051,
+      "displayTitle": "Merge Sync PRs [campaign]\n1dd8437e6c4a615a8cd7",
+      "headSha": "8048bdff78072c01a23c1ad4ce870a3383f0a8c3",
+      "status": "completed",
+      "updatedAt": "2026-12-03T23:57:11Z",
+      "includes_consumer_pr_2569": false
+    },
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-03T23:48:52Z",
+      "databaseId": 47230751777,
+      "displayTitle": "Merge Sync PRs [campaign]\n",
+      "headSha": "8048bdff78072c01a23c1ad4ce870a3383f0a8c3",
+      "status": "completed",
+      "updatedAt": "2026-12-03T23:49:53Z",
+      "includes_consumer_pr_2569": false
+    },
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-03T23:46:18Z",
+      "databaseId": 47230373567,
+      "displayTitle": "Merge Sync PRs [candidate]\n",
+      "headSha": "8048bdff78072c01a23c1ad4ce870a3383f0a8c3",
+      "status": "completed",
+      "updatedAt": "2026-12-03T23:47:19Z",
+      "includes_consumer_pr_2569": false
+    },
     {
       "conclusion": "success",
       "createdAt": "2026-12-03T20:08:24Z",
@@ -39,7 +94,8 @@
       "displayTitle": "Merge Sync PRs [campaign]\n24b55b7692da75304878",
       "headSha": "cc8e5d0144c933fc55a09d72ce5da6cbb8905e01",
       "status": "completed",
-      "updatedAt": "2026-12-03T20:09:35Z"
+      "updatedAt": "2026-12-03T20:09:35Z",
+      "includes_consumer_pr_2569": false
     },
     {
       "conclusion": "success",
@@ -48,7 +104,8 @@
       "displayTitle": "Merge Sync PRs [campaign]\n",
       "headSha": "cc8e5d0144c933fc55a09d72ce5da6cbb8905e01",
       "status": "completed",
-      "updatedAt": "2026-12-03T19:56:40Z"
+      "updatedAt": "2026-12-03T19:56:40Z",
+      "includes_consumer_pr_2569": false
     }
   ],
   "maint71_last_paem_report_run": {
@@ -59,7 +116,8 @@
     "created_at": "2026-12-03T05:14:28Z",
     "includes_paem_pr_2569": true,
     "includes_thread_4778936543": true,
-    "after_source_fix_merge": false
+    "after_source_fix_merge": false,
+    "consumer_pr_head_sha": "d6979b7fb76d4b74b2566db150e438a28fa6cbb5"
   },
   "consumer_pr": {
     "repository": "stranske/Portable-Alpha-Extension-Model",
@@ -96,10 +154,280 @@
     "status": "stable_base_refresh_required",
     "tracked_variable_finding_url": "https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2569#discussion_r4778936543"
   },
+  "readback_rounds": [
+    {
+      "round": 3,
+      "observed_at": "2026-12-04T00:45:47Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "hosted_pytest_exit_zero_no_exclusions": false
+    },
+    {
+      "round": 4,
+      "observed_at": "2026-12-04T01:01:05Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "maint52_parse_lint_run": {
+        "id": 47238654956,
+        "conclusion": "cancelled",
+        "note": "PR check showed fail; job log completed yq/actionlint/api-guard without annotations. Earlier maint-52 on this branch succeeded in 18s (47232450488)."
+      }
+    },
+    {
+      "round": 5,
+      "observed_at": "2026-12-04T01:32:00Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "maint52_parse_lint_run": {
+        "id": 47240625597,
+        "conclusion": "cancelled",
+        "note": "Concurrent retriggers on head 04051298; job cancelled before steps ran. Successful maint-52 on branch: 47232450488 (18s)."
+      },
+      "python_ci_validate_inputs_job": {
+        "id": 144739867089,
+        "run_id": 47240625764,
+        "conclusion": "cancelled",
+        "note": "Sibling python ci grammar / Validate inputs passed; this reusable job was cancelled by concurrency, not input validation."
+      }
+    },
+    {
+      "round": 6,
+      "observed_at": "2026-12-04T01:46:20Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47244050163,
+        "head_sha": "65cc2f30a9d7e2fca1dc3298f13e9243e85e5c0d",
+        "conclusion": "success",
+        "note": "Gate and python ci green on PR #5707 head; canonical Python suite job still skipped (marker-scoped jobs only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47244049813,
+        "conclusion": "success",
+        "note": "Parse and lint workflows succeeded in 17s on head 65cc2f30a."
+      }
+    },
+    {
+      "round": 7,
+      "observed_at": "2026-12-04T02:03:17Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47246350822,
+        "head_sha": "a733d77723ab900578349c778da5323c683a29af",
+        "conclusion": "success",
+        "note": "Gate green on PR #5707 head a733d777; canonical Python suite still skipped (marker-scoped jobs only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47246350576,
+        "conclusion": "success",
+        "note": "Maint 52 Validate Workflows succeeded on head a733d777."
+      }
+    },
+    {
+      "round": 8,
+      "observed_at": "2026-12-04T02:17:50Z",
+      "maint71_runs_checked": [
+        47250246639,
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47248662638,
+        "head_sha": "686bfa27da5b5bdc558576b24396677ecb2c45e7",
+        "conclusion": "success",
+        "note": "Gate green on PR #5707 head 686bfa27; canonical Python suite still skipped (marker-scoped jobs only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47248662323,
+        "conclusion": "success",
+        "note": "Maint 52 Validate Workflows succeeded on head 686bfa27."
+      },
+      "new_maint71_candidate_run": {
+        "id": 47250246639,
+        "conclusion": "success",
+        "includes_consumer_pr_2569": false,
+        "note": "Post-merge candidate run processed PAEM but did not bind open PR #2569 into the merge report."
+      }
+    },
+    {
+      "round": 9,
+      "observed_at": "2026-12-04T02:33:30Z",
+      "maint71_runs_checked": [
+        47251552364,
+        47250653320,
+        47250246639,
+        47231813051
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47250520450,
+        "head_sha": "fddc6b7e845f6e65afa7ae6ef20a36ef8490f25e",
+        "conclusion": "success",
+        "note": "Gate green on PR #5707 head fddc6b7; canonical Python suite still skipped (marker-scoped Python Tests only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47250520223,
+        "conclusion": "success",
+        "note": "Parse and lint workflows succeeded on head fddc6b7."
+      },
+      "new_maint71_campaign_runs": {
+        "ids": [
+          47251552364,
+          47250653320
+        ],
+        "includes_consumer_pr_2569": false,
+        "note": "Campaign runs treat Portable-Alpha-Extension-Model as no-change (canary head 09af563); open sync PR #2569 head remains d6979b7."
+      }
+    },
+    {
+      "round": 10,
+      "observed_at": "2026-12-04T03:00:00Z",
+      "maint71_runs_checked": [
+        47251552364,
+        47250653320
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47252452939,
+        "head_sha": "62ac75dda7bbc99f44ee0b84a6d0d79a6d56b648",
+        "conclusion": "success",
+        "note": "Gate green on PR #5707 head 62ac75dd; canonical Python suite still skipped (marker-scoped Python Tests only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47252452381,
+        "conclusion": "success",
+        "note": "Parse and lint workflows succeeded on head 62ac75dd."
+      },
+      "new_maint71_runs_since_prior_round": {
+        "ids": [],
+        "note": "gh run list -w maint-71-merge-sync-prs.yml unchanged since round 9; no qualifying #2569 report."
+      }
+    },
+    {
+      "round": 11,
+      "observed_at": "2026-12-04T03:17:45Z",
+      "maint71_runs_checked": [
+        47251552364,
+        47250653320
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47255880663,
+        "head_sha": "e307ccaaf991805649be56ad49f665ff1716924b",
+        "conclusion": "success",
+        "note": "Gate green on PR #5707 head e307ccaa; canonical Python suite still skipped (marker-scoped Python Tests only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47255880383,
+        "conclusion": "success",
+        "note": "Parse and lint workflows succeeded on head e307ccaa."
+      },
+      "new_maint71_runs_since_prior_round": {
+        "ids": [],
+        "note": "gh run list -w maint-71-merge-sync-prs.yml unchanged since round 10; no qualifying #2569 report."
+      }
+    },
+    {
+      "round": 12,
+      "observed_at": "2026-12-04T03:31:04Z",
+      "maint71_runs_checked": [
+        47251552364,
+        47250653320
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "same_head_sync_core_round_observed": false,
+      "hosted_pytest_exit_zero_no_exclusions": false,
+      "gate_run_on_head": {
+        "id": 47258142743,
+        "head_sha": "868439563380bca54d0dbeaa5a33ae1f55fce882",
+        "conclusion": "success",
+        "note": "Gate green on PR #5707 head 86843956; canonical Python suite still skipped (marker-scoped Python Tests only)."
+      },
+      "maint52_parse_lint_run": {
+        "id": 47258142460,
+        "conclusion": "success",
+        "note": "Parse and lint workflows succeeded on head 86843956."
+      },
+      "new_maint71_runs_since_prior_round": {
+        "ids": [],
+        "note": "gh run list -w maint-71-merge-sync-prs.yml unchanged since round 11; no qualifying #2569 report."
+      }
+    }
+  ],
   "acceptance_status": {
     "pytest_exit_zero": false,
     "maint71_without_thread": false,
     "finding_cleared": false,
-    "no_sync_core_bump_after_same_head_round": true
+    "sync_core_comments_on_5655_after_merge": 0,
+    "no_sync_core_bump_after_same_head_round": false,
+    "same_head_sync_core_round_observed": false
   }
 }
