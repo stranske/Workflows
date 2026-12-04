@@ -1206,3 +1206,38 @@ const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
         assert all(
             "guard-result-sha256:" in record["description"] for record in evidence["createRecords"]
         )
+
+
+def test_lms_assessment_reaches_publisher_after_github_script_sets_its_return_output():
+    workflow = yaml.safe_load(
+        (ROOT / "templates/consumer-repo/.github/workflows/agents-guard.yml").read_text()
+    )
+    steps = workflow["jobs"]["guard"]["steps"]
+    refresh = next(step for step in steps if step.get("id") == "routing_refresh")
+    publisher = next(step for step in steps if step["name"] == "Report agents guard commit status")
+    assert publisher["env"]["ROUTING_RESULT"] == "${{ steps.routing_refresh.outputs.result }}"
+    assert refresh["env"]["READ_CURRENT_STATUS"] == "true"
+    script = refresh["with"]["script"]
+    adapter = script[script.index("const result = await evaluateLmsRoutingWakeup();") :]
+    # github-script writes the encoded return value to result after the inline script finishes.
+    runner = """
+const script = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const outputs = {};
+const evidence = { pr: 891, head: '140478117fd935c69deb76ee64cd21a8c5583424' };
+const input = { evidence, assessment: { eligible: true, state: 'success', description: 'Guard passed',
+  evaluation: { summary: 'Allowed' } }, previous: { id: 60404692789, state: 'success' } };
+const run = new (Object.getPrototypeOf(async () => {}).constructor)('core', 'evaluateLmsRoutingWakeup', script);
+process.env.READ_CURRENT_STATUS = 'true';
+run({ setOutput: (key, value) => { outputs[key] = value; } }, async () => input).then(value => {
+  outputs.result = JSON.stringify(value) ?? '';
+  process.stdout.write(JSON.stringify(outputs));
+}).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    out = json.loads(
+        subprocess.check_output(["node", "-e", runner], input=json.dumps(adapter), text=True)
+    )
+    assert out["result"], "the hosted action overwrote its result with an empty return value"
+    assessment = json.loads(out["result"])
+    assert assessment["state"] == "success" and assessment["eligible"] is True
+    assert assessment["previous"]["id"] == 60404692789
+    assert json.loads(out["evidence"])["head"] == out["head_sha"]

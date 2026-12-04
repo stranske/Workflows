@@ -250,14 +250,14 @@ jobs:
             core.setOutput('head_sha', result.evidence.head);
             if (process.env.READ_CURRENT_STATUS === 'true') {
               const { assessment, previous } = result;
-              core.setOutput('result', JSON.stringify({
+              return {
                 eligible: assessment.eligible, state: assessment.state, description: assessment.description,
                 summary: assessment.evaluation.summary,
                 previous: previous && {
                   id: previous.id, state: previous.state, description: previous.description,
                   creator: { login: previous.creator?.login }, created_at: previous.created_at,
                 },
-              }));
+              };
             }
 
   guard:
