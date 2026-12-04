@@ -7,6 +7,12 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### Completed repository structure review
+
+All **198 original workflows**, **5,554 original files** and **487 original folders**, including the root, meet the recorded acceptance criteria. The separate 28-check delivery list closes with 27 production observations and one replay-verified dependency-lock correction. The signed LMS installation published Health 45 status 60625461524 on unchanged head `6c83a1d2249c` after the operator removed the trial routing label from LMS #891. The closer’s automatic routing and Keepalive labels stayed in place. [Signed LMS delivery](https://github.com/stranske/learning-management-system/pull/896) · [Native Event Hub](https://github.com/stranske/learning-management-system/actions/runs/47251766807) · [Health 45 publisher](https://github.com/stranske/learning-management-system/actions/runs/47251795957/job/144769197467)
+
+All three starting routes in the repository map lead to their current operational destinations. The grouped index retains the original workflow identities and lists later additions separately. [Grouped workflow decisions](workflow-decisions.md)
+
 ### December 3 · LMS Health 45 template ownership
 
 **197/198 original workflows meet acceptance.** Workflows #5701 isolated LMS Guard ownership after the manifest owner merged. The effective files were identical across all 16 receivers, and its two primary Gate jobs finished in 436 and 457 seconds. The older Guard remains in the shared override for the 15 peers. [Ownership change](https://github.com/stranske/Workflows/pull/5701) · [Gate](https://github.com/stranske/Workflows/actions/runs/47209435985)
@@ -804,15 +810,15 @@ Counts use the November 19 inventory. A completed decision has evidence for keep
 
 | Stage | Completed files | Completed folders | Completed workflows |
 |---|---:|---:|---:|
-| 1A · Workflow purpose and efficiency | — | — | 197/198 completed · 0 drainable now · 1 blocked · 1 pending checks have a recorded structural decision |
+| 1A · Workflow purpose and efficiency | — | — | 198/198 completed · 0 drainable now · 0 blocked · 0 pending checks have a recorded structural decision |
 | 1B · Root files | 27/27 | — | — |
 | 2 · Evidence and archives | 2,901/2,901 | 220/220 | — |
 | 3 · Scripts, tools and packages | 752/752 | 43/43 | — |
-| 4 · Workflow source trees, templates, tests and configuration | 1,540/1,540 | 173/177 | — |
-| 5 · Other documentation, instructions, configuration and final sweep | 334/334 | 46/47 | — |
-| **Total** | **5,554/5,554** | **482/487** | **197/198** |
+| 4 · Workflow source trees, templates, tests and configuration | 1,540/1,540 | 177/177 | — |
+| 5 · Other documentation, instructions, configuration and final sweep | 334/334 | 47/47 | — |
+| **Total** | **5,554/5,554** | **487/487** | **198/198** |
 
-**Directory organization.** 345 completed file decisions fall under 1 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
+**Directory organization.** 0 completed file decisions fall under 0 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
 
 Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a folder and the remaining documentation. A folder closes after its descendants have decisions. Final reconciliation also covers changes since the inventory and a fresh run of all three agent routes.
 
@@ -820,8 +826,8 @@ Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a fo
 |---|---:|
 | [Keep in current role](workflow-decisions.md#keep) | 122 |
 | [Verified removals and consolidations of workflow definitions](workflow-decisions.md#retire) | 28 |
-| [Other verified decisions](workflow-decisions.md#verified) | 47 |
-| [Awaiting verification](workflow-decisions.md#waiting) | 1 |
+| [Other verified decisions](workflow-decisions.md#verified) | 48 |
+| [Awaiting verification](workflow-decisions.md#waiting) | 0 |
 | [In review](workflow-decisions.md#review) | 0 |
 | [Proposed changes](workflow-decisions.md#proposed) | 0 |
 
