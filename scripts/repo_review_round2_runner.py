@@ -1027,6 +1027,16 @@ def claude_model_limit_reached(log_file: Path) -> bool:
     )
 
 
+def claude_capacity_exhausted(log_file: Path) -> bool:
+    """Check if the log contains any recognized Claude capacity exhaustion marker."""
+    try:
+        text = log_file.read_text(encoding="utf-8", errors="replace")[-16_000:]
+    except OSError:
+        return False
+    lowered = text.lower()
+    return any(marker in lowered for marker in _CLAUDE_CAPACITY_MARKERS)
+
+
 def invoke_claude(
     prompt: str,
     *,
@@ -1072,16 +1082,17 @@ def invoke_claude(
         reset_at = claude_capacity_reset_at(log_file)
         if (
             capacity_backup is not None
-            and (reset_at is not None or claude_model_limit_reached(log_file))
+            and claude_capacity_exhausted(log_file)
             and capacity_backup()
         ):
             return True, f"validated review backup after Claude capacity limit: {log_file}"
-        if reset_at is None:
+        if reset_at is not None:
+            deferred, note = defer_for_claude_capacity(log_file, reset_at)
+            if not deferred:
+                return False, note
+            capacity_deferred = True
+        else:
             break
-        deferred, note = defer_for_claude_capacity(log_file, reset_at)
-        if not deferred:
-            return False, note
-        capacity_deferred = True
     if result.succeeded:
         return True, str(log_file)
     if result.stuck:

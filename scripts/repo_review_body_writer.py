@@ -180,6 +180,90 @@ def repair_feedback_path(output_dir: Path, repo: str) -> Path:
     return converged_path(output_dir, repo).with_name("body-writer-repair-feedback.txt")
 
 
+def resolve_reviewed_commit(
+    repo_path: Path, output_dir: Path, repo: str
+) -> tuple[str, list[str]]:
+    """Resolve the reviewed source commit from round-1 provenance.
+    
+    Returns (source_commit, errors) where errors is a list of diagnostic messages
+    if the commit cannot be resolved or HEAD differs from the provenance commit.
+    """
+    safe = repo.replace("/", "__")
+    round1_root = output_dir / "round1"
+    
+    # Find all round-1 findings for this repo
+    round1_paths: dict[str, Path] = {}
+    if round1_root.is_dir():
+        for agent_dir in round1_root.iterdir():
+            if not agent_dir.is_dir():
+                continue
+            candidate = agent_dir / safe / "findings.json"
+            if candidate.is_file():
+                round1_paths[agent_dir.name] = candidate
+    
+    if not round1_paths:
+        return "", [f"no round-1 findings found for {repo} under {round1_root}"]
+    
+    # Get HEAD of the repo
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "", [f"cannot resolve repo HEAD: {exc}"]
+    
+    head = result.stdout.strip()
+    if result.returncode != 0 or not head:
+        return "", ["cannot resolve repo HEAD"]
+    
+    # Check all round-1 provenance files for consistent source_commit
+    source_commits: set[str] = set()
+    errors: list[str] = []
+    
+    for agent, findings_path in round1_paths.items():
+        provenance_path = findings_path.with_name("findings.provenance.json")
+        try:
+            provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"cannot read {agent} round-1 provenance: {exc}")
+            continue
+        
+        if not isinstance(provenance, dict):
+            errors.append(f"{agent} round-1 provenance must be an object")
+            continue
+        
+        source_commit = provenance.get("source_commit")
+        if not isinstance(source_commit, str) or not source_commit:
+            errors.append(f"{agent} round-1 provenance source_commit is missing")
+            continue
+        
+        source_commits.add(source_commit)
+    
+    if not source_commits:
+        if errors:
+            return "", errors
+        return "", [f"no source_commit found in round-1 provenance for {repo}"]
+    
+    if len(source_commits) != 1:
+        commits_str = ", ".join(source_commits)
+        return "", [f"round-1 provenance source commits are inconsistent: {commits_str}"]
+    
+    reviewed_commit = next(iter(source_commits))
+    
+    # Check if HEAD matches the reviewed commit
+    if head != reviewed_commit:
+        return reviewed_commit, [
+            f"coordinator-recognized source commit mismatch: HEAD={head[:12]}, "
+            f"round-1 provenance={reviewed_commit[:12]}"
+        ]
+    
+    return reviewed_commit, []
+
+
 # ---------------------------------------------------------------------------
 # Sync verification (optional)
 # ---------------------------------------------------------------------------
@@ -580,13 +664,26 @@ def backup_body_writer(
     target = converged_path(output_dir, repo)
     try:
         original = json.loads(target.read_text(encoding="utf-8"))
-        source_commit = subprocess.check_output(
-            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
-            text=True,
-            timeout=30,
-        ).strip()
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError):
         return False
+    
+    # Resolve the reviewed commit from round-1 provenance
+    source_commit, errors = resolve_reviewed_commit(repo_path, output_dir, repo)
+    if errors:
+        # Log the error and reject if there's a commit mismatch
+        for error in errors:
+            print(f"[body-writer] {repo}: {error}", file=sys.stderr)
+        if any("mismatch" in error for error in errors):
+            return False
+        # For other errors, we fall back to current HEAD
+        try:
+            source_commit = subprocess.check_output(
+                ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+                text=True,
+                timeout=30,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     def prepare(stage: Path, staged_output: Path) -> str:
         tooling_root = Path(__file__).resolve().parent.parent

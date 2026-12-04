@@ -586,7 +586,7 @@ def test_invoke_claude_capacity_backup_or_reset_wait(
             message = (
                 "You've hit your session limit · resets 8pm (America/Chicago)\n"
                 if reset_reported
-                else "You've reached your Fable limit. Switch to another model, or manage usage credits.\n"
+                else "You've hit your weekly limit\n"
             )
             kwargs["log_file"].write_text(message, encoding="utf-8")
             return SimpleNamespace(

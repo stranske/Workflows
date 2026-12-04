@@ -1139,3 +1139,91 @@ def test_argparse_requires_repo_and_output_dir() -> None:
     parser.add_argument("--output-dir", required=True)
     with pytest.raises(SystemExit):
         parser.parse_args([])
+
+
+# ---------------------------------------------------------------------------
+# Source commit binding and drift rejection
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_reviewed_commit_from_provenance(tmp_path: Path) -> None:
+    """Verify that the reviewed commit is resolved from round-1 provenance."""
+    repo_path = tmp_path / "repo"
+    output_dir = tmp_path / "output"
+    repo = "owner/repo"
+    
+    # Create a git repo with commit A
+    subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
+    (repo_path / "file.txt").write_text("A", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_path), "add", "file.txt"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo_path), "-c", "user.name=Test", "-c", "user.email=test@test.com", 
+         "commit", "-qm", "A"],
+        check=True,
+    )
+    commit_a = subprocess.check_output(["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True).strip()
+    
+    # Create round-1 findings with provenance pointing to commit A
+    round1_dir = output_dir / "round1" / "codex" / "owner__repo"
+    round1_dir.mkdir(parents=True)
+    findings_path = round1_dir / "findings.json"
+    findings_path.write_text("[]", encoding="utf-8")
+    provenance_path = round1_dir / "findings.provenance.json"
+    provenance_path.write_text(
+        json.dumps({"schema": "repo-review-round1-provenance/v1", "repo": repo, "agent": "codex", 
+                    "source_commit": commit_a}),
+        encoding="utf-8",
+    )
+    
+    # Resolve should return commit A and no errors (HEAD matches provenance)
+    resolved_commit, errors = body_writer.resolve_reviewed_commit(repo_path, output_dir, repo)
+    assert resolved_commit == commit_a
+    assert errors == []
+
+
+def test_resolve_reviewed_commit_rejects_drift(tmp_path: Path) -> None:
+    """Reject checkout drift: findings at commit A, checkout at commit B."""
+    repo_path = tmp_path / "repo"
+    output_dir = tmp_path / "output"
+    repo = "owner/repo"
+    
+    # Create a git repo with commit A
+    subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
+    (repo_path / "file.txt").write_text("A", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_path), "add", "file.txt"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo_path), "-c", "user.name=Test", "-c", "user.email=test@test.com", 
+         "commit", "-qm", "A"],
+        check=True,
+    )
+    commit_a = subprocess.check_output(["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True).strip()
+    
+    # Create commit B
+    (repo_path / "file.txt").write_text("B", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_path), "add", "file.txt"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo_path), "-c", "user.name=Test", "-c", "user.email=test@test.com", 
+         "commit", "-qm", "B"],
+        check=True,
+    )
+    commit_b = subprocess.check_output(["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True).strip()
+    
+    # Create round-1 findings with provenance pointing to commit A
+    round1_dir = output_dir / "round1" / "codex" / "owner__repo"
+    round1_dir.mkdir(parents=True)
+    findings_path = round1_dir / "findings.json"
+    findings_path.write_text("[]", encoding="utf-8")
+    provenance_path = round1_dir / "findings.provenance.json"
+    provenance_path.write_text(
+        json.dumps({"schema": "repo-review-round1-provenance/v1", "repo": repo, "agent": "codex", 
+                    "source_commit": commit_a}),
+        encoding="utf-8",
+    )
+    
+    # Resolve should return commit A but with a mismatch error
+    resolved_commit, errors = body_writer.resolve_reviewed_commit(repo_path, output_dir, repo)
+    assert resolved_commit == commit_a
+    assert len(errors) == 1
+    assert "coordinator-recognized source commit mismatch" in errors[0]
+    assert commit_b[:12] in errors[0]
+    assert commit_a[:12] in errors[0]
