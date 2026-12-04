@@ -117,10 +117,10 @@ def test_qualifying_maint71_run_not_yet_observed(receipt: dict) -> None:
     assert ORIGINAL_THREAD in receipt["original_review_thread"]["url"]
 
 
-def test_round_11_readback_still_open(receipt: dict) -> None:
-    assert receipt.get("keepalive_round") == 11
+def test_round_12_readback_still_open(receipt: dict) -> None:
+    assert receipt.get("keepalive_round") == 12
     rounds = receipt.get("readback_rounds") or []
-    assert rounds[-1]["round"] == 11
+    assert rounds[-1]["round"] == 12
     assert rounds[-1]["consumer_pr_2569_head_refreshed_post_5657"] is False
     assert rounds[-1]["maint71_report_on_refreshed_head_without_thread"] is False
     assert rounds[-1]["same_head_sync_core_round_observed"] is False
