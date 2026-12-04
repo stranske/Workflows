@@ -4,6 +4,27 @@ jobs:
       doc_only: ${{ steps.classify.outputs.doc_only }}
       run_core: ${{ steps.classify.outputs.run_core }}
       reason: ${{ steps.classify.outputs.reason }}
+      docker_changed: ${{ steps.diff.outputs.docker_changed || 'false' }}
+      app_baseline_kit_required: ${{ steps.diff.outputs.app_baseline_kit_changed != 'false' }}
+      lint: ${{ steps.python_ci_toggles.outputs.lint || 'true' }}
+      format_check: ${{ steps.python_ci_toggles.outputs.format_check || 'true' }}
+      typecheck: ${{ steps.python_ci_toggles.outputs.typecheck || 'true' }}
+      coverage: ${{ steps.python_ci_toggles.outputs.coverage || 'true' }}
+      cache: ${{ steps.python_ci_toggles.outputs.cache || 'true' }}
+      pytest_markers: ${{ steps.python_ci_toggles.outputs.pytest_markers || 'not quarantine and not slow' }}
+      workflow_changed: ${{ steps.classify.outputs.is-workflow-change || steps.diff.outputs.workflow_changed || 'false' }}
+      is_docs_only: ${{ steps.classify.outputs.is-docs-only || 'false' }}
+      is_python_code: ${{ steps.classify.outputs.is-python-code || 'true' }}
+      is_workflow_change: ${{ steps.classify.outputs.is-workflow-change || 'false' }}
+      is_security_relevant: ${{ steps.classify.outputs.is-security-relevant || 'true' }}
+      is_template_change: ${{ steps.classify.outputs.is-template-change || 'false' }}
+      is_test_only: ${{ steps.classify.outputs.is-test-only || 'false' }}
+      affected_consumers: ${{ steps.classify.outputs.affected-consumers || '[]' }}
+      classification_rationale: ${{ steps.classify.outputs.classification-rationale || 'path classifier unavailable' }}
     steps:
       - id: classify
         run: echo "known-green minimal gate fixture"
+      - id: diff
+        run: echo "known-green minimal diff fixture"
+      - id: python_ci_toggles
+        run: echo "known-green minimal python_ci_toggles fixture"
