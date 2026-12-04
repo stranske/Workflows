@@ -1,6 +1,7 @@
 {
   "schema": "issue-5669-acceptance-evidence/v1",
-  "observed_at": "2026-12-03T22:48:50Z",
+  "observed_at": "2026-12-04T00:45:47Z",
+  "keepalive_round": 3,
   "source_issue": 5655,
   "source_fix_pr": {
     "number": 5657,
@@ -11,7 +12,7 @@
   "pytest_exact_source": {
     "command": "python3 -m pytest -q tests/",
     "local_command": ".venv/bin/python3 -m pytest -q tests/",
-    "tested_sha": "f9feaeb778c387ad48a0d4efee5406f471fe84b3",
+    "tested_sha": "7f0a55fcbaf1e80f94949cae997375fe0c19558b",
     "source_fix_sha": "41a38b415c31e013220c263fbd2f8336efc5c383",
     "suite_exclusions": [],
     "log_path": "docs/evidence/issue-5669/pytest-exact-source.log",
@@ -29,9 +30,40 @@
     "dry_run": true,
     "tracked_variable_in_paem_plan": true,
     "consumer_head_at_collection": "d6979b7fb76d4b74b2566db150e438a28fa6cbb5",
-    "consumer_validation_still_legacy_relative_links": true
+    "consumer_validation_still_legacy_relative_links": true,
+    "post_fix_promote_observed": false
   },
   "maint71_post_merge_success_runs": [
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-03T23:56:00Z",
+      "databaseId": 47231813051,
+      "displayTitle": "Merge Sync PRs [campaign]\n1dd8437e6c4a615a8cd7",
+      "headSha": "8048bdff78072c01a23c1ad4ce870a3383f0a8c3",
+      "status": "completed",
+      "updatedAt": "2026-12-03T23:57:11Z",
+      "includes_consumer_pr_2569": false
+    },
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-03T23:48:52Z",
+      "databaseId": 47230751777,
+      "displayTitle": "Merge Sync PRs [campaign]\n",
+      "headSha": "8048bdff78072c01a23c1ad4ce870a3383f0a8c3",
+      "status": "completed",
+      "updatedAt": "2026-12-03T23:49:53Z",
+      "includes_consumer_pr_2569": false
+    },
+    {
+      "conclusion": "success",
+      "createdAt": "2026-12-03T23:46:18Z",
+      "databaseId": 47230373567,
+      "displayTitle": "Merge Sync PRs [candidate]\n",
+      "headSha": "8048bdff78072c01a23c1ad4ce870a3383f0a8c3",
+      "status": "completed",
+      "updatedAt": "2026-12-03T23:47:19Z",
+      "includes_consumer_pr_2569": false
+    },
     {
       "conclusion": "success",
       "createdAt": "2026-12-03T20:08:24Z",
@@ -39,7 +71,8 @@
       "displayTitle": "Merge Sync PRs [campaign]\n24b55b7692da75304878",
       "headSha": "cc8e5d0144c933fc55a09d72ce5da6cbb8905e01",
       "status": "completed",
-      "updatedAt": "2026-12-03T20:09:35Z"
+      "updatedAt": "2026-12-03T20:09:35Z",
+      "includes_consumer_pr_2569": false
     },
     {
       "conclusion": "success",
@@ -48,7 +81,8 @@
       "displayTitle": "Merge Sync PRs [campaign]\n",
       "headSha": "cc8e5d0144c933fc55a09d72ce5da6cbb8905e01",
       "status": "completed",
-      "updatedAt": "2026-12-03T19:56:40Z"
+      "updatedAt": "2026-12-03T19:56:40Z",
+      "includes_consumer_pr_2569": false
     }
   ],
   "maint71_last_paem_report_run": {
@@ -59,7 +93,8 @@
     "created_at": "2026-12-03T05:14:28Z",
     "includes_paem_pr_2569": true,
     "includes_thread_4778936543": true,
-    "after_source_fix_merge": false
+    "after_source_fix_merge": false,
+    "consumer_pr_head_sha": "d6979b7fb76d4b74b2566db150e438a28fa6cbb5"
   },
   "consumer_pr": {
     "repository": "stranske/Portable-Alpha-Extension-Model",
@@ -96,6 +131,22 @@
     "status": "stable_base_refresh_required",
     "tracked_variable_finding_url": "https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2569#discussion_r4778936543"
   },
+  "readback_rounds": [
+    {
+      "round": 3,
+      "observed_at": "2026-12-04T00:45:47Z",
+      "maint71_runs_checked": [
+        47231813051,
+        47230751777,
+        47230373567
+      ],
+      "consumer_pr_2569_head_refreshed_post_5657": false,
+      "maint71_report_on_refreshed_head_without_thread": false,
+      "review_thread_4778936543_resolved": false,
+      "sync_core_comments_on_5655_after_merge": 0,
+      "hosted_pytest_exit_zero_no_exclusions": false
+    }
+  ],
   "acceptance_status": {
     "pytest_exit_zero": false,
     "maint71_without_thread": false,

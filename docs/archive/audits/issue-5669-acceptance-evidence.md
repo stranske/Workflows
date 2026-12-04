@@ -55,6 +55,27 @@ Collected at the timestamps recorded in
 | Completed maint-71 report on refreshed #2569 without r4778936543 | **Not observed** — consumer head not refreshed post-merge |
 | Original finding cleared; no sync-core bump on #5655 | Thread still unresolved; no post-merge sync-core bump |
 
+## Keepalive round 3 readback (`2026-12-04T00:45:47Z`)
+
+- **A1:** [`pytest-exact-source.log`](../../evidence/issue-5669/pytest-exact-source.log)
+  still records no hosted log for the literal `python3 -m pytest -q tests/` with
+  empty exclusions at the #5657 merge SHA. PR #5707 Gate passed with marker-scoped
+  python-ci jobs ([run 47232450900](https://github.com/stranske/Workflows/actions/runs/47232450900)).
+- **A2:** Three additional successful
+  [`maint-71-merge-sync-prs.yml`](https://github.com/stranske/Workflows/actions/workflows/maint-71-merge-sync-prs.yml)
+  runs (`47230373567`, `47230751777`, `47231813051`) processed campaign evidence
+  but did not bind open consumer PR
+  [Portable-Alpha-Extension-Model#2569](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2569).
+  Head remains `d6979b7fb76d4b74b2566db150e438a28fa6cbb5`; the last report that
+  included #2569 is still
+  [47041117724](https://github.com/stranske/Workflows/actions/runs/47041117724)
+  with thread
+  [r4778936543](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2569#discussion_r4778936543).
+  No post-#5657 Maint 68 promote refreshed that PR head (`post_fix_promote_observed: false`).
+- **A3:** GraphQL readback shows review thread `PRRT_kwDOO15QxM6-8He4` / r4778936543
+  still unresolved. Issue #5655 has no sync-core comments after the merge (only the
+  two automation comments captured in the fixture).
+
 Validation:
 
 ```bash
