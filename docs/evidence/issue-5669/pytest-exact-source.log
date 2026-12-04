@@ -1,16 +1,16 @@
-# Issue #5669 exact-source pytest collection (keepalive round 7)
-# collected_at: 2026-12-04T02:03:17Z
+# Issue #5669 exact-source pytest collection (keepalive round 8)
+# collected_at: 2026-12-04T02:17:50Z
 #
 # required_command: python3 -m pytest -q tests/
 # source_fix_sha: 41a38b415c31e013220c263fbd2f8336efc5c383  (#5657 merge)
-# evidence_branch_sha: a733d77723ab900578349c778da5323c683a29af  (orch/issue-5669 at readback)
+# evidence_branch_sha: 686bfa27da5b5bdc558576b24396677ecb2c45e7  (orch/issue-5669 at readback)
+# full_suite_tested_sha: null  (no full-suite run on record satisfies A1)
 # suite_exclusions: []  (required empty; Gate python-ci jobs use marker exclusions and do not satisfy A1 verbatim)
 #
 # hosted_full_suite_observed: false
-#   No GitHub Actions job log on record runs the literal command with exit 0 at the merge SHA.
-#   PR #5707 Gate succeeded on head a733d777 (run 47246350822) but applies pytest markers; canonical Python suite skipped.
+#   No GitHub Actions job log runs the literal command with exit 0 at the merge SHA.
+#   PR #5707 Gate succeeded on head 686bfa27 (run 47248662638) but applies pytest markers; canonical Python suite skipped.
 #
-# local_full_attempt: docs/evidence/issue-5669/pytest-local-full-attempt.log  exit_code=1  (unchanged from round 1)
+# local_full_attempt: docs/evidence/issue-5669/pytest-local-full-attempt.log  exit_code=1  (carried from round 1)
+# local_full_attempt_sha: unknown  (opener worktree removed; log path only, no SHA in transcript)
 # regression_slice: docs/evidence/issue-5669/pytest-tracked-variable-regression.log  exit_code=0
-#
-# ci_note: Maint 52 run 47238654956 on head 6a26ed91 concluded cancelled (6m24s); not a parse/lint violation.

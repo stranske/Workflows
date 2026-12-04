@@ -91,6 +91,9 @@ def test_pytest_exact_source_evidence_recorded(receipt: dict) -> None:
     meta = receipt["pytest_exact_source"]
     assert meta["suite_exclusions"] == []
     assert meta["command"] == "python3 -m pytest -q tests/"
+    assert meta.get("tested_sha") is None
+    assert meta["evidence_branch_sha"]
+    assert meta.get("local_full_attempt_sha") is None
     assert meta["source_fix_sha"] == receipt["source_fix_pr"]["merge_commit_sha"]
     assert PYTEST_EXACT_SOURCE_LOG.is_file(), "missing exact-source collection log"
     assert meta["hosted_full_suite_observed"] is False
@@ -114,10 +117,10 @@ def test_qualifying_maint71_run_not_yet_observed(receipt: dict) -> None:
     assert ORIGINAL_THREAD in receipt["original_review_thread"]["url"]
 
 
-def test_round_7_readback_still_open(receipt: dict) -> None:
-    assert receipt.get("keepalive_round") == 7
+def test_round_8_readback_still_open(receipt: dict) -> None:
+    assert receipt.get("keepalive_round") == 8
     rounds = receipt.get("readback_rounds") or []
-    assert rounds[-1]["round"] == 7
+    assert rounds[-1]["round"] == 8
     assert rounds[-1]["consumer_pr_2569_head_refreshed_post_5657"] is False
     assert rounds[-1]["maint71_report_on_refreshed_head_without_thread"] is False
     assert rounds[-1]["same_head_sync_core_round_observed"] is False
@@ -126,7 +129,10 @@ def test_round_7_readback_still_open(receipt: dict) -> None:
     assert lint.get("conclusion") == "success"
     gate = rounds[-1].get("gate_run_on_head") or {}
     assert gate.get("conclusion") == "success"
-    assert gate.get("head_sha") == receipt["pytest_exact_source"]["tested_sha"]
+    assert gate.get("head_sha") == receipt["pytest_exact_source"]["evidence_branch_sha"]
+    maint71 = rounds[-1].get("new_maint71_candidate_run") or {}
+    assert maint71.get("id") == 47250246639
+    assert maint71.get("includes_consumer_pr_2569") is False
     status = receipt["acceptance_status"]
     assert status["pytest_exit_zero"] is False
     assert status["maint71_without_thread"] is False
