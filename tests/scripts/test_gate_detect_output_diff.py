@@ -7,6 +7,8 @@ import pytest
 from scripts import gate_detect_output_diff as diff
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+HOST_GATE_WORKFLOW = REPO_ROOT / ".github/workflows/pr-00-gate.yml"
+HOST_DETECT_BASELINE = REPO_ROOT / "tests/fixtures/pr-00-gate-known-green-host-detect.yml"
 
 
 def _write(path: Path, text: str) -> Path:
@@ -328,3 +330,71 @@ def test_template_gate_detect_outputs_expand_known_green_minimal_baseline() -> N
         "affected_consumers",
         "classification_rationale",
     } <= set(report["added_outputs_vs_baseline"])
+
+
+def test_host_gate_detect_outputs_match_committed_baseline() -> None:
+    report = diff.compare_gate_detect_outputs(HOST_GATE_WORKFLOW, HOST_DETECT_BASELINE)
+
+    assert report["invalid_step_output_references"] == {}
+    assert report["added_outputs_vs_baseline"] == []
+    assert report["removed_outputs_vs_baseline"] == []
+    assert diff.main(["--candidate", str(HOST_GATE_WORKFLOW), "--baseline", str(HOST_DETECT_BASELINE)]) == 0
+
+
+def test_cli_exits_nonzero_when_strict_baseline_detect_output_key_removed(tmp_path: Path) -> None:
+    baseline = _write(
+        tmp_path / "baseline.yml",
+        _minimal_detect_workflow("""
+      doc_only: ${{ steps.classify.outputs.doc_only }}
+      run_core: ${{ steps.classify.outputs.run_core }}
+"""),
+    )
+    candidate = _write(
+        tmp_path / "candidate.yml",
+        _minimal_detect_workflow("""
+      doc_only: ${{ steps.classify.outputs.doc_only }}
+"""),
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/gate_detect_output_diff.py",
+            "--candidate",
+            str(candidate),
+            "--baseline",
+            str(baseline),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    assert report["invalid_step_output_references"] == {}
+    assert report["removed_outputs_vs_baseline"] == ["run_core"]
+
+
+def test_deliberate_break_gate_detect_output_baseline_fixture(tmp_path: Path) -> None:
+    """Deliberate-break hook for Gate step ``Check Gate detect-job output baseline``.
+
+    Delete one detect output key from ``tests/fixtures/pr-00-gate-known-green-host-detect.yml``
+    (for example ``app_baseline_kit_required``) and ``pytest tests/scripts/test_gate_detect_output_diff.py``
+    must fail until the baseline is restored.
+    """
+    baseline = _write(tmp_path / "baseline.yml", HOST_DETECT_BASELINE.read_text(encoding="utf-8"))
+    text = baseline.read_text(encoding="utf-8")
+    assert "app_baseline_kit_required:" in text
+    baseline.write_text(
+        "\n".join(
+            line for line in text.splitlines() if not line.strip().startswith("app_baseline_kit_required:")
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    exit_code = diff.main(["--candidate", str(HOST_GATE_WORKFLOW), "--baseline", str(baseline)])
+
+    assert exit_code == 1

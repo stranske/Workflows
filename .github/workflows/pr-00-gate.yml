@@ -734,6 +734,11 @@ jobs:
           python scripts/check_gate_diff_quality.py
           --base "refs/remotes/upstream/${GATE_BASE_REF}"
           --head HEAD
+      - name: Check Gate detect-job output baseline
+        run: >-
+          python scripts/gate_detect_output_diff.py
+          --candidate .github/workflows/pr-00-gate.yml
+          --baseline tests/fixtures/pr-00-gate-known-green-host-detect.yml
       - name: Check deliberate-break acceptance criterion
         id: deliberate_break
         run: >-
