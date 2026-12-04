@@ -50,7 +50,9 @@ def test_consumer_pr_head_unchanged_since_pre_fix_report(receipt: dict) -> None:
     consumer = receipt["consumer_pr"]
     snapshot = receipt["consumer_report_snapshot"]
     assert consumer["number"] == 2569
-    assert consumer["head_sha"] == snapshot["head_sha"] == "d6979b7fb76d4b74b2566db150e438a28fa6cbb5"
+    assert (
+        consumer["head_sha"] == snapshot["head_sha"] == "d6979b7fb76d4b74b2566db150e438a28fa6cbb5"
+    )
     assert receipt["original_review_thread"]["is_resolved"] is False
 
 
