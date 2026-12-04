@@ -27,7 +27,7 @@ const { reconcileLegacyCanaryHistory, coveredByCurrentBaseline,
 const { SEAL_PRECONDITION_REASONS } = require('../sync_pr_lease_contract');
 const { parseBooleanInput } = require('./sync_pr_merge_contract');
 const ACTIVE_SYNC_STATES = ['queued', 'in_progress', 'waiting', 'pending', 'requested'];
-const LMS_GUARD_PLAN_ID = 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104';
+const LMS_GUARD_PLAN_ID = 'sha256:b7cb0896ec1aaedf1b58a9258e8ac9dfcd327c3e16211864bbc8bf6868c9cbf4';
 const LMS_GUARD_RECEIVER = 'stranske/learning-management-system';
 const LMS_GUARD_PATH = '.github/workflows/agents-guard.yml';
 
@@ -37,6 +37,9 @@ function matchesLmsGuardShipment(binding, shipment) {
 }
 
 function shipmentReconciliation(context, binding, selector, cleanupBranches) {
+  if (binding.plan_id === 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104') {
+    throw new Error('LMS Guard shipment completed in signed LMS #895');
+  }
   if (binding.plan_id !== LMS_GUARD_PLAN_ID) return null;
   const shipment = require('./lms_guard_shipment');
   if (!matchesLmsGuardShipment(binding, shipment.SHIPMENT) || !['candidate', 'campaign'].includes(selector)
