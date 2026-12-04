@@ -184,6 +184,25 @@ Collected at the timestamps recorded in
 - **CI:** Maint 52 [47250520223](https://github.com/stranske/Workflows/actions/runs/47250520223) on
   head `fddc6b7` concluded **success**.
 
+## Keepalive round 10 readback (`2026-12-04T03:00:00Z`)
+
+- **A1:** Still **open** — `full_suite_tested_sha` is null in
+  [`pytest-exact-source.log`](../../evidence/issue-5669/pytest-exact-source.log);
+  no hosted log for literal `python3 -m pytest -q tests/` with empty exclusions at the #5657 merge SHA.
+  PR #5707 Gate on head `62ac75dd` is green ([run 47252452939](https://github.com/stranske/Workflows/actions/runs/47252452939))
+  but skips the canonical full-suite job (marker-scoped **Python Tests** only).
+- **A2:** `gh run list -w maint-71-merge-sync-prs.yml` shows **no new** completed runs since round 9;
+  latest successes remain [47251552364](https://github.com/stranske/Workflows/actions/runs/47251552364) and
+  [47250653320](https://github.com/stranske/Workflows/actions/runs/47250653320), neither binding refreshed
+  consumer PR #2569 without thread [r4778936543](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2569#discussion_r4778936543).
+  Head still `d6979b7fb76d4b74b2566db150e438a28fa6cbb5`; last #2569-bound report is still
+  [47041117724](https://github.com/stranske/Workflows/actions/runs/47041117724).
+- **A3:** GraphQL readback: thread r4778936543 / `PRRT_kwDOO15QxM6-8He4` still **unresolved**; issue #5655
+  still has only two comments (opener-core start, closer-core followup) and **zero** post-merge sync-core handoff.
+  No same-head sync-core round observed after a refreshed consumer head.
+- **CI:** Maint 52 [47252452381](https://github.com/stranske/Workflows/actions/runs/47252452381) on
+  head `62ac75dd` concluded **success**.
+
 Validation:
 
 ```bash

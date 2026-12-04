@@ -117,10 +117,10 @@ def test_qualifying_maint71_run_not_yet_observed(receipt: dict) -> None:
     assert ORIGINAL_THREAD in receipt["original_review_thread"]["url"]
 
 
-def test_round_9_readback_still_open(receipt: dict) -> None:
-    assert receipt.get("keepalive_round") == 9
+def test_round_10_readback_still_open(receipt: dict) -> None:
+    assert receipt.get("keepalive_round") == 10
     rounds = receipt.get("readback_rounds") or []
-    assert rounds[-1]["round"] == 9
+    assert rounds[-1]["round"] == 10
     assert rounds[-1]["consumer_pr_2569_head_refreshed_post_5657"] is False
     assert rounds[-1]["maint71_report_on_refreshed_head_without_thread"] is False
     assert rounds[-1]["same_head_sync_core_round_observed"] is False
@@ -130,9 +130,8 @@ def test_round_9_readback_still_open(receipt: dict) -> None:
     gate = rounds[-1].get("gate_run_on_head") or {}
     assert gate.get("conclusion") == "success"
     assert gate.get("head_sha") == receipt["pytest_exact_source"]["evidence_branch_sha"]
-    maint71 = rounds[-1].get("new_maint71_campaign_runs") or {}
-    assert 47251552364 in (maint71.get("ids") or [])
-    assert maint71.get("includes_consumer_pr_2569") is False
+    since = rounds[-1].get("new_maint71_runs_since_prior_round") or {}
+    assert since.get("ids") == []
     status = receipt["acceptance_status"]
     assert status["pytest_exit_zero"] is False
     assert status["maint71_without_thread"] is False
