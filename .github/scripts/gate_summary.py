@@ -51,6 +51,8 @@ PRIORITY: dict[str, int] = {
 
 STABLE_SYNC_BRANCHES = {"sync/workflows-candidate", "sync/workflows-delivery"}
 DELIVERY_RECORD_PATTERN = re.compile(r"<!--\s*sync-pr-delivery-record:v1\s+([\s\S]*?)\s*-->")
+_EVENT_PAYLOAD_READ_ERRORS = (OSError, json.JSONDecodeError)
+_SUMMARY_JOB_PATH_ERRORS = (IndexError, ValueError)
 
 
 def _delivery_seal_from_event(event_path: Path | None) -> tuple[bool, bool, str]:
@@ -59,7 +61,7 @@ def _delivery_seal_from_event(event_path: Path | None) -> tuple[bool, bool, str]
         return False, True, ""
     try:
         payload = json.loads(event_path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except _EVENT_PAYLOAD_READ_ERRORS:
         return False, True, ""
     pull_request = payload.get("pull_request")
     if not isinstance(pull_request, Mapping):
@@ -171,7 +173,7 @@ def _load_summary_records(artifacts_root: Path) -> list[dict]:
     for path in sorted(base.rglob("**/summary.json")):
         try:
             job_name = path.relative_to(artifacts_root).parts[1]
-        except IndexError, ValueError:
+        except _SUMMARY_JOB_PATH_ERRORS:
             job_name = "unknown"
 
         try:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -75,13 +74,13 @@ def _write_consumer_black_workspace(tmp_path: Path, gate_source: str) -> Path:
     return workspace
 
 
-def test_gate_summary_uses_pep758_except_syntax_for_primary_runtime() -> None:
-    """Consumer primary runtime formats PEP 758 except clauses without parentheses."""
+def test_gate_summary_uses_named_except_tuples_for_primary_runtime() -> None:
+    """Multi-type except uses named tuples (3.13-safe, consumer-black-friendly)."""
     text = GATE_SUMMARY.read_text(encoding="utf-8")
-    assert "except OSError, json.JSONDecodeError:" in text
-    assert "except IndexError, ValueError:" in text
-    assert "except (OSError, json.JSONDecodeError):" not in text
-    assert "except (IndexError, ValueError):" not in text
+    assert "except _EVENT_PAYLOAD_READ_ERRORS:" in text
+    assert "except _SUMMARY_JOB_PATH_ERRORS:" in text
+    assert "except OSError, json.JSONDecodeError:" not in text
+    assert "except IndexError, ValueError:" not in text
 
 
 def test_gate_summary_passes_consumer_primary_runtime_black(tmp_path: Path) -> None:
@@ -89,9 +88,7 @@ def test_gate_summary_passes_consumer_primary_runtime_black(tmp_path: Path) -> N
     python = _primary_runtime_python_with_black()
     if python is None:
         pytest.skip("Python 3.14+ with black required for primary-runtime black check")
-    workspace = _write_consumer_black_workspace(
-        tmp_path, GATE_SUMMARY.read_text(encoding="utf-8")
-    )
+    workspace = _write_consumer_black_workspace(tmp_path, GATE_SUMMARY.read_text(encoding="utf-8"))
     completed = _run_consumer_black_check(workspace, python)
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
@@ -99,14 +96,17 @@ def test_gate_summary_passes_consumer_primary_runtime_black(tmp_path: Path) -> N
 def test_gate_summary_parenthesized_except_fails_consumer_primary_runtime_black(
     tmp_path: Path,
 ) -> None:
-    """Deliberate-break guard: py313-style except tuples fail consumer primary-runtime black."""
+    """Deliberate-break guard: inline parenthesized except tuples fail consumer primary-runtime black."""
     python = _primary_runtime_python_with_black()
     if python is None:
         pytest.skip("Python 3.14+ with black required for primary-runtime black check")
     broken = (
         GATE_SUMMARY.read_text(encoding="utf-8")
-        .replace("except OSError, json.JSONDecodeError:", "except (OSError, json.JSONDecodeError):")
-        .replace("except IndexError, ValueError:", "except (IndexError, ValueError):")
+        .replace(
+            "except _EVENT_PAYLOAD_READ_ERRORS:",
+            "except (OSError, json.JSONDecodeError):",
+        )
+        .replace("except _SUMMARY_JOB_PATH_ERRORS:", "except (IndexError, ValueError):")
     )
     workspace = _write_consumer_black_workspace(tmp_path, broken)
     completed = _run_consumer_black_check(workspace, python)
