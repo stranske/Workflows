@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report interop join status for fleet reader repositories."""
+"""Report interop joins, producer levels and standards stages."""
 
 from __future__ import annotations
 
@@ -17,8 +17,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import api_client  # noqa: E402
+from scripts.interop_self_check import STATUS_CONTEXT, parse_status  # noqa: E402
 
 DEFAULT_READERS_CONFIG = ROOT / "config" / "interop_readers.json"
+DEFAULT_PROGRAM_CONFIG = ROOT / "config" / "interop_program.json"
+PRODUCER_LEVELS = ("2", "1", "0", "none", "unmeasured")
 STAGE_FIXTURES = "fixtures"
 STAGE_REAL_DOCUMENTS = "real_documents"
 COUNTED_STAGES = frozenset({STAGE_FIXTURES, STAGE_REAL_DOCUMENTS})
@@ -26,7 +29,7 @@ _HTTP_ERROR_RE = re.compile(r"GitHub API error (\d+): (.*)", re.DOTALL)
 
 
 class ReaderUnreadable(Exception):
-    """A reader could not be read (not the same as declaring no joins)."""
+    """An interop source could not be read."""
 
     def __init__(self, repo: str, reason: str) -> None:
         self.repo = repo
@@ -132,21 +135,26 @@ def path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
     return payload.get("type") == "file"
 
 
-def main_state(repo: str) -> tuple[str, str]:
+def main_state(repo: str, *, main_only: bool = False) -> tuple[str, str]:
     owner, name = _split_repo(repo)
-    query = """
-query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) {
-    defaultBranchRef {
-      target {
-        ... on Commit {
+    branch_field = (
+        'defaultBranchRef: ref(qualifiedName: "refs/heads/main")'
+        if main_only
+        else "defaultBranchRef"
+    )
+    query = f"""
+query($owner: String!, $name: String!) {{
+  repository(owner: $owner, name: $name) {{
+    {branch_field} {{
+      target {{
+        ... on Commit {{
           oid
-          statusCheckRollup { state }
-        }
-      }
-    }
-  }
-}
+          statusCheckRollup {{ state }}
+        }}
+      }}
+    }}
+  }}
+}}
 """
     try:
         status, body = _github_response(
@@ -193,6 +201,50 @@ query($owner: String!, $name: String!) {
     return state, oid
 
 
+def read_self_check(repo: str) -> dict[str, Any]:
+    _, oid = main_state(repo, main_only=True)
+    path = f"/repos/{repo}/commits/{oid}/status?per_page=100"
+    try:
+        status, body = _github_response("GET", path)
+    except RuntimeError as exc:
+        raise ReaderUnreadable(repo, f"reading {STATUS_CONTEXT} failed: {exc}") from exc
+
+    if status == 404:
+        statuses = []
+    elif status == 200:
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise ReaderUnreadable(
+                repo, f"commit status response is not valid JSON: {exc}"
+            ) from exc
+        statuses = payload.get("statuses") if isinstance(payload, dict) else None
+        if not isinstance(statuses, list) or not all(isinstance(row, dict) for row in statuses):
+            raise ReaderUnreadable(repo, "commit status response missing a valid statuses list")
+    else:
+        raise ReaderUnreadable(repo, f"HTTP {status} reading {STATUS_CONTEXT} on main {oid[:7]}")
+
+    match = next((row for row in statuses if row.get("context") == STATUS_CONTEXT), None)
+    if match is None:
+        return {
+            "repo": repo,
+            "kind": "not_graded",
+            "reason": f"no {STATUS_CONTEXT} status on main {oid[:7]}",
+        }
+
+    description = match.get("description")
+    try:
+        parsed = parse_status(description if isinstance(description, str) else "")
+        if parsed["level"] not in PRODUCER_LEVELS or not parsed["next"]:
+            raise ValueError(f"invalid level or next rule in {description!r}")
+    except ValueError as exc:
+        raise ReaderUnreadable(repo, f"invalid {STATUS_CONTEXT} description: {exc}") from exc
+    updated_at = match.get("updated_at")
+    if not isinstance(updated_at, str) or not updated_at:
+        raise ReaderUnreadable(repo, f"{STATUS_CONTEXT} status missing updated_at")
+    return {"repo": repo, "kind": "graded", **parsed, "sha": oid, "updated_at": updated_at}
+
+
 def _test_file_path(test_ref: str) -> str:
     if "::" in test_ref:
         return test_ref.split("::", 1)[0]
@@ -205,6 +257,103 @@ def _load_readers_config(path: Path) -> list[str]:
     if not isinstance(readers, list) or not all(isinstance(r, str) for r in readers):
         raise SystemExit(f"invalid readers config: {path}")
     return readers
+
+
+def _load_program_config(path: Path) -> dict[str, Any]:
+    def is_repo(value: Any) -> bool:
+        return isinstance(value, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", value) is not None
+
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"invalid program config: {path}: {exc}") from exc
+    if not isinstance(payload, dict) or payload.get("schema_version") != "interop-program/v1":
+        raise SystemExit(f"invalid program config: {path}: expected interop-program/v1")
+
+    producers = payload.get("producers")
+    if (
+        not isinstance(producers, list)
+        or not all(is_repo(repo) for repo in producers)
+        or len(set(producers)) != len(producers)
+    ):
+        raise SystemExit(f"invalid program config: {path}: expected distinct producer repositories")
+
+    pairs = payload.get("stage2_joins")
+    if not isinstance(pairs, list) or not all(
+        isinstance(pair, dict)
+        and isinstance(pair.get("name"), str)
+        and pair["name"].strip()
+        and is_repo(pair.get("reader"))
+        and is_repo(pair.get("upstream"))
+        for pair in pairs
+    ):
+        raise SystemExit(f"invalid program config: {path}: expected named stage 2 join pairs")
+    if len({pair["name"] for pair in pairs}) != len(pairs):
+        raise SystemExit(f"invalid program config: {path}: duplicate stage 2 join names")
+
+    threshold = payload.get("stage3_real_document_joins")
+    if type(threshold) is not int or threshold < 1:
+        raise SystemExit(f"invalid program config: {path}: expected a positive stage 3 threshold")
+    return payload
+
+
+def assess_producers(producers: list[str]) -> dict[str, Any]:
+    by_level = dict.fromkeys(PRODUCER_LEVELS, 0)
+    rows = []
+    for repo in producers:
+        try:
+            row = read_self_check(repo)
+        except ReaderUnreadable as exc:
+            row = {"repo": repo, "kind": "unreadable", "reason": exc.reason}
+        if row["kind"] == "graded":
+            by_level[row["level"]] += 1
+        rows.append(row)
+    return {
+        "graded": sum(by_level.values()),
+        "total": len(producers),
+        "by_level": by_level,
+        "rows": rows,
+    }
+
+
+def assess_stage(report: dict[str, Any], program: dict[str, Any]) -> dict[str, Any]:
+    """Assess independent stages and record stage 2 source errors in the report."""
+    declared: dict[str, bool | None] = {}
+    unreadable = []
+    for pair in program["stage2_joins"]:
+        reader = pair["reader"]
+        try:
+            payload = read_joins(reader)
+        except ReaderUnreadable as exc:
+            declared[pair["name"]] = None
+            unreadable.append(reader)
+            report["unreadable"].append({"repo": reader, "reason": exc.reason})
+            continue
+        declared[pair["name"]] = payload is not None and any(
+            join.get("upstream") == pair["upstream"] for join in payload["joins"]
+        )
+
+    in_force = [1]
+    stage2 = None if unreadable else bool(declared) and all(declared.values())
+    if stage2 is None:
+        reason = f"unreadable: {', '.join(unreadable)}"
+    elif stage2:
+        in_force.append(2)
+        reason = "in force"
+    else:
+        missing = ", ".join(name for name, present in declared.items() if present is False)
+        reason = f"not yet: {missing} not declared" if missing else "not yet: no pairs configured"
+
+    stage3 = report["real_documents"]["passing"] >= program["stage3_real_document_joins"]
+    if stage3:
+        in_force.append(3)
+    return {
+        "in_force": in_force,
+        "stage2": stage2,
+        "stage3": stage3,
+        "reason": reason,
+        "stage2_declared": declared,
+    }
 
 
 def assess_readers(readers: list[str]) -> dict[str, Any]:
@@ -304,7 +453,28 @@ def format_text(report: dict[str, Any]) -> str:
         repos = ", ".join(item["repo"] for item in unreadable)
         first += f"; unreadable {len(unreadable)} ({repos})"
 
-    lines = [first]
+    stage = report["stage"]
+    stages = [str(number) for number in stage["in_force"]]
+    stage_list = stages[0] if len(stages) == 1 else f"{', '.join(stages[:-1])} and {stages[-1]}"
+    producers = report["producers"]
+    levels = producers["by_level"]
+    lines = [
+        first,
+        f"standards stages in force: {stage_list}; stage 2: {stage['reason']}",
+        f"producers graded {producers['graded']} of {producers['total']}; "
+        f"at Level 2: {levels['2']}; at Level 1: {levels['1']}; "
+        f"at Level 0: {levels['0']}; below Level 0: {levels['none']}; "
+        f"not graded: {producers['total'] - producers['graded']}",
+    ]
+    for row in producers["rows"]:
+        repo = row["repo"]
+        if row["kind"] == "graded":
+            date = row["updated_at"][:10]
+            lines.append(f"{repo}  level {row['level']}  next {row['next']}  checked {date}")
+        elif row["kind"] == "not_graded":
+            lines.append(f"{repo}  not graded: {row['reason']}")
+        else:
+            lines.append(f"{repo}  UNREADABLE: {row['reason']}")
     for row in report["readers"]:
         repo = row["repo"]
         kind = row["kind"]
@@ -320,12 +490,20 @@ def format_text(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Interop join status for fleet readers.")
+    parser = argparse.ArgumentParser(
+        description="Interop joins, producer levels and standards stages."
+    )
     parser.add_argument(
         "--readers-config",
         type=Path,
         default=DEFAULT_READERS_CONFIG,
         help="Path to interop_readers.json",
+    )
+    parser.add_argument(
+        "--program-config",
+        type=Path,
+        default=DEFAULT_PROGRAM_CONFIG,
+        help="Path to interop_program.json",
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--text", action="store_true", help="Print human-readable report (default).")
@@ -333,7 +511,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     readers = _load_readers_config(args.readers_config)
+    program = _load_program_config(args.program_config)
     report = assess_readers(readers)
+    report["producers"] = assess_producers(program["producers"])
+    report["stage"] = assess_stage(report, program)
+    report["unreadable"].extend(
+        {"repo": row["repo"], "reason": row["reason"]}
+        for row in report["producers"]["rows"]
+        if row["kind"] == "unreadable"
+    )
 
     if args.json:
         sys.stdout.write(json.dumps(report, indent=2) + "\n")
