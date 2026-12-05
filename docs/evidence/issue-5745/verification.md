@@ -31,3 +31,7 @@ The dispatched-agent GitHub guard refused the targeted Maint 68 dispatch before 
 Workflows `main` points to the landed formatter fix `47a8a89659695a0281f9beca207001ec532da4ee`. Trip-planner is a configured Maint 68 canary. The post-merge Maint 68 run list was still empty, and both Python 3.15 jobs on the current #2098 head still reported failure.
 
 Sync-core round `20261205T130039Z` still evaluated the original #2098 head. It recorded `checks_failed` and `next=repair-required-checks` from Maint 71, with `refresh_reason=None`. The target record retains `verification_pending=true`. The scheduled Maint 68 canary run is the next configured delivery opportunity. A1, A2, and A3 require the replacement head and remain open.
+
+### December 5 sync-core readback at 13:29 UTC
+
+Completed sync-core round `20261205T132906Z` recorded a shipment-caused Python 3.15 finding on the original head and reported a handoff to [Workflows #5714](https://github.com/stranske/Workflows/issues/5714), which is closed and names `.github/scripts/gate_summary.py` in its title. The target record still had `verification_pending=true` and Maint 71 reported `refresh_reason=None`. The PR head and both failing jobs still matched the original SHA. The first Maint 68 run after the source fix and the subsequent sync-core classification of the replacement head are still needed.
