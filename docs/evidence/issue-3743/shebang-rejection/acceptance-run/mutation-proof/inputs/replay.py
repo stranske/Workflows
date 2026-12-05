@@ -17,8 +17,8 @@ TEST = "tests/scripts/test_check_deliberate_break_shebang_rejection.py"
 HELPER = "scripts/check_deliberate_break.py"
 MUTATIONS = {
     "test_empty_pytest_launcher_has_no_probe": (
-        "    except (OSError, UnicodeError, IndexError):\n        return None\n",
-        '    except (OSError, UnicodeError, IndexError):\n        return (sys.executable, "-c", PYYAML_PROBE_CODE)\n',
+        "    except _OSErUnicInde_ERRORS:\n        return None\n",
+        '    except _OSErUnicInde_ERRORS:\n        return (sys.executable, "-c", PYYAML_PROBE_CODE)\n',
     ),
     "test_missing_shebang_has_no_probe": (
         '    if not shebang.startswith("#!"):\n        return None\n',

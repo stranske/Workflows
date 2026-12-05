@@ -133,8 +133,8 @@
     },
     "docs/evidence/issue-3743/shebang-rejection/replay.py": {
       "kind": "file",
-      "sha256": "9ffef61d6ac22487d914edffa6295fae9503b4e7a12def1917efb3d73e2ef773",
-      "bytes": 6406,
+      "sha256": "e21442de53fbd2979a369023666c936f71f91f741ff9e03ec8c322f4b2c81a95",
+      "bytes": 6376,
       "files": 1
     },
     "docs/evidence/issue-3743/shebang-rejection/summary.json": {
@@ -187,20 +187,20 @@
     },
     "docs/evidence/issue-3743/shebang-rejection/acceptance-run": {
       "kind": "tree",
-      "sha256": "0c2a6ae26d7134f846d5277fa394aa660990a22d0b7c0c2e8013204153daebed",
-      "bytes": 1316423,
+      "sha256": "df323f1b12278d613c8cfce587a4917e952740e6d6462363bfe520d4d155a700",
+      "bytes": 1319434,
       "files": 111
     },
     "scripts/check_deliberate_break.py": {
       "kind": "file",
-      "sha256": "2c9dcd82e9d2b3b0148309d1e22096069322ef1e583a0d61cd38ec4be3077e2c",
-      "bytes": 46414,
+      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
+      "bytes": 46531,
       "files": 1
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "kind": "file",
-      "sha256": "2c9dcd82e9d2b3b0148309d1e22096069322ef1e583a0d61cd38ec4be3077e2c",
-      "bytes": 46414,
+      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
+      "bytes": 46531,
       "files": 1
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
@@ -232,8 +232,8 @@
     "equal_each_other": true,
     "root_equals_origin_main": true,
     "template_equals_origin_main": true,
-    "sha256": "45a9193dc6d115c237471158d0255128289dd5dcc085d4cdecb9f1a294839b27",
-    "bytes": 45981
+    "sha256": "2c9dcd82e9d2b3b0148309d1e22096069322ef1e583a0d61cd38ec4be3077e2c",
+    "bytes": 46414
   },
   "template_documentation": "Health 70 (.github/workflows/health-70-validate-sync-manifest.yml) documents scripts/validate_template_completeness.py --workflows-dir .github/workflows --template-dir templates/consumer-repo/.github/workflows --manifest .github/sync-manifest.yml --source sync-manifest --strict. docs/orchestrator/consumer-sync-contract-map.md also documents --strict --source sync-manifest. Health 73 documents --strict with the script defaults for those paths.",
   "runner_adaptations": [

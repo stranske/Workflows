@@ -7311,15 +7311,40 @@ test('updateKeepaliveLoopSummary prints policy_version when exploration delegati
   assert.match(body, /\| Policy version \| exploration-2026-10-06 \|/);
 });
 
-for (const { name, runResult, expectedHistoryLength } of [
+for (const { name, inputs, expectedHistoryLength } of [
   {
     name: 'updateKeepaliveLoopSummary leaves effectiveness_history unchanged when the agent run was cancelled',
-    runResult: 'cancelled',
+    inputs: { action: 'run', runResult: 'cancelled' },
     expectedHistoryLength: 1,
   },
   {
-    name: 'updateKeepaliveLoopSummary still records a no-progress round when the agent ran and failed',
-    runResult: 'failure',
+    name: 'updateKeepaliveLoopSummary still records a no-progress round for an ordinary run failure without start metadata',
+    inputs: { action: 'run', runResult: 'failure' },
+    expectedHistoryLength: 2,
+  },
+  ...['run', 'fix', 'conflict'].map((action) => ({
+    name: `updateKeepaliveLoopSummary leaves effectiveness_history unchanged for a ${action} preflight failure with explicit false start`,
+    inputs: {
+      action,
+      runResult: 'failure',
+      agent_execution_started: false,
+      agent_summary: 'Missing token ACTIONS_BOT_PAT for GitHub API repository dispatch.',
+    },
+    expectedHistoryLength: 1,
+  })),
+  ...['fix', 'conflict'].map((action) => ({
+    name: `updateKeepaliveLoopSummary leaves effectiveness_history unchanged for a transient ${action} failure without start metadata`,
+    inputs: {
+      action,
+      runResult: 'failure',
+      agent_exit_code: '1',
+      agent_summary: 'Request timed out after 30s while running the agent.',
+    },
+    expectedHistoryLength: 1,
+  })),
+  {
+    name: 'updateKeepaliveLoopSummary records a no-progress round for an ordinary fix failure with explicit true start',
+    inputs: { action: 'fix', runResult: 'failure', agent_execution_started: true, agent_exit_code: '1' },
     expectedHistoryLength: 2,
   },
 ]) {
@@ -7341,8 +7366,6 @@ for (const { name, runResult, expectedHistoryLength } of [
       core: buildCore(),
       inputs: {
         prNumber: 3840,
-        action: 'run',
-        runResult,
         gateConclusion: 'failure',
         tasksTotal: 3,
         tasksUnchecked: 2,
@@ -7353,6 +7376,7 @@ for (const { name, runResult, expectedHistoryLength } of [
         agent_type: 'gemini',
         agent_routing_mode: 'auto',
         trace: 'trace-effectiveness',
+        ...inputs,
       },
     });
 
@@ -7361,7 +7385,7 @@ for (const { name, runResult, expectedHistoryLength } of [
     const { effectiveness_history: history } = parseStateComment(comment.body).data;
     assert.equal(history.length, expectedHistoryLength);
     assert.deepEqual(history[0], previousEntry);
-    if (runResult === 'failure') {
+    if (expectedHistoryLength === 2) {
       assert.equal(history[1].commits, 0);
       assert.equal(history[1].tasks, 0);
       assert.equal(history[1].files_changed, 0);

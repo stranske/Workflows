@@ -19,6 +19,15 @@ from importlib import import_module, metadata
 from io import BytesIO
 from pathlib import Path
 
+_OSErUnicInde_ERRORS = (OSError, UnicodeError, IndexError)
+_subpsubpImpoOSEr_ERRORS = (
+    subprocess.TimeoutExpired,
+    subprocess.CalledProcessError,
+    ImportError,
+    OSError,
+)
+
+
 VERDICT_PASS = "PASS"
 VERDICT_HOLLOW = "FAIL_HOLLOW"
 VERDICT_BROKEN = "FAIL_BROKEN"
@@ -660,7 +669,7 @@ def _python_shebang_launcher(
     """Return a verified Python shebang launcher, preserving interpreter flags."""
     try:
         shebang = executable.read_text(encoding="utf-8").splitlines()[0]
-    except (OSError, UnicodeError, IndexError):
+    except _OSErUnicInde_ERRORS:
         return (sys.executable, "-c", PYYAML_PROBE_CODE)
     if not shebang.startswith("#!"):
         return None
@@ -790,7 +799,7 @@ def _run_with_runtime_deps(
 
     try:
         _ensure_pytest_runtime_deps()
-    except (subprocess.TimeoutExpired, subprocess.CalledProcessError, ImportError, OSError) as exc:
+    except _subpsubpImpoOSEr_ERRORS as exc:
         raise RuntimeDependencyError(exc) from exc
     try:
         probe_succeeded = _pyyaml_probe_succeeds(command, cwd)

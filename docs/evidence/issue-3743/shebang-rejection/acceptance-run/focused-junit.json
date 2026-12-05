@@ -7,14 +7,14 @@
     "-q",
     "-o",
     "addopts=",
-    "--junitxml=/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5721__opener/docs/evidence/issue-3743/shebang-rejection/.acceptance-attempt-6myrmcpf/acceptance-run/focused.xml"
+    "--junitxml=/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer/docs/evidence/issue-3743/shebang-rejection/.acceptance-attempt-6cmuuic9/acceptance-run/focused.xml"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5721__opener",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer",
   "attempt": 1,
   "limit_seconds": 120,
   "exit": 0,
-  "stdout": "........                                                                 [100%]\n8 passed in 0.25s\n",
+  "stdout": "........                                                                 [100%]\n8 passed in 0.11s\n",
   "stderr": "",
   "stopped": null,
-  "duration_seconds": 1.109
+  "duration_seconds": 0.278
 }
