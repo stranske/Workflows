@@ -247,3 +247,16 @@ def test_expected_pages_entry_missing_ontology_key_fails_level_2(tmp_path: Path)
     assert result.returncode == 0, result.stderr
     assert "level 2 profiles: fail" in result.stdout
     assert "ontology_key must be a string" in result.stdout
+
+
+def test_expected_pages_split_across_two_tracked_variables_artifacts_passes_level_2() -> None:
+    result = _run(
+        str(FIX / "level2_split"),
+        "--second-run",
+        str(FIX / "level2_split"),
+        "--expected-pages",
+        str(FIX / "level2_split_expected_pages.json"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "level: 2" in result.stdout
+    assert "next: none" in result.stdout
