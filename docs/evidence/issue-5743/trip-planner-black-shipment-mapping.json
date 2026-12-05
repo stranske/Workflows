@@ -1,0 +1,184 @@
+{
+  "job_id": "145554693874",
+  "run_id": "47481794661",
+  "repo": "stranske/trip-planner",
+  "path_count": 22,
+  "mappings": [
+    {
+      "shipment_path": "scripts/check_docs_drift.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/check_docs_drift.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/check_deliberate_break.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/check_deliberate_break.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/aggregate_agent_metrics.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/aggregate_agent_metrics.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/docs_drift_fix_agent.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/docs_drift_fix_agent.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/langchain/issue_formatter.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/langchain/issue_formatter.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/langchain/issue_pr_context.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/langchain/issue_pr_context.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/langchain/progress_reviewer.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/langchain/progress_reviewer.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/langchain/trace_utils.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/langchain/trace_utils.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/ledger_validate.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/ledger_validate.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/runner_lib/acceptance_gate.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/runner_lib/",
+        "is_directory": true
+      }
+    },
+    {
+      "shipment_path": "scripts/sync_status_file_ignores.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/sync_status_file_ignores.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/sync_test_dependencies.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/sync_test_dependencies.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "scripts/runner_lib/core.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/runner_lib/",
+        "is_directory": true
+      }
+    },
+    {
+      "shipment_path": "scripts/langchain/pr_verifier.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "scripts/langchain/pr_verifier.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "tools/discover_model_catalog.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "tools/discover_model_catalog.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "tools/coverage_trend.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "tools/coverage_trend.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "tools/coverage_guard.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "tools/coverage_guard.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "tools/llm_registry.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "tools/llm_registry.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "tools/subscription_llm.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "tools/subscription_llm.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "tools/llm_provider.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "tools/llm_provider.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "tools/post_ci_summary.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "tools/post_ci_summary.py",
+        "is_directory": false
+      }
+    },
+    {
+      "shipment_path": "tools/verifier_capture_obligation_manifest.py",
+      "manifest": {
+        "section": "scripts",
+        "source": "tools/verifier_capture_obligation_manifest.py",
+        "is_directory": false
+      }
+    }
+  ]
+}

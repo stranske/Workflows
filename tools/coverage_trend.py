@@ -13,6 +13,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+_Filejson_ERRORS = (FileNotFoundError, json.JSONDecodeError)
+_TypeValu_ERRORS = (TypeError, ValueError)
+
 
 def _load_json(path: Path) -> dict[str, Any]:
     """Load JSON from a file, returning empty dict on error."""
@@ -21,10 +24,7 @@ def _load_json(path: Path) -> dict[str, Any]:
         if isinstance(data, dict):
             return data
         return {}
-    except (
-        FileNotFoundError,
-        json.JSONDecodeError,
-    ):
+    except _Filejson_ERRORS:
         return {}
 
 
@@ -61,10 +61,7 @@ def _resolve_baseline(path: Path | None) -> tuple[float | None, str]:
         if key in payload:
             try:
                 return float(payload[key]), "ok"
-            except (
-                TypeError,
-                ValueError,
-            ):
+            except _TypeValu_ERRORS:
                 return None, "unreadable"
     return None, "no_recognised_key"
 

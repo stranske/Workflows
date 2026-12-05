@@ -14,6 +14,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+_OSErUnic_ERRORS = (OSError, UnicodeDecodeError)
+_OSErjson_ERRORS = (OSError, json.JSONDecodeError)
+_TypeValu_ERRORS = (TypeError, ValueError)
+_ValuOSErOver_ERRORS = (ValueError, OSError, OverflowError)
+
+
 _DEFAULT_METRICS_DIR = "agent-metrics"
 _DEFAULT_OUTPUT = "agent-metrics-summary.md"
 _DEFAULT_JSON_OUTPUT = "agent-metrics-summary.json"
@@ -105,11 +111,7 @@ def _parse_timestamp(value: Any) -> _dt.datetime | None:
     if isinstance(value, (int, float)):
         try:
             return _dt.datetime.fromtimestamp(float(value), tz=_dt.UTC)
-        except (
-            ValueError,
-            OSError,
-            OverflowError,
-        ):
+        except _ValuOSErOver_ERRORS:
             return None
     if isinstance(value, str):
         text = value.strip()
@@ -355,7 +357,7 @@ def _read_ndjson_file_streaming(
                 else:
                     saw_parse_error = True
                     record_error(line_number, "non-object-json", type(parsed).__name__)
-        except (OSError, UnicodeDecodeError) as exc:
+        except _OSErUnic_ERRORS as exc:
             saw_read_error = True
             record_error(None, "unreadable-file", str(exc))
 
@@ -464,10 +466,7 @@ def _safe_float(value: Any) -> float | None:
         return None
     try:
         return float(value)
-    except (
-        TypeError,
-        ValueError,
-    ):
+    except _TypeValu_ERRORS:
         return None
 
 
@@ -476,10 +475,7 @@ def _safe_int(value: Any) -> int | None:
         return None
     try:
         return int(value)
-    except (
-        TypeError,
-        ValueError,
-    ):
+    except _TypeValu_ERRORS:
         return None
 
 
@@ -1146,7 +1142,7 @@ def _read_artifact_download_contract(manifest_path: Path) -> dict[str, Any] | No
         return None
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except _OSErjson_ERRORS as exc:
         return {
             "schema": "workflows-weekly-metrics-artifact-download-manifest/v1",
             "path": manifest_path.as_posix(),
@@ -1256,7 +1252,7 @@ def _read_artifact_selection_contract(selection_path: Path) -> dict[str, Any] | 
         return None
     try:
         selection = json.loads(selection_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except _OSErjson_ERRORS as exc:
         return {
             "schema": "workflows-weekly-metrics-artifact-selection/v1",
             "path": selection_path.as_posix(),

@@ -409,7 +409,6 @@ def render_readme(summary: dict) -> str:
             f"Check date: {summary['check_date']}",
             f"cwd: `{summary['cwd']}`",
             f"Interpreter: `{interpreter['path']}` ({interpreter['version']})",
-            "The literal `/opt/anaconda3/bin/python3` path is not this comparison's interpreter.",
             "",
             "Selection: the twelve modules in replay-validation `baseline-command.json`,",
             "with only `tests/scripts/test_check_deliberate_break_shebang_rejection.py`",
