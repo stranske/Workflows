@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.28](https://github.com/stranske/Workflows/compare/v1.52.27...v1.52.28) (2026-12-05)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#5714](https://github.com/stranske/Workflows/issues/5714) (closer repair) ([#5728](https://github.com/stranske/Workflows/issues/5728)) ([f4df233](https://github.com/stranske/Workflows/commit/f4df23356abbdd067e6a6f716509af2222e0524c))
+* finish stranske/Workflows[#5734](https://github.com/stranske/Workflows/issues/5734) (closer repair) ([#5737](https://github.com/stranske/Workflows/issues/5737)) ([95ea93d](https://github.com/stranske/Workflows/commit/95ea93dce6a27231e1e11a0f05be8822681cf8a2))
+* **setup-api-client:** install declared minimatch from lock when absent ([#5733](https://github.com/stranske/Workflows/issues/5733)) ([34f86fb](https://github.com/stranske/Workflows/commit/34f86fb6fdc2423bec37ef5be7aafc9ae9062477))
+* **sync:** clear trip-planner Black shipment failures ([#5743](https://github.com/stranske/Workflows/issues/5743)) ([#5744](https://github.com/stranske/Workflows/issues/5744)) ([47a8a89](https://github.com/stranske/Workflows/commit/47a8a89659695a0281f9beca207001ec532da4ee))
+
 ## [1.52.27](https://github.com/stranske/Workflows/compare/v1.52.26...v1.52.27) (2026-12-04)
 
 
