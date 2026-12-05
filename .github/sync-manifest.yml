@@ -188,7 +188,8 @@ workflows:
     description: "Backplane conformance caller stub - calls reusable-backplane-conformance.yml@main to validate a repo's emitted run-contract/v1 envelope (producer) or ingested object (consumer). No-op for non-participants (opt-in); editable install runs only for real project/build metadata, not tool-only pyproject.toml. Template lives under templates/consumer-repo/.github/workflows/."
 
   - source: .github/workflows/interop-self-check.yml
-    description: "Interop self-check caller stub - runs scripts/interop_self_check.py when interop/producer.json exists. Report-only Level 0–2 grading; posts a success commit status on main and never fails the merge. Template lives under templates/consumer-repo/.github/workflows/."
+    source_tree: template
+    description: "Interop self-check caller stub - runs scripts/interop_self_check.py when interop/producer.json exists. Report-only Level 0–2 grading; posts a success commit status on main and never fails the merge."
 
 # Files to remove from consumer repos (obsolete / harmful when present)
 removals:
