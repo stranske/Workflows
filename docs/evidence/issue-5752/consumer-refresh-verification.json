@@ -1,6 +1,7 @@
 {
   "issue": "stranske/Workflows#5752",
-  "checked_at_utc": "2026-12-05T15:40:00Z",
+  "checked_at_utc": "2026-12-05T16:05:30Z",
+  "keepalive_round": "2/12",
   "workflows_fix_commit": "47a8a89659695a0281f9beca207001ec532da4ee",
   "workflows_fix_pr": 5744,
   "trip_planner_sync_pr": {
@@ -16,7 +17,8 @@
     "job_python_3_15_conclusion": "failure"
   },
   "maint_68_dispatch": {
-    "status": "not_started_by_opener",
+    "status": "refused_closer_round_2",
+    "attempt_exit_code": 77,
     "reason": "orchestrator gh guard refuses maint-68-sync-consumer-repos.yml from dispatched agents; sync-core or schedule must run canary for stranske/trip-planner at scope_head_sha 47a8a89659695a0281f9beca207001ec532da4ee",
     "recommended_inputs": {
       "repos": "stranske/trip-planner",

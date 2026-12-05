@@ -12,7 +12,10 @@ Dispatch **Maint 68 Sync Consumer Repos** on `stranske/Workflows` for `stranske/
 
 Dispatched coding agents cannot start this production workflow (gh guard); sync-core or the scheduled 05:00 UTC canary must perform the refresh.
 
+**Keepalive round 2/12 (2026-12-05):** Closer re-ran T2/T3 on unchanged PR [#2098](https://github.com/stranske/trip-planner/pull/2098) head `c6c8373785c99d26e72114472b9c6d4789ef7d62` (Workflows source `95ea93d`, pre-#5744). Maint-68 dispatch exited **77** (gh guard). Python CI job **python 3.15** remains **failure** on run [47481794669](https://github.com/stranske/trip-planner/actions/runs/47481794669). Local Python **3.15.2**: black gate pytest exit **1**, `make test` exit **1**.
+
 ## Artifacts
 
 - `consumer-refresh-verification.json` — structured check recorded 2026-12-05
+- `round-2-trip-planner-verification.json` — closer round 2 command outputs
 - `trip-planner-pr-2098.json` — `gh pr view 2098` snapshot
