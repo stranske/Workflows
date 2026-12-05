@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from scripts.scope_consumer_sync_plan import select_plan
 from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +31,9 @@ def test_standards_document_is_synced_and_has_all_parts() -> None:
 
 
 def test_agent_files_point_to_standards_and_self_check() -> None:
-    entries_by_target = {entry.target: entry for entry in compile_manifest(MANIFEST).all_entries()}
+    manifest = compile_manifest(MANIFEST)
+    entries_by_target = {entry.target: entry for entry in manifest.all_entries()}
+    full_plan = manifest.to_plan()
     for path, heading in (
         ("AGENTS.md", "Interoperability"),
         ("CLAUDE.md", "Interoperability"),
@@ -47,6 +50,19 @@ def test_agent_files_point_to_standards_and_self_check() -> None:
         section = after_heading.split("\n#", 1)[0]
         assert STANDARDS in section, f"{path}: {heading} must point to {STANDARDS}"
         assert SELF_CHECK_COMMAND in section, f"{path}: {heading} must give the self-check command"
+
+        _, scope = select_plan(
+            full_plan,
+            mode="source-delta",
+            changed_paths=[entry.resolved_source],
+            base_sha="1" * 40,
+            source_commit="2" * 40,
+        )
+        dependencies = set(scope["dependency_targets"])
+        assert {
+            STANDARDS,
+            SELF_CHECK,
+        } <= dependencies, f"A scoped sync of {path} must include the standards and self-check"
 
 
 def test_pointer_command_names_a_synced_script() -> None:

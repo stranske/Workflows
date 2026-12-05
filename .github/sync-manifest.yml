@@ -1155,6 +1155,9 @@ docs:
   - source: AGENTS.md
     target: AGENTS.md
     description: "Context file for agents and coding assistants"
+    requires:
+      - docs/contracts/interoperability-standards.md
+      - scripts/interop_self_check.py
     skip_repos:
       - repo: stranske/Trend_Model_Project
         reason: "Repo keeps historical Agents.md casing to avoid case-only path conflicts"
@@ -1176,6 +1179,9 @@ docs:
   - source: CLAUDE.md
     target: CLAUDE.md
     description: "Context file for Claude/AI assistants"
+    requires:
+      - docs/contracts/interoperability-standards.md
+      - scripts/interop_self_check.py
     skip_repos:
       - repo: stranske/Fine-Art-Archive
         reason: >-
@@ -1428,3 +1434,6 @@ excluded:
 copilot_config:
   - source: .github/copilot-instructions.md
     description: "Repository-specific instructions for GitHub Copilot"
+    requires:
+      - docs/contracts/interoperability-standards.md
+      - scripts/interop_self_check.py
