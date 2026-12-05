@@ -61,7 +61,7 @@ jobs:
             --producer interop/producer.json \
             --status-file interop-status.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - if: >-
-          steps.declare.outputs.declared == 'true' && (
+          !cancelled() && steps.declare.outputs.declared == 'true' && (
           github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
           )
@@ -70,7 +70,12 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const status = fs.readFileSync('interop-status.txt', 'utf8').trim();
+            let status;
+            try {
+              status = fs.readFileSync('interop-status.txt', 'utf8').trim();
+            } catch (e) {
+              status = 'interop/self-check/v1 level=none next=F7';
+            }
             await github.rest.repos.createCommitStatus({
               owner: context.repo.owner,
               repo: context.repo.repo,

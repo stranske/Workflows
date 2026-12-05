@@ -260,3 +260,145 @@ def test_expected_pages_split_across_two_tracked_variables_artifacts_passes_leve
     assert result.returncode == 0, result.stderr
     assert "level: 2" in result.stdout
     assert "next: none" in result.stdout
+
+
+def test_producer_nonzero_exit_fails_with_exit_code_2_and_reports_diagnostics(tmp_path: Path) -> None:
+    producer = tmp_path / "producer.json"
+    fail_script = tmp_path / "fail_emit.sh"
+    fail_script.write_text(
+        "#!/usr/bin/env bash\necho 'diagnostic to stdout'\necho 'diagnostic to stderr' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    fail_script.chmod(0o755)
+    producer.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-producer/v1",
+                "repo": "stranske/Fail-Fixture",
+                "reference_run": {
+                    "command": ["bash", str(fail_script), "{output}"],
+                    "timeout_seconds": 120,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _run(
+        "--producer",
+        str(producer),
+        "--workdir",
+        str(tmp_path / "workdir"),
+    )
+    assert result.returncode == 2
+    assert "diagnostic to stdout" in result.stderr
+    assert "diagnostic to stderr" in result.stderr
+    assert "failed with exit code 1" in result.stderr
+    # The workdir and run-1 are created (by mkdir in _run_reference_command) but run-2 is not
+    assert (tmp_path / "workdir" / "run-1").exists()
+    assert not (tmp_path / "workdir" / "run-2").exists()
+
+
+def test_producer_rejects_existing_run1_directory(tmp_path: Path) -> None:
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    run1 = workdir / "run-1"
+    run1.mkdir()
+    (run1 / "sentinel.txt").write_text("must not be deleted", encoding="utf-8")
+    producer = tmp_path / "producer.json"
+    producer.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-producer/v1",
+                "repo": "stranske/Existing-Run-Fixture",
+                "reference_run": {
+                    "command": ["bash", str(FIX / "producer" / "emit_reference_run.sh"), "{output}"],
+                    "timeout_seconds": 120,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _run(
+        "--producer",
+        str(producer),
+        "--workdir",
+        str(workdir),
+    )
+    assert result.returncode == 2
+    assert "already exists" in result.stderr
+    assert (run1 / "sentinel.txt").exists()
+    assert (run1 / "sentinel.txt").read_text(encoding="utf-8") == "must not be deleted"
+
+
+def test_producer_rejects_existing_run2_directory(tmp_path: Path) -> None:
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    run2 = workdir / "run-2"
+    run2.mkdir()
+    (run2 / "sentinel.txt").write_text("must not be deleted", encoding="utf-8")
+    producer = tmp_path / "producer.json"
+    producer.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-producer/v1",
+                "repo": "stranske/Existing-Run2-Fixture",
+                "reference_run": {
+                    "command": ["bash", str(FIX / "producer" / "emit_reference_run.sh"), "{output}"],
+                    "timeout_seconds": 120,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _run(
+        "--producer",
+        str(producer),
+        "--workdir",
+        str(workdir),
+    )
+    assert result.returncode == 2
+    assert "already exists" in result.stderr
+    assert (run2 / "sentinel.txt").exists()
+    assert (run2 / "sentinel.txt").read_text(encoding="utf-8") == "must not be deleted"
+
+
+def test_status_file_writes_and_round_trips_from_cli(tmp_path: Path) -> None:
+    status_file = tmp_path / "status.txt"
+    result = _run(
+        str(FIX / "level2"),
+        "--second-run",
+        str(FIX / "level2"),
+        "--expected-pages",
+        str(FIX / "expected_pages.json"),
+        "--status-file",
+        str(status_file),
+    )
+    assert result.returncode == 0, result.stderr
+    status_line = status_file.read_text(encoding="utf-8").strip()
+    parsed = isc.parse_status(status_line)
+    assert parsed["level"] == "2"
+    assert parsed["next"] == "none"
+    assert isc.format_status(overall="2", next_token="none") == status_line
+
+
+def test_status_file_with_unmatched_expected_entry_preserves_rule_token(tmp_path: Path) -> None:
+    shifted = tmp_path / "pages.json"
+    payload = json.loads((FIX / "expected_pages.json").read_text(encoding="utf-8"))
+    payload["facts"][0]["page_index"] = 999
+    shifted.write_text(json.dumps(payload), encoding="utf-8")
+    status_file = tmp_path / "status.txt"
+    result = _run(
+        str(FIX / "level2"),
+        "--second-run",
+        str(FIX / "level2"),
+        "--expected-pages",
+        str(shifted),
+        "--status-file",
+        str(status_file),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "A12" in result.stdout
+    status_line = status_file.read_text(encoding="utf-8").strip()
+    parsed = isc.parse_status(status_line)
+    assert parsed["level"] == "1"
+    assert parsed["next"] == "A12"
