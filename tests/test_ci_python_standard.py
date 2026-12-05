@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
+from scripts.sync_manifest_compiler import COPY_SYNCED_SECTIONS
 from tests.workflows.github_scripts.consumer_primary_runtime_black import (
     TRIP_PLANNER_BLACK_SHIPMENT_PATHS,
     primary_runtime_python_with_black,
@@ -14,6 +16,34 @@ from tests.workflows.github_scripts.consumer_primary_runtime_black import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
+
+
+def _manifest_owns_shipment_path(manifest: dict, relative: str) -> bool:
+    for section in COPY_SYNCED_SECTIONS:
+        for entry in manifest.get(section) or []:
+            if not isinstance(entry, dict):
+                continue
+            source = str(entry.get("source", ""))
+            if entry.get("is_directory"):
+                prefix = source.rstrip("/") + "/"
+                if relative.startswith(prefix):
+                    return True
+            elif source == relative:
+                return True
+    return False
+
+
+def test_trip_planner_black_failures_map_to_sync_manifest_sources() -> None:
+    """Job 145554693874 (run 47481794661) paths must resolve to maint-68 manifest sources."""
+    assert len(TRIP_PLANNER_BLACK_SHIPMENT_PATHS) == 22
+    manifest = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8")) or {}
+    unowned = [
+        relative
+        for relative in TRIP_PLANNER_BLACK_SHIPMENT_PATHS
+        if not _manifest_owns_shipment_path(manifest, relative)
+    ]
+    assert not unowned, f"sync-manifest missing ownership for: {unowned}"
 
 
 def test_black_format_matches_pre_commit_gate(tmp_path: Path) -> None:

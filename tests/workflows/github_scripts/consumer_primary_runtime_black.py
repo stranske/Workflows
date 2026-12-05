@@ -24,7 +24,7 @@ extend-exclude = '''
 '''
 """
 
-# Black failures from trip-planner PR #2098 / run 47481794669 (sync shipment paths).
+# Black failures from trip-planner PR #2098, run 47481794661 job 145554693874 (sync paths).
 TRIP_PLANNER_BLACK_SHIPMENT_PATHS: tuple[str, ...] = (
     "scripts/check_docs_drift.py",
     "scripts/check_deliberate_break.py",
