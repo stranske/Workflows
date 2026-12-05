@@ -1,0 +1,31 @@
+{
+  "issue": "stranske/Workflows#5752",
+  "checked_at_utc": "2026-12-05T15:40:00Z",
+  "workflows_fix_commit": "47a8a89659695a0281f9beca207001ec532da4ee",
+  "workflows_fix_pr": 5744,
+  "trip_planner_sync_pr": {
+    "number": 2098,
+    "url": "https://github.com/stranske/trip-planner/pull/2098",
+    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+    "source_commit": "95ea93dce6a27231e1e11a0f05be8822681cf8a2",
+    "includes_workflows_fix": false
+  },
+  "trip_planner_python_ci": {
+    "run_id": 47481794669,
+    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+    "job_python_3_15_conclusion": "failure"
+  },
+  "maint_68_dispatch": {
+    "status": "not_started_by_opener",
+    "reason": "orchestrator gh guard refuses maint-68-sync-consumer-repos.yml from dispatched agents; sync-core or schedule must run canary for stranske/trip-planner at scope_head_sha 47a8a89659695a0281f9beca207001ec532da4ee",
+    "recommended_inputs": {
+      "repos": "stranske/trip-planner",
+      "phase": "canary",
+      "scope_head_sha": "47a8a89659695a0281f9beca207001ec532da4ee"
+    }
+  },
+  "workflows_regression": {
+    "test": "tests/test_ci_python_standard.py::test_black_format_matches_pre_commit_gate",
+    "result": "pass on branch head (same as workflows_fix_commit)"
+  }
+}
