@@ -203,3 +203,115 @@ def test_expected_pages_entry_missing_ontology_key_fails_level_2(tmp_path: Path)
     assert result.returncode == 0, result.stderr
     assert "level 2 profiles: fail" in result.stdout
     assert "ontology_key must be a string" in result.stdout
+
+
+def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fixture = FIX / "producer" / "producer.json"
+    runs = tmp_path / "real runs"
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"participants": []}))
+    status_file = tmp_path / "status.txt"
+    result = _run(
+        "--producer",
+        str(fixture),
+        "--workdir",
+        str(runs),
+        "--registry",
+        str(registry),
+        "--status-file",
+        str(status_file),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "level: 2" in result.stdout
+    assert (runs / "run-1" / "facts.json").is_file()
+    assert (runs / "run-2" / "facts.json").is_file()
+    assert isc.parse_status(status_file.read_text()) == {"level": "2", "next": "none"}
+
+    payload = json.loads(fixture.read_text())
+    payload["reference_run"] = {"command": ["emitter", "{output}/a; b", "{output}"]}
+    producer = tmp_path / "producer.json"
+    producer.write_text(json.dumps(payload))
+    invocations = []
+
+    def expire(argv: list[str], *, shell: bool, timeout: int, **kwargs: object) -> None:
+        invocations.append((argv, shell, timeout))
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(isc.subprocess, "run", expire)
+    timed = tmp_path / "timed runs"
+    assert isc.main(["--producer", str(producer), "--workdir", str(timed)]) == 0
+    assert invocations == [
+        (["emitter", str(timed / run / "a; b"), str(timed / run)], False, 120)
+        for run in ("run-1", "run-2")
+    ]
+    assert "timed out after 120s" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("occupied", ["run-1", "run-2"])
+def test_producer_preserves_occupied_output_without_invocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, occupied: str
+) -> None:
+    directory = tmp_path / occupied
+    directory.mkdir()
+    sentinel = directory / "original.txt"
+    sentinel.write_text("original")
+
+    def unexpected_run(*args: object, **kwargs: object) -> None:
+        pytest.fail("producer started with an occupied output directory")
+
+    monkeypatch.setattr(isc.subprocess, "run", unexpected_run)
+    fixture = FIX / "producer" / "producer.json"
+    assert isc.main(["--producer", str(fixture), "--workdir", str(tmp_path)]) == 2
+    assert sentinel.read_text() == "original"
+
+
+def test_expected_pages_split_across_two_tracked_variables_artifacts_passes_level_2() -> None:
+    result = _run(
+        str(FIX / "level2_split"),
+        "--second-run",
+        str(FIX / "level2_split"),
+        "--expected-pages",
+        str(FIX / "level2_split_expected_pages.json"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "level: 2" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("scenario", "level", "token", "diagnostic"),
+    [
+        ("determinism-and-envelope", "none", "D6", "content hash mismatch"),
+        ("missing-expected-pages", "1", "A12", "expected-pages file not provided"),
+        ("unmatched-fact", "1", "A12", "expected-pages entry not found"),
+    ],
+)
+def test_status_file_records_first_failing_rule(
+    tmp_path: Path, scenario: str, level: str, token: str, diagnostic: str
+) -> None:
+    status_file = tmp_path / "status.txt"
+    args = [str(FIX / "level2"), "--second-run", str(FIX / "level2")]
+    if scenario == "determinism-and-envelope":
+        args = [
+            str(FIX / "level0"),
+            "--second-run",
+            str(FIX / "nondeterministic" / "run-2"),
+        ]
+    elif scenario == "unmatched-fact":
+        pages = json.loads((FIX / "expected_pages.json").read_text())
+        pages["facts"][0]["ontology_key"] = "unmatched"
+        expected = tmp_path / "expected.json"
+        expected.write_text(json.dumps(pages))
+        args.extend(["--expected-pages", str(expected)])
+
+    result = _run(*args, "--status-file", str(status_file), "--json")
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert any(diagnostic in entry["reason"] for entry in report["levels"])
+    if scenario == "determinism-and-envelope":
+        assert report["levels"][1]["status"] == "fail"
+        assert report["next"].startswith("D6 ")
+    else:
+        assert diagnostic in report["next"]
+    assert isc.parse_status(status_file.read_text()) == {"level": level, "next": token}

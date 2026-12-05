@@ -588,7 +588,7 @@ These are the existing filenames or display names that differ from the numbered 
 | Scope | Filename | Why retain this identity |
 | --- | --- | --- |
 | Consumer | `agents-81-gate-followups.yml` | Completion listeners select the published Actions name. |
-| Consumer | `agents-80-pr-event-hub.yml`, `agents-issue-intake.yml`, `agents-pr-health.yml`, `backplane-conformance.yml`, `cross-repo-smoke.yml`, `list-llm-models.yml`, `maint-76-claude-code-review.yml` | Installed wrappers and operator entry points keep their receiver filenames and Actions names. |
+| Consumer | `agents-80-pr-event-hub.yml`, `agents-issue-intake.yml`, `agents-pr-health.yml`, `backplane-conformance.yml`, `cross-repo-smoke.yml`, `interop-self-check.yml`, `list-llm-models.yml`, `maint-76-claude-code-review.yml` | Installed wrappers and operator entry points keep their receiver filenames and Actions names. |
 | Consumer, Integration | `ci.yml` | Completion listeners select the published Actions name. |
 | Integration | `notify-workflows.yml` | Installed wrappers and operator entry points keep their receiver filenames and Actions names. |
 | Workflows | `reusable-agents-issue-bridge.yml`, `reusable-agents-pr-health.yml`, `reusable-agents-verifier.yml`, `reusable-backplane-conformance.yml`, `reusable-bot-comment-handler.yml`, `reusable-claude-run.yml`, `reusable-codex-run.yml`, `reusable-cursor-run.yml`, `reusable-gemini-run.yml`, `reusable-model-profile-trial.yml`, `reusable-muse-run.yml` | Caller jobs import these published reusable paths with `uses:`. |

@@ -6,7 +6,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
+import tempfile
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -20,6 +23,10 @@ from scripts import validate_run_contract as vrc  # noqa: E402
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
 DICTIONARY_PATH = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
 
+MAX_TIMEOUT_SECONDS = 120
+PRODUCER_ALLOWED_KEYS = frozenset({"schema_version", "repo", "reference_run", "expected_pages"})
+REFERENCE_RUN_ALLOWED_KEYS = frozenset({"command", "timeout_seconds"})
+
 STATUS_CONTEXT = "interop/self-check"
 STATUS_PREFIX = "interop-self-check/v1"
 
@@ -30,6 +37,7 @@ RULE_D6 = (
     "D6 Two reference runs must write the same relative paths and SHA-256 bytes "
     "for every file except run.json and manifest.json."
 )
+RULE_F1 = "F1 Each reference command must exit successfully within its timeout."
 RULE_F7 = "F7 Level 0 requires two reference runs with a second output folder."
 RULE_A1 = "A1 Each fact ontology_key must be admitted in the shared term dictionary."
 RULE_A12 = (
@@ -162,6 +170,11 @@ def _load_registry(path: Path | None, repo: str) -> dict[str, Any]:
     registry = _load_json(path)
     if not isinstance(registry, dict):
         raise ValueError("registry must be a JSON object")
+    if not any(
+        isinstance(entry, dict) and entry.get("repo") == repo
+        for entry in registry.get("participants", [])
+    ):
+        return _default_registry(repo)
     return registry
 
 
@@ -433,43 +446,173 @@ def _render_report(report: GradeReport, *, as_json: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _read_producer(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        raise FileNotFoundError(f"missing producer config {path}")
+    payload = _load_json(path)
+    if not isinstance(payload, dict):
+        raise ValueError("producer.json must be a JSON object")
+    unknown = set(payload) - PRODUCER_ALLOWED_KEYS
+    if unknown:
+        raise ValueError(f"unknown producer keys: {', '.join(sorted(unknown))}")
+    if payload.get("schema_version") != "interop-producer/v1":
+        raise ValueError("producer schema_version must be interop-producer/v1")
+    repo = payload.get("repo")
+    if not isinstance(repo, str) or "/" not in repo:
+        raise ValueError("producer repo must be OWNER/NAME")
+    reference = payload.get("reference_run")
+    if not isinstance(reference, dict):
+        raise ValueError("reference_run must be an object")
+    ref_unknown = set(reference) - REFERENCE_RUN_ALLOWED_KEYS
+    if ref_unknown:
+        raise ValueError(f"unknown reference_run keys: {', '.join(sorted(ref_unknown))}")
+    command = reference.get("command")
+    if not isinstance(command, list) or not command or not all(isinstance(x, str) for x in command):
+        raise ValueError("reference_run.command must be a non-empty string list")
+    timeout = reference.get("timeout_seconds", MAX_TIMEOUT_SECONDS)
+    if type(timeout) is not int or timeout < 1 or timeout > MAX_TIMEOUT_SECONDS:
+        raise ValueError("reference_run.timeout_seconds must be 1..120")
+    expected_pages = payload.get("expected_pages")
+    if expected_pages is not None and not isinstance(expected_pages, str):
+        raise ValueError("expected_pages must be a path string when present")
+    return payload
+
+
+def _run_reference_command(
+    command: list[str], output_dir: Path, timeout_seconds: int
+) -> str | None:
+    argv = [part.replace("{output}", output_dir.as_posix()) for part in command]
+    try:
+        result = subprocess.run(
+            argv,
+            shell=False,
+            timeout=timeout_seconds,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.TimeoutExpired:
+        return f"reference command timed out after {timeout_seconds}s"
+    except OSError as exc:
+        return f"reference command could not start: {exc}"
+    if result.stdout:
+        print(result.stdout, end="", file=sys.stderr)
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
+    if result.returncode != 0:
+        return f"reference command exited with code {result.returncode}"
+    return None
+
+
+def _grade_producer(
+    producer_path: Path,
+    *,
+    workdir: Path | None,
+    registry_path: Path | None,
+) -> GradeReport:
+    producer = _read_producer(producer_path)
+    repo = producer["repo"]
+    reference = producer["reference_run"]
+    timeout = reference.get("timeout_seconds", MAX_TIMEOUT_SECONDS)
+    expected_pages = producer.get("expected_pages")
+    expected_pages_path = Path(expected_pages) if expected_pages is not None else None
+    if expected_pages_path is not None and not expected_pages_path.is_absolute():
+        # Configs typically use repo-relative paths. Keep config-relative fixture support.
+        repo_relative = ROOT / expected_pages_path
+        expected_pages_path = (
+            repo_relative if repo_relative.is_file() else producer_path.parent / expected_pages_path
+        )
+
+    with (
+        tempfile.TemporaryDirectory(prefix="interop-self-check-")
+        if workdir is None
+        else nullcontext(workdir)
+    ) as base:
+        run1 = Path(base).resolve() / "run-1"
+        run2 = run1.with_name("run-2")
+        for output in (run1, run2):
+            if output.exists() or output.is_symlink():
+                raise ValueError(f"output directory {output} already exists; use a fresh --workdir")
+        for output in (run1, run2):
+            output.mkdir(parents=True)
+
+        errors = [
+            f"{output.name}: {error}"
+            for output in (run1, run2)
+            if (error := _run_reference_command(reference["command"], output, timeout)) is not None
+        ]
+        if errors:
+            levels = (
+                LevelResult(0, "determinism", "fail", "; ".join(errors)),
+                LevelResult(1, "envelope", "not measured", "reference command failed"),
+                LevelResult(2, "profiles", "not measured", "reference command failed"),
+            )
+            return GradeReport(repo, levels, "none", RULE_F1)
+        return grade_run_dirs(
+            run1,
+            second_run=run2,
+            repo=repo,
+            registry_path=registry_path,
+            expected_pages_path=expected_pages_path,
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_dir", type=Path)
+    parser.add_argument("run_dir", type=Path, nargs="?", default=None)
+    parser.add_argument("--producer", type=Path, default=None)
+    parser.add_argument("--workdir", type=Path, default=None)
     parser.add_argument("--second-run", type=Path, default=None)
     parser.add_argument("--repo", default=None)
     parser.add_argument("--registry", type=Path, default=None)
     parser.add_argument("--expected-pages", type=Path, default=None)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--status-file", type=Path, default=None)
     args = parser.parse_args(argv)
 
     try:
-        if not args.run_dir.is_dir():
-            raise FileNotFoundError(f"missing run folder {args.run_dir}")
-        if args.second_run is not None and not args.second_run.is_dir():
-            raise FileNotFoundError(f"missing second run folder {args.second_run}")
-        repo = args.repo
-        if repo is None:
-            run_json = args.run_dir / "run.json"
-            if run_json.is_file():
-                envelope = _load_json(run_json)
-                if isinstance(envelope, dict) and isinstance(envelope.get("repo"), str):
-                    repo = envelope["repo"]
+        if args.producer is not None:
+            if args.run_dir is not None:
+                raise ValueError("pass either RUN_DIR or --producer, not both")
+            report = _grade_producer(
+                args.producer,
+                workdir=args.workdir,
+                registry_path=args.registry,
+            )
+        else:
+            if args.run_dir is None:
+                raise ValueError("RUN_DIR or --producer is required")
+            if not args.run_dir.is_dir():
+                raise FileNotFoundError(f"missing run folder {args.run_dir}")
+            if args.second_run is not None and not args.second_run.is_dir():
+                raise FileNotFoundError(f"missing second run folder {args.second_run}")
+            repo = args.repo
             if repo is None:
-                repo = "unknown/unknown"
-        report = grade_run_dirs(
-            args.run_dir,
-            second_run=args.second_run,
-            repo=repo,
-            registry_path=args.registry,
-            expected_pages_path=args.expected_pages,
-        )
-        text = _render_report(report, as_json=args.json)
-    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+                run_json = args.run_dir / "run.json"
+                if run_json.is_file():
+                    envelope = _load_json(run_json)
+                    if isinstance(envelope, dict) and isinstance(envelope.get("repo"), str):
+                        repo = envelope["repo"]
+                if repo is None:
+                    repo = "unknown/unknown"
+            report = grade_run_dirs(
+                args.run_dir,
+                second_run=args.second_run,
+                repo=repo,
+                registry_path=args.registry,
+                expected_pages_path=args.expected_pages,
+            )
+        if args.status_file is not None:
+            # Level 2 diagnostics that lack a named rule still need a stable token.
+            rule_token = report.next_rule.split()[0]
+            token = rule_token if report.overall != "1" or rule_token == "A1" else "A12"
+            status_line = format_status(overall=report.overall, next_token=token)
+            args.status_file.write_text(status_line + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
 
-    sys.stdout.write(text)
+    sys.stdout.write(_render_report(report, as_json=args.json))
     return 0
 
 
