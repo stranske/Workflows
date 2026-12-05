@@ -3,14 +3,10 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from scripts.consumer_sync.check_template_drift import main  # noqa: E402
+try:
+    from scripts.consumer_sync.check_template_drift import main
+except ModuleNotFoundError:  # Direct script execution puts scripts/ on sys.path.
+    from consumer_sync.check_template_drift import main  # type: ignore[no-redef]
 
 if __name__ == "__main__":
     raise SystemExit(main())

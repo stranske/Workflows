@@ -592,6 +592,43 @@ divergence = intentional
     assert main(args) == 0
 
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LEGACY_CLI_WRAPPER = REPO_ROOT / "scripts" / "check_template_drift.py"
+
+
+def test_legacy_cli_wrapper_passes_ruff_without_e402() -> None:
+    """Gate lint-ruff rejects sys.path shims before module imports (E402)."""
+    result = subprocess.run(
+        ["ruff", "check", str(LEGACY_CLI_WRAPPER)],
+        cwd=REPO_ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, combined
+    assert "E402" not in combined
+
+
+def test_legacy_cli_wrapper_runs_when_invoked_as_file(tmp_path: Path) -> None:
+    """Direct execution must resolve imports without a pre-import sys.path shim."""
+    main_dir = tmp_path / ".github" / "workflows"
+    template_dir = tmp_path / "templates" / "consumer-repo" / ".github" / "workflows"
+    main_dir.mkdir(parents=True)
+    template_dir.mkdir(parents=True)
+    (main_dir / "agents-demo.yml").write_text("name: demo\n", encoding="utf-8")
+    (template_dir / "agents-demo.yml").write_text("name: demo\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, str(LEGACY_CLI_WRAPPER), "--repo-root", str(tmp_path)],
+        cwd=REPO_ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+
+
 def _write_pair(tmp_path: Path, filename: str, main: str, template: str) -> None:
     main_path = tmp_path / ".github" / "workflows" / filename
     template_path = tmp_path / "templates" / "consumer-repo" / ".github" / "workflows" / filename
