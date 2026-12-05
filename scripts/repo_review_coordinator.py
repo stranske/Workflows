@@ -55,6 +55,7 @@ try:
         CAPACITY_BACKUP_OVERHEAD_SECONDS,
         CAPACITY_BACKUP_PROFILES,
         CAPACITY_BACKUP_TIMEOUT_SECONDS,
+        DEFAULT_RETRIES,
     )
     from scripts.repo_review_round2_schema import validate_converged_set
     from scripts.repo_review_state import (
@@ -72,6 +73,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct script execution
         CAPACITY_BACKUP_OVERHEAD_SECONDS,
         CAPACITY_BACKUP_PROFILES,
         CAPACITY_BACKUP_TIMEOUT_SECONDS,
+        DEFAULT_RETRIES,
     )
     from repo_review_round2_schema import validate_converged_set  # type: ignore[no-redef]
     from repo_review_state import (  # type: ignore[no-redef]
@@ -688,6 +690,7 @@ HEAD_DRIFT_MARKERS = (
     "exact-head mismatch",
     "exact head mismatch",
     "source commit mismatch",
+    "coordinator-recognized source commit mismatch",
     "round-1 source commit does not match reviewed repo head",
     "source_commit mismatch",
 )
@@ -998,19 +1001,22 @@ def round2_subprocess_timeout(
     round2_timeout: int,
     max_turns: int,
     n_agents: int,
+    retries: int = DEFAULT_RETRIES,
     buffer: int = 1500,
 ) -> int:
     """Return the subprocess wrapper timeout for the full multi-turn round-2 budget.
 
     ``round2_timeout`` is the per-agent-turn budget (passed as ``--turn-timeout``
     to the runner).  The runner's legitimate worst-case runtime is
-    ``max_turns * n_agents * round2_timeout`` plus the bounded backup attempts,
-    provider reset waits, and a fixed buffer for synthesis and overhead.
+    ``max_turns * n_agents * (retries + 1) * round2_timeout`` plus the bounded
+    backup attempts, provider reset waits, and a fixed buffer for synthesis and
+    overhead.
     """
+    attempts_per_agent = retries + 1
     return (
-        max_turns * n_agents * round2_timeout
+        max_turns * n_agents * attempts_per_agent * round2_timeout
         + max_turns * provider_capacity_wait_max_seconds()
-        + max_turns * capacity_backup_budget(round2_timeout)
+        + max_turns * n_agents * attempts_per_agent * capacity_backup_budget(round2_timeout)
         + buffer
     )
 
@@ -1126,7 +1132,9 @@ def coordinate_repo(
         cwd=workflows_steward_root,
         log_path=repo_log_dir / "round2-runner.log",
         name="round-2",
-        timeout=round2_subprocess_timeout(round2_timeout, max_turns, len(agents)),
+        timeout=round2_subprocess_timeout(
+            round2_timeout, max_turns, len(agents), retries=DEFAULT_RETRIES
+        ),
         repo=repo,
         output_dir=output_dir,
         repair_attempts=repair_attempts,

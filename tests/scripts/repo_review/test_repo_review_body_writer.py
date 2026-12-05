@@ -590,7 +590,7 @@ def test_run_body_writer_tracks_converged_json_as_progress(
 
     monkeypatch.setattr(body_writer, "invoke_agent", fake_invoke_agent)
 
-    ok, _message = body_writer.run_body_writer(
+    ok, _message, _execution = body_writer.run_body_writer(
         repo="stranske/Example",
         repo_path=tmp_path / "repo",
         output_dir=output_dir,
@@ -658,6 +658,33 @@ def _run_args(output_dir: Path, registry_path: Path) -> SimpleNamespace:
         timeout=30,
         validate_only=False,
     )
+
+
+def _stub_resolved_commit(monkeypatch: pytest.MonkeyPatch, commit: str = "a" * 40) -> None:
+    monkeypatch.setattr(
+        body_writer,
+        "resolve_reviewed_commit",
+        lambda *_args, **_kwargs: (commit, []),
+    )
+
+
+def _write_round1_sidecars(output_dir: Path, repo: str, source_commit: str) -> None:
+    safe = repo.replace("/", "__")
+    for agent in body_writer.REQUIRED_ROUND1_AGENTS:
+        agent_dir = output_dir / "round1" / agent / safe
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        (agent_dir / "findings.json").write_text("[]", encoding="utf-8")
+        (agent_dir / "findings.provenance.json").write_text(
+            json.dumps(
+                {
+                    "schema": "repo-review-round1-provenance/v1",
+                    "repo": repo,
+                    "agent": agent,
+                    "source_commit": source_commit,
+                }
+            ),
+            encoding="utf-8",
+        )
 
 
 def _write_empty_converged(output_dir: Path) -> None:
@@ -774,7 +801,7 @@ def test_run_skips_sync_verification_for_executing_steward(
         raise AssertionError("steward sync verification must be skipped")
 
     monkeypatch.setattr(body_writer, "verify_clean_sync", unexpected_sync)
-    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (False, "stop"))
+    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (False, "stop", None))
 
     assert body_writer.run(_run_args(output_dir, registry_path)) == 1
 
@@ -843,7 +870,7 @@ def test_run_records_malformed_candidate_shape_as_failed_attempt(
     def fake_writer(**_kwargs):
         nonlocal invoked
         invoked = True
-        return True, "ok"
+        return True, "ok", None
 
     monkeypatch.setattr(body_writer, "run_body_writer", fake_writer)
 
@@ -932,9 +959,10 @@ def test_run_restores_mutated_non_body_fields_after_success(tmp_path: Path, monk
             ),
             encoding="utf-8",
         )
-        return True, "wrote body"
+        return True, "wrote body", None
 
     monkeypatch.setattr(body_writer, "run_body_writer", fake_writer)
+    _stub_resolved_commit(monkeypatch)
     monkeypatch.setattr(body_writer, "validate_body_data", lambda *_args, **_kwargs: ([], [], 0, 0))
     assert body_writer.run(_run_args(output_dir, registry)) == 0
     assert json.loads(path.read_text(encoding="utf-8"))["repo"] == repo
@@ -958,7 +986,9 @@ def test_run_records_agent_failure_without_reading_post_run_file(
             [],
         ),
     )
-    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (False, "agent stopped"))
+    monkeypatch.setattr(
+        body_writer, "run_body_writer", lambda **_kwargs: (False, "agent stopped", None)
+    )
     assert body_writer.run(_run_args(output_dir, registry)) == 1
     state = json.loads(
         (output_dir / "round2" / "stranske__Example" / "state.json").read_text(encoding="utf-8")
@@ -1033,7 +1063,7 @@ def test_run_fails_if_agent_leaves_invalid_json(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setattr(
         body_writer,
         "run_body_writer",
-        lambda **_kwargs: (path.write_text("{", encoding="utf-8") or True, "ok"),
+        lambda **_kwargs: (path.write_text("{", encoding="utf-8") or True, "ok", None),
     )
     assert body_writer.run(_run_args(output_dir, registry)) == 1
 
@@ -1151,31 +1181,30 @@ def test_resolve_reviewed_commit_from_provenance(tmp_path: Path) -> None:
     repo_path = tmp_path / "repo"
     output_dir = tmp_path / "output"
     repo = "owner/repo"
-    
-    # Create a git repo with commit A
+
     subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
     (repo_path / "file.txt").write_text("A", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo_path), "add", "file.txt"], check=True)
     subprocess.run(
-        ["git", "-C", str(repo_path), "-c", "user.name=Test", "-c", "user.email=test@test.com", 
-         "commit", "-qm", "A"],
+        [
+            "git",
+            "-C",
+            str(repo_path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@test.com",
+            "commit",
+            "-qm",
+            "A",
+        ],
         check=True,
     )
-    commit_a = subprocess.check_output(["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True).strip()
-    
-    # Create round-1 findings with provenance pointing to commit A
-    round1_dir = output_dir / "round1" / "codex" / "owner__repo"
-    round1_dir.mkdir(parents=True)
-    findings_path = round1_dir / "findings.json"
-    findings_path.write_text("[]", encoding="utf-8")
-    provenance_path = round1_dir / "findings.provenance.json"
-    provenance_path.write_text(
-        json.dumps({"schema": "repo-review-round1-provenance/v1", "repo": repo, "agent": "codex", 
-                    "source_commit": commit_a}),
-        encoding="utf-8",
-    )
-    
-    # Resolve should return commit A and no errors (HEAD matches provenance)
+    commit_a = subprocess.check_output(
+        ["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    _write_round1_sidecars(output_dir, repo, commit_a)
+
     resolved_commit, errors = body_writer.resolve_reviewed_commit(repo_path, output_dir, repo)
     assert resolved_commit == commit_a
     assert errors == []
@@ -1186,44 +1215,99 @@ def test_resolve_reviewed_commit_rejects_drift(tmp_path: Path) -> None:
     repo_path = tmp_path / "repo"
     output_dir = tmp_path / "output"
     repo = "owner/repo"
-    
-    # Create a git repo with commit A
+
     subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
     (repo_path / "file.txt").write_text("A", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo_path), "add", "file.txt"], check=True)
     subprocess.run(
-        ["git", "-C", str(repo_path), "-c", "user.name=Test", "-c", "user.email=test@test.com", 
-         "commit", "-qm", "A"],
+        [
+            "git",
+            "-C",
+            str(repo_path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@test.com",
+            "commit",
+            "-qm",
+            "A",
+        ],
         check=True,
     )
-    commit_a = subprocess.check_output(["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True).strip()
-    
-    # Create commit B
+    commit_a = subprocess.check_output(
+        ["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    _write_round1_sidecars(output_dir, repo, commit_a)
+
     (repo_path / "file.txt").write_text("B", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo_path), "add", "file.txt"], check=True)
     subprocess.run(
-        ["git", "-C", str(repo_path), "-c", "user.name=Test", "-c", "user.email=test@test.com", 
-         "commit", "-qm", "B"],
+        [
+            "git",
+            "-C",
+            str(repo_path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@test.com",
+            "commit",
+            "-qm",
+            "B",
+        ],
         check=True,
     )
-    commit_b = subprocess.check_output(["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True).strip()
-    
-    # Create round-1 findings with provenance pointing to commit A
-    round1_dir = output_dir / "round1" / "codex" / "owner__repo"
-    round1_dir.mkdir(parents=True)
-    findings_path = round1_dir / "findings.json"
-    findings_path.write_text("[]", encoding="utf-8")
-    provenance_path = round1_dir / "findings.provenance.json"
-    provenance_path.write_text(
-        json.dumps({"schema": "repo-review-round1-provenance/v1", "repo": repo, "agent": "codex", 
-                    "source_commit": commit_a}),
-        encoding="utf-8",
-    )
-    
-    # Resolve should return commit A but with a mismatch error
+    commit_b = subprocess.check_output(
+        ["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+
     resolved_commit, errors = body_writer.resolve_reviewed_commit(repo_path, output_dir, repo)
     assert resolved_commit == commit_a
     assert len(errors) == 1
     assert "coordinator-recognized source commit mismatch" in errors[0]
     assert commit_b[:12] in errors[0]
     assert commit_a[:12] in errors[0]
+
+
+def test_resolve_reviewed_commit_requires_complete_round1_sidecars(tmp_path: Path) -> None:
+    repo_path = tmp_path / "repo"
+    output_dir = tmp_path / "output"
+    repo = "owner/repo"
+    _write_round1_sidecars(output_dir, repo, "a" * 40)
+    (output_dir / "round1" / "claude" / "owner__repo" / "findings.provenance.json").unlink()
+
+    resolved_commit, errors = body_writer.resolve_reviewed_commit(repo_path, output_dir, repo)
+
+    assert resolved_commit == ""
+    assert any("missing round-1 provenance sidecar for claude" in error for error in errors)
+
+
+def test_run_rejects_publication_after_checkout_drift(tmp_path: Path, monkeypatch) -> None:
+    output_dir = tmp_path / "out"
+    registry = tmp_path / "Workflows-steward" / "config" / "repo_review_registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text("{}", encoding="utf-8")
+    _write_empty_converged(output_dir)
+    monkeypatch.setattr(
+        body_writer,
+        "load_registry",
+        lambda _path: (
+            tmp_path,
+            [],
+            [SimpleNamespace(repo="stranske/Example", local_path="Workflows-steward")],
+            [],
+        ),
+    )
+    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (True, "ok", None))
+    monkeypatch.setattr(
+        body_writer,
+        "resolve_reviewed_commit",
+        lambda *_args, **_kwargs: (
+            "a" * 40,
+            [
+                "coordinator-recognized source commit mismatch: HEAD=bbbbbbbbbbbb, "
+                "round-1 provenance=aaaaaaaaaaaa"
+            ],
+        ),
+    )
+
+    assert body_writer.run(_run_args(output_dir, registry)) == 1

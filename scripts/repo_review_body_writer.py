@@ -37,6 +37,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -75,6 +76,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct script execution
 
 
 DEFAULT_TIMEOUT_SECONDS = 60 * 60  # 60 min hard ceiling
+REQUIRED_ROUND1_AGENTS = ("codex", "claude")
 GENERIC_BODY_PHRASES = (
     "no completed semantic review is recorded",
     "implement the approved review gap",
@@ -170,6 +172,14 @@ def converged_path(output_dir: Path, repo: str) -> Path:
     return output_dir / "round2" / repo.replace("/", "__") / "converged.json"
 
 
+def converged_body_provenance_path(output_dir: Path, repo: str) -> Path:
+    return converged_path(output_dir, repo).with_name("converged.body-writer.provenance.json")
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def canonical_body_writer_prompt() -> Path:
     here = Path(__file__).resolve().parent.parent
     return here / "docs" / "ops" / "REPO_REVIEW_BODY_WRITER_PROMPT.md"
@@ -180,31 +190,31 @@ def repair_feedback_path(output_dir: Path, repo: str) -> Path:
     return converged_path(output_dir, repo).with_name("body-writer-repair-feedback.txt")
 
 
-def resolve_reviewed_commit(
-    repo_path: Path, output_dir: Path, repo: str
-) -> tuple[str, list[str]]:
+def resolve_reviewed_commit(repo_path: Path, output_dir: Path, repo: str) -> tuple[str, list[str]]:
     """Resolve the reviewed source commit from round-1 provenance.
-    
+
     Returns (source_commit, errors) where errors is a list of diagnostic messages
     if the commit cannot be resolved or HEAD differs from the provenance commit.
     """
     safe = repo.replace("/", "__")
     round1_root = output_dir / "round1"
-    
-    # Find all round-1 findings for this repo
+    errors: list[str] = []
     round1_paths: dict[str, Path] = {}
-    if round1_root.is_dir():
-        for agent_dir in round1_root.iterdir():
-            if not agent_dir.is_dir():
-                continue
-            candidate = agent_dir / safe / "findings.json"
-            if candidate.is_file():
-                round1_paths[agent_dir.name] = candidate
-    
-    if not round1_paths:
-        return "", [f"no round-1 findings found for {repo} under {round1_root}"]
-    
-    # Get HEAD of the repo
+
+    for agent in REQUIRED_ROUND1_AGENTS:
+        findings_path = round1_root / agent / safe / "findings.json"
+        provenance_path = findings_path.with_name("findings.provenance.json")
+        if not findings_path.is_file():
+            errors.append(f"missing round-1 findings for {agent}")
+            continue
+        if not provenance_path.is_file():
+            errors.append(f"missing round-1 provenance sidecar for {agent}")
+            continue
+        round1_paths[agent] = findings_path
+
+    if errors:
+        return "", errors
+
     try:
         result = subprocess.run(
             ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
@@ -215,15 +225,12 @@ def resolve_reviewed_commit(
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return "", [f"cannot resolve repo HEAD: {exc}"]
-    
+
     head = result.stdout.strip()
     if result.returncode != 0 or not head:
         return "", ["cannot resolve repo HEAD"]
-    
-    # Check all round-1 provenance files for consistent source_commit
-    source_commits: set[str] = set()
-    errors: list[str] = []
-    
+
+    source_commits: list[str] = []
     for agent, findings_path in round1_paths.items():
         provenance_path = findings_path.with_name("findings.provenance.json")
         try:
@@ -231,36 +238,32 @@ def resolve_reviewed_commit(
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"cannot read {agent} round-1 provenance: {exc}")
             continue
-        
+
         if not isinstance(provenance, dict):
             errors.append(f"{agent} round-1 provenance must be an object")
             continue
-        
+
         source_commit = provenance.get("source_commit")
         if not isinstance(source_commit, str) or not source_commit:
             errors.append(f"{agent} round-1 provenance source_commit is missing")
             continue
-        
-        source_commits.add(source_commit)
-    
-    if not source_commits:
-        if errors:
-            return "", errors
-        return "", [f"no source_commit found in round-1 provenance for {repo}"]
-    
-    if len(source_commits) != 1:
+
+        source_commits.append(source_commit)
+
+    if errors:
+        return "", errors
+
+    if len(set(source_commits)) != 1:
         commits_str = ", ".join(source_commits)
         return "", [f"round-1 provenance source commits are inconsistent: {commits_str}"]
-    
-    reviewed_commit = next(iter(source_commits))
-    
-    # Check if HEAD matches the reviewed commit
+
+    reviewed_commit = source_commits[0]
     if head != reviewed_commit:
         return reviewed_commit, [
             f"coordinator-recognized source commit mismatch: HEAD={head[:12]}, "
             f"round-1 provenance={reviewed_commit[:12]}"
         ]
-    
+
     return reviewed_commit, []
 
 
@@ -651,6 +654,27 @@ def print_validation_result(
     return not schema_errors and not body_failures
 
 
+def write_body_writer_provenance(
+    *,
+    output_dir: Path,
+    repo: str,
+    source_commit: str,
+    converged_file: Path,
+    execution: dict[str, Any] | None,
+) -> None:
+    """Bind the accepted converged bytes to their reviewed source and model receipt."""
+    receipt: dict[str, Any] = {
+        "schema": "repo-review-body-writer-provenance/v1",
+        "repo": repo,
+        "source_commit": source_commit,
+        "converged_sha256": _sha256_file(converged_file),
+    }
+    if execution is not None:
+        receipt["execution"] = execution
+    provenance_path = converged_body_provenance_path(output_dir, repo)
+    provenance_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+
 def backup_body_writer(
     *,
     repo: str,
@@ -659,31 +683,19 @@ def backup_body_writer(
     output_dir: Path,
     log_path: Path,
     timeout: int,
-) -> bool:
+) -> dict[str, Any] | None:
     """Ask an isolated backup to draft bodies and run the canonical validator."""
     target = converged_path(output_dir, repo)
     try:
         original = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    
-    # Resolve the reviewed commit from round-1 provenance
+        return None
+
     source_commit, errors = resolve_reviewed_commit(repo_path, output_dir, repo)
-    if errors:
-        # Log the error and reject if there's a commit mismatch
+    if errors or not source_commit:
         for error in errors:
             print(f"[body-writer] {repo}: {error}", file=sys.stderr)
-        if any("mismatch" in error for error in errors):
-            return False
-        # For other errors, we fall back to current HEAD
-        try:
-            source_commit = subprocess.check_output(
-                ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
-                text=True,
-                timeout=30,
-            ).strip()
-        except (OSError, subprocess.SubprocessError):
-            return False
+        return None
 
     def prepare(stage: Path, staged_output: Path) -> str:
         tooling_root = Path(__file__).resolve().parent.parent
@@ -728,21 +740,18 @@ raise SystemExit(bool(schema or bodies))
             preservation_errors.append("backup changed non-body fields")
         return [*preservation_errors, *schema, *failures]
 
-    return (
-        run_review_artifact_backup(
-            repo=repo,
-            phase="body-writer",
-            workspace_root=workspace_root,
-            repo_path=repo_path,
-            source_commit=source_commit,
-            out_path=target,
-            log_file=log_path,
-            timeout=timeout,
-            prepare=prepare,
-            validate=validate,
-            replace_existing=True,
-        )
-        is not None
+    return run_review_artifact_backup(
+        repo=repo,
+        phase="body-writer",
+        workspace_root=workspace_root,
+        repo_path=repo_path,
+        source_commit=source_commit,
+        out_path=target,
+        log_file=log_path,
+        timeout=timeout,
+        prepare=prepare,
+        validate=validate,
+        replace_existing=True,
     )
 
 
@@ -757,8 +766,9 @@ def run_body_writer(
     log_dir: Path,
     timeout: int,
     agent: str,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, dict[str, Any] | None]:
     log_path = log_dir / f"body-writer-{repo.replace('/', '__')}.log"
+    execution: dict[str, Any] | None = None
     prompt = build_prompt(
         repo=repo,
         output_dir=output_dir,
@@ -769,7 +779,8 @@ def run_body_writer(
     additional_dirs = sorted({workflows_steward_root, output_dir, repo_path})
 
     def capacity_backup() -> bool:
-        return backup_body_writer(
+        nonlocal execution
+        receipt = backup_body_writer(
             repo=repo,
             repo_path=repo_path,
             workspace_root=workspace_root,
@@ -777,8 +788,11 @@ def run_body_writer(
             log_path=log_path,
             timeout=timeout,
         )
+        if receipt is not None:
+            execution = receipt
+        return receipt is not None
 
-    return invoke_agent(
+    ok, message = invoke_agent(
         agent,
         prompt,
         cwd=workspace_root,
@@ -789,6 +803,7 @@ def run_body_writer(
         codex_purpose="body-writer",
         **({"capacity_backup": capacity_backup} if agent == "claude" else {}),
     )
+    return ok, message, execution
 
 
 # ---------------------------------------------------------------------------
@@ -875,7 +890,7 @@ def run(args: argparse.Namespace) -> int:
         f"[body-writer] {args.repo}: spawning agent={args.agent} "
         f"(timeout={args.timeout}s, log: {log_dir / f'body-writer-{args.repo.replace(chr(47), chr(95) * 2)}.log'})"
     )
-    ok, message = run_body_writer(
+    ok, message, execution = run_body_writer(
         repo=args.repo,
         repo_path=repo_path,
         output_dir=output_dir,
@@ -890,6 +905,15 @@ def run(args: argparse.Namespace) -> int:
         finish_attempt(state, attempt, succeeded=False, notes=message[:400])
         save_state(output_dir, state)
         print(f"[body-writer] {args.repo}: FAILED — {message}", file=sys.stderr)
+        return 1
+
+    reviewed_commit, drift_errors = resolve_reviewed_commit(repo_path, output_dir, args.repo)
+    if drift_errors or not reviewed_commit:
+        notes = "; ".join(drift_errors) if drift_errors else "missing reviewed source commit"
+        finish_attempt(state, attempt, succeeded=False, notes=notes[:400])
+        save_state(output_dir, state)
+        for error in drift_errors:
+            print(f"[body-writer] {args.repo}: {error}", file=sys.stderr)
         return 1
 
     # Validate written bodies + schema.
@@ -923,6 +947,18 @@ def run(args: argparse.Namespace) -> int:
         f"restored_non_body={restored_non_body}"
     )
     succeeded = not schema_errors and not body_failures
+    if succeeded:
+        try:
+            write_body_writer_provenance(
+                output_dir=output_dir,
+                repo=args.repo,
+                source_commit=reviewed_commit,
+                converged_file=cj,
+                execution=execution,
+            )
+        except OSError as exc:
+            succeeded = False
+            schema_errors.append(f"cannot write body-writer provenance: {exc}")
     finish_attempt(state, attempt, succeeded=succeeded, notes=summary)
     save_state(output_dir, state)
 

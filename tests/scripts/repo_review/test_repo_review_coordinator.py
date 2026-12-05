@@ -750,6 +750,17 @@ def test_validate_docs_drift_output_rejects_errors_and_incomplete_coverage(
     assert "recorded 1 error" in notes
 
 
+def test_log_indicates_head_drift_recognizes_coordinator_commit_mismatch(tmp_path: Path) -> None:
+    log = tmp_path / "body-writer.log"
+    log.write_text(
+        "coordinator-recognized source commit mismatch: HEAD=bbbbbbbbbbbb, "
+        "round-1 provenance=aaaaaaaaaaaa\n",
+        encoding="utf-8",
+    )
+
+    assert coordinator.log_indicates_head_drift(log) is True
+
+
 def test_round2_subprocess_timeout_covers_multiturn_budget() -> None:
     """The subprocess wrapper timeout must cover the full multi-turn budget.
 
@@ -765,9 +776,11 @@ def test_round2_subprocess_timeout_includes_provider_capacity_waits(
 ) -> None:
     monkeypatch.setenv("REPO_REVIEW_CAPACITY_WAIT_MAX_SECONDS", "123")
 
+    attempts = coordinator.DEFAULT_RETRIES + 1
     result = coordinator.round2_subprocess_timeout(30, 3, 2, buffer=10)
+    backup = coordinator.capacity_backup_budget(30)
 
-    assert result == (3 * 2 * 30) + (3 * 123) + (3 * 2 * (30 + 75)) + 10
+    assert result == (3 * 2 * attempts * 30) + (3 * 123) + (3 * 2 * attempts * backup) + 10
 
 
 def test_coordinate_repo_parent_timeouts_cover_capacity_deferral(
@@ -796,7 +809,11 @@ def test_coordinate_repo_parent_timeouts_cover_capacity_deferral(
     )
 
     assert observed["round-1"] == (2 * 30) + (2 * 2 * (30 + 75)) + 123 + 1500
-    assert observed["round-2"] == (3 * 2 * 40) + (3 * 123) + (3 * 2 * (40 + 75)) + 1500
+    attempts = coordinator.DEFAULT_RETRIES + 1
+    backup = coordinator.capacity_backup_budget(40)
+    assert observed["round-2"] == (
+        (3 * 2 * attempts * 40) + (3 * 123) + (3 * 2 * attempts * backup) + 1500
+    )
     assert observed["body-writer"] == (2 * 40) + (2 * (40 + 75)) + 123 + 600
 
 

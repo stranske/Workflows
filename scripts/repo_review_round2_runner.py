@@ -47,7 +47,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 from collections.abc import Callable
@@ -376,6 +375,16 @@ def write_turn_input_manifest(
 
 def preserve_stale_turn_output(*, output_dir: Path, repo: str, out_path: Path) -> str:
     """Move stale turn artifacts out of the active negotiation path."""
+    manifest_path = round2_input_manifest_path(out_path)
+    stale_paths: list[Path] = []
+    if out_path.is_file():
+        stale_paths.append(out_path)
+        if manifest_path.is_file():
+            stale_paths.append(manifest_path)
+    elif manifest_path.is_file():
+        stale_paths.append(manifest_path)
+    if not stale_paths:
+        return ""
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     destination = (
         output_dir
@@ -387,9 +396,8 @@ def preserve_stale_turn_output(*, output_dir: Path, repo: str, out_path: Path) -
     )
     try:
         destination.mkdir(parents=True, exist_ok=True)
-        for path in (out_path, round2_input_manifest_path(out_path)):
-            if path.is_file():
-                path.replace(destination / path.name)
+        for path in stale_paths:
+            path.replace(destination / path.name)
     except OSError as exc:
         return f"cannot preserve stale turn artifacts: {exc}"
     return ""
@@ -1080,11 +1088,10 @@ def invoke_claude(
         if result.succeeded or capacity_deferred:
             break
         reset_at = claude_capacity_reset_at(log_file)
-        if (
-            capacity_backup is not None
-            and claude_capacity_exhausted(log_file)
-            and capacity_backup()
-        ):
+        should_try_backup = claude_model_limit_reached(log_file) or claude_capacity_exhausted(
+            log_file
+        )
+        if capacity_backup is not None and should_try_backup and capacity_backup():
             return True, f"validated review backup after Claude capacity limit: {log_file}"
         if reset_at is not None:
             deferred, note = defer_for_claude_capacity(log_file, reset_at)
@@ -1195,21 +1202,39 @@ print(json.dumps(offload(**request), default=str))
     return receipt
 
 
-def _write_tracked_snapshot(tracked_files: tarfile.TarFile, snapshot: Path) -> None:
-    """Materialize reviewable source files without archive links or metadata."""
+def _materialize_git_commit_snapshot(
+    repo_path: Path, source_commit: str, snapshot: Path
+) -> None:
+    """Materialize regular blobs from an exact commit without archive export."""
+    listing = subprocess.run(
+        ["git", "-C", str(repo_path), "ls-tree", "-r", "-z", source_commit],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
     root = snapshot.resolve()
-    for member in tracked_files:
-        if not member.isreg():
+    for entry in listing.stdout.split(b"\0"):
+        if not entry:
             continue
-        destination = (root / member.name).resolve()
+        meta, _, path_bytes = entry.partition(b"\t")
+        if not path_bytes:
+            continue
+        parts = meta.split()
+        if len(parts) < 3 or parts[1] != b"blob":
+            continue
+        relative = Path(path_bytes.decode("utf-8", errors="surrogateescape"))
+        destination = (snapshot / relative).resolve()
         if not destination.is_relative_to(root):
-            raise ValueError(f"source archive member escapes snapshot: {member.name}")
-        contents = tracked_files.extractfile(member)
-        if contents is None:
-            raise ValueError(f"source archive member has no readable contents: {member.name}")
+            raise ValueError(f"git tree path escapes snapshot: {relative}")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with contents, destination.open("xb") as target:
-            shutil.copyfileobj(contents, target)
+        blob = subprocess.run(
+            ["git", "-C", str(repo_path), "show", f"{source_commit}:{relative.as_posix()}"],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        with destination.open("xb") as handle:
+            handle.write(blob.stdout)
 
 
 def run_review_artifact_backup(
@@ -1255,16 +1280,7 @@ def run_review_artifact_backup(
                 stage = Path(directory)
                 snapshot = stage / "source"
                 snapshot.mkdir()
-                with tempfile.TemporaryFile() as archive:
-                    subprocess.run(
-                        ["git", "-C", str(repo_path), "archive", source_commit],
-                        stdout=archive,
-                        check=True,
-                        timeout=30,
-                    )
-                    archive.seek(0)
-                    with tarfile.open(fileobj=archive) as tracked_files:
-                        _write_tracked_snapshot(tracked_files, snapshot)
+                _materialize_git_commit_snapshot(repo_path, source_commit, snapshot)
                 staged_output = stage / (relative_output or out_path.name)
                 if not staged_output.resolve().is_relative_to(stage.resolve()):
                     raise ValueError("backup output path escapes the isolated workspace")
@@ -1346,7 +1362,7 @@ def run_review_artifact_backup(
                 encoding="utf-8",
             )
             return None
-        except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             receipt_path.write_text(json.dumps({"error": str(exc)}) + "\n", encoding="utf-8")
     return None
 
