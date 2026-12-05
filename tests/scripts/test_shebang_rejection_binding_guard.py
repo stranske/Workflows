@@ -8,6 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.scripts.shebang_rejection_acceptance import (
+    ACCEPTANCE_PYTEST_K,
+    REQUIRED_ACCEPTANCE_MODULE_STEMS,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "docs/evidence/issue-3743/shebang-rejection"
 HELPER = "scripts/check_deliberate_break.py"
@@ -53,3 +58,9 @@ def test_deliberate_break_template_helper_matches_recorded_current_binding(
     data = (ROOT / TEMPLATE_HELPER).read_bytes()
     assert _digest(data) == spec["sha256"]
     assert len(data) == spec["bytes"]
+
+
+def test_issue_5721_acceptance_pytest_k_still_names_four_modules() -> None:
+    """PR #5724 acceptance pins the focused Gate selector to four module stems."""
+    for stem in REQUIRED_ACCEPTANCE_MODULE_STEMS:
+        assert stem in ACCEPTANCE_PYTEST_K

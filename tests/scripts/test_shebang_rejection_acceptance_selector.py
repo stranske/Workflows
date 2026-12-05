@@ -6,19 +6,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.scripts.shebang_rejection_acceptance import (
+    ACCEPTANCE_PYTEST_K,
+    REQUIRED_ACCEPTANCE_MODULE_STEMS,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 
-ACCEPTANCE_K = (
-    "test_shebang_rejection_acceptance_run or test_shebang_rejection_archive_bindings "
-    "or test_shebang_rejection_delivered_archives or test_shebang_rejection_ignores_new_workflows"
-)
+ACCEPTANCE_K = ACCEPTANCE_PYTEST_K
 
-REQUIRED_MODULES = (
-    "test_shebang_rejection_acceptance_run.py",
-    "test_shebang_rejection_archive_bindings.py",
-    "test_shebang_rejection_delivered_archives.py",
-    "test_shebang_rejection_ignores_new_workflows.py",
-)
+REQUIRED_MODULES = tuple(f"{stem}.py" for stem in REQUIRED_ACCEPTANCE_MODULE_STEMS)
 
 
 def test_acceptance_k_selects_tests_from_all_four_named_modules() -> None:
