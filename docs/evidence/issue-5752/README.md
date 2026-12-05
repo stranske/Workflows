@@ -22,6 +22,8 @@ Dispatched coding agents cannot start this production workflow (gh guard); sync-
 
 **Keepalive round 6/12 (2026-12-05):** T1 maint-68 dispatch still **77** (gh guard); no post-`47a8a896` canary yet. Recorded current `sync/workflows-candidate` head `c6c8373785c99d26e72114472b9c6d4789ef7d62` on PR [#2098](https://github.com/stranske/trip-planner/pull/2098) via keepalive comment (head not refreshed). T2 `gh run list` / `gh run view 47481794669` re-run → **Python CI / python 3.15** still **failure** on stale shipment (Workflows source `95ea93d`).
 
+**Keepalive round 7/12 (2026-12-05):** Re-confirmed zero maint-68 runs after fix merge (`gh run list` since 2026-12-05T12:16Z → empty). T1 dispatch **77** (gh guard). Recorded unchanged head `c6c8373785c99d26e72114472b9c6d4789ef7d62` on PR [#2098](https://github.com/stranske/trip-planner/pull/2098#issuecomment-7442001969). T2 `gh run list` / `gh run view 47481794669` → **Python CI / python 3.15** **failure** (commands satisfied; acceptance still blocked on refreshed consumer head).
+
 ## Artifacts
 
 - `consumer-refresh-verification.json` — structured check recorded 2026-12-05
@@ -30,4 +32,5 @@ Dispatched coding agents cannot start this production workflow (gh guard); sync-
 - `round-4-trip-planner-verification.json` — closer round 4 command outputs
 - `round-5-trip-planner-verification.json` — closer round 5 command outputs
 - `round-6-trip-planner-verification.json` — closer round 6 command outputs
+- `round-7-trip-planner-verification.json` — closer round 7 command outputs
 - `trip-planner-pr-2098.json` — `gh pr view 2098` snapshot
