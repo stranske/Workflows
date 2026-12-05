@@ -1,7 +1,7 @@
 {
   "issue": "stranske/Workflows#5752",
-  "checked_at_utc": "2026-12-05T16:24:00Z",
-  "keepalive_round": "3/12",
+  "checked_at_utc": "2026-12-05T16:38:07Z",
+  "keepalive_round": "4/12",
   "workflows_fix_commit": "47a8a89659695a0281f9beca207001ec532da4ee",
   "workflows_fix_pr": 5744,
   "trip_planner_sync_pr": {
@@ -17,7 +17,7 @@
     "job_python_3_15_conclusion": "failure"
   },
   "maint_68_dispatch": {
-    "status": "refused_closer_round_3",
+    "status": "refused_closer_round_4",
     "attempt_exit_code": 77,
     "workflows_fix_merged_at_utc": "2026-12-05T12:16:25Z",
     "last_canary_before_fix": {
@@ -25,7 +25,7 @@
       "source": "95ea93dce6a27231e1e11a0f05be8822681cf8a2",
       "createdAt": "2026-12-05T05:01:12Z"
     },
-    "reason": "orchestrator gh guard refuses maint-68-sync-consumer-repos.yml from dispatched agents; sync-core or next 05:00 UTC canary must refresh stranske/trip-planner at scope_head_sha 47a8a89659695a0281f9beca207001ec532da4ee",
+    "reason": "orchestrator gh guard refuses maint-68-sync-consumer-repos.yml from dispatched agents; sync-core or 2026-12-06T05:01Z UTC canary must refresh stranske/trip-planner at scope_head_sha 47a8a89659695a0281f9beca207001ec532da4ee",
     "recommended_inputs": {
       "repos": "stranske/trip-planner",
       "phase": "canary",
