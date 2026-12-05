@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
-from scripts.sync_manifest_compiler import compile_manifest
+from scripts.list_registered_consumer_repos import extract_repos
+from scripts.scope_consumer_sync_plan import select_plan
+from scripts.select_consumer_sync_phase import select_phase
+from scripts.sync_manifest_compiler import CompiledManifest, compile_manifest
 
 from tests.workflows.github_scripts.consumer_primary_runtime_black import (
     TRIP_PLANNER_BLACK_SHIPMENT_PATHS,
@@ -20,10 +24,15 @@ TRIP_PLANNER = "stranske/trip-planner"
 
 
 @pytest.fixture(scope="module")
-def trip_planner_shipment_sources() -> dict[str, Path]:
+def compiled_manifest() -> CompiledManifest:
+    return compile_manifest(MANIFEST_PATH)
+
+
+@pytest.fixture(scope="module")
+def trip_planner_shipment_sources(compiled_manifest: CompiledManifest) -> dict[str, Path]:
     targets = (*TRIP_PLANNER_BLACK_SHIPMENT_PATHS, ".github/scripts/gate_summary.py")
     sources: dict[str, Path] = {}
-    for entry in compile_manifest(MANIFEST_PATH).all_entries():
+    for entry in compiled_manifest.all_entries():
         if entry.include_repos and TRIP_PLANNER not in entry.include_repos:
             continue
         if any(rule.repo == TRIP_PLANNER for rule in entry.skip_repos):
@@ -45,11 +54,25 @@ def trip_planner_shipment_sources() -> dict[str, Path]:
     return sources
 
 
-def test_trip_planner_black_failures_map_to_sync_manifest_sources(
-    trip_planner_shipment_sources: dict[str, Path],
+def test_scheduled_canary_plan_selects_trip_planner_formatter_paths(
+    compiled_manifest: CompiledManifest,
 ) -> None:
-    assert len(TRIP_PLANNER_BLACK_SHIPMENT_PATHS) == 22
-    assert len(trip_planner_shipment_sources) == 23
+    plan, _ = select_plan(compiled_manifest.to_plan(), mode="full")
+    workflow = REPO_ROOT / ".github" / "workflows" / "maint-68-sync-consumer-repos.yml"
+    canary_config = REPO_ROOT / "config" / "consumer_sync_canaries.json"
+    selection = select_phase(
+        plan,
+        phase="canary",
+        registered_repos=extract_repos(workflow, require_block=True),
+        canaries=json.loads(canary_config.read_text(encoding="utf-8"))["canaries"],
+    )
+
+    assert TRIP_PLANNER in selection["matrix"]["repo"]
+    delivery = next(row for row in selection["prospective_diffs"] if row["repo"] == TRIP_PLANNER)
+    assert delivery["desired_hash"] == plan["plan_id"]
+    assert {"scripts/check_docs_drift.py", ".github/scripts/gate_summary.py"} <= set(
+        delivery["affected_paths"]
+    )
 
 
 def test_black_format_matches_pre_commit_gate(
