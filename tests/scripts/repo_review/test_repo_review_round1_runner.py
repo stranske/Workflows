@@ -65,6 +65,46 @@ def test_invoke_round1_reuses_findings_only_for_exact_source_commit(
     assert result.spawned is False
 
 
+def test_capacity_backup_path_matches_canonical_findings_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = "stranske/Example"
+    expected_path = Path("round1/claude/stranske__Example/findings.json")
+    receipt = {"served_model": "composer-2.5", "run_id": "backup-run"}
+    monkeypatch.setattr(runner, "_validate_findings_file", lambda *_args, **_kwargs: [])
+
+    def dispatch_backup(**kwargs):
+        assert kwargs["relative_output"] == expected_path
+        stage = tmp_path / "stage"
+        stage.mkdir()
+        staged_output = stage / expected_path
+        hint = kwargs["prepare"](stage, staged_output)
+        assert f"Write only {expected_path}" in hint
+        kwargs["out_path"].write_text(json.dumps({"repo": repo, "agent": "claude"}))
+        return receipt
+
+    monkeypatch.setattr(runner, "run_review_artifact_backup", dispatch_backup)
+    monkeypatch.setattr(
+        runner, "invoke_agent", lambda *_args, **kw: (kw["capacity_backup"](), "ok")
+    )
+    result = runner.invoke_round1_agent(
+        agent="claude",
+        repo=repo,
+        repo_path=tmp_path / "repo",
+        output_dir=tmp_path / "out",
+        workspace_root=tmp_path,
+        template_path=tmp_path / "prompt.md",
+        log_dir=tmp_path / "logs",
+        timeout=30,
+        retries=0,
+        workflows_steward_root=tmp_path,
+        source_commit="a" * 40,
+    )
+    assert result.succeeded
+    provenance = json.loads(runner.findings_provenance_path(result.findings_path).read_text())
+    assert provenance["execution"] == receipt
+
+
 def test_invoke_round1_preserves_and_replaces_stale_commit_findings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
