@@ -1,8 +1,8 @@
 {
   "schema": "shebang-gate-head-receipt/v1",
-  "head_sha": "c8cd49e963e9d676189d34b792f3c29981396017",
-  "gate_run_id": 47457118179,
-  "gate_run_url": "https://github.com/stranske/Workflows/actions/runs/47457118179",
+  "head_sha": "daee2b0c814c226e444976f813ed7611e671389c",
+  "gate_run_id": 47461819943,
+  "gate_run_url": "https://github.com/stranske/Workflows/actions/runs/47461819943",
   "gate_conclusion": "success",
   "required_jobs": {
     "python ci / python 3.13": "success",

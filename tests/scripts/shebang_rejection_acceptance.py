@@ -13,3 +13,8 @@ REQUIRED_ACCEPTANCE_MODULE_STEMS = (
     "test_shebang_rejection_delivered_archives",
     "test_shebang_rejection_ignores_new_workflows",
 )
+
+# Acceptance criterion 3: Gate success on the same verified head as the focused pytest run.
+GATE_HEAD_ACCEPTANCE_PYTEST = (
+    "python -m pytest -q tests/scripts/test_shebang_rejection_gate_head.py -p no:asyncio"
+)

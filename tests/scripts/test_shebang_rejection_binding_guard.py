@@ -10,6 +10,7 @@ import pytest
 
 from tests.scripts.shebang_rejection_acceptance import (
     ACCEPTANCE_PYTEST_K,
+    GATE_HEAD_ACCEPTANCE_PYTEST,
     REQUIRED_ACCEPTANCE_MODULE_STEMS,
 )
 
@@ -64,3 +65,8 @@ def test_issue_5721_acceptance_pytest_k_still_names_four_modules() -> None:
     """PR #5724 acceptance pins the focused Gate selector to four module stems."""
     for stem in REQUIRED_ACCEPTANCE_MODULE_STEMS:
         assert stem in ACCEPTANCE_PYTEST_K
+
+
+def test_issue_5724_gate_head_acceptance_command_targets_gate_receipt_tests() -> None:
+    """Acceptance criterion 3 stays pinned to the Gate head receipt module."""
+    assert "test_shebang_rejection_gate_head.py" in GATE_HEAD_ACCEPTANCE_PYTEST
