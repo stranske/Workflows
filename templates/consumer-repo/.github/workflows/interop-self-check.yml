@@ -61,10 +61,10 @@ jobs:
             --producer interop/producer.json \
             --status-file interop-status.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - if: >-
-          !cancelled() && steps.declare.outputs.declared == 'true' && (
+          ${{ !cancelled() && steps.declare.outputs.declared == 'true' && (
           github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
-          )
+          ) }}
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
