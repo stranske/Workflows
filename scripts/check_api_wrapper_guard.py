@@ -37,7 +37,6 @@ SKIP_FILES = {
     ROOT / ".github" / "workflows" / "health-claude-cli-auth-debug.yml",
     ROOT / "archives" / "diagnostics" / "health-keepalive-auth-diagnostic.yml",
     ROOT / "archives" / "diagnostics" / "health-claude-cli-auth-debug.yml",
-
 }
 
 DIRECT_PATTERNS = [
