@@ -1,0 +1,66 @@
+{
+  "issue": "stranske/Workflows#5752",
+  "keepalive_round": "3/12",
+  "checked_at_utc": "2026-12-05T16:24:00Z",
+  "workflows_source_required": "47a8a89659695a0281f9beca207001ec532da4ee",
+  "workflows_fix_merged_at_utc": "2026-12-05T12:16:25Z",
+  "trip_planner_sync_pr": {
+    "number": 2098,
+    "branch": "sync/workflows-candidate",
+    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+    "workflows_source_commit": "95ea93dce6a27231e1e11a0f05be8822681cf8a2",
+    "refreshed_after_fix": false,
+    "recorded_on_pr": "https://github.com/stranske/trip-planner/pull/2098"
+  },
+  "t1_maint_68_dispatch": {
+    "command": "gh workflow run maint-68-sync-consumer-repos.yml -R stranske/Workflows -f repos=stranske/trip-planner -f scope_head_sha=47a8a89659695a0281f9beca207001ec532da4ee -f phase=canary -f dry_run=false",
+    "exit_code": 77,
+    "outcome": "refused_by_orchestrator_gh_guard",
+    "task_satisfied": false,
+    "latest_maint_68_on_workflows": {
+      "run_id": 47481630019,
+      "headSha": "95ea93dce6a27231e1e11a0f05be8822681cf8a2",
+      "createdAt": "2026-12-05T05:01:12Z",
+      "note": "Daily canary at 05:01 UTC predates fix merge at 12:16 UTC; no maint-68 run with source at or after 47a8a896 as of round 3."
+    },
+    "workflows_main_head": "091181eb0c46e4331094353be06285444c1e4c6d"
+  },
+  "t2_gh_ci_on_current_head": {
+    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+    "run_list_command": "gh run list -R stranske/trip-planner --commit c6c8373785c99d26e72114472b9c6d4789ef7d62 -L 10 --json databaseId,workflowName,conclusion",
+    "run_list_sample": [
+      {
+        "databaseId": 47481907322,
+        "workflowName": "Autofix",
+        "conclusion": "startup_failure"
+      },
+      {
+        "databaseId": 47481794669,
+        "workflowName": "CI",
+        "conclusion": "failure"
+      }
+    ],
+    "gate_run_id": 47481794669,
+    "gate_view_command": "gh run view 47481794669 -R stranske/trip-planner --json headSha,jobs",
+    "gate_view": {
+      "headSha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+      "python_ci_python_3_15": {
+        "job_name": "Python CI / python 3.15",
+        "job_id": 145554289979,
+        "conclusion": "failure"
+      }
+    },
+    "task_satisfied_on_refreshed_head": false
+  },
+  "t3_local_python_3_15_2": {
+    "checkout_path": "/Users/teacher/.codex/orchestrator/worktrees/stranske__trip-planner__2098__verification",
+    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+    "python": "Python 3.15.2",
+    "pytest_command": "python3.15 -m pytest -q tests/test_ci_python_standard.py::test_black_format_matches_pre_commit_gate",
+    "pytest_exit_code": 1,
+    "make_test_command": "PATH=\".venv/bin:$PATH\" make test",
+    "make_test_exit_code": 1,
+    "make_test_summary": "1 failed, 3227 passed, 6 skipped (test_black_format_matches_pre_commit_gate)",
+    "task_satisfied_on_refreshed_head": false
+  }
+}
