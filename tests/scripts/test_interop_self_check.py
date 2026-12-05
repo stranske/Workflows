@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from scripts import interop_self_check as isc
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -155,7 +154,7 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
 
     producer = tmp_path / "producer.json"
     slow = tmp_path / "slow_emit.sh"
-    slow.write_text('#!/usr/bin/env bash\nsleep 130\n', encoding="utf-8")
+    slow.write_text("#!/usr/bin/env bash\nsleep 5\n", encoding="utf-8")
     slow.chmod(0o755)
     producer.write_text(
         json.dumps(
@@ -164,7 +163,7 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
                 "repo": "stranske/Slow-Fixture",
                 "reference_run": {
                     "command": ["bash", str(slow), "{output}"],
-                    "timeout_seconds": 120,
+                    "timeout_seconds": 2,
                 },
             }
         ),
@@ -175,7 +174,7 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
         cwd=ROOT,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=10,
     )
-    assert result.returncode != 0
-    assert result.returncode != 2 or "timeout" in result.stderr.lower()
+    assert result.returncode == 2
+    assert "timeout" in result.stderr.lower()
