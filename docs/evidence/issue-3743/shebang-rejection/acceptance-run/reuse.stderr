@@ -1,12 +1,13 @@
 Traceback (most recent call last):
-  File "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer/docs/evidence/issue-3743/shebang-rejection/replay.py", line 153, in <module>
+  File "/home/runner/work/Workflows/Workflows/docs/evidence/issue-3743/shebang-rejection/replay.py", line 153, in <module>
     raise SystemExit(main())
-                     ^^^^^^
-  File "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer/docs/evidence/issue-3743/shebang-rejection/replay.py", line 147, in main
+                     ~~~~^^
+  File "/home/runner/work/Workflows/Workflows/docs/evidence/issue-3743/shebang-rejection/replay.py", line 147, in main
     summary = replay(root, args.output.resolve())
-              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer/docs/evidence/issue-3743/shebang-rejection/replay.py", line 93, in replay
+  File "/home/runner/work/Workflows/Workflows/docs/evidence/issue-3743/shebang-rejection/replay.py", line 93, in replay
     output.mkdir(parents=True, exist_ok=False)
-  File "/opt/anaconda3/lib/python3.12/pathlib.py", line 1311, in mkdir
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/hostedtoolcache/Python/3.14.10/x64/lib/python3.14/pathlib/__init__.py", line 1011, in mkdir
     os.mkdir(self, mode)
-FileExistsError: [Errno 17] File exists: '/private/tmp/fresh-shebang-rejection-proof'
+    ~~~~~~~~^^^^^^^^^^^^
+FileExistsError: [Errno 17] File exists: '/tmp/shebang-rejection-additional-a74in773/proof'

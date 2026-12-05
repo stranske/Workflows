@@ -1,5 +1,5 @@
 {
-  "check_date": "2026-11-06T19:11:46.885862+00:00",
+  "check_date": "2026-12-05T12:43:10.594711+00:00",
   "base_commit": "304aeb5a1d5f23dfb486bab5f55df7fbef184ba1",
   "interpreter": "/opt/hostedtoolcache/Python/3.14.10/x64/bin/python",
   "input_sha256": {
@@ -84,23 +84,23 @@
       "bytes": 6376
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "49654de447e0b934d2d716282a2d54889d781691088fa9d4030a5d95e8da53dc",
-      "bytes": 136728
+      "sha256": "d1449a6be80bb7708f4c98510826b2c8589eae116752c59acb8f5553464369b2",
+      "bytes": 136686
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml": {
-      "sha256": "8ca5e4cb017ffc2359229d8047b0776774b87c2d30cf33da9be1cf7422f6e631",
-      "bytes": 54204
+      "sha256": "e42d801777d9db0090ccf268b54f6b7593d9f8b7c2fe726b5a62d2c87a4cc2a3",
+      "bytes": 54200
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.xml": {
-      "sha256": "c67bbf2a0ba3e359934a2b6f23e7229d9b8c05b642527b9731f53287ae56eec3",
-      "bytes": 55410
+      "sha256": "1ccda9d93b811f7b69ba74bc18adb329e0c5c194d282ca2f3686faf47bc831cb",
+      "bytes": 55406
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.json": {
-      "sha256": "5577a45c0dfe16a01aa0bc34bc6657f76501796b65ae425d8b8fefb6d5b9a710",
+      "sha256": "6727c15f02a8fdeb4b4e3206487aec9b5398a7f8211af8b14899cc00b3690f5d",
       "bytes": 96070
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json": {
-      "sha256": "f91748b14d88b9b33042e6d1aa8f3228f1910c173c30f969fc74f39164e18aad",
+      "sha256": "3b85a656f1d1d2b8377b145211d092066aeb5cf799c44a8cb800a8c5c2802521",
       "bytes": 96027
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/comparison.json": {
@@ -143,10 +143,10 @@
   "stop_rule": "One literal attempt per command, 120 seconds each; no interpreter substitution for literal acceptance. Independent validation commands have 180-second limits.",
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "6b3e54cdda452db2a737ddf63de42525e7282410cd6b7a15d842e62bd042fef4",
-    "bytes": 28513,
+    "sha256": "2e3289b23c131a14bf409606f33eec143cb86df8ff8ad3293ee9b40aad7c4585",
+    "bytes": 28508,
     "verified_manifest_members": 38,
-    "manifest_sha256": "a936f051678c36620232dc4549a8440b621bb40be65285cf96fee5b7122182ef"
+    "manifest_sha256": "2bd1915b25839f5216f41eb43656827ea9c063f5a087a9f4126a2c5dfd6e127a"
   },
   "commands": {
     "literal-pytest": 127,

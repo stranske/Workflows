@@ -12,8 +12,8 @@ Current input bindings in those records match the files in this tree.
 
 ## Actual interpreter paths
 
-- Acceptance-run receipt interpreter: `/opt/anaconda3/bin/python3`
-- Matched-comparison interpreter: `/opt/anaconda3/bin/python3`
+- Acceptance-run receipt interpreter: `/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3`
+- Matched-comparison interpreter: `/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3`
 - Validation Python: `/opt/anaconda3/bin/python3`
 - Validation Black: `/opt/anaconda3/bin/black`
 - Validation Ruff: `/opt/anaconda3/bin/ruff`
