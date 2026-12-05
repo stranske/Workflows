@@ -18,7 +18,6 @@ import tomllib
 from pathlib import Path
 from typing import Any, cast
 
-_InvaInvaValu_ERRORS = (InvalidRequirement, InvalidVersion, ValueError)
 _OSErUnic_ERRORS = (OSError, UnicodeDecodeError)
 _OSErUnic_ERRORS_2 = (OSError, UnicodeError)
 _OSErtoml_ERRORS = (OSError, tomllib.TOMLDecodeError)
@@ -486,6 +485,8 @@ def _locked_nonpackage_dependencies() -> tuple[set[str], dict[str, list[str]]]:
     # Import lazily so the ordinary project declaration path stays unchanged.
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.version import InvalidVersion, Version
+
+    _InvaInvaValu_ERRORS = (InvalidRequirement, InvalidVersion, ValueError)
 
     try:
         lines = lock.read_text(encoding="utf-8").splitlines()

@@ -20,6 +20,7 @@ import math
 import os
 import re
 import sys
+import urllib.error
 from time import monotonic
 from collections.abc import Callable
 from dataclasses import dataclass
