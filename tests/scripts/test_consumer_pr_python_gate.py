@@ -308,3 +308,51 @@ def test_build_report_tasks_pass_with_refreshed_head() -> None:
     assert report["tasks"]["t1_maint_68_and_head_recorded"] is True
     assert report["tasks"]["t2_python_ci_315_success"] is True
     assert report["tasks"]["t2_gh_commands_reflected"] is True
+
+
+def test_should_skip_maint_68_dispatch_when_t1_complete() -> None:
+    head_sha = "7e91ed5ba44f17a082f0a896b22d3c9f3be69a05"
+    report = {
+        "tasks": {"t1_maint_68_and_head_recorded": True},
+        "trip_planner_sync_pr": {"sha": head_sha},
+        "maint_68_trip_planner_sync": {"run_id": 47554221457},
+    }
+    reason = gate.should_skip_maint_68_dispatch(report)
+    assert reason is not None
+    assert head_sha in reason
+    assert "47554221457" in reason
+
+
+def test_should_not_skip_maint_68_dispatch_when_t1_incomplete() -> None:
+    report = {"tasks": {"t1_maint_68_and_head_recorded": False}}
+    assert gate.should_skip_maint_68_dispatch(report) is None
+
+
+def test_main_skips_dispatch_when_t1_already_satisfied(monkeypatch) -> None:
+    head_sha = "7e91ed5ba44f17a082f0a896b22d3c9f3be69a05"
+    report = {
+        "trip_planner_sync_pr": {"sha": head_sha},
+        "tasks": {
+            "t1_maint_68_and_head_recorded": True,
+            "t2_python_ci_315_success": True,
+            "t2_gh_commands_reflected": True,
+        },
+    }
+
+    monkeypatch.setattr(gate, "build_trip_planner_refresh_report", lambda *a, **k: report)
+    monkeypatch.setattr(
+        gate,
+        "dispatch_maint_68_trip_planner",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not dispatch")),
+    )
+
+    assert (
+        gate.main(
+            [
+                "--dispatch-maint-68",
+                "--github-token",
+                "test-token",
+            ]
+        )
+        == 0
+    )

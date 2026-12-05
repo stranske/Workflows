@@ -155,6 +155,22 @@ def resolve_github_token(cli_token: str | None) -> str | None:
     return None
 
 
+def should_skip_maint_68_dispatch(report: dict[str, Any]) -> str | None:
+    """Return a skip reason when maint-68 dispatch would be redundant."""
+    tasks = report.get("tasks")
+    if isinstance(tasks, dict) and tasks.get("t1_maint_68_and_head_recorded"):
+        head = report.get("trip_planner_sync_pr")
+        head_sha = head.get("sha") if isinstance(head, dict) else None
+        maint = report.get("maint_68_trip_planner_sync")
+        run_id = maint.get("run_id") if isinstance(maint, dict) else None
+        return (
+            f"t1 already satisfied (headSha={head_sha}, maint_68_run_id={run_id})"
+            if head_sha
+            else "t1 already satisfied"
+        )
+    return None
+
+
 def dispatch_maint_68_trip_planner(
     session: requests.Session,
     *,
@@ -468,8 +484,17 @@ def main(argv: list[str] | None = None) -> int:
     token = resolve_github_token(args.github_token or None)
     session = _session(token)
     extras: dict[str, Any] = {}
+    report = build_trip_planner_refresh_report(
+        session,
+        pr_number=args.pr_number,
+        min_workflows_source_sha=args.min_workflows_source_sha,
+        stale_head_sha=args.stale_head_sha or None,
+    )
     if args.dispatch_maint_68:
-        if not token:
+        skip_reason = should_skip_maint_68_dispatch(report)
+        if skip_reason:
+            extras["maint_68_dispatch"] = {"skipped": True, "reason": skip_reason}
+        elif not token:
             extras["maint_68_dispatch"] = {
                 "skipped": True,
                 "reason": "GITHUB_TOKEN or GH_TOKEN required for workflow_dispatch",
@@ -478,12 +503,6 @@ def main(argv: list[str] | None = None) -> int:
             extras["maint_68_dispatch"] = dispatch_maint_68_trip_planner(
                 session, scope_head_sha=args.min_workflows_source_sha
             )
-    report = build_trip_planner_refresh_report(
-        session,
-        pr_number=args.pr_number,
-        min_workflows_source_sha=args.min_workflows_source_sha,
-        stale_head_sha=args.stale_head_sha or None,
-    )
     if args.record_pr_comment:
         head_sha = report["trip_planner_sync_pr"]["sha"]
         if report.get("sync_head_record_on_pr"):
