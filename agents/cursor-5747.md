@@ -1,1 +1,1 @@
-<!-- bootstrap for cursor on issue #5747 run:47518850653-1 -->
+<!-- bootstrap for cursor invite-mode intake run:47518850653-1 -->
