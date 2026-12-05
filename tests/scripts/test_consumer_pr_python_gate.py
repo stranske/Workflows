@@ -77,6 +77,44 @@ def test_find_maint_68_trip_planner_sync_matches_source_and_job() -> None:
     assert found["sync_job_id"] == 145781016197
 
 
+def test_format_sync_head_record_comment_includes_marker() -> None:
+    body = gate.format_sync_head_record_comment(
+        head_sha="a" * 40,
+        workflows_source_sha="47a8a89659695a0281f9beca207001ec532da4ee",
+        maint_68_run_id=47554221457,
+        round_label="unit-test",
+    )
+    assert gate.SYNC_HEAD_RECORD_MARKER in body
+    assert "a" * 40 in body
+
+
+def test_gh_ci_gate_snapshot_shapes_run_list_and_gate_view() -> None:
+    session = Mock()
+    session.get.side_effect = [
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "workflow_runs": [
+                    {"name": "Gate", "conclusion": "success", "id": 1},
+                    {"name": "CI", "conclusion": "success", "id": 47554408098},
+                ]
+            },
+        ),
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "jobs": [
+                    {"name": gate.PYTHON_CI_JOB_NAME, "conclusion": "success", "id": 99},
+                ]
+            },
+        ),
+    ]
+    snap = gate.gh_ci_gate_snapshot(session, "stranske", "trip-planner", "b" * 40, limit=10)
+    assert snap["gate_run_id"] == 47554408098
+    assert snap["run_list"][0]["workflowName"] == "Gate"
+    assert snap["gate_view"]["headSha"] == "b" * 40
+
+
 def test_build_report_tasks_pass_with_refreshed_head() -> None:
     session = Mock()
     session.get.side_effect = [
@@ -124,6 +162,32 @@ def test_build_report_tasks_pass_with_refreshed_head() -> None:
                 ]
             },
         ),
+        Mock(
+            status_code=200,
+            json=lambda: [
+                {
+                    "id": 1,
+                    "body": (
+                        f"{gate.SYNC_HEAD_RECORD_MARKER} ok -->\n"
+                        "head `7e91ed5ba44f17a082f0a896b22d3c9f3be69a05`"
+                    ),
+                }
+            ],
+        ),
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "workflow_runs": [{"name": "CI", "conclusion": "success", "id": 47554408098}]
+            },
+        ),
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "jobs": [
+                    {"name": gate.PYTHON_CI_JOB_NAME, "conclusion": "success", "id": 145781304277},
+                ]
+            },
+        ),
     ]
     report = gate.build_trip_planner_refresh_report(
         session,
@@ -133,3 +197,4 @@ def test_build_report_tasks_pass_with_refreshed_head() -> None:
     assert report["head_refreshed_since_stale"] is True
     assert report["tasks"]["t1_maint_68_and_head_recorded"] is True
     assert report["tasks"]["t2_python_ci_315_success"] is True
+    assert report["tasks"]["t2_gh_commands_reflected"] is True
