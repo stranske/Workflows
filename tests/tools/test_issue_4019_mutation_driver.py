@@ -31,9 +31,7 @@ RETIRED_LIVE_SOURCE_MUTATIONS = {"08"}
 HISTORICAL_METRICS_SHA256 = "e03bd53293d5627de350405f9dcfdda966b9071c7954c59241ced4cbf12bd1df"
 # Consumer Black tuple sync (#5743) changed live llm_provider bytes; frozen rerun receipts stay
 # pinned to integration-rerun.
-HISTORICAL_LLM_PROVIDER_SHA256 = (
-    "0f8f4c2f8e19097fca8d28b6df6468ae8a8e44e514c7de68d8ee5fee16540e30"
-)
+HISTORICAL_LLM_PROVIDER_SHA256 = "0f8f4c2f8e19097fca8d28b6df6468ae8a8e44e514c7de68d8ee5fee16540e30"
 
 
 def load_driver():
