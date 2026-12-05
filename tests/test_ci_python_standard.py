@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 import yaml
-
 from scripts.sync_manifest_compiler import COPY_SYNCED_SECTIONS
+
 from tests.workflows.github_scripts.consumer_primary_runtime_black import (
     TRIP_PLANNER_BLACK_SHIPMENT_PATHS,
     primary_runtime_python_with_black,
