@@ -2,7 +2,7 @@
 
 Historical receipts are `README.md`, `summary.json`, `proof.tar.gz`, `path-lookup/`, and `replay-validation/`.
 Their input hashes describe earlier bytes and are not current acceptance.
-Historical summary input rows that differ from the tree: 13.
+Historical summary input rows that differ from the tree: 15.
 Archive-internal copies in those historical receipts still match their own summaries.
 
 Current acceptance is `acceptance-run/`, `validation-run/`, and `matched-comparison/`.
@@ -13,7 +13,7 @@ Current input bindings in those records match the files in this tree.
 ## Actual interpreter paths
 
 - Acceptance-run receipt interpreter: `/opt/anaconda3/bin/python3`
-- Matched-comparison interpreter: `/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3`
+- Matched-comparison interpreter: `/opt/anaconda3/bin/python3`
 - Validation Python: `/opt/anaconda3/bin/python3`
 - Validation Black: `/opt/anaconda3/bin/black`
 - Validation Ruff: `/opt/anaconda3/bin/ruff`

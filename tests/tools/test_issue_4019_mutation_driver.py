@@ -19,13 +19,21 @@ RERUN_RECEIPTS_PATH = (
     ROOT / "docs/evidence/issue-4019/r3/integration-rerun/mutations/mutation-receipts.json"
 )
 METRICS_READER_PATH = "scripts/aggregate_agent_metrics.py"
+LLM_PROVIDER_PATH = "tools/llm_provider.py"
 # Mutation 02 targeted the Auto-Pilot summary in the metrics reader, removed with Auto-Pilot
 # (#5379) once its artifacts had expired. The frozen receipts keep recording it; the live
 # source no longer contains its target line, so the live-source checks skip it.
 RETIRED_READER_MUTATIONS = {"02"}
+# Mutation 08 targeted inline except (TypeError, ValueError); sync black tuples hoisted it.
+RETIRED_LIVE_SOURCE_MUTATIONS = {"08"}
 # The retained reader bytes are recoverable at 0513e66b7c91; the historical
 # integration-rerun commit is unavailable. CI's shallow checkout has neither.
 HISTORICAL_METRICS_SHA256 = "e03bd53293d5627de350405f9dcfdda966b9071c7954c59241ced4cbf12bd1df"
+# Consumer Black tuple sync (#5743) changed live llm_provider bytes; frozen rerun receipts stay
+# pinned to integration-rerun.
+HISTORICAL_LLM_PROVIDER_SHA256 = (
+    "0f8f4c2f8e19097fca8d28b6df6468ae8a8e44e514c7de68d8ee5fee16540e30"
+)
 
 
 def load_driver():
@@ -412,10 +420,12 @@ def test_verified_mutation_receipts_inventory():
                     f"# revision: {expected_rev}\n"
                 ), f"{packet}: {name} revision mismatch"
             live_bytes = (ROOT / rel_path).read_bytes()
-            if mid not in RETIRED_READER_MUTATIONS:
+            if mid not in RETIRED_READER_MUTATIONS and mid not in RETIRED_LIVE_SOURCE_MUTATIONS:
                 assert live_bytes.decode("utf-8").count(old) == count
             if rel_path == METRICS_READER_PATH:
                 assert receipt["sha256_before"] == HISTORICAL_METRICS_SHA256
+            elif rel_path == LLM_PROVIDER_PATH:
+                assert receipt["sha256_before"] == HISTORICAL_LLM_PROVIDER_SHA256
             elif verify_live_digest:
                 assert hashlib.sha256(live_bytes).hexdigest() == receipt["sha256_before"]
         assert expected_04_line in transcripts["04-red.txt"]

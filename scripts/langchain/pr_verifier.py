@@ -73,7 +73,7 @@ _TypeValu_ERRORS = (TypeError, ValueError)
 _UnicjsonValu_ERRORS = (UnicodeDecodeError, json.JSONDecodeError, ValueError)
 _ValuAttrType_ERRORS = (ValueError, AttributeError, TypeError)
 _ValuType_ERRORS = (ValueError, TypeError)
-_urllTimeOSErValu_ERRORS = (urllib.error.URLError, TimeoutError, OSError, ValueError)
+_URLLTIMEOSERVALU_ERRORS = (urllib.error.URLError, TimeoutError, OSError, ValueError)
 
 
 # The shared client builder returns the ClientInfo ``provider_label`` for the
@@ -8796,7 +8796,7 @@ class CapacityBackupClient:
         except urllib.error.HTTPError as exc:
             exc.close()  # it holds the response body; an unclosed one leaks a file handle
             raise RuntimeError(f"capacity backup HTTP {exc.code}") from None
-        except _urllTimeOSErValu_ERRORS as exc:
+        except _URLLTIMEOSERVALU_ERRORS as exc:
             raise RuntimeError(f"capacity backup unavailable: {type(exc).__name__}") from None
         try:
             return SimpleNamespace(content=str(data["choices"][0]["message"]["content"] or ""))

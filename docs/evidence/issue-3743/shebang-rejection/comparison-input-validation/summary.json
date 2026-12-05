@@ -12,8 +12,8 @@
       "bytes": 27201
     },
     "docs/evidence/issue-3743/shebang-rejection/replay.py": {
-      "sha256": "9ffef61d6ac22487d914edffa6295fae9503b4e7a12def1917efb3d73e2ef773",
-      "bytes": 6406
+      "sha256": "e21442de53fbd2979a369023666c936f71f91f741ff9e03ec8c322f4b2c81a95",
+      "bytes": 6376
     },
     "docs/evidence/issue-3743/shebang-rejection/coverage.ini": {
       "sha256": "fcd1233e5a269b4729be015daf9258224d6d5fd5d59637964a9e426e1958486a",
@@ -24,44 +24,44 @@
       "bytes": 13804
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "83a72b7d7d4594ab52c93c9b7573e0fa5c7b8414587c0be43eb979900785660e",
-      "bytes": 136684
+      "sha256": "914edd26a7c0a0ef10b0dad1acc218129485e6171124c34c0994bc07455890f8",
+      "bytes": 136728
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
-      "sha256": "71cff9dc5fa4b1ccdcd27c684e2bd69c744810c4dc430ff82c7b80c09a455e1e",
-      "bytes": 1464
+      "sha256": "41a0d7dbc12cafed4736714f2ae7c360472c3b86555affa757335cf8850b783e",
+      "bytes": 1576
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate-command.json": {
-      "sha256": "91925ffa0e0e6c6b31ff1e6eb017fa922c2b8a9503aa5ab626af7d8896f7ca66",
-      "bytes": 1536
+      "sha256": "247ff9e40149008d4b08915a74b5c806ecce6d8df6472ff94c42fb8a8b4e3d2c",
+      "bytes": 1647
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml": {
-      "sha256": "49bebaaf34cc0a5e9a2be1e8ea790624073821032b127a3adc8ba47ad0d537e7",
-      "bytes": 54200
+      "sha256": "8ca5e4cb017ffc2359229d8047b0776774b87c2d30cf33da9be1cf7422f6e631",
+      "bytes": 54204
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.xml": {
-      "sha256": "e53c56c07bc34670e95f5844eb158ce08c68ad4db417b789448d066343c7f081",
-      "bytes": 55406
+      "sha256": "c67bbf2a0ba3e359934a2b6f23e7229d9b8c05b642527b9731f53287ae56eec3",
+      "bytes": 55410
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.json": {
-      "sha256": "aa5d2efcdba3d805866104218b1b1381e36eb9b75d36e2deb51de40a9f082324",
-      "bytes": 95824
+      "sha256": "5577a45c0dfe16a01aa0bc34bc6657f76501796b65ae425d8b8fefb6d5b9a710",
+      "bytes": 96070
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json": {
-      "sha256": "7db2888520488e29911aebd70bfd906fb454a4c245b6160a34775b0e0e4bbedb",
-      "bytes": 95776
+      "sha256": "f91748b14d88b9b33042e6d1aa8f3228f1910c173c30f969fc74f39164e18aad",
+      "bytes": 96027
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/comparison.json": {
-      "sha256": "0a97cc34764370657c719395a1b6fbf58c24161fdeaf2c951cb582b7d4f11dbf",
+      "sha256": "b992fa3f755b939033ce44f295e36f53cb90b91a701c247b9f53257373bd0189",
       "bytes": 122752
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "2c9dcd82e9d2b3b0148309d1e22096069322ef1e583a0d61cd38ec4be3077e2c",
-      "bytes": 46414
+      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
+      "bytes": 46531
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "2c9dcd82e9d2b3b0148309d1e22096069322ef1e583a0d61cd38ec4be3077e2c",
-      "bytes": 46414
+      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
+      "bytes": 46531
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "59eaf3cfd20f93e678daf228df5ae44202b407cbfbb13606bf75b01d976502ae",
-    "bytes": 43643,
+    "sha256": "beffc5922e568dfb9afa24d2d0ff3d288b2a49104a8cbd116fedf243b1a53653",
+    "bytes": 43698,
     "verified_manifest_members": 47,
-    "manifest_sha256": "3f038abbcdd5fd1bb173d5404076f8a9f349ce5b19f8dddecf6a92ddf4d6fb45"
+    "manifest_sha256": "f611135c8caf7c5867cde5391d04c6062de58a8240d323392647b820d321f0b9"
   },
   "commands": {
     "literal-pytest": {

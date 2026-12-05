@@ -2,9 +2,9 @@
 
 Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.
 
-Check date: 2026-12-04
-cwd: `/home/runner/work/Workflows/Workflows`
-Interpreter: `/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3` (3.14.10 (main, Oct 26 2026, 14:17:03) [GCC 15.2.0])
+Check date: 2026-12-05
+cwd: `/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer`
+Interpreter: `/opt/anaconda3/bin/python3` (3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ])
 The literal `/opt/anaconda3/bin/python3` path is not this comparison's interpreter.
 
 Selection: the twelve modules in replay-validation `baseline-command.json`,
