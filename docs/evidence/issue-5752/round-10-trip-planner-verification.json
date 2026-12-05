@@ -1,0 +1,101 @@
+{
+  "issue": "stranske/Workflows#5752",
+  "keepalive_round": "10/12",
+  "checked_at_utc": "2026-12-05T18:02:03Z",
+  "workflows_source_required": "47a8a89659695a0281f9beca207001ec532da4ee",
+  "trip_planner_sync_pr": {
+    "number": 2098,
+    "branch": "sync/workflows-candidate",
+    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+    "workflows_source_commit": "95ea93dce6a27231e1e11a0f05be8822681cf8a2",
+    "refreshed_after_fix": false,
+    "recorded_on_pr": "https://github.com/stranske/trip-planner/pull/2098#issuecomment-7442754412"
+  },
+  "t1_maint_68_dispatch": {
+    "command": "gh workflow run maint-68-sync-consumer-repos.yml -R stranske/Workflows -f repos=stranske/trip-planner -f scope_head_sha=47a8a89659695a0281f9beca207001ec532da4ee -f phase=canary -f dry_run=false",
+    "exit_code": 77,
+    "outcome": "refused_by_orchestrator_gh_guard",
+    "task_satisfied": false,
+    "maint_68_runs_after_fix_merge": [],
+    "latest_maint_68_on_workflows": {
+      "run_id": 47481630019,
+      "headSha": "95ea93dce6a27231e1e11a0f05be8822681cf8a2",
+      "createdAt": "2026-12-05T05:01:12Z",
+      "note": "Still no maint-68 run with source at or after 47a8a896 as of round 10."
+    }
+  },
+  "t2_gh_ci_on_current_head": {
+    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+    "run_list_command": "gh run list -R stranske/trip-planner --commit c6c8373785c99d26e72114472b9c6d4789ef7d62 -L 10 --json databaseId,workflowName,conclusion",
+    "run_list": [
+      {
+        "conclusion": "startup_failure",
+        "databaseId": 47481907322,
+        "workflowName": "Autofix"
+      },
+      {
+        "conclusion": "startup_failure",
+        "databaseId": 47481906468,
+        "workflowName": "Create New PR from Verification"
+      },
+      {
+        "conclusion": "startup_failure",
+        "databaseId": 47481905411,
+        "workflowName": "Health 45 Agents Guard"
+      },
+      {
+        "conclusion": "startup_failure",
+        "databaseId": 47481903431,
+        "workflowName": "Agents PR Event Hub"
+      },
+      {
+        "conclusion": "startup_failure",
+        "databaseId": 47481904266,
+        "workflowName": "Agents Verifier"
+      },
+      {
+        "conclusion": "startup_failure",
+        "databaseId": 47481902582,
+        "workflowName": "Agents Gate Followups"
+      },
+      {
+        "conclusion": "startup_failure",
+        "databaseId": 47481901616,
+        "workflowName": "PR 46 Dependency Repair Contract"
+      },
+      {
+        "conclusion": "success",
+        "databaseId": 47481900821,
+        "workflowName": "Claude Code Review (Opt-in)"
+      },
+      {
+        "conclusion": "success",
+        "databaseId": 47481901259,
+        "workflowName": "Agents PR Event Hub"
+      },
+      {
+        "conclusion": "startup_failure",
+        "databaseId": 47481900092,
+        "workflowName": "PR 46 Dependency Repair Contract"
+      }
+    ],
+    "ci_run": {
+      "databaseId": 47481794669,
+      "workflowName": "CI",
+      "conclusion": "failure"
+    },
+    "gate_run_id": 47481794669,
+    "gate_view_command": "gh run view 47481794669 -R stranske/trip-planner --json headSha,jobs",
+    "gate_view": {
+      "headSha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+      "python_ci_python_3_15": {
+        "job_name": "Python CI / python 3.15",
+        "conclusion": "failure",
+        "databaseId": 145554289979
+      }
+    },
+    "commands_executed": true,
+    "task_satisfied": false,
+    "note": "Commands re-run on stale pre-fix shipment head; T2 issue acceptance requires success after maint-68 refresh (T1)."
+  }
+}
