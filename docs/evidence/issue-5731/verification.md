@@ -126,3 +126,11 @@ The failures are **not** related to the gate_summary.py shipment itself, but rat
 **Verification performed by:** Mistral Vibe  
 **Timestamp:** 2026-12-05T06:08:00Z  
 **Issue Reference:** stranske/Workflows#5731
+
+**Local Keepalive Round 2/12 Verification:**
+- T1: Verified - Maint-68 run 47481630019, head c6c8373785c99d26e72114472b9c6d4789ef7d62, both exception tuples present in gate_summary.py
+- T2: Verified - Python CI / python 3.15 FAILURE, Black reports scripts/check_docs_drift.py and others (not gate_summary.py), local make test FAILURE
+- T3: Verified - sync-core/targets/stranske_trip_planner_2098.json and classification 321310a061f1a20fd13a92a65f2885f70d55482ac085a04874701023d95a59bb.json read
+- A1: NOT MET - Python CI / python 3.15 shows FAILURE
+- A2: NOT MET - Local make test shows FAILURE
+- A3: MET - No shipment-caused Black finding for .github/scripts/gate_summary.py
