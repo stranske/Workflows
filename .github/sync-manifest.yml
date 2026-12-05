@@ -1275,6 +1275,11 @@ docs:
     target: docs/contracts/dictionary/terms.json
     description: "Shared term dictionary for cross-producer fact-set/v1 canonical ontology keys and units"
 
+  - source: docs/contracts/interoperability-standards.md
+    source_tree: root
+    target: docs/contracts/interoperability-standards.md
+    description: "Shared interoperability rules and conformance levels for repositories that exchange data"
+
   - source: docs/contracts/mosaic-core-v1.md
     source_tree: root
     target: docs/contracts/mosaic-core-v1.md
