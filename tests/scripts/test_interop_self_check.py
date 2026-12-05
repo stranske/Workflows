@@ -178,3 +178,26 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
     )
     assert result.returncode != 0
     assert result.returncode != 2 or "timeout" in result.stderr.lower()
+
+
+def test_producer_relative_workdir_from_outside_repo_root(tmp_path: Path) -> None:
+    outer_cwd = tmp_path / "outer-cwd"
+    outer_cwd.mkdir()
+    workdir_rel = "interop-runs"
+    result = subprocess.run(
+        [
+            PYTHON,
+            str(ROOT / "scripts/interop_self_check.py"),
+            "--producer",
+            str(FIX / "producer" / "producer.json"),
+            "--workdir",
+            workdir_rel,
+        ],
+        cwd=outer_cwd,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (outer_cwd / workdir_rel / "run-1" / "facts.json").is_file()
+    assert (outer_cwd / workdir_rel / "run-2" / "facts.json").is_file()
