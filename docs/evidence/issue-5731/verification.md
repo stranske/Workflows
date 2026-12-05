@@ -1,7 +1,7 @@
 # Verification Report: Gate-Summary Shipment on Regenerated trip-planner #2098
 
 **Issue:** stranske/Workflows#5731  
-**Status:** Verification Complete  
+**Status:** Verification Complete (Rounds 2/12 and 4/12)  
 **Date:** 2026-12-05T06:08:00Z  
 
 ## Summary
@@ -124,13 +124,13 @@ The failures are **not** related to the gate_summary.py shipment itself, but rat
 ---
 
 **Verification performed by:** Mistral Vibe  
-**Timestamp:** 2026-12-05T06:08:00Z  
+**Timestamp:** 2026-12-05T06:08:00Z (Round 2/12); re-verified Round 4/12  
 **Issue Reference:** stranske/Workflows#5731
 
-**Local Keepalive Round 2/12 Verification:**
+**Local Keepalive Round 4/12 Verification:**
 - T1: Verified - Maint-68 run 47481630019, head c6c8373785c99d26e72114472b9c6d4789ef7d62, both exception tuples present in gate_summary.py
-- T2: Verified - Python CI / python 3.15 FAILURE, quoted Black paths include scripts/check_docs_drift.py and others (gate_summary.py not among quoted paths), local make test FAILURE
-- T3: Verified - sync-core/targets/stranske_trip_planner_2098.json and classification 321310a061f1a20fd13a92a65f2885f70d55482ac085a04874701023d95a59bb.json read
-- A1: NOT MET - Python CI / python 3.15 shows FAILURE
-- A2: NOT MET - Local make test shows FAILURE
+- T2: Verified - Python CI / python 3.15 FAILURE (runs 47481794669, 47481794661), quoted Black paths do not include gate_summary.py (includes scripts/check_docs_drift.py, scripts/runner_lib/core.py, and others), local make test FAILURE
+- T3: Verified - sync-core/targets/stranske_trip_planner_2098.json (head c6c8373785c99d26e72114472b9c6d4789ef7d62) and classification 321310a061f1a20fd13a92a65f2885f70d55482ac085a04874701023d95a59bb.json (shipment-caused for scripts/check_docs_drift.py, NOT gate_summary.py)
+- A1: NOT MET - Both `gh pr view 2098` and `gh run view 47481794669` identify same head c6c8373785c99d26e72114472b9c6d4789ef7d62, but Python CI / python 3.15 shows FAILURE
+- A2: NOT MET - Local make test on regenerated consumer revision shows FAILURE (SyntaxError in auth.py)
 - A3: MET - No shipment-caused Black finding for .github/scripts/gate_summary.py
