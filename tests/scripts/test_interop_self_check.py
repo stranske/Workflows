@@ -348,7 +348,7 @@ def test_subprocess_execution_uses_argv_without_shell_and_default_timeout_120(
     # Mock subprocess.run to verify it's called with argv (list) not shell, and timeout=120
     # We need to import the module to patch it correctly
     from scripts import interop_self_check as isc_module
-    
+
     mock_result = MagicMock()
     mock_result.returncode = 0
     mock_result.stdout = ""
@@ -380,22 +380,22 @@ def test_subprocess_execution_uses_argv_without_shell_and_default_timeout_120(
 
         # Verify subprocess.run was called twice (once for run-1, once for run-2)
         assert mock_run.call_count == 2
-        
+
         # Check both calls
         for call_args in mock_run.call_args_list:
             # Check that shell=False (not using shell) - it should not be in kwargs or be False
             assert call_args[1].get("shell") is False or "shell" not in call_args[1]
-            
+
             # Check that timeout is passed
             assert "timeout" in call_args[1]
             assert call_args[1]["timeout"] == 120
-            
+
             # Check that check=True
             assert call_args[1].get("check") is True
-            
+
             # Check that capture_output=True
             assert call_args[1].get("capture_output") is True
-            
+
             # Check that text=True
             assert call_args[1].get("text") is True
 
@@ -408,7 +408,11 @@ def test_producer_rejects_timeout_exceeding_120_seconds(tmp_path: Path) -> None:
                 "schema_version": "interop-producer/v1",
                 "repo": "stranske/Timeout-Exceed-Fixture",
                 "reference_run": {
-                    "command": ["bash", str(FIX / "producer" / "emit_reference_run.sh"), "{output}"],
+                    "command": [
+                        "bash",
+                        str(FIX / "producer" / "emit_reference_run.sh"),
+                        "{output}",
+                    ],
                     "timeout_seconds": 121,
                 },
             }
