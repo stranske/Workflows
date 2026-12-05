@@ -570,6 +570,7 @@ def test_invoke_claude_model_limit_routes_to_capacity_backup(
     backup_calls: list[int] = []
     monkeypatch.setattr(runner, "_resolve_claude_binary", lambda: "/usr/local/bin/claude")
     monkeypatch.setattr(runner, "_build_claude_env", lambda: {})
+
     def fake_heartbeat(_cmd, **kwargs):
         kwargs["log_file"].write_text(
             "You've reached your Claude Fable limit. Switch to another model\n",

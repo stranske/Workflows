@@ -1202,9 +1202,7 @@ print(json.dumps(offload(**request), default=str))
     return receipt
 
 
-def _materialize_git_commit_snapshot(
-    repo_path: Path, source_commit: str, snapshot: Path
-) -> None:
+def _materialize_git_commit_snapshot(repo_path: Path, source_commit: str, snapshot: Path) -> None:
     """Materialize regular blobs from an exact commit without archive export."""
     listing = subprocess.run(
         ["git", "-C", str(repo_path), "ls-tree", "-r", "-z", source_commit],
