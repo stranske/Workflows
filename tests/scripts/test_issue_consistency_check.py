@@ -54,6 +54,13 @@ def test_collect_header_issue_numbers_reads_issue_lines(tmp_path: Path) -> None:
     assert numbers == {1075}
 
 
+def test_acceptance_gate_header_does_not_claim_a_driving_issue() -> None:
+    root = Path(__file__).resolve().parents[2]
+    path = root / "scripts/runner_lib/acceptance_gate.py"
+
+    assert check_issue_consistency.collect_header_issue_numbers(path, max_lines=40) == set()
+
+
 def test_collect_header_issue_numbers_ignores_markdown_headings(tmp_path: Path) -> None:
     path = tmp_path / "sample.md"
     path.write_text("# Issue #1407\n\n<!-- Issue: 9999 -->\n", encoding="utf-8")
