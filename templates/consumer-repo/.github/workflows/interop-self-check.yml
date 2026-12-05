@@ -66,22 +66,48 @@ jobs:
           (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
           ) }}
         continue-on-error: true
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+      - if: >-
+          ${{ !cancelled() && steps.declare.outputs.declared == 'true' && (
+          github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          ) }}
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            // # best-effort: posting the status is advisory; absence does not fail the merge.
             const fs = require('fs');
+            const retryHelperPath = './.github/scripts/github-api-with-retry.js';
+            const retryHelpers = fs.existsSync(retryHelperPath)
+              ? require(retryHelperPath)
+              : {
+                  createTokenAwareRetry: async ({ github }) => ({
+                    github,
+                    withRetry: (fn) => fn(),
+                  }),
+                };
+            const { withRetry } = await retryHelpers.createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'interop-self-check',
+              capabilities: ['statuses:write'],
+            });
+
             let status;
             try {
               status = fs.readFileSync('interop-status.txt', 'utf8').trim();
             } catch (e) {
-              status = 'interop/self-check/v1 level=none next=F7';
+              core.warning('No status file produced by grading; skipping status publication');
+              return;
             }
-            await github.rest.repos.createCommitStatus({
+            await withRetry((client) => client.rest.repos.createCommitStatus({
               owner: context.repo.owner,
               repo: context.repo.repo,
               sha: context.sha,
               state: 'success',
               context: 'interop/self-check',
               description: status
-            });
+            }));

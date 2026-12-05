@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 from scripts import interop_self_check as isc
@@ -59,7 +60,8 @@ def test_missing_manifest_ref_gives_level_0_and_names_level_1_rule() -> None:
     assert result.returncode == 0, result.stderr
     assert "level: 0" in result.stdout
     assert "level 1 envelope: fail" in result.stdout
-    assert "L1 " in result.stdout or "level 1" in result.stdout
+    assert "next: L1" in result.stdout
+    assert "manifest_ref" in result.stdout
 
 
 def test_differing_second_run_fails_level_0_and_names_rule_d6() -> None:
@@ -340,6 +342,84 @@ def test_producer_rejects_existing_run1_directory(tmp_path: Path) -> None:
     assert (run1 / "sentinel.txt").read_text(encoding="utf-8") == "must not be deleted"
 
 
+def test_subprocess_execution_uses_argv_without_shell_and_default_timeout_120(
+    tmp_path: Path,
+) -> None:
+    # Mock subprocess.run to verify it's called with argv (list) not shell, and timeout=120
+    # We need to import the module to patch it correctly
+    from scripts import interop_self_check as isc_module
+    
+    mock_result = MagicMock()
+    mock_result.returncode = 0
+    mock_result.stdout = ""
+    mock_result.stderr = ""
+    mock_result.check = MagicMock()
+
+    with patch.object(isc_module.subprocess, "run", return_value=mock_result) as mock_run:
+        producer = tmp_path / "producer.json"
+        producer.write_text(
+            json.dumps(
+                {
+                    "schema_version": "interop-producer/v1",
+                    "repo": "stranske/Mock-Fixture",
+                    "reference_run": {
+                        "command": ["echo", "test", "{output}"],
+                        "timeout_seconds": 120,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        # Call _grade_producer directly
+        report, text = isc_module._grade_producer(
+            producer,
+            workdir=tmp_path / "workdir",
+            registry_path=None,
+            as_json=False,
+        )
+
+        # Verify subprocess.run was called twice (once for run-1, once for run-2)
+        assert mock_run.call_count == 2
+        
+        # Check both calls
+        for call_args in mock_run.call_args_list:
+            # Check that shell=False (not using shell) - it should not be in kwargs or be False
+            assert call_args[1].get("shell") is False or "shell" not in call_args[1]
+            
+            # Check that timeout is passed
+            assert "timeout" in call_args[1]
+            assert call_args[1]["timeout"] == 120
+            
+            # Check that check=True
+            assert call_args[1].get("check") is True
+            
+            # Check that capture_output=True
+            assert call_args[1].get("capture_output") is True
+            
+            # Check that text=True
+            assert call_args[1].get("text") is True
+
+
+def test_producer_rejects_timeout_exceeding_120_seconds(tmp_path: Path) -> None:
+    producer = tmp_path / "producer.json"
+    producer.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-producer/v1",
+                "repo": "stranske/Timeout-Exceed-Fixture",
+                "reference_run": {
+                    "command": ["bash", str(FIX / "producer" / "emit_reference_run.sh"), "{output}"],
+                    "timeout_seconds": 121,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _run("--producer", str(producer))
+    assert result.returncode == 2
+    assert "timeout_seconds must be 1..120" in result.stderr
+
+
 def test_producer_rejects_existing_run2_directory(tmp_path: Path) -> None:
     workdir = tmp_path / "workdir"
     workdir.mkdir()
@@ -374,6 +454,20 @@ def test_producer_rejects_existing_run2_directory(tmp_path: Path) -> None:
     assert "already exists" in result.stderr
     assert (run2 / "sentinel.txt").exists()
     assert (run2 / "sentinel.txt").read_text(encoding="utf-8") == "must not be deleted"
+
+
+def test_repository_relative_expected_pages_path_reaches_level_2(tmp_path: Path) -> None:
+    # Test that repository-relative expected_pages path works
+    # producer.json has expected_pages pointing to a repo-relative path
+    result = _run(
+        "--producer",
+        str(FIX / "repo_relative" / "producer.json"),
+        "--workdir",
+        str(tmp_path / "workdir"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "level: 2" in result.stdout
+    assert "next: none" in result.stdout
 
 
 def test_status_file_writes_and_round_trips_from_cli(tmp_path: Path) -> None:

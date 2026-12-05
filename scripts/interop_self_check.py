@@ -508,8 +508,20 @@ def _grade_producer(
     timeout_seconds = int(reference.get("timeout_seconds", MAX_TIMEOUT_SECONDS))
     expected_rel = producer.get("expected_pages")
     expected_pages_path = Path(expected_rel) if isinstance(expected_rel, str) else None
-    if expected_pages_path is not None and not expected_pages_path.is_absolute():
-        expected_pages_path = (producer_path.parent / expected_pages_path).resolve()
+    if expected_pages_path is not None:
+        if expected_pages_path.is_absolute():
+            expected_pages_path = expected_pages_path.resolve()
+        else:
+            # Try repository-relative first (from ROOT), then config-relative fallback
+            candidate_repo_relative = (ROOT / expected_pages_path).resolve()
+            candidate_config_relative = (producer_path.parent / expected_pages_path).resolve()
+            if candidate_repo_relative.is_file():
+                expected_pages_path = candidate_repo_relative
+            elif candidate_config_relative.is_file():
+                expected_pages_path = candidate_config_relative
+            else:
+                # Neither exists; use config-relative as fallback for established fixture layout
+                expected_pages_path = candidate_config_relative
 
     temp_ctx: tempfile.TemporaryDirectory[str] | None = None
     base = workdir

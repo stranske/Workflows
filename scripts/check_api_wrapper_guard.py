@@ -37,8 +37,7 @@ SKIP_FILES = {
     ROOT / ".github" / "workflows" / "health-claude-cli-auth-debug.yml",
     ROOT / "archives" / "diagnostics" / "health-keepalive-auth-diagnostic.yml",
     ROOT / "archives" / "diagnostics" / "health-claude-cli-auth-debug.yml",
-    # Consumer template workflow with best-effort API usage (absence does not fail the merge)
-    ROOT / "templates" / "consumer-repo" / ".github" / "workflows" / "interop-self-check.yml",
+
 }
 
 DIRECT_PATTERNS = [
