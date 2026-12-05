@@ -64,8 +64,11 @@
       "additionalProperties": true
     },
     "value": {
-      "type": "number",
-      "description": "Typed numeric value expressed in the dictionary term's canonical unit."
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Typed numeric value in the dictionary term's canonical unit, or JSON null when the fact is missing per interoperability rule A13 (qualified by status)."
     },
     "unit": {
       "type": "string",
@@ -73,8 +76,11 @@
       "description": "Canonical unit label matching the term dictionary entry (e.g. ratio_per_year)."
     },
     "as_reported_value": {
-      "type": "number",
-      "description": "Numeric value in the unit as reported in the source document (e.g. 1.75 for 1.75%)."
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Numeric value in the unit as reported in the source document (e.g. 1.75 for 1.75%), or null when value is null."
     },
     "as_reported_unit": {
       "type": "string",
