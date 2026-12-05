@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
 
 CONSUMER_BLACK_PYPROJECT = """\
 [project]
@@ -89,16 +87,15 @@ def run_consumer_black_check(workspace: Path, python: Path) -> subprocess.Comple
 
 def write_consumer_black_workspace(
     tmp_path: Path,
-    relative_paths: tuple[str, ...],
+    sources: Mapping[str, Path],
     *,
     mutate: Callable[[Path, str], str] | None = None,
 ) -> Path:
     workspace = tmp_path / "consumer"
     workspace.mkdir()
     (workspace / "pyproject.toml").write_text(CONSUMER_BLACK_PYPROJECT, encoding="utf-8")
-    for relative in relative_paths:
-        source = REPO_ROOT / relative
-        destination = workspace / relative
+    for target, source in sources.items():
+        destination = workspace / target
         destination.parent.mkdir(parents=True, exist_ok=True)
         text = source.read_text(encoding="utf-8")
         if mutate is not None:
