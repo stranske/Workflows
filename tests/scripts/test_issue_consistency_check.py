@@ -54,6 +54,74 @@ def test_collect_header_issue_numbers_reads_issue_lines(tmp_path: Path) -> None:
     assert numbers == {1075}
 
 
+@pytest.mark.parametrize(
+    "pr_title",
+    [
+        "Fix Black compatibility for 22 shipped Python files (#5745)",
+        "Fix Black compatibility for 22 shipped Python files",
+    ],
+    ids=["title-with-issue", "issue-from-head"],
+)
+@pytest.mark.parametrize("stale_header", [False, True], ids=["current-header", "stale-header"])
+def test_issue_consistency_checks_acceptance_gate_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pr_title: str, stale_header: bool
+) -> None:
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.name=Regression Test",
+                "-c",
+                "user.email=test@example.invalid",
+                *args,
+            ],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
+
+    root = Path(__file__).resolve().parents[2]
+    relative_path = Path("scripts/runner_lib/acceptance_gate.py")
+    git("init", "-b", "main")
+    git("commit", "--allow-empty", "--no-gpg-sign", "-m", "Initial commit")
+    base = git("rev-parse", "HEAD")
+    path = tmp_path / relative_path
+    path.parent.mkdir(parents=True)
+    source = (root / relative_path).read_text(encoding="utf-8")
+    if stale_header:
+        source = "# not a gate (#4260): an issue must name the runnable command.\n" + source
+    path.write_text(source, encoding="utf-8")
+    git("add", str(relative_path))
+    git("commit", "--no-gpg-sign", "-m", "Update acceptance gate")
+
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(root / "scripts/check_issue_consistency.py"),
+            "--base-sha",
+            base,
+            "--pr-title",
+            pr_title,
+            "--head-ref",
+            "orch/issue-5745",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    if stale_header:
+        assert result.returncode == 1
+        assert "File headers reference issue numbers that do not match PR title" in result.stderr
+        assert relative_path.as_posix() in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "Issue consistency check passed for #5745." in result.stdout
+        assert "Checked 1 commit message(s) and 1 file(s)." in result.stdout
+
+
 def test_collect_header_issue_numbers_ignores_markdown_headings(tmp_path: Path) -> None:
     path = tmp_path / "sample.md"
     path.write_text("# Issue #1407\n\n<!-- Issue: 9999 -->\n", encoding="utf-8")
