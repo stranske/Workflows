@@ -70,7 +70,8 @@ jobs:
           )
         id: status-api
         continue-on-error: true
-        uses: ./.github/actions/setup-api-client
+        # Pinned actionlint lacks $/ support. Checkout binds the local action to github.sha.
+        uses: ./.github/actions/setup-api-client # zizmor: ignore[self-repository]
         with:
           github_token: ${{ github.token }}
           skip_deps: 'true'
