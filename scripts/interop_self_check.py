@@ -603,10 +603,16 @@ def main(argv: list[str] | None = None) -> int:
                 expected_pages_path=args.expected_pages,
             )
         if args.status_file is not None:
-            # Level 2 diagnostics that lack a named rule still need a stable token.
             rule_token = report.next_rule.split()[0]
-            token = rule_token if report.overall != "1" or rule_token == "A1" else "A12"
-            status_line = format_status(overall=report.overall, next_token=token)
+            if report.overall == "1" and rule_token not in {"A1", "A12"}:
+                # Use stable tokens for prerequisites and other unnumbered diagnostics.
+                if report.next_rule.startswith("expected-pages entry not found"):
+                    rule_token = "expected-fact"
+                elif "expected-pages" in report.next_rule:
+                    rule_token = "expected-pages"
+                else:
+                    rule_token = "profiles"
+            status_line = format_status(overall=report.overall, next_token=rule_token)
             args.status_file.write_text(status_line + "\n", encoding="utf-8")
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)

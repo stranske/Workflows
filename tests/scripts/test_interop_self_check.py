@@ -249,6 +249,28 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
     assert "timed out after 120s" in capsys.readouterr().out
 
 
+def test_missing_producer_executable_is_reported_as_level_zero_failure(tmp_path: Path) -> None:
+    producer = tmp_path / "producer.json"
+    producer.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-producer/v1",
+                "repo": "stranske/Interop-Fixture",
+                "reference_run": {"command": [str(tmp_path / "missing-emitter"), "{output}"]},
+            }
+        )
+    )
+    status_file = tmp_path / "status.txt"
+    result = _run("--producer", str(producer), "--status-file", str(status_file), "--json")
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "none"
+    assert report["levels"][0]["status"] == "fail"
+    assert "reference command could not start" in report["levels"][0]["reason"]
+    assert report["next"].startswith("F1 ")
+    assert isc.parse_status(status_file.read_text()) == {"level": "none", "next": "F1"}
+
+
 @pytest.mark.parametrize("occupied", ["run-1", "run-2"])
 def test_producer_preserves_occupied_output_without_invocation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, occupied: str
@@ -283,8 +305,8 @@ def test_expected_pages_split_across_two_tracked_variables_artifacts_passes_leve
     ("scenario", "level", "token", "diagnostic"),
     [
         ("determinism-and-envelope", "none", "D6", "content hash mismatch"),
-        ("missing-expected-pages", "1", "A12", "expected-pages file not provided"),
-        ("unmatched-fact", "1", "A12", "expected-pages entry not found"),
+        ("missing-expected-pages", "1", "expected-pages", "expected-pages file not provided"),
+        ("unmatched-fact", "1", "expected-fact", "expected-pages entry not found"),
     ],
 )
 def test_status_file_records_first_failing_rule(
