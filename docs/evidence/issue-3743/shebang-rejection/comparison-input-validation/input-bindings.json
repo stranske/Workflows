@@ -20,31 +20,31 @@
     "bytes": 13804
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-    "sha256": "d1449a6be80bb7708f4c98510826b2c8589eae116752c59acb8f5553464369b2",
-    "bytes": 136686
+    "sha256": "49654de447e0b934d2d716282a2d54889d781691088fa9d4030a5d95e8da53dc",
+    "bytes": 136728
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
-    "sha256": "2969c61d1164009c7f659cce6fdda8e49c0dbd8db97290afcaa8177a6dfcd182",
-    "bytes": 1465
+    "sha256": "41a0d7dbc12cafed4736714f2ae7c360472c3b86555affa757335cf8850b783e",
+    "bytes": 1576
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate-command.json": {
-    "sha256": "2c635f7e77439ac1dd74c12a7deb163c5feafb8507b7525019a538909c1e6073",
-    "bytes": 1537
+    "sha256": "247ff9e40149008d4b08915a74b5c806ecce6d8df6472ff94c42fb8a8b4e3d2c",
+    "bytes": 1647
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml": {
-    "sha256": "e42d801777d9db0090ccf268b54f6b7593d9f8b7c2fe726b5a62d2c87a4cc2a3",
-    "bytes": 54200
+    "sha256": "8ca5e4cb017ffc2359229d8047b0776774b87c2d30cf33da9be1cf7422f6e631",
+    "bytes": 54204
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.xml": {
-    "sha256": "1ccda9d93b811f7b69ba74bc18adb329e0c5c194d282ca2f3686faf47bc831cb",
-    "bytes": 55406
+    "sha256": "c67bbf2a0ba3e359934a2b6f23e7229d9b8c05b642527b9731f53287ae56eec3",
+    "bytes": 55410
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.json": {
-    "sha256": "6727c15f02a8fdeb4b4e3206487aec9b5398a7f8211af8b14899cc00b3690f5d",
+    "sha256": "5577a45c0dfe16a01aa0bc34bc6657f76501796b65ae425d8b8fefb6d5b9a710",
     "bytes": 96070
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json": {
-    "sha256": "3b85a656f1d1d2b8377b145211d092066aeb5cf799c44a8cb800a8c5c2802521",
+    "sha256": "f91748b14d88b9b33042e6d1aa8f3228f1910c173c30f969fc74f39164e18aad",
     "bytes": 96027
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/comparison.json": {

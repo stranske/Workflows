@@ -1,20 +1,20 @@
 {
   "role": "Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.",
   "check_date": "2026-12-05",
-  "cwd": "/home/runner/work/Workflows/Workflows",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer",
   "interpreter": {
-    "path": "/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3",
-    "version": "3.14.10 (main, Oct 26 2026, 14:17:03) [GCC 15.2.0]",
-    "literal_anaconda_available": false
+    "path": "/opt/anaconda3/bin/python3",
+    "version": "3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ]",
+    "literal_anaconda_available": true
   },
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 129.074
+      "duration_seconds": 51.733
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 129.077
+      "duration_seconds": 49.53
     }
   },
   "comparison": {
@@ -3807,9 +3807,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "e1d485ab5c09c1b0f86e877bb534296a93e6848ca1dfa0ab4f39e8190e7f6e4c",
-    "bytes": 43595,
+    "sha256": "b2e23f8a839779f558e2c878a6fabff6408c530d6b5f12773b2b540b84870f4c",
+    "bytes": 43915,
     "verified_manifest_members": 19,
-    "manifest_sha256": "3f8924fd55313871fb500b6af99011d205669c29ab13bb395170220410052601"
+    "manifest_sha256": "b99f6cc8b3ae47cd97faac3ef6dd4002bbbac84390dcdbb822be57872c61b499"
   }
 }
