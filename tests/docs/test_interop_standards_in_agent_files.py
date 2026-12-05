@@ -30,17 +30,17 @@ def test_standards_document_is_synced_and_has_all_parts() -> None:
 
 
 def test_agent_files_point_to_standards_and_self_check() -> None:
-    sources_by_target = {
-        entry.target: ROOT / entry.resolved_source
-        for entry in compile_manifest(MANIFEST).all_entries()
-    }
+    entries_by_target = {entry.target: entry for entry in compile_manifest(MANIFEST).all_entries()}
     for path, heading in (
         ("AGENTS.md", "Interoperability"),
         ("CLAUDE.md", "Interoperability"),
         (".github/copilot-instructions.md", "Repository-Specific Notes"),
     ):
         source = TEMPLATE / path
-        assert sources_by_target.get(path) == source, f"{path} must sync from {source}"
+        entry = entries_by_target.get(path)
+        assert entry is not None, f"{path} must have a manifest entry"
+        assert ROOT / entry.resolved_source == source, f"{path} must sync from {source}"
+        assert entry.sync_mode != "create_only", f"{path} must update existing consumer copies"
         text = source.read_text(encoding="utf-8")
         _, marker, after_heading = text.partition(f"\n## {heading}\n")
         assert marker, f"{path} must have the {heading} section"
