@@ -68,6 +68,13 @@ jobs:
           github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
           )
+        id: status-api
+        continue-on-error: true
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+          skip_deps: 'true'
+      - if: steps.status-api.outcome == 'success'
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
