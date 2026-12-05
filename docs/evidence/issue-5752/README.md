@@ -18,10 +18,13 @@ Dispatched coding agents cannot start this production workflow (gh guard); sync-
 
 **Keepalive round 4/12 (2026-12-05):** No new maint-68 at or after `47a8a896`; T1 dispatch **77** (gh guard). PR [#2098](https://github.com/stranske/trip-planner/pull/2098) head still `c6c8373785c99d26e72114472b9c6d4789ef7d62` (Workflows source `95ea93d`). T2 re-run → **Python CI / python 3.15** **failure** on [47481794669](https://github.com/stranske/trip-planner/actions/runs/47481794669). T3 re-run → pytest exit **1**, `make test` exit **2** (same Black gate failure).
 
+**Keepalive round 5/12 (2026-12-05):** Still no maint-68 at or after `47a8a896` (latest canary run [47481630019](https://github.com/stranske/Workflows/actions/runs/47481630019) at source `95ea93d`). T1 dispatch **77** (gh guard). PR [#2098](https://github.com/stranske/trip-planner/pull/2098) head unchanged `c6c8373785c99d26e72114472b9c6d4789ef7d62`. T2 re-run → **Python CI / python 3.15** **failure** on [47481794669](https://github.com/stranske/trip-planner/actions/runs/47481794669). T3 re-run → pytest exit **1**, `make test` exit **1** (36 files would be reformatted).
+
 ## Artifacts
 
 - `consumer-refresh-verification.json` — structured check recorded 2026-12-05
 - `round-2-trip-planner-verification.json` — closer round 2 command outputs
 - `round-3-trip-planner-verification.json` — closer round 3 command outputs
 - `round-4-trip-planner-verification.json` — closer round 4 command outputs
+- `round-5-trip-planner-verification.json` — closer round 5 command outputs
 - `trip-planner-pr-2098.json` — `gh pr view 2098` snapshot
