@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import yaml
 from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -12,13 +11,14 @@ SELF_CHECK_COMMAND = f"python {SELF_CHECK} --producer interop/producer.json"
 
 
 def test_standards_document_is_synced_and_has_all_parts() -> None:
-    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
-    entries = [entry for entry in manifest["docs"] if entry.get("target") == STANDARDS]
-    assert len(entries) == 1
-    assert entries[0]["source"] == STANDARDS
-    assert entries[0]["source_tree"] == "root"
+    docs = compile_manifest(MANIFEST).section("docs")
+    entries = [entry for entry in docs if entry.target == STANDARDS]
+    assert len(entries) == 1, f"{STANDARDS} must have one docs manifest entry"
+    (entry,) = entries
+    assert entry.resolved_source == STANDARDS
+    assert not (entry.include_repos or entry.skip_repos), f"{STANDARDS} must sync to all consumers"
 
-    text = (ROOT / STANDARDS).read_text(encoding="utf-8")
+    text = (ROOT / entry.resolved_source).read_text(encoding="utf-8")
     for part in "ABCDEFGHI":
         assert f"## Part {part} " in text
     _, heading, after_heading = text.partition("| Level | Name | What is true | Measured by |\n")
@@ -51,5 +51,10 @@ def test_agent_files_point_to_standards_and_self_check() -> None:
 
 def test_pointer_command_names_a_synced_script() -> None:
     scripts = compile_manifest(MANIFEST).section("scripts")
-    sources_by_target = {entry.target: entry.resolved_source for entry in scripts}
-    assert sources_by_target.get(SELF_CHECK) == SELF_CHECK
+    self_check = next((entry for entry in scripts if entry.target == SELF_CHECK), None)
+    assert self_check is not None, f"{SELF_CHECK} must have a scripts manifest entry"
+    assert self_check.resolved_source == SELF_CHECK
+    assert not self_check.is_directory
+    assert not (
+        self_check.include_repos or self_check.skip_repos
+    ), f"{SELF_CHECK} must sync to all consumers"
