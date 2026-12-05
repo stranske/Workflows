@@ -142,20 +142,20 @@ def main_state(repo: str, *, main_only: bool = False) -> tuple[str, str]:
         if main_only
         else "defaultBranchRef"
     )
-    query = """
-query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) {
-    %s {
-      target {
-        ... on Commit {
+    query = f"""
+query($owner: String!, $name: String!) {{
+  repository(owner: $owner, name: $name) {{
+    {branch_field} {{
+      target {{
+        ... on Commit {{
           oid
-          statusCheckRollup { state }
-        }
-      }
-    }
-  }
-}
-""" % branch_field
+          statusCheckRollup {{ state }}
+        }}
+      }}
+    }}
+  }}
+}}
+"""
     try:
         status, body = _github_response(
             "POST",
@@ -470,9 +470,7 @@ def format_text(report: dict[str, Any]) -> str:
         repo = row["repo"]
         if row["kind"] == "graded":
             date = row["updated_at"][:10]
-            lines.append(
-                f"{repo}  level {row['level']}  next {row['next']}  checked {date}"
-            )
+            lines.append(f"{repo}  level {row['level']}  next {row['next']}  checked {date}")
         elif row["kind"] == "not_graded":
             lines.append(f"{repo}  not graded: {row['reason']}")
         else:
