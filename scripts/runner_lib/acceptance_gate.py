@@ -19,7 +19,7 @@ from pathlib import Path
 # `node --test` is how Workflows' own JS suites are named (10 of 25 gate commands in the source
 # issues of keepalive PRs merged 10-28..11-11), and `python3 -m pytest` 8 more; both were
 # silently dropped, so those rounds printed "0/0" and checked nothing. A bare node id is still
-# not a gate (#4260): an issue must name the runnable command.
+# not a gate (#4260). The acceptance criteria must name the runnable command.
 PYTEST_PREFIXES = ("pytest", "python -m pytest", "python3 -m pytest")
 COMMAND_PREFIX = re.compile(
     r"^(?:pytest|python3? -m pytest|node --test|npm test|npm run|ruff|mypy|make)(?:\s|$)"
