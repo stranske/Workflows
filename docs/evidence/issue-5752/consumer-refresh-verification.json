@@ -1,40 +1,53 @@
 {
   "issue": "stranske/Workflows#5752",
-  "checked_at_utc": "2026-12-05T18:31:10Z",
-  "keepalive_round": "12/12",
+  "checked_at_utc": "2026-12-05T22:19:00Z",
   "workflows_fix_commit": "47a8a89659695a0281f9beca207001ec532da4ee",
   "workflows_fix_pr": 5744,
+  "maint_68_refresh": {
+    "run_id": 47554221457,
+    "url": "https://github.com/stranske/Workflows/actions/runs/47554221457",
+    "scope_head_sha": "47a8a89659695a0281f9beca207001ec532da4ee",
+    "conclusion": "success",
+    "created_at_utc": "2026-12-05T18:31:30Z",
+    "display_title": "Maint 68 canary auto — source=47a8a896 — candidates=stranske/trip-planner"
+  },
   "trip_planner_sync_pr": {
     "number": 2098,
     "url": "https://github.com/stranske/trip-planner/pull/2098",
-    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
-    "source_commit": "95ea93dce6a27231e1e11a0f05be8822681cf8a2",
-    "includes_workflows_fix": false
+    "branch": "sync/workflows-candidate",
+    "head_sha": "7e91ed5ba44f17a082f0a896b22d3c9f3be69a05",
+    "source_commit": "47a8a89659695a0281f9beca207001ec532da4ee",
+    "includes_workflows_fix": true
   },
   "trip_planner_python_ci": {
-    "run_id": 47481794669,
-    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
-    "job_python_3_15_conclusion": "failure"
+    "run_id": 47554408098,
+    "url": "https://github.com/stranske/trip-planner/actions/runs/47554408098",
+    "head_sha": "7e91ed5ba44f17a082f0a896b22d3c9f3be69a05",
+    "job_python_3_15_conclusion": "success"
   },
-  "maint_68_dispatch": {
-    "status": "refused_closer_round_12",
-    "attempt_exit_code": 77,
-    "workflows_fix_merged_at_utc": "2026-12-05T12:16:25Z",
-    "last_canary_before_fix": {
-      "run_id": 47481630019,
-      "source": "95ea93dce6a27231e1e11a0f05be8822681cf8a2",
-      "createdAt": "2026-12-05T05:01:12Z"
+  "local_python_3_15_2_checkout": {
+    "head_sha": "7e91ed5ba44f17a082f0a896b22d3c9f3be69a05",
+    "pytest_black_gate": {
+      "command": "python -m pytest -q tests/test_ci_python_standard.py::test_black_format_matches_pre_commit_gate",
+      "exit_code": 0
     },
-    "reason": "orchestrator gh guard refuses maint-68-sync-consumer-repos.yml from dispatched agents; sync-core or 2026-12-06T05:01Z UTC canary must refresh stranske/trip-planner at scope_head_sha 47a8a89659695a0281f9beca207001ec532da4ee (unchanged through final keepalive round 12/12)",
-    "trip_planner_pr_head_recorded_at": "https://github.com/stranske/trip-planner/pull/2098#issuecomment-7443199061",
-    "recommended_inputs": {
-      "repos": "stranske/trip-planner",
-      "phase": "canary",
-      "scope_head_sha": "47a8a89659695a0281f9beca207001ec532da4ee"
+    "make_test": {
+      "command": "PATH=\".venv/bin:$PATH\" make test",
+      "exit_code": 2,
+      "failed_test": "tests/scripts/test_issue_2105_fetch_pr_context_deps.py::test_setup_api_client_install_step_adds_minimatch_when_octokit_cached",
+      "setup_failure": "npm install --no-save --ignore-scripts lru-cache@10.4.3 returned exit status 1"
     }
   },
   "workflows_regression": {
     "test": "tests/test_ci_python_standard.py::test_black_format_matches_pre_commit_gate",
-    "result": "pass on branch head (same as workflows_fix_commit)"
-  }
+    "result": "pass on Workflows branch head"
+  },
+  "historical_stale_head_before_refresh": {
+    "head_sha": "c6c8373785c99d26e72114472b9c6d4789ef7d62",
+    "workflows_source_commit": "95ea93dce6a27231e1e11a0f05be8822681cf8a2",
+    "trip_planner_python_ci_run_id": 47481794669,
+    "job_python_3_15_conclusion": "failure",
+    "note": "Pre-#5744 shipment; keepalive rounds 2–12 re-ran gh commands on this head before maint-68 run 47554221457 refreshed PR #2098."
+  },
+  "follow_up": "make test exit 2 on sealed head (npm lru-cache@10.4.3 install during Octokit setup); issue #5752 remains open for that acceptance item."
 }
