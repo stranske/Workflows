@@ -35,3 +35,9 @@ Sync-core round `20261205T130039Z` still evaluated the original #2098 head. It r
 ### December 5 sync-core readback at 13:29 UTC
 
 Completed sync-core round `20261205T132906Z` recorded a shipment-caused Python 3.15 finding on the original head and reported a handoff to [Workflows #5714](https://github.com/stranske/Workflows/issues/5714), which is closed and names `.github/scripts/gate_summary.py` in its title. The target record still had `verification_pending=true` and Maint 71 reported `refresh_reason=None`. The PR head and both failing jobs still matched the original SHA. The first Maint 68 run after the source fix and the subsequent sync-core classification of the replacement head are still needed.
+
+### December 5 check of the #5714 handoff
+
+The historical [Maint 68 source](https://github.com/stranske/Workflows/commit/95ea93dce6a27231e1e11a0f05be8822681cf8a2), landed Workflows source `47a8a89659695a0281f9beca207001ec532da4ee`, and trip-planner PR head `c6c8373785c99d26e72114472b9c6d4789ef7d62` all contain blob `a7f76eed2644a9bca577229f3394b5168ada1b1c` for `.github/scripts/gate_summary.py`. That blob includes [the #5714 fix](https://github.com/stranske/Workflows/pull/5715). Black 26.10.1 on CPython 3.15.2 left the byte-identical file unchanged with the trip-planner configuration. Neither recorded Python 3.15 job lists this file among the Black failures. The closed #5714 handoff therefore does not establish a fresh formatter defect in this file.
+
+The December 5 13:44 UTC readback still showed zero post-fix Maint 68 runs and the original head with two failed Python 3.15 jobs. The dispatched-agent guard reserves Maint 68 for its production schedule and sync-core. The next scheduled run is December 6 at 05:00 UTC. Resume when Maint 68 publishes a corrected #2098 head and collect its matching CI job, focused `make test` result with the selected interpreter version, and first completed sync-core classification.
