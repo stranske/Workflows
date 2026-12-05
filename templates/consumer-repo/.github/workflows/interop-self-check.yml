@@ -64,17 +64,31 @@ jobs:
           github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
           )
+        id: status-api
+        continue-on-error: true
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+          skip_deps: 'true'
+      - if: steps.status-api.outcome == 'success'
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const fs = require('fs');
             const status = fs.readFileSync('interop-status.txt', 'utf8').trim();
-            await github.rest.repos.createCommitStatus({
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              // Use the job's statuses: write token for this report-only status.
+              env: {},
+            });
+            await withRetry((client) => client.rest.repos.createCommitStatus({
               owner: context.repo.owner,
               repo: context.repo.repo,
               sha: context.sha,
               state: 'success',
               context: 'interop/self-check',
               description: status
-            });
+            }));
