@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import UTC, datetime
 from typing import Any
@@ -16,6 +17,7 @@ GITHUB_API = "https://api.github.com"
 MAINTAINER_68_WORKFLOW = "maint-68-sync-consumer-repos.yml"
 PYTHON_CI_JOB_NAME = "Python CI / python 3.15"
 SYNC_HEAD_RECORD_MARKER = "<!-- issue-5752/sync-head-record"
+SYNC_PR_BODY_MARKER = "workflows-consumer-sync:v1"
 USER_AGENT = "workflows-consumer-sync-pr-gate"
 
 
@@ -50,6 +52,33 @@ def _post_json(session: requests.Session, url: str, payload: dict[str, Any]) -> 
     return response.status_code, body
 
 
+def parse_consumer_sync_pr_metadata(body: str) -> dict[str, Any] | None:
+    match = re.search(
+        rf"<!--\s*{re.escape(SYNC_PR_BODY_MARKER)}\s+(\{{.*?\}})\s*-->",
+        body,
+        flags=re.DOTALL,
+    )
+    if not match:
+        return None
+    try:
+        payload = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def source_commit_meets_minimum(source_commit: str, min_source_sha: str) -> bool:
+    if source_commit == min_source_sha:
+        return True
+    # Maint 68 stamps the exact scope head on consumer PRs; accept a shared prefix when
+    # comparing against abbreviated display-title references, not PR metadata.
+    return (
+        len(source_commit) >= 12
+        and len(min_source_sha) >= 12
+        and source_commit[:12] == min_source_sha[:12]
+    )
+
+
 def pull_request_head(
     session: requests.Session, owner: str, repo: str, pr_number: int
 ) -> dict[str, Any]:
@@ -57,12 +86,17 @@ def pull_request_head(
     head = payload.get("head") if isinstance(payload, dict) else None
     if not isinstance(head, dict) or not isinstance(head.get("sha"), str):
         raise ValueError(f"pull request {pr_number} has no head.sha")
-    return {
+    body = str(payload.get("body") or "") if isinstance(payload, dict) else ""
+    sync_meta = parse_consumer_sync_pr_metadata(body)
+    result: dict[str, Any] = {
         "sha": head["sha"],
         "ref": head.get("ref"),
         "repo_full_name": f"{owner}/{repo}",
         "pr_number": pr_number,
     }
+    if sync_meta is not None:
+        result["consumer_sync_metadata"] = sync_meta
+    return result
 
 
 def list_runs_for_commit(
@@ -110,7 +144,12 @@ def python_ci_315_job(
 
 
 def resolve_github_token(cli_token: str | None) -> str | None:
-    for candidate in (cli_token, os.environ.get("GH_TOKEN"), os.environ.get("GITHUB_TOKEN")):
+    for candidate in (
+        cli_token,
+        os.environ.get("GH_TOKEN"),
+        os.environ.get("GITHUB_TOKEN"),
+        os.environ.get("WORKFLOWS_TOKEN"),
+    ):
         if candidate:
             return candidate
     return None
@@ -177,6 +216,40 @@ def format_sync_head_record_comment(
 | Workflows source commit | `{workflows_source_sha}` |
 | {maint_line} |
 """
+
+
+def find_pr_body_sync_head_record(
+    head: dict[str, Any],
+    *,
+    head_sha: str,
+    min_source_sha: str,
+    expected_branch: str = "sync/workflows-candidate",
+) -> dict[str, Any] | None:
+    """Maint 68 rewrites the consumer PR body; headSha is the PR head ref."""
+    meta = head.get("consumer_sync_metadata")
+    if not isinstance(meta, dict):
+        return None
+    source_commit = str(meta.get("source_commit") or meta.get("source_sha") or "")
+    sync_branch = str(meta.get("sync_branch") or "")
+    if sync_branch != expected_branch:
+        return None
+    if head.get("sha") != head_sha:
+        return None
+    if not source_commit_meets_minimum(source_commit, min_source_sha):
+        return None
+    run_id = meta.get("run_id")
+    parsed_run_id: int | None = (
+        int(run_id) if isinstance(run_id, str) and run_id.isdigit() else None
+    )
+    if parsed_run_id is None and isinstance(run_id, int):
+        parsed_run_id = run_id
+    return {
+        "kind": "pr_body_consumer_sync_metadata",
+        "head_sha": head_sha,
+        "source_commit": source_commit,
+        "sync_branch": sync_branch,
+        "maint_68_run_id": parsed_run_id,
+    }
 
 
 def find_sync_head_record(
@@ -327,7 +400,13 @@ def build_trip_planner_refresh_report(
         min_source_sha=min_workflows_source_sha,
     )
     refreshed = stale_head_sha is not None and head["sha"] != stale_head_sha
-    head_record = find_sync_head_record(session, "stranske", "trip-planner", pr_number, head["sha"])
+    head_record_comment = find_sync_head_record(
+        session, "stranske", "trip-planner", pr_number, head["sha"]
+    )
+    head_record_body = find_pr_body_sync_head_record(
+        head, head_sha=head["sha"], min_source_sha=min_workflows_source_sha
+    )
+    head_record = head_record_comment or head_record_body
     gh_ci = gh_ci_gate_snapshot(session, "stranske", "trip-planner", head["sha"])
     return {
         "trip_planner_sync_pr": head,
@@ -335,6 +414,8 @@ def build_trip_planner_refresh_report(
         "head_refreshed_since_stale": refreshed if stale_head_sha else None,
         "maint_68_trip_planner_sync": maint_68,
         "sync_head_record_on_pr": head_record,
+        "sync_head_record_comment": head_record_comment,
+        "sync_head_record_pr_body": head_record_body,
         "gh_ci_gate_snapshot": gh_ci,
         "ci_run_id": ci_run_id,
         "python_ci_python_3_15": python_job,

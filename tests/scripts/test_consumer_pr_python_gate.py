@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import Mock
 
 from scripts.consumer_sync import consumer_pr_python_gate as gate
@@ -77,6 +78,38 @@ def test_find_maint_68_trip_planner_sync_matches_source_and_job() -> None:
     assert found["sync_job_id"] == 145781016197
 
 
+def test_parse_consumer_sync_pr_metadata_from_pr_body() -> None:
+    payload = {
+        "source_commit": "47a8a89659695a0281f9beca207001ec532da4ee",
+        "sync_branch": "sync/workflows-candidate",
+        "run_id": "47554221457",
+    }
+    body = f"<!-- workflows-consumer-sync:v1 {json.dumps(payload)} -->\n"
+    meta = gate.parse_consumer_sync_pr_metadata(body)
+    assert meta is not None
+    assert meta["source_commit"] == "47a8a89659695a0281f9beca207001ec532da4ee"
+
+
+def test_find_pr_body_sync_head_record_accepts_maint_68_metadata() -> None:
+    head_sha = "7e91ed5ba44f17a082f0a896b22d3c9f3be69a05"
+    head = {
+        "sha": head_sha,
+        "ref": "sync/workflows-candidate",
+        "consumer_sync_metadata": {
+            "source_commit": "47a8a89659695a0281f9beca207001ec532da4ee",
+            "sync_branch": "sync/workflows-candidate",
+            "run_id": "47554221457",
+        },
+    }
+    record = gate.find_pr_body_sync_head_record(
+        head,
+        head_sha=head_sha,
+        min_source_sha="47a8a89659695a0281f9beca207001ec532da4ee",
+    )
+    assert record is not None
+    assert record["maint_68_run_id"] == 47554221457
+
+
 def test_format_sync_head_record_comment_includes_marker() -> None:
     body = gate.format_sync_head_record_comment(
         head_sha="a" * 40,
@@ -113,6 +146,83 @@ def test_gh_ci_gate_snapshot_shapes_run_list_and_gate_view() -> None:
     assert snap["gate_run_id"] == 47554408098
     assert snap["run_list"][0]["workflowName"] == "Gate"
     assert snap["gate_view"]["headSha"] == "b" * 40
+
+
+def test_build_report_t1_passes_with_pr_body_sync_record_only() -> None:
+    head_sha = "7e91ed5ba44f17a082f0a896b22d3c9f3be69a05"
+    sync_meta = {
+        "source_commit": "47a8a89659695a0281f9beca207001ec532da4ee",
+        "sync_branch": "sync/workflows-candidate",
+        "run_id": "47554221457",
+    }
+    session = Mock()
+    session.get.side_effect = [
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "head": {"sha": head_sha, "ref": "sync/workflows-candidate"},
+                "body": f"<!-- workflows-consumer-sync:v1 {json.dumps(sync_meta)} -->",
+            },
+        ),
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "workflow_runs": [{"name": "CI", "conclusion": "success", "id": 47554408098}]
+            },
+        ),
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "jobs": [
+                    {"name": gate.PYTHON_CI_JOB_NAME, "conclusion": "success", "id": 1},
+                ]
+            },
+        ),
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "workflow_runs": [
+                    {
+                        "id": 47554221457,
+                        "head_sha": "9b5ba4db4cab",
+                        "conclusion": "success",
+                        "display_title": "Maint 68 canary source=47a8a89659695a0281f9beca207001ec532da4ee",
+                    }
+                ]
+            },
+        ),
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "jobs": [
+                    {"name": "Sync stranske/trip-planner", "conclusion": "success", "id": 2},
+                ]
+            },
+        ),
+        Mock(status_code=200, json=lambda: []),
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "workflow_runs": [{"name": "CI", "conclusion": "success", "id": 47554408098}]
+            },
+        ),
+        Mock(
+            status_code=200,
+            json=lambda: {
+                "jobs": [
+                    {"name": gate.PYTHON_CI_JOB_NAME, "conclusion": "success", "id": 1},
+                ]
+            },
+        ),
+    ]
+    report = gate.build_trip_planner_refresh_report(
+        session,
+        stale_head_sha="c6c8373785c99d26e72114472b9c6d4789ef7d62",
+        min_workflows_source_sha="47a8a89659695a0281f9beca207001ec532da4ee",
+    )
+    assert report["sync_head_record_pr_body"] is not None
+    assert report["sync_head_record_comment"] is None
+    assert report["tasks"]["t1_maint_68_and_head_recorded"] is True
 
 
 def test_build_report_tasks_pass_with_refreshed_head() -> None:
