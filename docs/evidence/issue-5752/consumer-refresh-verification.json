@@ -1,7 +1,7 @@
 {
   "issue": "stranske/Workflows#5752",
-  "checked_at_utc": "2026-12-05T18:02:03Z",
-  "keepalive_round": "10/12",
+  "checked_at_utc": "2026-12-05T18:17:04Z",
+  "keepalive_round": "11/12",
   "workflows_fix_commit": "47a8a89659695a0281f9beca207001ec532da4ee",
   "workflows_fix_pr": 5744,
   "trip_planner_sync_pr": {
@@ -17,7 +17,7 @@
     "job_python_3_15_conclusion": "failure"
   },
   "maint_68_dispatch": {
-    "status": "refused_closer_round_10",
+    "status": "refused_closer_round_11",
     "attempt_exit_code": 77,
     "workflows_fix_merged_at_utc": "2026-12-05T12:16:25Z",
     "last_canary_before_fix": {
