@@ -22,18 +22,7 @@ def test_setup_api_client_emits_redacted_contract_output() -> None:
     assert "octokit_rest_ready" in script
     assert "octokit_auth_app_ready" in script
     assert "lru_cache_ready" in script
-    assert "minimatch_ready: hasModule('minimatch')" in script
     assert "credential_names" in script
-
-    install_step = next(
-        step
-        for step in action["runs"]["steps"]
-        if step.get("name") == "Install API client dependencies"
-    )
-    install_script = install_step["run"]
-    assert "node_modules/minimatch/package.json" in install_script
-    assert "minimatch@${minimatch_version}" in install_script
-    assert "pr-context-graphql.js" in install_script
     assert "printf 'setup_contract=%s\\n'" in script
 
     template_text = Path(

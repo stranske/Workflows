@@ -6,10 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import shutil
-import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -22,7 +19,6 @@ from scripts import validate_run_contract as vrc  # noqa: E402
 
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
 DICTIONARY_PATH = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
-MAX_TIMEOUT_SECONDS = 120
 
 STATUS_CONTEXT = "interop/self-check"
 STATUS_PREFIX = "interop-self-check/v1"
@@ -43,11 +39,6 @@ RULE_A12 = (
 RULE_L1_ENVELOPE = (
     "L1 run.json and manifest.json must conform to run-contract/v1 via validate_envelope."
 )
-
-PRODUCER_ALLOWED_KEYS = frozenset({"schema_version", "repo", "reference_run", "expected_pages"})
-REFERENCE_RUN_ALLOWED_KEYS = frozenset({"command", "timeout_seconds"})
-EXPECTED_PAGES_ALLOWED_KEYS = frozenset({"schema_version", "facts"})
-EXPECTED_PAGE_ENTRY_KEYS = frozenset({"ontology_key", "step", "page_index", "entity_ref"})
 
 
 @dataclass(frozen=True)
@@ -442,197 +433,43 @@ def _render_report(report: GradeReport, *, as_json: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _read_producer(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        raise FileNotFoundError(f"missing producer config {path}")
-    payload = _load_json(path)
-    if not isinstance(payload, dict):
-        raise ValueError("producer.json must be a JSON object")
-    unknown = set(payload) - PRODUCER_ALLOWED_KEYS
-    if unknown:
-        raise ValueError(f"unknown producer keys: {', '.join(sorted(unknown))}")
-    if payload.get("schema_version") != "interop-producer/v1":
-        raise ValueError("producer schema_version must be interop-producer/v1")
-    repo = payload.get("repo")
-    if not isinstance(repo, str) or "/" not in repo:
-        raise ValueError("producer repo must be OWNER/NAME")
-    reference = payload.get("reference_run")
-    if not isinstance(reference, dict):
-        raise ValueError("reference_run must be an object")
-    ref_unknown = set(reference) - REFERENCE_RUN_ALLOWED_KEYS
-    if ref_unknown:
-        raise ValueError(f"unknown reference_run keys: {', '.join(sorted(ref_unknown))}")
-    command = reference.get("command")
-    if not isinstance(command, list) or not command or not all(isinstance(x, str) for x in command):
-        raise ValueError("reference_run.command must be a non-empty string list")
-    timeout = reference.get("timeout_seconds", MAX_TIMEOUT_SECONDS)
-    if not isinstance(timeout, int) or timeout < 1 or timeout > MAX_TIMEOUT_SECONDS:
-        raise ValueError("reference_run.timeout_seconds must be 1..120")
-    expected_pages = payload.get("expected_pages")
-    if expected_pages is not None and not isinstance(expected_pages, str):
-        raise ValueError("expected_pages must be a path string when present")
-    return payload
-
-
-def _run_reference_command(command: list[str], output_dir: Path, timeout_seconds: int) -> None:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    argv = [part.replace("{output}", output_dir.as_posix()) for part in command]
-    try:
-        result = subprocess.run(
-            argv, check=True, timeout=timeout_seconds, capture_output=True, text=True
-        )
-        if result.stdout:
-            print(result.stdout, end="", file=sys.stderr)
-        if result.stderr:
-            print(result.stderr, end="", file=sys.stderr)
-    except subprocess.CalledProcessError as exc:
-        if exc.stdout:
-            print(exc.stdout, end="", file=sys.stderr)
-        if exc.stderr:
-            print(exc.stderr, end="", file=sys.stderr)
-        raise ValueError(f"reference_run.command failed with exit code {exc.returncode}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError(f"reference_run.command timeout after {timeout_seconds}s") from exc
-
-
-def _grade_producer(
-    producer_path: Path,
-    *,
-    workdir: Path | None,
-    registry_path: Path | None,
-    as_json: bool,
-) -> tuple[GradeReport, str]:
-    producer = _read_producer(producer_path)
-    repo = producer["repo"]
-    reference = producer["reference_run"]
-    timeout_seconds = int(reference.get("timeout_seconds", MAX_TIMEOUT_SECONDS))
-    expected_rel = producer.get("expected_pages")
-    expected_pages_path = Path(expected_rel) if isinstance(expected_rel, str) else None
-    if expected_pages_path is not None:
-        if expected_pages_path.is_absolute():
-            expected_pages_path = expected_pages_path.resolve()
-        else:
-            # Try repository-relative first (from ROOT), then config-relative fallback
-            candidate_repo_relative = (ROOT / expected_pages_path).resolve()
-            candidate_config_relative = (producer_path.parent / expected_pages_path).resolve()
-            if candidate_repo_relative.is_file():
-                expected_pages_path = candidate_repo_relative
-            elif candidate_config_relative.is_file():
-                expected_pages_path = candidate_config_relative
-            else:
-                # Neither exists; use config-relative as fallback for established fixture layout
-                expected_pages_path = candidate_config_relative
-
-    temp_ctx: tempfile.TemporaryDirectory[str] | None = None
-    base = workdir
-    if base is None:
-        temp_ctx = tempfile.TemporaryDirectory(prefix="interop-self-check-")
-        base = Path(temp_ctx.name)
-    assert base is not None
-    run1 = base / "run-1"
-    run2 = base / "run-2"
-    # When workdir is user-provided, reject if output directories already exist
-    # to avoid silently deleting user data. When using temp dir, it's safe to clean up.
-    if workdir is not None:
-        if run1.exists():
-            raise ValueError(
-                f"output directory {run1} already exists; remove it first or use a different --workdir"
-            )
-        if run2.exists():
-            raise ValueError(
-                f"output directory {run2} already exists; remove it first or use a different --workdir"
-            )
-    else:
-        # Safe to remove in our own temp directory
-        if run1.exists():
-            shutil.rmtree(run1)
-        if run2.exists():
-            shutil.rmtree(run2)
-    _run_reference_command(reference["command"], run1, timeout_seconds)
-    _run_reference_command(reference["command"], run2, timeout_seconds)
-    report = grade_run_dirs(
-        run1,
-        second_run=run2,
-        repo=repo,
-        registry_path=registry_path,
-        expected_pages_path=expected_pages_path,
-    )
-    text = _render_report(report, as_json=as_json)
-    if temp_ctx is not None:
-        temp_ctx.cleanup()
-    return report, text
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_dir", type=Path, nargs="?", default=None)
-    parser.add_argument("--producer", type=Path, default=None)
-    parser.add_argument("--workdir", type=Path, default=None)
+    parser.add_argument("run_dir", type=Path)
     parser.add_argument("--second-run", type=Path, default=None)
     parser.add_argument("--repo", default=None)
     parser.add_argument("--registry", type=Path, default=None)
     parser.add_argument("--expected-pages", type=Path, default=None)
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--status-file", type=Path, default=None)
     args = parser.parse_args(argv)
 
     try:
-        if args.producer is not None:
-            if args.run_dir is not None:
-                raise ValueError("pass either RUN_DIR or --producer, not both")
-            report, text = _grade_producer(
-                args.producer,
-                workdir=args.workdir,
-                registry_path=args.registry,
-                as_json=args.json,
-            )
-        else:
-            if args.run_dir is None:
-                raise ValueError("RUN_DIR or --producer is required")
-            if not args.run_dir.is_dir():
-                raise FileNotFoundError(f"missing run folder {args.run_dir}")
-            if args.second_run is not None and not args.second_run.is_dir():
-                raise FileNotFoundError(f"missing second run folder {args.second_run}")
-            repo = args.repo
+        if not args.run_dir.is_dir():
+            raise FileNotFoundError(f"missing run folder {args.run_dir}")
+        if args.second_run is not None and not args.second_run.is_dir():
+            raise FileNotFoundError(f"missing second run folder {args.second_run}")
+        repo = args.repo
+        if repo is None:
+            run_json = args.run_dir / "run.json"
+            if run_json.is_file():
+                envelope = _load_json(run_json)
+                if isinstance(envelope, dict) and isinstance(envelope.get("repo"), str):
+                    repo = envelope["repo"]
             if repo is None:
-                run_json = args.run_dir / "run.json"
-                if run_json.is_file():
-                    envelope = _load_json(run_json)
-                    if isinstance(envelope, dict) and isinstance(envelope.get("repo"), str):
-                        repo = envelope["repo"]
-                if repo is None:
-                    repo = "unknown/unknown"
-            report = grade_run_dirs(
-                args.run_dir,
-                second_run=args.second_run,
-                repo=repo,
-                registry_path=args.registry,
-                expected_pages_path=args.expected_pages,
-            )
-            text = _render_report(report, as_json=args.json)
+                repo = "unknown/unknown"
+        report = grade_run_dirs(
+            args.run_dir,
+            second_run=args.second_run,
+            repo=repo,
+            registry_path=args.registry,
+            expected_pages_path=args.expected_pages,
+        )
+        text = _render_report(report, as_json=args.json)
     except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
 
     sys.stdout.write(text)
-    if args.status_file is not None:
-        next_token = "none" if report.overall == "2" else report.next_rule.split()[0].rstrip(".")
-        if report.overall == "unmeasured":
-            next_token = "F7"
-        elif report.overall == "none":
-            if report.levels[0].status != "pass":
-                next_token = "D6"
-            elif report.levels[1].status != "pass":
-                next_token = "L1"
-        elif report.overall == "1":
-            if "unknown ontology_key" in report.levels[2].reason:
-                next_token = "A1"
-            elif RULE_A12 in report.next_rule:
-                next_token = "A12"
-            else:
-                next_token = report.next_rule.split()[0].rstrip(".")
-        status_line = format_status(overall=report.overall, next_token=next_token)
-        args.status_file.write_text(status_line + "\n", encoding="utf-8")
     return 0
 
 
