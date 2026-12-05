@@ -447,6 +447,7 @@ def _read_producer(path: Path) -> dict[str, Any]:
 
 
 def _run_reference_command(command: list[str], output_dir: Path, timeout_seconds: int) -> None:
+    output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     argv = [part.replace("{output}", output_dir.as_posix()) for part in command]
     try:
@@ -477,8 +478,8 @@ def _grade_producer(
         temp_ctx = tempfile.TemporaryDirectory(prefix="interop-self-check-")
         base = Path(temp_ctx.name)
     assert base is not None
-    run1 = base / "run-1"
-    run2 = base / "run-2"
+    run1 = (base / "run-1").resolve()
+    run2 = (base / "run-2").resolve()
     _run_reference_command(reference["command"], run1, timeout_seconds)
     _run_reference_command(reference["command"], run2, timeout_seconds)
     report = grade_run_dirs(
