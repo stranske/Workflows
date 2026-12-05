@@ -187,6 +187,9 @@ workflows:
   - source: .github/workflows/backplane-conformance.yml
     description: "Backplane conformance caller stub - calls reusable-backplane-conformance.yml@main to validate a repo's emitted run-contract/v1 envelope (producer) or ingested object (consumer). No-op for non-participants (opt-in); editable install runs only for real project/build metadata, not tool-only pyproject.toml. Template lives under templates/consumer-repo/.github/workflows/."
 
+  - source: .github/workflows/interop-self-check.yml
+    description: "Interop self-check caller stub - runs scripts/interop_self_check.py when interop/producer.json exists. Report-only Level 0–2 grading; posts a success commit status on main and never fails the merge. Template lives under templates/consumer-repo/.github/workflows/."
+
 # Files to remove from consumer repos (obsolete / harmful when present)
 removals:
   - target: .github/scripts/coverage_monitor_summary.js
@@ -1022,6 +1025,22 @@ scripts:
       - docs/contracts/schemas/document-mirror-v1.schema.json
       - docs/contracts/schemas/output-substrate-v1.schema.json
       - docs/contracts/schemas/render-store-v1.schema.json
+
+  - source: scripts/interop_self_check.py
+    description: "Report-only Level 0–2 interoperability self-check for producer repositories (reference-run determinism, run-contract envelope, fact-set profiles). Never fails CI; synced for the interop-self-check caller stub."
+    requires:
+      - docs/contracts/schemas/run-contract-v1.schema.json
+      - docs/contracts/schemas/artifact-manifest-v1.schema.json
+      - docs/contracts/schemas/evidence-object-v1.schema.json
+      - docs/contracts/schemas/tracked-variable-v1.schema.json
+      - docs/contracts/schemas/fact-set-v1.schema.json
+      - docs/contracts/dictionary/terms.json
+      - docs/contracts/schemas/capability-bundle-v1.schema.json
+      - docs/contracts/schemas/mosaic-core-v1.schema.json
+      - docs/contracts/schemas/document-mirror-v1.schema.json
+      - docs/contracts/schemas/output-substrate-v1.schema.json
+      - docs/contracts/schemas/render-store-v1.schema.json
+      - scripts/validate_run_contract.py
 
   # GraphQL-based PR context fetcher (medium-effort rate limit optimization)
   - source: .github/scripts/pr-context-graphql.js

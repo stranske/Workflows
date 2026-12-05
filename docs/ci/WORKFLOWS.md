@@ -184,6 +184,7 @@ shared `.github/workflows/ci-python-versions.env` is managed.
 | agents-weekly-metrics | [`agents-weekly-metrics.yml`](../../templates/consumer-repo/.github/workflows/agents-weekly-metrics.yml) | Managed | Aggregates agent activity into a weekly report. |
 | Autofix | [`autofix.yml`](../../templates/consumer-repo/.github/workflows/autofix.yml) | Managed | Calls the shared formatter for eligible failed checks or explicit autofix labels. |
 | Backplane Conformance | [`backplane-conformance.yml`](../../templates/consumer-repo/.github/workflows/backplane-conformance.yml) | Managed | Checks contract conformance for opted-in producer and consumer repositories. |
+| Interop self-check | [`interop-self-check.yml`](../../templates/consumer-repo/.github/workflows/interop-self-check.yml) | Managed | Report-only Level 0–2 interoperability grading when `interop/producer.json` is present. |
 | CI | [`ci.yml`](../../templates/consumer-repo/.github/workflows/ci.yml) | Create-only | Runs repository-configured Python checks on main pushes and manual dispatch. Gate owns PR CI. |
 | Cross-Repo Smoke | [`cross-repo-smoke.yml`](../../templates/consumer-repo/.github/workflows/cross-repo-smoke.yml) | Create-only | Exercises an opted-in host against its configured dependency ref. |
 | List LLM Models | [`list-llm-models.yml`](../../templates/consumer-repo/.github/workflows/list-llm-models.yml) | Managed | Lists available model identifiers on demand for verifier setup. |
