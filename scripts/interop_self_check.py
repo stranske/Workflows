@@ -142,7 +142,9 @@ def _check_level0(run1: Path, run2: Path | None) -> LevelResult:
     for rel in sorted(rels1):
         if _sha256_file(files1[rel]) != _sha256_file(files2[rel]):
             return LevelResult(0, name, "fail", f"content hash mismatch for {rel} ({RULE_D6})")
-    return LevelResult(0, name, "pass", "two runs are byte-identical except run.json and manifest.json")
+    return LevelResult(
+        0, name, "pass", "two runs are byte-identical except run.json and manifest.json"
+    )
 
 
 def _default_registry(repo: str) -> dict[str, Any]:
@@ -198,7 +200,9 @@ def _check_level1(run_dir: Path, repo: str, registry: dict[str, Any]) -> LevelRe
         run_json=run_json_path,
     )
     if report.skipped:
-        return LevelResult(1, name, "fail", "validate_envelope skipped (registry status none/candidate)")
+        return LevelResult(
+            1, name, "fail", "validate_envelope skipped (registry status none/candidate)"
+        )
     if report.conformant:
         return LevelResult(1, name, "pass", "run.json and manifest.json conform")
     first = report.violations[0] if report.violations else None
@@ -284,7 +288,9 @@ def _check_level2(
     if not isinstance(expected_payload, dict):
         return LevelResult(2, name, "fail", "expected-pages must be a JSON object")
     if expected_payload.get("schema_version") != "interop-expected-pages/v1":
-        return LevelResult(2, name, "fail", "expected-pages schema_version must be interop-expected-pages/v1")
+        return LevelResult(
+            2, name, "fail", "expected-pages schema_version must be interop-expected-pages/v1"
+        )
     entries = expected_payload.get("facts")
     if not isinstance(entries, list):
         return LevelResult(2, name, "fail", "expected-pages facts must be a list")
@@ -444,7 +450,7 @@ def _run_reference_command(command: list[str], output_dir: Path, timeout_seconds
     output_dir.mkdir(parents=True, exist_ok=True)
     argv = [part.replace("{output}", output_dir.as_posix()) for part in command]
     try:
-        subprocess.run(argv, check=True, timeout=timeout_seconds)
+        subprocess.run(argv, check=True, timeout=timeout_seconds, cwd=ROOT)
     except subprocess.TimeoutExpired as exc:
         raise ValueError(f"reference_run.command timeout after {timeout_seconds}s") from exc
 
