@@ -54,9 +54,17 @@ def test_collect_header_issue_numbers_reads_issue_lines(tmp_path: Path) -> None:
     assert numbers == {1075}
 
 
+@pytest.mark.parametrize(
+    "pr_title",
+    [
+        "Fix Black compatibility for 22 shipped Python files (#5745)",
+        "Fix Black compatibility for 22 shipped Python files",
+    ],
+    ids=["title-with-issue", "issue-from-head"],
+)
 @pytest.mark.parametrize("stale_header", [False, True], ids=["current-header", "stale-header"])
 def test_issue_consistency_checks_acceptance_gate_header(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stale_header: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pr_title: str, stale_header: bool
 ) -> None:
     def git(*args: str) -> str:
         return subprocess.check_output(
@@ -81,7 +89,7 @@ def test_issue_consistency_checks_acceptance_gate_header(
     path.parent.mkdir(parents=True)
     source = (root / relative_path).read_text(encoding="utf-8")
     if stale_header:
-        source = "# Historical issue #4260\n" + source
+        source = "# not a gate (#4260): an issue must name the runnable command.\n" + source
     path.write_text(source, encoding="utf-8")
     git("add", str(relative_path))
     git("commit", "--no-gpg-sign", "-m", "Update acceptance gate")
@@ -94,7 +102,7 @@ def test_issue_consistency_checks_acceptance_gate_header(
             "--base-sha",
             base,
             "--pr-title",
-            "Fix Black compatibility for 22 shipped Python files (#5745)",
+            pr_title,
             "--head-ref",
             "orch/issue-5745",
         ],
