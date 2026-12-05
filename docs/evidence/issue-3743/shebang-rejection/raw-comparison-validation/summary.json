@@ -12,8 +12,8 @@
       "bytes": 8201
     },
     "docs/evidence/issue-3743/shebang-rejection/compare_matched.py": {
-      "sha256": "840ba69d31ef5d86ec0ecc98dbf075e9dbc3093a9f30985a54e5fd78c6a7f968",
-      "bytes": 27201
+      "sha256": "4bda66253d5538d2eda09c4682b3d3ed67f2d36229b97d6903d0583a8c9bc187",
+      "bytes": 27102
     },
     "scripts/check_deliberate_break.py": {
       "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
@@ -84,8 +84,8 @@
       "bytes": 6376
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "17e802e65d0e49e888c96fb8d4ceb566210a317b17a6687588077c2c36cd7076",
-      "bytes": 136729
+      "sha256": "49654de447e0b934d2d716282a2d54889d781691088fa9d4030a5d95e8da53dc",
+      "bytes": 136728
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml": {
       "sha256": "8ca5e4cb017ffc2359229d8047b0776774b87c2d30cf33da9be1cf7422f6e631",
@@ -128,8 +128,8 @@
       "bytes": 7948
     },
     "tests/scripts/test_shebang_rejection_matched_comparison.py": {
-      "sha256": "f1f6e8c5e6e7b1e232b6fe29c9699dc3650be52fc922ea5a2c668d00cfc586a9",
-      "bytes": 16089
+      "sha256": "71d3ee8147888cd7af44505deaebb04767da1af996a847673b04ea1086f237d9",
+      "bytes": 16088
     },
     "tests/scripts/test_shebang_rejection_validation_run.py": {
       "sha256": "d786b12d42328bbe9b0258ac63261ce1d2dfcb300ac63d2df9ccb5cabe293c6c",
@@ -143,10 +143,10 @@
   "stop_rule": "One literal attempt per command, 120 seconds each; no interpreter substitution for literal acceptance. Independent validation commands have 180-second limits.",
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "fdf2e67136da60411b5894a65a064f7042b8c0619e9a1c3cffbe4a62c170cba9",
-    "bytes": 27785,
+    "sha256": "6b3e54cdda452db2a737ddf63de42525e7282410cd6b7a15d842e62bd042fef4",
+    "bytes": 28513,
     "verified_manifest_members": 38,
-    "manifest_sha256": "29bb50111bdf6887de80c2f001b2a7d8ccff7e3f928f05396055d9c3fd813c13"
+    "manifest_sha256": "a936f051678c36620232dc4549a8440b621bb40be65285cf96fee5b7122182ef"
   },
   "commands": {
     "literal-pytest": 127,
@@ -544,7 +544,7 @@
     "pr_body_update_blocked": "Connector requires approval; approval policy is never."
   },
   "binding_refresh": {
-    "check_date": "2026-11-06",
-    "scope": "PR 4472 continuation; original command receipts remain historical. Refreshed inputs are covered by continuation-validation/focused receipts. Previous bindings are retained separately."
+    "check_date": "2026-12-05",
+    "scope": "Refresh current bindings after matched-comparison interpreter availability fix (PR 5744). Command receipts remain historical."
   }
 }

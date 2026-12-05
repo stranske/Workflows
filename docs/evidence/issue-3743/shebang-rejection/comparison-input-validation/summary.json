@@ -4,12 +4,12 @@
   "interpreter": "/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3",
   "input_sha256": {
     "tests/scripts/test_shebang_rejection_matched_comparison.py": {
-      "sha256": "f1f6e8c5e6e7b1e232b6fe29c9699dc3650be52fc922ea5a2c668d00cfc586a9",
-      "bytes": 16089
+      "sha256": "71d3ee8147888cd7af44505deaebb04767da1af996a847673b04ea1086f237d9",
+      "bytes": 16088
     },
     "docs/evidence/issue-3743/shebang-rejection/compare_matched.py": {
-      "sha256": "840ba69d31ef5d86ec0ecc98dbf075e9dbc3093a9f30985a54e5fd78c6a7f968",
-      "bytes": 27201
+      "sha256": "4bda66253d5538d2eda09c4682b3d3ed67f2d36229b97d6903d0583a8c9bc187",
+      "bytes": 27102
     },
     "docs/evidence/issue-3743/shebang-rejection/replay.py": {
       "sha256": "e21442de53fbd2979a369023666c936f71f91f741ff9e03ec8c322f4b2c81a95",
@@ -24,8 +24,8 @@
       "bytes": 13804
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "17e802e65d0e49e888c96fb8d4ceb566210a317b17a6687588077c2c36cd7076",
-      "bytes": 136729
+      "sha256": "49654de447e0b934d2d716282a2d54889d781691088fa9d4030a5d95e8da53dc",
+      "bytes": 136728
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
       "sha256": "41a0d7dbc12cafed4736714f2ae7c360472c3b86555affa757335cf8850b783e",
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "77ccd7258b9384d6dc04dc15faa848a6a7aa59c2303c78238d5653da70547c80",
-    "bytes": 43700,
+    "sha256": "bc0cb44988279ef87e81bbdba6156a9ca07f3943f575c0fea630660d33c99546",
+    "bytes": 43791,
     "verified_manifest_members": 47,
-    "manifest_sha256": "a85d8eeb0f96a771cfc57d3e81971da9c7c0e522430701868fb821b21d4e6b3a"
+    "manifest_sha256": "3e95ffa54d3b3b752b82c8ab3e5058685c3e3e3c3a0dcc6052e43637f4800aae"
   },
   "commands": {
     "literal-pytest": {
@@ -268,7 +268,7 @@
     "verified": true
   },
   "binding_refresh": {
-    "check_date": "2026-11-07",
-    "scope": "Refresh supplementary current bindings after PR 4472 continuation. Existing commands remain historical; continuation-validation/focused receipts cover the refreshed matched-comparison test. Previous bindings are retained separately."
+    "check_date": "2026-12-05",
+    "scope": "Refresh supplementary current bindings after matched-comparison interpreter availability fix (PR 5744). Command receipts remain historical."
   }
 }
