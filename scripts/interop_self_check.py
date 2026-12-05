@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -252,7 +253,7 @@ def _check_level2(
             continue
         kind = artifact.get("kind")
         if kind in {"data", "report", "other"}:
-            print(f"not graded: no admitted profile ({kind})")
+            print(f"not graded: no admitted profile ({kind})", file=sys.stderr)
         elif kind == "tracked_variables":
             rel = artifact.get("path")
             if isinstance(rel, str):
@@ -295,38 +296,56 @@ def _check_level2(
     if not isinstance(entries, list):
         return LevelResult(2, name, "fail", "expected-pages facts must be a list")
 
+    # Validate each entry before matching - reject malformed entries
+    validated_entries: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return LevelResult(
+                2, name, "fail", f"expected-pages entry must be a dict, got {type(entry).__name__}"
+            )
+        ontology_key = entry.get("ontology_key")
+        if not isinstance(ontology_key, str):
+            return LevelResult(
+                2,
+                name,
+                "fail",
+                f"expected-pages entry ontology_key must be a string, got {type(ontology_key).__name__ if ontology_key is not None else 'null'}",
+            )
+        validated_entries.append(entry)
+
+    # Collect all facts from all tracked_variables artifacts
+    all_facts: list[Any] = []
     for path in tracked_paths:
         fact_set = _load_json(path)
         facts = fact_set.get("facts") if isinstance(fact_set, dict) else None
         if not isinstance(facts, list):
             return LevelResult(2, name, "fail", "tracked_variables file has no facts list")
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            ontology_key = entry.get("ontology_key")
-            if not isinstance(ontology_key, str):
-                continue
-            step = entry.get("step") if "step" in entry else None
-            entity_ref = entry.get("entity_ref") if "entity_ref" in entry else None
-            page_index = entry.get("page_index")
-            fact = _find_fact(
-                facts,
-                ontology_key=ontology_key,
-                step=step if isinstance(step, int) else None,
-                entity_ref=entity_ref if isinstance(entity_ref, str) else None,
+        all_facts.extend(facts)
+
+    # Check all entries against the combined facts
+    for entry in validated_entries:
+        ontology_key = entry.get("ontology_key")
+        step = entry.get("step") if "step" in entry else None
+        entity_ref = entry.get("entity_ref") if "entity_ref" in entry else None
+        page_index = entry.get("page_index")
+        fact = _find_fact(
+            all_facts,
+            ontology_key=ontology_key,
+            step=step if isinstance(step, int) else None,
+            entity_ref=entity_ref if isinstance(entity_ref, str) else None,
+        )
+        if fact is None:
+            return LevelResult(
+                2,
+                name,
+                "fail",
+                f"expected-pages entry not found for ontology_key={ontology_key!r}",
             )
-            if fact is None:
-                return LevelResult(
-                    2,
-                    name,
-                    "fail",
-                    f"expected-pages entry not found for ontology_key={ontology_key!r}",
-                )
-            evidence = fact.get("evidence")
-            locator = evidence.get("locator") if isinstance(evidence, dict) else None
-            page = locator.get("page") if isinstance(locator, dict) else None
-            if page != page_index:
-                return LevelResult(2, name, "fail", RULE_A12)
+        evidence = fact.get("evidence")
+        locator = evidence.get("locator") if isinstance(evidence, dict) else None
+        page = locator.get("page") if isinstance(locator, dict) else None
+        if page != page_index:
+            return LevelResult(2, name, "fail", RULE_A12)
 
     return LevelResult(2, name, "pass", "fact-sets and expected pages conform")
 
@@ -338,7 +357,7 @@ def _overall_level(levels: tuple[LevelResult, LevelResult, LevelResult]) -> Leve
     if l0.status != "pass":
         return "none"
     if l1.status != "pass":
-        return "none"
+        return "0"
     if l2.status != "pass":
         return "1"
     return "2"
@@ -355,6 +374,8 @@ def _next_rule(levels: tuple[LevelResult, LevelResult, LevelResult], overall: Le
             if l0.status == "not measured":
                 return RULE_F7
             return RULE_D6
+        return RULE_L1_ENVELOPE
+    if overall == "0":
         return RULE_L1_ENVELOPE
     if overall == "1":
         if l2.status == "fail":
@@ -451,7 +472,13 @@ def _run_reference_command(command: list[str], output_dir: Path, timeout_seconds
     output_dir.mkdir(parents=True, exist_ok=True)
     argv = [part.replace("{output}", output_dir.as_posix()) for part in command]
     try:
-        subprocess.run(argv, check=True, timeout=timeout_seconds, cwd=ROOT)
+        result = subprocess.run(
+            argv, check=True, timeout=timeout_seconds, cwd=ROOT, capture_output=True, text=True
+        )
+        if result.stdout:
+            print(result.stdout, end="", file=sys.stderr)
+        if result.stderr:
+            print(result.stderr, end="", file=sys.stderr)
     except subprocess.TimeoutExpired as exc:
         raise ValueError(f"reference_run.command timeout after {timeout_seconds}s") from exc
 
@@ -478,8 +505,13 @@ def _grade_producer(
         temp_ctx = tempfile.TemporaryDirectory(prefix="interop-self-check-")
         base = Path(temp_ctx.name)
     assert base is not None
-    run1 = (base / "run-1").resolve()
-    run2 = (base / "run-2").resolve()
+    run1 = base / "run-1"
+    run2 = base / "run-2"
+    # Remove existing output directories to ensure fresh runs
+    if run1.exists():
+        shutil.rmtree(run1)
+    if run2.exists():
+        shutil.rmtree(run2)
     _run_reference_command(reference["command"], run1, timeout_seconds)
     _run_reference_command(reference["command"], run2, timeout_seconds)
     report = grade_run_dirs(

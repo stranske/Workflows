@@ -48,7 +48,7 @@ def test_dictionary_term_missing_gives_level_1_and_names_rule_a1() -> None:
     assert "rule A1" in result.stdout or "A1 " in result.stdout
 
 
-def test_missing_manifest_ref_gives_level_none_and_names_level_1_rule() -> None:
+def test_missing_manifest_ref_gives_level_0_and_names_level_1_rule() -> None:
     result = _run(
         str(FIX / "level0"),
         "--second-run",
@@ -57,7 +57,7 @@ def test_missing_manifest_ref_gives_level_none_and_names_level_1_rule() -> None:
         str(FIX / "expected_pages.json"),
     )
     assert result.returncode == 0, result.stderr
-    assert "level: none" in result.stdout
+    assert "level: 0" in result.stdout
     assert "level 1 envelope: fail" in result.stdout
     assert "L1 " in result.stdout or "level 1" in result.stdout
 
@@ -154,7 +154,7 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
 
     producer = tmp_path / "producer.json"
     slow = tmp_path / "slow_emit.sh"
-    slow.write_text("#!/usr/bin/env bash\nsleep 130\n", encoding="utf-8")
+    slow.write_text("#!/usr/bin/env bash\nsleep 5\n", encoding="utf-8")
     slow.chmod(0o755)
     producer.write_text(
         json.dumps(
@@ -163,7 +163,7 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
                 "repo": "stranske/Slow-Fixture",
                 "reference_run": {
                     "command": ["bash", str(slow), "{output}"],
-                    "timeout_seconds": 120,
+                    "timeout_seconds": 2,
                 },
             }
         ),
@@ -174,10 +174,10 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
         cwd=ROOT,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=10,
     )
-    assert result.returncode != 0
-    assert result.returncode != 2 or "timeout" in result.stderr.lower()
+    assert result.returncode == 2
+    assert "timeout" in result.stderr.lower()
 
 
 def test_producer_relative_workdir_from_outside_repo_root(tmp_path: Path) -> None:
