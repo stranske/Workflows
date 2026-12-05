@@ -262,7 +262,9 @@ def test_expected_pages_split_across_two_tracked_variables_artifacts_passes_leve
     assert "next: none" in result.stdout
 
 
-def test_producer_nonzero_exit_fails_with_exit_code_2_and_reports_diagnostics(tmp_path: Path) -> None:
+def test_producer_nonzero_exit_fails_with_exit_code_2_and_reports_diagnostics(
+    tmp_path: Path,
+) -> None:
     producer = tmp_path / "producer.json"
     fail_script = tmp_path / "fail_emit.sh"
     fail_script.write_text(
@@ -276,7 +278,11 @@ def test_producer_nonzero_exit_fails_with_exit_code_2_and_reports_diagnostics(tm
                 "schema_version": "interop-producer/v1",
                 "repo": "stranske/Fail-Fixture",
                 "reference_run": {
-                    "command": ["bash", str(fail_script), "{output}"],
+                    "command": [
+                        "bash",
+                        str(fail_script),
+                        "{output}",
+                    ],
                     "timeout_seconds": 120,
                 },
             }
@@ -311,7 +317,11 @@ def test_producer_rejects_existing_run1_directory(tmp_path: Path) -> None:
                 "schema_version": "interop-producer/v1",
                 "repo": "stranske/Existing-Run-Fixture",
                 "reference_run": {
-                    "command": ["bash", str(FIX / "producer" / "emit_reference_run.sh"), "{output}"],
+                    "command": [
+                        "bash",
+                        str(FIX / "producer" / "emit_reference_run.sh"),
+                        "{output}",
+                    ],
                     "timeout_seconds": 120,
                 },
             }
@@ -343,7 +353,11 @@ def test_producer_rejects_existing_run2_directory(tmp_path: Path) -> None:
                 "schema_version": "interop-producer/v1",
                 "repo": "stranske/Existing-Run2-Fixture",
                 "reference_run": {
-                    "command": ["bash", str(FIX / "producer" / "emit_reference_run.sh"), "{output}"],
+                    "command": [
+                        "bash",
+                        str(FIX / "producer" / "emit_reference_run.sh"),
+                        "{output}",
+                    ],
                     "timeout_seconds": 120,
                 },
             }

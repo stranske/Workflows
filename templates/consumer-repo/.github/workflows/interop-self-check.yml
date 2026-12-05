@@ -69,6 +69,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
+            // # best-effort: posting the status is advisory; absence does not fail the merge.
             const fs = require('fs');
             let status;
             try {
