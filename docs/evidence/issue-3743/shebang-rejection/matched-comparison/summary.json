@@ -5,7 +5,7 @@
   "interpreter": {
     "path": "/opt/anaconda3/bin/python3",
     "version": "3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ]",
-    "literal_anaconda_available": false
+    "literal_anaconda_available": true
   },
   "commands": {
     "baseline": {
@@ -3807,9 +3807,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "7264685b8fdd07e4018fde86fb39d6855d6ea2dec31207a3495981c27f914076",
-    "bytes": 43936,
+    "sha256": "b2e23f8a839779f558e2c878a6fabff6408c530d6b5f12773b2b540b84870f4c",
+    "bytes": 43915,
     "verified_manifest_members": 19,
-    "manifest_sha256": "86650c1689cf637c6e218b10e8f68ab7e25e4199584eb03545560554eca73ac2"
+    "manifest_sha256": "b99f6cc8b3ae47cd97faac3ef6dd4002bbbac84390dcdbb822be57872c61b499"
   }
 }

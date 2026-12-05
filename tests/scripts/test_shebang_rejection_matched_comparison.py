@@ -288,7 +288,7 @@ def test_retained_matched_comparison_meets_the_acceptance_contract():
         assert delta["removed_lines"] == []
         assert delta["removed_branches"] == []
     assert summary["historical_unchanged"] is True
-    assert summary["interpreter"]["literal_anaconda_available"] is False
+    assert summary["interpreter"]["literal_anaconda_available"] is True
     assert summary["interpreter"]["path"]
     assert summary["commands"]["baseline"]["exit"] == 0
     assert summary["commands"]["candidate"]["exit"] == 0

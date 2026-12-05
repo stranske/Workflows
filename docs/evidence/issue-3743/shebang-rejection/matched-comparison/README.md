@@ -5,7 +5,6 @@ Current matched comparison for the input bytes in input-bindings.json. summary.j
 Check date: 2026-12-05
 cwd: `/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer`
 Interpreter: `/opt/anaconda3/bin/python3` (3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ])
-The literal `/opt/anaconda3/bin/python3` path is not this comparison's interpreter.
 
 Selection: the twelve modules in replay-validation `baseline-command.json`,
 with only `tests/scripts/test_check_deliberate_break_shebang_rejection.py`
