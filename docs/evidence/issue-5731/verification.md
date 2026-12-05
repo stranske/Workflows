@@ -36,7 +36,7 @@ This document verifies the gate-summary shipment on the regenerated trip-planner
 - **Failure Details:** Black formatter check failed with "22 files would be reformatted, 1 failed, 3226 passed"
 
 #### Black Reported Paths:
-The failing formatter check does **NOT** name `.github/scripts/gate_summary.py`. Reported paths include:
+The quoted Black paths do not include `.github/scripts/gate_summary.py`. The full list from run 47481794669 is:
 - `scripts/check_docs_drift.py`
 - `scripts/runner_lib/core.py`
 - And 20 other files
@@ -117,7 +117,7 @@ The gate-summary shipment **specifically** is verified as successful:
 
 However, the overall acceptance criteria for issue #5731 are **NOT MET** because:
 1. Python CI / python 3.15 failed (due to formatting issues in other files)
-2. Local `make test` failed (due to a pre-existing Python 2/3 syntax incompatibility in `auth.py`)
+2. Local `make test` failed (due to a Python 2/3 syntax incompatibility in `auth.py`; its origin is not established)
 
 The failures are **not** related to the gate_summary.py shipment itself, but rather to other files in the consumer repository that need attention.
 
@@ -129,7 +129,7 @@ The failures are **not** related to the gate_summary.py shipment itself, but rat
 
 **Local Keepalive Round 2/12 Verification:**
 - T1: Verified - Maint-68 run 47481630019, head c6c8373785c99d26e72114472b9c6d4789ef7d62, both exception tuples present in gate_summary.py
-- T2: Verified - Python CI / python 3.15 FAILURE, Black reports scripts/check_docs_drift.py and others (not gate_summary.py), local make test FAILURE
+- T2: Verified - Python CI / python 3.15 FAILURE, quoted Black paths include scripts/check_docs_drift.py and others (gate_summary.py not among quoted paths), local make test FAILURE
 - T3: Verified - sync-core/targets/stranske_trip_planner_2098.json and classification 321310a061f1a20fd13a92a65f2885f70d55482ac085a04874701023d95a59bb.json read
 - A1: NOT MET - Python CI / python 3.15 shows FAILURE
 - A2: NOT MET - Local make test shows FAILURE
