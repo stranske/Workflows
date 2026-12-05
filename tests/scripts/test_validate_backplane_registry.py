@@ -977,10 +977,10 @@ def test_tracker_step_excludes_pull_requests_and_comment_step_unchanged() -> Non
     assert "always()" in condition
     assert "github.event_name != 'pull_request'" in condition
     assert "github.ref_name == 'main'" in condition
-    assert (
-        names.index(tracker["name"])
-        == names.index("Registry lifecycle and evidence validation") + 1
-    )
+    interop = "Interop join status (report-only)"
+    validation = "Registry lifecycle and evidence validation"
+    assert names.index(interop) == names.index(validation) + 1
+    assert names.index(tracker["name"]) == names.index(interop) + 1
     assert "github-api-with-retry.js" in tracker["with"]["script"]
     assert vbr.TRACKER_MARKER in tracker["with"]["script"]
     assert workflow["permissions"]["issues"] == "write"

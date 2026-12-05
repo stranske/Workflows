@@ -48,6 +48,7 @@ REGISTERED = [
     "stranske/Deliverable-Render",
     "stranske/Manager-Mosaic",
     "stranske/Trend_Model_Project",
+    "stranske/learning-management-system",
 ]
 CANARIES = [
     {"repo": "stranske/Travel-Plan-Permission", "capabilities": ["custom-gate"]},
@@ -251,6 +252,7 @@ def test_promotion_targets_only_non_canary_repos() -> None:
         "stranske/Deliverable-Render",
         "stranske/Manager-Mosaic",
         "stranske/Trend_Model_Project",
+        "stranske/learning-management-system",
     ]
 
 

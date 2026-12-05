@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.27](https://github.com/stranske/Workflows/compare/v1.52.26...v1.52.27) (2026-12-04)
+
+
+### Bug Fixes
+
+* **gate:** keep gate_summary multi-except 3.13-safe for consumer black ([#5717](https://github.com/stranske/Workflows/issues/5717)) ([095ad61](https://github.com/stranske/Workflows/commit/095ad61dc78f66fe4aedddfdadf3378e8a992354)), closes [#5716](https://github.com/stranske/Workflows/issues/5716)
+
+## [1.52.26](https://github.com/stranske/Workflows/compare/v1.52.25...v1.52.26) (2026-12-04)
+
+
+### Bug Fixes
+
+* **sync:** format gate_summary for consumer Python 3.15 black ([#5714](https://github.com/stranske/Workflows/issues/5714)) ([#5715](https://github.com/stranske/Workflows/issues/5715)) ([fc93068](https://github.com/stranske/Workflows/commit/fc93068189f97ce4134b08ca5cb0bc74e6fbe4a3))
+
+## [1.52.25](https://github.com/stranske/Workflows/compare/v1.52.24...v1.52.25) (2026-12-03)
+
+
+### Bug Fixes
+
+* **backplane:** registry no longer states a released owner hold ([#5633](https://github.com/stranske/Workflows/issues/5633)) ([f569a84](https://github.com/stranske/Workflows/commit/f569a847029fc0e6466b3407d096b6fc7c7ec879))
+* **deps:** fix Renovate Python 3.15 cap and align verified action pins ([#5613](https://github.com/stranske/Workflows/issues/5613)) ([#5615](https://github.com/stranske/Workflows/issues/5615)) ([11ecbd8](https://github.com/stranske/Workflows/commit/11ecbd8fc4891c511e0e8ad3a8aec8900da69410))
+* **deps:** update non-major updates ([#5612](https://github.com/stranske/Workflows/issues/5612)) ([743e672](https://github.com/stranske/Workflows/commit/743e67235488406331d225786ca593cb5d0e69fc))
+* finish stranske/Workflows[#5665](https://github.com/stranske/Workflows/issues/5665) (closer repair) ([#5694](https://github.com/stranske/Workflows/issues/5694)) ([60d8cb3](https://github.com/stranske/Workflows/commit/60d8cb340d16fd8a9b0449b5b09304083128fd6d))
+* **keepalive:** verification step skips agents the router has shed ([#5632](https://github.com/stranske/Workflows/issues/5632)) ([c794121](https://github.com/stranske/Workflows/commit/c7941210073e6d3959c1ae069d602eea64337dc7))
+* **templates:** scope consumer workflow write permissions to jobs ([#5557](https://github.com/stranske/Workflows/issues/5557)) ([#5625](https://github.com/stranske/Workflows/issues/5625)) ([679833b](https://github.com/stranske/Workflows/commit/679833b81752b4142d22effc6064ac7af0f7ca4c))
+
 ## [1.52.24](https://github.com/stranske/Workflows/compare/v1.52.23...v1.52.24) (2026-11-29)
 
 

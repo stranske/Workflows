@@ -99,12 +99,19 @@ const created = [];
 for (const alias of seen) {
   const sanitized = sanitize(alias);
   const source = path.join(installDir, 'node_modules', sanitized);
-  if (!fs.existsSync(source)) {
-    console.warn(`::warning::Vendored dependency not found: ${sanitized}`);
+  if (!fs.existsSync(path.join(source, 'package.json'))) {
+    console.warn(`::warning::Vendored package manifest not found: ${sanitized}`);
     continue;
   }
   const destination = path.join(installDir, sanitized);
   const normalizedDestination = resolveInsideInstallDir(destination, sanitized);
+  const existing = fs.lstatSync(normalizedDestination, { throwIfNoEntry: false });
+  if (existing?.isSymbolicLink()) {
+    const target = path.resolve(path.dirname(normalizedDestination), fs.readlinkSync(normalizedDestination));
+    if (target === source) {
+      continue;
+    }
+  }
   const destinationDir = path.dirname(normalizedDestination);
   fs.rmSync(normalizedDestination, { recursive: true, force: true });
   fs.mkdirSync(destinationDir, { recursive: true });

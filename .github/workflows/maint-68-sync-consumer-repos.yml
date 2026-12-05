@@ -1,11 +1,11 @@
 name: Maint 68 Sync Consumer Repos
 run-name: >-
-  Maint 68 ${{ inputs.phase || 'canary' }} ${{ inputs.delivery_scope || 'auto' }}
-  ${{ inputs.phase == 'promote' && inputs.repos && format('repos={0}', inputs.repos) || '' }}
-  ${{ inputs.phase == 'promote' && (fromJSON(inputs.canary_evidence_json || '{"results":[]}').results[0].plan_id || fromJSON(inputs.canary_evidence_json || '{"results":[]}')[0].plan_id) || '' }}
-  ${{ inputs.phase == 'promote' && (fromJSON(inputs.canary_evidence_json || '{"results":[]}').results[0].source_commit || fromJSON(inputs.canary_evidence_json || '{"results":[]}')[0].source_commit) || format('source={0} candidates={1} dry={2}', inputs.scope_head_sha || github.sha, inputs.repos || '*', inputs.dry_run || false) }}
-  ${{ inputs.phase != 'promote' && inputs.refresh_key && format('drift={0}', inputs.refresh_key) || '' }}
-  ${{ inputs.phase != 'promote' && 'guard=delivery-v1' || '' }}
+  ${{ inputs.no_impact_preview && 'Maint 68 verified no-impact preview' || inputs.native_scope_run_id && 'Maint 68 native receipt preview' || format('Maint 68 {0} {1}', inputs.phase || 'canary', inputs.delivery_scope || 'auto') }}
+  ${{ !inputs.no_impact_preview && !inputs.native_scope_run_id && inputs.phase == 'promote' && inputs.repos && format('repos={0}', inputs.repos) || '' }}
+  ${{ !inputs.no_impact_preview && !inputs.native_scope_run_id && inputs.phase == 'promote' && (fromJSON(inputs.canary_evidence_json || '{"results":[]}').results[0].plan_id || fromJSON(inputs.canary_evidence_json || '{"results":[]}')[0].plan_id) || '' }}
+  ${{ !inputs.no_impact_preview && !inputs.native_scope_run_id && inputs.phase == 'promote' && (fromJSON(inputs.canary_evidence_json || '{"results":[]}').results[0].source_commit || fromJSON(inputs.canary_evidence_json || '{"results":[]}')[0].source_commit) || (!inputs.no_impact_preview && !inputs.native_scope_run_id && format('source={0} candidates={1} dry={2}', inputs.scope_head_sha || github.sha, inputs.repos || '*', inputs.dry_run || false)) || '' }}
+  ${{ !inputs.no_impact_preview && !inputs.native_scope_run_id && inputs.phase != 'promote' && inputs.refresh_key && format('drift={0}', inputs.refresh_key) || '' }}
+  ${{ !inputs.no_impact_preview && !inputs.native_scope_run_id && inputs.phase != 'promote' && 'guard=delivery-v1' || '' }}
 
 # Push workflow template updates to registered consumer repositories
 #
@@ -73,6 +73,14 @@ on:
         description: 'Optional immutable compiled plan ID constraint for scoped recovery'
         type: string
         required: false
+      no_impact_preview:
+        description: 'Read-only proof of one source-delta receiver and unchanged dependencies'
+        type: boolean
+        default: false
+      native_scope_run_id:
+        description: 'Preview only: independently read a retained no-impact canary receipt'
+        type: string
+        required: false
       refresh_key:
         description: 'Maint 71 observed consumer base/head refresh identity'
         type: string
@@ -86,6 +94,7 @@ permissions:
   contents: read
 
 env:
+  LMS_GUARD_PLAN: 'sha256:b7cb0896ec1aaedf1b58a9258e8ac9dfcd327c3e16211864bbc8bf6868c9cbf4'
   # Consumer repos registered for automatic sync
   REGISTERED_CONSUMER_REPOS: |
     stranske/Travel-Plan-Permission
@@ -107,21 +116,100 @@ env:
 
 # Maint 68 and Maint 71 are both whole-body/head writers for the same stable
 # consumer PRs.  The shared repository-scoped group is the serialization
-# boundary for the final-read-to-PATCH window; do not partition it by workflow,
-# selector, phase, plan, generation, head, or ref. GitHub retains at most one
-# pending holder and may replace it with a newer arrival; durable reconciliation
-# must replay displaced work from its immutable inputs.
+# boundary for the final-read-to-PATCH window. Queue writers in that same
+# group so a new shipment cannot replace a pending one.
 concurrency:
-  group: consumer-sync-stable-pr-writers-${{ github.repository }}
+  # The receipt-only preview has no writer jobs and must not displace a
+  # queued delivery. All ordinary modes retain the exact shared group.
+  group: ${{ (inputs.no_impact_preview || inputs.native_scope_run_id) && format('consumer-sync-receipt-{0}', github.run_id) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
+  verify-scope-receipt:
+    name: Read native no-impact canary receipt
+    if: >-
+      github.event_name == 'workflow_dispatch' && !inputs.no_impact_preview && inputs.native_scope_run_id != '' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            config/consumer_sync_canaries.json
+            config/consumer_sync_no_impact.json
+      - name: Verify native run, selected plan and skipped writes
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          RECEIPT_RUN_ID: ${{ inputs.native_scope_run_id }}
+          EXPECTED_PLAN_ID: ${{ inputs.expected_plan_id }}
+          REQUESTED_PHASE: ${{ inputs.phase }}
+        with:
+          script: |
+            const run_id = Number(process.env.RECEIPT_RUN_ID);
+            if (process.env.REQUESTED_PHASE !== 'preview'
+              || !/^[1-9][0-9]*$/.test(process.env.RECEIPT_RUN_ID)
+              || !Number.isSafeInteger(run_id)
+              || !/^sha256:[a-f0-9]{64}$/.test(process.env.EXPECTED_PLAN_ID)) {
+              throw new Error('Receipt-only preview requires an exact run ID and plan ID.');
+            }
+            const { writeFileSync } = require('node:fs');
+            const { readNoImpactPreview, readScopedCanaryReceipt } = require('./.github/scripts/consumer_sync/maint68_scoped_receipt');
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry');
+            const { canaries } = require('./config/consumer_sync_canaries.json');
+            const { withRetry } = await createTokenAwareRetry({
+              github, core, env: {}, tokenRegistry: { isInitialized: () => false },
+              task: 'maint68-scoped-receipt-preview',
+            });
+            const { data: run } = await withRetry(client => client.rest.actions.getWorkflowRun({
+              ...context.repo, run_id, request: { timeout: 15000, retries: 0 },
+            }));
+            const args = { withRetry, context, run, candidates: canaries.map(row => row.repo),
+              defaultBranch: context.payload.repository.default_branch };
+            const isProjection = String(run.display_title || '').trim() === 'Maint 68 verified no-impact preview';
+            const result = await (isProjection ? readNoImpactPreview : readScopedCanaryReceipt)(args);
+            const { plan, full, scope, ...receipt } = result;
+            if (receipt.plan_id !== process.env.EXPECTED_PLAN_ID) throw new Error('Exact native plan unavailable.');
+            if (isProjection) {
+              const { qualifySourceDelta, orderedJson } = require('./.github/scripts/consumer_sync/no_impact_qualification');
+              const { receivers } = require('./config/consumer_sync_no_impact.json');
+              if (receipt.state !== 'preview_verified') throw new Error('Native no-impact preview unavailable.');
+              const registry = process.env.REGISTERED_CONSUMER_REPOS.trim().split(/\s+/);
+              const current = await qualifySourceDelta({
+                github, core, plan, full, scope, registry, canaries: args.candidates, receivers,
+              });
+              if (orderedJson(current) !== orderedJson(receipt.proof.projection)) {
+                throw new Error('Exact preview scope or live canary evidence changed.');
+              }
+            } else if (receipt.state !== 'not_started' || !receipt.proof?.no_impact_canary_projection) {
+              throw new Error('Native no-impact canary receipt unavailable for this exact plan.');
+            }
+            const json = JSON.stringify(receipt, null, 2);
+            writeFileSync('native-no-impact-canary-receipt.json', json + '\n');
+            await core.summary.addCodeBlock(json, 'json').write();
+      - name: Upload native no-impact canary receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-no-impact-canary-receipt
+          path: native-no-impact-canary-receipt.json
+          if-no-files-found: error
+          retention-days: 1
+
   # ============================================================================
   # PREPARE: Load manifest and build repo matrix
   # ============================================================================
   prepare:
     name: Prepare sync from manifest
+    if: inputs.native_scope_run_id == ''
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.no_impact_preview && 8 || 360 }}
     outputs:
       refresh_allowed: ${{ steps.refresh.outputs.allowed }}
       repos: ${{ steps.repos.outputs.matrix }}
@@ -133,8 +221,26 @@ jobs:
       scope_base_sha: ${{ steps.manifest.outputs.scope_base_sha }}
       source_commit: ${{ steps.manifest.outputs.source_commit }}
       input_refusal: ${{ steps.repos.outputs.input_refusal }}
+      lms_guard: ${{ steps.guard_shipment.outputs.qualified }}
+      lms_peer_evidence: ${{ steps.guard_shipment.outputs.peers }}
       has_plan_items: ${{ steps.manifest.outputs.has_plan_items }}
     steps:
+      - name: Require exact default-branch no-impact preview
+        if: inputs.no_impact_preview
+        env:
+          DEFAULT_REF: ${{ format('refs/heads/{0}', github.event.repository.default_branch) }}
+          PHASE: ${{ inputs.phase }}
+          SCOPE: ${{ inputs.delivery_scope }}
+          BASE: ${{ inputs.scope_base_sha }}
+          HEAD: ${{ inputs.scope_head_sha }}
+          REPOS: ${{ inputs.repos }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == stranske/Workflows && "$GITHUB_REF" == "$DEFAULT_REF" ]]
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$PHASE" == preview && "$SCOPE" == source-delta ]]
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ && "$HEAD" =~ ^[a-f0-9]{40}$ && -z "$REPOS" && "$FORCE" == false ]]
+
       - name: Resolve immutable plan scope
         id: scope_request
         env:
@@ -249,9 +355,10 @@ jobs:
           [ -z "$base_sha" ] || echo "Scope base: $base_sha"
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.scope_request.outputs.source_commit }}
+          persist-credentials: false
           fetch-depth: 0
           sparse-checkout: |
             templates/consumer-repo
@@ -296,7 +403,7 @@ jobs:
           fi
 
       - name: Setup Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
 
@@ -344,7 +451,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       - name: Checkout delivery guard at workflow ref
-        if: (inputs.phase || 'canary') == 'canary' && inputs.dry_run != true
+        if: inputs.no_impact_preview || ((inputs.phase || 'canary') == 'canary' && inputs.dry_run != true) || (steps.manifest.outputs.plan_id == env.LMS_GUARD_PLAN && inputs.phase == 'promote')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -352,7 +459,50 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts
+            config/consumer_sync_canaries.json
+            config/consumer_sync_no_impact.json
             scripts
+
+      - name: Reject writes for the completed LMS Guard shipment
+        if: steps.manifest.outputs.plan_id == 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104' && inputs.phase != 'preview' && !inputs.dry_run
+        run: |
+          echo 'The signed Guard was delivered in LMS #895.'
+          exit 1
+
+      - name: Verify the scoped LMS Guard promotion
+        id: guard_shipment
+        if: steps.manifest.outputs.plan_id == env.LMS_GUARD_PLAN && inputs.phase != 'preview' && !inputs.dry_run
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          SOURCE_BASE: ${{ steps.manifest.outputs.scope_base_sha }}
+          SOURCE_HEAD: ${{ steps.manifest.outputs.source_commit }}
+          SOURCE_SCOPE: ${{ steps.manifest.outputs.plan_scope }}
+          SOURCE_PLAN: ${{ steps.manifest.outputs.plan_id }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const { isDeepStrictEqual } = require('node:util');
+            const { SHIPMENT, qualifyShipment } = require('./.delivery-tools/.github/scripts/consumer_sync/lms_guard_shipment');
+            const inputs = context.payload.inputs;
+            if (inputs.phase !== 'promote' || inputs.repos !== SHIPMENT.receiver
+                || inputs.cleanup_branches !== 'false' || inputs.force === 'true') {
+              throw new Error('LMS Guard needs the qualified Maint 71 candidate and LMS-only promotion');
+            }
+            const canaries = require('./.delivery-tools/config/consumer_sync_canaries.json').canaries.map(row => row.repo);
+            const qualification = await qualifyShipment({
+              github, core, context, canaries,
+              registry: process.env.REGISTERED_CONSUMER_REPOS.trim().split(/\s+/),
+              binding: { plan_id: process.env.SOURCE_PLAN, plan_scope: process.env.SOURCE_SCOPE,
+                scope_base_sha: process.env.SOURCE_BASE, source_commit: process.env.SOURCE_HEAD },
+            });
+            const incoming = JSON.parse(inputs.canary_evidence_json);
+            const sorted = rows => [...rows].sort((a, b) => a.repo.localeCompare(b.repo));
+            if (incoming.schema !== qualification.canaryEvidence.schema || incoming.version !== 1
+                || !isDeepStrictEqual(sorted(incoming.results), sorted(qualification.canaryEvidence.results))) {
+              throw new Error('Canary evidence differs from the verified native receipt');
+            }
+            core.setOutput('qualified', 'true');
+            core.setOutput('peers', JSON.stringify(qualification.peerEvidence));
 
       - name: Check content refresh guard
         id: refresh
@@ -375,6 +525,11 @@ jobs:
             if (process.env.EXPECTED_PLAN_ID && (!/^sha256:[a-f0-9]{64}$/.test(process.env.EXPECTED_PLAN_ID)
                 || process.env.EXPECTED_PLAN_ID !== process.env.PLAN_ID)) {
               throw new Error('Requested immutable recovery plan differs from the actual compiled plan');
+            }
+            if (process.env.PLAN_ID === 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1') {
+              // Retired after LMS #894. Keep the native no-impact plan proof read-only.
+              core.setOutput('allowed', 'false');
+              return;
             }
             const { preserveFrozenCanaryRefresh, readCanaryRefreshState, reportCanaryRefreshDiagnostics } = require('./.delivery-tools/.github/scripts/consumer_sync/maint71_merge_sync_prs');
             const { createTokenAwareRetry } = require('./.delivery-tools/.github/scripts/github-api-with-retry');
@@ -432,6 +587,7 @@ jobs:
           REQUESTED_PHASE: ${{ inputs.phase || 'canary' }}
           REPOS_INPUT: ${{ inputs.repos }}
           TEMPLATE_HASH: ${{ steps.manifest.outputs.template_hash }}
+          COMPILED_PLAN_ID: ${{ steps.manifest.outputs.plan_id }}
         run: |
           if [ -n "$REPOS_INPUT" ]; then
             repos="$REPOS_INPUT"
@@ -443,6 +599,10 @@ jobs:
           # a later explicit run with Maint 71's plan-bound evidence; no workflow waits
           # for cross-repo CI inside this run.
           phase="$REQUESTED_PHASE"
+          if [ "$phase" = promote ] && [ "${COMPILED_PLAN_ID:-}" = 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1' ]; then
+            echo "input_refusal=retired_lms_pr46_delivery" >> "$GITHUB_OUTPUT"
+            exit 2
+          fi
           selected_repos_args=()
           if [ -n "$REPOS_INPUT" ]; then
             selected_repos_args=(--selected-repos "$repos")
@@ -489,7 +649,49 @@ jobs:
           echo "Sync branch: $sync_branch"
           jq -r '.selected_repos[]' sync-phase-selection.json
 
+      - name: Qualify exact default heads, dependencies and required checks
+        if: inputs.no_impact_preview
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          EXPECTED_PLAN_ID: ${{ inputs.expected_plan_id }}
+        with:
+          script: |
+            const { readFileSync, writeFileSync } = require('node:fs');
+            const { orderedJson, qualifySourceDelta } = require('./.delivery-tools/.github/scripts/consumer_sync/no_impact_qualification');
+            const json = name => JSON.parse(readFileSync(name, 'utf8'));
+            const plan = json('manifest.json');
+            if (plan.plan_id !== process.env.EXPECTED_PLAN_ID) throw new Error('No-impact preview requires the exact plan ID.');
+            const registry = process.env.REGISTERED_CONSUMER_REPOS.trim().split(/\s+/);
+            const canaries = json('.delivery-tools/config/consumer_sync_canaries.json').canaries.map(row => row.repo);
+            const { receivers } = json('.delivery-tools/config/consumer_sync_no_impact.json');
+            const scope = json('sync-plan-scope.json');
+            const projection = await qualifySourceDelta({
+              github, core, plan, full: json('manifest.full.json'), scope,
+              registry, canaries, receivers,
+            });
+            const receipt = orderedJson(projection);
+            writeFileSync('sync-no-impact-projection.json', receipt + '\n');
+            await core.summary.addCodeBlock(orderedJson({
+              run_id: context.runId, run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+              workflow_head: context.sha, scope, projection,
+            }), 'json').write();
+
+      - name: Upload no-impact source delta evidence
+        if: inputs.no_impact_preview
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sync-plan-and-prospective-diffs
+          path: |
+            manifest.full.json
+            manifest.json
+            sync-plan-scope.json
+            sync-phase-selection.json
+            sync-no-impact-projection.json
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Upload plan and prospective-diff evidence
+        if: '!inputs.no_impact_preview'
         uses: actions/upload-artifact@v7
         with:
           name: sync-plan-and-prospective-diffs
@@ -506,6 +708,7 @@ jobs:
   validate:
     name: Validate sync files
     needs: prepare
+    if: ${{ !inputs.no_impact_preview && inputs.native_scope_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -592,7 +795,7 @@ jobs:
   sync:
     name: Sync ${{ matrix.repo }}
     needs: [prepare, validate]
-    if: needs.prepare.outputs.phase != 'preview' && needs.prepare.outputs.has_plan_items == 'true' && needs.prepare.outputs.refresh_allowed != 'false'
+    if: ${{ !inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.prepare.outputs.phase != 'preview' && needs.prepare.outputs.has_plan_items == 'true' && needs.prepare.outputs.refresh_allowed != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -644,6 +847,15 @@ jobs:
         with:
           path: workflows
           ref: ${{ needs.prepare.outputs.source_commit }}
+
+      - name: Checkout reviewed LMS delivery checks
+        if: needs.prepare.outputs.lms_guard == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .delivery-tools
+          persist-credentials: false
+          sparse-checkout: .github/scripts
 
       - name: Clone consumer repo
         env:
@@ -1257,6 +1469,7 @@ jobs:
         env:
           GH_TOKEN: ${{ env.REPO_TOKEN }}
           SIGNED_COMMIT_TOKEN: ${{ steps.workflows_app_token.outputs.token }}
+          LMS_GUARD: ${{ needs.prepare.outputs.lms_guard }}
           DELIVERY_GENERATION: ${{ needs.prepare.outputs.template_hash }}
           DELIVERY_REPOSITORY: ${{ matrix.repo }}
           SYNC_BRANCH: ${{ needs.prepare.outputs.sync_branch }}
@@ -1461,7 +1674,7 @@ jobs:
 
           # Remote branch exists but no PR was found
           # (likely from a failed previous run) - deleting and recreating
-          if [ -z "$existing_pr" ] && git ls-remote --exit-code origin "refs/heads/$branch_name" >/dev/null 2>&1; then
+          if [ "${LMS_GUARD:-false}" != true ] && [ -z "$existing_pr" ] && git ls-remote --exit-code origin "refs/heads/$branch_name" >/dev/null 2>&1; then
               echo "Remote branch $branch_name exists but no PR was found."
               echo "Deleting and recreating branch from previous failed run."
             # Delete the remote branch so we can push fresh
@@ -1531,6 +1744,31 @@ jobs:
           fi
           matching_existing=false
           migrating_legacy_lifecycle=false
+          if [ "${LMS_GUARD:-false}" = true ]; then
+            inspect_guard_slot() {
+              node ../.delivery-tools/.github/scripts/consumer_sync/lms_guard_stage.js
+            }
+            guard_slot=$(inspect_guard_slot)
+            guard_action=$(jq -er .action <<<"$guard_slot")
+            case "$guard_action" in
+              existing)
+                number=$(jq -er .pr <<<"$guard_slot")
+                [ "$number" = "$existing_pr" ] || exit 1
+                echo "status=existing_pr" >> "$GITHUB_OUTPUT"
+                echo "pr_number=$number" >> "$GITHUB_OUTPUT"
+                echo "pr_url=https://github.com/$TARGET_REPOSITORY/pull/$number" >> "$GITHUB_OUTPUT"
+                exit 0 ;;
+              resume)
+                [ -z "$existing_pr" ] || exit 1
+                existing_head=$(jq -er .head <<<"$guard_slot")
+                git fetch --quiet origin "$existing_head"
+                matching_existing=true
+                head_observed_sha="$existing_head"
+                head_observed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
+              advance) [ -z "$existing_pr" ] || exit 1 ;;
+              *) exit 1 ;;
+            esac
+          fi
           if [ -n "$existing_pr" ] \
             && [ "$existing_refreshable" = "true" ] \
             && [ "$existing_base" = "$base_sha" ] \
@@ -1694,6 +1932,12 @@ jobs:
               git push --quiet \
                 --force-with-lease="refs/heads/$branch_name:$existing_head" \
                 origin "$signed_commit_sha:refs/heads/$branch_name"
+            elif [ "${LMS_GUARD:-false}" = true ]; then
+              [ "$(inspect_guard_slot)" = "$guard_slot" ] || exit 1
+              previous_guard_head=$(jq -er .head <<<"$guard_slot")
+              git merge-base --is-ancestor "$previous_guard_head" "$signed_commit_sha"
+              git push --quiet --force-with-lease="refs/heads/$branch_name:$previous_guard_head" \
+                origin "$signed_commit_sha:refs/heads/$branch_name"
             else
               git push --quiet origin "$signed_commit_sha:refs/heads/$branch_name"
             fi
@@ -1807,6 +2051,11 @@ jobs:
             pr_url="https://github.com/$TARGET_REPOSITORY/pull/$existing_pr"
             status="refreshed_pr"
           else
+            if [ "${LMS_GUARD:-false}" = true ]; then
+              guard_slot=$(inspect_guard_slot)
+              [ "$(jq -er .action <<<"$guard_slot")" = resume ] &&
+                [ "$(jq -er .head <<<"$guard_slot")" = "$head_observed_sha" ] || exit 1
+            fi
             pr_url=$(gh pr create \
               --head "$branch_name" \
               --title "chore: sync workflow templates" \
@@ -1946,7 +2195,7 @@ jobs:
     name: Generate summary
     needs: [prepare, validate, sync]
     runs-on: ubuntu-latest
-    if: always()
+    if: always() && !inputs.no_impact_preview && inputs.native_scope_run_id == ''
     permissions:
       actions: read
       checks: write
@@ -2112,6 +2361,7 @@ jobs:
     if: >-
       ${{
         always() &&
+        !inputs.no_impact_preview && inputs.native_scope_run_id == '' &&
         needs.prepare.result == 'success' &&
         needs.sync.result == 'success' &&
         needs.prepare.outputs.has_plan_items == 'true' &&
@@ -2175,7 +2425,7 @@ jobs:
           SCOPE_BASE_SHA: ${{ needs.prepare.outputs.scope_base_sha }}
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
           CANARY_EVIDENCE_JSON: ${{ inputs.canary_evidence_json || '' }}
-          PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ inputs.prior_campaign_no_change_evidence_json || '' }}
+          PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ needs.prepare.outputs.lms_peer_evidence || inputs.prior_campaign_no_change_evidence_json || '' }}
           REFRESH_MATRIX: ${{ needs.prepare.outputs.repos }}
         run: |
           node <<'NODE'
@@ -2351,7 +2601,7 @@ jobs:
       issues: write
     # A refused dispatch input (needs.prepare.outputs.input_refusal) is
     # reported by report-refusal below and never opens or comments on the alert.
-    if: failure() && needs.prepare.outputs.input_refusal == ''
+    if: failure() && !inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.prepare.outputs.input_refusal == ''
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -2485,7 +2735,7 @@ jobs:
     name: Report refused dispatch input
     needs: [prepare]
     runs-on: ubuntu-latest
-    if: failure() && needs.prepare.outputs.input_refusal != ''
+    if: failure() && !inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.prepare.outputs.input_refusal != ''
     steps:
       - name: Report refusal
         env:
@@ -2518,7 +2768,7 @@ jobs:
     # it did not retry the failed operation. Dry runs and previews prove
     # nothing about delivery and never close the alert.
     if: >-
-      ${{ !cancelled() && needs.prepare.result == 'success'
+      ${{ !inputs.no_impact_preview && inputs.native_scope_run_id == '' && !cancelled() && needs.prepare.result == 'success'
       && needs.validate.result != 'failure' && needs.validate.result != 'cancelled'
       && (needs.sync.result == 'success'
           || (needs.sync.result == 'skipped' && needs.prepare.outputs.has_plan_items != 'true'))

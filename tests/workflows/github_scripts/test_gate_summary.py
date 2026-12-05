@@ -753,3 +753,12 @@ def test_multiline_description_cannot_override_output_state(
 def test_shared_and_consumer_gate_summary_security_are_in_sync() -> None:
     consumer = SCRIPT_DIR.parents[1] / "templates/consumer-repo/.github/scripts/gate_summary.py"
     assert (SCRIPT_DIR / "gate_summary.py").read_bytes() == consumer.read_bytes()
+
+
+def test_gate_summary_uses_named_except_tuples() -> None:
+    """Named exception tuples keep multi-except 3.13-parseable and consumer-black-friendly."""
+    text = (SCRIPT_DIR / "gate_summary.py").read_text(encoding="utf-8")
+    assert "except _EVENT_PAYLOAD_READ_ERRORS:" in text
+    assert "except _SUMMARY_JOB_PATH_ERRORS:" in text
+    assert "except OSError, json.JSONDecodeError:" not in text
+    assert "except (OSError, json.JSONDecodeError):" not in text

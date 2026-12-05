@@ -3,13 +3,26 @@
 // Read the existing native Maint68 plan artifact; this is not a new receipt
 // publisher or an authority supplied by the refresh caller.
 const { createHash } = require('node:crypto');
+const { classifySourceDelta } = require('./no_impact_source_delta');
 const { readRetainedArchive } = require('../verifier_pending_execution');
 const WORKFLOW = '.github/workflows/maint-68-sync-consumer-repos.yml';
 const ARTIFACT = 'sync-plan-and-prospective-diffs';
+const PREVIEW_TITLE = 'Maint 68 verified no-impact preview';
+const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
+const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
+const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
+const PREVIEW_WORKFLOWS = new Set([
+  // The signed Guard handoff still keeps native previews read-only.
+  '56b974ad898c5e8109055cbe215177bdc190f6f5f2afcde9d820ece0122dcddf',
+  '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
+  '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
+]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
 const AUTHORIZE = 'Authorize canary payload mutation';
 const SELECT = 'Build phase-gated repo matrix';
+const CONTINUE = 'Start generated delivery reconciliation';
+const CANARIES = 'config/consumer_sync_canaries.json';
 const MAX_BYTES = 4 * 1024 * 1024;
 // Controllers inject withRetry from createTokenAwareRetry using their existing
 // authenticated client. Bound outer retries as well as each native request.
@@ -58,10 +71,51 @@ function repositories(rows) {
     && new Set(rows).size === rows.length, 'invalid_native_phase_repositories');
   return [...rows].sort();
 }
+function singleReceiverEntry(plan, full, scope) {
+  if (scope.mode !== 'source-delta' || plan.entries.length !== 1 || plan.removals.length) return null;
+  const [entry] = plan.entries;
+  if (entry.delivery !== 'copy' || entry.is_directory !== false || entry.prune
+    || entry.sync_mode !== null || entry.include_repos?.length !== 1
+    || !Array.isArray(entry.skip_repos) || entry.skip_repos.length
+    || !Array.isArray(entry.requires) || entry.requires.length
+    || !full.entries.some(row => canonical(row) === canonical(entry))) return null;
+  return entry;
+}
+
+function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, configured }) {
+  const registryBlock = workflow.match(/^  REGISTERED_CONSUMER_REPOS: \|\n((?:    [^\n]+\n)+)/m);
+  need(registryBlock, 'native_no_impact_registry_unreadable');
+  const registry = repositories(registryBlock[1].trim().split('\n').map(repo => repo.trim()));
+  const canaries = repositories(config?.canaries?.map(row => row.repo));
+  const [receiver] = repositories(entry.include_repos);
+  need(canonical(canaries) === canonical(configured) && canaries.every(repo => registry.includes(repo))
+    && registry.includes(receiver) && !canaries.includes(receiver),
+  'native_no_impact_registry_mismatch');
+  need(phase.version === 1 && phase.promotion_allowed === false
+    && canonical(repositories(phase.canaries?.map(row => row.repo))) === canonical(canaries)
+    && canonical(repositories(phase.matrix?.repo)) === canonical(canaries),
+  'native_no_impact_matrix_mismatch');
+  const rows = phase.prospective_diffs;
+  need(Array.isArray(rows) && canonical(repositories(rows.map(row => row.repo))) === canonical(registry)
+    && rows.every(row => row.desired_hash === plan.plan_id && row.canary === canaries.includes(row.repo)
+      && canonical(row.affected_paths) === canonical(row.repo === receiver ? [entry.target] : [])),
+  'native_no_impact_projection_mismatch');
+
+  // This is evidence of an empty historical canary projection and a run that
+  // did not start. It is neither required-check evidence nor writer authority.
+  return { receiver, target: entry.target, canaries, registered_consumers: registry,
+    registered_consumer_count: registry.length };
+}
+
 // Whole reviewed producer versions, including source consumption after the
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
+  // The Guard shipment adds a promotion check; the frozen-source canary inputs are preserved.
+  '56b974ad898c5e8109055cbe215177bdc190f6f5f2afcde9d820ece0122dcddf',
+  '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
+  // The read-only no-impact preview does not change the ordinary producer's source binding.
+  '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
   // Frozen-source validation precedes force; source checkout and consumption remain bound.
   '077b454913ab2f6877bc161916b49314467a3a2cce08adeb795ee9e125bee03a',
   '038ff08fed8ca2ff28e036ba4ebe03b6d1291232e66ae7d39b90432cb4df0f77',
@@ -110,9 +164,15 @@ const SOURCE_WORKFLOWS = new Set([
   // v3.4.0 (f418cff) and actions/download-artifact updated to v8 (9000827). Source resolution,
   // checkout, validation, authorization, and plan publication are unchanged.
   '0621027a837d44cae27958832f75539e589b1f96910a4c1c5281d28a87a10f2b',
+  // Receipt-only preview excludes writer jobs and leaves the delivery path unchanged.
+  '418429b588728af4d7f1ffab8edeeaf62b8b43b40cde2e46c604c6f37e97ddde',
+  // A pinned one-receiver no-effect canary still produces native inventory and skips every consumer.
+  '9622c71290b80370968893954439172fab696122e332b89af3befe9e43f78de7',
+  // The retired LMS pilot still emits a complete read-only source receipt.
+  '499e64b3c845457745949b7f1d3f77048b4518cb84f9443030032019a10d6ab0',
 ]);
 
-async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates }) {
+async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
   const proof = {};
   let source, sourceMode;
   const location = { owner: context.repo.owner, repo: context.repo.repo };
@@ -144,16 +204,19 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
       && actual.repository?.full_name?.toLowerCase() === repository && positive(actual.repository?.id)
       && actual.head_repository?.id === actual.repository.id, 'native_scope_run_mismatch');
     proof.run_id = actual.id; proof.run_attempt = actual.run_attempt; proof.head_sha = actual.head_sha;
+    // GitHub timestamps its run record and its attempt record independently.
+    const initialRun = noImpactPreview ? await read('getWorkflowRun', { run_id: actual.id }) : null;
     const jobs = await pages('listJobsForWorkflowRunAttempt', { run_id: actual.id, attempt_number: actual.run_attempt }, 'jobs');
     const prepares = jobs.filter(job => job.name === PREPARE);
     need(prepares.length === 1 && prepares[0].run_id === actual.id && prepares[0].head_sha === actual.head_sha,
       'native_scope_prepare_mismatch');
     const prepare = prepares[0];
     const step = name => { const found = (prepare.steps || []).filter(row => row.name === name); need(found.length === 1, 'native_scope_step_ambiguous'); return found[0]; };
-    const readSourceFile = async filePath => {
-      proof.last_read = filePath === WORKFLOW ? 'repos.getContent.workflow' : 'repos.getContent.report';
+    const readSourceFile = async (filePath, ref = actual.head_sha) => {
+      proof.last_read = filePath === WORKFLOW ? 'repos.getContent.workflow'
+        : filePath === CANARIES ? 'repos.getContent.canaries' : 'repos.getContent.report';
       const response = await withRetry(client => client.rest.repos.getContent({ ...location, path: filePath,
-        ref: actual.head_sha, request: { timeout: 15000, retries: 0 } }), READ_RETRY);
+        ref, request: { timeout: 15000, retries: 0 } }), READ_RETRY);
       const file = response.data;
       need(file?.encoding === 'base64' && typeof file.content === 'string', 'native_scope_workflow_source_unreadable');
       const bytes = Buffer.from(file.content, 'base64');
@@ -163,6 +226,25 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
     const workflow = await readSourceFile(WORKFLOW), workflowDigest = sha(workflow.bytes);
     const knownWorkflow = SOURCE_WORKFLOWS.has(workflowDigest);
     const title = String(actual.display_title || '').trim().replace(/\s+/g, ' ');
+    if (noImpactPreview) {
+      need(repository === 'stranske/workflows' && actual.event === 'workflow_dispatch' && title === PREVIEW_TITLE && actual.run_attempt === 1
+        && actual.status === 'completed' && actual.conclusion === 'success'
+        && prepare.status === 'completed' && prepare.conclusion === 'success'
+        && PREVIEW_WORKFLOWS.has(workflowDigest), 'native_no_impact_preview_origin');
+      const expected = ['Validate sync files', 'Generate summary', CONTINUE,
+        'Create failure issue', 'Report refused dispatch input', 'Close resolved failure alert',
+        'Read native no-impact canary receipt'];
+      // The GitHub matrix placeholder is the only expected Sync job on a
+      // read-only dispatch. Refuse unknown, executed, or ambiguous jobs.
+      const skipped = jobs.filter(job => job.name !== PREPARE);
+      const names = [...expected, 'Sync ${{ matrix.repo }}'];
+      need(skipped.length === names.length && names.every(name => skipped.filter(job => job.name === name).length === 1)
+        && skipped.every(job => job.run_id === actual.id && job.head_sha === actual.head_sha
+          && job.status === 'completed' && job.conclusion === 'skipped')
+        && [PREVIEW_ADMISSION, PREVIEW_PROOF, SELECT, 'Resolve immutable plan scope',
+          'Validate immutable source reachability'].every(name => step(name).conclusion === 'success')
+        && step(AUTHORIZE).conclusion === 'skipped', 'native_no_impact_preview_jobs');
+    }
     if (actual.event === 'schedule') {
       need(knownWorkflow, 'native_scope_schedule_workflow_unverified');
       const guard = workflowDigest === '5684f184111d02e8c9ee270d47c9f59c593da686b9155360ae6eba3f18348579' ? '' : ' guard=delivery-v1';
@@ -228,14 +310,16 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
       && artifact.workflow_run?.id === actual.id && artifact.workflow_run.head_sha === actual.head_sha
       && artifact.workflow_run.head_branch === defaultBranch && artifact.workflow_run.repository_id === actual.repository.id
       && artifact.workflow_run.head_repository_id === actual.repository.id, 'native_scope_artifact_identity_mismatch');
-    const upload = step(UPLOAD), at = Date.parse(artifact.created_at);
+    const upload = step(noImpactPreview ? PREVIEW_UPLOAD : UPLOAD), at = Date.parse(artifact.created_at);
     need(upload.conclusion === 'success' && Number.isFinite(at) && at >= Date.parse(upload.started_at)
       && at <= Date.parse(upload.completed_at) + 1000, 'native_scope_artifact_attempt_window');
     const archive = Buffer.from(await read('downloadArtifact', { artifact_id: artifact.id, archive_format: 'zip' }));
     need(archive.length > 0 && archive.length <= MAX_BYTES && `sha256:${sha(archive)}` === artifact.digest,
       'native_scope_archive_digest');
-    const files = readRetainedArchive(archive, { maxEntries: 4, maxBytes: MAX_BYTES });
-    need(files.size === 4 && ['manifest.json', 'manifest.full.json', 'sync-plan-scope.json', 'sync-phase-selection.json'].every(name => files.has(name)), 'native_scope_archive_members');
+    const archiveMembers = ['manifest.json', 'manifest.full.json', 'sync-plan-scope.json', 'sync-phase-selection.json'];
+    if (noImpactPreview) archiveMembers.push('sync-no-impact-projection.json');
+    const files = readRetainedArchive(archive, { maxEntries: archiveMembers.length, maxBytes: MAX_BYTES });
+    need(files.size === archiveMembers.length && archiveMembers.every(name => files.has(name)), 'native_scope_archive_members');
     const plan = producerJson(files.get('manifest.json')), full = producerJson(files.get('manifest.full.json'));
     const scope = producerJson(files.get('sync-plan-scope.json')), phase = producerJson(files.get('sync-phase-selection.json'));
     const targets = validatePlan(plan); validatePlan(full);
@@ -247,6 +331,54 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
       && scope.selected_entry_count === plan.entries.length && scope.selected_removal_count === plan.removals.length
       && canonical(scope.selected_targets) === canonical(targets), 'native_scope_plan_binding');
     const configured = repositories(candidates), selectedRepos = repositories(phase.selected_repos);
+    if (noImpactPreview) {
+      const registryBlock = workflow.bytes.toString('utf8').match(/^  REGISTERED_CONSUMER_REPOS: \|\n((?:    [^\n]+\n)+)/m);
+      need(registryBlock, 'native_no_impact_preview_registry');
+      const registry = repositories(registryBlock[1].trim().split(/\s+/));
+      const { primary, dependencies, receiver } = classifySourceDelta({ plan, full, scope, registry });
+      need(!configured.includes(receiver) && configured.every(repo => registry.includes(repo))
+        && phase.phase === 'preview' && phase.version === 1 && phase.plan_id === plan.plan_id
+        && phase.promotion_allowed === false && selectedRepos.length === 0
+        && repositories(phase.matrix?.repo).length === 0
+        && canonical(repositories(phase.canaries?.map(row => row.repo))) === canonical(configured)
+        && canonical(repositories(phase.prospective_diffs?.map(row => row.repo))) === canonical(registry),
+      'native_no_impact_preview_matrix');
+      const projection = producerJson(files.get('sync-no-impact-projection.json'));
+      need(projection.receiver === receiver && projection.target === primary.target
+        && projection.target_source === primary.resolved_source && projection.content_sha256 === primary.content_sha256
+        && projection.ownership_policy_sha256 === sha(JSON.stringify(sorted({
+          owners: projection.owners, policies: projection.policies,
+        }), null, 2))
+        && canonical(repositories(projection.owners?.map(row => row.repository))) === canonical(configured)
+        && canonical(repositories(projection.policies?.map(row => row.repository))) === canonical(configured)
+        && projection.policies.every(row => row.head === projection.rows?.find(entry => entry.repo === row.repository)?.head
+          && Array.isArray(row.policy?.gateRuns) && row.policy.gateRuns.length > 0
+          && row.policy.gateRuns.every(positive))
+        && canonical(repositories(projection.rows?.map(row => row.repo))) === canonical(registry)
+        && projection.rows.every(row => commit(row.head) && canonical(row.changed_paths)
+          === canonical(row.repo === receiver ? [primary.target] : [])),
+      'native_no_impact_preview_projection');
+      need(phase.prospective_diffs.every(row => row.desired_hash === plan.plan_id
+        && row.canary === configured.includes(row.repo) && canonical(row.affected_paths)
+          === canonical([...dependencies.map(entry => entry.target),
+            ...(row.repo === receiver ? [primary.target] : [])].sort())),
+      'native_no_impact_preview_compiler_projection');
+      const finalAttempt = await read('getWorkflowRunAttempt', {
+        run_id: actual.id, attempt_number: actual.run_attempt,
+      });
+      const refreshed = await read('getWorkflowRun', { run_id: actual.id });
+      const terminal = value => value?.id === actual.id && value.run_attempt === actual.run_attempt
+        && value.head_sha === actual.head_sha && value.status === 'completed' && value.conclusion === 'success'
+        && Number.isFinite(Date.parse(value.updated_at));
+      need([initialRun, refreshed, actual, finalAttempt].every(terminal)
+        && refreshed.updated_at === initialRun.updated_at && finalAttempt.updated_at === actual.updated_at,
+      'native_no_impact_preview_attempt_changed');
+      return { state: 'preview_verified', plan_id: plan.plan_id, plan_scope: scope.mode,
+        scope_base_sha: scope.base_sha, source_commit: scope.source_commit, plan, full, scope,
+        proof: { ...proof, artifact_id: artifact.id, archive_sha256: sha(archive),
+          prepare_job_id: prepare.id, workflow_blob_sha: workflow.blob, projection } };
+    }
+
     let expected = configured;
     if (actual.event === 'workflow_dispatch' && proof.source_identity_bound && match[3] !== '*') {
       expected = repositories(match[3].split(','));
@@ -275,6 +407,27 @@ async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaul
       if (auth.conclusion === 'success' && consumers.length === expected.length
         && expected.every(repo => consumers.filter(job => job.name === `Sync ${repo}` && job.run_id === actual.id
           && job.head_sha === actual.head_sha && job.status === 'completed' && job.conclusion === 'success').length === 1)) state = 'completed';
+    }
+    const entry = singleReceiverEntry(plan, full, scope);
+    if (entry && state === 'not_started' && proof.source_identity_bound === true && match[3] === '*') {
+      try {
+        const continuation = jobs.filter(job => job.name === CONTINUE);
+        need(continuation.length === 1 && continuation[0].run_id === actual.id
+          && continuation[0].head_sha === actual.head_sha && continuation[0].status === 'completed'
+          && continuation[0].conclusion === 'skipped' && step(SELECT).conclusion === 'success',
+        'native_no_impact_jobs_unverified');
+        const config = await readSourceFile(CANARIES, scope.source_commit);
+        const projection = proveEmptyCanaryProjection({
+          workflow: workflow.bytes.toString('utf8'), config: JSON.parse(config.bytes),
+          phase, plan, entry, configured,
+        });
+        const final = await read('getWorkflowRun', { run_id: actual.id });
+        need(final.id === actual.id && final.run_attempt === actual.run_attempt
+          && final.head_sha === actual.head_sha && final.status === actual.status
+          && final.conclusion === actual.conclusion && final.updated_at === actual.updated_at,
+        'native_no_impact_attempt_changed');
+        proof.no_impact_canary_projection = { ...projection, canary_config_blob_sha: config.blob };
+      } catch (_) { /* Never turn missing no-impact evidence into promotion authority. */ }
     }
     return { state, ...(state === 'unknown' ? { reason: 'native_scope_effect_disposition_unknown' } : {}),
       plan_id: plan.plan_id, plan_scope: scope.mode, scope_base_sha: scope.base_sha,
@@ -336,4 +489,5 @@ async function readScopedCanaryReceipt(args) {
   return receipt;
 }
 
-module.exports = { readScopedCanaryReceipt };
+module.exports = { readScopedCanaryReceipt, readNoImpactPreview: args =>
+  readScopedCanaryReceiptUncached({ ...args, noImpactPreview: true }) };
