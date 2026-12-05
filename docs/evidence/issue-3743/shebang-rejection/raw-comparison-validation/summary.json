@@ -84,8 +84,8 @@
       "bytes": 6376
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "914edd26a7c0a0ef10b0dad1acc218129485e6171124c34c0994bc07455890f8",
-      "bytes": 136728
+      "sha256": "17e802e65d0e49e888c96fb8d4ceb566210a317b17a6687588077c2c36cd7076",
+      "bytes": 136729
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml": {
       "sha256": "8ca5e4cb017ffc2359229d8047b0776774b87c2d30cf33da9be1cf7422f6e631",
@@ -143,10 +143,10 @@
   "stop_rule": "One literal attempt per command, 120 seconds each; no interpreter substitution for literal acceptance. Independent validation commands have 180-second limits.",
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "ca10c9574beaeafd645e0cd10a4ae3e0df3d93b8c05ef6307c2484d5cd76a5be",
-    "bytes": 27783,
+    "sha256": "fdf2e67136da60411b5894a65a064f7042b8c0619e9a1c3cffbe4a62c170cba9",
+    "bytes": 27785,
     "verified_manifest_members": 38,
-    "manifest_sha256": "43563b15c2eb7fbfc80c4fa870e2285d086eefdc94c28cfeb90ef61bec428984"
+    "manifest_sha256": "29bb50111bdf6887de80c2f001b2a7d8ccff7e3f928f05396055d9c3fd813c13"
   },
   "commands": {
     "literal-pytest": 127,

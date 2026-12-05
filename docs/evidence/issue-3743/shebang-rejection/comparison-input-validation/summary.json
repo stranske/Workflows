@@ -24,8 +24,8 @@
       "bytes": 13804
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "914edd26a7c0a0ef10b0dad1acc218129485e6171124c34c0994bc07455890f8",
-      "bytes": 136728
+      "sha256": "17e802e65d0e49e888c96fb8d4ceb566210a317b17a6687588077c2c36cd7076",
+      "bytes": 136729
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
       "sha256": "41a0d7dbc12cafed4736714f2ae7c360472c3b86555affa757335cf8850b783e",
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "beffc5922e568dfb9afa24d2d0ff3d288b2a49104a8cbd116fedf243b1a53653",
-    "bytes": 43698,
+    "sha256": "77ccd7258b9384d6dc04dc15faa848a6a7aa59c2303c78238d5653da70547c80",
+    "bytes": 43700,
     "verified_manifest_members": 47,
-    "manifest_sha256": "f611135c8caf7c5867cde5391d04c6062de58a8240d323392647b820d321f0b9"
+    "manifest_sha256": "a85d8eeb0f96a771cfc57d3e81971da9c7c0e522430701868fb821b21d4e6b3a"
   },
   "commands": {
     "literal-pytest": {
