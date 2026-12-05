@@ -1,0 +1,37 @@
+{
+  "schema_version": "run-contract/v1",
+  "repo": "stranske/Interop-Fixture",
+  "tool": "interop-fixture",
+  "run_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "status": "success",
+  "github_issue": "stranske/Workflows#5738",
+  "actor": {
+    "kind": "ci",
+    "id": "fixture",
+    "intent": "interop self-check fixture"
+  },
+  "inputs": {
+    "validated": true,
+    "refs": [],
+    "summary": {}
+  },
+  "outputs": {
+    "artifact_ids": [
+      "facts-set"
+    ],
+    "summary": {
+      "ok": true
+    },
+    "manifest_ref": "artifact:manifest.json"
+  },
+  "provenance": {
+    "tool_version": "0.0.0",
+    "git_sha": null,
+    "python_version": "3.14.0",
+    "platform": "linux"
+  },
+  "warnings": [],
+  "evidence_refs": [],
+  "identity_refs": [],
+  "recorded_at": "2026-05-29T18:00:00Z"
+}

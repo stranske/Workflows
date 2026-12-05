@@ -26,7 +26,10 @@ on:
       - 'scripts/validate_run_contract.py'
       - 'scripts/validate_backplane_registry.py'
       - 'scripts/interop_status.py'
+      - 'scripts/interop_self_check.py'
       - 'tests/fixtures/backplane/**'
+      - 'tests/fixtures/interop_self_check/**'
+      - 'tests/scripts/test_interop_self_check.py'
       - 'tests/contracts/**'
       - 'tests/scripts/test_validate_backplane_registry.py'
       - 'tests/scripts/test_interop_status.py'
@@ -41,8 +44,11 @@ on:
       - 'scripts/validate_run_contract.py'
       - 'scripts/validate_backplane_registry.py'
       - 'scripts/interop_status.py'
+      - 'scripts/interop_self_check.py'
       - 'docs/reports/backplane_registry_status.md'
       - 'tests/fixtures/backplane/**'
+      - 'tests/fixtures/interop_self_check/**'
+      - 'tests/scripts/test_interop_self_check.py'
       - 'tests/scripts/test_interop_status.py'
   # Weekly warning-only freshness surfacing (mirrors the langsmith contract's
   # scheduled path). Reference-run staleness is a ::warning:: here, not a failure,

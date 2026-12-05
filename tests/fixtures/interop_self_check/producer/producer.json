@@ -1,0 +1,13 @@
+{
+  "schema_version": "interop-producer/v1",
+  "repo": "stranske/Interop-Fixture",
+  "reference_run": {
+    "command": [
+      "bash",
+      "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5738__opener/tests/fixtures/interop_self_check/producer/emit_reference_run.sh",
+      "{output}"
+    ],
+    "timeout_seconds": 120
+  },
+  "expected_pages": "../expected_pages.json"
+}
