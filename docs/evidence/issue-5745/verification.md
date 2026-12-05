@@ -1,0 +1,21 @@
+# Trip-planner sync repair verification
+
+Checked December 5, 2026 for Workflows #5745 and #5746.
+
+## Interpreter selection
+
+On [trip-planner candidate `c6c8373785c99d26e72114472b9c6d4789ef7d62`](https://github.com/stranske/trip-planner/commit/c6c8373785c99d26e72114472b9c6d4789ef7d62), the Makefile's `test` target invokes `python -m pytest` through `PATH`. The repository's `.python-version` selects 3.15 and its `pyproject.toml` requires `>=3.15,<3.16`.
+
+| Input | Interpreter | Observed result |
+| --- | --- | --- |
+| Compile the exact committed bytes of `trip_planner/app/services/auth.py` | CPython 3.12.2 at `/opt/anaconda3/bin/python3` | Exit 1 at line 71 with `SyntaxError: multiple exception types must be parenthesized` |
+| Compile the same committed bytes | CPython 3.15.2 in the checkout-created virtual environment | Exit 0 |
+| Run `PYTEST_ADDOPTS='tests/app/test_auth.py' make test` from a clean detached checkout of the original candidate, with that virtual environment first on `PATH` | CPython 3.15.2 | Exit 0, all five auth tests passed |
+
+Selecting the 3.15 virtual environment for `make` resolves the reproduced local parser failure. The historical failing invocation did not record its interpreter. The focused test applies to the original candidate and leaves the regenerated-head `make test` criterion pending.
+
+## Shipment and remaining acceptance evidence
+
+[Workflows #5744](https://github.com/stranske/Workflows/pull/5744) landed the formatter corrections at `47a8a89659695a0281f9beca207001ec532da4ee`. [Trip-planner #2098](https://github.com/stranske/trip-planner/pull/2098) still exposed `c6c8373785c99d26e72114472b9c6d4789ef7d62` and failing Python 3.15 jobs in [CI](https://github.com/stranske/trip-planner/actions/runs/47481794669/job/145554289979) and [Gate](https://github.com/stranske/trip-planner/actions/runs/47481794661/job/145554693874). The sync-core target record still named that same head.
+
+The dispatched-agent GitHub guard refused the targeted Maint 68 dispatch before launch (exit 77). The production schedule or sync-core owns regeneration. Once Maint 68 refreshes the stable candidate, record the new PR head, the matching `headSha` and successful `Python CI / python 3.15` job, the local `make test` result and interpreter at that head, and the first completed sync-core classification for that head. The regenerated-head evidence is pending.
