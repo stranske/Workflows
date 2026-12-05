@@ -694,14 +694,20 @@ def _format_jobs_table(rows: Sequence[JobRecord]) -> list[str]:
 def _format_percent(value: Any) -> str | None:
     try:
         return f"{float(value):.2f}%"
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         return None
 
 
 def _format_delta_pp(value: Any, *, signed: bool = True) -> str | None:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         return None
     if not signed:
         return f"{abs(number):.2f} pp"

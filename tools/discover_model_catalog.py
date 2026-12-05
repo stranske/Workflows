@@ -61,7 +61,11 @@ def _parse_timestamp(value: object) -> dt.datetime | None:
     if isinstance(value, (int, float)):
         try:
             return dt.datetime.fromtimestamp(value, tz=dt.UTC)
-        except (OSError, OverflowError, ValueError):
+        except (
+            OSError,
+            OverflowError,
+            ValueError,
+        ):
             return None
     if isinstance(value, str) and value.strip():
         normalized = value.strip().replace("Z", "+00:00")

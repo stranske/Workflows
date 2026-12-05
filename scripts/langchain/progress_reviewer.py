@@ -320,7 +320,10 @@ def parse_llm_response(content: str) -> ProgressReviewResult | None:
         data["trajectory"] = traj
 
         return ProgressReviewResult(**data)
-    except (json.JSONDecodeError, ValidationError):
+    except (
+        json.JSONDecodeError,
+        ValidationError,
+    ):
         return None
 
 

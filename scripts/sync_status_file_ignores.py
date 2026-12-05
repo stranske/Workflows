@@ -215,7 +215,11 @@ def package_declares_vendored_node_modules(repo_root: Path) -> bool:
     package_path = Path(repo_root) / ".github/scripts/package.json"
     try:
         payload = json.loads(package_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ):
         return False
     return _package_payload_declares_vendored_node_modules(payload)
 

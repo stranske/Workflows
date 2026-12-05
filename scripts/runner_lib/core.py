@@ -998,7 +998,12 @@ def _extract_record(
     for candidate in candidates:
         try:
             payload = json.loads(_decode_record_candidate(candidate))
-        except (binascii.Error, UnicodeDecodeError, ValueError, json.JSONDecodeError):
+        except (
+            binascii.Error,
+            UnicodeDecodeError,
+            ValueError,
+            json.JSONDecodeError,
+        ):
             continue
         if isinstance(payload, dict) and payload.get("provider") == provider:
             return payload
@@ -1465,7 +1470,10 @@ def _unproductive_completion_count(prior: dict[str, Any] | None) -> int:
         return 0
     try:
         return int(prior.get("unproductive_completions") or 0)
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         return 0
 
 
@@ -1495,7 +1503,10 @@ def _continuation_completion_count(prior: dict[str, Any] | None) -> int:
         return max(
             0, int(prior.get("continuation_completions", _unproductive_completion_count(prior)))
         )
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         return _unproductive_completion_count(prior)
 
 
@@ -1944,7 +1955,10 @@ def _authority_challenge_command(
     try:
         payload = json.loads(result.stdout)
         return payload if isinstance(payload, dict) else None
-    except (ValueError, AttributeError):
+    except (
+        ValueError,
+        AttributeError,
+    ):
         print("warning: authority challenge helper emitted invalid JSON", file=sys.stderr)
         return None
 
@@ -1975,7 +1989,10 @@ def _storage_failure_message(exc: Exception) -> str | None:
         return None
     try:
         payload = json.loads(text[start:])
-    except (ValueError, RecursionError):
+    except (
+        ValueError,
+        RecursionError,
+    ):
         # Malformed API diagnostics must not interrupt the fail-closed path.
         return None
     message = payload.get("message") if isinstance(payload, dict) else None
@@ -2405,7 +2422,10 @@ def _cmd_record_completion(args: argparse.Namespace) -> int:
         message = "Autofix completion measurement is incomplete; retain reservation."
         try:
             metrics = json.loads(os.environ["METRICS_JSON"])
-        except (ValueError, TypeError):
+        except (
+            ValueError,
+            TypeError,
+        ):
             raise ValueError(message) from None
         if (
             not isinstance(metrics, dict)

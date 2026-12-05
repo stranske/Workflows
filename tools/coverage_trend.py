@@ -21,7 +21,10 @@ def _load_json(path: Path) -> dict[str, Any]:
         if isinstance(data, dict):
             return data
         return {}
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (
+        FileNotFoundError,
+        json.JSONDecodeError,
+    ):
         return {}
 
 
@@ -58,7 +61,10 @@ def _resolve_baseline(path: Path | None) -> tuple[float | None, str]:
         if key in payload:
             try:
                 return float(payload[key]), "ok"
-            except (TypeError, ValueError):
+            except (
+                TypeError,
+                ValueError,
+            ):
                 return None, "unreadable"
     return None, "no_recognised_key"
 

@@ -148,7 +148,10 @@ def _pull_request_head_repo_url() -> str | None:
     try:
         with open(event_path, encoding="utf-8") as handle:
             payload = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except (
+        OSError,
+        json.JSONDecodeError,
+    ):
         return None
     pull_request = payload.get("pull_request")
     if not isinstance(pull_request, dict):
@@ -203,7 +206,10 @@ def _git_cat_file_batch_check(shas: list[str]) -> list[str] | None:
             check=True,
         )
         return proc.stdout.splitlines()
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    except (
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+    ):
         return None
 
 

@@ -295,7 +295,10 @@ class LLMProvider(ABC):
         """Return True if analyze_completion accepts a quality_context parameter."""
         try:
             parameters = inspect.signature(self.analyze_completion).parameters
-        except (TypeError, ValueError):
+        except (
+            TypeError,
+            ValueError,
+        ):
             return False
         return "quality_context" in parameters or any(
             param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values()
@@ -316,7 +319,10 @@ def _supports_quality_context(provider: LLMProvider) -> bool:
         return bool(supports)
     try:
         parameters = inspect.signature(provider.analyze_completion).parameters
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         return False
     return "quality_context" in parameters or any(
         param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values()

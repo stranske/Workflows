@@ -188,7 +188,10 @@ def make_gate_venv() -> tuple[Path, str]:
     try:
         venv.EnvBuilder(with_pip=True, clear=True).create(root)
         pip = f"{shlex.quote(str(python))} -m pip"
-    except (OSError, subprocess.SubprocessError):
+    except (
+        OSError,
+        subprocess.SubprocessError,
+    ):
         venv.EnvBuilder(with_pip=False, clear=True).create(root)
         pip = f"{shlex.quote(sys.executable)} -m pip --python {shlex.quote(str(python))}"
     if not python.is_file():

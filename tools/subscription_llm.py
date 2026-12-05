@@ -59,12 +59,18 @@ def _has_subscription_auth(agent: str) -> bool:
                 Path(config_dir).expanduser().resolve() if config_dir else Path.home() / ".claude"
             )
             return (home / ".credentials.json").is_file()
-        except (OSError, RuntimeError):
+        except (
+            OSError,
+            RuntimeError,
+        ):
             return False
     home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
     try:
         auth = json.loads((home / "auth.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (
+        OSError,
+        ValueError,
+    ):
         return False
     return auth.get("auth_mode") == "chatgpt" and bool(
         (auth.get("tokens") or {}).get("access_token")

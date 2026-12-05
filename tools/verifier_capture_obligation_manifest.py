@@ -85,7 +85,10 @@ def parse_context_source_coverage(context_text: str) -> dict[str, Any] | None:
         return None
     try:
         payload = json.loads(matches[0].group(1), object_pairs_hook=_unique_object)
-    except (ValueError, TypeError):
+    except (
+        ValueError,
+        TypeError,
+    ):
         return None
     return payload if isinstance(payload, dict) else None
 
@@ -269,7 +272,10 @@ def _full_patch_file_records(raw: bytes) -> list[dict[str, Any]] | None:
             check=False,
             timeout=5,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (
+        OSError,
+        subprocess.TimeoutExpired,
+    ):
         return None
     if syntax.returncode != 0:
         return None

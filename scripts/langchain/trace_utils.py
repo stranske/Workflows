@@ -126,7 +126,10 @@ def extract_trace_info(response: Any) -> TraceInfo:
 def _invoke_config_support(invoke: Any) -> ConfigSupport:
     try:
         signature = inspect.signature(invoke)
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         return "unknown"
 
     accepts_variadic_kwargs = False

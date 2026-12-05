@@ -660,7 +660,11 @@ def _python_shebang_launcher(
     """Return a verified Python shebang launcher, preserving interpreter flags."""
     try:
         shebang = executable.read_text(encoding="utf-8").splitlines()[0]
-    except (OSError, UnicodeError, IndexError):
+    except (
+        OSError,
+        UnicodeError,
+        IndexError,
+    ):
         return None
     if not shebang.startswith("#!"):
         return None

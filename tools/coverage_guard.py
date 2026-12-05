@@ -59,7 +59,10 @@ def _load_json(path: Path) -> dict[str, Any]:
     """Load JSON from a file, returning empty dict on error."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (
+        FileNotFoundError,
+        json.JSONDecodeError,
+    ):
         return {}
     return payload if isinstance(payload, dict) else {}
 
@@ -98,7 +101,10 @@ def _parse_finite_float(value: Any) -> float | None:
     elif isinstance(value, str):
         try:
             parsed = float(value)
-        except (OverflowError, ValueError):
+        except (
+            OverflowError,
+            ValueError,
+        ):
             return None
     else:
         return None
@@ -121,7 +127,10 @@ def _to_int(value: Any, default: int = 0) -> int:
             if not math.isfinite(parsed):
                 return default
             return int(parsed)
-        except (OverflowError, ValueError):
+        except (
+            OverflowError,
+            ValueError,
+        ):
             return default
     return default
 

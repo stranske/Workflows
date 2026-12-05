@@ -265,7 +265,11 @@ def _load_object(path: Path | None, *, label: str) -> dict[str, object] | None:
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ):
         logger.warning("Could not read %s %s", label, path)
         return None
     if not isinstance(payload, dict):

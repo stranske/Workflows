@@ -171,7 +171,10 @@ def _is_ignored_repo_path(root: Path, token: str) -> bool:
             stderr=subprocess.DEVNULL,
             timeout=5,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (
+        OSError,
+        subprocess.TimeoutExpired,
+    ):
         return False
     return result.returncode == 0
 

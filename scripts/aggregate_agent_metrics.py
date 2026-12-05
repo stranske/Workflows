@@ -105,7 +105,11 @@ def _parse_timestamp(value: Any) -> _dt.datetime | None:
     if isinstance(value, (int, float)):
         try:
             return _dt.datetime.fromtimestamp(float(value), tz=_dt.UTC)
-        except (ValueError, OSError, OverflowError):
+        except (
+            ValueError,
+            OSError,
+            OverflowError,
+        ):
             return None
     if isinstance(value, str):
         text = value.strip()
@@ -460,7 +464,10 @@ def _safe_float(value: Any) -> float | None:
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         return None
 
 
@@ -469,7 +476,10 @@ def _safe_int(value: Any) -> int | None:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         return None
 
 

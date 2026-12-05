@@ -491,7 +491,10 @@ def _get_chain_depth() -> int:
     raw = os.environ.get("CHAIN_DEPTH", "0")
     try:
         return max(0, int(raw))
-    except (ValueError, TypeError):
+    except (
+        ValueError,
+        TypeError,
+    ):
         return 0
 
 
@@ -637,7 +640,10 @@ def _budget_from_env(name: str, default: int) -> int:
     raw = os.environ.get(name, "")
     try:
         value = int(raw)
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         return default
     return value if value > 0 else default
 
@@ -6249,7 +6255,11 @@ def _acceptance_discovery_coverage(
         if discovery.get("status") == "truncated":
             return "truncated"
         return "unavailable"
-    except (ValueError, AttributeError, TypeError):
+    except (
+        ValueError,
+        AttributeError,
+        TypeError,
+    ):
         return "unavailable"
 
 
@@ -6677,7 +6687,11 @@ def _evaluate_chunked(
         asset_views = review_assets(
             parse_context_source_coverage(context) or {}, source.encode("utf-8"), context=context
         )
-    except (OSError, ValueError, TypeError):
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+    ):
         asset_views = {}  # The shared prompt admission reports the precise integrity gap.
     binary_paths = {
         path
@@ -8789,7 +8803,11 @@ class CapacityBackupClient:
             raise RuntimeError(f"capacity backup unavailable: {type(exc).__name__}") from None
         try:
             return SimpleNamespace(content=str(data["choices"][0]["message"]["content"] or ""))
-        except (KeyError, IndexError, TypeError):
+        except (
+            KeyError,
+            IndexError,
+            TypeError,
+        ):
             raise RuntimeError("capacity backup returned an unexpected body") from None
 
 
@@ -9155,7 +9173,10 @@ def expanded_comparison_verdict(
                 signature, _semantic_envelope_signature(unsigned)
             ):
                 return "CONCERNS"
-        except (OSError, ValueError):
+        except (
+            OSError,
+            ValueError,
+        ):
             return "CONCERNS"
         admission = envelope.get("admission")
         if not isinstance(admission, dict) or admission.get("verdict") not in {

@@ -260,7 +260,10 @@ def _tests_dir_on_pytest_toml_pythonpath(config_file: Path) -> bool:
     try:
         with config_file.open("rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError):
+    except (
+        OSError,
+        tomllib.TOMLDecodeError,
+    ):
         return False
 
     if not isinstance(data, dict):
@@ -277,7 +280,10 @@ def _tests_dir_on_pyproject_pythonpath(config_file: Path) -> bool | None:
     try:
         with config_file.open("rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError):
+    except (
+        OSError,
+        tomllib.TOMLDecodeError,
+    ):
         return None
 
     if not isinstance(data, dict):
@@ -301,7 +307,11 @@ def _tests_dir_on_ini_pythonpath(config_file: Path, section_names: tuple[str, ..
     config = configparser.ConfigParser(interpolation=None)
     try:
         read_files = config.read(config_file, encoding="utf-8")
-    except (configparser.Error, OSError, UnicodeDecodeError):
+    except (
+        configparser.Error,
+        OSError,
+        UnicodeDecodeError,
+    ):
         return False
     if not read_files:
         return False
@@ -433,7 +443,10 @@ def extract_imports_from_file(file_path: Path) -> set[str]:
     try:
         with open(file_path, encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename=str(file_path))
-    except (SyntaxError, UnicodeDecodeError):
+    except (
+        SyntaxError,
+        UnicodeDecodeError,
+    ):
         return set()
 
     imports = set()

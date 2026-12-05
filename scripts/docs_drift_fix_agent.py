@@ -70,7 +70,10 @@ def detect_repo_root(cwd: Path | None = None) -> Path:
             text=True,
             timeout=10,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (
+        OSError,
+        subprocess.TimeoutExpired,
+    ):
         result = None
     if result and result.returncode == 0 and result.stdout.strip():
         return Path(result.stdout.strip()).resolve()
@@ -88,7 +91,10 @@ def detect_repo_slug(repo_root: Path) -> str | None:
             text=True,
             timeout=10,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (
+        OSError,
+        subprocess.TimeoutExpired,
+    ):
         return None
     match = re.search(r"github\.com[/:]([^/]+)/([^/]+?)(?:\.git)?$", result.stdout.strip())
     return f"{match.group(1)}/{match.group(2)}" if match else None
@@ -947,7 +953,10 @@ def _legacy_markers_by_finding(plan: Mapping[str, Any]) -> dict[Finding, str]:
     )
     try:
         max_per_batch = int(plan.get("max_per_batch") or DEFAULT_MAX_PER_BATCH)
-    except (TypeError, ValueError):
+    except (
+        TypeError,
+        ValueError,
+    ):
         max_per_batch = DEFAULT_MAX_PER_BATCH
     if max_per_batch <= 0:
         max_per_batch = DEFAULT_MAX_PER_BATCH

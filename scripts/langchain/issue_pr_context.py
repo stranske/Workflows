@@ -563,7 +563,12 @@ def _embedded_body(payload: Mapping[str, Any]) -> str | None:
         return None
     try:
         return base64.b64decode(body_b64.encode("ascii")).decode("utf-8")
-    except (binascii.Error, UnicodeEncodeError, UnicodeDecodeError, ValueError):
+    except (
+        binascii.Error,
+        UnicodeEncodeError,
+        UnicodeDecodeError,
+        ValueError,
+    ):
         return None
 
 
