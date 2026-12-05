@@ -449,6 +449,39 @@ def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, cap
         assert mod.main(["--fact-set", str(bad_step_path)]) == 1
         assert capsys.readouterr().err
 
+    missing_value = _valid_payload()
+    missing_value["facts"] = [
+        {
+            **_make_fact(
+                variable_id="var:missing",
+                step=0,
+                value=None,
+                as_reported_value=1.75,
+                step_label="Commitment Period",
+            ),
+            "status": "not_disclosed",
+            "as_reported_value": None,
+        }
+    ]
+    del missing_value["facts"][0]["step"]
+    del missing_value["facts"][0]["step_label"]
+    missing_value_path = _write("missing_value.json", missing_value)
+    assert mod.main(["--fact-set", str(missing_value_path)]) == 0
+    capsys.readouterr()
+
+    null_without_status = _valid_payload()
+    null_without_status["facts"][0]["value"] = None
+    null_without_status_path = _write("null_without_status.json", null_without_status)
+    assert mod.main(["--fact-set", str(null_without_status_path)]) == 1
+    assert "status" in capsys.readouterr().err
+
+    null_with_reported = _valid_payload()
+    null_with_reported["facts"][0]["value"] = None
+    null_with_reported["facts"][0]["status"] = "unknown"
+    null_with_reported_path = _write("null_with_reported.json", null_with_reported)
+    assert mod.main(["--fact-set", str(null_with_reported_path)]) == 1
+    assert "as_reported_value" in capsys.readouterr().err
+
 
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in --schema-dir."""

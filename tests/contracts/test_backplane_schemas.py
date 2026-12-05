@@ -250,6 +250,9 @@ def test_tracked_variable_typed_fields_validate() -> None:
         list(err.absolute_path) == ["value"] and err.validator == "type" for err in value_errors
     )
 
+    null_value = {**typed, "value": None, "as_reported_value": None, "status": "not_disclosed"}
+    assert not list(validator.iter_errors(null_value))
+
     bad_basis = {**typed, "text_basis": "scanned"}
     basis_errors = list(validator.iter_errors(bad_basis))
     assert any(
