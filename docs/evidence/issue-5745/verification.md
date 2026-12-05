@@ -19,3 +19,9 @@ Selecting the 3.15 virtual environment for `make` resolves the reproduced local 
 [Workflows #5744](https://github.com/stranske/Workflows/pull/5744) landed the formatter corrections at `47a8a89659695a0281f9beca207001ec532da4ee`. [Trip-planner #2098](https://github.com/stranske/trip-planner/pull/2098) still exposed `c6c8373785c99d26e72114472b9c6d4789ef7d62` and failing Python 3.15 jobs in [CI](https://github.com/stranske/trip-planner/actions/runs/47481794669/job/145554289979) and [Gate](https://github.com/stranske/trip-planner/actions/runs/47481794661/job/145554693874). The sync-core target record still named that same head.
 
 The dispatched-agent GitHub guard refused the targeted Maint 68 dispatch before launch (exit 77). The production schedule or sync-core owns regeneration. Once Maint 68 refreshes the stable candidate, record the new PR head, the matching `headSha` and successful `Python CI / python 3.15` job, the local `make test` result and interpreter at that head, and the first completed sync-core classification for that head. The regenerated-head evidence is pending.
+
+### December 5 readback at 12:46 UTC
+
+`gh run list -R stranske/Workflows -w maint-68-sync-consumer-repos.yml --created '>=2026-12-05T12:16:26Z' --json databaseId,headSha,status,conclusion` returned an empty list. The latest [Maint 68 run](https://github.com/stranske/Workflows/actions/runs/47481630019) used source `95ea93dce6a27231e1e11a0f05be8822681cf8a2` and started before #5744 merged.
+
+`gh pr view 2098 -R stranske/trip-planner --json headRefOid,statusCheckRollup` and `gh run view <run-id> -R stranske/trip-planner --json headSha,jobs` for runs `47481794669` and `47481794661` still agree on the original head `c6c8373785c99d26e72114472b9c6d4789ef7d62`. Both Python 3.15 jobs report failure. The next configured Maint 68 schedule is December 6 at 05:00 UTC. Resume verification when Maint 68 publishes a fresh #2098 head from a source that includes #5744.
