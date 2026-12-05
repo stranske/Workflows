@@ -297,7 +297,7 @@ def _check_level2(
         return LevelResult(2, name, "fail", "expected-pages facts must be a list")
 
     # Validate each entry before matching - reject malformed entries
-    validated_entries: list[dict[str, Any]] = []
+    validated_entries: list[tuple[str, dict[str, Any]]] = []
     for entry in entries:
         if not isinstance(entry, dict):
             return LevelResult(
@@ -311,7 +311,7 @@ def _check_level2(
                 "fail",
                 f"expected-pages entry ontology_key must be a string, got {type(ontology_key).__name__ if ontology_key is not None else 'null'}",
             )
-        validated_entries.append(entry)
+        validated_entries.append((ontology_key, entry))
 
     # Collect all facts from all tracked_variables artifacts
     all_facts: list[Any] = []
@@ -323,8 +323,7 @@ def _check_level2(
         all_facts.extend(facts)
 
     # Check all entries against the combined facts
-    for entry in validated_entries:
-        ontology_key = entry.get("ontology_key")
+    for ontology_key, entry in validated_entries:
         step = entry.get("step") if "step" in entry else None
         entity_ref = entry.get("entity_ref") if "entity_ref" in entry else None
         page_index = entry.get("page_index")
@@ -468,11 +467,12 @@ def _read_producer(path: Path) -> dict[str, Any]:
 
 
 def _run_reference_command(command: list[str], output_dir: Path, timeout_seconds: int) -> None:
+    output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     argv = [part.replace("{output}", output_dir.as_posix()) for part in command]
     try:
         result = subprocess.run(
-            argv, check=True, timeout=timeout_seconds, capture_output=True, text=True
+            argv, check=True, timeout=timeout_seconds, cwd=ROOT, capture_output=True, text=True
         )
         if result.stdout:
             print(result.stdout, end="", file=sys.stderr)

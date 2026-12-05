@@ -48,7 +48,7 @@ def test_dictionary_term_missing_gives_level_1_and_names_rule_a1() -> None:
     assert "rule A1" in result.stdout or "A1 " in result.stdout
 
 
-def test_missing_manifest_ref_gives_level_none_and_names_level_1_rule() -> None:
+def test_missing_manifest_ref_gives_level_0_and_names_level_1_rule() -> None:
     result = _run(
         str(FIX / "level0"),
         "--second-run",
@@ -57,7 +57,7 @@ def test_missing_manifest_ref_gives_level_none_and_names_level_1_rule() -> None:
         str(FIX / "expected_pages.json"),
     )
     assert result.returncode == 0, result.stderr
-    assert "level: none" in result.stdout
+    assert "level: 0" in result.stdout
     assert "level 1 envelope: fail" in result.stdout
     assert "L1 " in result.stdout or "level 1" in result.stdout
 
@@ -178,3 +178,28 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
     )
     assert result.returncode == 2
     assert "timeout" in result.stderr.lower()
+
+
+def test_producer_relative_workdir_from_outside_repo_root(tmp_path: Path) -> None:
+    outer_cwd = tmp_path / "outer-cwd"
+    outer_cwd.mkdir()
+    workdir_rel = "interop-runs"
+    result = subprocess.run(
+        [
+            PYTHON,
+            str(ROOT / "scripts/interop_self_check.py"),
+            "--producer",
+            str(FIX / "producer" / "producer.json"),
+            "--workdir",
+            workdir_rel,
+        ],
+        cwd=outer_cwd,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (outer_cwd / workdir_rel / "run-1" / "facts.json").is_file()
+    assert (outer_cwd / workdir_rel / "run-2" / "facts.json").is_file()
+    assert "level: 2" in result.stdout
+    assert "next: none" in result.stdout
