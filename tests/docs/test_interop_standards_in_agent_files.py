@@ -30,10 +30,17 @@ def test_standards_document_is_synced_and_has_all_parts() -> None:
 
 
 def test_agent_files_point_to_standards_and_self_check() -> None:
-    for path in ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"):
+    for path, heading in (
+        ("AGENTS.md", "Interoperability"),
+        ("CLAUDE.md", "Interoperability"),
+        (".github/copilot-instructions.md", "Repository-Specific Notes"),
+    ):
         text = (TEMPLATE / path).read_text(encoding="utf-8")
-        assert STANDARDS in text, f"{path} must point to {STANDARDS}"
-        assert SELF_CHECK_COMMAND in text, f"{path} must give the self-check command"
+        _, marker, after_heading = text.partition(f"\n## {heading}\n")
+        assert marker, f"{path} must have the {heading} section"
+        section = after_heading.split("\n#", 1)[0]
+        assert STANDARDS in section, f"{path}: {heading} must point to {STANDARDS}"
+        assert SELF_CHECK_COMMAND in section, f"{path}: {heading} must give the self-check command"
 
 
 def test_pointer_command_names_a_synced_script() -> None:
