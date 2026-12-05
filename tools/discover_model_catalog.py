@@ -25,6 +25,11 @@ from typing import Any
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+_OSErOverValu_ERRORS = (OSError, OverflowError, ValueError)
+_OSErURLEValu_ERRORS = (OSError, URLError, ValueError)
+_OSErValujson_ERRORS = (OSError, ValueError, json.JSONDecodeError)
+
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REGISTRY_PATH = _REPO_ROOT / "config" / "model_registry.json"
 PROVIDERS = ("openai", "anthropic")
@@ -61,7 +66,7 @@ def _parse_timestamp(value: object) -> dt.datetime | None:
     if isinstance(value, (int, float)):
         try:
             return dt.datetime.fromtimestamp(value, tz=dt.UTC)
-        except (OSError, OverflowError, ValueError):
+        except _OSErOverValu_ERRORS:
             return None
     if isinstance(value, str) and value.strip():
         normalized = value.strip().replace("Z", "+00:00")
@@ -137,7 +142,7 @@ def fetch_provider(provider: str) -> tuple[list[CatalogModel] | None, str | None
         else:  # pragma: no cover - argparse constrains values
             raise ValueError(f"unsupported provider: {provider}")
         return parse_catalog(provider, payload), None
-    except (OSError, URLError, ValueError) as exc:
+    except _OSErURLEValu_ERRORS as exc:
         return None, str(exc)
 
 
@@ -234,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         registry = json.loads(args.registry.read_text(encoding="utf-8"))
         if not isinstance(registry, dict):
             raise ValueError("registry must be a JSON object")
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except _OSErValujson_ERRORS as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
 
