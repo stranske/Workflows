@@ -201,3 +201,5 @@ def test_producer_relative_workdir_from_outside_repo_root(tmp_path: Path) -> Non
     assert result.returncode == 0, result.stderr
     assert (outer_cwd / workdir_rel / "run-1" / "facts.json").is_file()
     assert (outer_cwd / workdir_rel / "run-2" / "facts.json").is_file()
+    assert "level: 2" in result.stdout
+    assert "next: none" in result.stdout
