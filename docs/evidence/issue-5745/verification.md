@@ -25,3 +25,9 @@ The dispatched-agent GitHub guard refused the targeted Maint 68 dispatch before 
 `gh run list -R stranske/Workflows -w maint-68-sync-consumer-repos.yml --created '>=2026-12-05T12:16:26Z' --json databaseId,headSha,status,conclusion` returned an empty list. The latest [Maint 68 run](https://github.com/stranske/Workflows/actions/runs/47481630019) used source `95ea93dce6a27231e1e11a0f05be8822681cf8a2` and started before #5744 merged.
 
 `gh pr view 2098 -R stranske/trip-planner --json headRefOid,statusCheckRollup` and `gh run view <run-id> -R stranske/trip-planner --json headSha,jobs` for runs `47481794669` and `47481794661` still agree on the original head `c6c8373785c99d26e72114472b9c6d4789ef7d62`. Both Python 3.15 jobs report failure. The next configured Maint 68 schedule is December 6 at 05:00 UTC. Resume verification when Maint 68 publishes a fresh #2098 head from a source that includes #5744.
+
+### December 5 sync-core readback at 13:01 UTC
+
+Workflows `main` points to the landed formatter fix `47a8a89659695a0281f9beca207001ec532da4ee`. Trip-planner is a configured Maint 68 canary. The post-merge Maint 68 run list was still empty, and both Python 3.15 jobs on the current #2098 head still reported failure.
+
+Sync-core round `20261205T130039Z` still evaluated the original #2098 head. It recorded `checks_failed` and `next=repair-required-checks` from Maint 71, with `refresh_reason=None`. The target record retains `verification_pending=true`. The scheduled Maint 68 canary run is the next configured delivery opportunity. A1, A2, and A3 require the replacement head and remain open.
