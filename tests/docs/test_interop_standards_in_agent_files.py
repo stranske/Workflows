@@ -1,12 +1,14 @@
 from pathlib import Path
 
 import yaml
+from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "templates/consumer-repo"
 MANIFEST = ROOT / ".github/sync-manifest.yml"
 STANDARDS = "docs/contracts/interoperability-standards.md"
 SELF_CHECK = "scripts/interop_self_check.py"
+SELF_CHECK_COMMAND = f"python {SELF_CHECK} --producer interop/producer.json"
 
 
 def test_standards_document_is_synced_and_has_all_parts() -> None:
@@ -31,10 +33,10 @@ def test_agent_files_point_to_standards_and_self_check() -> None:
     for path in ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"):
         text = (TEMPLATE / path).read_text(encoding="utf-8")
         assert STANDARDS in text, f"{path} must point to {STANDARDS}"
-        assert SELF_CHECK in text, f"{path} must point to {SELF_CHECK}"
+        assert SELF_CHECK_COMMAND in text, f"{path} must give the self-check command"
 
 
 def test_pointer_command_names_a_synced_script() -> None:
-    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
-    targets = {entry.get("target", entry["source"]) for entry in manifest["scripts"]}
-    assert SELF_CHECK in targets
+    scripts = compile_manifest(MANIFEST).section("scripts")
+    sources_by_target = {entry.target: entry.resolved_source for entry in scripts}
+    assert sources_by_target.get(SELF_CHECK) == SELF_CHECK
