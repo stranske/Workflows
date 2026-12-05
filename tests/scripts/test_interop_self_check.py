@@ -48,7 +48,7 @@ def test_dictionary_term_missing_gives_level_1_and_names_rule_a1() -> None:
     assert "rule A1" in result.stdout or "A1 " in result.stdout
 
 
-def test_missing_manifest_ref_gives_level_none_and_names_level_1_rule() -> None:
+def test_missing_manifest_ref_gives_level_0_and_names_level_1_rule() -> None:
     result = _run(
         str(FIX / "level0"),
         "--second-run",
@@ -57,7 +57,7 @@ def test_missing_manifest_ref_gives_level_none_and_names_level_1_rule() -> None:
         str(FIX / "expected_pages.json"),
     )
     assert result.returncode == 0, result.stderr
-    assert "level: none" in result.stdout
+    assert "level: 0" in result.stdout
     assert "level 1 envelope: fail" in result.stdout
     assert "L1 " in result.stdout or "level 1" in result.stdout
 
@@ -178,3 +178,66 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
     )
     assert result.returncode == 2
     assert "timeout" in result.stderr.lower()
+
+
+def test_expected_pages_entry_not_object_fails_level_2(tmp_path: Path) -> None:
+    bad_pages = tmp_path / "bad_pages.json"
+    bad_pages.write_text(
+        json.dumps({
+            "schema_version": "interop-expected-pages/v1",
+            "facts": ["not a dict"],
+        }),
+        encoding="utf-8",
+    )
+    result = _run(
+        str(FIX / "level2"),
+        "--second-run",
+        str(FIX / "level2"),
+        "--expected-pages",
+        str(bad_pages),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "level 2 profiles: fail" in result.stdout
+    assert "expected-pages entry must be a dict" in result.stdout
+
+
+def test_expected_pages_entry_ontology_key_not_string_fails_level_2(tmp_path: Path) -> None:
+    bad_pages = tmp_path / "bad_pages.json"
+    bad_pages.write_text(
+        json.dumps({
+            "schema_version": "interop-expected-pages/v1",
+            "facts": [{"ontology_key": 123, "step": 1, "page_index": 1, "entity_ref": "e1"}],
+        }),
+        encoding="utf-8",
+    )
+    result = _run(
+        str(FIX / "level2"),
+        "--second-run",
+        str(FIX / "level2"),
+        "--expected-pages",
+        str(bad_pages),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "level 2 profiles: fail" in result.stdout
+    assert "ontology_key must be a string" in result.stdout
+
+
+def test_expected_pages_entry_missing_ontology_key_fails_level_2(tmp_path: Path) -> None:
+    bad_pages = tmp_path / "bad_pages.json"
+    bad_pages.write_text(
+        json.dumps({
+            "schema_version": "interop-expected-pages/v1",
+            "facts": [{"step": 1, "page_index": 1, "entity_ref": "e1"}],
+        }),
+        encoding="utf-8",
+    )
+    result = _run(
+        str(FIX / "level2"),
+        "--second-run",
+        str(FIX / "level2"),
+        "--expected-pages",
+        str(bad_pages),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "level 2 profiles: fail" in result.stdout
+    assert "ontology_key must be a string" in result.stdout

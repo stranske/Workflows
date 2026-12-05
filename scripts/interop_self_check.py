@@ -328,6 +328,10 @@ def _check_level2(
         step = entry.get("step") if "step" in entry else None
         entity_ref = entry.get("entity_ref") if "entity_ref" in entry else None
         page_index = entry.get("page_index")
+        if not isinstance(ontology_key, str):
+            return LevelResult(
+                2, name, "fail", f"expected-pages entry ontology_key must be a string, got {type(ontology_key).__name__ if ontology_key is not None else 'null'}"
+            )
         fact = _find_fact(
             all_facts,
             ontology_key=ontology_key,
@@ -379,7 +383,7 @@ def _next_rule(levels: tuple[LevelResult, LevelResult, LevelResult], overall: Le
         return RULE_L1_ENVELOPE
     if overall == "1":
         if l2.status == "fail":
-            if RULE_A1 in l2.reason or "ontology_key" in l2.reason:
+            if RULE_A1 in l2.reason and "unknown ontology_key" in l2.reason:
                 return RULE_A1
             if RULE_A12 in l2.reason:
                 return RULE_A12
@@ -478,6 +482,12 @@ def _run_reference_command(command: list[str], output_dir: Path, timeout_seconds
             print(result.stdout, end="", file=sys.stderr)
         if result.stderr:
             print(result.stderr, end="", file=sys.stderr)
+    except subprocess.CalledProcessError as exc:
+        if exc.stdout:
+            print(exc.stdout, end="", file=sys.stderr)
+        if exc.stderr:
+            print(exc.stderr, end="", file=sys.stderr)
+        raise ValueError(f"reference_run.command failed with exit code {exc.returncode}") from exc
     except subprocess.TimeoutExpired as exc:
         raise ValueError(f"reference_run.command timeout after {timeout_seconds}s") from exc
 
@@ -582,15 +592,18 @@ def main(argv: list[str] | None = None) -> int:
         next_token = "none" if report.overall == "2" else report.next_rule.split()[0].rstrip(".")
         if report.overall == "unmeasured":
             next_token = "F7"
-        elif report.overall == "none" and report.levels[1].status != "pass":
-            next_token = "L1"
+        elif report.overall == "none":
+            if report.levels[0].status != "pass":
+                next_token = "D6"
+            elif report.levels[1].status != "pass":
+                next_token = "L1"
         elif report.overall == "1":
-            if RULE_A1 in report.next_rule:
+            if "unknown ontology_key" in report.levels[2].reason:
                 next_token = "A1"
             elif RULE_A12 in report.next_rule:
                 next_token = "A12"
             else:
-                next_token = "A12"
+                next_token = report.next_rule.split()[0].rstrip(".")
         status_line = format_status(overall=report.overall, next_token=next_token)
         args.status_file.write_text(status_line + "\n", encoding="utf-8")
     return 0
