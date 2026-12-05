@@ -183,10 +183,12 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
 def test_expected_pages_entry_not_object_fails_level_2(tmp_path: Path) -> None:
     bad_pages = tmp_path / "bad_pages.json"
     bad_pages.write_text(
-        json.dumps({
-            "schema_version": "interop-expected-pages/v1",
-            "facts": ["not a dict"],
-        }),
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": ["not a dict"],
+            }
+        ),
         encoding="utf-8",
     )
     result = _run(
@@ -204,10 +206,12 @@ def test_expected_pages_entry_not_object_fails_level_2(tmp_path: Path) -> None:
 def test_expected_pages_entry_ontology_key_not_string_fails_level_2(tmp_path: Path) -> None:
     bad_pages = tmp_path / "bad_pages.json"
     bad_pages.write_text(
-        json.dumps({
-            "schema_version": "interop-expected-pages/v1",
-            "facts": [{"ontology_key": 123, "step": 1, "page_index": 1, "entity_ref": "e1"}],
-        }),
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [{"ontology_key": 123, "step": 1, "page_index": 1, "entity_ref": "e1"}],
+            }
+        ),
         encoding="utf-8",
     )
     result = _run(
@@ -225,10 +229,12 @@ def test_expected_pages_entry_ontology_key_not_string_fails_level_2(tmp_path: Pa
 def test_expected_pages_entry_missing_ontology_key_fails_level_2(tmp_path: Path) -> None:
     bad_pages = tmp_path / "bad_pages.json"
     bad_pages.write_text(
-        json.dumps({
-            "schema_version": "interop-expected-pages/v1",
-            "facts": [{"step": 1, "page_index": 1, "entity_ref": "e1"}],
-        }),
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [{"step": 1, "page_index": 1, "entity_ref": "e1"}],
+            }
+        ),
         encoding="utf-8",
     )
     result = _run(

@@ -330,7 +330,10 @@ def _check_level2(
         page_index = entry.get("page_index")
         if not isinstance(ontology_key, str):
             return LevelResult(
-                2, name, "fail", f"expected-pages entry ontology_key must be a string, got {type(ontology_key).__name__ if ontology_key is not None else 'null'}"
+                2,
+                name,
+                "fail",
+                f"expected-pages entry ontology_key must be a string, got {type(ontology_key).__name__ if ontology_key is not None else 'null'}",
             )
         fact = _find_fact(
             all_facts,
@@ -516,11 +519,23 @@ def _grade_producer(
     assert base is not None
     run1 = base / "run-1"
     run2 = base / "run-2"
-    # Remove existing output directories to ensure fresh runs
-    if run1.exists():
-        shutil.rmtree(run1)
-    if run2.exists():
-        shutil.rmtree(run2)
+    # When workdir is user-provided, reject if output directories already exist
+    # to avoid silently deleting user data. When using temp dir, it's safe to clean up.
+    if workdir is not None:
+        if run1.exists():
+            raise ValueError(
+                f"output directory {run1} already exists; remove it first or use a different --workdir"
+            )
+        if run2.exists():
+            raise ValueError(
+                f"output directory {run2} already exists; remove it first or use a different --workdir"
+            )
+    else:
+        # Safe to remove in our own temp directory
+        if run1.exists():
+            shutil.rmtree(run1)
+        if run2.exists():
+            shutil.rmtree(run2)
     _run_reference_command(reference["command"], run1, timeout_seconds)
     _run_reference_command(reference["command"], run2, timeout_seconds)
     report = grade_run_dirs(
