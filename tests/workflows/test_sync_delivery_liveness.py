@@ -243,6 +243,59 @@ def test_maint71_reviewer_reassessment_is_trusted_request_only_dispatch():
     assert "A reviewer request is not itself thread acceptance" in guide
 
 
+def test_maint71_serializes_automatic_and_dispatched_reassessment_writes():
+    parsed = yaml.load(
+        Path(".github/workflows/maint-71-merge-sync-prs.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    merge_concurrency = parsed["jobs"]["merge_sync_prs"]["concurrency"]
+    reassess_concurrency = parsed["jobs"]["review_reassessment"]["concurrency"]
+    expected_group = "maint71-review-reassessment-${{ github.repository }}"
+    assert merge_concurrency == {
+        "group": expected_group,
+        "cancel-in-progress": "false",
+        "queue": "max",
+    }
+    assert reassess_concurrency == {
+        "group": expected_group,
+        "cancel-in-progress": "false",
+        "queue": "max",
+    }
+
+    locks: dict[str, threading.Lock] = {}
+    entered_merge = threading.Event()
+    release_merge = threading.Event()
+    dispatch_waiting = threading.Event()
+    dispatch_entered = threading.Event()
+
+    def group_lock(group: str) -> threading.Lock:
+        return locks.setdefault(group, threading.Lock())
+
+    def merge_pass() -> None:
+        with group_lock(merge_concurrency["group"]):
+            entered_merge.set()
+            assert release_merge.wait(timeout=2)
+
+    def dispatched_reassessment() -> None:
+        assert entered_merge.wait(timeout=2)
+        dispatch_waiting.set()
+        with group_lock(reassess_concurrency["group"]):
+            dispatch_entered.set()
+
+    t1 = threading.Thread(target=merge_pass)
+    t2 = threading.Thread(target=dispatched_reassessment)
+    t1.start()
+    t2.start()
+    assert dispatch_waiting.wait(timeout=2)
+    assert not dispatch_entered.wait(timeout=0.05)
+    release_merge.set()
+    t1.join(timeout=2)
+    t2.join(timeout=2)
+    assert not t1.is_alive()
+    assert not t2.is_alive()
+    assert dispatch_entered.is_set()
+
+
 def test_sync_lifecycle_chains_and_has_event_plus_timer_fallbacks():
     maint68 = Path(".github/workflows/maint-68-sync-consumer-repos.yml").read_text()
     maint82 = Path(".github/workflows/maint-82-sync-dependency-campaign.yml").read_text()

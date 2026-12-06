@@ -540,3 +540,42 @@ test('a read failure on one finding skips the whole PR and discards its planned 
   assert.match(h.notices.find((line) => line.includes('whole PR skipped')), /6250: durable issue unreadable \(502\)/);
   assert.match(h.notices.find((line) => line.startsWith('Maint 90 findings')), /held 2, drainable now 0.*unreadable this run 1/);
 });
+
+test('maint90 counts an unresolved finding with no targeted request', async () => {
+  const unrequestedMock = mockGithub();
+  unrequestedMock.github.graphql = async () => ({
+    repository: {
+      pullRequest: {
+        headRefOid: HEAD, headRefName: 'sync/workflows-delivery', body: PR_BODY,
+        reviewThreads: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [{
+            id: THREAD, isResolved: false, isOutdated: true,
+            comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [structuredClone(timeline[0])] },
+          }],
+        },
+      },
+    },
+  });
+  const h1 = harness();
+  const one = await discover({
+    github: unrequestedMock.github, context: h1.context, core: h1.core, now: AFTER_WINDOW,
+    env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' },
+  });
+  assert.equal(one.counts.unrequested_unresolved_findings, 1);
+  assert.equal(one.matrix.length, 0);
+  const summaryOne = h1.notices.find((line) => line.startsWith('Maint 90 findings'));
+  assert.match(summaryOne, /findings held 1, drainable now 0/);
+  assert.match(summaryOne, /unrequested_unresolved_findings 1 \/ drainable 0/);
+
+  // Zero case must render explicitly, not be skipped.
+  const requestedMock = mockGithub();
+  const h0 = harness();
+  const zero = await discover({
+    github: requestedMock.github, context: h0.context, core: h0.core, now: AFTER_WINDOW,
+    env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' },
+  });
+  assert.equal(zero.counts.unrequested_unresolved_findings, 0);
+  const summaryZero = h0.notices.find((line) => line.startsWith('Maint 90 findings'));
+  assert.match(summaryZero, /unrequested_unresolved_findings 0 \/ drainable 0/);
+});

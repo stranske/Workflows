@@ -79,9 +79,9 @@ async function discover({ github: rawGithub, context, core, env = process.env, n
   const repos = String(env.REGISTERED_REPOS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const assess = [];
   const redispatch = [];
-  const counts = { sync_prs: 0, unresolved_findings_with_request: 0, window_open: 0, answered: 0,
-    no_current_head_request: 0, unknown_stock_summary: 0, assessable: 0, already_attempted: 0, verified_awaiting_maint71: 0,
-    unreadable_prs: 0 };
+  const counts = { sync_prs: 0, unresolved_findings_with_request: 0, unrequested_unresolved_findings: 0,
+    window_open: 0, answered: 0, no_current_head_request: 0, unknown_stock_summary: 0, assessable: 0,
+    already_attempted: 0, verified_awaiting_maint71: 0, unreadable_prs: 0 };
   for (const repository of repos) {
     const [owner, repo] = repository.split('/');
     let pulls;
@@ -111,6 +111,7 @@ async function discover({ github: rawGithub, context, core, env = process.env, n
         repository, pr: pull.number, state, record, policy, profiles, now,
       });
       for (const item of skipped) {
+        if (item.reason === 'no_targeted_request') { counts.unrequested_unresolved_findings += 1; }
         if (item.reason === 'reassessment_window_open') { counts.window_open += 1; counts.unresolved_findings_with_request += 1; }
         if (item.reason === 'originating_reviewer_answered') { counts.answered += 1; counts.unresolved_findings_with_request += 1; }
         if (item.reason === 'no_request_on_current_head') { counts.no_current_head_request += 1; counts.unresolved_findings_with_request += 1; }
@@ -187,10 +188,11 @@ async function discover({ github: rawGithub, context, core, env = process.env, n
   }
   const matrix = assess.slice(0, MAX_ASSESSMENTS_PER_RUN);
   // Blocking and drainable together: held findings vs those this run can drain.
-  const held = counts.unresolved_findings_with_request;
+  const held = counts.unresolved_findings_with_request + counts.unrequested_unresolved_findings;
   const drainable = matrix.length + redispatch.length;
   core.notice(`Maint 90 findings held ${held}, drainable now ${drainable} `
     + `(assess ${matrix.length}/${counts.assessable}, redispatch ${redispatch.length}; `
+    + `unrequested_unresolved_findings ${counts.unrequested_unresolved_findings} / drainable 0, `
     + `window open ${counts.window_open}, answered ${counts.answered}, `
     + `no current-head request ${counts.no_current_head_request}, unlisted stock cheer ${counts.unknown_stock_summary}, `
     + `handed to owner ${counts.already_attempted}, unreadable this run ${counts.unreadable_prs}; `

@@ -2242,16 +2242,154 @@ function hasSubsequentExactHeadReviewerAnswer(thread, request, profiles, request
       || /^\s*(?:\*\*)?REJECT\b/i.test(String(item?.body || ''))));
 }
 
-async function requireOutdatedReassessmentEvidence({ request, current, owner, repo, withRetry }) {
+function isSafeDeliveredTargetPath(targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath || targetPath.startsWith('/') || targetPath.endsWith('/')) {
+    return false;
+  }
+  if (targetPath.includes('\\') || targetPath.includes('\0')) return false;
+  return targetPath.split('/').every((part) => Boolean(part) && part !== '.' && part !== '..');
+}
+
+function loadDefaultManifestSourceEntries() {
+  const fs = require('fs');
+  const path = require('path');
+  const { parseManifestSyncedSourceEntries } = require('./sync_pr_merge_contract.js');
+  try {
+    const manifestPath = path.join(__dirname, '..', '..', 'sync-manifest.yml');
+    return parseManifestSyncedSourceEntries(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (_) {
+    return new Map();
+  }
+}
+
+async function compareWorkflowsSourceCommits({ withRetry, base, head }) {
+  const source = { owner: 'stranske', repo: 'Workflows' };
+  const { data } = await withRetry((client) => (
+    typeof client.rest.repos.compareCommitsWithBasehead === 'function'
+      ? client.rest.repos.compareCommitsWithBasehead({ ...source, basehead: `${base}...${head}` })
+      : client.rest.repos.compareCommits({ ...source, base, head })
+  ));
+  return data;
+}
+
+async function isWorkflowsCommitAtOrBefore({ withRetry, commitSha, sourceCommit }) {
+  if (!/^[0-9a-f]{40}$/.test(commitSha || '') || !/^[0-9a-f]{40}$/.test(sourceCommit || '')) {
+    return false;
+  }
+  if (commitSha === sourceCommit) return true;
+  const comparison = await compareWorkflowsSourceCommits({ withRetry, base: commitSha, head: sourceCommit });
+  return ['ahead', 'identical'].includes(String(comparison?.status || ''))
+    && !(Number(comparison?.behind_by) > 0);
+}
+
+async function readContentBlobSha({ withRetry, owner, repo, path: filePath, ref, allowNotFound = false }) {
+  try {
+    const { data } = await withRetry((client) => client.rest.repos.getContent({
+      owner, repo, path: filePath, ref,
+    }));
+    return data?.type === 'file' && data.path === filePath && /^[0-9a-f]{40}$/.test(data.sha) ? data.sha : null;
+  } catch (error) {
+    if (allowNotFound && (error?.status || error?.response?.status) === 404) return null;
+    throw error;
+  }
+}
+
+async function resolveOutdatedSourceTemplate({ targetPath, sourceCommit, withRetry, manifestEntries }) {
+  if (!isSafeDeliveredTargetPath(targetPath)) return null;
+  const source = { owner: 'stranske', repo: 'Workflows' };
+  const templatePath = `templates/consumer-repo/${targetPath}`;
+  const templateBlob = await readContentBlobSha({
+    withRetry, ...source, path: templatePath, ref: sourceCommit, allowNotFound: true,
+  });
+  if (templateBlob) return { sourcePath: templatePath, blobSha: templateBlob };
+  // Root-owned manifest entries (for example docs/contracts/* and scripts/*)
+  // have no templates/consumer-repo/ copy; fall back only to a manifest-declared source.
+  const { resolveManifestSyncedSource } = require('./sync_pr_merge_contract.js');
+  const entries = manifestEntries || loadDefaultManifestSourceEntries();
+  const manifestSource = resolveManifestSyncedSource(targetPath, entries);
+  if (!manifestSource || manifestSource.sourcePath === templatePath) return null;
+  const rootBlob = await readContentBlobSha({
+    withRetry, ...source, path: manifestSource.sourcePath, ref: sourceCommit, allowNotFound: true,
+  });
+  return rootBlob ? { sourcePath: manifestSource.sourcePath, blobSha: rootBlob } : null;
+}
+
+function findBoundReassessmentRequest(comments, marker, trustedWriters) {
+  let found = null;
+  for (const comment of comments || []) {
+    if (trustedWriters.has(comment?.author?.login)
+      && String(comment?.body || '').includes(marker)) {
+      if (found) throw new Error('Duplicate bound reviewer reassessment requests exist');
+      found = {
+        id: comment.fullDatabaseId ?? comment.id,
+        created_at: comment.createdAt || comment.updatedAt || '',
+        html_url: comment.url || '',
+        user: comment.author,
+      };
+    }
+  }
+  return found;
+}
+
+async function findSourceFixPrForOutdatedThread({ targetPath, sourceCommit, withRetry, manifestEntries }) {
+  const resolvedSource = await resolveOutdatedSourceTemplate({
+    targetPath, sourceCommit, withRetry, manifestEntries,
+  });
+  if (!resolvedSource) return null;
+  const { sourcePath } = resolvedSource;
+  const source = { owner: 'stranske', repo: 'Workflows' };
+  for (let page = 1; page <= 5; page += 1) {
+    const { data: commits } = await withRetry((client) => client.rest.repos.listCommits({
+      ...source, sha: sourceCommit, path: sourcePath, per_page: 100, page,
+    }));
+    if (!Array.isArray(commits) || commits.length === 0) break;
+    for (const entry of commits) {
+      if (!/^[0-9a-f]{40}$/.test(entry?.sha || '')) continue;
+      const prs = await withRetry((client) => client.paginate(
+        client.rest.repos.listPullRequestsAssociatedWithCommit,
+        { ...source, commit_sha: entry.sha, per_page: 100 },
+      ));
+      const candidates = (Array.isArray(prs) ? prs : [])
+        .filter((pr) => pr?.state === 'closed' && Boolean(pr.merged_at)
+          && pr.base?.ref === 'main'
+          && pr.base?.repo?.full_name === 'stranske/Workflows'
+          && Number.isSafeInteger(pr.number) && pr.number > 0
+          && /^[0-9a-f]{40}$/.test(pr.merge_commit_sha || ''))
+        .sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at));
+      for (const candidate of candidates) {
+        if (!await isWorkflowsCommitAtOrBefore({
+          withRetry, commitSha: candidate.merge_commit_sha, sourceCommit,
+        })) continue;
+        const files = await withRetry((client) => client.paginate(client.rest.pulls.listFiles, {
+          ...source, pull_number: candidate.number, per_page: 100,
+        }));
+        if (Array.isArray(files) && files.some((file) =>
+          file.filename === sourcePath && ['added', 'modified'].includes(file.status))) {
+          return { sourcePath, sourceFixPr: candidate.number };
+        }
+      }
+    }
+    if (commits.length < 100) break;
+  }
+  return null;
+}
+
+async function requireOutdatedReassessmentEvidence({ request, current, owner, repo, withRetry, manifestEntries }) {
   const branch = current.pr.base?.ref;
   if (!branch) throw new Error('Outdated reassessment requires a known consumer base branch');
   const targetPath = current.thread.path;
   const originalCommit = current.thread.comments.nodes[0].originalCommit?.oid;
-  if (!/^\.github\/workflows\/[a-z0-9][a-z0-9-]*\.ya?ml$/i.test(targetPath || '')
+  if (!isSafeDeliveredTargetPath(targetPath)
     || !/^[0-9a-f]{40}$/.test(originalCommit || '') || originalCommit === request.head_sha) {
-    throw new Error('Outdated reassessment requires a mapped workflow finding and original commit');
+    throw new Error('Outdated reassessment requires a mapped delivered finding and original commit');
   }
-  const sourcePath = `templates/consumer-repo/${targetPath}`;
+  const resolvedSource = await resolveOutdatedSourceTemplate({
+    targetPath, sourceCommit: request.source_commit, withRetry, manifestEntries,
+  });
+  if (!resolvedSource) {
+    throw new Error('Outdated reassessment requires an existing Workflows template at source commit');
+  }
+  const { sourcePath } = resolvedSource;
   const source = { owner: 'stranske', repo: 'Workflows' };
   const { data: sourcePr } = await withRetry((client) => client.rest.pulls.get({
     ...source, pull_number: request.source_fix_pr,
@@ -2259,7 +2397,9 @@ async function requireOutdatedReassessmentEvidence({ request, current, owner, re
   if (sourcePr?.number !== request.source_fix_pr || sourcePr?.merged !== true
     || sourcePr?.state !== 'closed' || sourcePr.base?.ref !== 'main'
     || sourcePr.base?.repo?.full_name !== 'stranske/Workflows'
-    || sourcePr.merge_commit_sha !== request.source_commit) {
+    || !await isWorkflowsCommitAtOrBefore({
+      withRetry, commitSha: sourcePr.merge_commit_sha, sourceCommit: request.source_commit,
+    })) {
     throw new Error('Outdated reassessment requires the exact merged Workflows source PR');
   }
   const files = await withRetry((client) => client.paginate(client.rest.pulls.listFiles, {
@@ -2289,26 +2429,15 @@ async function requireOutdatedReassessmentEvidence({ request, current, owner, re
   }
 }
 
-// A separate workflow job calls this function only for an explicit trusted
-// repository_dispatch. It never enters the ordinary resolution/merge/cleanup run.
-async function runReviewReassessment({
-  context, withRetry, rawRequest, registeredRepos = [], policyPath,
+async function executeReviewReassessment({
+  request, withRetry, profiles, manifestEntries,
 }) {
-  const fs = require('fs');
   const { generatedDeliveryLane, isStableSyncBranchName, isTrustedGeneratedDeliveryPr,
     reviewerProfileForLogin } = require('./sync_pr_merge_contract.js');
   const { parseDeliveryRecord } = require('../sync_pr_lease_contract.js');
-  const request = parseReviewReassessmentRequest(rawRequest);
-  if (context.eventName !== 'repository_dispatch'
-    || context.payload?.action !== 'maint71-review-reassessment'
-    || context.ref !== 'refs/heads/main'
-    || !['stranske', 'stranske-automation-bot'].includes(context.actor)
-    || !registeredRepos.includes(request.repository)
-    || ['stranske/Collab-Admin', 'stranske/Collab-Deliverables'].includes(request.repository)) {
+  if (['stranske/Collab-Admin', 'stranske/Collab-Deliverables'].includes(request.repository)) {
     throw new Error('Reviewer reassessment requires a trusted main-branch dispatch and registered repo');
   }
-  const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
-  const profiles = normalizeReviewPolicy(policy).reviewers;
   const profile = profiles.find((item) => item.id === request.originating_reviewer);
   const dispositionOnly = request.request_stage === 'disposition';
   const retryFailed = request.request_stage === 'retry';
@@ -2394,7 +2523,7 @@ async function runReviewReassessment({
   // GitHub's APIs are non-transactional, so an ambiguous POST is never retried.
   let current = await readBoundState();
   if (outdated) {
-    await requireOutdatedReassessmentEvidence({ request, current, owner, repo, withRetry });
+    await requireOutdatedReassessmentEvidence({ request, current, owner, repo, withRetry, manifestEntries });
     const evidence = current;
     current = await readBoundState();
     const original = evidence.thread.comments.nodes[0];
@@ -2404,15 +2533,7 @@ async function runReviewReassessment({
       throw new Error('Outdated review finding identity changed');
     }
   }
-  let found = null;
-  for (const comment of current.thread.comments.nodes) {
-    if (trustedWriters.has(comment?.author?.login)
-      && String(comment?.body || '').includes(marker)) {
-      if (found) throw new Error('Duplicate bound reviewer reassessment requests exist');
-      found = { id: comment.fullDatabaseId, created_at: comment.createdAt,
-        html_url: comment.url, user: comment.author };
-    }
-  }
+  const found = findBoundReassessmentRequest(current.thread.comments.nodes, marker, trustedWriters);
   let comment = found;
   if (!comment) {
     if (retryFailed) {
@@ -2706,6 +2827,124 @@ async function runReviewReassessment({
       task_id: task.id, task_url: task.html_url, task_requested_at: task.created_at,
     } : taskSuppressed ? { task_status: `${taskKind}_task_suppressed_reviewer_answered` } : {}),
   };
+}
+
+// A separate workflow job calls this function only for an explicit trusted
+// repository_dispatch. It never enters the ordinary resolution/merge/cleanup run.
+async function runReviewReassessment({
+  context, withRetry, rawRequest, registeredRepos = [], policyPath,
+}) {
+  const fs = require('fs');
+  const request = parseReviewReassessmentRequest(rawRequest);
+  if (context.eventName !== 'repository_dispatch'
+    || context.payload?.action !== 'maint71-review-reassessment'
+    || context.ref !== 'refs/heads/main'
+    || !['stranske', 'stranske-automation-bot'].includes(context.actor)
+    || !registeredRepos.includes(request.repository)
+    || ['stranske/Collab-Admin', 'stranske/Collab-Deliverables'].includes(request.repository)) {
+    throw new Error('Reviewer reassessment requires a trusted main-branch dispatch and registered repo');
+  }
+  const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+  const profiles = normalizeReviewPolicy(policy).reviewers;
+  return executeReviewReassessment({ request, withRetry, profiles });
+}
+
+async function triggerOutdatedReassessments({
+  owner, repo, pr, deliveryRecord, connection, reviewerProfiles,
+  manifestEntries, withRetry, core,
+}) {
+  const repository = `${owner}/${repo}`;
+  if (!deliveryRecord || !pr?.head?.sha
+    || ['stranske/Collab-Admin', 'stranske/Collab-Deliverables'].includes(repository)
+    || !hasCompleteReviewThreadEvidence(connection)) {
+    return [];
+  }
+  const { createHash } = require('node:crypto');
+  const { reviewerProfileForLogin } = require('./sync_pr_merge_contract.js');
+  const trustedWriters = new Set(['stranske', 'stranske-automation-bot']);
+  const outcomes = [];
+  for (const thread of connection.nodes) {
+    if (thread.isResolved !== false || thread.isOutdated !== true) continue;
+    if (thread.comments?.pageInfo?.hasNextPage !== false
+      || !Array.isArray(thread.comments?.nodes)
+      || thread.comments.nodes.length === 0) continue;
+    const origin = thread.comments.nodes[0];
+    const reviewerId = reviewerProfileForLogin(origin?.author?.login, reviewerProfiles);
+    const profile = reviewerProfiles.find((item) => item.id === reviewerId);
+    if (!profile || !/^@[A-Za-z0-9-]+(?:\s+[A-Za-z0-9-]+)*$/.test(String(profile.reassessment_comment || '').trim())) {
+      continue;
+    }
+    const baseRequest = {
+      schema: REASSESSMENT_SCHEMA,
+      repository,
+      pr: pr.number,
+      head_sha: pr.head.sha,
+      thread_id: thread.id,
+      plan_id: deliveryRecord.plan_id,
+      generation: deliveryRecord.generation,
+      source_commit: deliveryRecord.source_commit,
+      originating_reviewer: profile.id,
+    };
+    const marker = reviewReassessmentMarker({ ...baseRequest, request_stage: 'outdated-reassessment' });
+    try {
+      const existing = findBoundReassessmentRequest(thread.comments.nodes, marker, trustedWriters);
+      if (existing) {
+        console.log(`Outdated reassessment already bound for ${repository}#${pr.number} ${thread.id}: ${existing.html_url || existing.id}`);
+        outcomes.push({
+          ...baseRequest,
+          request_stage: 'outdated-reassessment',
+          status: 'review_blocked_reassessment_reused',
+          request_id: existing.id,
+          request_url: existing.html_url,
+          requested_at: existing.created_at,
+          writer: existing.user?.login || '',
+        });
+        continue;
+      }
+      const derived = await findSourceFixPrForOutdatedThread({
+        targetPath: thread.path,
+        sourceCommit: deliveryRecord.source_commit,
+        withRetry,
+        manifestEntries,
+      });
+      if (!derived) {
+        console.log(`Outdated reassessment skipped for ${repository}#${pr.number} ${thread.id}: no merged Workflows source PR for ${thread.path}`);
+        outcomes.push({
+          thread_id: thread.id,
+          path: thread.path,
+          status: 'skipped',
+          reason: 'no_workflows_source_fix_pr',
+        });
+        continue;
+      }
+      const findingSha256 = createHash('sha256').update(String(origin.body || '')).digest('hex');
+      const request = parseReviewReassessmentRequest(JSON.stringify({
+        ...baseRequest,
+        request_stage: 'outdated-reassessment',
+        source_fix_pr: derived.sourceFixPr,
+        finding_sha256: findingSha256,
+      }));
+      const evidence = await executeReviewReassessment({
+        request,
+        withRetry,
+        profiles: reviewerProfiles,
+        manifestEntries,
+      });
+      console.log(`Outdated reassessment ${evidence.status} for ${repository}#${pr.number} ${thread.id}: ${evidence.request_url}`);
+      outcomes.push(evidence);
+    } catch (error) {
+      rethrowPrimaryRateLimit(error);
+      const message = error instanceof Error ? error.message : String(error);
+      core?.warning?.(`Outdated reassessment skipped for ${repository}#${pr.number} ${thread.id}: ${message}`);
+      outcomes.push({
+        thread_id: thread.id,
+        path: thread.path,
+        status: 'skipped',
+        reason: message,
+      });
+    }
+  }
+  return outcomes;
 }
 
 function parseReviewResolutionProofs(raw = '') {
@@ -4648,7 +4887,9 @@ async function run({ github, context, core }) {
                     pageInfo { hasNextPage }
                     nodes {
                       id
+                      fullDatabaseId
                       body
+                      createdAt
                       updatedAt
                       path
                       url
@@ -4929,7 +5170,9 @@ async function run({ github, context, core }) {
                   pageInfo { hasNextPage }
                   nodes {
                     id
+                    fullDatabaseId
                     body
+                    createdAt
                     updatedAt
                     url
                     path
@@ -5057,7 +5300,7 @@ async function run({ github, context, core }) {
       const conversationGate = await repositoryConversationGate({ connection: reviewThreads,
         owner, repo, branch: pr.base.ref, read: withRetry });
       if (!conversationGate.ok) return { ok: false, reason: 'merge_blocked_repository_policy',
-        conversationGate, activeReviewThreads, freshHeadSha: freshPr.headRefOid };
+        conversationGate, reviewThreadConnection: reviewThreads, activeReviewThreads, freshHeadSha: freshPr.headRefOid };
     }
     // A rerun can turn Gate red without changing the head after the earlier
     // delivery classification. Recheck required contexts at the final merge
@@ -6048,8 +6291,16 @@ async function run({ github, context, core }) {
           console.log(`Conversation preflight: blocking=${conversationGate.reason} `
             + `drainable=${conversationGate.next_command} unresolved=${conversationGate.unresolved_count ?? 'unknown'} `
             + `outdated=${conversationGate.unresolved_outdated_count ?? 'unknown'}`);
+          const outdatedReassessments = conversationGate.reason === 'merge_blocked_repository_policy'
+            && conversationGate.required === true && !dryRun
+            ? await triggerOutdatedReassessments({
+              owner, repo, pr, deliveryRecord, connection: reviewThreadDetails.connection,
+              reviewerProfiles, manifestEntries, withRetry, core,
+            })
+            : [];
           results.push({ ...deliveryContext, ...conversationGate, review_state: 'blocked',
-            status: 'merge_blocked_repository_policy' });
+            status: 'merge_blocked_repository_policy',
+            ...(outdatedReassessments.length ? { outdated_reassessments: outdatedReassessments } : {}) });
           continue;
         }
       }
@@ -6748,9 +6999,17 @@ async function run({ github, context, core }) {
             review_window_eligible_at: finalGate.reviewWindow?.eligible_at || '',
           });
         } else if (finalGate.reason === 'merge_blocked_repository_policy') {
+          const outdatedReassessments = finalGate.conversationGate?.reason === 'merge_blocked_repository_policy'
+            && finalGate.conversationGate?.required === true && !dryRun
+            ? await triggerOutdatedReassessments({
+              owner, repo, pr, deliveryRecord, connection: finalGate.reviewThreadConnection,
+              reviewerProfiles, manifestEntries, withRetry, core,
+            })
+            : [];
           results.push({ ...deliveryContext, ...finalGate.conversationGate,
             conversation_resolution: finalGate.conversationGate,
-            review_state: 'blocked', status: 'merge_blocked_repository_policy' });
+            review_state: 'blocked', status: 'merge_blocked_repository_policy',
+            ...(outdatedReassessments.length ? { outdated_reassessments: outdatedReassessments } : {}) });
         } else if (finalGate.reason === 'review_blocked') {
           const reviewBlock = classifyReviewBlockedDisposition({
             activeReviewThreadCount: finalGate.activeReviewThreads,
@@ -7252,6 +7511,7 @@ module.exports = {
   readConsumerDeclaredContexts,
   reviewReassessmentMarker,
   runReviewReassessment,
+  triggerOutdatedReassessments,
   reviewRequestMarker,
   parseNoChangeEvidenceDocument,
   parseReviewResolutionProofs,
