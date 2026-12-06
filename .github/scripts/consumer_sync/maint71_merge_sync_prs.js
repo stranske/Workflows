@@ -2277,7 +2277,13 @@ async function isWorkflowsCommitAtOrBefore({ withRetry, commitSha, sourceCommit 
     return false;
   }
   if (commitSha === sourceCommit) return true;
-  const comparison = await compareWorkflowsSourceCommits({ withRetry, base: commitSha, head: sourceCommit });
+  let comparison;
+  try {
+    comparison = await compareWorkflowsSourceCommits({ withRetry, base: commitSha, head: sourceCommit });
+  } catch (error) {
+    if ((error?.status || error?.response?.status) === 404) return false;
+    throw error;
+  }
   return ['ahead', 'identical'].includes(String(comparison?.status || ''))
     && !(Number(comparison?.behind_by) > 0);
 }
@@ -2338,6 +2344,7 @@ async function findSourceFixPrForOutdatedThread({ targetPath, sourceCommit, with
   if (!resolvedSource) return null;
   const { sourcePath } = resolvedSource;
   const source = { owner: 'stranske', repo: 'Workflows' };
+  const checkedPrNumbers = new Set();
   for (let page = 1; page <= 5; page += 1) {
     const { data: commits } = await withRetry((client) => client.rest.repos.listCommits({
       ...source, sha: sourceCommit, path: sourcePath, per_page: 100, page,
@@ -2354,9 +2361,11 @@ async function findSourceFixPrForOutdatedThread({ targetPath, sourceCommit, with
           && pr.base?.ref === 'main'
           && pr.base?.repo?.full_name === 'stranske/Workflows'
           && Number.isSafeInteger(pr.number) && pr.number > 0
+          && !checkedPrNumbers.has(pr.number)
           && /^[0-9a-f]{40}$/.test(pr.merge_commit_sha || ''))
         .sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at));
       for (const candidate of candidates) {
+        checkedPrNumbers.add(candidate.number);
         if (!await isWorkflowsCommitAtOrBefore({
           withRetry, commitSha: candidate.merge_commit_sha, sourceCommit,
         })) continue;
@@ -5300,7 +5309,8 @@ async function run({ github, context, core }) {
       const conversationGate = await repositoryConversationGate({ connection: reviewThreads,
         owner, repo, branch: pr.base.ref, read: withRetry });
       if (!conversationGate.ok) return { ok: false, reason: 'merge_blocked_repository_policy',
-        conversationGate, reviewThreadConnection: reviewThreads, activeReviewThreads, freshHeadSha: freshPr.headRefOid };
+        conversationGate, reviewThreadConnection: reviewThreads, freshRecord,
+        activeReviewThreads, freshHeadSha: freshPr.headRefOid };
     }
     // A rerun can turn Gate red without changing the head after the earlier
     // delivery classification. Recheck required contexts at the final merge
@@ -7002,7 +7012,8 @@ async function run({ github, context, core }) {
           const outdatedReassessments = finalGate.conversationGate?.reason === 'merge_blocked_repository_policy'
             && finalGate.conversationGate?.required === true && !dryRun
             ? await triggerOutdatedReassessments({
-              owner, repo, pr, deliveryRecord, connection: finalGate.reviewThreadConnection,
+              owner, repo, pr, deliveryRecord: finalGate.freshRecord || deliveryRecord,
+              connection: finalGate.reviewThreadConnection,
               reviewerProfiles, manifestEntries, withRetry, core,
             })
             : [];

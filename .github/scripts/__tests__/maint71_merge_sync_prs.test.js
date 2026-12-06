@@ -5000,6 +5000,21 @@ test('outdated reassessment requests one review of the corrected generated workf
   sourcePr.data.merge_commit_sha = ancestorSha;
   assert.equal((await invoke()).status, 'review_blocked_reassessment_reused');
   assert.equal(posts, 1);
+  // Also support repos.compareCommits fallback: identical passes; behind and 404 reject.
+  delete client.rest.repos.compareCommitsWithBasehead;
+  let compareMode = 'identical';
+  client.rest.repos.compareCommits = async ({ base, head: compareHead }) => {
+    assert.equal(base, ancestorSha);
+    assert.equal(compareHead, source);
+    if (compareMode === '404') throw Object.assign(new Error('Not Found'), { status: 404 });
+    return { data: { status: compareMode, behind_by: compareMode === 'behind' ? 2 : 0 } };
+  };
+  assert.equal((await invoke()).status, 'review_blocked_reassessment_reused');
+  compareMode = 'behind';
+  await assert.rejects(invoke(), /exact merged Workflows source/);
+  compareMode = '404';
+  await assert.rejects(invoke(), /exact merged Workflows source/);
+  assert.equal(posts, 1);
 });
 
 test('outdated finding on a delivered docs path gets one bound outdated-reassessment request', async (t) => {
@@ -5260,6 +5275,12 @@ test('outdated finding on a root-owned synced docs path falls back to manifest s
     base: { ref: 'main' }, head: { ref: 'sync/workflows-candidate', sha: head },
     body: formatDeliveryRecord(deliveryRecord),
   };
+  const futureMerge = '9'.repeat(40);
+  const newerFuturePr = {
+    number: sourceFixPr + 10, state: 'closed', merged: true, merged_at: '2026-12-06T09:00:00Z',
+    merge_commit_sha: futureMerge,
+    base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+  };
   const sourcePr = {
     number: sourceFixPr, state: 'closed', merged: true, merged_at: '2026-12-03T08:05:09Z',
     merge_commit_sha: fixMerge,
@@ -5272,11 +5293,14 @@ test('outdated finding on a root-owned synced docs path falls back to manifest s
     commit: { oid: priorHead }, originalCommit: { oid: priorHead },
   }];
   let posts = 0;
+  let futureCompareCalls = 0;
   const client = {
     rest: {
       users: { getAuthenticated: async () => ({ data: { login: 'stranske' } }) },
       pulls: {
-        get: async ({ repo: r }) => ({ data: r === 'Workflows' ? sourcePr : pr }),
+        get: async ({ repo: r, pull_number }) => ({
+          data: r === 'Workflows' ? (pull_number === sourceFixPr ? sourcePr : newerFuturePr) : pr,
+        }),
         listFiles: async () => ({ data: [{ filename: threadPath, status: 'modified' }] }),
         createReplyForReviewComment: async ({ body }) => {
           posts += 1;
@@ -5291,10 +5315,18 @@ test('outdated finding on a root-owned synced docs path falls back to manifest s
         getBranchProtection: async () => ({ data: { required_conversation_resolution: { enabled: true } } }),
         listCommits: async ({ path: p }) => {
           assert.equal(p, threadPath);
-          return { data: [{ sha: fixMerge }] };
+          return { data: [{ sha: futureMerge }, { sha: fixMerge }] };
         },
-        listPullRequestsAssociatedWithCommit: async () => ({ data: [sourcePr] }),
-        compareCommitsWithBasehead: async () => ({ data: { status: 'ahead', behind_by: 0 } }),
+        listPullRequestsAssociatedWithCommit: async ({ commit_sha }) => ({
+          data: commit_sha === futureMerge ? [newerFuturePr] : [newerFuturePr, sourcePr],
+        }),
+        compareCommitsWithBasehead: async ({ basehead }) => {
+          if (basehead.startsWith(`${futureMerge}...`)) {
+            futureCompareCalls += 1;
+            throw Object.assign(new Error('Not Found'), { status: 404 });
+          }
+          return { data: { status: 'ahead', behind_by: 0 } };
+        },
         getContent: async ({ repo: r, path: requested, ref }) => {
           // Real Workflows layout: templates/consumer-repo/docs/contracts/tracked-variable-v1.md does not exist.
           if (r === 'Workflows' && requested === `templates/consumer-repo/${threadPath}`) {
@@ -5327,16 +5359,32 @@ test('outdated finding on a root-owned synced docs path falls back to manifest s
   };
   const connection = () => ({
     pageInfo: { hasNextPage: false },
-    nodes: [{
-      id: threadId, path: threadPath, isResolved: false, isOutdated: true,
-      comments: { pageInfo: { hasNextPage: false }, nodes: structuredClone(threadComments) },
-    }],
+    nodes: [
+      {
+        id: 'PRRT_human_outdated', path: threadPath, isResolved: false, isOutdated: true,
+        comments: {
+          pageInfo: { hasNextPage: false },
+          nodes: [{
+            fullDatabaseId: '4778936500', body: 'Human comment', author: { login: 'octocat' },
+            createdAt: '2026-12-03T02:00:00Z', updatedAt: '2026-12-03T02:00:00Z',
+            url: `https://github.com/${repository}/pull/${prNumber}#discussion_r4778936500`,
+          }],
+        },
+      },
+      {
+        id: threadId, path: threadPath, isResolved: false, isOutdated: true,
+        comments: { pageInfo: { hasNextPage: false }, nodes: structuredClone(threadComments) },
+      },
+    ],
   });
   const first = await triggerOutdatedReassessments({
     owner, repo, pr, deliveryRecord, connection: connection(),
     reviewerProfiles: policy.reviewers, withRetry: (fn) => fn(client),
   });
   assert.equal(posts, 1);
+  assert.equal(first.length, 1);
+  assert.equal(futureCompareCalls, 1);
+  assert.equal(first[0].source_fix_pr, sourceFixPr);
   assert.equal(first[0].status, 'review_blocked_reassessment_requested');
   assert.equal(first[0].finding_sha256, createHash('sha256').update(finding).digest('hex'));
   const second = await triggerOutdatedReassessments({
