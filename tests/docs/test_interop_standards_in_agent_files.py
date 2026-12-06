@@ -1,3 +1,6 @@
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 from scripts.scope_consumer_sync_plan import select_plan
@@ -65,8 +68,9 @@ def test_agent_files_point_to_standards_and_self_check() -> None:
         } <= dependencies, f"A scoped sync of {path} must include the standards and self-check"
 
 
-def test_pointer_command_names_a_synced_script() -> None:
-    scripts = compile_manifest(MANIFEST).section("scripts")
+def test_pointer_command_names_a_synced_script(tmp_path: Path) -> None:
+    manifest = compile_manifest(MANIFEST)
+    scripts = manifest.section("scripts")
     self_check = next((entry for entry in scripts if entry.target == SELF_CHECK), None)
     assert self_check is not None, f"{SELF_CHECK} must have a scripts manifest entry"
     assert self_check.resolved_source == SELF_CHECK
@@ -74,3 +78,25 @@ def test_pointer_command_names_a_synced_script() -> None:
     assert not (
         self_check.include_repos or self_check.skip_repos
     ), f"{SELF_CHECK} must sync to all consumers"
+
+    plan, _ = select_plan(
+        manifest.to_plan(),
+        mode="source-delta",
+        changed_paths=[self_check.resolved_source],
+        base_sha="1" * 40,
+        source_commit="2" * 40,
+    )
+    for entry in plan["entries"]:
+        destination = tmp_path / entry["target"]
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / entry["resolved_source"], destination)
+
+    result = subprocess.run(
+        [sys.executable, "-I", SELF_CHECK, "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--producer" in result.stdout
