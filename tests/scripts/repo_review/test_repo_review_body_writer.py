@@ -20,6 +20,7 @@ the load-bearing surface for upload-quality.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shlex
 import subprocess
@@ -29,6 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 from scripts import repo_review_body_writer as body_writer
+from scripts import repo_review_round2_runner as round2_runner
 
 # ---------------------------------------------------------------------------
 # body_quality_errors
@@ -590,7 +592,7 @@ def test_run_body_writer_tracks_converged_json_as_progress(
 
     monkeypatch.setattr(body_writer, "invoke_agent", fake_invoke_agent)
 
-    ok, _message = body_writer.run_body_writer(
+    ok, _message, _execution = body_writer.run_body_writer(
         repo="stranske/Example",
         repo_path=tmp_path / "repo",
         output_dir=output_dir,
@@ -658,6 +660,34 @@ def _run_args(output_dir: Path, registry_path: Path) -> SimpleNamespace:
         timeout=30,
         validate_only=False,
     )
+
+
+def _stub_resolved_commit(monkeypatch: pytest.MonkeyPatch, commit: str = "a" * 40) -> None:
+    monkeypatch.setattr(
+        body_writer,
+        "resolve_reviewed_commit",
+        lambda *_args, **_kwargs: (commit, []),
+    )
+    monkeypatch.setattr(body_writer, "_check_reviewed_head", lambda *_args: [])
+
+
+def _write_round1_sidecars(output_dir: Path, repo: str, source_commit: str) -> None:
+    safe = repo.replace("/", "__")
+    for agent in body_writer.REQUIRED_ROUND1_AGENTS:
+        agent_dir = output_dir / "round1" / agent / safe
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        (agent_dir / "findings.json").write_text("[]", encoding="utf-8")
+        (agent_dir / "findings.provenance.json").write_text(
+            json.dumps(
+                {
+                    "schema": "repo-review-round1-provenance/v1",
+                    "repo": repo,
+                    "agent": agent,
+                    "source_commit": source_commit,
+                }
+            ),
+            encoding="utf-8",
+        )
 
 
 def _write_empty_converged(output_dir: Path) -> None:
@@ -774,7 +804,7 @@ def test_run_skips_sync_verification_for_executing_steward(
         raise AssertionError("steward sync verification must be skipped")
 
     monkeypatch.setattr(body_writer, "verify_clean_sync", unexpected_sync)
-    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (False, "stop"))
+    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (False, "stop", None))
 
     assert body_writer.run(_run_args(output_dir, registry_path)) == 1
 
@@ -843,7 +873,7 @@ def test_run_records_malformed_candidate_shape_as_failed_attempt(
     def fake_writer(**_kwargs):
         nonlocal invoked
         invoked = True
-        return True, "ok"
+        return True, "ok", None
 
     monkeypatch.setattr(body_writer, "run_body_writer", fake_writer)
 
@@ -932,9 +962,10 @@ def test_run_restores_mutated_non_body_fields_after_success(tmp_path: Path, monk
             ),
             encoding="utf-8",
         )
-        return True, "wrote body"
+        return True, "wrote body", None
 
     monkeypatch.setattr(body_writer, "run_body_writer", fake_writer)
+    _stub_resolved_commit(monkeypatch)
     monkeypatch.setattr(body_writer, "validate_body_data", lambda *_args, **_kwargs: ([], [], 0, 0))
     assert body_writer.run(_run_args(output_dir, registry)) == 0
     assert json.loads(path.read_text(encoding="utf-8"))["repo"] == repo
@@ -958,7 +989,9 @@ def test_run_records_agent_failure_without_reading_post_run_file(
             [],
         ),
     )
-    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (False, "agent stopped"))
+    monkeypatch.setattr(
+        body_writer, "run_body_writer", lambda **_kwargs: (False, "agent stopped", None)
+    )
     assert body_writer.run(_run_args(output_dir, registry)) == 1
     state = json.loads(
         (output_dir / "round2" / "stranske__Example" / "state.json").read_text(encoding="utf-8")
@@ -1013,7 +1046,9 @@ def test_run_reports_unknown_repo_and_missing_converged_file(tmp_path: Path, mon
     assert body_writer.run(_run_args(tmp_path / "out", registry)) == 2
 
 
-def test_run_fails_if_agent_leaves_invalid_json(tmp_path: Path, monkeypatch) -> None:
+def test_run_fails_if_agent_leaves_invalid_json(
+    tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     output_dir = tmp_path / "out"
     registry = tmp_path / "Workflows-steward" / "config" / "repo_review_registry.json"
     registry.parent.mkdir(parents=True)
@@ -1033,9 +1068,11 @@ def test_run_fails_if_agent_leaves_invalid_json(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setattr(
         body_writer,
         "run_body_writer",
-        lambda **_kwargs: (path.write_text("{", encoding="utf-8") or True, "ok"),
+        lambda **_kwargs: (path.write_text("{", encoding="utf-8") or True, "ok", None),
     )
+    _stub_resolved_commit(monkeypatch)
     assert body_writer.run(_run_args(output_dir, registry)) == 1
+    assert "cannot parse converged.json after run" in capsys.readouterr().err
 
 
 def test_path_and_acceptance_helpers_cover_globs_and_missing_sections(tmp_path: Path) -> None:
@@ -1139,3 +1176,348 @@ def test_argparse_requires_repo_and_output_dir() -> None:
     parser.add_argument("--output-dir", required=True)
     with pytest.raises(SystemExit):
         parser.parse_args([])
+
+
+# ---------------------------------------------------------------------------
+# Source commit binding and drift rejection
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_reviewed_commit_from_provenance(tmp_path: Path) -> None:
+    """Verify that the reviewed commit is resolved from round-1 provenance."""
+    repo_path = tmp_path / "repo"
+    output_dir = tmp_path / "output"
+    repo = "owner/repo"
+
+    subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
+    (repo_path / "file.txt").write_text("A", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_path), "add", "file.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@test.com",
+            "commit",
+            "-qm",
+            "A",
+        ],
+        check=True,
+    )
+    commit_a = subprocess.check_output(
+        ["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    _write_round1_sidecars(output_dir, repo, commit_a)
+
+    resolved_commit, errors = body_writer.resolve_reviewed_commit(repo_path, output_dir, repo)
+    assert resolved_commit == commit_a
+    assert errors == []
+
+
+def test_resolve_reviewed_commit_rejects_drift(tmp_path: Path) -> None:
+    """Reject checkout drift: findings at commit A, checkout at commit B."""
+    repo_path = tmp_path / "repo"
+    output_dir = tmp_path / "output"
+    repo = "owner/repo"
+
+    subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
+    (repo_path / "file.txt").write_text("A", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_path), "add", "file.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@test.com",
+            "commit",
+            "-qm",
+            "A",
+        ],
+        check=True,
+    )
+    commit_a = subprocess.check_output(
+        ["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+    _write_round1_sidecars(output_dir, repo, commit_a)
+
+    (repo_path / "file.txt").write_text("B", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_path), "add", "file.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@test.com",
+            "commit",
+            "-qm",
+            "B",
+        ],
+        check=True,
+    )
+    commit_b = subprocess.check_output(
+        ["git", "-C", str(repo_path), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    resolved_commit, errors = body_writer.resolve_reviewed_commit(repo_path, output_dir, repo)
+    assert resolved_commit == commit_a
+    assert len(errors) == 1
+    assert "coordinator-recognized source commit mismatch" in errors[0]
+    assert commit_b[:12] in errors[0]
+    assert commit_a[:12] in errors[0]
+
+
+def test_resolve_reviewed_commit_requires_complete_round1_sidecars(tmp_path: Path) -> None:
+    repo_path = tmp_path / "repo"
+    output_dir = tmp_path / "output"
+    repo = "owner/repo"
+    _write_round1_sidecars(output_dir, repo, "a" * 40)
+    (output_dir / "round1" / "claude" / "owner__repo" / "findings.provenance.json").unlink()
+
+    resolved_commit, errors = body_writer.resolve_reviewed_commit(repo_path, output_dir, repo)
+
+    assert resolved_commit == ""
+    assert any("missing round-1 provenance sidecar for claude" in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("schema", "repo-review-round1-provenance/v0", "repo-review-round1-provenance/v1"),
+        ("repo", "owner/other", "owner/repo"),
+        ("agent", "claude", "codex"),
+    ],
+)
+def test_resolve_reviewed_commit_rejects_mismatched_round1_slot(
+    tmp_path: Path, key: str, value: str, expected: str
+) -> None:
+    output_dir = tmp_path / "output"
+    repo = "owner/repo"
+    _write_round1_sidecars(output_dir, repo, "a" * 40)
+    sidecar = output_dir / "round1" / "codex" / "owner__repo" / "findings.provenance.json"
+    provenance = json.loads(sidecar.read_text(encoding="utf-8"))
+    provenance[key] = value
+    sidecar.write_text(json.dumps(provenance), encoding="utf-8")
+
+    resolved_commit, errors = body_writer.resolve_reviewed_commit(tmp_path, output_dir, repo)
+
+    assert resolved_commit == ""
+    assert errors == [f"codex round-1 provenance {key}={value!r}, expected {expected!r}"]
+
+
+def test_run_rejects_execution_receipt_for_another_commit(
+    tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output_dir = tmp_path / "out"
+    repo = "stranske/Example"
+    registry = tmp_path / "Workflows-steward" / "config" / "repo_review_registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text("{}", encoding="utf-8")
+    _write_empty_converged(output_dir)
+    monkeypatch.setattr(
+        body_writer,
+        "load_registry",
+        lambda _path: (
+            tmp_path,
+            [],
+            [SimpleNamespace(repo=repo, local_path="Workflows-steward")],
+            [],
+        ),
+    )
+    monkeypatch.setattr(
+        body_writer,
+        "run_body_writer",
+        lambda **_kwargs: (True, "ok", {"source_commit": "b" * 40}),
+    )
+    _stub_resolved_commit(monkeypatch)
+    monkeypatch.setattr(body_writer, "validate_body_data", lambda *_args, **_kwargs: ([], [], 0, 0))
+
+    assert body_writer.run(_run_args(output_dir, registry)) == 1
+    assert (
+        "coordinator-recognized source commit mismatch: execution=bbbbbbbbbbbb, "
+        "round-1 provenance=aaaaaaaaaaaa"
+    ) in capsys.readouterr().err
+    assert not body_writer.converged_body_provenance_path(output_dir, repo).exists()
+
+
+def test_backup_body_writer_publishes_repaired_bodies_with_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = "stranske/Example"
+    repo_path = tmp_path / "Workflows-steward"
+    output_dir = tmp_path / "out"
+    registry = repo_path / "config" / "repo_review_registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text("{}", encoding="utf-8")
+    for relative in (
+        "scripts/reviewable_findings.py",
+        "src/reviewable_findings/extract.py",
+        "tests/test_findings_chains.py",
+        "tests/fixtures/findings.json",
+        "docs/reviewable-findings.md",
+        "README.md",
+        "out/extraction.json",
+        "out/readiness.json",
+    ):
+        (repo_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo_path / relative).write_text("tracked\n", encoding="utf-8")
+    git = ["git", "-C", str(repo_path), "-c", "user.name=Test", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "reviewed"], check=True)
+    reviewed_commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    _write_round1_sidecars(output_dir, repo, reviewed_commit)
+    converged = body_writer.converged_path(output_dir, repo)
+    converged.parent.mkdir(parents=True, exist_ok=True)
+    converged.write_text(
+        json.dumps(
+            {
+                "schema_version": "v1",
+                "repo": repo,
+                "turns_completed": 1,
+                "round1_sources": [{"agent": "codex", "path": "f.json", "candidate_count": 1}],
+                "converged_candidates": [
+                    {"title": "Wire real findings sources", "scope": "fix", "body": ""}
+                ],
+                "deadlocked_candidates": [],
+                "dropped_candidates": [],
+                "meta_candidate": None,
+                "negotiation_log": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    dispatcher = tmp_path / "Orchestrator" / "src" / "dispatcher.py"
+    dispatcher.parent.mkdir(parents=True)
+    dispatcher.touch()
+    monkeypatch.setattr(
+        body_writer,
+        "load_registry",
+        lambda _path: (
+            tmp_path,
+            [],
+            [SimpleNamespace(repo=repo, local_path=repo_path.name)],
+            [],
+        ),
+    )
+    monkeypatch.setattr(body_writer, "build_prompt", lambda **_kwargs: "write bodies")
+
+    def capacity_limited_claude(_agent, _prompt, *, capacity_backup, **_kwargs):
+        return capacity_backup(), "claude capacity limit"
+
+    def offload(**kwargs):
+        staged = kwargs["stage"] / converged.name
+        data = json.loads(staged.read_text(encoding="utf-8"))
+        data["converged_candidates"][0]["body"] = CLEAN_BODY
+        staged.write_text(json.dumps(data), encoding="utf-8")
+        return {
+            "exit": 0,
+            "run_id": "backup-body",
+            "requested_model": "composer-2.5",
+            "served_model": "composer-2.5",
+            "outcome_uncertain": False,
+        }
+
+    monkeypatch.setattr(body_writer, "invoke_agent", capacity_limited_claude)
+    monkeypatch.setattr(round2_runner, "_dispatch_capacity_backup", offload)
+    args = _run_args(output_dir, registry)
+    args.skip_sync_check = True
+
+    assert body_writer.run(args) == 0
+    published = json.loads(converged.read_text(encoding="utf-8"))
+    assert published["converged_candidates"][0]["body"] == CLEAN_BODY
+    provenance = json.loads(
+        body_writer.converged_body_provenance_path(output_dir, repo).read_text(encoding="utf-8")
+    )
+    assert provenance["source_commit"] == reviewed_commit
+    assert provenance["converged_sha256"] == hashlib.sha256(converged.read_bytes()).hexdigest()
+    assert provenance["execution"]["source_commit"] == reviewed_commit
+    assert provenance["execution"]["served_model"] == "composer-2.5"
+    assert provenance["execution"]["profile_id"] == "cursor-composer-2.5"
+
+
+def test_run_rejects_publication_after_checkout_drift(tmp_path: Path, monkeypatch) -> None:
+    output_dir = tmp_path / "out"
+    registry = tmp_path / "Workflows-steward" / "config" / "repo_review_registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text("{}", encoding="utf-8")
+    _write_empty_converged(output_dir)
+    monkeypatch.setattr(
+        body_writer,
+        "load_registry",
+        lambda _path: (
+            tmp_path,
+            [],
+            [SimpleNamespace(repo="stranske/Example", local_path="Workflows-steward")],
+            [],
+        ),
+    )
+    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (True, "ok", None))
+    monkeypatch.setattr(
+        body_writer,
+        "resolve_reviewed_commit",
+        lambda *_args, **_kwargs: (
+            "a" * 40,
+            [
+                "coordinator-recognized source commit mismatch: HEAD=bbbbbbbbbbbb, "
+                "round-1 provenance=aaaaaaaaaaaa"
+            ],
+        ),
+    )
+
+    assert body_writer.run(_run_args(output_dir, registry)) == 1
+
+
+def test_run_rejects_publication_when_head_changes_during_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = "stranske/Example"
+    repo_path = tmp_path / "Workflows-steward"
+    output_dir = tmp_path / "out"
+    registry = repo_path / "config" / "repo_review_registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text("{}", encoding="utf-8")
+    _write_empty_converged(output_dir)
+    subprocess.run(["git", "init", "-q", repo_path], check=True)
+    git = ["git", "-C", str(repo_path), "-c", "user.name=Test", "-c", "user.email=test@test.com"]
+    subprocess.run([*git, "commit", "--allow-empty", "-qm", "reviewed"], check=True)
+    reviewed_commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    _write_round1_sidecars(output_dir, repo, reviewed_commit)
+    monkeypatch.setattr(
+        body_writer,
+        "load_registry",
+        lambda _path: (
+            tmp_path,
+            [],
+            [SimpleNamespace(repo=repo, local_path=repo_path.name)],
+            [],
+        ),
+    )
+    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (True, "ok", None))
+
+    def validate_with_head_change(*_args, **_kwargs):
+        subprocess.run([*git, "commit", "--allow-empty", "-qm", "advanced"], check=True)
+        return [], [], 0, 0
+
+    monkeypatch.setattr(body_writer, "validate_body_data", validate_with_head_change)
+    args = _run_args(output_dir, registry)
+    args.skip_sync_check = True
+
+    assert body_writer.run(args) == 1
+    current_head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    diagnostic = (
+        f"coordinator-recognized source commit mismatch: HEAD={current_head[:12]}, "
+        f"round-1 provenance={reviewed_commit[:12]}"
+    )
+    assert diagnostic in capsys.readouterr().err
+    assert not body_writer.converged_body_provenance_path(output_dir, repo).exists()
+    attempt = body_writer.load_state(output_dir, repo).attempts[-1]
+    assert attempt.succeeded is False

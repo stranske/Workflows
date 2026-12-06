@@ -348,3 +348,27 @@ def test_file_validators_and_cli_report_errors_and_success(
     monkeypatch.setattr(sys, "argv", ["schema", "--converged", str(converged)])
     assert schema.main() == 0
     assert "OK" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bad_value", [[], {"value": "agree-keep"}])
+def test_validate_mark_reports_unhashable_mark_values(bad_value: object) -> None:
+    errors = schema.validate_mark(_valid_mark(mark=bad_value), 0)
+
+    _assert_error(errors, "marks[0].mark: must be one of")
+
+
+@pytest.mark.parametrize("field", ["priority", "confidence"])
+def test_validate_meta_candidate_reports_unhashable_enum_values(field: str) -> None:
+    errors = schema.validate_turn_output(
+        _valid_turn_output(meta_candidate_proposal=_valid_meta_candidate(**{field: []}))
+    )
+
+    _assert_error(errors, f".{field}: must be")
+
+
+def test_validate_converged_set_reports_unhashable_scope() -> None:
+    errors = schema.validate_converged_set(
+        _valid_converged_set(converged_candidates=[{"title": "x", "scope": []}])
+    )
+
+    _assert_error(errors, "converged_candidates[0].scope: must be one of")

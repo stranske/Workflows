@@ -51,6 +51,12 @@ import yaml
 try:
     from scripts.repo_review_evaluator import load_registry
     from scripts.repo_review_round1_schema import validate_findings
+    from scripts.repo_review_round2_runner import (
+        CAPACITY_BACKUP_OVERHEAD_SECONDS,
+        CAPACITY_BACKUP_PROFILES,
+        CAPACITY_BACKUP_TIMEOUT_SECONDS,
+        DEFAULT_RETRIES,
+    )
     from scripts.repo_review_round2_schema import validate_converged_set
     from scripts.repo_review_state import (
         STATE_SCHEMA_VERSION,
@@ -63,6 +69,12 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - direct script execution
     from repo_review_evaluator import load_registry  # type: ignore[no-redef]
     from repo_review_round1_schema import validate_findings  # type: ignore[no-redef]
+    from repo_review_round2_runner import (  # type: ignore[no-redef]
+        CAPACITY_BACKUP_OVERHEAD_SECONDS,
+        CAPACITY_BACKUP_PROFILES,
+        CAPACITY_BACKUP_TIMEOUT_SECONDS,
+        DEFAULT_RETRIES,
+    )
     from repo_review_round2_schema import validate_converged_set  # type: ignore[no-redef]
     from repo_review_state import (  # type: ignore[no-redef]
         STATE_SCHEMA_VERSION,
@@ -678,6 +690,7 @@ HEAD_DRIFT_MARKERS = (
     "exact-head mismatch",
     "exact head mismatch",
     "source commit mismatch",
+    "coordinator-recognized source commit mismatch",
     "round-1 source commit does not match reviewed repo head",
     "source_commit mismatch",
 )
@@ -978,22 +991,32 @@ def quarantine_aggregate_outputs(
 # ---------------------------------------------------------------------------
 
 
+def capacity_backup_budget(timeout: int) -> int:
+    return len(CAPACITY_BACKUP_PROFILES) * (
+        min(timeout, CAPACITY_BACKUP_TIMEOUT_SECONDS) + CAPACITY_BACKUP_OVERHEAD_SECONDS
+    )
+
+
 def round2_subprocess_timeout(
     round2_timeout: int,
     max_turns: int,
     n_agents: int,
+    retries: int = DEFAULT_RETRIES,
     buffer: int = 1500,
 ) -> int:
     """Return the subprocess wrapper timeout for the full multi-turn round-2 budget.
 
     ``round2_timeout`` is the per-agent-turn budget (passed as ``--turn-timeout``
     to the runner).  The runner's legitimate worst-case runtime is
-    ``max_turns * n_agents * round2_timeout`` plus the bounded provider reset
-    waits and a fixed buffer for synthesis and overhead.
+    ``max_turns * n_agents * (retries + 1) * round2_timeout`` plus the bounded
+    backup attempts, provider reset waits, and a fixed buffer for synthesis and
+    overhead.
     """
+    attempts_per_agent = retries + 1
     return (
-        max_turns * n_agents * round2_timeout
+        max_turns * n_agents * attempts_per_agent * round2_timeout
         + max_turns * provider_capacity_wait_max_seconds()
+        + max_turns * n_agents * attempts_per_agent * capacity_backup_budget(round2_timeout)
         + buffer
     )
 
@@ -1047,7 +1070,11 @@ def coordinate_repo(
         cwd=workflows_steward_root,
         log_path=repo_log_dir / "round1-runner.log",
         name="round-1",
-        timeout=(2 * round1_timeout) + provider_capacity_wait_max_seconds() + 1500,
+        timeout=(
+            2 * (round1_timeout + capacity_backup_budget(round1_timeout))
+            + provider_capacity_wait_max_seconds()
+            + 1500
+        ),
         repo=repo,
         output_dir=output_dir,
         repair_attempts=repair_attempts,
@@ -1105,7 +1132,9 @@ def coordinate_repo(
         cwd=workflows_steward_root,
         log_path=repo_log_dir / "round2-runner.log",
         name="round-2",
-        timeout=round2_subprocess_timeout(round2_timeout, max_turns, len(agents)),
+        timeout=round2_subprocess_timeout(
+            round2_timeout, max_turns, len(agents), retries=DEFAULT_RETRIES
+        ),
         repo=repo,
         output_dir=output_dir,
         repair_attempts=repair_attempts,
@@ -1164,7 +1193,12 @@ def coordinate_repo(
         cwd=workflows_steward_root,
         log_path=repo_log_dir / "body-writer.log",
         name="body-writer",
-        timeout=(2 * min(round2_timeout, 60 * 60) + provider_capacity_wait_max_seconds() + 600),
+        timeout=(
+            2 * min(round2_timeout, 60 * 60)
+            + capacity_backup_budget(round2_timeout)
+            + provider_capacity_wait_max_seconds()
+            + 600
+        ),
         repo=repo,
         output_dir=output_dir,
         repair_attempts=repair_attempts,
