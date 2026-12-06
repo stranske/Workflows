@@ -591,18 +591,20 @@ def invoke_codex(
     if purpose == "review":
         model_setting = "REPO_REVIEW_CODEX_MODEL"
         effort_setting = "REPO_REVIEW_CODEX_REASONING_EFFORT"
-        default_model, default_effort = "gpt-6-astra", "high"
+        default_model, default_effort = "gpt-6.2-astra", "high"
     elif purpose == "body-writer":
         model_setting = "REPO_REVIEW_BODY_WRITER_CODEX_MODEL"
         effort_setting = "REPO_REVIEW_BODY_WRITER_CODEX_REASONING_EFFORT"
-        default_model, default_effort = "gpt-5.6-terra", "medium"
+        default_model, default_effort = "gpt-6.1-terra", "medium"
     else:
         return False, f"unknown repo-review Codex purpose: {purpose}"
     model = os.environ.get(model_setting, default_model).strip()
     reasoning_effort = os.environ.get(effort_setting, default_effort).strip()
     if not model or not reasoning_effort:
         return False, "repo-review Codex model and reasoning effort must be non-empty"
-    if model == "gpt-6-astra":
+    # Astra ids the installed CLI must know; 6.2 shares the hosted runner's 0.169.0 floor.
+    minimum_cli = {"gpt-6-astra": (0, 153, 2), "gpt-6.2-astra": (0, 169, 0)}.get(model)
+    if minimum_cli:
         try:
             version_result = subprocess.run(
                 [codex_bin, "--version"],
@@ -618,8 +620,9 @@ def invoke_codex(
         if version_result.returncode != 0 or version_match is None:
             return False, f"could not verify Codex CLI compatibility with {model}"
         version = tuple(int(part) for part in version_match.groups())
-        if version < (0, 153, 2):
-            return False, f"{model} requires codex-cli >= 0.153.2; found {version_match.group(0)}"
+        if version < minimum_cli:
+            floor = ".".join(map(str, minimum_cli))
+            return False, f"{model} requires codex-cli >= {floor}; found {version_match.group(0)}"
 
     cmd = [
         codex_bin,

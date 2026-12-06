@@ -16,16 +16,10 @@
       "why": "Production OpenAI judge 2026-10-29..30, replaced by gpt-6.1-sol after the corpus trials (accurate but the thinnest reviewer). Kept for corpus comparisons."
     },
     {
-      "provider": "openai",
-      "model": "gpt-5.6-terra",
-      "replaces_provider": "openai",
-      "why": "The production OpenAI judge until 2026-10-29, when the owner moved production to gpt-6.1-terra without a shadow verdict. Kept as a comparison so a regression of the new judge shows in this report; it is the one-line revert in config/model_registry.json selection_history."
-    },
-    {
       "provider": "anthropic",
-      "model": "claude-haiku-4-5-20251001",
+      "model": "claude-haiku-5-5",
       "replaces_provider": "anthropic",
-      "why": "Cheap Anthropic tier ($1/$5)."
+      "why": "Cheap Anthropic tier, current Haiku version (replaced claude-haiku-4-5-20251001 on 2026-12-06, owner instruction on stranske/Workflows#5356)."
     },
     {
       "provider": "anthropic",
@@ -111,14 +105,14 @@
   },
   "owner_time": "One read of the day-7 report (about 2 minutes) before any promotion; nothing blocks while the shadow runs.",
   "note_on_many_candidates": "Every candidate is graded on the same runs against the same production judges' work. Judging several candidates raises the chance that one meets the criteria by luck, so promotion picks among those that MEET by cost and does not treat a single MEETS as proof of superiority.",
-  "note_on_candidate_choice": "Only the newest model of each line is shadowed: gpt-6.1-sol rather than gpt-6-sol or gpt-5.6, claude-opus-5-5 rather than opus-5, and no Anthropic model older than the production claude-sonnet-5-5. gpt-6-luna stays because no 6.1 luna exists. External candidates (runner: external) are judged by tools/verifier_shadow_external.py in the daily report job.",
+  "note_on_candidate_choice": "Only the newest model of each line is shadowed: gpt-6.1-sol rather than gpt-6-sol or gpt-5.6 (gpt-5.6-terra retires 2026-12-23 and was removed 2026-12-06), claude-opus-5-5 rather than opus-5, and no Anthropic model older than the production claude-sonnet-5-5. gpt-6-luna stays because no 6.1 luna exists. External candidates (runner: external) are judged by tools/verifier_shadow_external.py in the daily report job.",
   "accepted_pipelines": {
     "all": "compare-slot/v3"
   },
   "note_on_pipelines": "v3 entries carry the evaluation itself (summary, concerns, scores), which the adjudicator reads; earlier entries carry only a verdict and are ignored. External candidates whose entry is from an earlier pipeline are judged again while the run's artifact is still available.",
   "adjudicator": {
     "provider": "anthropic",
-    "model": "claude-fable-5-1",
+    "model": "claude-fable-5-2",
     "note": "Neither a candidate nor a production judge. Evaluators are shown as A, B, C... in a shuffled order; every error it reports must quote the evaluation and the contradicting context or diff, and unquoted errors are discarded. Same provider family as the production anthropic judge and two candidates: the report shows production and candidate ratings side by side so a family preference would show as a gap the incumbents share. Cost is about $0.30-0.60 per run at the registry list price; at the measured 13 compare-mode runs a day that is about $30-55 a week, capped at 20 runs a day."
   }
 }

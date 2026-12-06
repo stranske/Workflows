@@ -23,7 +23,7 @@ def test_invoke_codex_uses_supported_approval_flag(
         lambda cmd, **_kwargs: SimpleNamespace(
             returncode=0,
             stdout=(
-                "codex-cli 0.153.4"
+                "codex-cli 0.169.0"
                 if cmd[-1] == "--version"
                 else "Usage: codex exec [OPTIONS]\n  --approve-for-me"
             ),
@@ -49,7 +49,7 @@ def test_invoke_codex_uses_supported_approval_flag(
     assert ok is True
     assert "--approve-for-me" in captured["cmd"]
     assert "--full-auto" not in captured["cmd"]
-    assert captured["cmd"][captured["cmd"].index("--model") + 1] == "gpt-6-astra"
+    assert captured["cmd"][captured["cmd"].index("--model") + 1] == "gpt-6.2-astra"
     assert captured["cmd"][captured["cmd"].index("-c") + 1] == ('model_reasoning_effort="high"')
 
 
@@ -87,7 +87,7 @@ def test_invoke_codex_honors_explicit_repo_review_model_override(
 @pytest.mark.parametrize(
     ("body_model", "body_effort", "expected_model", "expected_effort"),
     [
-        (None, None, "gpt-5.6-terra", "medium"),
+        (None, None, "gpt-6.1-terra", "medium"),
         ("gpt-5.6-luna", "low", "gpt-5.6-luna", "low"),
     ],
 )
@@ -227,7 +227,7 @@ def test_invoke_codex_rejects_astra_with_older_cli(
     )
 
     assert ok is False
-    assert "requires codex-cli >= 0.153.2" in message
+    assert "requires codex-cli >= 0.169.0" in message
 
 
 def test_invoke_codex_falls_back_to_full_auto(
@@ -241,7 +241,7 @@ def test_invoke_codex_falls_back_to_full_auto(
         lambda cmd, **_kwargs: SimpleNamespace(
             returncode=0,
             stdout=(
-                "codex-cli 0.153.4"
+                "codex-cli 0.169.0"
                 if cmd[-1] == "--version"
                 else "Usage: codex exec [OPTIONS]\n  --full-auto"
             ),
@@ -1463,7 +1463,7 @@ def test_invoke_codex_reports_heartbeat_failures(
         "run",
         lambda cmd, **_kwargs: SimpleNamespace(
             returncode=0,
-            stdout="codex-cli 0.153.4" if cmd[-1] == "--version" else "--approve-for-me",
+            stdout="codex-cli 0.169.0" if cmd[-1] == "--version" else "--approve-for-me",
             stderr="",
         ),
     )
