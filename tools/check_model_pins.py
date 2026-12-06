@@ -498,6 +498,13 @@ def index_model_rows(model_registry: dict[str, Any]) -> dict[tuple[str, str], di
     return rows
 
 
+def validate_upgrade_model(provider: str, model_id: str, upgrade_model: str) -> bool:
+    """Check that the retirement successor is in the pinned provider and family."""
+    current = parse_model_id(provider, model_id)
+    proposed = parse_model_id(provider, upgrade_model)
+    return current is not None and proposed is not None and current.family == proposed.family
+
+
 def evaluate_pins(
     pins: list[PinnedModel],
     model_registry: dict[str, Any],
@@ -531,9 +538,12 @@ def evaluate_pins(
             record["profile"] = pin.profile
 
         if retires_at:
-            successor = upgrade_model or find_newer_same_family(
-                pin.provider, pin.model_id, observed.get(pin.provider, set())
-            )
+            if validate_upgrade_model(pin.provider, pin.model_id, upgrade_model):
+                successor = upgrade_model
+            else:
+                successor = find_newer_same_family(
+                    pin.provider, pin.model_id, observed.get(pin.provider, set())
+                )
             record["stale"] = True
             record["reason"] = "retiring"
             record["retires_at"] = retires_at
@@ -708,13 +718,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         type=Path,
+        metavar="FILE",
         default=None,
-        help="Write structured JSON report to this path.",
+        help="Write the structured JSON report to FILE.",
     )
     parser.add_argument(
         "--json",
         action="store_true",
-        help="Print structured JSON report to stdout instead of text lines.",
+        help="Request structured JSON output (requires --output FILE). Stdout remains text.",
     )
     parser.add_argument(
         "--issue-body",
@@ -723,6 +734,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Write an AGENT_ISSUE_FORMAT markdown issue body to this path.",
     )
     args = parser.parse_args(argv)
+    if args.json and args.output is None:
+        parser.error("--json requires --output FILE")
 
     try:
         table = _load_json_object(args.table)
@@ -754,27 +767,23 @@ def main(argv: list[str] | None = None) -> int:
         catalog_source=catalog_source,
     )
 
-    rendered_json = json.dumps(report, indent=2) + "\n"
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(rendered_json, encoding="utf-8")
+        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     if args.issue_body is not None:
         args.issue_body.parent.mkdir(parents=True, exist_ok=True)
         args.issue_body.write_text(render_issue_body(report), encoding="utf-8")
 
-    if args.json:
-        print(rendered_json, end="")
-    else:
-        for item in report["stale"]:
-            successor = item.get("successor") or "<none>"
-            reason = item["reason"]
-            if reason == "retiring" and item.get("retires_at"):
-                reason_text = f"retiring at {item['retires_at']}"
-            else:
-                reason_text = str(reason)
-            print(f"STALE {item['location']} {item['model_id']} -> {successor} ({reason_text})")
-        print(report["summary"])
+    for item in report["stale"]:
+        successor = item.get("successor") or "<none>"
+        reason = item["reason"]
+        if reason == "retiring" and item.get("retires_at"):
+            reason_text = f"retiring at {item['retires_at']}"
+        else:
+            reason_text = str(reason)
+        print(f"STALE {item['location']} {item['model_id']} -> {successor} ({reason_text})")
+    print(report["summary"])
 
     return 0
 

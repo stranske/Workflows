@@ -244,55 +244,89 @@ def test_pinned_models_issue_step_never_adds_automated_or_durable_labels() -> No
     assert "--add-label" not in script
 
 
+PIN_ISSUE_TITLE = "Move pinned models to current catalog versions"
+NEAR_PIN_ISSUE = {"number": 5799, "title": f"{PIN_ISSUE_TITLE} (follow-up)"}
+EXACT_PIN_ISSUE = {"number": 5800, "title": PIN_ISSUE_TITLE}
+
+
 @pytest.mark.parametrize(
-    ("stale_count", "existing_issue", "expected_subcommands"),
+    ("stale_count", "issues", "list_exit", "mutation"),
     [
-        (2, "", ["issue list", "issue create"]),
-        (2, "5800", ["issue list", "issue edit"]),
-        (0, "5800", ["issue list", "issue close"]),
-        (0, "", ["issue list"]),
+        (2, [], 0, ["issue", "create", "--title"]),
+        (2, [NEAR_PIN_ISSUE], 0, ["issue", "create", "--title"]),
+        (2, [NEAR_PIN_ISSUE, EXACT_PIN_ISSUE], 0, ["issue", "edit", "5800"]),
+        (0, [NEAR_PIN_ISSUE, EXACT_PIN_ISSUE], 0, ["issue", "close", "5800"]),
+        (0, [NEAR_PIN_ISSUE], 0, None),
+        (2, [NEAR_PIN_ISSUE], 17, None),
     ],
-    ids=["create-when-stale", "update-when-stale", "close-when-zero-stale", "noop-when-clean"],
+    ids=[
+        "create-when-stale",
+        "create-with-only-near-match",
+        "update-exact-match",
+        "close-exact-match",
+        "skip-close-with-only-near-match",
+        "list-failure-prevents-mutation",
+    ],
 )
 def test_pinned_models_issue_lifecycle_create_update_and_close(
     tmp_path: Path,
     stale_count: int,
-    existing_issue: str,
-    expected_subcommands: list[str],
+    issues: list[dict[str, str | int]],
+    list_exit: int,
+    mutation: list[str] | None,
 ) -> None:
-    """Exercise the pinned-models shell step for create, update, close, and clean no-op paths."""
+    """Run the real jq filter against gh issue list's raw JSON response."""
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
     issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
 
     gh = tmp_path / "gh"
     gh.write_text(
         "#!/bin/sh\n"
-        'printf "%s %s\\n" "$1" "$2" >> "$GH_CALLS"\n'
         'printf "%s\\n" "$*" >> "$GH_ARGS"\n'
-        'if [ "$2" = list ] && [ -n "$EXISTING_ISSUE" ]; then printf "%s\\n" "$EXISTING_ISSUE"; fi\n',
+        'if [ "$2" = list ]; then\n'
+        "  shift 2\n"
+        '  if [ "$#" -ne 6 ] || [ "$1" != --search ] || [ "$2" != "$PIN_TITLE in:title" ]'
+        ' || [ "$3" != --state ] || [ "$4" != open ]'
+        ' || [ "$5" != --json ] || [ "$6" != number,title ]; then\n'
+        '    echo "unsupported gh issue list arguments: $*" >&2\n'
+        "    exit 64\n"
+        "  fi\n"
+        '  printf "%s\\n" "$ISSUES_JSON"\n'
+        '  exit "$LIST_EXIT"\n'
+        "fi\n",
         encoding="utf-8",
     )
     gh.chmod(0o755)
     (tmp_path / "pin-issue-body.md").write_text("## Tasks\n- [ ] Update pin\n", encoding="utf-8")
 
-    gh_calls = tmp_path / "gh.calls"
     gh_args = tmp_path / "gh.args"
     summary = f"pinned models: {stale_count} stale of 31 pins"
     env = {
         **os.environ,
         "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
-        "GH_CALLS": str(gh_calls),
         "GH_ARGS": str(gh_args),
-        "EXISTING_ISSUE": existing_issue,
+        "ISSUES_JSON": json.dumps(issues),
+        "LIST_EXIT": str(list_exit),
+        "PIN_TITLE": PIN_ISSUE_TITLE,
         "STALE_COUNT": str(stale_count),
         "PIN_SUMMARY": summary,
     }
-    subprocess.run(["bash", "-e", "-c", issue_step["run"]], cwd=tmp_path, env=env, check=True)
-
-    made = gh_calls.read_text(encoding="utf-8").splitlines()
+    proc = subprocess.run(
+        ["bash", "-e", "-c", issue_step["run"]],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == list_exit, proc.stderr
     raw_args = gh_args.read_text(encoding="utf-8")
-    assert made == expected_subcommands
+    lookup, *mutations = raw_args.splitlines()
+    assert lookup.startswith("issue list ")
+    assert [line.split(maxsplit=3)[:3] for line in mutations] == ([mutation] if mutation else [])
     assert "automated" not in raw_args
     assert "tracker:durable" not in raw_args
-    if stale_count == 0 and existing_issue:
-        assert "pinned models: 0 stale of 31 pins" in raw_args
+    if mutation and mutation[1] == "create":
+        assert f"--title {PIN_ISSUE_TITLE} --body-file pin-issue-body.md" in mutations[0]
+    if mutation and mutation[1] == "close":
+        assert "pinned models: 0 stale of 31 pins" in mutations[0]

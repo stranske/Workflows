@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from tools import check_model_pins as cmp
 
@@ -138,6 +139,7 @@ def test_a_codex_fallback_newer_version_fixture(tmp_path: Path) -> None:
             str(reg_path),
             "--model-registry",
             str(model_reg_path),
+            "--json",
             "--output",
             str(out_json),
         ],
@@ -154,7 +156,13 @@ def test_a_codex_fallback_newer_version_fixture(tmp_path: Path) -> None:
     assert stale["model_id"] == "gpt-5.6-terra"
     assert stale["reason"] == "newer_version"
     assert stale["successor"] == "gpt-6.1-terra"
-    assert f"pinned models: 1 stale of {report['pins_checked']} pins" in proc.stdout
+    summary = f"pinned models: 1 stale of {report['pins_checked']} pins"
+    assert report["summary"] == summary
+    assert proc.stdout.splitlines() == [
+        "STALE tests/fixtures/model_pins/model-table-2026-11-23.json:providers.codex.fallback "
+        "gpt-5.6-terra -> gpt-6.1-terra (newer_version)",
+        summary,
+    ]
 
     # Also exercise the exact acceptance-criterion invocation against live default registry files.
     ac_proc = subprocess.run(
@@ -177,8 +185,22 @@ def test_a_codex_fallback_newer_version_fixture(tmp_path: Path) -> None:
     ) in ac_proc.stdout
 
 
-def test_b_registry_row_with_retires_at_reports_retiring(tmp_path: Path) -> None:
-    """(b) A config/model_registry.json row with retires_at reports retiring with upgrade_model."""
+@pytest.mark.parametrize(
+    ("upgrade_model", "catalog_candidates", "successor"),
+    [
+        ("gpt-6.1-terra", [], "gpt-6.1-terra"),
+        ("gpt-7-sol", ["gpt-6-terra", "gpt-6.1-terra"], "gpt-6.1-terra"),
+        ("claude-haiku-5-5", ["gpt-6-terra", "gpt-6.1-terra"], "gpt-6.1-terra"),
+        ("gpt-7-sol", [], None),
+    ],
+    ids=["valid-unobserved", "cross-family", "cross-provider", "no-successor"],
+)
+def test_b_registry_row_with_retires_at_reports_retiring(
+    tmp_path: Path,
+    upgrade_model: str,
+    catalog_candidates: list[str],
+    successor: str | None,
+) -> None:
     table_path = _write_json(
         tmp_path / "model-table.json",
         {
@@ -193,18 +215,17 @@ def test_b_registry_row_with_retires_at_reports_retiring(tmp_path: Path) -> None
     )
     reg_path = tmp_path / "registry.yml"
     reg_path.write_text("version: 1\nexecution_profiles: {}\n", encoding="utf-8")
-    # Deliberately omit gpt-6.1-terra from catalog_baselines so retirement alone triggers it.
     model_reg_path = _minimal_clean_model_registry(
         tmp_path / "model_registry.json",
-        openai_ids=["gpt-5.6-terra"],
-        anthropic_ids=[],
+        openai_ids=["gpt-5.6-terra", "gpt-7-sol", *catalog_candidates],
+        anthropic_ids=["claude-haiku-5-5"],
         selections=[],
         models=[
             {
                 "model_id": "gpt-5.6-terra",
                 "provider": "openai",
                 "retires_at": "2026-12-23T20:00:00Z",
-                "upgrade_model": "gpt-6.1-terra",
+                "upgrade_model": upgrade_model,
             }
         ],
     )
@@ -229,7 +250,7 @@ def test_b_registry_row_with_retires_at_reports_retiring(tmp_path: Path) -> None
     assert stale["model_id"] == "gpt-5.6-terra"
     assert stale["reason"] == "retiring"
     assert stale["retires_at"] == "2026-12-23T20:00:00Z"
-    assert stale["successor"] == "gpt-6.1-terra"
+    assert stale["successor"] == successor
 
 
 def test_c_never_proposes_different_family() -> None:
@@ -328,6 +349,7 @@ def test_e_zero_stale_fixture_and_live_repo_files(tmp_path: Path) -> None:
             str(clean_reg),
             "--model-registry",
             str(clean_model_reg),
+            "--json",
             "--output",
             str(out_json),
         ],
@@ -340,8 +362,8 @@ def test_e_zero_stale_fixture_and_live_repo_files(tmp_path: Path) -> None:
     assert zero_report["stale_count"] == 0
     assert zero_report["pins_checked"] > 0
     expected_line = f"pinned models: 0 stale of {zero_report['pins_checked']} pins"
-    assert expected_line in zero_proc.stdout
-    assert "0 stale" in zero_proc.stdout
+    assert zero_report["summary"] == expected_line
+    assert zero_proc.stdout == expected_line + "\n"
     # Ensure trial profile was skipped.
     assert not any("codex-5.6-terra-high" in p["path"] for p in zero_report["pins"])
 
@@ -363,6 +385,18 @@ def test_e_zero_stale_fixture_and_live_repo_files(tmp_path: Path) -> None:
     pyyaml_parsed = yaml.safe_load(raw_registry)
     assert stdlib_parsed["subscription_analysis"] == pyyaml_parsed["subscription_analysis"]
     assert stdlib_parsed["execution_profiles"] == pyyaml_parsed["execution_profiles"]
+
+
+def test_json_requires_output_file() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "tools" / "check_model_pins.py"), "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert proc.stdout == ""
+    assert "error: --json requires --output FILE" in proc.stderr
 
 
 def test_f_generated_issue_body_passes_agent_issue_format_validator(tmp_path: Path) -> None:
