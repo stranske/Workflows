@@ -155,6 +155,8 @@ See [GitHub's agent skill authoring guide](https://docs.github.com/en/copilot/ho
 
 ## Repository-Specific Notes
 
+- Before changing data that another repository reads (run.json, manifest.json, facts.json, evidence files, any file named in a manifest), read docs/contracts/interoperability-standards.md. After changing a reference run, run python scripts/interop_self_check.py --producer interop/producer.json. The check reports the level and the first failing rule; it never blocks a merge. Issues that change exported data carry an Interoperability line (rule G6): none, changes product X, or new product with reader Y.
+
 ### Manager-Database (stranske/Manager-Database)
 - Has modules with type issues: `adapters/`, `api/`, `etl/`, `embeddings.py`
 - Uses Prefect 2.x - import schedules from `prefect.client.schemas.schedules`

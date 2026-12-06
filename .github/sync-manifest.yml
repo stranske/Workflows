@@ -1155,6 +1155,9 @@ docs:
   - source: AGENTS.md
     target: AGENTS.md
     description: "Context file for agents and coding assistants"
+    requires:
+      - docs/contracts/interoperability-standards.md
+      - scripts/interop_self_check.py
     skip_repos:
       - repo: stranske/Trend_Model_Project
         reason: "Repo keeps historical Agents.md casing to avoid case-only path conflicts"
@@ -1176,6 +1179,9 @@ docs:
   - source: CLAUDE.md
     target: CLAUDE.md
     description: "Context file for Claude/AI assistants"
+    requires:
+      - docs/contracts/interoperability-standards.md
+      - scripts/interop_self_check.py
     skip_repos:
       - repo: stranske/Fine-Art-Archive
         reason: >-
@@ -1274,6 +1280,11 @@ docs:
     source_tree: root
     target: docs/contracts/dictionary/terms.json
     description: "Shared term dictionary for cross-producer fact-set/v1 canonical ontology keys and units"
+
+  - source: docs/contracts/interoperability-standards.md
+    source_tree: root
+    target: docs/contracts/interoperability-standards.md
+    description: "Shared interoperability rules and conformance levels for repositories that exchange data"
 
   - source: docs/contracts/mosaic-core-v1.md
     source_tree: root
@@ -1423,3 +1434,6 @@ excluded:
 copilot_config:
   - source: .github/copilot-instructions.md
     description: "Repository-specific instructions for GitHub Copilot"
+    requires:
+      - docs/contracts/interoperability-standards.md
+      - scripts/interop_self_check.py
