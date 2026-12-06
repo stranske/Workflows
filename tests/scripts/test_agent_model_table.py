@@ -64,13 +64,53 @@ def test_registry_drift_is_counted(table: dict) -> None:
             },
             "codex-unmapped": {"agent": "codex", "lifecycle": "active"},
         },
-        "subscription_analysis": {"claude": {"model": "claude-haiku-4-5"}},
+        "subscription_analysis": {"claude": {"model": "claude-haiku-5-5"}},
     }
     problems = cmt.check_registry(table, registry)
     assert any("codex-routine.model" in p for p in problems)
     assert any("codex-routine.fallback_model" in p for p in problems)
     assert any("codex-unmapped" in p for p in problems)
     assert len(problems) == 3
+
+
+# Codex catalog (~/.codex/models_cache.json, read 2026-12-06): these ids carry upgrade.model
+# and retire 2026-12-23T20:00Z (stranske/Workflows#5356).
+CATALOG_RETIRING = {"gpt-5.6-terra": "gpt-6.1-terra", "gpt-5.6-sol": "gpt-6.2-sol"}
+
+
+@pytest.mark.parametrize(
+    "kind", ["extract", "routine", "coordinate", "implement", "hard", "hardest"]
+)
+def test_every_codex_kind_keeps_a_distinct_fallback(table: dict, kind: str) -> None:
+    # #5356: a shared fallback equal to the mid-tier model left fast/routine one candidate.
+    got = amt.resolve(table, "codex", "hosted", work_kind=kind)
+    assert got["fallback_model"], f"codex {kind} resolves no fallback distinct from {got['model']}"
+    assert got["fallback_model"] != got["model"]
+
+
+def test_no_profile_resolves_a_retiring_model(table: dict) -> None:
+    resolved = {
+        (agent, surface, kind): amt.resolve(table, agent, surface, work_kind=kind)
+        for agent, provider in table["providers"].items()
+        for surface in provider["surfaces"]
+        for kind in table["work_kinds"]
+    }
+    retiring = [
+        (key, field, value)
+        for key, got in resolved.items()
+        for field in ("model", "fallback_model")
+        if (value := got[field]) in CATALOG_RETIRING
+    ]
+    assert retiring == []
+
+
+def test_tier_fallback_overrides_the_provider_fallback(table: dict) -> None:
+    edited = copy.deepcopy(table)
+    edited["providers"]["codex"]["tier_fallbacks"] = {"cheap": "gpt-6.2-astra"}
+    got = amt.resolve(edited, "codex", "hosted", work_kind="extract")
+    assert got["fallback_model"] == "gpt-6.2-astra"
+    edited["providers"]["codex"]["tier_fallbacks"] = {"nonsense": "x"}
+    assert any("tier_fallbacks.nonsense" in p for p in cmt.check_table(edited))
 
 
 @pytest.mark.parametrize(

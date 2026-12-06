@@ -862,8 +862,8 @@ jobs:
             steps.context.outputs.should_run == 'true' && inputs.mode != 'evaluate' && inputs.evidence_profile != 'expanded'
           ) }}
         env:
-          DEFAULT_CODEX_MODEL: gpt-6-astra
-          FALLBACK_CODEX_MODELS: gpt-5.5
+          DEFAULT_CODEX_MODEL: gpt-6.2-astra
+          FALLBACK_CODEX_MODELS: gpt-6.1-terra
           REQUESTED_MODEL: ${{ inputs.model }}
           VERIFIER_MODE: ${{ inputs.mode }}
         run: |

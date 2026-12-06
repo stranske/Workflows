@@ -126,7 +126,7 @@ jobs:
           (cd case && "$CODEX_CLI" exec \
             --sandbox read-only \
             --skip-git-repo-check \
-            --model gpt-6.1-sol \
+            --model gpt-6.2-sol \
             -c 'model_reasoning_effort="medium"' \
             --output-last-message ../out/codex-output.md \
             - < ../out/prompt.txt > ../out/codex-stdout.log 2> ../out/codex-stderr.log)

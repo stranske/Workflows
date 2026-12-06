@@ -70,7 +70,7 @@ on:
       codex_fallback_models:
         description: 'Space-separated fallback Codex model IDs for the selected profile.'
         required: false
-        default: 'gpt-5.6-terra'
+        default: 'gpt-6.1-terra'
         type: string
       work_kind:
         description: >-

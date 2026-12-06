@@ -90,7 +90,11 @@ def resolve(
     tier = table["work_kinds"][kind]["tier"]
     models = provider.get("surface_models", {}).get(surface) or provider["models"]
     model = models[tier]
-    fallback = provider.get("surface_fallbacks", {}).get(surface) or provider["fallback"]
+    fallback = (
+        provider.get("surface_fallbacks", {}).get(surface)
+        or provider.get("tier_fallbacks", {}).get(tier)
+        or provider["fallback"]
+    )
     effort = table["work_kinds"][kind]["effort"]
     spec = provider.get("effort") or {}
     effort_models = spec.get("models")

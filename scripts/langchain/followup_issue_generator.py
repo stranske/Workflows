@@ -985,12 +985,12 @@ def _get_followup_client(reasoning: bool = False) -> tuple[Any, str] | None:
     behavior (this helper returns the *model* label, not the provider).
     """
     if reasoning:
-        model = os.environ.get("FOLLOWUP_REASONING_MODEL", "o3-mini")
+        model = os.environ.get("FOLLOWUP_REASONING_MODEL", "gpt-6.2-sol")
         resolved = build_client(model=model, provider="openai")
         if not resolved:
             resolved = build_client()
     else:
-        model = os.environ.get("FOLLOWUP_MODEL", "gpt-5.4")
+        model = os.environ.get("FOLLOWUP_MODEL", "gpt-6.1-terra")
         resolved = build_client(model=model)
 
     if not resolved:
@@ -1408,9 +1408,9 @@ def generate_followup_issue(
             verdict=verdict,
         )
 
-    # Get reasoning model for analysis (o3-mini)
+    # Get reasoning model for analysis (gpt-6.2-sol)
     reasoning_client_info = _get_followup_client(reasoning=True)
-    # Get standard model for follow-up generation/formatting (gpt-5.4)
+    # Get standard model for follow-up generation/formatting (gpt-6.1-terra)
     standard_client_info = _get_followup_client(reasoning=False)
 
     # Handle partial availability: use whatever client(s) we have
@@ -1530,7 +1530,7 @@ def _generate_with_llm(
 ) -> FollowupIssue:
     """Generate follow-up issue using multi-round LLM interaction.
 
-    Uses reasoning model (o3-mini) for analysis, standard model (gpt-5.4) for follow-up
+    Uses reasoning model (gpt-6.2-sol) for analysis, standard model (gpt-6.1-terra) for follow-up
     generation and formatting.
     """
 
