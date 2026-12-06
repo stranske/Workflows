@@ -426,6 +426,8 @@ def test_f_generated_issue_body_passes_agent_issue_format_validator(tmp_path: Pa
     assert "corpus trial" in body
     assert "docs/MODEL_SELECTION_POLICY.md" in body
     assert "scripts/check_model_tables.py --skip-orchestrator" in body
+    assert "scripts/agent_model_table.py" in body
+    assert "tier_fallbacks" not in body
     assert "0 mismatches" in body
     assert "0 stale" in body
 

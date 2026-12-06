@@ -660,9 +660,11 @@ def render_issue_body(report: dict[str, Any]) -> str:
             "## Implementation Notes",
             "",
             (
-                "- Worker pins follow the current catalog version; when a tier's model equals the "
-                "provider fallback, set `tier_fallbacks` in `.github/agents/model-table.json` so "
-                "every tier keeps a distinct fallback."
+                "- Worker pins follow the current catalog version; check `scripts/agent_model_table.py` "
+                "when updating `fallback`, because it clears `fallback_model` whenever the resolved "
+                "fallback equals a tier's primary model. Use only fallback fields that "
+                "`scripts/agent_model_table.py` resolves (such as `fallback` or `surface_fallbacks`), "
+                "or choose a distinct same-provider fallback so every tier keeps a working fallback."
             ),
             (
                 "- Keep `.github/agents/registry.yml` active `execution_profiles` and "
