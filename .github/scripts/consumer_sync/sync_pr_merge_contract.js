@@ -118,6 +118,28 @@ function manifestSourceTreeForSection(section) {
   return ROOT_MANIFEST_SOURCE_SECTIONS.has(section) ? 'root' : 'template';
 }
 
+function isSafeRelativeManifestPath(value) {
+  if (typeof value !== 'string' || !value || value.startsWith('/') || value.endsWith('/')) {
+    return false;
+  }
+  if (value.includes('\\') || value.includes('\0')) return false;
+  return value.split('/').every((part) => Boolean(part) && part !== '.' && part !== '..');
+}
+
+function isManifestDirectoryEntry(entry, key = '') {
+  return Boolean(
+    entry
+    && (entry.isDirectory === true
+      || entry.is_directory === true
+      || String(entry.target || key || '').endsWith('/')
+      || String(entry.source || '').endsWith('/')),
+  );
+}
+
+function stripManifestDirectorySlashes(value) {
+  return String(value || '').trim().replace(/^\.\//, '').replace(/\/+$/, '');
+}
+
 function parseManifestSyncedSourceEntries(yamlText = '') {
   const entries = new Map();
   let section = '';
@@ -127,7 +149,12 @@ function parseManifestSyncedSourceEntries(yamlText = '') {
     if (!current?.source) return;
     const sourceTree = current.source_tree || manifestSourceTreeForSection(section);
     const target = current.target || current.source;
-    entries.set(target, { source: current.source, sourceTree, target });
+    const isDirectory = /^true(?:\s+#.*)?$/i.test(current.is_directory || '')
+      || target.endsWith('/')
+      || current.source.endsWith('/');
+    const entry = { source: current.source, sourceTree, target };
+    if (isDirectory) entry.isDirectory = true;
+    entries.set(target, entry);
   };
 
   for (const line of String(yamlText || '').split('\n')) {
@@ -144,7 +171,7 @@ function parseManifestSyncedSourceEntries(yamlText = '') {
       current = { source: sourceMatch[1].trim() };
       continue;
     }
-    const fieldMatch = line.match(/^\s+(source_tree|target):\s*(.+?)\s*$/);
+    const fieldMatch = line.match(/^\s+(source_tree|target|is_directory):\s*(.+?)\s*$/);
     if (fieldMatch && current) current[fieldMatch[1]] = fieldMatch[2].trim();
   }
   flush();
@@ -162,13 +189,39 @@ function isManifestSyncedPath(path, manifestSources = new Set()) {
 
 function resolveManifestSyncedSource(path, manifestSourceEntries = new Map()) {
   const cleanPath = String(path || '').trim().replace(/^\.\//, '');
+  if (!cleanPath) return null;
   const entry = manifestSourceEntries.get(cleanPath);
-  if (!entry) return null;
+  if (entry && !isManifestDirectoryEntry(entry, cleanPath)) {
+    return {
+      ...entry,
+      sourcePath: entry.sourceTree === 'template'
+        ? `templates/consumer-repo/${entry.source}`
+        : entry.source,
+    };
+  }
+  if (!isSafeRelativeManifestPath(cleanPath)) return null;
+  let bestMatch = null;
+  for (const [key, candidate] of manifestSourceEntries.entries()) {
+    if (!isManifestDirectoryEntry(candidate, key)) continue;
+    const targetPrefix = stripManifestDirectorySlashes(candidate.target || key);
+    const sourcePrefix = stripManifestDirectorySlashes(candidate.source);
+    if (!isSafeRelativeManifestPath(targetPrefix) || !isSafeRelativeManifestPath(sourcePrefix)) continue;
+    if (cleanPath === targetPrefix) return null;
+    if (!cleanPath.startsWith(`${targetPrefix}/`)) continue;
+    const relativePath = cleanPath.slice(targetPrefix.length + 1);
+    if (!isSafeRelativeManifestPath(relativePath)) continue;
+    if (!bestMatch || targetPrefix.length > bestMatch.targetPrefix.length) {
+      bestMatch = { entry: candidate, targetPrefix, sourcePrefix, relativePath };
+    }
+  }
+  if (!bestMatch) return null;
+  const resolvedSource = `${bestMatch.sourcePrefix}/${bestMatch.relativePath}`;
   return {
-    ...entry,
-    sourcePath: entry.sourceTree === 'template'
-      ? `templates/consumer-repo/${entry.source}`
-      : entry.source,
+    ...bestMatch.entry,
+    isDirectory: true,
+    sourcePath: bestMatch.entry.sourceTree === 'template'
+      ? `templates/consumer-repo/${resolvedSource}`
+      : resolvedSource,
   };
 }
 

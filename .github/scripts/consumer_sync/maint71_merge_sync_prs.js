@@ -1313,7 +1313,10 @@ async function routeCanaryReviewUpstream({ canary, manifestEntries, withRetry, c
       }
       if (latest || commits.length < 100) break;
     }
-    if (!commit) throw new Error(`canary_upstream_source_missing:${source.sourcePath}`);
+    if (!commit) {
+      if (source.isDirectory) continue;
+      throw new Error(`canary_upstream_source_missing:${source.sourcePath}`);
+    }
     const marker = `<!-- maint71-canary-upstream:${canary.owner}/${canary.repo}:${thread.id} -->`;
     const comments = await withRetry((client) => client.paginate(
       latest ? client.rest.issues.listComments : client.rest.repos.listCommentsForCommit,
@@ -2308,7 +2311,8 @@ async function resolveOutdatedSourceTemplate({ targetPath, sourceCommit, withRet
     withRetry, ...source, path: templatePath, ref: sourceCommit, allowNotFound: true,
   });
   if (templateBlob) return { sourcePath: templatePath, blobSha: templateBlob };
-  // Root-owned manifest entries (for example docs/contracts/* and scripts/*)
+  // Root-owned manifest entries (including root-owned files like docs/contracts/*
+  // and root-owned directories like .github/actions/agent-run-base/ and scripts/runner_lib/)
   // have no templates/consumer-repo/ copy; fall back only to a manifest-declared source.
   const { resolveManifestSyncedSource } = require('./sync_pr_merge_contract.js');
   const entries = manifestEntries || loadDefaultManifestSourceEntries();
