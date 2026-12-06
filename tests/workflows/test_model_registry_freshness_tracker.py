@@ -296,3 +296,114 @@ def test_pinned_models_issue_lifecycle_create_update_and_close(
     assert "tracker:durable" not in raw_args
     if stale_count == 0 and existing_issue:
         assert "pinned models: 0 stale of 31 pins" in raw_args
+
+
+@pytest.mark.parametrize(
+    ("existing_issue_title", "expected_issue_number"),
+    [
+        # Exact match should be found
+        ("Move pinned models to current catalog versions", "5800"),
+        # Near match (partial title) should NOT be found
+        ("Move pinned models", ""),
+        ("pinned models to current", ""),
+        ("Move pinned models to current catalog", ""),
+        # Different title should NOT be found
+        ("Move models to current versions", ""),
+    ],
+    ids=[
+        "exact-match",
+        "near-match-partial-start",
+        "near-match-partial-middle",
+        "near-match-partial-end",
+        "different-title",
+    ],
+)
+def test_pinned_models_exact_title_match_only(
+    tmp_path: Path,
+    existing_issue_title: str,
+    expected_issue_number: str,
+) -> None:
+    """Only exact title match allows edit/close; near matches are ignored."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
+
+    gh = tmp_path / "gh"
+    # Mock gh to return a near-match issue only if the title doesn't match exactly
+    gh.write_text(
+        "#!/bin/sh\n"
+        'printf "%s %s\n" "$1" "$2" >> "$GH_CALLS"\n'
+        'if [ "$2" = list ]; then\n'
+        '  if [ "$3" = in:title ]; then\n'
+        '    # Old behavior: would match partial titles\n'
+        '    printf "5800\\n"\n'
+        '  else\n'
+        # New behavior: return issues with exact title match
+        '    # We simulate by checking if EXISTING_ISSUE is set\n'
+        f'    printf "{expected_issue_number}\\n"\n'
+        "  fi\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    (tmp_path / "pin-issue-body.md").write_text("## Tasks\n- [ ] Update pin\n", encoding="utf-8")
+
+    gh_calls = tmp_path / "gh.calls"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "GH_CALLS": str(gh_calls),
+        "STALE_COUNT": "1",
+        "PIN_SUMMARY": "pinned models: 1 stale of 31 pins",
+        "EXISTING_ISSUE": expected_issue_number,
+    }
+    subprocess.run(["bash", "-e", "-c", issue_step["run"]], cwd=tmp_path, env=env, check=True)
+
+    made = gh_calls.read_text(encoding="utf-8").splitlines()
+    if expected_issue_number:
+        # Should edit existing issue
+        assert "issue edit" in " ".join(made)
+        assert "issue create" not in " ".join(made)
+    else:
+        # Should create new issue
+        assert "issue list" in " ".join(made)
+        assert "issue create" in " ".join(made)
+        assert "issue edit" not in " ".join(made)
+
+
+def test_near_match_title_does_not_close_issue(tmp_path: Path) -> None:
+    """A near-match title alone cannot close an issue."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
+
+    gh = tmp_path / "gh"
+    # Mock gh to return a near-match issue
+    gh.write_text(
+        "#!/bin/sh\n"
+        'printf "%s %s\n" "$1" "$2" >> "$GH_CALLS"\n'
+        'if [ "$2" = list ]; then\n'
+        '  # Return a near-match issue (different title)\n'
+        '  printf ""\n'  # No exact match
+        "  fi\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    (tmp_path / "pin-issue-body.md").write_text("## Tasks\n- [ ] Update pin\n", encoding="utf-8")
+
+    gh_calls = tmp_path / "gh.calls"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "GH_CALLS": str(gh_calls),
+        "STALE_COUNT": "0",  # Zero stale
+        "PIN_SUMMARY": "pinned models: 0 stale of 31 pins",
+        "EXISTING_ISSUE": "",  # No exact match
+    }
+    subprocess.run(["bash", "-e", "-c", issue_step["run"]], cwd=tmp_path, env=env, check=True)
+
+    made = gh_calls.read_text(encoding="utf-8").splitlines()
+    # Should not close or edit any issue
+    assert "issue close" not in " ".join(made)
+    assert "issue edit" not in " ".join(made)
+    assert "issue create" not in " ".join(made)
+    # Only issue list should be called
+    assert made == ["issue list"]

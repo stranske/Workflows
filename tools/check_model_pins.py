@@ -483,6 +483,23 @@ def find_newer_same_family(
     return best.model_id
 
 
+def validate_upgrade_model(
+    provider: str,
+    model_id: str,
+    upgrade_model: str,
+) -> bool:
+    """Validate that upgrade_model is same-provider and same-family as model_id."""
+    if not upgrade_model:
+        return False
+    current = parse_model_id(provider, model_id)
+    if current is None:
+        return False
+    proposed = parse_model_id(provider, upgrade_model)
+    if proposed is None:
+        return False
+    return proposed.family == current.family
+
+
 def index_model_rows(model_registry: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     rows: dict[tuple[str, str], dict[str, Any]] = {}
     models = model_registry.get("models")
@@ -531,9 +548,15 @@ def evaluate_pins(
             record["profile"] = pin.profile
 
         if retires_at:
-            successor = upgrade_model or find_newer_same_family(
-                pin.provider, pin.model_id, observed.get(pin.provider, set())
-            )
+            # Validate upgrade_model: must be same-provider and same-family
+            if upgrade_model and validate_upgrade_model(pin.provider, pin.model_id, upgrade_model):
+                # Valid explicit metadata: preserve even if target is absent from catalog
+                successor = upgrade_model
+            else:
+                # Invalid metadata (empty, cross-provider, or cross-family): fall back
+                successor = find_newer_same_family(
+                    pin.provider, pin.model_id, observed.get(pin.provider, set())
+                )
             record["stale"] = True
             record["reason"] = "retiring"
             record["retires_at"] = retires_at

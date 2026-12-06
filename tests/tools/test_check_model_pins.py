@@ -463,3 +463,337 @@ def test_tool_uses_stdlib_only() -> None:
             imports.add(node.module.split(".")[0])
     non_stdlib = imports - sys.stdlib_module_names
     assert non_stdlib == set(), f"Non-stdlib imports found: {sorted(non_stdlib)}"
+
+
+# Tests for criterion: retirement metadata validation
+
+def test_same_family_valid_upgrade_model(tmp_path: Path) -> None:
+    """Valid upgrade_model with same family is preserved even if not in catalog."""
+    table_path = _write_json(
+        tmp_path / "model-table.json",
+        {
+            "schema": "agent-model-table/v1",
+            "providers": {
+                "codex": {
+                    "models": {"mid": "gpt-6.1-terra"},
+                    "fallback": "gpt-5.6-terra",
+                }
+            },
+        },
+    )
+    reg_path = tmp_path / "registry.yml"
+    reg_path.write_text("version: 1\nexecution_profiles: {}\n", encoding="utf-8")
+    # Catalog has only gpt-5.6-terra, not gpt-6.1-terra
+    model_reg_path = _minimal_clean_model_registry(
+        tmp_path / "model_registry.json",
+        openai_ids=["gpt-5.6-terra"],
+        anthropic_ids=[],
+        selections=[],
+        models=[
+            {
+                "model_id": "gpt-5.6-terra",
+                "provider": "openai",
+                "retires_at": "2026-12-23T20:00:00Z",
+                "upgrade_model": "gpt-6.1-terra",  # same family, valid
+            }
+        ],
+    )
+    out_json = tmp_path / "report.json"
+
+    rc = cmp.main(
+        [
+            "--table",
+            str(table_path),
+            "--registry",
+            str(reg_path),
+            "--model-registry",
+            str(model_reg_path),
+            "--output",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["stale_count"] == 1
+    stale = report["stale"][0]
+    assert stale["model_id"] == "gpt-5.6-terra"
+    assert stale["reason"] == "retiring"
+    assert stale["retires_at"] == "2026-12-23T20:00:00Z"
+    # Valid upgrade_model is preserved even though gpt-6.1-terra is not in catalog
+    assert stale["successor"] == "gpt-6.1-terra"
+
+
+def test_conflicting_family_invalid_upgrade_model_falls_back(tmp_path: Path) -> None:
+    """Cross-family upgrade_model is invalid; falls back to same-family candidate."""
+    table_path = _write_json(
+        tmp_path / "model-table.json",
+        {
+            "schema": "agent-model-table/v1",
+            "providers": {
+                "codex": {
+                    "models": {"mid": "gpt-6.2-sol"},
+                    "fallback": "gpt-5.6-terra",
+                }
+            },
+        },
+    )
+    reg_path = tmp_path / "registry.yml"
+    reg_path.write_text("version: 1\nexecution_profiles: {}\n", encoding="utf-8")
+    # Catalog has both gpt-5.6-terra and gpt-6.2-sol
+    model_reg_path = _minimal_clean_model_registry(
+        tmp_path / "model_registry.json",
+        openai_ids=["gpt-5.6-terra", "gpt-6.1-terra", "gpt-6.2-sol"],
+        anthropic_ids=[],
+        selections=[],
+        models=[
+            {
+                "model_id": "gpt-5.6-terra",
+                "provider": "openai",
+                "retires_at": "2026-12-23T20:00:00Z",
+                "upgrade_model": "gpt-6.2-sol",  # different family (sol vs terra), invalid
+            }
+        ],
+    )
+    out_json = tmp_path / "report.json"
+
+    rc = cmp.main(
+        [
+            "--table",
+            str(table_path),
+            "--registry",
+            str(reg_path),
+            "--model-registry",
+            str(model_reg_path),
+            "--output",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["stale_count"] == 1
+    stale = report["stale"][0]
+    assert stale["model_id"] == "gpt-5.6-terra"
+    assert stale["reason"] == "retiring"
+    # Falls back to same-family candidate gpt-6.1-terra (terra family)
+    assert stale["successor"] == "gpt-6.1-terra"
+
+
+def test_conflicting_provider_invalid_upgrade_model_falls_back(tmp_path: Path) -> None:
+    """Cross-provider upgrade_model is invalid; falls back to same-family candidate."""
+    table_path = _write_json(
+        tmp_path / "model-table.json",
+        {
+            "schema": "agent-model-table/v1",
+            "providers": {
+                "codex": {
+                    "models": {"mid": "gpt-6.1-terra"},
+                    "fallback": "gpt-5.6-terra",
+                }
+            },
+        },
+    )
+    reg_path = tmp_path / "registry.yml"
+    reg_path.write_text("version: 1\nexecution_profiles: {}\n", encoding="utf-8")
+    model_reg_path = _minimal_clean_model_registry(
+        tmp_path / "model_registry.json",
+        openai_ids=["gpt-5.6-terra", "gpt-6.1-terra"],
+        anthropic_ids=[],
+        selections=[],
+        models=[
+            {
+                "model_id": "gpt-5.6-terra",
+                "provider": "openai",
+                "retires_at": "2026-12-23T20:00:00Z",
+                "upgrade_model": "claude-haiku-5-5",  # different provider, invalid
+            }
+        ],
+    )
+    out_json = tmp_path / "report.json"
+
+    rc = cmp.main(
+        [
+            "--table",
+            str(table_path),
+            "--registry",
+            str(reg_path),
+            "--model-registry",
+            str(model_reg_path),
+            "--output",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["stale_count"] == 1
+    stale = report["stale"][0]
+    assert stale["model_id"] == "gpt-5.6-terra"
+    assert stale["reason"] == "retiring"
+    # Falls back to same-family candidate
+    assert stale["successor"] == "gpt-6.1-terra"
+
+
+def test_fallback_no_valid_upgrade_model_no_candidate(tmp_path: Path) -> None:
+    """When upgrade_model is invalid and no same-family candidate exists, successor is None."""
+    table_path = _write_json(
+        tmp_path / "model-table.json",
+        {
+            "schema": "agent-model-table/v1",
+            "providers": {
+                "codex": {
+                    "models": {"mid": "gpt-6.2-astra"},
+                    "fallback": "gpt-6.2-astra",
+                }
+            },
+        },
+    )
+    reg_path = tmp_path / "registry.yml"
+    reg_path.write_text("version: 1\nexecution_profiles: {}\n", encoding="utf-8")
+    model_reg_path = _write_json(
+        tmp_path / "model_registry.json",
+        {
+            "schema_version": "2.0.0",
+            "catalog_baselines": {
+                "openai": {
+                    "checked_at": "2026-11-23T05:20:00Z",
+                    "model_ids": ["gpt-6.2-astra"],
+                },
+                "anthropic": {
+                    "checked_at": "2026-11-23T05:20:00Z",
+                    "model_ids": [],
+                },
+            },
+            "models": [
+                {
+                    "model_id": "gpt-6.2-astra",
+                    "provider": "openai",
+                    "retires_at": "2026-12-23T20:00:00Z",
+                    "upgrade_model": "claude-sonnet-5-5",  # different provider, invalid
+                }
+            ],
+            "selections": [],
+        },
+    )
+    out_json = tmp_path / "report.json"
+
+    rc = cmp.main(
+        [
+            "--table",
+            str(table_path),
+            "--registry",
+            str(reg_path),
+            "--model-registry",
+            str(model_reg_path),
+            "--output",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    # Both table and model registry have gpt-6.2-astra
+    assert report["stale_count"] == 2
+    stale_items = report["stale"]
+    # Find the one from the model registry (selections would be here if any)
+    # Both should have no successor
+    for stale in stale_items:
+        assert stale["model_id"] == "gpt-6.2-astra"
+        assert stale["reason"] == "retiring"
+        # No valid upgrade_model, no same-family candidate
+        assert stale["successor"] is None
+
+
+def test_json_output_with_stale_pins(tmp_path: Path) -> None:
+    """--json flag produces valid JSON stdout with stale pins."""
+    table_path = _write_json(
+        tmp_path / "model-table.json",
+        {
+            "schema": "agent-model-table/v1",
+            "providers": {
+                "codex": {
+                    "models": {"mid": "gpt-6.2-sol"},
+                    "fallback": "gpt-5.6-terra",
+                }
+            },
+        },
+    )
+    reg_path = tmp_path / "registry.yml"
+    reg_path.write_text("version: 1\nexecution_profiles: {}\n", encoding="utf-8")
+    model_reg_path = _minimal_clean_model_registry(tmp_path / "model_registry.json")
+    out_json = tmp_path / "report.json"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "tools" / "check_model_pins.py"),
+            "--table",
+            str(table_path),
+            "--registry",
+            str(reg_path),
+            "--model-registry",
+            str(model_reg_path),
+            "--json",
+            "--output",
+            str(out_json),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    # stdout should be valid JSON
+    stdout_json = json.loads(proc.stdout)
+    assert stdout_json["stale_count"] > 0
+    assert "summary" in stdout_json
+    # output file should also be valid JSON
+    file_json = json.loads(out_json.read_text(encoding="utf-8"))
+    assert file_json == stdout_json
+
+
+def test_json_output_with_zero_stale(tmp_path: Path) -> None:
+    """--json flag produces valid JSON stdout with zero stale pins."""
+    clean_table = _write_json(
+        tmp_path / "model-table.json",
+        {
+            "schema": "agent-model-table/v1",
+            "providers": {
+                "codex": {
+                    "models": {
+                        "cheap": "gpt-6-luna",
+                        "mid": "gpt-6.2-sol",
+                        "full": "gpt-6.2-sol",
+                    },
+                    "fallback": "gpt-6.2-sol",
+                },
+            },
+        },
+    )
+    clean_reg = _minimal_clean_registry(tmp_path / "registry.yml")
+    clean_model_reg = _minimal_clean_model_registry(tmp_path / "model_registry.json")
+    out_json = tmp_path / "report.json"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "tools" / "check_model_pins.py"),
+            "--table",
+            str(clean_table),
+            "--registry",
+            str(clean_reg),
+            "--model-registry",
+            str(clean_model_reg),
+            "--json",
+            "--output",
+            str(out_json),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    # stdout should be valid JSON
+    stdout_json = json.loads(proc.stdout)
+    assert stdout_json["stale_count"] == 0
+    assert stdout_json["pins_checked"] > 0
+    assert "summary" in stdout_json
+    # output file should also be valid JSON
+    file_json = json.loads(out_json.read_text(encoding="utf-8"))
+    assert file_json == stdout_json

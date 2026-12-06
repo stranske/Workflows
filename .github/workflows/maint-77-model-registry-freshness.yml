@@ -254,8 +254,9 @@ jobs:
             echo "_Run:_ ${{ github.server_url }}/${{ github.repository }}/actions/runs/"
             echo "${{ github.run_id }}"
           } > "$BODY_FILE"
-          EXISTING=$(gh issue list --search "$TITLE in:title" --state open \
-            --json number --jq '.[0].number' 2>/dev/null)
+          # Request all open issues with title and number, then select exact title match
+          EXISTING=$(gh issue list --state open --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")] | .[0].number // \"\"" 2>/dev/null)
           if [ -n "$EXISTING" ]; then
             gh issue edit "$EXISTING" \
               --add-label "automated" \
@@ -614,8 +615,9 @@ jobs:
           PIN_SUMMARY: ${{ steps.pins.outputs.summary }}
         run: |
           TITLE="Move pinned models to current catalog versions"
-          EXISTING=$(gh issue list --search "$TITLE in:title" --state open \
-            --json number --jq '.[0].number' 2>/dev/null)
+          # Request all open issues with title and number, then select exact title match
+          EXISTING=$(gh issue list --state open --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")] | .[0].number // \"\"" 2>/dev/null)
           if [ "$STALE_COUNT" -gt 0 ]; then
             if [ -n "$EXISTING" ]; then
               gh issue edit "$EXISTING" \
