@@ -666,6 +666,7 @@ def _stub_resolved_commit(monkeypatch: pytest.MonkeyPatch, commit: str = "a" * 4
         "resolve_reviewed_commit",
         lambda *_args, **_kwargs: (commit, []),
     )
+    monkeypatch.setattr(body_writer, "_check_reviewed_head", lambda *_args: [])
 
 
 def _write_round1_sidecars(output_dir: Path, repo: str, source_commit: str) -> None:
@@ -1311,3 +1312,50 @@ def test_run_rejects_publication_after_checkout_drift(tmp_path: Path, monkeypatc
     )
 
     assert body_writer.run(_run_args(output_dir, registry)) == 1
+
+
+def test_run_rejects_publication_when_head_changes_during_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = "stranske/Example"
+    repo_path = tmp_path / "Workflows-steward"
+    output_dir = tmp_path / "out"
+    registry = repo_path / "config" / "repo_review_registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text("{}", encoding="utf-8")
+    _write_empty_converged(output_dir)
+    subprocess.run(["git", "init", "-q", repo_path], check=True)
+    git = ["git", "-C", str(repo_path), "-c", "user.name=Test", "-c", "user.email=test@test.com"]
+    subprocess.run([*git, "commit", "--allow-empty", "-qm", "reviewed"], check=True)
+    reviewed_commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    _write_round1_sidecars(output_dir, repo, reviewed_commit)
+    monkeypatch.setattr(
+        body_writer,
+        "load_registry",
+        lambda _path: (
+            tmp_path,
+            [],
+            [SimpleNamespace(repo=repo, local_path=repo_path.name)],
+            [],
+        ),
+    )
+    monkeypatch.setattr(body_writer, "run_body_writer", lambda **_kwargs: (True, "ok", None))
+
+    def validate_with_head_change(*_args, **_kwargs):
+        subprocess.run([*git, "commit", "--allow-empty", "-qm", "advanced"], check=True)
+        return [], [], 0, 0
+
+    monkeypatch.setattr(body_writer, "validate_body_data", validate_with_head_change)
+    args = _run_args(output_dir, registry)
+    args.skip_sync_check = True
+
+    assert body_writer.run(args) == 1
+    current_head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    diagnostic = (
+        f"coordinator-recognized source commit mismatch: HEAD={current_head[:12]}, "
+        f"round-1 provenance={reviewed_commit[:12]}"
+    )
+    assert diagnostic in capsys.readouterr().err
+    assert not body_writer.converged_body_provenance_path(output_dir, repo).exists()
+    attempt = body_writer.load_state(output_dir, repo).attempts[-1]
+    assert attempt.succeeded is False

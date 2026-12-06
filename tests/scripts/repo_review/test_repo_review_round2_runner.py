@@ -672,7 +672,8 @@ def test_materialize_git_commit_snapshot_writes_committed_bytes(
     checkout.mkdir()
     subprocess.run(["git", "init", "-q", checkout], check=True)
     (checkout / "tracked.txt").write_text("committed", encoding="utf-8")
-    subprocess.run(["git", "-C", checkout, "add", "tracked.txt"], check=True)
+    (checkout / "link.txt").symlink_to("tracked.txt")
+    subprocess.run(["git", "-C", checkout, "add", "tracked.txt", "link.txt"], check=True)
     subprocess.run(
         [
             "git",
@@ -694,6 +695,7 @@ def test_materialize_git_commit_snapshot_writes_committed_bytes(
     snapshot.mkdir()
     runner._materialize_git_commit_snapshot(checkout, head, snapshot)
     assert (snapshot / "tracked.txt").read_text(encoding="utf-8") == "committed"
+    assert "link.txt" not in {path.name for path in snapshot.iterdir()}
 
 
 def test_materialize_git_commit_snapshot_rejects_escape(

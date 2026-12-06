@@ -1218,7 +1218,7 @@ def _materialize_git_commit_snapshot(repo_path: Path, source_commit: str, snapsh
         if not path_bytes:
             continue
         parts = meta.split()
-        if len(parts) < 3 or parts[1] != b"blob":
+        if len(parts) < 3 or parts[0] not in (b"100644", b"100755") or parts[1] != b"blob":
             continue
         relative = Path(path_bytes.decode("utf-8", errors="surrogateescape"))
         destination = (snapshot / relative).resolve()

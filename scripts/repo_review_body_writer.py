@@ -190,6 +190,29 @@ def repair_feedback_path(output_dir: Path, repo: str) -> Path:
     return converged_path(output_dir, repo).with_name("body-writer-repair-feedback.txt")
 
 
+def _check_reviewed_head(repo_path: Path, reviewed_commit: str) -> list[str]:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [f"cannot resolve repo HEAD: {exc}"]
+
+    head = result.stdout.strip()
+    if result.returncode != 0 or not head:
+        return ["cannot resolve repo HEAD"]
+    if head != reviewed_commit:
+        return [
+            f"coordinator-recognized source commit mismatch: HEAD={head[:12]}, "
+            f"round-1 provenance={reviewed_commit[:12]}"
+        ]
+    return []
+
+
 def resolve_reviewed_commit(repo_path: Path, output_dir: Path, repo: str) -> tuple[str, list[str]]:
     """Resolve the reviewed source commit from round-1 provenance.
 
@@ -214,21 +237,6 @@ def resolve_reviewed_commit(repo_path: Path, output_dir: Path, repo: str) -> tup
 
     if errors:
         return "", errors
-
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return "", [f"cannot resolve repo HEAD: {exc}"]
-
-    head = result.stdout.strip()
-    if result.returncode != 0 or not head:
-        return "", ["cannot resolve repo HEAD"]
 
     source_commits: list[str] = []
     for agent, findings_path in round1_paths.items():
@@ -258,13 +266,7 @@ def resolve_reviewed_commit(repo_path: Path, output_dir: Path, repo: str) -> tup
         return "", [f"round-1 provenance source commits are inconsistent: {commits_str}"]
 
     reviewed_commit = source_commits[0]
-    if head != reviewed_commit:
-        return reviewed_commit, [
-            f"coordinator-recognized source commit mismatch: HEAD={head[:12]}, "
-            f"round-1 provenance={reviewed_commit[:12]}"
-        ]
-
-    return reviewed_commit, []
+    return reviewed_commit, _check_reviewed_head(repo_path, reviewed_commit)
 
 
 # ---------------------------------------------------------------------------
@@ -941,13 +943,9 @@ def run(args: argparse.Namespace) -> int:
     )
     schema_errors.extend(preservation_errors)
 
-    summary = (
-        f"written={written_count}, insufficient={insufficient_count}, "
-        f"failures={len(body_failures)}, schema_errors={len(schema_errors)}, "
-        f"restored_non_body={restored_non_body}"
-    )
-    succeeded = not schema_errors and not body_failures
-    if succeeded:
+    if not schema_errors and not body_failures:
+        schema_errors.extend(_check_reviewed_head(repo_path, reviewed_commit))
+    if not schema_errors and not body_failures:
         try:
             write_body_writer_provenance(
                 output_dir=output_dir,
@@ -957,8 +955,13 @@ def run(args: argparse.Namespace) -> int:
                 execution=execution,
             )
         except OSError as exc:
-            succeeded = False
             schema_errors.append(f"cannot write body-writer provenance: {exc}")
+    succeeded = not schema_errors and not body_failures
+    summary = (
+        f"written={written_count}, insufficient={insufficient_count}, "
+        f"failures={len(body_failures)}, schema_errors={len(schema_errors)}, "
+        f"restored_non_body={restored_non_body}"
+    )
     finish_attempt(state, attempt, succeeded=succeeded, notes=summary)
     save_state(output_dir, state)
 
