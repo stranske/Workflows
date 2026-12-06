@@ -329,7 +329,9 @@ doc) that repository protection requires resolved, Maint 71 automatically issues
 the same bound `request_stage: outdated-reassessment` request during its pass
 whenever required conversation resolution blocks merge and no bound request yet
 exists for that thread and head (the trusted manual `maint71-review-reassessment`
-dispatch also remains supported). Supply (or derive from Workflows history) the
+dispatch also remains supported; both jobs share the `maint71-review-reassessment-${{ github.repository }}`
+job-level concurrency group with `queue: max` so automatic and dispatched
+reassessment writes serialize and never post duplicate markers). Supply (or derive from Workflows history) the
 existing exact delivery binding, the merged Workflows `source_fix_pr` number,
 and the SHA-256 `finding_sha256` of the original in-thread comment body. The
 merged source PR (base `main`, repository `stranske/Workflows`) must have a
