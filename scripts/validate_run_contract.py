@@ -96,6 +96,10 @@ UNSAFE_RAW_FIELDS = (
 ENTITY_REF_RE = re.compile(r"^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$")
 DOCUMENT_ID_RE = re.compile(r"^document:([a-f0-9]{64})$")
 ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+# Interoperability standards rule A13: explicit null value with a qualifying status.
+MISSING_VALUE_STATUSES = frozenset(
+    {"asserted", "inferred", "not_disclosed", "not_applicable", "unknown"}
+)
 
 
 @dataclass
@@ -372,17 +376,41 @@ def validate_fact_sets(
                     )
 
             value = fact.get("value")
-            if not _is_finite_number(value):
+            if value is None:
+                if "value" not in fact:
+                    report.fail(
+                        "value must be a finite number or explicit JSON null for a missing fact",
+                        f"{fact_prefix}value",
+                    )
+                else:
+                    fact_status = fact.get("status")
+                    if (
+                        not isinstance(fact_status, str)
+                        or fact_status not in MISSING_VALUE_STATUSES
+                    ):
+                        report.fail(
+                            "value null requires status to be one of "
+                            f"{sorted(MISSING_VALUE_STATUSES)} (interop A13)",
+                            f"{fact_prefix}status",
+                        )
+            elif not _is_finite_number(value):
                 report.fail(
                     "value must be a finite number (not string or bool)",
                     f"{fact_prefix}value",
                 )
 
-            if "as_reported_value" in fact and not _is_finite_number(fact["as_reported_value"]):
-                report.fail(
-                    "as_reported_value must be a finite number (not string or bool)",
-                    f"{fact_prefix}as_reported_value",
-                )
+            if "as_reported_value" in fact:
+                as_reported_value = fact["as_reported_value"]
+                if as_reported_value is not None and not _is_finite_number(as_reported_value):
+                    report.fail(
+                        "as_reported_value must be a finite number (not string or bool)",
+                        f"{fact_prefix}as_reported_value",
+                    )
+                if value is None and as_reported_value is not None:
+                    report.fail(
+                        "as_reported_value must be null or omitted when value is null",
+                        f"{fact_prefix}as_reported_value",
+                    )
 
             as_of = fact.get("as_of")
             if not isinstance(as_of, str) or not ISO_DATE_RE.fullmatch(as_of):
