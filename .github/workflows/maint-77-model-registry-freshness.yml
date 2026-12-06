@@ -615,7 +615,9 @@ jobs:
         run: |
           TITLE="Move pinned models to current catalog versions"
           EXISTING=$(gh issue list --search "$TITLE in:title" --state open \
-            --json number --jq '.[0].number' 2>/dev/null)
+            --json number,title \
+            --jq --arg title "$TITLE" '[.[] | select(.title == $title)] | .[0].number // ""' \
+            2>/dev/null)
           if [ "$STALE_COUNT" -gt 0 ]; then
             if [ -n "$EXISTING" ]; then
               gh issue edit "$EXISTING" \

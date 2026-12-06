@@ -483,6 +483,19 @@ def find_newer_same_family(
     return best.model_id
 
 
+def validate_upgrade_model(provider: str, model_id: str, upgrade_model: str) -> bool:
+    """Return True when upgrade_model parses as same-family under the pinned provider."""
+    if not upgrade_model:
+        return False
+    current = parse_model_id(provider, model_id)
+    if current is None:
+        return False
+    proposed = parse_model_id(provider, upgrade_model)
+    if proposed is None:
+        return False
+    return proposed.family == current.family
+
+
 def index_model_rows(model_registry: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     rows: dict[tuple[str, str], dict[str, Any]] = {}
     models = model_registry.get("models")
@@ -531,9 +544,12 @@ def evaluate_pins(
             record["profile"] = pin.profile
 
         if retires_at:
-            successor = upgrade_model or find_newer_same_family(
-                pin.provider, pin.model_id, observed.get(pin.provider, set())
-            )
+            if upgrade_model and validate_upgrade_model(pin.provider, pin.model_id, upgrade_model):
+                successor = upgrade_model
+            else:
+                successor = find_newer_same_family(
+                    pin.provider, pin.model_id, observed.get(pin.provider, set())
+                )
             record["stale"] = True
             record["reason"] = "retiring"
             record["retires_at"] = retires_at
@@ -677,6 +693,21 @@ def render_issue_body(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def format_stdout_summary(report: dict[str, Any]) -> str:
+    """Human-readable lines printed to stdout on every successful run."""
+    lines: list[str] = []
+    for item in report["stale"]:
+        successor = item.get("successor") or "<none>"
+        reason = item["reason"]
+        if reason == "retiring" and item.get("retires_at"):
+            reason_text = f"retiring at {item['retires_at']}"
+        else:
+            reason_text = str(reason)
+        lines.append(f"STALE {item['location']} {item['model_id']} -> {successor} ({reason_text})")
+    lines.append(str(report["summary"]))
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Check pinned OpenAI/Anthropic model ids against catalog versions and retirements."
@@ -714,7 +745,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--json",
         action="store_true",
-        help="Print structured JSON report to stdout instead of text lines.",
+        help=(
+            "Structured-report mode: stdout still prints the text summary; write machine-readable "
+            "JSON to --output."
+        ),
     )
     parser.add_argument(
         "--issue-body",
@@ -763,18 +797,7 @@ def main(argv: list[str] | None = None) -> int:
         args.issue_body.parent.mkdir(parents=True, exist_ok=True)
         args.issue_body.write_text(render_issue_body(report), encoding="utf-8")
 
-    if args.json:
-        print(rendered_json, end="")
-    else:
-        for item in report["stale"]:
-            successor = item.get("successor") or "<none>"
-            reason = item["reason"]
-            if reason == "retiring" and item.get("retires_at"):
-                reason_text = f"retiring at {item['retires_at']}"
-            else:
-                reason_text = str(reason)
-            print(f"STALE {item['location']} {item['model_id']} -> {successor} ({reason_text})")
-        print(report["summary"])
+    sys.stdout.write(format_stdout_summary(report))
 
     return 0
 

@@ -10,6 +10,56 @@ import pytest
 import yaml
 
 WORKFLOW = Path(".github/workflows/maint-77-model-registry-freshness.yml")
+PINNED_MODELS_TITLE = "Move pinned models to current catalog versions"
+
+
+def _write_gh_mock(tmp_path: Path, *issues: tuple[int, str]) -> Path:
+    """Stub gh issue list and apply the workflow's --jq exact-title filter."""
+    gh = tmp_path / "gh"
+    payload = json.dumps([{"number": number, "title": title} for number, title in issues])
+    gh.write_text(
+        "#!/bin/bash\n"
+        'printf "%s %s\\n" "$1" "$2" >> "$GH_CALLS"\n'
+        'printf "%s\\n" "$*" >> "$GH_ARGS"\n'
+        'if [ "$2" = list ]; then\n'
+        f"  payload='{payload}'\n"
+        "  shift 2\n"
+        "  while [ $# -gt 0 ]; do\n"
+        '    if [ "$1" = --jq ]; then\n'
+        "      shift\n"
+        '      if [ "$1" = --arg ]; then\n'
+        '        argname="$2"\n'
+        '        argval="$3"\n'
+        '        prog="$4"\n'
+        "        shift 4\n"
+        '        printf "%s\\n" "$payload" | jq --arg "$argname" "$argval" -r "$prog"\n'
+        "        exit 0\n"
+        "      fi\n"
+        "    fi\n"
+        "    shift\n"
+        "  done\n"
+        '  printf "\\n"\n'
+        "fi\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    return gh
+
+
+def _bash_env_for_mock_gh(tmp_path: Path, **extra: str) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("BASH_FUNC_")}
+    env.update(extra)
+    env["PATH"] = f"{tmp_path}{os.pathsep}{env.get('PATH', '')}"
+    return env
+
+
+def _run_bash_without_gh_wrapper(script: str, *, cwd: Path, env: dict[str, str]) -> None:
+    subprocess.run(
+        ["bash", "--noprofile", "--norc", "-e", "-c", f"unset -f gh 2>/dev/null || true\n{script}"],
+        cwd=cwd,
+        env=env,
+        check=True,
+    )
 
 
 def test_model_registry_evidence_issue_is_labeled_durable_on_create_and_refresh() -> None:
@@ -237,7 +287,10 @@ def test_pinned_models_issue_step_never_adds_automated_or_durable_labels() -> No
 
     issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
     script = str(issue_step["run"])
-    assert "Move pinned models to current catalog versions" in script
+    assert PINNED_MODELS_TITLE in script
+    assert "--search" in script and "$TITLE in:title" in script
+    assert "--json number,title" in script
+    assert "select(.title == $title)" in script
     assert "automated" not in script
     assert "tracker:durable" not in script
     assert "--label" not in script
@@ -264,30 +317,21 @@ def test_pinned_models_issue_lifecycle_create_update_and_close(
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
     issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
 
-    gh = tmp_path / "gh"
-    gh.write_text(
-        "#!/bin/sh\n"
-        'printf "%s %s\\n" "$1" "$2" >> "$GH_CALLS"\n'
-        'printf "%s\\n" "$*" >> "$GH_ARGS"\n'
-        'if [ "$2" = list ] && [ -n "$EXISTING_ISSUE" ]; then printf "%s\\n" "$EXISTING_ISSUE"; fi\n',
-        encoding="utf-8",
-    )
-    gh.chmod(0o755)
+    issues = [(int(existing_issue), PINNED_MODELS_TITLE)] if existing_issue else []
+    _write_gh_mock(tmp_path, *issues)
     (tmp_path / "pin-issue-body.md").write_text("## Tasks\n- [ ] Update pin\n", encoding="utf-8")
 
     gh_calls = tmp_path / "gh.calls"
     gh_args = tmp_path / "gh.args"
     summary = f"pinned models: {stale_count} stale of 31 pins"
-    env = {
-        **os.environ,
-        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
-        "GH_CALLS": str(gh_calls),
-        "GH_ARGS": str(gh_args),
-        "EXISTING_ISSUE": existing_issue,
-        "STALE_COUNT": str(stale_count),
-        "PIN_SUMMARY": summary,
-    }
-    subprocess.run(["bash", "-e", "-c", issue_step["run"]], cwd=tmp_path, env=env, check=True)
+    env = _bash_env_for_mock_gh(
+        tmp_path,
+        GH_CALLS=str(gh_calls),
+        GH_ARGS=str(gh_args),
+        STALE_COUNT=str(stale_count),
+        PIN_SUMMARY=summary,
+    )
+    _run_bash_without_gh_wrapper(issue_step["run"], cwd=tmp_path, env=env)
 
     made = gh_calls.read_text(encoding="utf-8").splitlines()
     raw_args = gh_args.read_text(encoding="utf-8")
@@ -296,3 +340,72 @@ def test_pinned_models_issue_lifecycle_create_update_and_close(
     assert "tracker:durable" not in raw_args
     if stale_count == 0 and existing_issue:
         assert "pinned models: 0 stale of 31 pins" in raw_args
+
+
+@pytest.mark.parametrize(
+    "issues",
+    [
+        [(5800, "Move pinned models")],
+        [(5800, "pinned models to current catalog versions")],
+        [(5800, "Move models to current versions")],
+    ],
+    ids=["near-match-start", "near-match-middle", "different-title"],
+)
+def test_pinned_models_near_match_title_does_not_edit_or_close(
+    tmp_path: Path,
+    issues: list[tuple[int, str]],
+) -> None:
+    """Near-match search hits must not update or close without an exact title."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
+
+    _write_gh_mock(tmp_path, *issues)
+    (tmp_path / "pin-issue-body.md").write_text("## Tasks\n- [ ] Update pin\n", encoding="utf-8")
+
+    for stale_count, expected in (
+        (1, ["issue list", "issue create"]),
+        (0, ["issue list"]),
+    ):
+        gh_calls = tmp_path / f"gh-{stale_count}.calls"
+        gh_args = tmp_path / f"gh-{stale_count}.args"
+        env = _bash_env_for_mock_gh(
+            tmp_path,
+            GH_CALLS=str(gh_calls),
+            GH_ARGS=str(gh_args),
+            STALE_COUNT=str(stale_count),
+            PIN_SUMMARY=f"pinned models: {stale_count} stale of 31 pins",
+        )
+        _run_bash_without_gh_wrapper(issue_step["run"], cwd=tmp_path, env=env)
+        made = gh_calls.read_text(encoding="utf-8").splitlines()
+        assert made == expected
+        joined = gh_args.read_text(encoding="utf-8")
+        assert "issue edit" not in joined
+        assert "issue close" not in joined
+
+
+def test_pinned_models_prefers_exact_title_before_near_match(tmp_path: Path) -> None:
+    """When search returns near and exact titles, only the exact match is edited."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
+
+    _write_gh_mock(
+        tmp_path,
+        (5799, "Move pinned models"),
+        (5800, PINNED_MODELS_TITLE),
+    )
+    (tmp_path / "pin-issue-body.md").write_text("## Tasks\n- [ ] Update pin\n", encoding="utf-8")
+
+    gh_calls = tmp_path / "gh.calls"
+    gh_args = tmp_path / "gh.args"
+    env = _bash_env_for_mock_gh(
+        tmp_path,
+        GH_CALLS=str(gh_calls),
+        GH_ARGS=str(gh_args),
+        STALE_COUNT="2",
+        PIN_SUMMARY="pinned models: 2 stale of 31 pins",
+    )
+    _run_bash_without_gh_wrapper(issue_step["run"], cwd=tmp_path, env=env)
+
+    made = gh_calls.read_text(encoding="utf-8").splitlines()
+    assert made == ["issue list", "issue edit"]
+    assert "issue create" not in gh_args.read_text(encoding="utf-8")
