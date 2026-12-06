@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.29](https://github.com/stranske/Workflows/compare/v1.52.28...v1.52.29) (2026-12-06)
+
+
+### Bug Fixes
+
+* **pr-meta:** Refs preamble for goal-drift issues ([#5771](https://github.com/stranske/Workflows/issues/5771)) ([366c4c0](https://github.com/stranske/Workflows/commit/366c4c046665143c8f9b548e38a986ce367973be))
+
 ## [1.52.28](https://github.com/stranske/Workflows/compare/v1.52.27...v1.52.28) (2026-12-05)
 
 
