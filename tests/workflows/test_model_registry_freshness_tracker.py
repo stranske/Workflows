@@ -214,3 +214,85 @@ def test_baseline_waits_for_the_announcement_from_the_same_observation() -> None
     reports = next(s for s in steps if s.get("id") == "reports")
     assert "discover_model_catalog.py" not in reports["run"]
     assert "env" not in reports  # no provider keys: it does not fetch
+
+
+def test_pinned_models_issue_step_never_adds_automated_or_durable_labels() -> None:
+    """The pinned-models issue must stay opener-eligible: no automated or tracker:durable labels."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job = workflow["jobs"]["pinned-models"]
+    assert job["needs"] == "freshness" or job["needs"] == ["freshness"]
+    condition = " ".join(str(job["if"]).split())
+    assert "schedule" in condition
+    assert "workflow_dispatch" in condition
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
+
+    steps = job["steps"]
+    download = next(s for s in steps if s.get("name") == "Download catalog discovery")
+    assert download["with"]["name"] == "model-catalog-discovery-${{ github.run_id }}"
+
+    check_step = next(s for s in steps if s.get("id") == "pins")
+    assert "tools/check_model_pins.py" in check_step["run"]
+    assert "--catalog-discovery catalog-discovery.json" in check_step["run"]
+    assert "--issue-body pin-issue-body.md" in check_step["run"]
+
+    issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
+    script = str(issue_step["run"])
+    assert "Move pinned models to current catalog versions" in script
+    assert "automated" not in script
+    assert "tracker:durable" not in script
+    assert "--label" not in script
+    assert "--add-label" not in script
+
+
+@pytest.mark.parametrize(
+    ("stale_count", "existing_issue", "expected_subcommands"),
+    [
+        (2, "", ["issue list", "issue create"]),
+        (2, "5800", ["issue list", "issue edit"]),
+        (0, "5800", ["issue list", "issue close"]),
+        (0, "", ["issue list"]),
+    ],
+    ids=["create-when-stale", "update-when-stale", "close-when-zero-stale", "noop-when-clean"],
+)
+def test_pinned_models_issue_lifecycle_create_update_and_close(
+    tmp_path: Path,
+    stale_count: int,
+    existing_issue: str,
+    expected_subcommands: list[str],
+) -> None:
+    """Exercise the pinned-models shell step for create, update, close, and clean no-op paths."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
+
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'printf "%s %s\\n" "$1" "$2" >> "$GH_CALLS"\n'
+        'printf "%s\\n" "$*" >> "$GH_ARGS"\n'
+        'if [ "$2" = list ] && [ -n "$EXISTING_ISSUE" ]; then printf "%s\\n" "$EXISTING_ISSUE"; fi\n',
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    (tmp_path / "pin-issue-body.md").write_text("## Tasks\n- [ ] Update pin\n", encoding="utf-8")
+
+    gh_calls = tmp_path / "gh.calls"
+    gh_args = tmp_path / "gh.args"
+    summary = f"pinned models: {stale_count} stale of 31 pins"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "GH_CALLS": str(gh_calls),
+        "GH_ARGS": str(gh_args),
+        "EXISTING_ISSUE": existing_issue,
+        "STALE_COUNT": str(stale_count),
+        "PIN_SUMMARY": summary,
+    }
+    subprocess.run(["bash", "-e", "-c", issue_step["run"]], cwd=tmp_path, env=env, check=True)
+
+    made = gh_calls.read_text(encoding="utf-8").splitlines()
+    raw_args = gh_args.read_text(encoding="utf-8")
+    assert made == expected_subcommands
+    assert "automated" not in raw_args
+    assert "tracker:durable" not in raw_args
+    if stale_count == 0 and existing_issue:
+        assert "pinned models: 0 stale of 31 pins" in raw_args

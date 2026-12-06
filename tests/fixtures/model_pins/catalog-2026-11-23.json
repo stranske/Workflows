@@ -1,0 +1,31 @@
+{
+  "schema": "workflows-model-catalog-discovery/v1",
+  "generated_at": "2026-11-23T05:20:00Z",
+  "drift": true,
+  "providers": [
+    {
+      "provider": "openai",
+      "status": "drift",
+      "added_candidates": [
+        "gpt-6.1-terra",
+        "gpt-6.2-astra",
+        "gpt-6.2-astra-healthcare",
+        "gpt-6.2-sol",
+        "gpt-6.2-sol-healthcare"
+      ],
+      "removed_from_catalog": [],
+      "observed_count": 105,
+      "note": "Catalog changes require benchmark review; they do not auto-promote models."
+    },
+    {
+      "provider": "anthropic",
+      "status": "current",
+      "added_candidates": [
+        "claude-haiku-5-5"
+      ],
+      "removed_from_catalog": [],
+      "observed_count": 15,
+      "note": "Catalog changes require benchmark review; they do not auto-promote models."
+    }
+  ]
+}
