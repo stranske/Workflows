@@ -222,5 +222,38 @@
       "type": "string",
       "minLength": 1
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "asserted",
+              "inferred",
+              "not_disclosed",
+              "not_applicable",
+              "unknown"
+            ]
+          },
+          "as_reported_value": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
 }

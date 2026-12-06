@@ -253,6 +253,30 @@ def test_tracked_variable_typed_fields_validate() -> None:
     null_value = {**typed, "value": None, "as_reported_value": None, "status": "not_disclosed"}
     assert not list(validator.iter_errors(null_value))
 
+    null_omitted_reported = {**typed, "value": None, "status": "not_disclosed"}
+    del null_omitted_reported["as_reported_value"]
+    assert not list(validator.iter_errors(null_omitted_reported))
+
+    for bad_status in (None, "reported"):
+        null_bad_status = {
+            **typed,
+            "value": None,
+            "as_reported_value": None,
+        }
+        if bad_status is None:
+            null_bad_status.pop("status", None)
+        else:
+            null_bad_status["status"] = bad_status
+        assert list(validator.iter_errors(null_bad_status))
+
+    null_numeric_reported = {
+        **typed,
+        "value": None,
+        "status": "not_disclosed",
+        "as_reported_value": 1.75,
+    }
+    assert list(validator.iter_errors(null_numeric_reported))
+
     bad_basis = {**typed, "text_basis": "scanned"}
     basis_errors = list(validator.iter_errors(bad_basis))
     assert any(

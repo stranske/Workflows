@@ -368,12 +368,7 @@ def validate_fact_sets(
                 )
             elif isinstance(term, dict):
                 canonical_unit = term.get("canonical_unit")
-                value_for_unit = fact.get("value")
-                if (
-                    canonical_unit is not None
-                    and value_for_unit is not None
-                    and fact.get("unit") != canonical_unit
-                ):
+                if canonical_unit is not None and fact.get("unit") != canonical_unit:
                     report.fail(
                         f"unit {fact.get('unit')!r} does not match canonical_unit "
                         f"{canonical_unit!r} for {ontology_key!r}",
