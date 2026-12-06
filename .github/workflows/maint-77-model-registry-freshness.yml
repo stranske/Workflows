@@ -560,3 +560,77 @@ jobs:
               },
             }));
             core.notice('Dispatched no-spend Maint 78 readiness report after catalog drift');
+
+  pinned-models:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: freshness
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14'
+
+      - name: Download catalog discovery
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: model-catalog-discovery-${{ github.run_id }}
+          path: .
+
+      - name: Check pinned models
+        id: pins
+        run: |
+          set -euo pipefail
+          python3 tools/check_model_pins.py \
+            --catalog-discovery catalog-discovery.json \
+            --output pin-check.json \
+            --issue-body pin-issue-body.md | tee pin-check.txt
+          stale=$(python3 -c "import json; print(json.load(open('pin-check.json'))['stale_count'])")
+          summary=$(python3 -c "import json; print(json.load(open('pin-check.json'))['summary'])")
+          echo "stale=$stale" >> "$GITHUB_OUTPUT"
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          {
+            echo '### Pinned model freshness'
+            echo '```text'
+            cat pin-check.txt
+            echo '```'
+            echo '```json'
+            cat pin-check.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open, update, or close pinned-models issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STALE_COUNT: ${{ steps.pins.outputs.stale }}
+          PIN_SUMMARY: ${{ steps.pins.outputs.summary }}
+        run: |
+          TITLE="Move pinned models to current catalog versions"
+          EXISTING=$(gh issue list --search "$TITLE in:title" --state open \
+            --json number --jq '.[0].number' 2>/dev/null)
+          if [ "$STALE_COUNT" -gt 0 ]; then
+            if [ -n "$EXISTING" ]; then
+              gh issue edit "$EXISTING" \
+                --body-file pin-issue-body.md
+              echo "::warning::Updated pinned-models issue #$EXISTING ($PIN_SUMMARY)"
+            else
+              gh issue create \
+                --title "$TITLE" \
+                --body-file pin-issue-body.md
+              echo "::warning::Opened pinned-models issue ($PIN_SUMMARY)"
+            fi
+          elif [ -n "$EXISTING" ]; then
+            gh issue close "$EXISTING" \
+              --comment "Closed automatically by Maint 77: \`$PIN_SUMMARY\`."
+            echo "::notice::Closed pinned-models issue #$EXISTING ($PIN_SUMMARY)"
+          else
+            echo "::notice::No stale model pins and no open pinned-models issue ($PIN_SUMMARY)"
+          fi
