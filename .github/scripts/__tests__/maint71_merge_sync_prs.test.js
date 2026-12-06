@@ -4950,6 +4950,9 @@ test('outdated reassessment requests one review of the corrected generated workf
           if (defect === 'unknown-policy') throw new Error('unavailable');
           return { data: { required_conversation_resolution: { enabled: defect !== 'not-required' } } };
         },
+        compareCommitsWithBasehead: async ({ basehead }) => ({
+          data: { status: basehead.startsWith(`${priorHead}...`) ? 'diverged' : 'ahead', behind_by: 0 },
+        }),
         getContent: async ({ repo, path: requested, ref }) => {
           proofReads++;
           assert.equal(requested, repo === 'Workflows' ? sourcePath : threadPath);
@@ -4992,6 +4995,404 @@ test('outdated reassessment requests one review of the corrected generated workf
   assert.equal((await invoke()).status, 'review_blocked_reassessment_requested');
   assert.equal((await invoke()).status, 'review_blocked_reassessment_reused');
   assert.equal(posts, 1);
+  // Also accept an earlier merged Workflows source PR whose merge commit is an ancestor of source_commit.
+  const ancestorSha = 'f'.repeat(40);
+  sourcePr.data.merge_commit_sha = ancestorSha;
+  assert.equal((await invoke()).status, 'review_blocked_reassessment_reused');
+  assert.equal(posts, 1);
+  // Also support repos.compareCommits fallback: identical passes; behind and 404 reject.
+  delete client.rest.repos.compareCommitsWithBasehead;
+  let compareMode = 'identical';
+  client.rest.repos.compareCommits = async ({ base, head: compareHead }) => {
+    assert.equal(base, ancestorSha);
+    assert.equal(compareHead, source);
+    if (compareMode === '404') throw Object.assign(new Error('Not Found'), { status: 404 });
+    return { data: { status: compareMode, behind_by: compareMode === 'behind' ? 2 : 0 } };
+  };
+  assert.equal((await invoke()).status, 'review_blocked_reassessment_reused');
+  compareMode = 'behind';
+  await assert.rejects(invoke(), /exact merged Workflows source/);
+  compareMode = '404';
+  await assert.rejects(invoke(), /exact merged Workflows source/);
+  assert.equal(posts, 1);
+});
+
+test('outdated finding on a delivered docs path gets one bound outdated-reassessment request', async (t) => {
+  const { createHash } = require('node:crypto');
+  const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
+  const { run } = require('../consumer_sync/maint71_merge_sync_prs');
+  const head = 'b0a97ab6fdeb7a5f4d93ac29d65b82d1f97bb418';
+  const priorHead = 'd6979b7fb76d4b74b2566db150e438a28fa6cbb5';
+  const source = '7cdf6d25a990b3933ea3e4ce90894df42a4060cb';
+  const fixMerge = '41a38b415c31e013220c263fbd2f8336efc5c383';
+  const correctedBlob = 'd5e6dd10e10014bedf658849727015759cf70250';
+  const priorBlob = 'caf4ad39a18dac63b5ffe1445289d3339ef92b83';
+  const owner = 'stranske';
+  const repo = 'Portable-Alpha-Extension-Model';
+  const repository = `${owner}/${repo}`;
+  const prNumber = 2569;
+  const sourceFixPr = 5657;
+  const threadId = 'PRRT_kwDOO15QxM6-8He4';
+  const threadPath = 'docs/contracts/tracked-variable-v1.md';
+  const sourcePath = `templates/consumer-repo/${threadPath}`;
+  const finding = 'P2: Fix tracked-variable-v1.md documentation link';
+  const plan = `sha256:${'7'.repeat(64)}`;
+  const generation = '74022f1e3cbe';
+  const observed = '2026-12-06T06:07:24Z';
+  const body = `<!-- workflows-consumer-sync:v1 ${JSON.stringify({
+    schema: 'workflows-consumer-sync-pr/v1', consumer_repo: repository,
+    plan_id: plan, plan_scope: 'full', scope_base_sha: '', source_commit: source,
+    source_sha: source, template_hash: generation, sync_phase: 'canary',
+  })} -->\n` + formatDeliveryRecord({
+    schema: 'sync-pr-delivery-record/v1', repository, plan_id: plan,
+    durable_issue_url: 'https://github.com/stranske/Workflows/issues/1836',
+    generation, desired_tree_hash: '6af375967d90de7a9db424c8c2945e6f87c55577',
+    source_commit: source, head_observed_sha: head, head_observed_at: observed,
+    lease_expires_at: '2099-01-01T00:00:00Z', delivery_state: 'staging',
+    review_started_at: '', sealed_at: '', sealed_head_sha: '',
+  });
+  const candidate = {
+    number: prNumber, title: 'Sync workflows', state: 'open', draft: false, auto_merge: null,
+    mergeable: true, mergeable_state: 'clean', created_at: '2026-12-03T01:00:00Z',
+    updated_at: observed, user: { login: 'stranske' },
+    base: { ref: 'main', repo: { full_name: repository, default_branch: 'main' } },
+    head: { ref: 'sync/workflows-candidate', sha: head, repo: { full_name: repository } },
+    body,
+  };
+  const sourcePr = {
+    number: sourceFixPr, state: 'closed', merged: true, merged_at: '2026-12-03T08:05:09Z',
+    merge_commit_sha: fixMerge,
+    base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+  };
+  const threadComments = [{
+    id: 'PRRC_origin', fullDatabaseId: '4778936543', body: finding,
+    author: { login: 'chatgpt-codex-connector' },
+    createdAt: '2026-12-03T02:11:15Z', updatedAt: '2026-12-03T02:11:15Z',
+    path: threadPath, url: `https://github.com/${repository}/pull/${prNumber}#discussion_r4778936543`,
+    commit: { oid: priorHead }, originalCommit: { oid: priorHead },
+  }];
+  const postedBodies = [];
+  const github = {
+    rest: {
+      users: { getAuthenticated: async () => ({ data: { login: 'stranske' } }) },
+      pulls: {
+        list: async (params) => ({ data: params.repo === repo && params.state === 'open' ? [structuredClone(candidate)] : [] }),
+        get: async ({ repo: r, pull_number }) => {
+          if (r === 'Workflows' && pull_number === sourceFixPr) return { data: structuredClone(sourcePr) };
+          return { data: structuredClone(candidate) };
+        },
+        listFiles: async ({ repo: r, pull_number }) => {
+          if (r === 'Workflows' && pull_number === sourceFixPr) {
+            return { data: [{ filename: sourcePath, status: 'modified' }] };
+          }
+          return { data: [{ filename: threadPath, status: 'modified' }] };
+        },
+        createReplyForReviewComment: async ({ owner: o, repo: r, pull_number, comment_id, body: replyBody }) => {
+          assert.deepEqual([o, r, pull_number, comment_id], [owner, repo, prNumber, '4778936543']);
+          postedBodies.push(replyBody);
+          const id = 9900 + postedBodies.length;
+          const url = `https://github.com/${repository}/pull/${prNumber}#discussion_r${id}`;
+          const createdAt = '2026-12-06T12:00:00Z';
+          threadComments.push({
+            id: `PRRC_${id}`, fullDatabaseId: String(id), body: replyBody,
+            author: { login: 'stranske' }, createdAt, updatedAt: createdAt, path: threadPath, url,
+          });
+          return { data: { id, user: { login: 'stranske' }, created_at: createdAt, html_url: url } };
+        },
+      },
+      git: {
+        getRef: async () => ({ data: { object: { sha: head } } }),
+        getCommit: async () => ({ data: {
+          sha: head, tree: { sha: '6af375967d90de7a9db424c8c2945e6f87c55577' },
+          verification: { verified: true, reason: 'valid' },
+          message: `Consumer-sync plan ID: ${plan}\nPlan scope: full\nScope base SHA: full\nSource commit: ${source}`,
+        } }),
+      },
+      repos: {
+        get: async () => ({ data: { default_branch: 'main' } }),
+        getCombinedStatusForRef: async () => ({ data: { statuses: [] } }),
+        getBranchRules: async () => ({ data: [] }),
+        getBranchProtection: async () => ({ data: {
+          required_status_checks: { contexts: ['Gate / gate'] },
+          required_conversation_resolution: { enabled: true },
+        } }),
+        listCommits: async ({ repo: r, sha, path: p }) => {
+          assert.equal(r, 'Workflows');
+          assert.equal(sha, source);
+          assert.equal(p, sourcePath);
+          return { data: [{ sha: fixMerge }] };
+        },
+        listPullRequestsAssociatedWithCommit: async ({ repo: r, commit_sha }) => {
+          assert.equal(r, 'Workflows');
+          assert.equal(commit_sha, fixMerge);
+          return { data: [structuredClone(sourcePr)] };
+        },
+        compareCommitsWithBasehead: async ({ repo: r, basehead }) => {
+          assert.equal(r, 'Workflows');
+          assert.equal(basehead, `${fixMerge}...${source}`);
+          return { data: { status: 'ahead', behind_by: 0, ahead_by: 51 } };
+        },
+        getContent: async ({ repo: r, path: requested, ref }) => {
+          if (r === 'Workflows' && requested === sourcePath && ref === source) {
+            return { data: { type: 'file', path: requested, sha: correctedBlob } };
+          }
+          if (r === repo && requested === threadPath && ref === head) {
+            return { data: { type: 'file', path: requested, sha: correctedBlob } };
+          }
+          if (r === repo && requested === threadPath && ref === priorHead) {
+            return { data: { type: 'file', path: requested, sha: priorBlob } };
+          }
+          throw Object.assign(new Error('Not Found'), { status: 404 });
+        },
+      },
+      checks: { listForRef: async () => ({ data: { check_runs: [] } }) },
+      issues: { listComments: async () => ({ data: [] }) },
+    },
+    paginate: async (method, params) => {
+      if (method === github.rest.pulls.list) {
+        return params.repo === repo && params.state === 'open' ? [structuredClone(candidate)] : [];
+      }
+      if (method === github.rest.checks.listForRef) {
+        return [{ name: 'Gate / gate', status: 'completed', conclusion: 'success' }];
+      }
+      if (method === github.rest.repos.getBranchRules) return [];
+      if (method === github.rest.repos.listPullRequestsAssociatedWithCommit) {
+        return (await github.rest.repos.listPullRequestsAssociatedWithCommit(params)).data;
+      }
+      if (method === github.rest.pulls.listFiles) {
+        return (await github.rest.pulls.listFiles(params)).data;
+      }
+      if (method === github.rest.issues.listComments) return [];
+      throw new Error(`unexpected paginate call for ${method?.name || 'unknown'}`);
+    },
+    graphql: async () => ({
+      repository: {
+        pullRequest: {
+          state: 'OPEN', headRefOid: head, body,
+          reviewThreads: {
+            pageInfo: { hasNextPage: false },
+            nodes: [{
+              id: threadId, path: threadPath, isResolved: false, isOutdated: true,
+              comments: { pageInfo: { hasNextPage: false }, nodes: structuredClone(threadComments) },
+            }],
+          },
+        },
+      },
+    }),
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maint71-outdated-docs-'));
+  const reportPath = path.join(dir, 'report.json');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const retryHelpers = require('../github-api-with-retry');
+  t.mock.method(retryHelpers, 'createTokenAwareRetry', async () => null);
+  t.mock.method(retryHelpers, 'withRetry', async (fn) => fn(github));
+  const env = {
+    REGISTERED_REPOS_INPUT: repository, REPOS_INPUT: repository,
+    OWNER_PR_PAT: 'test-owner-token', TRUSTED_SYNC_ACTORS: 'stranske',
+    CLEANUP_BRANCHES_INPUT: 'false', AUTO_MERGE_INPUT: 'true', DRY_RUN_INPUT: 'false',
+    ACTIVE_SYNC_HASH_INPUT: 'candidate', EXPECTED_PLAN_ID_INPUT: plan,
+    EXPECTED_SOURCE_COMMIT_INPUT: source, EXPECTED_PLAN_SCOPE_INPUT: 'full',
+    SYNC_PR_MERGE_REPORT_JSON: reportPath, EVIDENCE_ONLY_INPUT: 'false',
+    RESOLUTION_ONLY_INPUT: 'false', PREPARE_ONLY_INPUT: 'true',
+    CONSUMER_SYNC_REVIEW_POLICY_PATH: path.resolve(__dirname, '../../../config/consumer_sync_review_policy.json'),
+  };
+  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, env);
+  const runPass = async () => {
+    const failures = [];
+    await run({
+      github,
+      context: { repo: { owner: 'stranske', repo: 'Workflows' }, payload: {}, eventName: 'workflow_dispatch', runId: 5763 },
+      core: {
+        notice() {}, warning() {}, setFailed: (message) => failures.push(message),
+        summary: { addRaw() { return this; }, async write() {} },
+      },
+    });
+    assert.deepEqual(failures, []);
+    return JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  };
+
+  // First Maint 71 pass posts exactly one bound outdated-reassessment request.
+  const firstReport = await runPass();
+  assert.equal(postedBodies.length, 1);
+  assert.match(postedBodies[0], /maint71-review-reassessment:v1/);
+  assert.match(postedBodies[0], /outdated thread/);
+  assert.match(postedBodies[0], new RegExp(`Workflows #${sourceFixPr}`));
+  assert.match(postedBodies[0], /This is a request for reassessment only/);
+  const firstRow = firstReport.results.find((row) => row.repo === repo);
+  assert.equal(firstRow.status, 'merge_blocked_repository_policy');
+  assert.equal(firstRow.outdated_reassessments.length, 1);
+  assert.equal(firstRow.outdated_reassessments[0].status, 'review_blocked_reassessment_requested');
+  assert.equal(firstRow.outdated_reassessments[0].request_stage, 'outdated-reassessment');
+  assert.equal(firstRow.outdated_reassessments[0].source_fix_pr, sourceFixPr);
+  assert.equal(
+    firstRow.outdated_reassessments[0].finding_sha256,
+    createHash('sha256').update(finding).digest('hex'),
+  );
+
+  // Second Maint 71 pass reuses the existing bound request without posting a duplicate.
+  const secondReport = await runPass();
+  assert.equal(postedBodies.length, 1);
+  const secondRow = secondReport.results.find((row) => row.repo === repo);
+  assert.equal(secondRow.status, 'merge_blocked_repository_policy');
+  assert.equal(secondRow.outdated_reassessments.length, 1);
+  assert.equal(secondRow.outdated_reassessments[0].status, 'review_blocked_reassessment_reused');
+});
+
+test('outdated finding on a root-owned synced docs path falls back to manifest source path', async () => {
+  const { createHash } = require('node:crypto');
+  const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
+  const { triggerOutdatedReassessments } = require('../consumer_sync/maint71_merge_sync_prs');
+  const policy = require('../../../config/consumer_sync_review_policy.json');
+  const head = 'b0a97ab6fdeb7a5f4d93ac29d65b82d1f97bb418';
+  const priorHead = 'd6979b7fb76d4b74b2566db150e438a28fa6cbb5';
+  const source = '7cdf6d25a990b3933ea3e4ce90894df42a4060cb';
+  const fixMerge = '41a38b415c31e013220c263fbd2f8336efc5c383';
+  const correctedBlob = 'd5e6dd10e10014bedf658849727015759cf70250';
+  const priorBlob = 'caf4ad39a18dac63b5ffe1445289d3339ef92b83';
+  const owner = 'stranske';
+  const repo = 'Portable-Alpha-Extension-Model';
+  const repository = `${owner}/${repo}`;
+  const prNumber = 2569;
+  const sourceFixPr = 5657;
+  const threadId = 'PRRT_kwDOO15QxM6-8He4';
+  const threadPath = 'docs/contracts/tracked-variable-v1.md';
+  const finding = 'P2: Fix tracked-variable-v1.md link';
+  const deliveryRecord = {
+    schema: 'sync-pr-delivery-record/v1', repository, plan_id: `sha256:${'7'.repeat(64)}`,
+    durable_issue_url: 'https://github.com/stranske/Workflows/issues/1836',
+    generation: '74022f1e3cbe', desired_tree_hash: 'tree-1',
+    source_commit: source, head_observed_sha: head, head_observed_at: '2026-12-06T06:07:24Z',
+    lease_expires_at: '2099-01-01T00:00:00Z',
+  };
+  const pr = {
+    number: prNumber, state: 'open', draft: false, auto_merge: null, user: { login: 'stranske' },
+    base: { ref: 'main' }, head: { ref: 'sync/workflows-candidate', sha: head },
+    body: formatDeliveryRecord(deliveryRecord),
+  };
+  const futureMerge = '9'.repeat(40);
+  const newerFuturePr = {
+    number: sourceFixPr + 10, state: 'closed', merged: true, merged_at: '2026-12-06T09:00:00Z',
+    merge_commit_sha: futureMerge,
+    base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+  };
+  const sourcePr = {
+    number: sourceFixPr, state: 'closed', merged: true, merged_at: '2026-12-03T08:05:09Z',
+    merge_commit_sha: fixMerge,
+    base: { ref: 'main', repo: { full_name: 'stranske/Workflows' } },
+  };
+  const threadComments = [{
+    fullDatabaseId: '4778936543', body: finding, author: { login: 'chatgpt-codex-connector' },
+    createdAt: '2026-12-03T02:11:15Z', updatedAt: '2026-12-03T02:11:15Z',
+    url: `https://github.com/${repository}/pull/${prNumber}#discussion_r4778936543`,
+    commit: { oid: priorHead }, originalCommit: { oid: priorHead },
+  }];
+  let posts = 0;
+  let futureCompareCalls = 0;
+  const client = {
+    rest: {
+      users: { getAuthenticated: async () => ({ data: { login: 'stranske' } }) },
+      pulls: {
+        get: async ({ repo: r, pull_number }) => ({
+          data: r === 'Workflows' ? (pull_number === sourceFixPr ? sourcePr : newerFuturePr) : pr,
+        }),
+        listFiles: async () => ({ data: [{ filename: threadPath, status: 'modified' }] }),
+        createReplyForReviewComment: async ({ body }) => {
+          posts += 1;
+          const url = `https://github.com/${repository}/pull/${prNumber}#discussion_r8801`;
+          const createdAt = '2026-12-06T12:00:00Z';
+          threadComments.push({ fullDatabaseId: '8801', author: { login: 'stranske' }, body, createdAt, url });
+          return { data: { id: 8801, user: { login: 'stranske' }, created_at: createdAt, html_url: url } };
+        },
+      },
+      repos: {
+        getBranchRules: async () => ({ data: [] }),
+        getBranchProtection: async () => ({ data: { required_conversation_resolution: { enabled: true } } }),
+        listCommits: async ({ path: p }) => {
+          assert.equal(p, threadPath);
+          return { data: [{ sha: futureMerge }, { sha: fixMerge }] };
+        },
+        listPullRequestsAssociatedWithCommit: async ({ commit_sha }) => ({
+          data: commit_sha === futureMerge ? [newerFuturePr] : [newerFuturePr, sourcePr],
+        }),
+        compareCommitsWithBasehead: async ({ basehead }) => {
+          if (basehead.startsWith(`${futureMerge}...`)) {
+            futureCompareCalls += 1;
+            throw Object.assign(new Error('Not Found'), { status: 404 });
+          }
+          return { data: { status: 'ahead', behind_by: 0 } };
+        },
+        getContent: async ({ repo: r, path: requested, ref }) => {
+          // Real Workflows layout: templates/consumer-repo/docs/contracts/tracked-variable-v1.md does not exist.
+          if (r === 'Workflows' && requested === `templates/consumer-repo/${threadPath}`) {
+            throw Object.assign(new Error('Not Found'), { status: 404 });
+          }
+          if (r === 'Workflows' && requested === threadPath && ref === source) {
+            return { data: { type: 'file', path: requested, sha: correctedBlob } };
+          }
+          if (r === repo && requested === threadPath) {
+            return { data: { type: 'file', path: requested, sha: ref === priorHead ? priorBlob : correctedBlob } };
+          }
+          throw Object.assign(new Error('Not Found'), { status: 404 });
+        },
+      },
+    },
+    paginate: async (fn, params) => (await fn(params)).data,
+    graphql: async () => ({
+      repository: {
+        pullRequest: {
+          reviewThreads: {
+            pageInfo: { hasNextPage: false },
+            nodes: [{
+              id: threadId, path: threadPath, isResolved: false, isOutdated: true,
+              comments: { pageInfo: { hasNextPage: false }, nodes: structuredClone(threadComments) },
+            }],
+          },
+        },
+      },
+    }),
+  };
+  const connection = () => ({
+    pageInfo: { hasNextPage: false },
+    nodes: [
+      {
+        id: 'PRRT_human_outdated', path: threadPath, isResolved: false, isOutdated: true,
+        comments: {
+          pageInfo: { hasNextPage: false },
+          nodes: [{
+            fullDatabaseId: '4778936500', body: 'Human comment', author: { login: 'octocat' },
+            createdAt: '2026-12-03T02:00:00Z', updatedAt: '2026-12-03T02:00:00Z',
+            url: `https://github.com/${repository}/pull/${prNumber}#discussion_r4778936500`,
+          }],
+        },
+      },
+      {
+        id: threadId, path: threadPath, isResolved: false, isOutdated: true,
+        comments: { pageInfo: { hasNextPage: false }, nodes: structuredClone(threadComments) },
+      },
+    ],
+  });
+  const first = await triggerOutdatedReassessments({
+    owner, repo, pr, deliveryRecord, connection: connection(),
+    reviewerProfiles: policy.reviewers, withRetry: (fn) => fn(client),
+  });
+  assert.equal(posts, 1);
+  assert.equal(first.length, 1);
+  assert.equal(futureCompareCalls, 1);
+  assert.equal(first[0].source_fix_pr, sourceFixPr);
+  assert.equal(first[0].status, 'review_blocked_reassessment_requested');
+  assert.equal(first[0].finding_sha256, createHash('sha256').update(finding).digest('hex'));
+  const second = await triggerOutdatedReassessments({
+    owner, repo, pr, deliveryRecord, connection: connection(),
+    reviewerProfiles: policy.reviewers, withRetry: (fn) => fn(client),
+  });
+  assert.equal(posts, 1);
+  assert.equal(second[0].status, 'review_blocked_reassessment_reused');
 });
 
 test('retired exact LMS campaign is refused before API and receiver handling', async t => {
