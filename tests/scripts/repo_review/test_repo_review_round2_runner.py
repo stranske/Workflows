@@ -904,6 +904,169 @@ def test_capacity_backup_refuses_wrong_slot_until_valid_output(
     assert json.loads(out_path.read_text(encoding="utf-8"))["agent"] == "claude"
 
 
+def _capacity_backup_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, Path, dict[str, Path], Path, str]:
+    repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
+    checkout = tmp_path / "source"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q", checkout], check=True)
+    (checkout / "tracked.txt").write_text("reviewed bytes", encoding="utf-8")
+    subprocess.run(["git", "-C", checkout, "add", "tracked.txt"], check=True)
+    git = ["git", "-C", checkout, "-c", "user.name=Review", "-c", "user.email=r@example.com"]
+    subprocess.run([*git, "commit", "-qm", "source"], check=True)
+    head = subprocess.check_output(["git", "-C", checkout, "rev-parse", "HEAD"], text=True).strip()
+    for agent, path in agents.items():
+        _write_round1_provenance(path, agent=agent, repo=repo, source_commit=head)
+    dispatcher = tmp_path / "Orchestrator" / "src" / "dispatcher.py"
+    dispatcher.parent.mkdir(parents=True)
+    dispatcher.touch()
+    out_path = runner.round2_turn_path(output_dir, repo, 1, "claude")
+    out_path.parent.mkdir(parents=True)
+    return repo, output_dir, agents, checkout, head
+
+
+def _write_backup_turn(stage: Path, repo: str, agents: dict[str, Path], mark: object) -> None:
+    marks = [
+        {
+            "source_agent": agent,
+            "candidate_index": 1,
+            "mark": mark,
+            "reason": "The reviewed source and test references support this change.",
+        }
+        for agent in agents
+    ]
+    (stage / "claude.json").write_text(
+        json.dumps(
+            {
+                "agent": "claude",
+                "repo": repo,
+                "turn": 1,
+                "marks": marks,
+                "meta_candidate_proposal": {"proposed": False},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _backup_receipt(profile: str) -> dict[str, object]:
+    model = "composer-2.5" if profile == "cursor-composer-2.5" else profile
+    return {
+        "exit": 0,
+        "run_id": f"backup-{profile}",
+        "requested_model": model,
+        "served_model": model,
+        "outcome_uncertain": False,
+    }
+
+
+def _run_backup(tmp_path: Path, repo, output_dir, agents, checkout, head):
+    return runner.run_capacity_backup(
+        repo=repo,
+        turn=1,
+        agent_slot="claude",
+        workspace_root=tmp_path,
+        repo_path=checkout,
+        round1_paths=agents,
+        prior_turn_paths=[],
+        source_commit=head,
+        out_path=runner.round2_turn_path(output_dir, repo, 1, "claude"),
+        log_file=tmp_path / "claude-turn-1-attempt-1.log",
+        timeout=30,
+    )
+
+
+def test_capacity_backup_unhashable_mark_falls_back_to_gemini(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, output_dir, agents, checkout, head = _capacity_backup_checkout(tmp_path, monkeypatch)
+    profiles: list[str] = []
+
+    def offload(**kwargs):
+        profile = kwargs["profile"]
+        profiles.append(profile)
+        mark = [] if profile == "cursor-composer-2.5" else "agree-keep"
+        _write_backup_turn(kwargs["stage"], repo, agents, mark)
+        return _backup_receipt(profile)
+
+    monkeypatch.setattr(runner, "_dispatch_capacity_backup", offload)
+    result = _run_backup(tmp_path, repo, output_dir, agents, checkout, head)
+
+    assert result is not None
+    assert profiles == ["cursor-composer-2.5", "gemini-4-carbon-high"]
+    composer = json.loads(
+        (tmp_path / "claude-turn-1-attempt-1.log.backup-cursor-composer-2.5.json").read_text()
+    )
+    assert any(".mark: must be one of" in error for error in composer["validation_errors"])
+
+
+def test_materialize_snapshot_reports_git_timeout_as_staging_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def slow_git(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(runner.subprocess, "run", slow_git)
+    with pytest.raises(runner.SnapshotStagingTimeout):
+        runner._materialize_git_commit_snapshot(tmp_path, "a" * 40, tmp_path / "snapshot")
+
+
+def test_capacity_backup_staging_timeout_remains_retryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, output_dir, agents, checkout, head = _capacity_backup_checkout(tmp_path, monkeypatch)
+    real_materialize = runner._materialize_git_commit_snapshot
+    calls = [0]
+
+    def expired_deadline(repo_path, source_commit, snapshot):
+        calls[0] += 1
+        timeout = 0 if calls[0] == 1 else runner.CAPACITY_BACKUP_STAGING_SECONDS
+        real_materialize(repo_path, source_commit, snapshot, timeout=timeout)
+
+    profiles: list[str] = []
+
+    def offload(**kwargs):
+        profiles.append(kwargs["profile"])
+        _write_backup_turn(kwargs["stage"], repo, agents, "agree-keep")
+        return _backup_receipt(kwargs["profile"])
+
+    monkeypatch.setattr(runner, "_materialize_git_commit_snapshot", expired_deadline)
+    monkeypatch.setattr(runner, "_dispatch_capacity_backup", offload)
+    result = _run_backup(tmp_path, repo, output_dir, agents, checkout, head)
+
+    composer = json.loads(
+        (tmp_path / "claude-turn-1-attempt-1.log.backup-cursor-composer-2.5.json").read_text()
+    )
+    assert "staging" in composer["error"]
+    assert "outcome_uncertain" not in composer
+    assert profiles == ["gemini-4-carbon-high"]
+    assert result is not None
+    assert result["served_model"] == "gemini-4-carbon-high"
+
+
+def test_capacity_backup_dispatch_timeout_is_uncertain_and_blocks_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, output_dir, agents, checkout, head = _capacity_backup_checkout(tmp_path, monkeypatch)
+    profiles: list[str] = []
+
+    def offload(**kwargs):
+        profiles.append(kwargs["profile"])
+        raise subprocess.TimeoutExpired("dispatcher", kwargs["timeout"])
+
+    monkeypatch.setattr(runner, "_dispatch_capacity_backup", offload)
+    assert _run_backup(tmp_path, repo, output_dir, agents, checkout, head) is None
+    composer = json.loads(
+        (tmp_path / "claude-turn-1-attempt-1.log.backup-cursor-composer-2.5.json").read_text()
+    )
+    assert composer["outcome_uncertain"] is True
+    assert profiles == ["cursor-composer-2.5"]
+
+    assert _run_backup(tmp_path, repo, output_dir, agents, checkout, head) is None
+    assert profiles == ["cursor-composer-2.5"]
+
+
 def test_compute_convergence_uses_implicit_source_agent_agree_keep() -> None:
     key = runner.CandidateKey("codex", 1)
     marks_by_candidate = {

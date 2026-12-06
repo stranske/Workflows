@@ -251,6 +251,19 @@ def resolve_reviewed_commit(repo_path: Path, output_dir: Path, repo: str) -> tup
             errors.append(f"{agent} round-1 provenance must be an object")
             continue
 
+        slot_errors = [
+            f"{agent} round-1 provenance {key}={provenance.get(key)!r}, expected {expected!r}"
+            for key, expected in (
+                ("schema", "repo-review-round1-provenance/v1"),
+                ("repo", repo),
+                ("agent", agent),
+            )
+            if provenance.get(key) != expected
+        ]
+        if slot_errors:
+            errors.extend(slot_errors)
+            continue
+
         source_commit = provenance.get("source_commit")
         if not isinstance(source_commit, str) or not source_commit:
             errors.append(f"{agent} round-1 provenance source_commit is missing")
@@ -888,6 +901,16 @@ def run(args: argparse.Namespace) -> int:
         print(f"[body-writer] {args.repo}: {notes}", file=sys.stderr)
         return 1
 
+    initial_reviewed_commit, drift_errors = resolve_reviewed_commit(
+        repo_path, output_dir, args.repo
+    )
+    if drift_errors or not initial_reviewed_commit:
+        notes = "; ".join(drift_errors) if drift_errors else "missing reviewed source commit"
+        finish_attempt(state, attempt, succeeded=False, notes=notes[:400])
+        save_state(output_dir, state)
+        print(f"[body-writer] {args.repo}: {notes}", file=sys.stderr)
+        return 1
+
     print(
         f"[body-writer] {args.repo}: spawning agent={args.agent} "
         f"(timeout={args.timeout}s, log: {log_dir / f'body-writer-{args.repo.replace(chr(47), chr(95) * 2)}.log'})"
@@ -910,12 +933,25 @@ def run(args: argparse.Namespace) -> int:
         return 1
 
     reviewed_commit, drift_errors = resolve_reviewed_commit(repo_path, output_dir, args.repo)
+    if not drift_errors and reviewed_commit != initial_reviewed_commit:
+        drift_errors = [
+            f"coordinator-recognized source commit mismatch: "
+            f"round-1 provenance={str(reviewed_commit)[:12]}, "
+            f"pre-run provenance={initial_reviewed_commit[:12]}"
+        ]
+    if not drift_errors and execution is not None:
+        executed_commit = execution.get("source_commit")
+        if executed_commit != initial_reviewed_commit:
+            drift_errors = [
+                f"coordinator-recognized source commit mismatch: "
+                f"execution={str(executed_commit)[:12]}, "
+                f"round-1 provenance={initial_reviewed_commit[:12]}"
+            ]
     if drift_errors or not reviewed_commit:
         notes = "; ".join(drift_errors) if drift_errors else "missing reviewed source commit"
         finish_attempt(state, attempt, succeeded=False, notes=notes[:400])
         save_state(output_dir, state)
-        for error in drift_errors:
-            print(f"[body-writer] {args.repo}: {error}", file=sys.stderr)
+        print(f"[body-writer] {args.repo}: {notes}", file=sys.stderr)
         return 1
 
     # Validate written bodies + schema.

@@ -93,7 +93,7 @@ def validate_mark(mark: Any, index: int) -> list[str]:
         errors.append(f"{prefix}.candidate_index: must be an integer")
 
     mark_value = mark.get("mark")
-    if mark_value not in ALLOWED_MARKS:
+    if not isinstance(mark_value, str) or mark_value not in ALLOWED_MARKS:
         errors.append(f"{prefix}.mark: must be one of {sorted(ALLOWED_MARKS)} (got {mark_value!r})")
 
     reason = mark.get("reason", "")
@@ -203,14 +203,14 @@ def validate_meta_candidate(meta: Any) -> list[str]:
             )
 
     priority = meta.get("priority")
-    if priority not in {"normal", "low"}:
+    if not isinstance(priority, str) or priority not in {"normal", "low"}:
         errors.append(
             f"{prefix}.priority: must be 'normal' or 'low' (high reserved for "
             f"per-instance fixes; got {priority!r})"
         )
 
     confidence = meta.get("confidence")
-    if confidence not in ALLOWED_CONFIDENCE:
+    if not isinstance(confidence, str) or confidence not in ALLOWED_CONFIDENCE:
         errors.append(f"{prefix}.confidence: must be one of {sorted(ALLOWED_CONFIDENCE)}")
     elif confidence == "high" and isinstance(supporting, list) and len(supporting) < 4:
         errors.append(
@@ -287,7 +287,7 @@ def validate_converged_set(data: Any, *, expected_repo: str | None = None) -> li
             errors.append(f"converged_candidates[{index}]: must be an object")
             continue
         scope = candidate.get("scope", "fix")
-        if scope not in ALLOWED_SCOPES:
+        if not isinstance(scope, str) or scope not in ALLOWED_SCOPES:
             errors.append(
                 f"converged_candidates[{index}].scope: must be one of {sorted(ALLOWED_SCOPES)}"
             )

@@ -109,7 +109,12 @@ CAPACITY_BACKUP_PROFILES = (
     ("gemini", "gemini-4-carbon-high", "gemini-4-carbon-high"),
 )
 CAPACITY_BACKUP_TIMEOUT_SECONDS = 8 * 60
-CAPACITY_BACKUP_OVERHEAD_SECONDS = 75  # source snapshot and dispatcher startup
+# Local git snapshot staging shares one deadline; ~3.7k blobs took ~50s to stage.
+CAPACITY_BACKUP_STAGING_SECONDS = 180
+CAPACITY_BACKUP_DISPATCH_GRACE_SECONDS = 45  # dispatcher startup beyond the agent timeout
+CAPACITY_BACKUP_OVERHEAD_SECONDS = (
+    CAPACITY_BACKUP_STAGING_SECONDS + CAPACITY_BACKUP_DISPATCH_GRACE_SECONDS
+)
 PROVIDER_CAPACITY_WAIT_GRACE_SECONDS = 90
 _CLAUDE_CAPACITY_MARKERS = (
     "you've hit your session limit",
@@ -1193,7 +1198,7 @@ print(json.dumps(offload(**request), default=str))
         capture_output=True,
         text=True,
         check=True,
-        timeout=timeout + 45,
+        timeout=timeout + CAPACITY_BACKUP_DISPATCH_GRACE_SECONDS,
     )
     lines = result.stdout.splitlines()
     receipt = json.loads(lines[-1]) if lines else None
@@ -1202,13 +1207,43 @@ print(json.dumps(offload(**request), default=str))
     return receipt
 
 
-def _materialize_git_commit_snapshot(repo_path: Path, source_commit: str, snapshot: Path) -> None:
-    """Materialize regular blobs from an exact commit without archive export."""
+class SnapshotStagingTimeout(Exception):
+    """Local snapshot staging exceeded its deadline before any backup was dispatched."""
+
+
+def _staging_remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise SnapshotStagingTimeout("snapshot staging deadline exceeded")
+    return remaining
+
+
+def _materialize_git_commit_snapshot(
+    repo_path: Path,
+    source_commit: str,
+    snapshot: Path,
+    timeout: float = CAPACITY_BACKUP_STAGING_SECONDS,
+) -> None:
+    """Materialize regular blobs from an exact commit without archive export.
+
+    Every git call shares one ``timeout`` deadline; exceeding it raises
+    ``SnapshotStagingTimeout`` so callers can tell it apart from a dispatch timeout.
+    """
+    deadline = time.monotonic() + timeout
+    try:
+        _stage_git_commit_blobs(repo_path, source_commit, snapshot, deadline)
+    except subprocess.TimeoutExpired as exc:
+        raise SnapshotStagingTimeout(f"snapshot staging timed out: {exc}") from exc
+
+
+def _stage_git_commit_blobs(
+    repo_path: Path, source_commit: str, snapshot: Path, deadline: float
+) -> None:
     listing = subprocess.run(
         ["git", "-C", str(repo_path), "ls-tree", "-r", "-z", source_commit],
         check=True,
         capture_output=True,
-        timeout=60,
+        timeout=_staging_remaining(deadline),
     )
     root = snapshot.resolve()
     for entry in listing.stdout.split(b"\0"):
@@ -1229,7 +1264,7 @@ def _materialize_git_commit_snapshot(repo_path: Path, source_commit: str, snapsh
             ["git", "-C", str(repo_path), "show", f"{source_commit}:{relative.as_posix()}"],
             check=True,
             capture_output=True,
-            timeout=30,
+            timeout=_staging_remaining(deadline),
         )
         with destination.open("xb") as handle:
             handle.write(blob.stdout)
@@ -1354,6 +1389,9 @@ def run_review_artifact_backup(
                         return receipt
                     receipt["validation_errors"] = errors
                 receipt_path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        except SnapshotStagingTimeout as exc:
+            # Nothing was dispatched, so the outcome is known and a retry stays safe.
+            receipt_path.write_text(json.dumps({"error": str(exc)}) + "\n", encoding="utf-8")
         except subprocess.TimeoutExpired as exc:
             receipt_path.write_text(
                 json.dumps({"error": str(exc), "outcome_uncertain": True}) + "\n",

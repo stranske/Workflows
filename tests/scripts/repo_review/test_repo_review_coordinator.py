@@ -808,13 +808,14 @@ def test_coordinate_repo_parent_timeouts_cover_capacity_deferral(
         repair_attempts=2,
     )
 
-    assert observed["round-1"] == (2 * 30) + (2 * 2 * (30 + 75)) + 123 + 1500
+    overhead = coordinator.CAPACITY_BACKUP_OVERHEAD_SECONDS
+    assert observed["round-1"] == (2 * 30) + (2 * 2 * (30 + overhead)) + 123 + 1500
     attempts = coordinator.DEFAULT_RETRIES + 1
     backup = coordinator.capacity_backup_budget(40)
     assert observed["round-2"] == (
         (3 * 2 * attempts * 40) + (3 * 123) + (3 * 2 * attempts * backup) + 1500
     )
-    assert observed["body-writer"] == (2 * 40) + (2 * (40 + 75)) + 123 + 600
+    assert observed["body-writer"] == (2 * 40) + (2 * (40 + overhead)) + 123 + 600
 
 
 def test_configured_repair_attempts_reads_toml_and_rejects_negative(tmp_path: Path) -> None:
