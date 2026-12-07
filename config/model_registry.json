@@ -701,15 +701,15 @@
     {
       "profile": "verifier-balanced",
       "provider": "openai",
-      "model_id": "gpt-6.1-sol",
+      "model_id": "gpt-6.2-sol",
       "status": "provisional",
-      "decided_at": "2026-10-30",
-      "review_by": "2026-11-29",
+      "decided_at": "2026-12-07",
+      "review_by": "2027-01-06",
       "evidence_ids": [
-        "verifier-corpus-trial-2026-10-30",
-        "model-docs-2026-10-30"
+        "verifier-corpus-trial-2026-12-07",
+        "model-docs-2026-11-18"
       ],
-      "rationale": "Owner decision 2026-10-30 from the verifier corpus trials: on the same 18 recorded production inputs gpt-6.1-sol covered more of each PR's tasks and criteria than gpt-6.1-terra in all three runs (0.63-0.80 vs 0.54) with no inaccurate evaluation, while gpt-6.1-terra stayed the thinnest reviewer even at reasoning effort high. Trial evidence on recorded inputs (16 of 18 cases from Workflows), not production use; the revert is the selection_history entry below."
+      "rationale": "Owner decision 2026-12-07: advance to gpt-6.2-sol as the next catalog version in the Sol line. The model is registered as a verifier corpus candidate (config/verifier_shadow.json) and trialled on demand for stranske/Workflows#5777. This is NOT a full corpus-proven promotion pending Maint 89 trial completion; status stays provisional until the paired trial runs."
     },
     {
       "profile": "verifier-balanced",
@@ -815,6 +815,22 @@
       "superseded_at": "2026-10-30",
       "superseded_by": "gpt-6.1-sol",
       "supersede_reason": "Owner decision 2026-10-30: the corpus trials found gpt-6.1-terra accurate but the thinnest reviewer of every judge, unchanged at reasoning effort high; gpt-6.1-sol was deeper in all three runs."
+    },
+    {
+      "profile": "verifier-balanced",
+      "provider": "openai",
+      "model_id": "gpt-6.1-sol",
+      "status": "provisional",
+      "decided_at": "2026-10-30",
+      "review_by": "2026-11-29",
+      "evidence_ids": [
+        "verifier-corpus-trial-2026-10-30",
+        "model-docs-2026-10-30"
+      ],
+      "rationale": "Owner decision 2026-10-30 from the verifier corpus trials: on the same 18 recorded production inputs gpt-6.1-sol covered more of each PR's tasks and criteria than gpt-6.1-terra in all three runs (0.63-0.80 vs 0.54) with no inaccurate evaluation, while gpt-6.1-terra stayed the thinnest reviewer even at reasoning effort high. Trial evidence on recorded inputs (16 of 18 cases from Workflows), not production use.",
+      "superseded_at": "2026-12-07",
+      "superseded_by": "gpt-6.2-sol",
+      "supersede_reason": "Owner decision 2026-12-07: advance to gpt-6.2-sol as the next catalog version in the Sol line. Registered as verifier corpus candidate and trialled on demand for stranske/Workflows#5777; not a full corpus-proven promotion."
     },
     {
       "profile": "verifier-balanced",
