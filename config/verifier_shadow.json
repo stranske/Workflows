@@ -17,6 +17,13 @@
     },
     {
       "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "replaces_provider": "openai",
+      "corpus_only": true,
+      "why": "Maint 77 newer_version successor to production verifier-balanced gpt-6.1-sol; trialled on demand for stranske/Workflows#5777."
+    },
+    {
+      "provider": "openai",
       "model": "gpt-5.6-terra",
       "replaces_provider": "openai",
       "why": "The production OpenAI judge until 2026-10-29, when the owner moved production to gpt-6.1-terra without a shadow verdict. Kept as a comparison so a regression of the new judge shows in this report; it is the one-line revert in config/model_registry.json selection_history."
