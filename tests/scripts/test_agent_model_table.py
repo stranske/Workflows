@@ -75,6 +75,90 @@ def test_registry_drift_is_counted(table: dict) -> None:
     assert len(problems) == 3
 
 
+# Codex catalog (~/.codex/models_cache.json, read 2026-12-06): these ids carry upgrade.model
+# and retire 2026-12-23T20:00Z (stranske/Workflows#5356).
+CATALOG_RETIRING = {"gpt-5.6-terra": "gpt-6.1-terra", "gpt-5.6-sol": "gpt-6.2-sol"}
+
+
+@pytest.mark.parametrize(
+    "kind", ["extract", "routine", "coordinate", "implement", "hard", "hardest"]
+)
+def test_every_codex_kind_keeps_a_distinct_fallback(table: dict, kind: str) -> None:
+    # #5356: a shared fallback equal to the mid-tier model left fast/routine one candidate.
+    got = amt.resolve(table, "codex", "hosted", work_kind=kind)
+    assert got["fallback_model"], f"codex {kind} resolves no fallback distinct from {got['model']}"
+    assert got["fallback_model"] != got["model"]
+
+
+def test_no_profile_resolves_a_retiring_model(table: dict) -> None:
+    resolved = {
+        (agent, surface, kind): amt.resolve(table, agent, surface, work_kind=kind)
+        for agent, provider in table["providers"].items()
+        for surface in provider["surfaces"]
+        for kind in table["work_kinds"]
+    }
+    retiring = [
+        (key, field, value)
+        for key, got in resolved.items()
+        for field in ("model", "fallback_model")
+        if (value := got[field]) in CATALOG_RETIRING
+    ]
+    assert retiring == []
+
+
+def test_tier_fallback_overrides_the_provider_fallback(table: dict) -> None:
+    edited = copy.deepcopy(table)
+    edited["providers"]["codex"]["tier_fallbacks"] = {"cheap": "gpt-6.2-astra"}
+    got = amt.resolve(edited, "codex", "hosted", work_kind="extract")
+    assert got["fallback_model"] == "gpt-6.2-astra"
+    edited["providers"]["codex"]["tier_fallbacks"] = {"nonsense": "x"}
+    assert any("tier_fallbacks.nonsense" in p for p in cmt.check_table(edited))
+
+
+def test_registry_fallback_follows_the_resolver_precedence(table: dict) -> None:
+    # resolve() puts a hosted surface fallback ahead of the tier fallback, so the registry
+    # check must expect the same candidate or the check and the runner disagree.
+    surfaced = copy.deepcopy(table)
+    surfaced["providers"]["codex"]["surface_fallbacks"] = {"hosted": "gpt-6-luna"}
+    want = amt.resolve(surfaced, "codex", "hosted", work_kind="routine")
+
+    def registry(fallback: str) -> dict:
+        return {
+            "execution_profiles": {
+                "codex-routine": {
+                    "agent": "codex",
+                    "lifecycle": "active",
+                    "model": want["model"],
+                    "reasoning_effort": want["reasoning_effort"],
+                    "fallback_model": fallback,
+                }
+            },
+            "subscription_analysis": {
+                "claude": {"model": surfaced["providers"]["claude"]["models"]["cheap"]}
+            },
+        }
+
+    assert want["fallback_model"] == "gpt-6-luna"
+    assert cmt.check_registry(surfaced, registry("gpt-6-luna")) == []
+    stale = cmt.check_registry(surfaced, registry("gpt-6.2-sol"))
+    assert [p for p in stale if "codex-routine.fallback_model" in p] == stale
+    assert len(stale) == 1
+
+
+def test_mid_tier_falls_back_to_its_own_model_and_others_to_the_provider(table: dict) -> None:
+    codex = table["providers"]["codex"]
+    # The mid tier's model is the provider fallback, so without tier_fallbacks it would
+    # resolve no fallback at all (resolve() blanks a fallback equal to the model).
+    assert codex["models"]["mid"] == codex["fallback"]
+    routine = amt.resolve(table, "codex", "hosted", execution_profile="codex-routine")
+    assert routine["tier"] == "mid"
+    assert routine["fallback_model"] == codex["tier_fallbacks"]["mid"]
+    assert routine["fallback_model"] not in ("", routine["model"])
+    implement = amt.resolve(table, "codex", "hosted", work_kind="implement")
+    assert implement["tier"] != "mid"
+    assert implement["fallback_model"] == codex["fallback"]
+
+
 @pytest.mark.parametrize(
     ("kwargs", "kind", "source"),
     [

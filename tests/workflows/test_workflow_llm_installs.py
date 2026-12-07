@@ -25,6 +25,9 @@ MIN_CODEX_CLI_BY_RUN_MODEL = {
     "gpt-6.1-sol": (0, 160, 0),
     "gpt-6.1-terra": (0, 160, 0),
     "gpt-6.2-sol": (0, 169, 0),
+    # gpt-6.2-astra: the CLI the hosted runner pins (0.169.0), the floor recorded for gpt-6.2-sol from
+    # the same 2026-11-18 table release; not a measured lower bound.
+    "gpt-6.2-astra": (0, 169, 0),
     "gpt-6-astra": (0, 153, 2),
     "gpt-6-luna": (0, 160, 0),
     "gpt-5.6-sol": (0, 153, 2),
@@ -417,6 +420,293 @@ def test_reusable_codex_run_prefers_latest_sol_high_with_non_codex_fallback() ->
     assert 'REASONING_EFFORT="${REASONING_EFFORT:-high}"' in run_step["run"]
     assert '-c "model_reasoning_effort=\\"$REASONING_EFFORT\\""' in run_step["run"]
     assert "runtime-fallback-model-unavailable" in run_step["run"]
+
+
+def _codex_fallback_helpers() -> str:
+    run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
+    start = run_script.index('unavailable_model_re="model')
+    verdict = run_script.index("model_fallback_verdict() {", start)
+    return run_script[start : run_script.index("\n}\n", verdict) + 2]
+
+
+def _run_fallback_helpers(command: str, cwd: Path, tmp_path: Path) -> str:
+    result = subprocess.run(
+        ["bash", "-c", "set -euo pipefail\n" + _codex_fallback_helpers() + "\n" + command],
+        cwd=cwd,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GIT_CEILING_DIRECTORIES": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout
+
+
+def _git_checkout(tmp_path: Path) -> Path:
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path)}
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "runner@example.invalid")
+    git("config", "user.name", "runner")
+    (repo / ".gitignore").write_text("build/\n", encoding="utf-8")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    git("add", ".gitignore", "a.txt")
+    git("commit", "-qm", "base")
+    return repo
+
+
+REFUSED_SESSION = (
+    '{"type":"thread.started","thread_id":"t-1"}\n'
+    '{"type":"turn.started"}\n'
+    '{"type":"error","message":"The \'gpt-x\' model is not supported when using Codex '
+    'with a ChatGPT account."}\n'
+    '{"type":"turn.failed","error":{"message":"The \'gpt-x\' model is not supported."}}\n'
+)
+WORK_THEN_MATCHING_TEXT = (
+    '{"type":"thread.started","thread_id":"t-1"}\n'
+    '{"type":"turn.started"}\n'
+    '{"type":"item.started","item":{"id":"item_1","type":"command_execution",'
+    '"command":"mkdir -p build && echo out > build/out.txt","status":"in_progress"}}\n'
+    '{"type":"item.completed","item":{"id":"item_2","type":"agent_message",'
+    '"text":"The model gpt-x is not available in this registry."}}\n'
+    '{"type":"turn.failed","error":{"message":"stream disconnected"}}\n'
+)
+
+
+def test_codex_model_fallback_reruns_only_on_a_refusal_before_agent_work() -> None:
+    # The unavailable-model pattern also matches text the agent read or printed, so the next
+    # model may rerun the prompt only on evidence that the model was refused before any work.
+    run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
+    snapshot_at = run_script.index('attempt_workspace="$(workspace_snapshot)"')
+    assert snapshot_at < run_script.index('"${cmd[@]}" "$prompt_content"')
+    retry = run_script[run_script.index('if [ "$attempt" -lt "$model_count" ]; then') :]
+    retry = retry[: retry.index("\ndone\n")]
+    assert 'model_fallback_verdict "$attempt_session" "$attempt_workspace"' in retry
+    assert retry.count("continue") == 1
+    assert retry.index('[ "$fallback_verdict" = "allowed" ]') < retry.index("continue")
+    assert 'grep -Eiq "$unavailable_model_re" "$attempt_session"' not in run_script
+
+
+@pytest.mark.parametrize(
+    ("session", "agent_file", "verdict"),
+    [
+        (REFUSED_SESSION, None, "allowed"),
+        (
+            REFUSED_SESSION + '{"type":"item.completed","item":{"id":"item_0","type":"error",'
+            '"message":"model gpt-x is unavailable"}}\n',
+            None,
+            "allowed",
+        ),
+        ("ERROR: model gpt-x is not supported\n", None, "allowed"),
+        # The reviewer's case: real work, an ignored file, so the checkout looks unchanged.
+        (WORK_THEN_MATCHING_TEXT, "build/out.txt", "agent work had already started"),
+        (
+            '{"type":"item.completed","item":{"id":"item_1","type":"reasoning","text":"plan"}}\n'
+            + REFUSED_SESSION,
+            None,
+            "agent work had already started",
+        ),
+        (REFUSED_SESSION, "a.txt", "the checkout changed or could not be compared"),
+        ('{"type":"turn.failed","error":{"message":"stream disconnected"}}\n', None, "no-refusal"),
+    ],
+)
+def test_codex_fallback_verdict_needs_a_refusal_before_agent_work(
+    tmp_path: Path, session: str, agent_file: str | None, verdict: str
+) -> None:
+    repo = _git_checkout(tmp_path)
+    before = _run_fallback_helpers("workspace_snapshot", repo, tmp_path)
+    if agent_file is not None:
+        target = repo / agent_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("written by the agent\n", encoding="utf-8")
+    (repo / "codex-session-attempt-1.jsonl").write_text(session, encoding="utf-8")
+    got = _run_fallback_helpers(
+        f'model_fallback_verdict codex-session-attempt-1.jsonl "{before}"', repo, tmp_path
+    )
+    assert got.strip() == verdict
+
+
+def test_codex_fallback_verdict_refuses_an_unreadable_session_or_checkout(tmp_path: Path) -> None:
+    repo = _git_checkout(tmp_path)
+    (repo / "s.jsonl").write_text(REFUSED_SESSION, encoding="utf-8")
+    assert _run_fallback_helpers("model_fallback_verdict s.jsonl unmeasured", repo, tmp_path) == (
+        "the checkout changed or could not be compared\n"
+    )
+    assert _run_fallback_helpers("model_fallback_verdict missing.jsonl x", repo, tmp_path) == (
+        "no-refusal\n"
+    )
+
+
+FAKE_CODEX = """#!/usr/bin/env bash
+# Stands in for `codex exec`: logs the model and whether the sandbox network retry is on, then
+# replays the scenario file for that run, writes an ignored or a tracked file if asked, and
+# exits as told.
+model=""; net=no; prev=""
+for arg in "$@"; do
+  [ "$prev" = "--model" ] && model="$arg"
+  [ "$arg" = "sandbox_workspace_write.network_access=true" ] && net=yes
+  prev="$arg"
+done
+echo "$model $net" >> "$FAKE_CODEX_DIR/calls.log"
+run="$model"; [ "$net" = yes ] && run="$model-network"
+cat "$FAKE_CODEX_DIR/$run.out" 2>/dev/null || true
+if [ -f "$FAKE_CODEX_DIR/$run.ignored" ]; then mkdir -p build && echo work > build/out.txt; fi
+if [ -f "$FAKE_CODEX_DIR/$run.tracked" ]; then echo edit >> a.txt; fi
+exit "$(cat "$FAKE_CODEX_DIR/$run.exit" 2>/dev/null || echo 0)"
+"""
+BWRAP_LINE = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n"
+REASONING_ITEM = (
+    '{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"Run the tests."}}\n'
+)
+FAILED_COMMAND_ITEM = (
+    '{"type":"item.completed","item":{"id":"item_1","type":"command_execution",'
+    '"command":"pytest -q","aggregated_output":"","exit_code":1,"status":"failed"}}\n'
+)
+
+
+def _run_codex_attempt_loop(tmp_path: Path, runs: dict[str, tuple[str, int, str]]) -> list[str]:
+    """Run the workflow's attempt loop over models a and b; return the fake codex calls."""
+    run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
+    start = run_script.index('unavailable_model_re="model')
+    loop = run_script.index("\nattempt=0\n", start)
+    body = run_script[start : run_script.index("\ndone\n", loop) + len("\ndone\n")]
+    repo = _git_checkout(tmp_path)
+    fake = tmp_path / "fake"
+    (fake / "bin").mkdir(parents=True)
+    (fake / "bin" / "codex").write_text(FAKE_CODEX, encoding="utf-8")
+    (fake / "bin" / "codex").chmod(0o755)
+    for run, (out, code, writes) in runs.items():
+        (fake / f"{run}.out").write_text(out, encoding="utf-8")
+        (fake / f"{run}.exit").write_text(str(code), encoding="utf-8")
+        if writes:
+            (fake / f"{run}.{writes}").write_text("", encoding="utf-8")
+    prelude = """set -euo pipefail
+SESSION_JSONL=codex-session.jsonl
+OUTPUT_FILE=codex-output.md
+SANDBOX=workspace-write
+SANDBOX_STARTUP_FAILURE_RE='^bwrap: '
+REASONING_EFFORT=high
+EXTRA_ARGS=()
+prompt_content=prompt
+codex_models=(model-a model-b)
+model_count=2
+selected_reason=input
+selected_model=""
+CODEX_EXIT=1
+: > "$SESSION_JSONL"
+"""
+    subprocess.run(
+        ["bash", "-c", prelude + body],
+        cwd=repo,
+        env={
+            **os.environ,
+            "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_CODEX_DIR": str(fake),
+            "GITHUB_OUTPUT": str(tmp_path / "github-output"),
+            "RUNNER_TEMP": str(tmp_path),
+            "GIT_CEILING_DIRECTORIES": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return (fake / "calls.log").read_text(encoding="utf-8").splitlines()
+
+
+def test_codex_loop_falls_back_after_a_refusal_with_no_work(tmp_path: Path) -> None:
+    # Control: the loop does reach the next model when the first is refused before any work,
+    # so the refusals below are the guard, not a harness that can never fall back.
+    calls = _run_codex_attempt_loop(
+        tmp_path, {"model-a": (REFUSED_SESSION, 1, ""), "model-b": ("", 0, "")}
+    )
+    assert calls == ["model-a no", "model-b no"]
+
+
+def test_codex_loop_retries_a_real_sandbox_startup_failure(tmp_path: Path) -> None:
+    # A real startup failure (#3438): the model reasoned and tried a command that died before
+    # it ran, and codex exited 0. The checkout is unchanged, so the network retry still runs.
+    calls = _run_codex_attempt_loop(
+        tmp_path,
+        {
+            "model-a": (REASONING_ITEM + FAILED_COMMAND_ITEM + BWRAP_LINE, 0, ""),
+            "model-a-network": ("", 0, ""),
+            "model-b": ("", 0, ""),
+        },
+    )
+    assert calls == ["model-a no", "model-a yes"]
+
+
+def test_codex_loop_does_not_retry_the_sandbox_after_a_checkout_change(tmp_path: Path) -> None:
+    # A run that changed the checkout and then reported a sandbox failure is not rerun.
+    calls = _run_codex_attempt_loop(
+        tmp_path,
+        {
+            "model-a": (FAILED_COMMAND_ITEM + BWRAP_LINE, 0, "tracked"),
+            "model-a-network": ("", 0, ""),
+            "model-b": ("", 0, ""),
+        },
+    )
+    assert calls == ["model-a no"]
+
+
+def test_codex_loop_keeps_work_seen_before_a_sandbox_retry(tmp_path: Path) -> None:
+    # The sandbox network retry overwrites the attempt's session. The first run's items show
+    # the model ran, so a refusal reported by the retry must not start the next model.
+    calls = _run_codex_attempt_loop(
+        tmp_path,
+        {
+            "model-a": (REASONING_ITEM + FAILED_COMMAND_ITEM + BWRAP_LINE, 0, ""),
+            "model-a-network": (REFUSED_SESSION, 1, ""),
+            "model-b": ("", 0, ""),
+        },
+    )
+    assert calls == ["model-a no", "model-a yes"]
+
+
+def test_codex_loop_falls_back_after_a_sandbox_retry_with_no_work(tmp_path: Path) -> None:
+    calls = _run_codex_attempt_loop(
+        tmp_path,
+        {
+            "model-a": (BWRAP_LINE, 0, ""),
+            "model-a-network": (REFUSED_SESSION, 1, ""),
+            "model-b": ("", 0, ""),
+        },
+    )
+    assert calls == ["model-a no", "model-a yes", "model-b no"]
+
+
+def test_codex_workspace_snapshot_sees_agent_work_but_not_runner_files(tmp_path: Path) -> None:
+    repo = _git_checkout(tmp_path)
+
+    def snapshot(cwd: Path) -> str:
+        return _run_fallback_helpers("workspace_snapshot", cwd, tmp_path)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    base = snapshot(repo)
+    assert base not in ("", "unmeasured")
+    (repo / "codex-output.md").write_text("reply", encoding="utf-8")
+    (repo / "codex-session-attempt-1.jsonl").write_text("{}\n", encoding="utf-8")
+    assert snapshot(repo) == base
+    (repo / "a.txt").write_text("edited\n", encoding="utf-8")
+    assert snapshot(repo) != base
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    assert snapshot(repo) == base
+    (repo / "new.py").write_text("x = 1\n", encoding="utf-8")
+    assert snapshot(repo) != base
+    (repo / "new.py").unlink()
+    git("commit", "--allow-empty", "-qm", "agent commit")
+    assert snapshot(repo) != base
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert snapshot(plain) == "unmeasured"
 
 
 @pytest.mark.parametrize(

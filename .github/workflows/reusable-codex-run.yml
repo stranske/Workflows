@@ -1386,11 +1386,99 @@ jobs:
             esac
           done
           echo "requested-model=$requested_model" >> "$GITHUB_OUTPUT"
+
+          # A model fallback reruns the same prompt in the same checkout, so it may start only on
+          # evidence that the model was refused before the agent did anything. model_fallback_verdict
+          # prints "allowed" only when all three hold, and otherwise the reason it refused:
+          #   1. the attempt's session matches the unavailable-model pattern;
+          #   2. the session holds no agent-work item (session_shows_no_agent_work), so the match came
+          #      from Codex's own error lines, not from text the agent read or printed;
+          #   3. the checkout is as the attempt found it (workspace_snapshot), a backstop for work the
+          #      session does not record.
+          unavailable_model_re="model.*(not supported|not available|unsupported|unavailable)"
+          unavailable_model_re+="|not compatible"
+
+          # HEAD plus every tracked and untracked file git does not ignore, except the runner's own
+          # codex-output*/codex-session* files. "unmeasured" is never treated as unchanged.
+          workspace_snapshot() {
+            local index head tree
+            index="${RUNNER_TEMP:-/tmp}/codex-attempt-index"
+            rm -f "$index"
+            cp "$(git rev-parse --git-path index 2>/dev/null)" "$index" 2>/dev/null || true
+            head="$(git rev-parse HEAD 2>/dev/null)" || head=""
+            tree="$(
+              GIT_INDEX_FILE="$index" git add -A -- . ':(exclude)codex-output*' \
+                ':(exclude)codex-session*' >/dev/null 2>&1 &&
+                GIT_INDEX_FILE="$index" git write-tree 2>/dev/null
+            )" || tree=""
+            rm -f "$index"
+            if [ -n "$head" ] && [ -n "$tree" ]; then
+              printf '%s:%s' "$head" "$tree"
+            else
+              printf 'unmeasured'
+            fi
+          }
+
+          # Agent work reaches the session as item.* events: reasoning, messages, commands, file
+          # changes, tool calls. A model refused at its first request leaves none of them, only Codex's
+          # own error lines (an "error" item is not work). Succeeds only when the session was read and
+          # shows no work; an unreadable session or a failed check counts as work.
+          session_shows_no_agent_work() {
+            local status=0
+            python3 -I - "$1" <<'PY' || status=$?
+          import json
+          import sys
+
+          try:
+              handle = open(sys.argv[1], encoding="utf-8", errors="replace")
+          except OSError:
+              sys.exit(0)
+          with handle:
+              for line in handle:
+                  try:
+                      event = json.loads(line)
+                  except ValueError:
+                      continue
+                  if not isinstance(event, dict) or not str(event.get("type", "")).startswith("item."):
+                      continue
+                  item = event.get("item") if isinstance(event.get("item"), dict) else {}
+                  if (event.get("item_type") or item.get("type")) != "error":
+                      sys.exit(0)
+          sys.exit(10)
+          PY
+            [ "$status" -eq 10 ]
+          }
+
+          # Usage: model_fallback_verdict <session> <snapshot before the attempt> [<earlier session>...]
+          # <session> is the attempt's last run, whose failure is being judged; an earlier session is a
+          # run of the same attempt that a retry overwrote (the sandbox network retry). Work recorded in
+          # any of them stops the fallback.
+          model_fallback_verdict() {
+            local session="$1" before="$2" run worked=no
+            shift 2
+            for run in "$session" "$@"; do
+              if ! session_shows_no_agent_work "$run"; then
+                worked=yes
+              fi
+            done
+            if ! grep -Eiq "$unavailable_model_re" "$session" 2>/dev/null; then
+              echo "no-refusal"
+            elif [ "$worked" = "yes" ]; then
+              echo "agent work had already started"
+            elif [ "$before" = "unmeasured" ] || [ "$(workspace_snapshot)" != "$before" ]; then
+              echo "the checkout changed or could not be compared"
+            else
+              echo "allowed"
+            fi
+          }
+
           attempt=0
           for codex_model in "${codex_models[@]}"; do
             attempt=$((attempt + 1))
             attempt_session="${SESSION_JSONL%.jsonl}-attempt-${attempt}.jsonl"
             rm -f "$OUTPUT_FILE" "$attempt_session"
+            attempt_workspace="$(workspace_snapshot)"
+            attempt_earlier_sessions=()
             echo "Running Codex with model '${codex_model}' (${attempt}/${model_count})..."
             cmd=(
               codex exec
@@ -1417,17 +1505,33 @@ jobs:
             # makes bwrap share the host network namespace instead of unsharing it, so the
             # loopback setup that fails is never attempted. Filesystem confinement — the part
             # that actually matters on an ephemeral runner — is unchanged.
+            #
+            # The retry reruns the prompt, which is safe because under a sandbox that never started every
+            # shell command died before it ran. Work items are no signal here: a real startup failure
+            # always records the commands the agent tried (#3438). What could repeat is an edit made
+            # outside the sandbox, so the retry also needs the checkout as the run found it; a checkout
+            # that changed or could not be compared gets no retry, and the run then fails below.
             if grep -Eq "$SANDBOX_STARTUP_FAILURE_RE" "$attempt_session" 2>/dev/null &&
               [ "${SANDBOX_NETWORK_FALLBACK_USED:-no}" = "no" ] &&
               [ "$SANDBOX" = "workspace-write" ]; then
-              echo "::warning::codex sandbox failed to start (bwrap); retrying with " \
-                "sandbox network access enabled."
-              SANDBOX_NETWORK_FALLBACK_USED="yes"
-              rm -f "$OUTPUT_FILE"
-              cmd+=(--config "sandbox_workspace_write.network_access=true")
-              CODEX_EXIT=0
-              "${cmd[@]}" "$prompt_content" > "$attempt_session" 2>&1 || CODEX_EXIT=$?
-              cat "$attempt_session" >> "$SESSION_JSONL"
+              if [ "$attempt_workspace" = "unmeasured" ] ||
+                [ "$(workspace_snapshot)" != "$attempt_workspace" ]; then
+                echo "::warning::codex sandbox failed to start (bwrap), but the run changed the " \
+                  "checkout or it could not be compared; not retrying the prompt."
+              else
+                echo "::warning::codex sandbox failed to start (bwrap); retrying with " \
+                  "sandbox network access enabled."
+                SANDBOX_NETWORK_FALLBACK_USED="yes"
+                # The retry overwrites this attempt's session. Keep the first run's copy so the model
+                # fallback decision still sees any work it recorded before the bwrap line.
+                cp "$attempt_session" "${attempt_session%.jsonl}-before-sandbox-retry.jsonl"
+                attempt_earlier_sessions+=("${attempt_session%.jsonl}-before-sandbox-retry.jsonl")
+                rm -f "$OUTPUT_FILE"
+                cmd+=(--config "sandbox_workspace_write.network_access=true")
+                CODEX_EXIT=0
+                "${cmd[@]}" "$prompt_content" > "$attempt_session" 2>&1 || CODEX_EXIT=$?
+                cat "$attempt_session" >> "$SESSION_JSONL"
+              fi
             fi
 
             # Never report a sandbox that never started as a successful run. Reporting success
@@ -1450,14 +1554,22 @@ jobs:
               break
             fi
 
-            unavailable_model_re="model.*(not supported|not available|unsupported|unavailable)"
-            unavailable_model_re+="|not compatible"
-            if [ "$attempt" -lt "$model_count" ] &&
-              grep -Eiq "$unavailable_model_re" "$attempt_session"; then
-              echo "::warning::Codex model '${codex_model}' was unavailable; "\
-                "trying the next run model."
-              selected_reason="runtime-fallback-model-unavailable"
-              continue
+            if [ "$attempt" -lt "$model_count" ]; then
+              fallback_verdict="$(
+                model_fallback_verdict "$attempt_session" "$attempt_workspace" \
+                  ${attempt_earlier_sessions[@]+"${attempt_earlier_sessions[@]}"}
+              )" ||
+                fallback_verdict="the fallback check failed"
+              if [ "$fallback_verdict" = "allowed" ]; then
+                echo "::warning::Codex model '${codex_model}' was refused before any agent work; "\
+                  "trying the next run model."
+                selected_reason="runtime-fallback-model-unavailable"
+                continue
+              fi
+              if [ "$fallback_verdict" != "no-refusal" ]; then
+                echo "::warning::Codex output for '${codex_model}' mentions an unavailable model, "\
+                  "but ${fallback_verdict}; not rerunning the prompt on the next model."
+              fi
             fi
 
             break

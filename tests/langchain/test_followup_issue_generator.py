@@ -1093,9 +1093,9 @@ def test_get_followup_client_defaults_to_expected_models(monkeypatch: pytest.Mon
 
     assert standard_client is not None
     assert reasoning_client is not None
-    assert standard_client[1] == "gpt-5.4"
-    assert reasoning_client[1] == "o3-mini"
-    assert calls == [("gpt-5.4", None), ("o3-mini", "openai")]
+    assert standard_client[1] == "gpt-6.1-terra"
+    assert reasoning_client[1] == "gpt-6.2-sol"
+    assert calls == [("gpt-6.1-terra", None), ("gpt-6.2-sol", "openai")]
 
 
 class TestExtractOriginalIssueData:

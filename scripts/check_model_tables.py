@@ -95,6 +95,11 @@ def check_table(table: dict[str, Any]) -> list[str]:
                     problems.append(f"table: {agent} has no pinned model for tier {tier}")
         if not str(provider.get("fallback") or "").strip():
             problems.append(f"table: {agent} has no fallback")
+        for tier, model in (provider.get("tier_fallbacks") or {}).items():
+            if tier not in tiers or not str(model or "").strip():
+                problems.append(
+                    f"table: {agent} tier_fallbacks.{tier} must name a known tier and a model"
+                )
         if not set(provider.get("surfaces") or []) <= {"hosted", "local"} or not provider.get(
             "surfaces"
         ):
@@ -113,12 +118,21 @@ def check_registry(table: dict[str, Any], registry: dict[str, Any]) -> list[str]
             problems.append(f"registry: active profile {profile_id} has no work kind in the table")
             continue
         want = amt.resolve(table, "codex", "hosted", work_kind=kind)
-        # A profile names the provider's one fallback even when it equals the profile's model;
-        # the runner drops a duplicate candidate, so that is agreement, not drift.
+        # A profile names its tier's fallback even when it equals the profile's model;
+        # the runner drops a duplicate candidate, so that is agreement, not drift. The
+        # expected fallback follows resolve()'s precedence (hosted surface, then tier, then
+        # provider) but keeps the raw candidate, which resolve() blanks when it equals the model.
+        codex = table["providers"]["codex"]
+        tier = table["work_kinds"][kind]["tier"]
+        expected_fallback = (
+            (codex.get("surface_fallbacks") or {}).get("hosted")
+            or (codex.get("tier_fallbacks") or {}).get(tier)
+            or codex["fallback"]
+        )
         for field, expected in (
             ("model", want["model"]),
             ("reasoning_effort", want["reasoning_effort"]),
-            ("fallback_model", table["providers"]["codex"]["fallback"]),
+            ("fallback_model", expected_fallback),
         ):
             if str(profile.get(field) or "") != expected:
                 problems.append(

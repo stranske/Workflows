@@ -1,7 +1,7 @@
 {
   "schema": "agent-model-table/v1",
-  "as_of": "2026-11-18",
-  "purpose": "The ONE agent model table for hosted (GitHub Actions) and local (Orchestrator) agent runs: per provider, a pinned model per tier, a reasoning level per kind of work, the surfaces each agent runs on, and one fallback. Hosted runners read this file at run time from .workflows-lib (stranske/Workflows@workflows_ref). Orchestrator carries a byte-identical copy as TABLE_JSON in src/model_table.py; scripts/check_model_tables.py fails when the two disagree.",
+  "as_of": "2026-12-06",
+  "purpose": "The ONE agent model table for hosted (GitHub Actions) and local (Orchestrator) agent runs: per provider, a pinned model per tier, a reasoning level per kind of work, the surfaces each agent runs on, and one fallback (tier_fallbacks overrides it for a tier whose model is the fallback). Hosted runners read this file at run time from .workflows-lib (stranske/Workflows@workflows_ref). Orchestrator carries a byte-identical copy as TABLE_JSON in src/model_table.py; scripts/check_model_tables.py fails when the two disagree.",
   "change_rule": "Edit this file and merge it first, then copy it to stranske/Orchestrator in a paired PR with `python3 src/model_table.py --sync <this file>`. Codex execution_profiles in .github/agents/registry.yml must agree with work_kinds below (the drift check counts every disagreement).",
   "tiers": ["cheap", "mid", "full", "frontier"],
   "work_kinds": {
@@ -38,6 +38,8 @@
         "frontier": "gpt-6.2-astra"
       },
       "fallback": "gpt-6.1-terra",
+      "tier_fallbacks": {"mid": "gpt-6.2-sol"},
+      "fallback_evidence": "Owner instruction 2026-12-06 on stranske/Workflows#5356: every model moves to the current catalog version. gpt-5.6-terra retires 2026-12-23T20:00Z and the Codex catalog names gpt-6.1-terra as its upgrade. The mid tier already runs gpt-6.1-terra, so a shared fallback equal to it would leave fast and routine with one attemptable model; mid falls back to the full tier (gpt-6.2-sol, same provider, not retiring) instead.",
       "effort": {"flag": "-c model_reasoning_effort", "levels": ["low", "medium", "high", "xhigh"]}
     },
     "claude": {
