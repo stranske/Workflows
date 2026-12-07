@@ -1,15 +1,14 @@
 {
   "schema_version": "2.0.0",
   "as_of": "2026-07-10",
-  "review_by": "2026-12-30",
+  "review_by": "2027-01-06",
   "purpose": "Auditable model facts and auxiliary judge/evaluator selections. Coding-worker execution profiles remain in .github/agents/registry.yml::execution_profiles.",
   "selection_policy": "config/model_selection_policy.json",
   "catalog_baselines": {
     "openai": {
-      "checked_at": "2026-11-30T05:26:48Z",
+      "checked_at": "2026-12-07T05:26:40Z",
       "model_ids": [
         "chat-latest",
-        "chatgpt-image-latest",
         "gpt-4.1",
         "gpt-4.1-2025-04-14",
         "gpt-4.1-mini",
@@ -75,8 +74,6 @@
         "gpt-audio-2025-08-28",
         "gpt-audio-mini",
         "gpt-audio-mini-2025-12-15",
-        "gpt-image-1-mini",
-        "gpt-image-1.5",
         "gpt-image-2",
         "gpt-image-2-2026-04-21",
         "gpt-image-2.5-flare",
@@ -116,7 +113,7 @@
       ]
     },
     "anthropic": {
-      "checked_at": "2026-11-30T05:26:48Z",
+      "checked_at": "2026-12-07T05:26:40Z",
       "model_ids": [
         "claude-fable-5",
         "claude-fable-5-1",
@@ -129,7 +126,6 @@
         "claude-opus-4-8",
         "claude-opus-5",
         "claude-opus-5-5",
-        "claude-sonnet-4-5-20250929",
         "claude-sonnet-4-6",
         "claude-sonnet-5",
         "claude-sonnet-5-5"
