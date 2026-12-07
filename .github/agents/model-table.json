@@ -37,7 +37,7 @@
         "full": "gpt-6.2-sol",
         "frontier": "gpt-6.2-astra"
       },
-      "fallback": "gpt-6.1-terra",
+      "fallback": "gpt-5.6-terra",
       "effort": {"flag": "-c model_reasoning_effort", "levels": ["low", "medium", "high", "xhigh"]}
     },
     "claude": {
