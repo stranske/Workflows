@@ -11,3 +11,11 @@ On [PR #5695](https://github.com/stranske/Workflows/pull/5695), a routing-label 
 - On PR #5667 at head `4a6cb7b7`, removing the routing label produced a stale-policy failure. Reapplying it produced a successful protected-file evaluation on the same head. The paired target-event runs had zero jobs. [Stale status](https://github.com/stranske/Workflows/actions/runs/47060789906), [fresh evaluation](https://github.com/stranske/Workflows/actions/runs/47060949774), [denied target event](https://github.com/stranske/Workflows/actions/runs/47060954720), [issue comment](https://github.com/stranske/Workflows/issues/5665#issuecomment-7372608157).
 - On a superseded head of PR #5678, the read-only evaluation failed and GitHub skipped the status publisher. A separate read-only evaluation of PR #5630 succeeded without changing the commit statuses. [Superseded-head control](https://github.com/stranske/Workflows/actions/runs/47122915745/job/144311407857), [exact-head evaluator](https://github.com/stranske/Workflows/actions/runs/47122620117/job/144310366000), [issue comment](https://github.com/stranske/Workflows/issues/5665#issuecomment-7383353834).
 - The local-only tests in [agents-guard.test.js](../../../.github/scripts/__tests__/agents-guard.test.js) cover protected-file removal without a success receipt, superseded heads and mid-flight head drift. The local-only tests in [agents-guard-routing-wakeup.test.js](../../../.github/scripts/__tests__/agents-guard-routing-wakeup.test.js) reject a moved PR association and changed head before publication.
+
+## Local validation
+
+The following command exited with code `0` on 2026-12-07. All 44 Node tests and 846 pytest tests passed.
+
+```sh
+node --test .github/scripts/__tests__/agents-guard.test.js .github/scripts/__tests__/agents-guard-routing-wakeup.test.js && /opt/anaconda3/bin/python3 -m pytest tests/workflows/test_agents_guard.py tests/workflows/test_agents_guard_publication.py tests/workflows/test_agents_guard_fork_status_publication.py tests/workflows/test_agents_guard_registry_enabled.py -q -o asyncio_default_fixture_loop_scope=function
+```
