@@ -934,6 +934,25 @@
       "status": "trial",
       "source_ids": [],
       "notes": "Pair verdicts on the 18 judgeable recorded production inputs (11 PASS, 7 NON_PASS labels), maint-89 corpus runs 40879377530, 40888952900, 41000317230 and 41111958779, scored against the independent labels with no adjudicator. gpt-6.1-sol with claude-sonnet-5-5: 1 of 7 defects passed and 11 of 11 good cases passed in all four runs. gpt-6.1-sol with claude-opus-5-5: identical in all three runs that included it. The one defect both pairs pass (Fine-Art-Archive#755, missing proof) was passed by every judge that answered; claude-haiku-4-5's CONCERNS there was a JSON parse failure, not a finding. Trial evidence on recorded inputs, not production use."
+    },
+    {
+      "evidence_id": "verifier-corpus-trial-2026-12-07",
+      "kind": "verifier-corpus-trial",
+      "measured_at": "2026-12-07",
+      "status": "trial",
+      "source_ids": [],
+      "notes": "Pending Maint 89 corpus trial for gpt-6.2-sol advancement. Registered as verifier corpus candidate (config/verifier_shadow.json) and trialled on demand for stranske/Workflows#5777. Evidence to be recorded upon trial completion."
+    },
+    {
+      "evidence_id": "model-docs-2026-11-18",
+      "kind": "provider-catalog-review",
+      "measured_at": "2026-11-18",
+      "status": "catalog-only",
+      "source_ids": [
+        "openai-gpt-6-2-sol-2026-11-18",
+        "openai-gpt-6-2-astra-2026-11-18"
+      ],
+      "notes": "Exact model pages for gpt-6.2-sol and gpt-6.2-astra: Responses API support, limits and pricing. Availability, limits and pricing only; not workload quality evidence."
     }
   ]
 }
