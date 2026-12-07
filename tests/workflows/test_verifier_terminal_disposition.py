@@ -68,7 +68,11 @@ def test_reusable_verifier_uploads_terminal_disposition_artifact() -> None:
         "steps.context.outputs.should_run == 'true' && inputs.mode != 'evaluate' && inputs.evidence_profile != 'expanded'"
         in resolve_step["if"]
     )
-    expected_cli = "@openai/codex@" + ".".join(map(str, _extract_codex_cli_pin()))
+    cli_pin = _extract_codex_cli_pin()
+    assert cli_pin == (0, 174, 0), (
+        f"Verifier Codex CLI pin must be 0.174.0, got {'.'.join(map(str, cli_pin))}"
+    )
+    expected_cli = "@openai/codex@" + ".".join(map(str, cli_pin))
     assert install_step["env"]["CODEX_CLI_PACKAGE"] == expected_cli
     assert (
         'npm ci --prefix "$codex_cli_prefix" --ignore-scripts' in install_step["run"]
