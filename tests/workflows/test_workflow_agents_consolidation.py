@@ -685,7 +685,7 @@ def test_weekly_metrics_uploads_selector_report_on_failure():
         ), "Weekly metrics must upload a machine-readable aggregate summary"
         assert (
             "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7" in text
-        ), "Weekly metrics must pin the Node runtime setup action to the v6 commit SHA"
+        ), "Weekly metrics must pin the Node runtime setup action to the v7 commit SHA"
         assert (
             'node-version: "24"' in text
         ), "Weekly metrics must run its Node helpers on an explicit Node 24 runtime"
