@@ -543,6 +543,113 @@ def test_codex_fallback_verdict_refuses_an_unreadable_session_or_checkout(tmp_pa
     )
 
 
+FAKE_CODEX = """#!/usr/bin/env bash
+# Stands in for `codex exec`: logs the model and whether the sandbox network retry is on, then
+# replays the scenario file for that run, writes an ignored file if asked, and exits as told.
+model=""; net=no; prev=""
+for arg in "$@"; do
+  [ "$prev" = "--model" ] && model="$arg"
+  [ "$arg" = "sandbox_workspace_write.network_access=true" ] && net=yes
+  prev="$arg"
+done
+echo "$model $net" >> "$FAKE_CODEX_DIR/calls.log"
+run="$model"; [ "$net" = yes ] && run="$model-network"
+cat "$FAKE_CODEX_DIR/$run.out" 2>/dev/null || true
+if [ -f "$FAKE_CODEX_DIR/$run.work" ]; then mkdir -p build && echo work > build/out.txt; fi
+exit "$(cat "$FAKE_CODEX_DIR/$run.exit" 2>/dev/null || echo 0)"
+"""
+BWRAP_LINE = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n"
+COMMAND_ITEM = (
+    '{"type":"item.started","item":{"id":"item_1","type":"command_execution",'
+    '"command":"mkdir -p build","status":"in_progress"}}\n'
+)
+
+
+def _run_codex_attempt_loop(tmp_path: Path, runs: dict[str, tuple[str, int, bool]]) -> list[str]:
+    """Run the workflow's attempt loop over models a and b; return the fake codex calls."""
+    run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
+    start = run_script.index('unavailable_model_re="model')
+    loop = run_script.index("\nattempt=0\n", start)
+    body = run_script[start : run_script.index("\ndone\n", loop) + len("\ndone\n")]
+    repo = _git_checkout(tmp_path)
+    fake = tmp_path / "fake"
+    (fake / "bin").mkdir(parents=True)
+    (fake / "bin" / "codex").write_text(FAKE_CODEX, encoding="utf-8")
+    (fake / "bin" / "codex").chmod(0o755)
+    for run, (out, code, work) in runs.items():
+        (fake / f"{run}.out").write_text(out, encoding="utf-8")
+        (fake / f"{run}.exit").write_text(str(code), encoding="utf-8")
+        if work:
+            (fake / f"{run}.work").write_text("", encoding="utf-8")
+    prelude = """set -euo pipefail
+SESSION_JSONL=codex-session.jsonl
+OUTPUT_FILE=codex-output.md
+SANDBOX=workspace-write
+SANDBOX_STARTUP_FAILURE_RE='^bwrap: '
+REASONING_EFFORT=high
+EXTRA_ARGS=()
+prompt_content=prompt
+codex_models=(model-a model-b)
+model_count=2
+selected_reason=input
+selected_model=""
+CODEX_EXIT=1
+: > "$SESSION_JSONL"
+"""
+    subprocess.run(
+        ["bash", "-c", prelude + body],
+        cwd=repo,
+        env={
+            **os.environ,
+            "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_CODEX_DIR": str(fake),
+            "GITHUB_OUTPUT": str(tmp_path / "github-output"),
+            "RUNNER_TEMP": str(tmp_path),
+            "GIT_CEILING_DIRECTORIES": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return (fake / "calls.log").read_text(encoding="utf-8").splitlines()
+
+
+def test_codex_loop_falls_back_after_a_refusal_with_no_work(tmp_path: Path) -> None:
+    # Control: the loop does reach the next model when the first is refused before any work,
+    # so the refusals below are the guard, not a harness that can never fall back.
+    calls = _run_codex_attempt_loop(
+        tmp_path, {"model-a": (REFUSED_SESSION, 1, False), "model-b": ("", 0, False)}
+    )
+    assert calls == ["model-a no", "model-b no"]
+
+
+def test_codex_loop_keeps_work_seen_before_a_sandbox_retry(tmp_path: Path) -> None:
+    # The sandbox network retry overwrites the attempt's session. Work the first run recorded
+    # (here with only an ignored file written) must still stop the next model after the retry
+    # reports a refusal.
+    calls = _run_codex_attempt_loop(
+        tmp_path,
+        {
+            "model-a": (COMMAND_ITEM + BWRAP_LINE, 0, True),
+            "model-a-network": (REFUSED_SESSION, 1, False),
+            "model-b": ("", 0, False),
+        },
+    )
+    assert calls == ["model-a no", "model-a yes"]
+
+
+def test_codex_loop_falls_back_after_a_sandbox_retry_with_no_work(tmp_path: Path) -> None:
+    calls = _run_codex_attempt_loop(
+        tmp_path,
+        {
+            "model-a": (BWRAP_LINE, 0, False),
+            "model-a-network": (REFUSED_SESSION, 1, False),
+            "model-b": ("", 0, False),
+        },
+    )
+    assert calls == ["model-a no", "model-a yes", "model-b no"]
+
+
 def test_codex_workspace_snapshot_sees_agent_work_but_not_runner_files(tmp_path: Path) -> None:
     repo = _git_checkout(tmp_path)
 
