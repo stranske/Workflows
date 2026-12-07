@@ -73,6 +73,8 @@ def exact_4509_admitted_case(directory, monkeypatch):
         "verification_event": manifest["verification_event"],
         "assessment_identity": manifest["assessment_identity"],
         "recovery_key": sha(encoded(key)),
+        "validator_sha256": "5e8f7a842231f16d8f5ba3ae1a48ed7625afa2feafe774963cdba066196fd0b8",
+        "helper_sha": "d" * 40,
     }
     for name, raw in blobs.items():
         (directory / name).write_bytes(raw)

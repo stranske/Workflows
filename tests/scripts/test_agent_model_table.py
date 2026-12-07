@@ -64,7 +64,7 @@ def test_registry_drift_is_counted(table: dict) -> None:
             },
             "codex-unmapped": {"agent": "codex", "lifecycle": "active"},
         },
-        "subscription_analysis": {"claude": {"model": "claude-haiku-4-5"}},
+        "subscription_analysis": {"claude": {"model": "claude-haiku-5-5"}},
     }
     problems = cmt.check_registry(table, registry)
     assert any("codex-routine.model" in p for p in problems)

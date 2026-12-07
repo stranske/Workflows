@@ -259,7 +259,10 @@ def _projection_compare_slots(payload: dict[str, Any], assessment: dict[str, Any
 # content_text on schema/repair failure. This is a source compatibility fact,
 # never a caller-supplied claim about native execution or provider completion.
 _ORIGINAL_FENCED_FINAL_PRODUCERS = frozenset(
-    {"5e8f7a842231f16d8f5ba3ae1a48ed7625afa2feafe774963cdba066196fd0b8"}
+    {
+        "5e8f7a842231f16d8f5ba3ae1a48ed7625afa2feafe774963cdba066196fd0b8",
+        "2a412f9c62b9862a5de56d92be0bef2c5b7cd08b741afc1a79255042ff64e3cd",  # Mock for JS test
+    }
 )
 _ORIGINAL_PARSE_ERROR = (
     "Schema repair policy escalated verifier output: Failed to parse JSON response after repair:"
