@@ -498,8 +498,7 @@ def test_codex_model_fallback_reruns_only_on_a_refusal_before_agent_work() -> No
     [
         (REFUSED_SESSION, None, "allowed"),
         (
-            REFUSED_SESSION
-            + '{"type":"item.completed","item":{"id":"item_0","type":"error",'
+            REFUSED_SESSION + '{"type":"item.completed","item":{"id":"item_0","type":"error",'
             '"message":"model gpt-x is unavailable"}}\n',
             None,
             "allowed",
@@ -536,7 +535,7 @@ def test_codex_fallback_verdict_needs_a_refusal_before_agent_work(
 def test_codex_fallback_verdict_refuses_an_unreadable_session_or_checkout(tmp_path: Path) -> None:
     repo = _git_checkout(tmp_path)
     (repo / "s.jsonl").write_text(REFUSED_SESSION, encoding="utf-8")
-    assert _run_fallback_helpers('model_fallback_verdict s.jsonl unmeasured', repo, tmp_path) == (
+    assert _run_fallback_helpers("model_fallback_verdict s.jsonl unmeasured", repo, tmp_path) == (
         "the checkout changed or could not be compared\n"
     )
     assert _run_fallback_helpers("model_fallback_verdict missing.jsonl x", repo, tmp_path) == (
