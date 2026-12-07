@@ -545,7 +545,8 @@ def test_codex_fallback_verdict_refuses_an_unreadable_session_or_checkout(tmp_pa
 
 FAKE_CODEX = """#!/usr/bin/env bash
 # Stands in for `codex exec`: logs the model and whether the sandbox network retry is on, then
-# replays the scenario file for that run, writes an ignored file if asked, and exits as told.
+# replays the scenario file for that run, writes an ignored or a tracked file if asked, and
+# exits as told.
 model=""; net=no; prev=""
 for arg in "$@"; do
   [ "$prev" = "--model" ] && model="$arg"
@@ -555,17 +556,21 @@ done
 echo "$model $net" >> "$FAKE_CODEX_DIR/calls.log"
 run="$model"; [ "$net" = yes ] && run="$model-network"
 cat "$FAKE_CODEX_DIR/$run.out" 2>/dev/null || true
-if [ -f "$FAKE_CODEX_DIR/$run.work" ]; then mkdir -p build && echo work > build/out.txt; fi
+if [ -f "$FAKE_CODEX_DIR/$run.ignored" ]; then mkdir -p build && echo work > build/out.txt; fi
+if [ -f "$FAKE_CODEX_DIR/$run.tracked" ]; then echo edit >> a.txt; fi
 exit "$(cat "$FAKE_CODEX_DIR/$run.exit" 2>/dev/null || echo 0)"
 """
 BWRAP_LINE = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n"
-COMMAND_ITEM = (
-    '{"type":"item.started","item":{"id":"item_1","type":"command_execution",'
-    '"command":"mkdir -p build","status":"in_progress"}}\n'
+REASONING_ITEM = (
+    '{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"Run the tests."}}\n'
+)
+FAILED_COMMAND_ITEM = (
+    '{"type":"item.completed","item":{"id":"item_1","type":"command_execution",'
+    '"command":"pytest -q","aggregated_output":"","exit_code":1,"status":"failed"}}\n'
 )
 
 
-def _run_codex_attempt_loop(tmp_path: Path, runs: dict[str, tuple[str, int, bool]]) -> list[str]:
+def _run_codex_attempt_loop(tmp_path: Path, runs: dict[str, tuple[str, int, str]]) -> list[str]:
     """Run the workflow's attempt loop over models a and b; return the fake codex calls."""
     run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
     start = run_script.index('unavailable_model_re="model')
@@ -576,11 +581,11 @@ def _run_codex_attempt_loop(tmp_path: Path, runs: dict[str, tuple[str, int, bool
     (fake / "bin").mkdir(parents=True)
     (fake / "bin" / "codex").write_text(FAKE_CODEX, encoding="utf-8")
     (fake / "bin" / "codex").chmod(0o755)
-    for run, (out, code, work) in runs.items():
+    for run, (out, code, writes) in runs.items():
         (fake / f"{run}.out").write_text(out, encoding="utf-8")
         (fake / f"{run}.exit").write_text(str(code), encoding="utf-8")
-        if work:
-            (fake / f"{run}.work").write_text("", encoding="utf-8")
+        if writes:
+            (fake / f"{run}.{writes}").write_text("", encoding="utf-8")
     prelude = """set -euo pipefail
 SESSION_JSONL=codex-session.jsonl
 OUTPUT_FILE=codex-output.md
@@ -618,21 +623,47 @@ def test_codex_loop_falls_back_after_a_refusal_with_no_work(tmp_path: Path) -> N
     # Control: the loop does reach the next model when the first is refused before any work,
     # so the refusals below are the guard, not a harness that can never fall back.
     calls = _run_codex_attempt_loop(
-        tmp_path, {"model-a": (REFUSED_SESSION, 1, False), "model-b": ("", 0, False)}
+        tmp_path, {"model-a": (REFUSED_SESSION, 1, ""), "model-b": ("", 0, "")}
     )
     assert calls == ["model-a no", "model-b no"]
 
 
-def test_codex_loop_keeps_work_seen_before_a_sandbox_retry(tmp_path: Path) -> None:
-    # The sandbox network retry overwrites the attempt's session. Work the first run recorded
-    # (here with only an ignored file written) must still stop the next model after the retry
-    # reports a refusal.
+def test_codex_loop_retries_a_real_sandbox_startup_failure(tmp_path: Path) -> None:
+    # A real startup failure (#3438): the model reasoned and tried a command that died before
+    # it ran, and codex exited 0. The checkout is unchanged, so the network retry still runs.
     calls = _run_codex_attempt_loop(
         tmp_path,
         {
-            "model-a": (COMMAND_ITEM + BWRAP_LINE, 0, True),
-            "model-a-network": (REFUSED_SESSION, 1, False),
-            "model-b": ("", 0, False),
+            "model-a": (REASONING_ITEM + FAILED_COMMAND_ITEM + BWRAP_LINE, 0, ""),
+            "model-a-network": ("", 0, ""),
+            "model-b": ("", 0, ""),
+        },
+    )
+    assert calls == ["model-a no", "model-a yes"]
+
+
+def test_codex_loop_does_not_retry_the_sandbox_after_a_checkout_change(tmp_path: Path) -> None:
+    # A run that changed the checkout and then reported a sandbox failure is not rerun.
+    calls = _run_codex_attempt_loop(
+        tmp_path,
+        {
+            "model-a": (FAILED_COMMAND_ITEM + BWRAP_LINE, 0, "tracked"),
+            "model-a-network": ("", 0, ""),
+            "model-b": ("", 0, ""),
+        },
+    )
+    assert calls == ["model-a no"]
+
+
+def test_codex_loop_keeps_work_seen_before_a_sandbox_retry(tmp_path: Path) -> None:
+    # The sandbox network retry overwrites the attempt's session. The first run's items show
+    # the model ran, so a refusal reported by the retry must not start the next model.
+    calls = _run_codex_attempt_loop(
+        tmp_path,
+        {
+            "model-a": (REASONING_ITEM + FAILED_COMMAND_ITEM + BWRAP_LINE, 0, ""),
+            "model-a-network": (REFUSED_SESSION, 1, ""),
+            "model-b": ("", 0, ""),
         },
     )
     assert calls == ["model-a no", "model-a yes"]
@@ -642,9 +673,9 @@ def test_codex_loop_falls_back_after_a_sandbox_retry_with_no_work(tmp_path: Path
     calls = _run_codex_attempt_loop(
         tmp_path,
         {
-            "model-a": (BWRAP_LINE, 0, False),
-            "model-a-network": (REFUSED_SESSION, 1, False),
-            "model-b": ("", 0, False),
+            "model-a": (BWRAP_LINE, 0, ""),
+            "model-a-network": (REFUSED_SESSION, 1, ""),
+            "model-b": ("", 0, ""),
         },
     )
     assert calls == ["model-a no", "model-a yes", "model-b no"]

@@ -1505,21 +1505,33 @@ jobs:
             # makes bwrap share the host network namespace instead of unsharing it, so the
             # loopback setup that fails is never attempted. Filesystem confinement — the part
             # that actually matters on an ephemeral runner — is unchanged.
+            #
+            # The retry reruns the prompt, which is safe because under a sandbox that never started every
+            # shell command died before it ran. Work items are no signal here: a real startup failure
+            # always records the commands the agent tried (#3438). What could repeat is an edit made
+            # outside the sandbox, so the retry also needs the checkout as the run found it; a checkout
+            # that changed or could not be compared gets no retry, and the run then fails below.
             if grep -Eq "$SANDBOX_STARTUP_FAILURE_RE" "$attempt_session" 2>/dev/null &&
               [ "${SANDBOX_NETWORK_FALLBACK_USED:-no}" = "no" ] &&
               [ "$SANDBOX" = "workspace-write" ]; then
-              echo "::warning::codex sandbox failed to start (bwrap); retrying with " \
-                "sandbox network access enabled."
-              SANDBOX_NETWORK_FALLBACK_USED="yes"
-              # The retry overwrites this attempt's session. Keep the first run's copy so the model
-              # fallback decision still sees any work it recorded before the bwrap line.
-              cp "$attempt_session" "${attempt_session%.jsonl}-before-sandbox-retry.jsonl"
-              attempt_earlier_sessions+=("${attempt_session%.jsonl}-before-sandbox-retry.jsonl")
-              rm -f "$OUTPUT_FILE"
-              cmd+=(--config "sandbox_workspace_write.network_access=true")
-              CODEX_EXIT=0
-              "${cmd[@]}" "$prompt_content" > "$attempt_session" 2>&1 || CODEX_EXIT=$?
-              cat "$attempt_session" >> "$SESSION_JSONL"
+              if [ "$attempt_workspace" = "unmeasured" ] ||
+                [ "$(workspace_snapshot)" != "$attempt_workspace" ]; then
+                echo "::warning::codex sandbox failed to start (bwrap), but the run changed the " \
+                  "checkout or it could not be compared; not retrying the prompt."
+              else
+                echo "::warning::codex sandbox failed to start (bwrap); retrying with " \
+                  "sandbox network access enabled."
+                SANDBOX_NETWORK_FALLBACK_USED="yes"
+                # The retry overwrites this attempt's session. Keep the first run's copy so the model
+                # fallback decision still sees any work it recorded before the bwrap line.
+                cp "$attempt_session" "${attempt_session%.jsonl}-before-sandbox-retry.jsonl"
+                attempt_earlier_sessions+=("${attempt_session%.jsonl}-before-sandbox-retry.jsonl")
+                rm -f "$OUTPUT_FILE"
+                cmd+=(--config "sandbox_workspace_write.network_access=true")
+                CODEX_EXIT=0
+                "${cmd[@]}" "$prompt_content" > "$attempt_session" 2>&1 || CODEX_EXIT=$?
+                cat "$attempt_session" >> "$SESSION_JSONL"
+              fi
             fi
 
             # Never report a sandbox that never started as a successful run. Reporting success
