@@ -1,0 +1,13 @@
+# Issue 5665: Guard routing-label acceptance evidence
+
+Recorded 2026-12-07 from [issue #5665's acceptance thread](https://github.com/stranske/Workflows/issues/5665#issuecomment-7387177102). The reviewed main revision for this record is `1416f89dd37801ab2aa8d4444720eca37f56c8b8`; [PR #5694](https://github.com/stranske/Workflows/pull/5694) merged as `60d8cb340d16fd8a9b0449b5b09304083128fd6d`. The hosted positive run predates that merge and reports its own workflow revision `2d27c5624c9553852a8d196c2d16f313138a12a1`.
+
+## Hosted positive case
+
+On [PR #5695](https://github.com/stranske/Workflows/pull/5695), a routing-label change at unchanged head `0b106a7223417aba0ff13e4567e56e50578ef958` produced the [Agents Keepalive Loop event run 47160395436](https://github.com/stranske/Workflows/actions/runs/47160395436). The subsequent ordinary [Health 45 Guard run 47160600933](https://github.com/stranske/Workflows/actions/runs/47160600933), specifically its [publication job](https://github.com/stranske/Workflows/actions/runs/47160600933/job/144468606530), recorded that wakeup and published commit status `60582247141`: context `Health 45 Agents Guard / guard`, state `success`, and policy SHA-256 `23cbdc1a22724540970e16fe39fd3c510fe3593ee9c4a0123a51b479d729541b`. The status description and publication log agree on the fingerprint. The source acceptance comment links both runs and identifies the same unchanged head.
+
+## Controls and limits
+
+- The [earlier stale-policy status run](https://github.com/stranske/Workflows/actions/runs/47060789906) and [fresh evaluation](https://github.com/stranske/Workflows/actions/runs/47060949774) concern PR #5667 at head `4a6cb7b7`, not the positive case above. The [issue comment](https://github.com/stranske/Workflows/issues/5665#issuecomment-7372608157) describes the paired label changes and their different outcomes.
+- The issue also cites a [superseded-head control job](https://github.com/stranske/Workflows/actions/runs/47122915745/job/144311407857), which failed before publication, alongside a separate [exact-head evaluator](https://github.com/stranske/Workflows/actions/runs/47122620117/job/144310366000); see the [control comment](https://github.com/stranske/Workflows/issues/5665#issuecomment-7383353834).
+- Local-only tests in [agents-guard.test.js](../../../.github/scripts/__tests__/agents-guard.test.js) cover protected-file removal without a success receipt, superseded heads and mid-flight head drift. Local-only tests in [agents-guard-routing-wakeup.test.js](../../../.github/scripts/__tests__/agents-guard-routing-wakeup.test.js) reject a moved PR association and changed head before publication. These tests are controls, not hosted publication evidence.
