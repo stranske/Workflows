@@ -1387,11 +1387,18 @@ jobs:
           done
           echo "requested-model=$requested_model" >> "$GITHUB_OUTPUT"
 
-          # A model fallback reruns the same prompt in the same checkout, so it is safe only when the
-          # failed attempt left the checkout as it found it: the model was refused before the agent
-          # changed anything. The unavailable-model pattern below also matches text the agent read or
-          # printed, so this snapshot, not the pattern, decides whether a rerun is safe. It covers HEAD
-          # plus every tracked and untracked file git does not ignore, except the runner's own
+          # A model fallback reruns the same prompt in the same checkout, so it may start only on
+          # evidence that the model was refused before the agent did anything. model_fallback_verdict
+          # prints "allowed" only when all three hold, and otherwise the reason it refused:
+          #   1. the attempt's session matches the unavailable-model pattern;
+          #   2. the session holds no agent-work item (session_shows_no_agent_work), so the match came
+          #      from Codex's own error lines, not from text the agent read or printed;
+          #   3. the checkout is as the attempt found it (workspace_snapshot), a backstop for work the
+          #      session does not record.
+          unavailable_model_re="model.*(not supported|not available|unsupported|unavailable)"
+          unavailable_model_re+="|not compatible"
+
+          # HEAD plus every tracked and untracked file git does not ignore, except the runner's own
           # codex-output*/codex-session* files. "unmeasured" is never treated as unchanged.
           workspace_snapshot() {
             local index head tree
@@ -1409,6 +1416,49 @@ jobs:
               printf '%s:%s' "$head" "$tree"
             else
               printf 'unmeasured'
+            fi
+          }
+
+          # Agent work reaches the session as item.* events: reasoning, messages, commands, file
+          # changes, tool calls. A model refused at its first request leaves none of them, only Codex's
+          # own error lines (an "error" item is not work). Succeeds only when the session was read and
+          # shows no work; an unreadable session or a failed check counts as work.
+          session_shows_no_agent_work() {
+            local status=0
+            python3 -I - "$1" <<'PY' || status=$?
+          import json
+          import sys
+
+          try:
+              handle = open(sys.argv[1], encoding="utf-8", errors="replace")
+          except OSError:
+              sys.exit(0)
+          with handle:
+              for line in handle:
+                  try:
+                      event = json.loads(line)
+                  except ValueError:
+                      continue
+                  if not isinstance(event, dict) or not str(event.get("type", "")).startswith("item."):
+                      continue
+                  item = event.get("item") if isinstance(event.get("item"), dict) else {}
+                  if (event.get("item_type") or item.get("type")) != "error":
+                      sys.exit(0)
+          sys.exit(10)
+          PY
+            [ "$status" -eq 10 ]
+          }
+
+          model_fallback_verdict() {
+            local session="$1" before="$2"
+            if ! grep -Eiq "$unavailable_model_re" "$session" 2>/dev/null; then
+              echo "no-refusal"
+            elif ! session_shows_no_agent_work "$session"; then
+              echo "agent work had already started"
+            elif [ "$before" = "unmeasured" ] || [ "$(workspace_snapshot)" != "$before" ]; then
+              echo "the checkout changed or could not be compared"
+            else
+              echo "allowed"
             fi
           }
 
@@ -1477,21 +1527,19 @@ jobs:
               break
             fi
 
-            unavailable_model_re="model.*(not supported|not available|unsupported|unavailable)"
-            unavailable_model_re+="|not compatible"
-            if [ "$attempt" -lt "$model_count" ] &&
-              grep -Eiq "$unavailable_model_re" "$attempt_session"; then
-              if [ "$attempt_workspace" = "unmeasured" ] ||
-                [ "$(workspace_snapshot)" != "$attempt_workspace" ]; then
-                echo "::warning::Codex model '${codex_model}' looked unavailable, but the attempt "\
-                  "changed the checkout or it could not be compared; not rerunning the prompt "\
-                  "on the next model."
-                break
+            if [ "$attempt" -lt "$model_count" ]; then
+              fallback_verdict="$(model_fallback_verdict "$attempt_session" "$attempt_workspace")" ||
+                fallback_verdict="the fallback check failed"
+              if [ "$fallback_verdict" = "allowed" ]; then
+                echo "::warning::Codex model '${codex_model}' was refused before any agent work; "\
+                  "trying the next run model."
+                selected_reason="runtime-fallback-model-unavailable"
+                continue
               fi
-              echo "::warning::Codex model '${codex_model}' was unavailable; "\
-                "trying the next run model."
-              selected_reason="runtime-fallback-model-unavailable"
-              continue
+              if [ "$fallback_verdict" != "no-refusal" ]; then
+                echo "::warning::Codex output for '${codex_model}' mentions an unavailable model, "\
+                  "but ${fallback_verdict}; not rerunning the prompt on the next model."
+              fi
             fi
 
             break

@@ -422,40 +422,31 @@ def test_reusable_codex_run_prefers_latest_sol_high_with_non_codex_fallback() ->
     assert "runtime-fallback-model-unavailable" in run_step["run"]
 
 
-def test_codex_model_fallback_reruns_only_on_an_unchanged_checkout() -> None:
-    # The unavailable-model pattern also matches text the agent read or printed, so a fallback
-    # must not rerun the prompt over work the failed attempt already left in the checkout.
+def _codex_fallback_helpers() -> str:
     run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
-    snapshot_at = run_script.index('attempt_workspace="$(workspace_snapshot)"')
-    assert snapshot_at < run_script.index('"${cmd[@]}" "$prompt_content"')
-    retry = run_script[run_script.index('grep -Eiq "$unavailable_model_re"') :]
-    retry = retry[: retry.index("continue")]
-    assert '"$attempt_workspace" = "unmeasured"' in retry
-    assert '"$(workspace_snapshot)" != "$attempt_workspace"' in retry
-    assert retry.index("break") < retry.index("trying the next run model")
+    start = run_script.index('unavailable_model_re="model')
+    verdict = run_script.index("model_fallback_verdict() {", start)
+    return run_script[start : run_script.index("\n}\n", verdict) + 2]
 
 
-def test_codex_workspace_snapshot_sees_agent_work_but_not_runner_files(tmp_path: Path) -> None:
+def _run_fallback_helpers(command: str, cwd: Path, tmp_path: Path) -> str:
+    result = subprocess.run(
+        ["bash", "-c", "set -euo pipefail\n" + _codex_fallback_helpers() + "\n" + command],
+        cwd=cwd,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GIT_CEILING_DIRECTORIES": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout
+
+
+def _git_checkout(tmp_path: Path) -> Path:
     if shutil.which("git") is None:
         pytest.skip("git is not installed")
-    run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
-    start = run_script.index("workspace_snapshot() {")
-    function = run_script[start : run_script.index("\n}\n", start) + 2]
-    env = {**os.environ, "RUNNER_TEMP": str(tmp_path), "GIT_CEILING_DIRECTORIES": str(tmp_path)}
-
-    def snapshot(cwd: Path) -> str:
-        result = subprocess.run(
-            ["bash", "-c", "set -euo pipefail\n" + function + "\nworkspace_snapshot"],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout
-
     repo = tmp_path / "repo"
     repo.mkdir()
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path)}
 
     def git(*args: str) -> None:
         subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
@@ -463,9 +454,104 @@ def test_codex_workspace_snapshot_sees_agent_work_but_not_runner_files(tmp_path:
     git("init", "-q")
     git("config", "user.email", "runner@example.invalid")
     git("config", "user.name", "runner")
+    (repo / ".gitignore").write_text("build/\n", encoding="utf-8")
     (repo / "a.txt").write_text("a\n", encoding="utf-8")
-    git("add", "a.txt")
+    git("add", ".gitignore", "a.txt")
     git("commit", "-qm", "base")
+    return repo
+
+
+REFUSED_SESSION = (
+    '{"type":"thread.started","thread_id":"t-1"}\n'
+    '{"type":"turn.started"}\n'
+    '{"type":"error","message":"The \'gpt-x\' model is not supported when using Codex '
+    'with a ChatGPT account."}\n'
+    '{"type":"turn.failed","error":{"message":"The \'gpt-x\' model is not supported."}}\n'
+)
+WORK_THEN_MATCHING_TEXT = (
+    '{"type":"thread.started","thread_id":"t-1"}\n'
+    '{"type":"turn.started"}\n'
+    '{"type":"item.started","item":{"id":"item_1","type":"command_execution",'
+    '"command":"mkdir -p build && echo out > build/out.txt","status":"in_progress"}}\n'
+    '{"type":"item.completed","item":{"id":"item_2","type":"agent_message",'
+    '"text":"The model gpt-x is not available in this registry."}}\n'
+    '{"type":"turn.failed","error":{"message":"stream disconnected"}}\n'
+)
+
+
+def test_codex_model_fallback_reruns_only_on_a_refusal_before_agent_work() -> None:
+    # The unavailable-model pattern also matches text the agent read or printed, so the next
+    # model may rerun the prompt only on evidence that the model was refused before any work.
+    run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
+    snapshot_at = run_script.index('attempt_workspace="$(workspace_snapshot)"')
+    assert snapshot_at < run_script.index('"${cmd[@]}" "$prompt_content"')
+    retry = run_script[run_script.index('if [ "$attempt" -lt "$model_count" ]; then') :]
+    retry = retry[: retry.index("\ndone\n")]
+    assert 'model_fallback_verdict "$attempt_session" "$attempt_workspace"' in retry
+    assert retry.count("continue") == 1
+    assert retry.index('[ "$fallback_verdict" = "allowed" ]') < retry.index("continue")
+    assert 'grep -Eiq "$unavailable_model_re" "$attempt_session"' not in run_script
+
+
+@pytest.mark.parametrize(
+    ("session", "agent_file", "verdict"),
+    [
+        (REFUSED_SESSION, None, "allowed"),
+        (
+            REFUSED_SESSION
+            + '{"type":"item.completed","item":{"id":"item_0","type":"error",'
+            '"message":"model gpt-x is unavailable"}}\n',
+            None,
+            "allowed",
+        ),
+        ("ERROR: model gpt-x is not supported\n", None, "allowed"),
+        # The reviewer's case: real work, an ignored file, so the checkout looks unchanged.
+        (WORK_THEN_MATCHING_TEXT, "build/out.txt", "agent work had already started"),
+        (
+            '{"type":"item.completed","item":{"id":"item_1","type":"reasoning","text":"plan"}}\n'
+            + REFUSED_SESSION,
+            None,
+            "agent work had already started",
+        ),
+        (REFUSED_SESSION, "a.txt", "the checkout changed or could not be compared"),
+        ('{"type":"turn.failed","error":{"message":"stream disconnected"}}\n', None, "no-refusal"),
+    ],
+)
+def test_codex_fallback_verdict_needs_a_refusal_before_agent_work(
+    tmp_path: Path, session: str, agent_file: str | None, verdict: str
+) -> None:
+    repo = _git_checkout(tmp_path)
+    before = _run_fallback_helpers("workspace_snapshot", repo, tmp_path)
+    if agent_file is not None:
+        target = repo / agent_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("written by the agent\n", encoding="utf-8")
+    (repo / "codex-session-attempt-1.jsonl").write_text(session, encoding="utf-8")
+    got = _run_fallback_helpers(
+        f'model_fallback_verdict codex-session-attempt-1.jsonl "{before}"', repo, tmp_path
+    )
+    assert got.strip() == verdict
+
+
+def test_codex_fallback_verdict_refuses_an_unreadable_session_or_checkout(tmp_path: Path) -> None:
+    repo = _git_checkout(tmp_path)
+    (repo / "s.jsonl").write_text(REFUSED_SESSION, encoding="utf-8")
+    assert _run_fallback_helpers('model_fallback_verdict s.jsonl unmeasured', repo, tmp_path) == (
+        "the checkout changed or could not be compared\n"
+    )
+    assert _run_fallback_helpers("model_fallback_verdict missing.jsonl x", repo, tmp_path) == (
+        "no-refusal\n"
+    )
+
+
+def test_codex_workspace_snapshot_sees_agent_work_but_not_runner_files(tmp_path: Path) -> None:
+    repo = _git_checkout(tmp_path)
+
+    def snapshot(cwd: Path) -> str:
+        return _run_fallback_helpers("workspace_snapshot", cwd, tmp_path)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
 
     base = snapshot(repo)
     assert base not in ("", "unmeasured")
