@@ -52,9 +52,9 @@ _WEEKLY_METRICS_SETUP_NODE_PIN_RE = re.compile(
 def _weekly_metrics_setup_node_pin(text: str) -> tuple[str, str]:
     anchor = text.index("Setup Node")
     match = _WEEKLY_METRICS_SETUP_NODE_PIN_RE.search(text[anchor : anchor + 400])
-    assert match is not None, (
-        "Weekly metrics must pin the Node runtime setup action to a 40-hex commit SHA with # vN comment"
-    )
+    assert (
+        match is not None
+    ), "Weekly metrics must pin the Node runtime setup action to a 40-hex commit SHA with # vN comment"
     return match.group(1).lower(), match.group(2)
 
 
@@ -682,15 +682,15 @@ def test_weekly_metrics_uploads_selector_report_on_failure():
     ), "Weekly metrics must unzip each artifact inside its unique extraction directory"
     workflow_pin, workflow_major = _weekly_metrics_setup_node_pin(workflow_text)
     template_pin, template_major = _weekly_metrics_setup_node_pin(template_text)
-    assert workflow_pin == template_pin, (
-        "Weekly metrics workflow and consumer template must pin Setup Node to the same commit SHA"
-    )
-    assert workflow_major == template_major, (
-        "Weekly metrics workflow and consumer template must use matching Setup Node major version comments"
-    )
-    assert workflow_major == "7", (
-        "Weekly metrics must pin the Node runtime setup action to the v7 commit SHA"
-    )
+    assert (
+        workflow_pin == template_pin
+    ), "Weekly metrics workflow and consumer template must pin Setup Node to the same commit SHA"
+    assert (
+        workflow_major == template_major
+    ), "Weekly metrics workflow and consumer template must use matching Setup Node major version comments"
+    assert (
+        workflow_major == "7"
+    ), "Weekly metrics must pin the Node runtime setup action to the v7 commit SHA"
     for text in (workflow_text, template_text):
         assert (
             "artifacts/metric-artifacts-selection.json" in text
