@@ -276,6 +276,20 @@
     },
     {
       "model_id": "gpt-6.2-sol",
+      "native_capacity": {
+        "transport": "openai-responses",
+        "api_root": "https://api.openai.com/v1",
+        "count_endpoint": "https://api.openai.com/v1/responses/input_tokens",
+        "input_limit_source": "documented",
+        "max_input_tokens": 922000,
+        "max_context_tokens": 1050000,
+        "max_output_tokens": 128000,
+        "provenance": "openai-exact-model-docs:2026-11-18",
+        "as_of": "2026-11-18",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+        ]
+      },
       "provider": "openai",
       "api": "responses",
       "lifecycle": "current",
@@ -289,7 +303,7 @@
         "output_per_million_tokens": 10.0,
         "as_of": "2026-11-18"
       },
-      "notes": "Registered for the shared coding worker model table. The rates shown are standard short-context API prices."
+      "notes": "Registered for the shared coding worker model table. Limits from the exact model page (2026-11-18): 1,050,000 context, 922,000 input, 128,000 output; $2/$10 per million tokens. The rates shown are standard short-context API prices."
     },
     {
       "model_id": "gpt-6.2-astra",
