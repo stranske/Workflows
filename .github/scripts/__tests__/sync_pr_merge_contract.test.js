@@ -2584,6 +2584,92 @@ workflows:
   });
 });
 
+test('manifest source resolution maps files inside root-owned and template-owned directory entries', () => {
+  const yaml = `
+workflows:
+  - source: .github/workflows/pr-00-gate.yml
+scripts:
+  - source: overrides/pr46-legacy
+    source_tree: template
+    target: .github/workflows
+    is_directory: true
+  - source: scripts/runner_lib/
+    is_directory: true
+actions:
+  - source: .github/actions/
+    source_tree: root
+    is_directory: true
+  - source: .github/actions/agent-run-base/
+    source_tree: root
+    is_directory: true
+  - source: shared/custom-base
+    source_tree: root
+    target: .github/actions/custom-base
+    is_directory: true
+  - source: .github/actions/setup-api-client/
+    is_directory: true
+`;
+  const entries = parseManifestSyncedSourceEntries(yaml);
+
+  // Root-owned directory with trailing slash resolves direct and nested files.
+  assert.deepEqual(resolveManifestSyncedSource('.github/actions/agent-run-base/action.yml', entries), {
+    source: '.github/actions/agent-run-base/',
+    sourceTree: 'root',
+    target: '.github/actions/agent-run-base/',
+    isDirectory: true,
+    sourcePath: '.github/actions/agent-run-base/action.yml',
+  });
+  assert.equal(
+    resolveManifestSyncedSource('.github/actions/agent-run-base/nested/run.sh', entries)?.sourcePath,
+    '.github/actions/agent-run-base/nested/run.sh',
+  );
+  // Longest directory prefix wins over parent directory entry.
+  assert.equal(
+    resolveManifestSyncedSource('.github/actions/agent-run-base/action.yml', entries)?.target,
+    '.github/actions/agent-run-base/',
+  );
+  // Directory without trailing slash but with is_directory: true and remapped target.
+  assert.equal(
+    resolveManifestSyncedSource('.github/actions/custom-base/action.yml', entries)?.sourcePath,
+    'shared/custom-base/action.yml',
+  );
+  // Default root section directory (scripts/runner_lib/).
+  assert.equal(
+    resolveManifestSyncedSource('scripts/runner_lib/core.py', entries)?.sourcePath,
+    'scripts/runner_lib/core.py',
+  );
+  // Template-owned directory entry.
+  assert.equal(
+    resolveManifestSyncedSource('.github/actions/setup-api-client/action.yml', entries)?.sourcePath,
+    'templates/consumer-repo/.github/actions/setup-api-client/action.yml',
+  );
+  // Exact file entry wins over overlapping parent directory entry.
+  assert.equal(
+    resolveManifestSyncedSource('.github/workflows/pr-00-gate.yml', entries)?.sourcePath,
+    'templates/consumer-repo/.github/workflows/pr-00-gate.yml',
+  );
+  // Boundary, directory-itself, and traversal paths must not resolve.
+  assert.equal(resolveManifestSyncedSource('.github/actions/agent-run-base', entries), null);
+  assert.equal(resolveManifestSyncedSource('.github/actions/agent-run-base/', entries), null);
+  assert.equal(resolveManifestSyncedSource('scripts/runner_lib_extra/core.py', entries), null);
+  assert.equal(resolveManifestSyncedSource('.github/actions/agent-run-base/../other/action.yml', entries), null);
+
+  // Verify against the real checked-in sync-manifest.yml.
+  const realManifest = fs.readFileSync(path.join(__dirname, '../../sync-manifest.yml'), 'utf8');
+  const realEntries = parseManifestSyncedSourceEntries(realManifest);
+  assert.deepEqual(resolveManifestSyncedSource('.github/actions/agent-run-base/action.yml', realEntries), {
+    source: '.github/actions/agent-run-base/',
+    sourceTree: 'root',
+    target: '.github/actions/agent-run-base/',
+    isDirectory: true,
+    sourcePath: '.github/actions/agent-run-base/action.yml',
+  });
+  assert.equal(
+    resolveManifestSyncedSource('.github/actions/agent-run-base-extra/action.yml', realEntries),
+    null,
+  );
+});
+
 test('selectActiveSyncPr honors target hash instead of newest PR', () => {
   const selection = selectActiveSyncPr(
     [

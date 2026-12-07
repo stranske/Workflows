@@ -23,6 +23,7 @@ REFERENCE_PACK_RUNNER_USES = "./.workflows-lib/.github/actions/agent-reference-p
 REFERENCE_PACK_FIXTURES = Path("tests/workflows/fixtures/reference_packs")
 MIN_CODEX_CLI_BY_RUN_MODEL = {
     "gpt-6.1-sol": (0, 160, 0),
+    "gpt-6.1-terra": (0, 160, 0),
     "gpt-6.2-sol": (0, 169, 0),
     # gpt-6.1-terra and gpt-6.2-astra: the CLI the hosted runner pins (0.169.0), the floor recorded
     # for gpt-6.2-sol from the same 2026-11-18 table release; not a measured lower bound.

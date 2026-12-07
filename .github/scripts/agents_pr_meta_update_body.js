@@ -1056,6 +1056,10 @@ function isCampaignIssue(issue = {}) {
   return labels.has('campaign:sync-dependabot') || labels.has('campaign:active');
 }
 
+function isGoalDriftIssue(issue = {}) {
+  return issueLabelNames(issue).includes('goal-drift');
+}
+
 function buildSourceContextRepairCommentBody(prNumber) {
   return [
     '<!-- missing-issue-warning -->',
@@ -1235,6 +1239,8 @@ function buildPreamble(sections) {
       lines.push(`Related to #${sections.issueNumber}`, '');
     } else if (isCampaignIssue(sections.sourceIssue)) {
       lines.push(`Related to campaign issue #${sections.issueNumber}`, '');
+    } else if (isGoalDriftIssue(sections.sourceIssue)) {
+      lines.push(`Refs #${sections.issueNumber}`, '');
     } else {
       lines.push(`Closes #${sections.issueNumber}`, '');
     }
@@ -1873,6 +1879,7 @@ module.exports = {
   resolveNonIssueWorkflowSourceContextForBodySync,
   resolveSourceContextRepairComment,
   isCampaignIssue,
+  isGoalDriftIssue,
   buildStatusBlock,
   withRetries,
   RateLimitError,

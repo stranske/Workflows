@@ -186,7 +186,9 @@ permissions:
 # reads the bound delivery and posts one thread reply (plus a best-effort review
 # request). In the shared group a queued request was silently replaced by the next
 # Maint 82 dispatch (2026-11-06: three of five requests cancelled before any job ran),
-# so it serializes only with other reassessment requests (its job-level group).
+# so it keeps its own workflow-level dispatch group (`queue: max`) while sharing
+# the `maint71-review-reassessment-*` job-level writer boundary with `merge_sync_prs`
+# so automatic and dispatched reassessment writes never overlap.
 concurrency:
   group: ${{ inputs.agents_guard_recovery_json == '' && github.event.action == 'maint71-review-reassessment' && format('maint71-review-reassessment-dispatch-{0}', github.repository) || format('consumer-sync-stable-pr-writers-{0}', github.repository) }}
   cancel-in-progress: false
@@ -248,6 +250,12 @@ jobs:
   merge_sync_prs:
     if: ${{ github.event.action != 'maint71-review-reassessment' && inputs.agents_guard_recovery_json == '' }}
     runs-on: ubuntu-latest
+    # Share the reassessment writer boundary with review_reassessment so automatic
+    # outdated-reassessment writes during merge passes never race manual dispatches.
+    concurrency:
+      group: maint71-review-reassessment-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
     env:
       MAINT68_RECEIPT_CACHE: ${{ github.ref == 'refs/heads/main' && '.cache/maint68-scoped-receipts' || '' }}
     permissions:
@@ -989,6 +997,7 @@ jobs:
     concurrency:
       group: maint71-review-reassessment-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       issues: write
