@@ -723,22 +723,6 @@
         "catalog-discovery-2026-09-30"
       ],
       "rationale": "Owner decision 2026-10-31, renewed on the verifier corpus trials: paired with gpt-6.1-sol it passed 1 of 7 known defects and 11 of 11 good cases in all four runs, the same as claude-opus-5-5 (three runs) at half the price ($2/$10 vs $4/$20 per million tokens). The one missed defect is missed by every judge, so no model change fixes it. Trial evidence on recorded inputs (16 of 18 cases from Workflows), not production use; the revert is the selection_history entry."
-    },
-    {
-      "profile": "verifier-balanced",
-      "provider": "openai",
-      "model_id": "gpt-6.1-sol",
-      "status": "provisional",
-      "decided_at": "2026-10-30",
-      "review_by": "2026-11-29",
-      "evidence_ids": [
-        "verifier-corpus-trial-2026-10-30",
-        "model-docs-2026-10-30"
-      ],
-      "rationale": "Owner decision 2026-10-30 from the verifier corpus trials: on the same 18 recorded production inputs gpt-6.1-sol covered more of each PR's tasks and criteria than gpt-6.1-terra in all three runs (0.63-0.80 vs 0.54) with no inaccurate evaluation, while gpt-6.1-terra stayed the thinnest reviewer even at reasoning effort high. Trial evidence on recorded inputs (16 of 18 cases from Workflows), not production use.",
-      "superseded_at": "2026-12-07",
-      "superseded_by": "gpt-6.2-sol",
-      "supersede_reason": "Owner decision 2026-12-07: advance to gpt-6.2-sol as the next catalog version in the Sol line. Registered as verifier corpus candidate and trialled on demand for stranske/Workflows#5777; not a full corpus-proven promotion."
     }
   ],
   "selection_history": [
