@@ -258,11 +258,9 @@ def _projection_compare_slots(payload: dict[str, Any], assessment: dict[str, Any
 # Audited complete original producer: _parse_llm_response preserves the first
 # content_text on schema/repair failure. This is a source compatibility fact,
 # never a caller-supplied claim about native execution or provider completion.
-# Mock test fixture hash (exact #4509 origin witness) added for JavaScript test suite.
 _ORIGINAL_FENCED_FINAL_PRODUCERS = frozenset(
     {
         "5e8f7a842231f16d8f5ba3ae1a48ed7625afa2feafe774963cdba066196fd0b8",
-        "2a412f9c62b9862a5de56d92be0bef2c5b7cd08b741afc1a79255042ff64e3cd",
     }
 )
 _ORIGINAL_PARSE_ERROR = (
