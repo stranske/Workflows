@@ -70,7 +70,8 @@ def test_registry_drift_is_counted(table: dict) -> None:
     assert any("codex-routine.model" in p for p in problems)
     assert any("codex-routine.fallback_model" in p for p in problems)
     assert any("codex-unmapped" in p for p in problems)
-    assert len(problems) == 3
+    assert any("subscription_analysis.claude.model" in p for p in problems)
+    assert len(problems) == 4
 
 
 @pytest.mark.parametrize(
