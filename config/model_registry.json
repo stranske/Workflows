@@ -701,7 +701,7 @@
     {
       "profile": "verifier-balanced",
       "provider": "openai",
-      "model_id": "gpt-6.2-sol",
+      "model_id": "gpt-6.1-sol",
       "status": "provisional",
       "decided_at": "2026-10-30",
       "review_by": "2026-11-29",
@@ -709,7 +709,7 @@
         "verifier-corpus-trial-2026-10-30",
         "model-docs-2026-10-30"
       ],
-      "rationale": "Owner decision 2026-10-30 from the verifier corpus trials: on the same 18 recorded production inputs gpt-6.2-sol covered more of each PR's tasks and criteria than gpt-6.1-terra in all three runs (0.63-0.80 vs 0.54) with no inaccurate evaluation, while gpt-6.1-terra stayed the thinnest reviewer even at reasoning effort high. Trial evidence on recorded inputs (16 of 18 cases from Workflows), not production use; the revert is the selection_history entry below."
+      "rationale": "Owner decision 2026-10-30 from the verifier corpus trials: on the same 18 recorded production inputs gpt-6.1-sol covered more of each PR's tasks and criteria than gpt-6.1-terra in all three runs (0.63-0.80 vs 0.54) with no inaccurate evaluation, while gpt-6.1-terra stayed the thinnest reviewer even at reasoning effort high. Trial evidence on recorded inputs (16 of 18 cases from Workflows), not production use; the revert is the selection_history entry below."
     },
     {
       "profile": "verifier-balanced",
