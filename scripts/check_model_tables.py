@@ -119,13 +119,20 @@ def check_registry(table: dict[str, Any], registry: dict[str, Any]) -> list[str]
             continue
         want = amt.resolve(table, "codex", "hosted", work_kind=kind)
         # A profile names its tier's fallback even when it equals the profile's model;
-        # the runner drops a duplicate candidate, so that is agreement, not drift.
+        # the runner drops a duplicate candidate, so that is agreement, not drift. The
+        # expected fallback follows resolve()'s precedence (hosted surface, then tier, then
+        # provider) but keeps the raw candidate, which resolve() blanks when it equals the model.
         codex = table["providers"]["codex"]
         tier = table["work_kinds"][kind]["tier"]
+        expected_fallback = (
+            (codex.get("surface_fallbacks") or {}).get("hosted")
+            or (codex.get("tier_fallbacks") or {}).get(tier)
+            or codex["fallback"]
+        )
         for field, expected in (
             ("model", want["model"]),
             ("reasoning_effort", want["reasoning_effort"]),
-            ("fallback_model", codex.get("tier_fallbacks", {}).get(tier) or codex["fallback"]),
+            ("fallback_model", expected_fallback),
         ):
             if str(profile.get(field) or "") != expected:
                 problems.append(

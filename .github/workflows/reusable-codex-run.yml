@@ -1386,11 +1386,38 @@ jobs:
             esac
           done
           echo "requested-model=$requested_model" >> "$GITHUB_OUTPUT"
+
+          # A model fallback reruns the same prompt in the same checkout, so it is safe only when the
+          # failed attempt left the checkout as it found it: the model was refused before the agent
+          # changed anything. The unavailable-model pattern below also matches text the agent read or
+          # printed, so this snapshot, not the pattern, decides whether a rerun is safe. It covers HEAD
+          # plus every tracked and untracked file git does not ignore, except the runner's own
+          # codex-output*/codex-session* files. "unmeasured" is never treated as unchanged.
+          workspace_snapshot() {
+            local index head tree
+            index="${RUNNER_TEMP:-/tmp}/codex-attempt-index"
+            rm -f "$index"
+            cp "$(git rev-parse --git-path index 2>/dev/null)" "$index" 2>/dev/null || true
+            head="$(git rev-parse HEAD 2>/dev/null)" || head=""
+            tree="$(
+              GIT_INDEX_FILE="$index" git add -A -- . ':(exclude)codex-output*' \
+                ':(exclude)codex-session*' >/dev/null 2>&1 &&
+                GIT_INDEX_FILE="$index" git write-tree 2>/dev/null
+            )" || tree=""
+            rm -f "$index"
+            if [ -n "$head" ] && [ -n "$tree" ]; then
+              printf '%s:%s' "$head" "$tree"
+            else
+              printf 'unmeasured'
+            fi
+          }
+
           attempt=0
           for codex_model in "${codex_models[@]}"; do
             attempt=$((attempt + 1))
             attempt_session="${SESSION_JSONL%.jsonl}-attempt-${attempt}.jsonl"
             rm -f "$OUTPUT_FILE" "$attempt_session"
+            attempt_workspace="$(workspace_snapshot)"
             echo "Running Codex with model '${codex_model}' (${attempt}/${model_count})..."
             cmd=(
               codex exec
@@ -1454,6 +1481,13 @@ jobs:
             unavailable_model_re+="|not compatible"
             if [ "$attempt" -lt "$model_count" ] &&
               grep -Eiq "$unavailable_model_re" "$attempt_session"; then
+              if [ "$attempt_workspace" = "unmeasured" ] ||
+                [ "$(workspace_snapshot)" != "$attempt_workspace" ]; then
+                echo "::warning::Codex model '${codex_model}' looked unavailable, but the attempt "\
+                  "changed the checkout or it could not be compared; not rerunning the prompt "\
+                  "on the next model."
+                break
+              fi
               echo "::warning::Codex model '${codex_model}' was unavailable; "\
                 "trying the next run model."
               selected_reason="runtime-fallback-model-unavailable"

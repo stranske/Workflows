@@ -422,6 +422,70 @@ def test_reusable_codex_run_prefers_latest_sol_high_with_non_codex_fallback() ->
     assert "runtime-fallback-model-unavailable" in run_step["run"]
 
 
+def test_codex_model_fallback_reruns_only_on_an_unchanged_checkout() -> None:
+    # The unavailable-model pattern also matches text the agent read or printed, so a fallback
+    # must not rerun the prompt over work the failed attempt already left in the checkout.
+    run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
+    snapshot_at = run_script.index('attempt_workspace="$(workspace_snapshot)"')
+    assert snapshot_at < run_script.index('"${cmd[@]}" "$prompt_content"')
+    retry = run_script[run_script.index('grep -Eiq "$unavailable_model_re"') :]
+    retry = retry[: retry.index("continue")]
+    assert '"$attempt_workspace" = "unmeasured"' in retry
+    assert '"$(workspace_snapshot)" != "$attempt_workspace"' in retry
+    assert retry.index("break") < retry.index("trying the next run model")
+
+
+def test_codex_workspace_snapshot_sees_agent_work_but_not_runner_files(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    run_script = _find_step_by_name(_load_workflow(REUSABLE_CODEX_RUN), "Run Codex")["run"]
+    start = run_script.index("workspace_snapshot() {")
+    function = run_script[start : run_script.index("\n}\n", start) + 2]
+    env = {**os.environ, "RUNNER_TEMP": str(tmp_path), "GIT_CEILING_DIRECTORIES": str(tmp_path)}
+
+    def snapshot(cwd: Path) -> str:
+        result = subprocess.run(
+            ["bash", "-c", "set -euo pipefail\n" + function + "\nworkspace_snapshot"],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "runner@example.invalid")
+    git("config", "user.name", "runner")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    git("add", "a.txt")
+    git("commit", "-qm", "base")
+
+    base = snapshot(repo)
+    assert base not in ("", "unmeasured")
+    (repo / "codex-output.md").write_text("reply", encoding="utf-8")
+    (repo / "codex-session-attempt-1.jsonl").write_text("{}\n", encoding="utf-8")
+    assert snapshot(repo) == base
+    (repo / "a.txt").write_text("edited\n", encoding="utf-8")
+    assert snapshot(repo) != base
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    assert snapshot(repo) == base
+    (repo / "new.py").write_text("x = 1\n", encoding="utf-8")
+    assert snapshot(repo) != base
+    (repo / "new.py").unlink()
+    git("commit", "--allow-empty", "-qm", "agent commit")
+    assert snapshot(repo) != base
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert snapshot(plain) == "unmeasured"
+
+
 @pytest.mark.parametrize(
     ("requested_effort", "expected_effort"),
     [("", "high"), ("xhigh", "xhigh"), ("max", "max")],

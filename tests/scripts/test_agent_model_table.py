@@ -115,6 +115,50 @@ def test_tier_fallback_overrides_the_provider_fallback(table: dict) -> None:
     assert any("tier_fallbacks.nonsense" in p for p in cmt.check_table(edited))
 
 
+def test_registry_fallback_follows_the_resolver_precedence(table: dict) -> None:
+    # resolve() puts a hosted surface fallback ahead of the tier fallback, so the registry
+    # check must expect the same candidate or the check and the runner disagree.
+    surfaced = copy.deepcopy(table)
+    surfaced["providers"]["codex"]["surface_fallbacks"] = {"hosted": "gpt-6-luna"}
+    want = amt.resolve(surfaced, "codex", "hosted", work_kind="routine")
+
+    def registry(fallback: str) -> dict:
+        return {
+            "execution_profiles": {
+                "codex-routine": {
+                    "agent": "codex",
+                    "lifecycle": "active",
+                    "model": want["model"],
+                    "reasoning_effort": want["reasoning_effort"],
+                    "fallback_model": fallback,
+                }
+            },
+            "subscription_analysis": {
+                "claude": {"model": surfaced["providers"]["claude"]["models"]["cheap"]}
+            },
+        }
+
+    assert want["fallback_model"] == "gpt-6-luna"
+    assert cmt.check_registry(surfaced, registry("gpt-6-luna")) == []
+    stale = cmt.check_registry(surfaced, registry("gpt-6.2-sol"))
+    assert [p for p in stale if "codex-routine.fallback_model" in p] == stale
+    assert len(stale) == 1
+
+
+def test_mid_tier_falls_back_to_its_own_model_and_others_to_the_provider(table: dict) -> None:
+    codex = table["providers"]["codex"]
+    # The mid tier's model is the provider fallback, so without tier_fallbacks it would
+    # resolve no fallback at all (resolve() blanks a fallback equal to the model).
+    assert codex["models"]["mid"] == codex["fallback"]
+    routine = amt.resolve(table, "codex", "hosted", execution_profile="codex-routine")
+    assert routine["tier"] == "mid"
+    assert routine["fallback_model"] == codex["tier_fallbacks"]["mid"]
+    assert routine["fallback_model"] not in ("", routine["model"])
+    implement = amt.resolve(table, "codex", "hosted", work_kind="implement")
+    assert implement["tier"] != "mid"
+    assert implement["fallback_model"] == codex["fallback"]
+
+
 @pytest.mark.parametrize(
     ("kwargs", "kind", "source"),
     [
