@@ -127,7 +127,9 @@ jiter==0.16.0
 jsonpatch==1.33
     # via langchain-core
 jsonpointer==3.1.1
-    # via jsonpatch
+    # via
+    #   jsonpatch
+    #   langchain-core
 jsonschema==4.26.0
     # via workflows (pyproject.toml)
 jsonschema-specifications==2025.9.1
@@ -136,7 +138,7 @@ langchain==1.5.2
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-anthropic==1.7.13
+langchain-anthropic==1.8.0
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -146,7 +148,7 @@ langchain-community==0.4.2
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-core==1.8.5
+langchain-core==1.9.0
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -160,7 +162,7 @@ langchain-core==1.8.5
     #   langgraph-checkpoint
     #   langgraph-prebuilt
     #   langgraph-sdk
-langchain-openai==1.8.5
+langchain-openai==1.8.6
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -227,7 +229,7 @@ packaging==26.2
     #   langchain-core
     #   langsmith
     #   pytest
-pandas==3.1.1
+pandas==3.1.2
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)

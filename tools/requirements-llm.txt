@@ -9,8 +9,8 @@
 #   release resolve a mutually compatible core version.
 langchain==1.5.2
 langchain-community==0.4.2
-langchain-openai==1.8.5
-langchain-anthropic==1.7.13
+langchain-openai==1.8.6
+langchain-anthropic==1.8.0
 faiss-cpu==1.16.0
 pydantic==2.14.4
 requests==2.34.2
