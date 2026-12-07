@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.31](https://github.com/stranske/Workflows/compare/v1.52.30...v1.52.31) (2026-12-07)
+
+
+### Bug Fixes
+
+* **tests:** weekly metrics Setup Node SHA pin survives dep bumps ([#5792](https://github.com/stranske/Workflows/issues/5792)) ([e8a8178](https://github.com/stranske/Workflows/commit/e8a81786289ad060c6cf06a2307f85b38a77f106))
+
 ## [1.52.30](https://github.com/stranske/Workflows/compare/v1.52.29...v1.52.30) (2026-12-07)
 
 
