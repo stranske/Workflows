@@ -184,7 +184,27 @@ test('threshold detection covers normal, moderate, high, alert, and critical cla
 
   const outputPath = tempOutputFile();
   assert.equal(runAlertCheckStep({ summaryJson: JSON.stringify(highSummary), outputPath }), 'true');
-  assert.equal(fs.readFileSync(outputPath, 'utf8').trim(), 'alert_needed=true');
+  assert.equal(fs.readFileSync(outputPath, 'utf8').trim(), 'alert_needed=true\nusage_measured=true');
+});
+
+test('a run under the threshold is measured, but an empty summary never reads as a recovery', () => {
+  const { usageMeasured } = require('../api_rate_diagnostic/detect_thresholds.js');
+  const lowSummary = structuredClone(summaryFixture);
+  assert.equal(hasHighUsageAlert(lowSummary), false);
+  assert.equal(usageMeasured(lowSummary), true);
+  const lowPath = tempOutputFile();
+  assert.equal(runAlertCheckStep({ summaryJson: JSON.stringify(lowSummary), outputPath: lowPath }), 'false');
+  assert.equal(fs.readFileSync(lowPath, 'utf8').trim(), 'alert_needed=false\nusage_measured=true');
+
+  // A failed collection: no token reported a figure. It must not close the alert.
+  assert.equal(usageMeasured({ tokens: {} }), false);
+  assert.equal(usageMeasured('not json'), false);
+  // A token that was exported but returned no figures, and figures from a token that was never set.
+  assert.equal(usageMeasured({ tokens: { github_token: { source: 'GITHUB_TOKEN', core: {}, graphql: {} } } }), false);
+  assert.equal(usageMeasured({ tokens: { owner_pr_pat: { core: { pct: '12.0' } } } }), false);
+  const emptyPath = tempOutputFile();
+  assert.equal(runAlertCheckStep({ summaryJson: '{"tokens":{}}', outputPath: emptyPath }), 'false');
+  assert.equal(fs.readFileSync(emptyPath, 'utf8').trim(), 'alert_needed=false\nusage_measured=false');
 });
 
 test('current and historical reports preserve fixture-backed markdown sections', () => {
@@ -396,4 +416,68 @@ test('one failure followed by a success files nothing', async () => {
   const result = await createOrUpdateRepeatedFailureIssue(harness);
   assert.equal(result.action, 'skipped');
   assert.equal(harness.calls.created.length, 0);
+});
+
+function recoveryHarness(openIssues) {
+  const calls = { listed: [], comments: [], updates: [] };
+  const client = {
+    rest: {
+      issues: {
+        listForRepo: async (params) => {
+          calls.listed.push(params);
+          return { data: openIssues };
+        },
+        createComment: async (params) => {
+          calls.comments.push(params);
+          return { data: {} };
+        },
+        update: async (params) => {
+          calls.updates.push(params);
+          return { data: {} };
+        },
+      },
+    },
+  };
+  const env = {
+    GITHUB_REPOSITORY: 'stranske/Workflows',
+    GITHUB_RUN_ID: '999',
+    GITHUB_SERVER_URL: 'https://github.com',
+    GH_TOKEN: 'x',
+  };
+  const createTokenAwareRetry = async () => ({ withRetry: (fn) => fn(client) });
+  class Octokit {}
+  return { calls, env, createTokenAwareRetry, Octokit };
+}
+
+test('a recovered run closes the open high-usage alert and leaves the repeated-failure issue open', async () => {
+  const { closeRecoveredHighUsageIssue, HIGH_USAGE_TITLE } = require('../api_rate_diagnostic/issue_alerts.js');
+  const harness = recoveryHarness([
+    { number: 5569, title: HIGH_USAGE_TITLE, labels: [{ name: 'automated' }, { name: 'api-rate-limit' }] },
+    {
+      number: 5600,
+      title: '🚨 Health 75 API Rate Diagnostic failed twice',
+      labels: [{ name: 'workflow-failure' }, { name: 'automated' }, { name: 'api-rate-limit' }],
+    },
+  ]);
+  const result = await closeRecoveredHighUsageIssue(harness);
+  assert.deepEqual(result, { action: 'closed', issues: [5569] });
+  assert.equal(harness.calls.listed[0].labels, 'api-rate-limit');
+  assert.equal(harness.calls.listed[0].state, 'open');
+  assert.deepEqual(
+    harness.calls.updates.map(({ issue_number, state, state_reason }) => ({ issue_number, state, state_reason })),
+    [{ issue_number: 5569, state: 'closed', state_reason: 'completed' }],
+  );
+  assert.equal(harness.calls.comments.length, 1);
+  assert.equal(harness.calls.comments[0].issue_number, 5569);
+  assert.match(harness.calls.comments[0].body, /Recovered/);
+  assert.match(harness.calls.comments[0].body, /actions\/runs\/999/);
+});
+
+test('with no open high-usage alert a recovered run changes nothing', async () => {
+  const { closeRecoveredHighUsageIssue } = require('../api_rate_diagnostic/issue_alerts.js');
+  const harness = recoveryHarness([]);
+  const result = await closeRecoveredHighUsageIssue(harness);
+  assert.deepEqual(result, { action: 'none' });
+  assert.equal(harness.calls.updates.length, 0);
+  assert.equal(harness.calls.comments.length, 0);
 });

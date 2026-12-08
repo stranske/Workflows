@@ -426,6 +426,16 @@ jobs:
           set -euo pipefail
           node -e "require('./.github/scripts/api_rate_diagnostic/issue_alerts.js').createOrUpdateHighUsageIssue().catch((error) => { console.error(error); process.exit(1); })"
 
+      # The alert this job opens is closed by this job once a measured run is back under the threshold. An
+      # unmeasured run (collection failed, every figure missing) never closes it.
+      - name: Close the high-usage alert once usage is back under the threshold
+        if: steps.check.outputs.alert_needed == 'false' && steps.check.outputs.usage_measured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node -e "require('./.github/scripts/api_rate_diagnostic/issue_alerts.js').closeRecoveredHighUsageIssue().catch((error) => { console.error(error); process.exit(1); })"
+
   alert-on-repeat-failure:
     name: Alert on Repeated Failure
     runs-on: ubuntu-latest

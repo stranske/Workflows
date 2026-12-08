@@ -106,6 +106,21 @@ function hasHighUsageAlert(summaryInput) {
   });
 }
 
+// True when at least one alert token reported a utilisation figure. Only a measured run may close the
+// high-usage alert: a summary that failed to collect reads as 0% and must not look like a recovery.
+function usageMeasured(summaryInput) {
+  const summary = parseSummary(summaryInput);
+  return ALERT_TOKEN_PATHS.some(([tokenKey]) => {
+    const token = getToken(summary, tokenKey);
+    if (!token.source) {
+      return false;
+    }
+    return [token.core?.pct, token.graphql?.pct].some(
+      (value) => value !== undefined && value !== null && /[0-9]/.test(String(value)),
+    );
+  });
+}
+
 function criticalCoreWarnings(summaryInput) {
   const summary = parseSummary(summaryInput);
   return CURRENT_TOKEN_PATHS.flatMap(([tokenKey]) => {
@@ -132,6 +147,7 @@ function runAlertCheckStep({
 } = {}) {
   const alertNeeded = hasHighUsageAlert(summaryJson) ? 'true' : 'false';
   appendOutput('alert_needed', alertNeeded, outputPath);
+  appendOutput('usage_measured', usageMeasured(summaryJson) ? 'true' : 'false', outputPath);
   return alertNeeded;
 }
 
@@ -148,6 +164,7 @@ module.exports = {
   criticalCoreWarnings,
   currentUtilizationWarnings,
   hasHighUsageAlert,
+  usageMeasured,
   parsePct,
   pctText,
   parseSummary,
