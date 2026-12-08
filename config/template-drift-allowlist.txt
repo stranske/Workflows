@@ -156,11 +156,11 @@ fingerprint_refreshed = 2026-11-29
 [pair.21]
 main = .github/workflows/pr-46-dependency-repair-contract.yml
 template = templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml
-main_sha256 = d2086580caafe3b83452bf282a280486fda39a1f3bd8741f92dee579c5ceaa38
-template_sha256 = 1d30b05d44fa9ef2e38074e881e2ba5a34955d69c49af5d30acb43db56d5be8e
-divergence = Reviewed 2026-12-03 (#5670). Workflows resolves the contract in its defining repository. The LMS pilot template pins both its trusted resolver checkout and reusable contract to the same reviewed Workflows revision. Other managed receivers retain the legacy wrapper during the pilot.
+main_sha256 = 14102ee5f1a316c2963ae36aa16c5f29144053568a4d69a15b6a90958baf3f05
+template_sha256 = 659855fb0169639e82f2ad6cf3fc94d682d4f15fe34144dfe3256f590c8348e6
+divergence = Resolver token 2026-12-08: both surfaces give the resolve job actions: read and read Gate run, attempt and workflow metadata through the authenticated client instead of unauthenticated fetch, applied identically; fingerprints refreshed only, existing divergence unchanged and not re-reviewed. Prior: Reviewed 2026-12-03 (#5670). Workflows resolves the contract in its defining repository. The LMS pilot template pins both its trusted resolver checkout and reusable contract to the same reviewed Workflows revision. Other managed receivers retain the legacy wrapper during the pilot.
 divergence_reviewed = 2026-12-03
-fingerprint_refreshed = 2026-12-03
+fingerprint_refreshed = 2026-12-08
 
 [pair.22]
 main = .github/workflows/agents-guard-fork-status.yml
