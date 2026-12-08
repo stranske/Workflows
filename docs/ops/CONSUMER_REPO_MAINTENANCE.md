@@ -2479,7 +2479,12 @@ and with the fix's code reverted, reading per-test JUnit results from both. The
 fixed run must pass cleanly; the reverted run must exit 1 with no collection or
 setup errors, and a test that passed with the fix must fail without it. The
 named test files are restored from the fixed tree after the revert, so a fix
-that adds its own test still runs it. The runner prepares both trees with
+that adds its own test still runs it. When later commits edited the fix's files
+and `git revert` conflicts, the runner instead puts every file the fix changed,
+except the named tests, back to its content at the fix's parent
+(`without_fix.method: restore-fix-parent`). Python trees install the first
+`test`, `tests` or `dev` extra their `pyproject.toml` declares (`-e ".[dev]"`
+for Workflows, as its own CI does). The runner prepares both trees with
 trusted git before any code under test runs; each tree is installed and tested
 by its own unprivileged user, whose processes are killed before its report is
 read, so neither run can reach the other, the trees' preparation or the
@@ -2491,7 +2496,10 @@ on the durable issue and dispatched to Maint 71 with the resolution proof.
 Maint 71 still performs every check above and remains the only resolver.
 A FAIL, a broken negative control, unverifiable fix provenance or a rejected
 proof becomes one `maint71-finding-assessment-attempt:v1` hand-off comment for
-that finding and head; a new head gets a new assessment. A published
+that finding and head; a new head gets a new assessment. Each attempt records
+the `harness` version (`ASSESSMENT_HARNESS` in `maint71_finding_assessment.js`);
+only an attempt by the current harness ends retries, so a harness repair
+assesses each handed-off finding once more. A published
 verification is re-dispatched while Maint 71 is busy and handed off after two
 Maint 71 runs evaluated its proof and left the thread open. Each dispatch
 leaves a `maint90-maint71-dispatch:v1` receipt naming its run. Maint 71 writes

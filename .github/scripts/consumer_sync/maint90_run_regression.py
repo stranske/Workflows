@@ -3,7 +3,9 @@
 
 The supervisor (this process) prepares two trees with trusted git before any
 code under test runs: the fixed tree, and a reverted tree where the fix's code is
-reverted and the named test files are restored from the fixed tree. The
+reverted and the named test files are restored from the fixed tree. When later
+commits make `git revert` conflict, the files the fix changed are put back to
+their content at the fix's parent instead (`method: restore-fix-parent`). The
 verifier's test command then runs in each tree with per-test JUnit results:
 
 * fixed tree: exit 0, at least one test passed, none failed or errored;
@@ -33,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 from defusedxml import ElementTree as DefusedET
@@ -105,6 +108,25 @@ def sandboxed(argv: list[str], cwd: Path, tree: str, timeout: int = TIMEOUT_SECO
     return _exec(argv, cwd, env, timeout)
 
 
+TEST_EXTRAS = ("test", "tests", "dev")
+
+
+def editable_target(repo: Path) -> str:
+    """`.[extra]` for the first test extra pyproject declares, else `.`.
+
+    Test-only imports often live only in an extra: Workflows keeps jsonschema in
+    `dev`, which its own CI installs with `-e ".[dev]"`. Installing `-e .` alone
+    made the named test fail at collection on the fixed tree (PAEM#2569, Dec 2026).
+    """
+    try:
+        project = tomllib.loads((repo / "pyproject.toml").read_text()).get("project", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return "."
+    extras = project.get("optional-dependencies") or {}
+    found = next((name for name in TEST_EXTRAS if isinstance(extras.get(name), list)), "")
+    return f".[{found}]" if found else "."
+
+
 def install_dependencies(command: str, repo: Path, tree: str) -> list[dict]:
     """Best effort; a failed install shows up as a failing with-fix run."""
     steps: list[list[str]] = []
@@ -121,7 +143,7 @@ def install_dependencies(command: str, repo: Path, tree: str) -> list[dict]:
                 steps.append([python, "-m", "pip", "install", "--quiet", "-r", name])
                 break
         if (repo / "pyproject.toml").is_file():
-            steps.append([python, "-m", "pip", "install", "--quiet", "-e", "."])
+            steps.append([python, "-m", "pip", "install", "--quiet", "-e", editable_target(repo)])
     elif (repo / "package-lock.json").is_file():
         steps.append(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
     return [{"argv": step, **sandboxed(step, repo, tree, timeout=900)} for step in steps]
@@ -188,20 +210,77 @@ def counts(results: dict | None) -> dict | None:
     return None if results is None else {key: len(value) for key, value in results.items()}
 
 
+def restore_fix_parent(tree: Path, sha: str, parent: str, paths: list[str]) -> dict:
+    """Put every file the fix changed, except the named tests, back to its pre-fix content.
+
+    The fallback when `git revert` conflicts because later commits edited the
+    fix's files (Workflows #5640 conflicted in 7 files for PAEM#2569). Files the
+    fix added are removed; the named test files keep their fixed-tree content.
+    """
+    # The whole list, not supervise()'s output tail: a cut list would restore part of the fix.
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "/tmp")}
+    try:
+        proc = subprocess.run(
+            ["git", "diff-tree", "--no-commit-id", "-r", "-z", "--no-renames", "--name-status"]
+            + [parent, sha],
+            cwd=tree,
+            env={**env, "LANG": "C.UTF-8", "GIT_TERMINAL_PROMPT": "0"},
+            capture_output=True,
+            check=False,
+            timeout=TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"exit_code": 127, "tail": str(error)}
+    if proc.returncode != 0:
+        return {"exit_code": proc.returncode, "tail": proc.stderr.decode(errors="replace")[-TAIL:]}
+    fields = proc.stdout.decode(errors="surrogateescape").split("\0")
+    added: list[str] = []
+    changed: list[str] = []
+    # -z output ends in NUL, so the split leaves one trailing empty field.
+    for status, path in zip(fields[0::2], fields[1::2], strict=False):
+        if not path or path in paths:
+            continue
+        (added if status == "A" else changed).append(path)
+    if not added and not changed:
+        return {"exit_code": 1, "tail": "fix changed only the named test files"}
+    if changed:
+        result = supervise(["git", "checkout", parent, "--", *changed], tree)
+        if result["exit_code"] != 0:
+            return result
+    if added:
+        result = supervise(["git", "rm", "-q", "-f", "--ignore-unmatch", "--", *added], tree)
+        if result["exit_code"] != 0:
+            return result
+    return {"exit_code": 0, "tail": ""}
+
+
 def prepare_reverted(tree: Path, sha: str, paths: list[str]) -> dict:
     """Revert the fix and restore the named test files, with trusted git."""
     parents = supervise(["git", "rev-list", "--parents", "-n", "1", sha], tree)
     if parents["exit_code"] != 0:
         return {"prepared": False, "test_present": False, "tail": parents["tail"]}
+    listed = parents["tail"].split()
     argv = ["git", "revert", "--no-edit", "--no-commit"]
-    if len(parents["tail"].split()) > 2:
+    if len(listed) > 2:
         argv += ["-m", "1"]
+    method = "revert"
     reverted = supervise([*argv, sha], tree)
     if reverted["exit_code"] != 0:
-        return {"prepared": False, "test_present": False, "tail": reverted["tail"]}
+        if len(listed) < 2:
+            return {"prepared": False, "test_present": False, "tail": reverted["tail"]}
+        supervise(["git", "reset", "-q", "--hard", "HEAD"], tree)
+        method = "restore-fix-parent"
+        restored_parent = restore_fix_parent(tree, sha, listed[1], paths)
+        if restored_parent["exit_code"] != 0:
+            return {
+                "prepared": False,
+                "test_present": False,
+                "method": method,
+                "tail": f"{reverted['tail']}\n{restored_parent['tail']}"[-TAIL:],
+            }
     restored = supervise(["git", "checkout", "HEAD", "--", *paths], tree)
     present = restored["exit_code"] == 0 and all((tree / path).is_file() for path in paths)
-    return {"prepared": True, "test_present": present, "tail": restored["tail"]}
+    return {"prepared": True, "test_present": present, "method": method, "tail": restored["tail"]}
 
 
 def place(tree: Path, name: str) -> Path:
@@ -310,6 +389,7 @@ def main() -> int:
     without_fix.update(
         prepared=prepared["prepared"],
         test_present=prepared["test_present"],
+        method=prepared.get("method", ""),
     )
     if not prepared["prepared"]:
         without_fix["tail"] = prepared["tail"]

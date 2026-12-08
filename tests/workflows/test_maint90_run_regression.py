@@ -134,3 +134,54 @@ def test_test_that_ignores_the_fix_is_rejected(tmp_path: Path) -> None:
     )
     result = _run(tmp_path, repo, fix_sha, "python -m pytest test_reg.py -q -p no:cacheprovider")
     assert result["reason"] == "negative_control_passed_without_fix"
+
+
+def test_fix_that_later_commits_edited_falls_back_to_its_parent_content(tmp_path: Path) -> None:
+    # PAEM#2569: `git revert` of Workflows #5640 conflicted because later commits
+    # edited the same lines, so no negative control was ever prepared.
+    repo, fix_sha = _repo_with_fix(
+        tmp_path, "def inc(x):\n    return x + 2\n", "def inc(x):\n    return x + 1\n"
+    )
+    (repo / "lib.py").write_text("def inc(x):\n    return (x + 1)  # later edit\n")
+    _git(repo, "commit", "-qam", "later edit of the fixed line")
+    result = _run(tmp_path, repo, fix_sha, "python -m pytest test_reg.py -q -p no:cacheprovider")
+    assert result["reason"] == "", result["without_fix"].get("tail")
+    assert result["without_fix"]["method"] == "restore-fix-parent"
+    assert result["without_fix"]["exit_code"] == 1
+    assert result["negative_failed_tests"] == ["test_reg::test_inc"]
+    # The supervisor's copy is restored, never the checkout under review.
+    assert "(x + 1)" in (repo / "lib.py").read_text()
+
+
+def test_python_install_includes_the_declared_test_extra(tmp_path: Path, monkeypatch) -> None:
+    # Workflows keeps jsonschema in its `dev` extra; `-e .` alone left the named
+    # test failing at collection on the fixed tree (PAEM#2569, exit 4).
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("maint90_run_regression", RUNNER)
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    steps: list[list[str]] = []
+    monkeypatch.setattr(
+        runner,
+        "sandboxed",
+        lambda argv, *a, **k: steps.append(argv) or {"exit_code": 0, "tail": ""},
+    )
+    monkeypatch.setattr(runner, "INSTALL", True)
+    monkeypatch.setattr(runner, "RUN_AS", None)
+    project = tmp_path / "project"
+    project.mkdir()
+    pyproject = project / "pyproject.toml"
+    cases = [
+        ('[project.optional-dependencies]\ndev = ["jsonschema"]\n', ".[dev]"),
+        ('[project.optional-dependencies]\ndev = ["a"]\ntest = ["b"]\n', ".[test]"),
+        ("[project.optional-dependencies]\napp = []\n", "."),
+        ("[project\n", "."),
+    ]
+    for text, expected in cases:
+        pyproject.write_text(
+            f'[project]\nname = "x"\n{text}' if not text.startswith("[project\n") else text
+        )
+        steps.clear()
+        runner.install_dependencies("python -m pytest t.py", project, "fixed")
+        assert steps[-1][-2:] == ["-e", expected], (text, steps)

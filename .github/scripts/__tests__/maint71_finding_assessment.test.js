@@ -414,6 +414,33 @@ test('replay: a FAIL verdict hands the finding to its owner once and is not re-a
   assert.equal(item.candidate.thread_id, THREAD);
 });
 
+test('an attempt made by an older assessment harness does not end retries on that head (PAEM#2569)', async () => {
+  // The exact marker harness 1 posted twice for Portable-Alpha-Extension-Model#2569
+  // (no harness field): its regression could not install the test extra and
+  // could not revert a fix that later commits had edited.
+  const legacy = { schema: 'maint71-finding-assessment-attempt/v1', repository: REPO, pr: 6250,
+    head_sha: HEAD, thread_id: THREAD, verdict: 'PASS', reason: 'regression_failed_with_fix' };
+  const oldAttempt = { id: 7001, created_at: '2026-11-26T17:39:00Z', user: { login: 'stranske' },
+    html_url: 'https://github.com/stranske/Workflows/issues/1836#issuecomment-7001',
+    body: `Maint 90 could not verify it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson(legacy)} -->` };
+  const sweep = async (comments) => {
+    const { github } = mockGithub({ comments });
+    const h = harness();
+    const result = await discover({ github, context: h.context, core: h.core, now: AFTER_WINDOW,
+      env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' } });
+    return { result, notice: h.notices[0] };
+  };
+  const reopened = await sweep([oldAttempt]);
+  assert.equal(reopened.result.matrix.length, 1);
+  assert.match(reopened.notice, /handed to owner 0/);
+  // The same attempt from the current harness still ends retries on that head.
+  const current = { ...legacy, harness: A.ASSESSMENT_HARNESS };
+  const held = await sweep([{ ...oldAttempt,
+    body: `Maint 90 could not verify it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson(current)} -->` }]);
+  assert.equal(held.result.matrix.length, 0);
+  assert.match(held.notice, /handed to owner 1/);
+});
+
 test('replay: a negative control that passes without the fix is not evidence', async () => {
   const { outcomes, calls } = await replay({
     fix: { kind: 'source', sha: SOURCE_FIX },

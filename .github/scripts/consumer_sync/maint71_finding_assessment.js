@@ -19,6 +19,14 @@ const VERIFICATION_SCHEMA = 'workflows-sync-finding-verification/v1';
 const ATTEMPT_MARKER = 'maint71-finding-assessment-attempt:v1';
 const VERIFICATION_RE = /<!-- maint71-finding-verification:v1 ([\s\S]*?) -->/g;
 const ATTEMPT_RE = /<!-- maint71-finding-assessment-attempt:v1 ([\s\S]*?) -->/g;
+// Version of the assessment-and-regression harness. An attempt ends retries for
+// its finding and head only when this harness made it: a hand-off caused by an
+// older harness's defect is not a verdict on the finding. Bump it when the
+// regression runner (maint90_run_regression.py) or the assessment changes what
+// evidence it can produce; each handed-off finding is then assessed once more.
+// 2: test extras installed, conflicting reverts fall back to the fix's parent
+// content (PAEM#2569 was handed off twice by harness 1, Dec 2026).
+const ASSESSMENT_HARNESS = 2;
 const DISPATCH_MARKER = 'maint90-maint71-dispatch:v1';
 const DISPATCH_RE = /<!-- maint90-maint71-dispatch:v1 ([\s\S]*?) -->/g;
 // Exit code every allowlisted runner uses for "tests ran and failed" (pytest,
@@ -147,7 +155,8 @@ function priorProducerRecords(comments, candidate, trusted) {
       verifications.push({ comment, verification });
     }
     const attempt = singleMarker(comment.body, ATTEMPT_RE);
-    if (attempt?.thread_id === candidate.thread_id && attempt.head_sha === candidate.head_sha
+    if (attempt?.harness === ASSESSMENT_HARNESS
+      && attempt.thread_id === candidate.thread_id && attempt.head_sha === candidate.head_sha
       && attempt.repository === candidate.repository && attempt.pr === candidate.pr) {
       attempts.push({ comment, attempt });
     }
@@ -328,12 +337,13 @@ function renderAttemptComment(candidate, { verdict, reason, rationale, runUrl })
   const attempt = {
     schema: 'maint71-finding-assessment-attempt/v1', repository: candidate.repository, pr: candidate.pr,
     head_sha: candidate.head_sha, thread_id: candidate.thread_id, verdict, reason,
+    harness: ASSESSMENT_HARNESS,
   };
   return [
     `Maint 90 could not verify ${candidate.repository}#${candidate.pr} thread \`${candidate.thread_id}\` on head \`${candidate.head_sha}\` (${reason}).`,
     '',
     rationale ? `Verifier: ${String(rationale).slice(0, 1500)}` : '',
-    'The thread stays open for its owner. Maint 90 does not retry this finding on this head; a new head gets a fresh assessment.',
+    'The thread stays open for its owner. Maint 90 does not retry this finding on this head; a new head or a new assessment harness gets a fresh assessment.',
     runUrl ? `Run: ${runUrl}` : '',
     '',
     `<!-- ${ATTEMPT_MARKER} ${markerJson(attempt)} -->`,
@@ -429,7 +439,7 @@ function simulatedVerificationArgs({ candidate, record, proof, state, recordBind
 }
 
 module.exports = {
-  ATTEMPT_MARKER, DISPATCH_MARKER, COMMAND_RE, TEST_FAILED_EXIT, VERIFICATION_TTL_MS, markerJson,
+  ATTEMPT_MARKER, ASSESSMENT_HARNESS, DISPATCH_MARKER, COMMAND_RE, TEST_FAILED_EXIT, VERIFICATION_TTL_MS, markerJson,
   renderDispatchReceipt, dispatchBudget,
   consumerSyncMarker, laneForSyncPhase, findingKey, selectAssessableFindings, priorProducerRecords,
   buildAssessmentPrompt, parseAssessment, commandArgv, regressionEstablished, buildVerificationRecord,
