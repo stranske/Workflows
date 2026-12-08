@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.33](https://github.com/stranske/Workflows/compare/v1.52.32...v1.52.33) (2026-12-08)
+
+
+### Bug Fixes
+
+* **pr-46:** read Gate run metadata with the job token ([#5799](https://github.com/stranske/Workflows/issues/5799)) ([820c60b](https://github.com/stranske/Workflows/commit/820c60b0484655109eb8aa9390f5d51fc90d25ed))
+
 ## [1.52.32](https://github.com/stranske/Workflows/compare/v1.52.31...v1.52.32) (2026-12-08)
 
 
