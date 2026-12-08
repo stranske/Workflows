@@ -454,6 +454,37 @@ test('an attempt made by an older assessment harness does not end retries on tha
   assert.match(held.notice, /handed to owner 1/);
 });
 
+test('an older harness hand-off is reassessed, not redispatched on its old verification (Workflows#5803 review)', async () => {
+  const first = await replay({ fix: { kind: 'source', sha: SOURCE_FIX },
+    validation: { repository: 'workflows', command: 'node --test a.test.js' }, regression: PASSING_REGRESSION });
+  const [verification, dispatch9000] = first.calls.comments;
+  const url = verification.html_url;
+  // Harness 1 spent both Maint 71 runs on this verification and handed the finding off.
+  const legacy = { schema: 'maint71-finding-assessment-attempt/v1', repository: REPO, pr: 6250,
+    head_sha: HEAD, thread_id: THREAD, verdict: 'PASS', reason: 'maint71_did_not_resolve' };
+  const handOff = { id: 7100, created_at: '2026-11-26T17:55:00Z', user: { login: 'stranske' },
+    html_url: 'https://github.com/stranske/Workflows/issues/1836#issuecomment-7100',
+    body: `Maint 71 did not resolve it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson(legacy)} -->` };
+  const spent = [verification, dispatch9000, maint71Receipt(url, 9000), maint71Receipt(url, 9001), handOff];
+  const sweep = async (comments) => {
+    const { github } = mockGithub({ comments });
+    const h = harness();
+    return discover({ github, context: h.context, core: h.core, now: AFTER_WINDOW,
+      env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' } });
+  };
+  // The verification is still inside its TTL, but it predates the hand-off: assess afresh.
+  const reopened = await sweep(spent);
+  assert.equal(reopened.matrix.length, 1);
+  assert.equal(reopened.redispatch.length, 0);
+  // A verification this harness posts after the hand-off is redispatched as usual.
+  const newer = { ...verification, id: 7200, created_at: '2026-11-26T18:05:00Z',
+    html_url: 'https://github.com/stranske/Workflows/issues/1836#issuecomment-7200' };
+  const followed = await sweep([...spent, newer]);
+  assert.equal(followed.matrix.length, 0);
+  assert.equal(followed.redispatch.length, 1);
+  assert.equal(followed.redispatch[0].comment_url, newer.html_url);
+});
+
 test('replay: a negative control that passes without the fix is not evidence', async () => {
   const { outcomes, calls } = await replay({
     fix: { kind: 'source', sha: SOURCE_FIX },

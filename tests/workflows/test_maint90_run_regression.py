@@ -182,6 +182,31 @@ def test_fallback_rejects_a_test_that_needs_later_changes_to_the_fix_files(
     assert result["reason"] == "negative_control_not_isolated"
 
 
+@pytest.mark.parametrize("named", ["test_reg.py", "./test_reg.py"])
+def test_fix_point_runs_the_current_named_test_however_the_command_spells_it(
+    tmp_path: Path, named: str
+) -> None:
+    # Workflows#5803 review: git lists the fix's files without `./`. Spelled
+    # `./test_reg.py`, the named test was staged back to its fix-commit body at the
+    # fix point, so a test that now needs later changes passed there and the
+    # bracket accepted it.
+    repo, fix_sha = _repo_with_fix(
+        tmp_path, "def inc(x):\n    return x + 2\n", "def inc(x):\n    return x + 1\n"
+    )
+    (repo / "lib.py").write_text("VERSION = 2\n\n\ndef inc(x):\n    return (x + 1)  # later edit\n")
+    (repo / "test_reg.py").write_text(
+        "import lib\n\n\ndef test_inc():\n    assert lib.inc(1) == 2 and lib.VERSION == 2\n"
+    )
+    _git(repo, "commit", "-qam", "later: conflicting edit, and the test now needs VERSION")
+    result = _run(tmp_path, repo, fix_sha, f"python -m pytest {named} -q -p no:cacheprovider")
+    assert result["test_paths"] == ["test_reg.py"]
+    assert result["with_fix"]["exit_code"] == 0
+    assert result["without_fix"]["method"] == "restore-fix-parent"
+    assert result["fix_point"]["exit_code"] == 1
+    assert result["negative_failed_tests"] == []
+    assert result["reason"] == "negative_control_not_isolated"
+
+
 def test_python_install_includes_the_declared_test_extra(tmp_path: Path, monkeypatch) -> None:
     # Workflows keeps jsonschema in its `dev` extra; `-e .` alone left the named
     # test failing at collection on the fixed tree (PAEM#2569, exit 4).

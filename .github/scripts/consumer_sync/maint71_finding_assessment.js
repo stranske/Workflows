@@ -141,10 +141,15 @@ function selectAssessableFindings({ repository, pr, state, record, policy, profi
   return { selected, skipped };
 }
 
-/** Prior producer output for this exact finding and head, from durable-issue comments. */
+/**
+ * Prior producer output for this exact finding and head, from durable-issue comments.
+ * `attempts` are this harness's hand-offs (they end retries); `legacyAttempts` are
+ * older harnesses' hand-offs, which reopen the finding for one fresh assessment.
+ */
 function priorProducerRecords(comments, candidate, trusted) {
   const verifications = [];
   const attempts = [];
+  const legacyAttempts = [];
   const dispatches = [];
   const proofReceipts = [];
   for (const comment of comments || []) {
@@ -155,10 +160,9 @@ function priorProducerRecords(comments, candidate, trusted) {
       verifications.push({ comment, verification });
     }
     const attempt = singleMarker(comment.body, ATTEMPT_RE);
-    if (attempt?.harness === ASSESSMENT_HARNESS
-      && attempt.thread_id === candidate.thread_id && attempt.head_sha === candidate.head_sha
+    if (attempt?.thread_id === candidate.thread_id && attempt.head_sha === candidate.head_sha
       && attempt.repository === candidate.repository && attempt.pr === candidate.pr) {
-      attempts.push({ comment, attempt });
+      (attempt.harness === ASSESSMENT_HARNESS ? attempts : legacyAttempts).push({ comment, attempt });
     }
     const dispatch = singleMarker(comment.body, DISPATCH_RE);
     if (dispatch?.thread_id === candidate.thread_id && dispatch.head_sha === candidate.head_sha
@@ -171,7 +175,7 @@ function priorProducerRecords(comments, candidate, trusted) {
       proofReceipts.push({ comment, receipt });
     }
   }
-  return { verifications, attempts, dispatches, proofReceipts };
+  return { verifications, attempts, legacyAttempts, dispatches, proofReceipts };
 }
 
 function buildAssessmentPrompt(candidate, { baseRef, receiverPulls = [] } = {}) {

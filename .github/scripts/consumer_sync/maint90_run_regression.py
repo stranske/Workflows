@@ -153,7 +153,12 @@ def install_dependencies(command: str, repo: Path, tree: str) -> list[dict]:
 
 
 def test_paths(argv: list[str]) -> list[str]:
-    """The test files the command names (node ids such as path::test are trimmed)."""
+    """The test files the command names, in git's spelling.
+
+    Node ids such as path::test are trimmed, and ``./a//b.py`` becomes ``a/b.py``:
+    git lists changed files without a leading ``./``, and the fix-parent fallback
+    matches the named tests against that list to leave them as they are.
+    """
     paths = []
     for arg in argv[1:]:
         if arg.startswith("-"):
@@ -164,7 +169,7 @@ def test_paths(argv: list[str]) -> list[str]:
             and ".." not in Path(path).parts
             and not path.startswith("/")
         ):
-            paths.append(path)
+            paths.append(Path(path).as_posix())
     return paths
 
 

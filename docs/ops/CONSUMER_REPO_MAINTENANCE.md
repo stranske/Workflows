@@ -2503,7 +2503,10 @@ proof becomes one `maint71-finding-assessment-attempt:v1` hand-off comment for
 that finding and head; a new head gets a new assessment. Each attempt records
 the `harness` version (`ASSESSMENT_HARNESS` in `maint71_finding_assessment.js`);
 only an attempt by the current harness ends retries, so a harness repair
-assesses each handed-off finding once more. A published
+assesses each handed-off finding once more (a verification posted before that
+older hand-off is not re-dispatched; the new assessment publishes its own). The
+named test files are matched in git's spelling (`./tests/x.py` is
+`tests/x.py`), so the fallback never stages them back to the fix commit. A published
 verification is re-dispatched while Maint 71 is busy and handed off after two
 Maint 71 runs evaluated its proof and left the thread open. Each dispatch
 leaves a `maint90-maint71-dispatch:v1` receipt naming its run. Maint 71 writes

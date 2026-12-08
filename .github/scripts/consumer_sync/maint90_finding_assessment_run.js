@@ -140,8 +140,14 @@ async function discover({ github: rawGithub, context, core, env = process.env, n
         }
         const prior = A.priorProducerRecords(comments, candidate, trusted);
         if (prior.attempts.length) { prCounts.already_attempted += 1; continue; }
-        const fresh = prior.verifications.filter(({ verification }) =>
-          now - Date.parse(verification.completed_at || '') < A.VERIFICATION_TTL_MS);
+        // An older harness's hand-off reopens the finding for one assessment by
+        // this harness. A verification posted before that hand-off already had its
+        // Maint 71 runs; redispatching it would only hand the finding off again.
+        const reopenedAt = Math.max(0, ...prior.legacyAttempts.map(({ comment }) =>
+          Date.parse(comment.created_at || '') || 0));
+        const fresh = prior.verifications.filter(({ comment, verification }) =>
+          now - Date.parse(verification.completed_at || '') < A.VERIFICATION_TTL_MS
+          && (!reopenedAt || Date.parse(comment.created_at || '') > reopenedAt));
         if (fresh.length) {
           prCounts.verified_awaiting_maint71 += 1;
           const latest = fresh[fresh.length - 1];
