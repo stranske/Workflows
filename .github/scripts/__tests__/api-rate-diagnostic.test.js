@@ -207,6 +207,28 @@ test('a run under the threshold is measured, but an empty summary never reads as
   assert.equal(fs.readFileSync(emptyPath, 'utf8').trim(), 'alert_needed=false\nusage_measured=false');
 });
 
+test('a configured pool that went unmeasured keeps the alert open (Workflows#5801 review)', () => {
+  const { usageMeasured, unmeasuredAlertPools, configuredAlertPools } = require('../api_rate_diagnostic/detect_thresholds.js');
+  // KEEPALIVE_APP raised the alert; on the next run its token fails to mint (continue-on-error), the
+  // aggregate step records it as {}, and GITHUB_TOKEN alone reads healthy.
+  const configured = configuredAlertPools({ KEEPALIVE_APP_CONFIGURED: 'true', OWNER_PR_PAT_CONFIGURED: 'false' });
+  assert.deepEqual(configured, ['github_token', 'keepalive_app']);
+  const mintFailed = { tokens: { github_token: { source: 'GITHUB_TOKEN', core: { pct: '10.0' } }, keepalive_app: {} } };
+  assert.equal(hasHighUsageAlert(mintFailed), false);
+  assert.equal(usageMeasured(mintFailed, configured), false);
+  assert.deepEqual(unmeasuredAlertPools(mintFailed, configured), ['keepalive_app']);
+  const outputPath = tempOutputFile();
+  assert.equal(runAlertCheckStep({ summaryJson: JSON.stringify(mintFailed), outputPath, configured }), 'false');
+  assert.equal(fs.readFileSync(outputPath, 'utf8').trim(), 'alert_needed=false\nusage_measured=false');
+  // Once that pool is measured again under the threshold, the run may close the alert.
+  const recovered = structuredClone(mintFailed);
+  recovered.tokens.keepalive_app = { source: 'KEEPALIVE_APP', core: { pct: '20.0' }, graphql: { pct: '0' } };
+  assert.equal(usageMeasured(recovered, configured), true);
+  // A pool that is not configured never holds the alert open.
+  assert.equal(usageMeasured(mintFailed, configuredAlertPools({})), true);
+  assert.equal(usageMeasured(mintFailed, []), false);
+});
+
 test('current and historical reports preserve fixture-backed markdown sections', () => {
   const current = buildCurrentReport({
     summaryJson: JSON.stringify(summaryFixture),

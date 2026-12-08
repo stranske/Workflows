@@ -414,6 +414,14 @@ jobs:
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
       - name: Check for critical utilization
         id: check
+        # One flag per pool, the same conditions the collect job uses to measure it: a configured pool that
+        # was not measured (an app token that failed to mint) keeps the alert open.
+        env:
+          OWNER_PR_PAT_CONFIGURED: ${{ secrets.OWNER_PR_PAT != '' }}
+          SERVICE_BOT_PAT_CONFIGURED: ${{ secrets.SERVICE_BOT_PAT != '' }}
+          WORKFLOWS_APP_CONFIGURED: ${{ secrets.WORKFLOWS_APP_ID != '' && secrets.WORKFLOWS_APP_PRIVATE_KEY != '' }}
+          KEEPALIVE_APP_CONFIGURED: ${{ secrets.KEEPALIVE_APP_ID != '' && secrets.KEEPALIVE_APP_PRIVATE_KEY != '' }}
+          GH_APP_CONFIGURED: ${{ secrets.GH_APP_ID != '' && secrets.GH_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
           node -e "require('./.github/scripts/api_rate_diagnostic/detect_thresholds.js').runAlertCheckStep()"
@@ -426,8 +434,8 @@ jobs:
           set -euo pipefail
           node -e "require('./.github/scripts/api_rate_diagnostic/issue_alerts.js').createOrUpdateHighUsageIssue().catch((error) => { console.error(error); process.exit(1); })"
 
-      # The alert this job opens is closed by this job once a measured run is back under the threshold. An
-      # unmeasured run (collection failed, every figure missing) never closes it.
+      # The alert this job opens is closed by this job once a run that measured every configured pool is back
+      # under the threshold. A run that missed any configured pool never closes it.
       - name: Close the high-usage alert once usage is back under the threshold
         if: steps.check.outputs.alert_needed == 'false' && steps.check.outputs.usage_measured == 'true'
         env:
