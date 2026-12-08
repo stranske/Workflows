@@ -256,10 +256,25 @@ def _faiss_cpu_pin(path: Path) -> str:
     raise AssertionError(f"faiss-cpu pin missing in {path}")
 
 
-def test_canonical_llm_requirements_include_faiss_runtime() -> None:
-    source = REPO_ROOT / "requirements.txt"
-    canonical = REPO_ROOT / "tools" / "requirements-llm.txt"
+def _assert_faiss_cpu_pins_match(source: Path, canonical: Path) -> None:
     assert _faiss_cpu_pin(canonical) == _faiss_cpu_pin(source)
+
+
+def test_canonical_llm_requirements_include_faiss_runtime() -> None:
+    _assert_faiss_cpu_pins_match(
+        REPO_ROOT / "requirements.txt",
+        REPO_ROOT / "tools" / "requirements-llm.txt",
+    )
+
+
+def test_faiss_cpu_pin_mismatch_fails(tmp_path: Path) -> None:
+    """Dependency bumps must not leave tools/requirements-llm.txt behind requirements.txt."""
+    source = tmp_path / "requirements.txt"
+    canonical = tmp_path / "requirements-llm.txt"
+    source.write_text("faiss-cpu==1.16.1\n", encoding="utf-8")
+    canonical.write_text("faiss-cpu==1.16.0\n", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        _assert_faiss_cpu_pins_match(source, canonical)
 
 
 @pytest.mark.parametrize("version", ["1.16.0", "1.16.1"])
@@ -273,7 +288,7 @@ def test_faiss_cpu_pin_tracks_source_requirements(tmp_path: Path, version: str) 
         f"# LLM workflow dependency pins (used by the agent workflows)\n{pin}\n",
         encoding="utf-8",
     )
-    assert _faiss_cpu_pin(canonical) == _faiss_cpu_pin(source)
+    _assert_faiss_cpu_pins_match(source, canonical)
 
 
 @pytest.mark.parametrize("workflow", ROOT_SPARSE_LANGCHAIN_WORKFLOWS)
