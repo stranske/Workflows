@@ -427,6 +427,22 @@ test('replay: a FAIL verdict hands the finding to its owner once and is not re-a
   assert.equal(item.candidate.thread_id, THREAD);
 });
 
+test('the assessment asks for a test the fix commit alone makes pass (PAEM#2569, harness 3)', async () => {
+  // Harness 2's run on PAEM#2569 named test_fact_set_validator_enforces_contract_and_dictionary,
+  // whose current version needs later validator changes: it failed at the fix point and the
+  // finding was handed off. The prompt now states the bracket the runner applies.
+  const { github } = mockGithub();
+  const h = harness();
+  const found = await discover({ github, context: h.context, core: h.core, now: AFTER_WINDOW,
+    env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' } });
+  const { prompt } = found.matrix[0];
+  assert.match(prompt, /files the fix changed to their content at the fix commit/);
+  assert.match(prompt, /fail with those files at the fix's parent/);
+  assert.match(prompt, /git show <fix>:<path>/);
+  // The prompt change is a new harness, so findings the previous one handed off are assessed again.
+  assert.equal(A.ASSESSMENT_HARNESS, 3);
+});
+
 test('an attempt made by an older assessment harness does not end retries on that head (PAEM#2569)', async () => {
   // The exact marker harness 1 posted twice for Portable-Alpha-Extension-Model#2569
   // (no harness field): its regression could not install the test extra and
