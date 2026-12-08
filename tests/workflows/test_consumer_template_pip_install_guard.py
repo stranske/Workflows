@@ -262,6 +262,20 @@ def test_canonical_llm_requirements_include_faiss_runtime() -> None:
     assert _faiss_cpu_pin(canonical) == _faiss_cpu_pin(source)
 
 
+@pytest.mark.parametrize("version", ["1.16.0", "1.16.1"])
+def test_faiss_cpu_pin_tracks_source_requirements(tmp_path: Path, version: str) -> None:
+    """Non-major bumps must stay aligned without hardcoding a version in the guard."""
+    pin = f"faiss-cpu=={version}"
+    source = tmp_path / "requirements.txt"
+    canonical = tmp_path / "requirements-llm.txt"
+    source.write_text(f"requests==2.34.2\n{pin}\n", encoding="utf-8")
+    canonical.write_text(
+        f"# LLM workflow dependency pins (used by the agent workflows)\n{pin}\n",
+        encoding="utf-8",
+    )
+    assert _faiss_cpu_pin(canonical) == _faiss_cpu_pin(source)
+
+
 @pytest.mark.parametrize("workflow", ROOT_SPARSE_LANGCHAIN_WORKFLOWS)
 def test_root_sparse_checkouts_include_langchain_runtime_inputs(workflow: str) -> None:
     document = yaml.safe_load((REPO_ROOT / workflow).read_text(encoding="utf-8"))
