@@ -249,10 +249,17 @@ def test_backplane_editable_install_requires_real_project_metadata(
     assert any(call == "-m pip install -e ." for call in calls) is expects_editable
 
 
+def _faiss_cpu_pin(path: Path) -> str:
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("faiss-cpu=="):
+            return line
+    raise AssertionError(f"faiss-cpu pin missing in {path}")
+
+
 def test_canonical_llm_requirements_include_faiss_runtime() -> None:
-    for path in (REPO_ROOT / "tools" / "requirements-llm.txt",):
-        requirements = path.read_text(encoding="utf-8").splitlines()
-        assert "faiss-cpu==1.16.0" in requirements
+    source = REPO_ROOT / "requirements.txt"
+    canonical = REPO_ROOT / "tools" / "requirements-llm.txt"
+    assert _faiss_cpu_pin(canonical) == _faiss_cpu_pin(source)
 
 
 @pytest.mark.parametrize("workflow", ROOT_SPARSE_LANGCHAIN_WORKFLOWS)
