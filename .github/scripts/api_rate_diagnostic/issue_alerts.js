@@ -2,12 +2,15 @@
 
 const {
   composeHighUsageIssueBody,
+  composeHighUsageRecoveredBody,
   composeHighUsageUpdateBody,
   composeRepeatedFailureIssueBody,
   composeRepeatedFailureUpdateBody,
   formatIssueTimestamp,
   runUrlFromEnv,
 } = require('./compose_issue_body.js');
+
+const HIGH_USAGE_TITLE = '⚠️ API Rate Limit Alert: High utilization';
 
 function retryCore() {
   return {
@@ -49,7 +52,7 @@ async function createOrUpdateHighUsageIssue({
       client.rest.issues.create({
         owner,
         repo,
-        title: '⚠️ API Rate Limit Alert: High utilization',
+        title: HIGH_USAGE_TITLE,
         labels: ['api-rate-limit', 'automated'],
         body: composeHighUsageIssueBody({ now, runUrl }),
       }),
@@ -68,6 +71,61 @@ async function createOrUpdateHighUsageIssue({
   );
   console.log(`Updated existing issue #${existing}`);
   return { action: 'updated', issue: existing };
+}
+
+// The high-usage alert is opened and updated by this workflow, so this workflow also closes it: a run that
+// measured every alert token under the threshold closes the open alert as completed. Until 2026-12-08 nothing
+// did, and Workflows#5569 stayed open from 2026-11-28, last updated 12-03, with no lane able to act on it.
+async function closeRecoveredHighUsageIssue({
+  env = process.env,
+  Octokit = require('@octokit/rest').Octokit,
+  createTokenAwareRetry = require('../github-api-with-retry.js').createTokenAwareRetry,
+} = {}) {
+  const [owner, repo] = env.GITHUB_REPOSITORY.split('/');
+  const runUrl = runUrlFromEnv(env);
+  const now = formatIssueTimestamp();
+  const github = new Octokit({ auth: env.GH_TOKEN || env.GITHUB_TOKEN });
+  const { withRetry } = await createTokenAwareRetry({
+    github,
+    core: retryCore(),
+    env,
+    task: 'health-75-api-rate-diagnostic-recovered',
+    capabilities: ['issues:write'],
+  });
+  const issuesResp = await withRetry((client) =>
+    client.rest.issues.listForRepo({
+      owner,
+      repo,
+      labels: 'api-rate-limit',
+      state: 'open',
+      per_page: 100,
+    }),
+  );
+  // The title is the alert's identity: the repeated-failure issue shares the label but never this title.
+  const alerts = (issuesResp?.data || []).filter(
+    (issue) => !issue?.pull_request && issue?.title === HIGH_USAGE_TITLE,
+  );
+  for (const issue of alerts) {
+    await withRetry((client) =>
+      client.rest.issues.createComment({
+        owner,
+        repo,
+        issue_number: issue.number,
+        body: composeHighUsageRecoveredBody({ now, runUrl }),
+      }),
+    );
+    await withRetry((client) =>
+      client.rest.issues.update({
+        owner,
+        repo,
+        issue_number: issue.number,
+        state: 'closed',
+        state_reason: 'completed',
+      }),
+    );
+    console.log(`Closed recovered alert issue #${issue.number}`);
+  }
+  return alerts.length ? { action: 'closed', issues: alerts.map((issue) => issue.number) } : { action: 'none' };
 }
 
 async function createOrUpdateRepeatedFailureIssue({
@@ -169,6 +227,8 @@ async function createOrUpdateRepeatedFailureIssue({
 }
 
 module.exports = {
+  HIGH_USAGE_TITLE,
+  closeRecoveredHighUsageIssue,
   createOrUpdateHighUsageIssue,
   createOrUpdateRepeatedFailureIssue,
 };
