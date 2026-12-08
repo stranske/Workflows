@@ -204,13 +204,14 @@ jobs:
           node-version: ${{ env.MAINT90_NODE_VERSION }}
           package-manager-cache: false
       - name: Create the unprivileged test users
-        # The runner prepares both trees with trusted git as the runner user,
-        # then hands each copy to its own user (fixed, reverted), which runs
-        # installs and tests only. Neither user can write the other's tree or
-        # report, the trees' sources, or out/regression.json.
+        # The runner prepares the trees with trusted git as the runner user,
+        # then hands each copy to its own user (fixed, reverted, and fixpoint
+        # when a conflicting revert falls back to the fix's parent content),
+        # which runs installs and tests only. No user can write another's tree
+        # or report, the trees' sources, or out/regression.json.
         run: |
           set -euo pipefail
-          for tree in fixed reverted; do
+          for tree in fixed reverted fixpoint; do
             sudo useradd --create-home --shell /bin/bash "maint90-${tree}"
             sudo chmod 755 "/home/maint90-${tree}"
           done
@@ -231,6 +232,7 @@ jobs:
         run: |
           sudo pkill -KILL -u maint90-fixed || true
           sudo pkill -KILL -u maint90-reverted || true
+          sudo pkill -KILL -u maint90-fixpoint || true
       - name: Upload regression
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

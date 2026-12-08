@@ -345,6 +345,19 @@ const PASSING_REGRESSION = { test_paths: ['tests/test_post_ci_summary.py'],
     tests: { passed: 0, failed: 1, errors: 0, skipped: 0 } },
   negative_failed_tests: ['tests/test_post_ci_summary.py::test_footer'], finished_at: '2026-11-26T17:38:00Z' };
 
+test('a parent-content negative control counts only beside a clean fix-point run (Workflows#5803 review)', () => {
+  const fallback = structuredClone(PASSING_REGRESSION);
+  fallback.without_fix.method = 'restore-fix-parent';
+  // Without the bracket's other side the failure may come from later edits the fallback dropped.
+  assert.equal(A.regressionEstablished(fallback), false);
+  fallback.fix_point = { exit_code: 1, tests: { passed: 0, failed: 1, errors: 0, skipped: 0 } };
+  assert.equal(A.regressionEstablished(fallback), false);
+  fallback.fix_point = { exit_code: 0, tests: { passed: 1, failed: 0, errors: 0, skipped: 0 } };
+  assert.equal(A.regressionEstablished(fallback), true);
+  // A plain revert needs no fix point.
+  assert.equal(A.regressionEstablished(PASSING_REGRESSION), true);
+});
+
 test('replay: #6250 with a verified Workflows source fix publishes the verification and dispatches Maint 71', async () => {
   const { outcomes, calls } = await replay({
     fix: { kind: 'source', sha: SOURCE_FIX },
@@ -412,6 +425,64 @@ test('replay: a FAIL verdict hands the finding to its owner once and is not re-a
   assert.equal(again.matrix.length, 0);
   assert.match(h.notices[0], /handed to owner 1/);
   assert.equal(item.candidate.thread_id, THREAD);
+});
+
+test('an attempt made by an older assessment harness does not end retries on that head (PAEM#2569)', async () => {
+  // The exact marker harness 1 posted twice for Portable-Alpha-Extension-Model#2569
+  // (no harness field): its regression could not install the test extra and
+  // could not revert a fix that later commits had edited.
+  const legacy = { schema: 'maint71-finding-assessment-attempt/v1', repository: REPO, pr: 6250,
+    head_sha: HEAD, thread_id: THREAD, verdict: 'PASS', reason: 'regression_failed_with_fix' };
+  const oldAttempt = { id: 7001, created_at: '2026-11-26T17:39:00Z', user: { login: 'stranske' },
+    html_url: 'https://github.com/stranske/Workflows/issues/1836#issuecomment-7001',
+    body: `Maint 90 could not verify it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson(legacy)} -->` };
+  const sweep = async (comments) => {
+    const { github } = mockGithub({ comments });
+    const h = harness();
+    const result = await discover({ github, context: h.context, core: h.core, now: AFTER_WINDOW,
+      env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' } });
+    return { result, notice: h.notices[0] };
+  };
+  const reopened = await sweep([oldAttempt]);
+  assert.equal(reopened.result.matrix.length, 1);
+  assert.match(reopened.notice, /handed to owner 0/);
+  // The same attempt from the current harness still ends retries on that head.
+  const current = { ...legacy, harness: A.ASSESSMENT_HARNESS };
+  const held = await sweep([{ ...oldAttempt,
+    body: `Maint 90 could not verify it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson(current)} -->` }]);
+  assert.equal(held.result.matrix.length, 0);
+  assert.match(held.notice, /handed to owner 1/);
+});
+
+test('an older harness hand-off is reassessed, not redispatched on its old verification (Workflows#5803 review)', async () => {
+  const first = await replay({ fix: { kind: 'source', sha: SOURCE_FIX },
+    validation: { repository: 'workflows', command: 'node --test a.test.js' }, regression: PASSING_REGRESSION });
+  const [verification, dispatch9000] = first.calls.comments;
+  const url = verification.html_url;
+  // Harness 1 spent both Maint 71 runs on this verification and handed the finding off.
+  const legacy = { schema: 'maint71-finding-assessment-attempt/v1', repository: REPO, pr: 6250,
+    head_sha: HEAD, thread_id: THREAD, verdict: 'PASS', reason: 'maint71_did_not_resolve' };
+  const handOff = { id: 7100, created_at: '2026-11-26T17:55:00Z', user: { login: 'stranske' },
+    html_url: 'https://github.com/stranske/Workflows/issues/1836#issuecomment-7100',
+    body: `Maint 71 did not resolve it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson(legacy)} -->` };
+  const spent = [verification, dispatch9000, maint71Receipt(url, 9000), maint71Receipt(url, 9001), handOff];
+  const sweep = async (comments) => {
+    const { github } = mockGithub({ comments });
+    const h = harness();
+    return discover({ github, context: h.context, core: h.core, now: AFTER_WINDOW,
+      env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' } });
+  };
+  // The verification is still inside its TTL, but it predates the hand-off: assess afresh.
+  const reopened = await sweep(spent);
+  assert.equal(reopened.matrix.length, 1);
+  assert.equal(reopened.redispatch.length, 0);
+  // A verification this harness posts after the hand-off is redispatched as usual.
+  const newer = { ...verification, id: 7200, created_at: '2026-11-26T18:05:00Z',
+    html_url: 'https://github.com/stranske/Workflows/issues/1836#issuecomment-7200' };
+  const followed = await sweep([...spent, newer]);
+  assert.equal(followed.matrix.length, 0);
+  assert.equal(followed.redispatch.length, 1);
+  assert.equal(followed.redispatch[0].comment_url, newer.html_url);
 });
 
 test('replay: a negative control that passes without the fix is not evidence', async () => {

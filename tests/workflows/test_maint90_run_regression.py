@@ -134,3 +134,108 @@ def test_test_that_ignores_the_fix_is_rejected(tmp_path: Path) -> None:
     )
     result = _run(tmp_path, repo, fix_sha, "python -m pytest test_reg.py -q -p no:cacheprovider")
     assert result["reason"] == "negative_control_passed_without_fix"
+
+
+def test_fix_that_later_commits_edited_falls_back_to_its_parent_content(tmp_path: Path) -> None:
+    # PAEM#2569: `git revert` of Workflows #5640 conflicted because later commits
+    # edited the same lines, so no negative control was ever prepared.
+    repo, fix_sha = _repo_with_fix(
+        tmp_path, "def inc(x):\n    return x + 2\n", "def inc(x):\n    return x + 1\n"
+    )
+    (repo / "lib.py").write_text("def inc(x):\n    return (x + 1)  # later edit\n")
+    _git(repo, "commit", "-qam", "later edit of the fixed line")
+    result = _run(tmp_path, repo, fix_sha, "python -m pytest test_reg.py -q -p no:cacheprovider")
+    assert result["reason"] == "", result["without_fix"].get("tail")
+    assert result["without_fix"]["method"] == "restore-fix-parent"
+    assert result["without_fix"]["exit_code"] == 1
+    # The bracket's other side: the same file at the fix commit passes.
+    assert result["fix_point"]["exit_code"] == 0
+    assert result["fix_point"]["tests"]["passed"] == 1
+    assert result["negative_failed_tests"] == ["test_reg::test_inc"]
+    # The supervisor's copy is restored, never the checkout under review.
+    assert "(x + 1)" in (repo / "lib.py").read_text()
+
+
+def test_fallback_rejects_a_test_that_needs_later_changes_to_the_fix_files(
+    tmp_path: Path,
+) -> None:
+    # Workflows#5803 review: restoring lib.py to the fix's parent also drops a later,
+    # independent fix to other(), so a test of other() alone "fails without the fix".
+    repo, fix_sha = _repo_with_fix(
+        tmp_path,
+        "def inc(x):\n    return x + 2\n\n\ndef other():\n    return 0\n",
+        "def inc(x):\n    return x + 1\n\n\ndef other():\n    return 0\n",
+    )
+    (repo / "lib.py").write_text(
+        "def inc(x):\n    return (x + 1)  # later edit\n\n\ndef other():\n    return 1\n"
+    )
+    (repo / "test_other.py").write_text(
+        "from lib import other\n\n\ndef test_other():\n    assert other() == 1\n"
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "later: conflicting edit and an independent fix")
+    result = _run(tmp_path, repo, fix_sha, "python -m pytest test_other.py -q -p no:cacheprovider")
+    assert result["without_fix"]["method"] == "restore-fix-parent"
+    assert result["without_fix"]["exit_code"] == 1
+    assert result["fix_point"]["exit_code"] == 1
+    assert result["negative_failed_tests"] == []
+    assert result["reason"] == "negative_control_not_isolated"
+
+
+@pytest.mark.parametrize("named", ["test_reg.py", "./test_reg.py"])
+def test_fix_point_runs_the_current_named_test_however_the_command_spells_it(
+    tmp_path: Path, named: str
+) -> None:
+    # Workflows#5803 review: git lists the fix's files without `./`. Spelled
+    # `./test_reg.py`, the named test was staged back to its fix-commit body at the
+    # fix point, so a test that now needs later changes passed there and the
+    # bracket accepted it.
+    repo, fix_sha = _repo_with_fix(
+        tmp_path, "def inc(x):\n    return x + 2\n", "def inc(x):\n    return x + 1\n"
+    )
+    (repo / "lib.py").write_text("VERSION = 2\n\n\ndef inc(x):\n    return (x + 1)  # later edit\n")
+    (repo / "test_reg.py").write_text(
+        "import lib\n\n\ndef test_inc():\n    assert lib.inc(1) == 2 and lib.VERSION == 2\n"
+    )
+    _git(repo, "commit", "-qam", "later: conflicting edit, and the test now needs VERSION")
+    result = _run(tmp_path, repo, fix_sha, f"python -m pytest {named} -q -p no:cacheprovider")
+    assert result["test_paths"] == ["test_reg.py"]
+    assert result["with_fix"]["exit_code"] == 0
+    assert result["without_fix"]["method"] == "restore-fix-parent"
+    assert result["fix_point"]["exit_code"] == 1
+    assert result["negative_failed_tests"] == []
+    assert result["reason"] == "negative_control_not_isolated"
+
+
+def test_python_install_includes_the_declared_test_extra(tmp_path: Path, monkeypatch) -> None:
+    # Workflows keeps jsonschema in its `dev` extra; `-e .` alone left the named
+    # test failing at collection on the fixed tree (PAEM#2569, exit 4).
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("maint90_run_regression", RUNNER)
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    steps: list[list[str]] = []
+    monkeypatch.setattr(
+        runner,
+        "sandboxed",
+        lambda argv, *a, **k: steps.append(argv) or {"exit_code": 0, "tail": ""},
+    )
+    monkeypatch.setattr(runner, "INSTALL", True)
+    monkeypatch.setattr(runner, "RUN_AS", None)
+    project = tmp_path / "project"
+    project.mkdir()
+    pyproject = project / "pyproject.toml"
+    cases = [
+        ('[project.optional-dependencies]\ndev = ["jsonschema"]\n', ".[dev]"),
+        ('[project.optional-dependencies]\ndev = ["a"]\ntest = ["b"]\n', ".[test]"),
+        ("[project.optional-dependencies]\napp = []\n", "."),
+        ("[project\n", "."),
+    ]
+    for text, expected in cases:
+        pyproject.write_text(
+            f'[project]\nname = "x"\n{text}' if not text.startswith("[project\n") else text
+        )
+        steps.clear()
+        runner.install_dependencies("python -m pytest t.py", project, "fixed")
+        assert steps[-1][-2:] == ["-e", expected], (text, steps)
