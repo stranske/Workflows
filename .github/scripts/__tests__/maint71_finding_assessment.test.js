@@ -345,6 +345,19 @@ const PASSING_REGRESSION = { test_paths: ['tests/test_post_ci_summary.py'],
     tests: { passed: 0, failed: 1, errors: 0, skipped: 0 } },
   negative_failed_tests: ['tests/test_post_ci_summary.py::test_footer'], finished_at: '2026-11-26T17:38:00Z' };
 
+test('a parent-content negative control counts only beside a clean fix-point run (Workflows#5803 review)', () => {
+  const fallback = structuredClone(PASSING_REGRESSION);
+  fallback.without_fix.method = 'restore-fix-parent';
+  // Without the bracket's other side the failure may come from later edits the fallback dropped.
+  assert.equal(A.regressionEstablished(fallback), false);
+  fallback.fix_point = { exit_code: 1, tests: { passed: 0, failed: 1, errors: 0, skipped: 0 } };
+  assert.equal(A.regressionEstablished(fallback), false);
+  fallback.fix_point = { exit_code: 0, tests: { passed: 1, failed: 0, errors: 0, skipped: 0 } };
+  assert.equal(A.regressionEstablished(fallback), true);
+  // A plain revert needs no fix point.
+  assert.equal(A.regressionEstablished(PASSING_REGRESSION), true);
+});
+
 test('replay: #6250 with a verified Workflows source fix publishes the verification and dispatches Maint 71', async () => {
   const { outcomes, calls } = await replay({
     fix: { kind: 'source', sha: SOURCE_FIX },

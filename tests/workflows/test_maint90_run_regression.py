@@ -148,9 +148,38 @@ def test_fix_that_later_commits_edited_falls_back_to_its_parent_content(tmp_path
     assert result["reason"] == "", result["without_fix"].get("tail")
     assert result["without_fix"]["method"] == "restore-fix-parent"
     assert result["without_fix"]["exit_code"] == 1
+    # The bracket's other side: the same file at the fix commit passes.
+    assert result["fix_point"]["exit_code"] == 0
+    assert result["fix_point"]["tests"]["passed"] == 1
     assert result["negative_failed_tests"] == ["test_reg::test_inc"]
     # The supervisor's copy is restored, never the checkout under review.
     assert "(x + 1)" in (repo / "lib.py").read_text()
+
+
+def test_fallback_rejects_a_test_that_needs_later_changes_to_the_fix_files(
+    tmp_path: Path,
+) -> None:
+    # Workflows#5803 review: restoring lib.py to the fix's parent also drops a later,
+    # independent fix to other(), so a test of other() alone "fails without the fix".
+    repo, fix_sha = _repo_with_fix(
+        tmp_path,
+        "def inc(x):\n    return x + 2\n\n\ndef other():\n    return 0\n",
+        "def inc(x):\n    return x + 1\n\n\ndef other():\n    return 0\n",
+    )
+    (repo / "lib.py").write_text(
+        "def inc(x):\n    return (x + 1)  # later edit\n\n\ndef other():\n    return 1\n"
+    )
+    (repo / "test_other.py").write_text(
+        "from lib import other\n\n\ndef test_other():\n    assert other() == 1\n"
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "later: conflicting edit and an independent fix")
+    result = _run(tmp_path, repo, fix_sha, "python -m pytest test_other.py -q -p no:cacheprovider")
+    assert result["without_fix"]["method"] == "restore-fix-parent"
+    assert result["without_fix"]["exit_code"] == 1
+    assert result["fix_point"]["exit_code"] == 1
+    assert result["negative_failed_tests"] == []
+    assert result["reason"] == "negative_control_not_isolated"
 
 
 def test_python_install_includes_the_declared_test_extra(tmp_path: Path, monkeypatch) -> None:

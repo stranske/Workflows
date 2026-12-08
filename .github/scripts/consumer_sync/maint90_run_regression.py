@@ -5,7 +5,10 @@ The supervisor (this process) prepares two trees with trusted git before any
 code under test runs: the fixed tree, and a reverted tree where the fix's code is
 reverted and the named test files are restored from the fixed tree. When later
 commits make `git revert` conflict, the files the fix changed are put back to
-their content at the fix's parent instead (`method: restore-fix-parent`). The
+their content at the fix's parent instead (`method: restore-fix-parent`), and a
+third tree holds the same files at the fix commit itself (`fix_point`, its own
+user). That drops later edits on both sides, so the two differ by exactly the
+fix: the test must pass at the fix point and fail at the parent. The
 verifier's test command then runs in each tree with per-test JUnit results:
 
 * fixed tree: exit 0, at least one test passed, none failed or errored;
@@ -18,7 +21,7 @@ failure of some other test is not a negative control. That pair is the
 
 Runs in a job with no secrets; the command must match the allowlist and is
 executed without a shell. With --run-as BASE, each tree is installed and tested
-by its own unprivileged user (BASE-fixed, BASE-reverted) from a copy in that
+by its own unprivileged user (BASE-fixed, BASE-reverted, BASE-fixpoint) from a copy in that
 user's home; the user's processes are killed before its report is read. Git and
 the evidence file stay with the supervisor, so test code cannot fake the revert,
 reach the other run, or write the evidence.
@@ -210,14 +213,19 @@ def counts(results: dict | None) -> dict | None:
     return None if results is None else {key: len(value) for key, value in results.items()}
 
 
-def restore_fix_parent(tree: Path, sha: str, parent: str, paths: list[str]) -> dict:
-    """Put every file the fix changed, except the named tests, back to its pre-fix content.
+def stage_fix_files(tree: Path, sha: str, parent: str, paths: list[str], side: str) -> dict:
+    """Set every file the fix changed, except the named tests, to its content on one side of the fix.
+
+    side "parent": the content before the fix (files the fix added are removed).
+    side "fix": the content at the fix commit itself (files the fix deleted are removed).
 
     The fallback when `git revert` conflicts because later commits edited the
-    fix's files (Workflows #5640 conflicted in 7 files for PAEM#2569). Files the
-    fix added are removed; the named test files keep their fixed-tree content.
+    fix's files (Workflows #5640 conflicted in 7 files for PAEM#2569). Either side
+    also drops the later changes to those files, so the two sides are run as a
+    bracket: they differ by exactly the fix, and only a test that passes at
+    "fix" and fails at "parent" is evidence about the fix.
     """
-    # The whole list, not supervise()'s output tail: a cut list would restore part of the fix.
+    # The whole list, not supervise()'s output tail: a cut list would stage part of the fix.
     env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "/tmp")}
     try:
         proc = subprocess.run(
@@ -234,21 +242,23 @@ def restore_fix_parent(tree: Path, sha: str, parent: str, paths: list[str]) -> d
     if proc.returncode != 0:
         return {"exit_code": proc.returncode, "tail": proc.stderr.decode(errors="replace")[-TAIL:]}
     fields = proc.stdout.decode(errors="surrogateescape").split("\0")
-    added: list[str] = []
-    changed: list[str] = []
+    absent_on_side = "A" if side == "parent" else "D"
+    ref = parent if side == "parent" else sha
+    removed: list[str] = []
+    checked_out: list[str] = []
     # -z output ends in NUL, so the split leaves one trailing empty field.
     for status, path in zip(fields[0::2], fields[1::2], strict=False):
         if not path or path in paths:
             continue
-        (added if status == "A" else changed).append(path)
-    if not added and not changed:
+        (removed if status == absent_on_side else checked_out).append(path)
+    if not removed and not checked_out:
         return {"exit_code": 1, "tail": "fix changed only the named test files"}
-    if changed:
-        result = supervise(["git", "checkout", parent, "--", *changed], tree)
+    if checked_out:
+        result = supervise(["git", "checkout", ref, "--", *checked_out], tree)
         if result["exit_code"] != 0:
             return result
-    if added:
-        result = supervise(["git", "rm", "-q", "-f", "--ignore-unmatch", "--", *added], tree)
+    if removed:
+        result = supervise(["git", "rm", "-q", "-f", "--ignore-unmatch", "--", *removed], tree)
         if result["exit_code"] != 0:
             return result
     return {"exit_code": 0, "tail": ""}
@@ -270,7 +280,7 @@ def prepare_reverted(tree: Path, sha: str, paths: list[str]) -> dict:
             return {"prepared": False, "test_present": False, "tail": reverted["tail"]}
         supervise(["git", "reset", "-q", "--hard", "HEAD"], tree)
         method = "restore-fix-parent"
-        restored_parent = restore_fix_parent(tree, sha, listed[1], paths)
+        restored_parent = stage_fix_files(tree, sha, listed[1], paths, "parent")
         if restored_parent["exit_code"] != 0:
             return {
                 "prepared": False,
@@ -280,7 +290,13 @@ def prepare_reverted(tree: Path, sha: str, paths: list[str]) -> dict:
             }
     restored = supervise(["git", "checkout", "HEAD", "--", *paths], tree)
     present = restored["exit_code"] == 0 and all((tree / path).is_file() for path in paths)
-    return {"prepared": True, "test_present": present, "method": method, "tail": restored["tail"]}
+    return {
+        "prepared": True,
+        "test_present": present,
+        "method": method,
+        "parent": listed[1] if len(listed) > 1 else "",
+        "tail": restored["tail"],
+    }
 
 
 def place(tree: Path, name: str) -> Path:
@@ -321,7 +337,9 @@ def main() -> int:
     parser.add_argument("--workflows", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument(
-        "--run-as", default=None, help="user prefix; BASE-fixed and BASE-reverted run the tests"
+        "--run-as",
+        default=None,
+        help="user prefix; BASE-fixed, BASE-reverted and BASE-fixpoint run the tests",
     )
     parser.add_argument(
         "--no-install", action="store_true", help="use the current environment (tests only)"
@@ -394,13 +412,33 @@ def main() -> int:
     if not prepared["prepared"]:
         without_fix["tail"] = prepared["tail"]
 
+    # The bracket's other side: the fix's files at the fix commit, run by a third user.
+    # Only when the reverted tree came from the fix's parent content.
+    fix_point = None
+    if (
+        prepared.get("method") == "restore-fix-parent"
+        and prepared["prepared"]
+        and prepared["test_present"]
+    ):
+        point_src = scratch / "fixpoint"
+        shutil.copytree(repo, point_src, symlinks=True)
+        staged = stage_fix_files(point_src, fix_sha, prepared["parent"], paths, "fix")
+        if staged["exit_code"] == 0:
+            fix_point = run_tree(command, argv, place(point_src, "fixpoint"), "fixpoint", scratch)
+        else:
+            fix_point = {"exit_code": None, "tests": None, "_results": None, "install": []}
+            fix_point["tail"] = staged["tail"]
+
     fixed_results = with_fix.pop("_results")
     reverted_results = without_fix.pop("_results")
-    negative = sorted(
-        set((reverted_results or {}).get("failed", []))
-        & set((fixed_results or {}).get("passed", []))
-    )
+    point_results = fix_point.pop("_results") if fix_point else None
+    failed_without = set((reverted_results or {}).get("failed", []))
+    passed_with = set((fixed_results or {}).get("passed", []))
+    if fix_point is not None:
+        passed_with &= set((point_results or {}).get("passed", []))
+    negative = sorted(failed_without & passed_with)
     wt, nt = with_fix["tests"], without_fix["tests"]
+    pt = fix_point["tests"] if fix_point else None
     reason = ""
     if with_fix["exit_code"] != 0:
         reason = "regression_failed_with_fix"
@@ -412,6 +450,16 @@ def main() -> int:
         reason = "fix_revert_conflicted"
     elif not without_fix["test_present"]:
         reason = "negative_control_test_missing"
+    elif fix_point is not None and (
+        fix_point["exit_code"] != 0
+        or pt is None
+        or pt["passed"] == 0
+        or pt["failed"]
+        or pt["errors"]
+    ):
+        # The test needs later changes to the fix's files: its failure at the fix's parent is
+        # not evidence about the fix.
+        reason = "negative_control_not_isolated"
     elif without_fix["exit_code"] == 0:
         reason = "negative_control_passed_without_fix"
     elif without_fix["exit_code"] != TEST_FAILED_EXIT:
@@ -423,6 +471,8 @@ def main() -> int:
     elif not negative:
         reason = "negative_control_no_matching_test_failed"
     install = {"fixed": with_fix.pop("install"), "reverted": without_fix.pop("install")}
+    if fix_point is not None:
+        install["fixpoint"] = fix_point.pop("install")
     return write(
         {
             "command": command,
@@ -430,6 +480,7 @@ def main() -> int:
             "test_paths": paths,
             "with_fix": with_fix,
             "without_fix": without_fix,
+            **({"fix_point": fix_point} if fix_point is not None else {}),
             "negative_failed_tests": negative[:50],
             "reason": reason,
             "install": install,

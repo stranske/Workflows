@@ -269,7 +269,17 @@ function regressionEstablished(regression) {
     && regression.without_fix.test_present === true
     && regression.without_fix.exit_code === TEST_FAILED_EXIT
     && cleanCount(reverted?.failed) && reverted.errors === 0
-    && Array.isArray(regression.negative_failed_tests) && regression.negative_failed_tests.length > 0;
+    && Array.isArray(regression.negative_failed_tests) && regression.negative_failed_tests.length > 0
+    && fixPointHolds(regression);
+}
+
+// A reverted tree built from the fix's parent content also lost later edits to those files. It is evidence
+// only beside a fix-point run (same files at the fix commit) that passed cleanly: the two differ by the fix.
+function fixPointHolds(regression) {
+  if (regression?.without_fix?.method !== 'restore-fix-parent') return true;
+  const point = regression.fix_point?.tests;
+  return regression.fix_point?.exit_code === 0
+    && cleanCount(point?.passed) && point.passed > 0 && point.failed === 0 && point.errors === 0;
 }
 
 function evidenceForFix(candidate, fix, receiverFix) {

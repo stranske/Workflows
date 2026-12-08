@@ -2482,7 +2482,11 @@ named test files are restored from the fixed tree after the revert, so a fix
 that adds its own test still runs it. When later commits edited the fix's files
 and `git revert` conflicts, the runner instead puts every file the fix changed,
 except the named tests, back to its content at the fix's parent
-(`without_fix.method: restore-fix-parent`). Python trees install the first
+(`without_fix.method: restore-fix-parent`). That also drops later edits to those
+files, so a third tree, run by its own user, holds the same files at the fix
+commit itself (`fix_point`): the two differ by exactly the fix, and the test must
+pass there and fail at the parent (otherwise `negative_control_not_isolated`).
+Python trees install the first
 `test`, `tests` or `dev` extra their `pyproject.toml` declares (`-e ".[dev]"`
 for Workflows, as its own CI does). The runner prepares both trees with
 trusted git before any code under test runs; each tree is installed and tested
