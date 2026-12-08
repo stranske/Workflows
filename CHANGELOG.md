@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.32](https://github.com/stranske/Workflows/compare/v1.52.31...v1.52.32) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** update non-major updates ([#5795](https://github.com/stranske/Workflows/issues/5795)) ([8bd74b7](https://github.com/stranske/Workflows/commit/8bd74b7222f044b030735a512a36a00f69163a1d))
+* **tests:** sync faiss-cpu guard with requirements.txt ([#5796](https://github.com/stranske/Workflows/issues/5796)) ([#5797](https://github.com/stranske/Workflows/issues/5797)) ([902e153](https://github.com/stranske/Workflows/commit/902e153b3a438ae1afa521aabf641fd88fca7952))
+
 ## [1.52.31](https://github.com/stranske/Workflows/compare/v1.52.30...v1.52.31) (2026-12-07)
 
 
