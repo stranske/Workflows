@@ -31,6 +31,12 @@ jobs:
       (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    # Job permissions replace the top-level set, so restate the contract's read
+    # scope and add Actions read for the Gate run and workflow metadata.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     outputs:
       targets: ${{ steps.resolve.outputs.targets }}
     steps:
@@ -70,18 +76,18 @@ jobs:
               env: {},
               task: 'dependency-repair-pr-resolver',
             });
-            // These Actions metadata endpoints are public. Keep the token at the
-            // contract's existing contents/pull-requests read scope.
-            const actions = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions`;
-            const readPublic = async path => {
-              const response = await fetch(`${actions}/${path}`, {
-                headers: { Accept: 'application/vnd.github+json' },
-                redirect: 'error',
-                signal: AbortSignal.timeout(12000),
-              });
-              if (!response.ok) throw new Error(`GitHub Actions metadata read failed: HTTP ${response.status}`);
-              return response.json();
-            };
+            // Read Gate run and workflow metadata with the job's actions:read token.
+            // Unauthenticated reads share the runner IP's anonymous rate limit and
+            // failed the resolver with HTTP 403 in about one run in ten.
+            const getRun = async run_id => (await client.rest.actions.getWorkflowRun({
+              ...context.repo, run_id,
+            })).data;
+            const getAttempt = async (run_id, attempt_number) => (await client.rest.actions.getWorkflowRunAttempt({
+              ...context.repo, run_id, attempt_number,
+            })).data;
+            const getWorkflow = async () => (await client.rest.actions.getWorkflow({
+              ...context.repo, workflow_id: 'pr-00-gate.yml',
+            })).data;
             const loadPull = async pull_number => (await client.rest.pulls.get({
               ...context.repo, pull_number,
             })).data;
@@ -101,9 +107,9 @@ jobs:
             })();
             const targets = await resolveTargets({
               context,
-              getRun: id => readPublic(`runs/${id}`),
-              getAttempt: (id, attempt) => readPublic(`runs/${id}/attempts/${attempt}`),
-              getWorkflow: () => readPublic('workflows/pr-00-gate.yml'),
+              getRun,
+              getAttempt,
+              getWorkflow,
               loadPull,
               listPulls,
               listOpenPullsByHead,
