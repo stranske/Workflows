@@ -15,8 +15,8 @@ tomlkit==0.15.3
 
 # LangChain integration
 langchain==1.5.2
-langchain-core==1.9.0
+langchain-core==1.9.1
 langchain-community==0.4.2
-langchain-openai==1.8.6
-langchain-anthropic==1.8.0
-faiss-cpu==1.16.0
+langchain-openai==1.8.7
+langchain-anthropic==1.9.0
+faiss-cpu==1.16.1

@@ -68,7 +68,7 @@ docstring-parser==0.18.0
     # via anthropic
 execnet==2.1.2
     # via pytest-xdist
-faiss-cpu==1.16.0
+faiss-cpu==1.16.1
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -138,7 +138,7 @@ langchain==1.5.2
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-anthropic==1.8.0
+langchain-anthropic==1.9.0
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -148,7 +148,7 @@ langchain-community==0.4.2
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-core==1.9.0
+langchain-core==1.9.1
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -162,7 +162,7 @@ langchain-core==1.9.0
     #   langgraph-checkpoint
     #   langgraph-prebuilt
     #   langgraph-sdk
-langchain-openai==1.8.6
+langchain-openai==1.8.7
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
