@@ -160,6 +160,21 @@ def test_lock_conflict_with_new_pin_is_reported(
     assert "WARNING lock conflict" in capsys.readouterr().out
 
 
+def test_hashed_lock_conflict_is_reported_not_raised() -> None:
+    lock = (
+        "opentelemetry-api==1.45.3 \\\n"
+        "    --hash=sha256:aaaa \\\n"
+        "    --hash=sha256:bbbb\n"
+        "    # via x\n"
+        "ruff==0.17.6 --hash=sha256:cccc\n"
+    )
+    producer = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
+
+    conflicts = pair.find_lock_conflicts(lock, producer)
+
+    assert len(conflicts) == 1 and conflicts[0].startswith("opentelemetry-api:")
+
+
 def test_maint52_runs_pairing_and_holds_the_wave_on_exit_3() -> None:
     text = MAINT52.read_text(encoding="utf-8")
     assert text.count("scripts/pair_cross_repo_producer.py") >= 3  # checkout, hash, artifact

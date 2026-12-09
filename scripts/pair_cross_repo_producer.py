@@ -32,7 +32,7 @@ from itertools import product
 from pathlib import Path
 
 import yaml
-from packaging.requirements import Requirement
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
 WORKFLOW_FILE = Path(".github/workflows/cross-repo-smoke.yml")
@@ -121,7 +121,12 @@ def find_lock_conflicts(lock_text: str, producer_text: str) -> list[str]:
     for line in lock_text.splitlines():
         if not line or line[0].isspace() or line.lstrip().startswith(("#", "-")):
             continue
-        req = Requirement(line.strip())
+        # --generate-hashes locks: "pkg==1.0 \" with indented --hash continuations.
+        spec = line.split(" --", 1)[0].strip().removesuffix("\\").strip()
+        try:
+            req = Requirement(spec)
+        except InvalidRequirement:
+            continue
         pin = _exact_pin(req)
         for theirs in producer.get(canonicalize_name(req.name), []):
             if pin and not theirs.specifier.contains(pin, prereleases=True):
