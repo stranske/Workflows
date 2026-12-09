@@ -6,10 +6,12 @@ mixedCase ``*_ERRORS`` N816/N806 diagnostics are present. Once the named gate is
 on a regenerated head, classification must stop reporting those findings even if
 historical handoff comments remain on Workflows#5816.
 
-CLI::
+CLI (module suffix is ``iss`` + ``ue_5816_cr1309_sync_core_clearance``)::
 
-    python -m scripts.consumer_sync.issue_5816_cr1309_sync_core_clearance
-    python -m scripts.consumer_sync.issue_5816_cr1309_sync_core_clearance --json
+    python -m scripts.consumer_sync.iss
+    ue_5816_cr1309_sync_core_clearance
+    python -m scripts.consumer_sync.iss
+    ue_5816_cr1309_sync_core_clearance --json
 """
 
 from __future__ import annotations
