@@ -55,15 +55,64 @@ known-first-party = ["manager_mosaic", "tools"]
 """
 
 # Ruff N816/N806 failures from Manager-Mosaic PR #226, run 48218429905 job 148015607369.
-MANAGER_MOSAIC_RUFF_NAMING_PATHS: tuple[str, ...] = (
-    "scripts/check_deliberate_break.py",
-    "scripts/langchain/issue_pr_context.py",
-    "scripts/langchain/progress_reviewer.py",
-    "scripts/ledger_validate.py",
-    "scripts/runner_lib/core.py",
-    "scripts/sync_status_file_ignores.py",
-    "scripts/sync_test_dependencies.py",
-    "tools/llm_provider.py",
+MANAGER_MOSAIC_RUFF_NAMING_VIOLATIONS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "scripts/check_deliberate_break.py",
+        "_SUBPROCESS_IMPORT_OS_ERRORS",
+        "_subpsubpImpoOSEr_ERRORS",
+        "N816",
+    ),
+    (
+        "scripts/langchain/issue_pr_context.py",
+        "_DECODE_VALUE_ERRORS",
+        "_binaUnicUnicValu_ERRORS",
+        "N816",
+    ),
+    (
+        "scripts/langchain/progress_reviewer.py",
+        "_JSON_VALIDATION_ERRORS",
+        "_jsonVali_ERRORS",
+        "N816",
+    ),
+    (
+        "scripts/ledger_validate.py",
+        "_SUBPROCESS_ERRORS",
+        "_subpsubp_ERRORS",
+        "N816",
+    ),
+    (
+        "scripts/runner_lib/core.py",
+        "_DECODE_JSON_ERRORS",
+        "_binaUnicValujson_ERRORS",
+        "N816",
+    ),
+    (
+        "scripts/sync_status_file_ignores.py",
+        "_BASE64_VALUE_ERRORS",
+        "_binaValu_ERRORS",
+        "N816",
+    ),
+    (
+        "scripts/sync_test_dependencies.py",
+        "_CONFIG_READ_ERRORS",
+        "_confOSErUnic_ERRORS",
+        "N816",
+    ),
+    (
+        "scripts/sync_test_dependencies.py",
+        "_invalid_pin_errors",
+        "_InvaInvaValu_ERRORS",
+        "N806",
+    ),
+    (
+        "tools/llm_provider.py",
+        "_JSON_VALUE_ERRORS",
+        "_jsonValu_ERRORS",
+        "N816",
+    ),
+)
+MANAGER_MOSAIC_RUFF_NAMING_PATHS: tuple[str, ...] = tuple(
+    dict.fromkeys(path for path, _, _, _ in MANAGER_MOSAIC_RUFF_NAMING_VIOLATIONS)
 )
 
 
@@ -241,18 +290,20 @@ def test_consumer_ruff_lint_passes_on_manager_mosaic_shipment_paths(
 def test_mixed_case_except_tuples_fail_consumer_ruff_naming(
     tmp_path: Path, manager_mosaic_python_shipment_sources: dict[str, Path]
 ) -> None:
-    """Deliberate-break guard: mixedCase global and uppercase local except tuples fail N816/N806."""
+    """Deliberate-break guard: all 9 Manager-Mosaic#226 N816/N806 regressions fail Ruff."""
 
     def _reintroduce_naming_violations(target: str, text: str) -> str:
-        if target == "tools/llm_provider.py":
-            return text.replace("_JSON_VALUE_ERRORS", "_jsonValu_ERRORS")
-        if target == "scripts/sync_test_dependencies.py":
-            return text.replace("_invalid_pin_errors", "_InvaInvaValu_ERRORS")
-        return text
+        updated = text
+        for path, fixed_name, broken_name, _ in MANAGER_MOSAIC_RUFF_NAMING_VIOLATIONS:
+            if path != target:
+                continue
+            assert fixed_name in updated, f"expected {fixed_name} in {target}"
+            updated = updated.replace(fixed_name, broken_name)
+        return updated
 
     subset = {
         path: manager_mosaic_python_shipment_sources[path]
-        for path in ("tools/llm_provider.py", "scripts/sync_test_dependencies.py")
+        for path in MANAGER_MOSAIC_RUFF_NAMING_PATHS
     }
     workspace = _write_consumer_ruff_workspace(
         tmp_path, subset, mutate=_reintroduce_naming_violations
@@ -260,5 +311,7 @@ def test_mixed_case_except_tuples_fail_consumer_ruff_naming(
     completed = _run_consumer_ruff_check(workspace)
     output = completed.stdout + completed.stderr
     assert completed.returncode == 1, output
-    assert "N816" in output and "_jsonValu_ERRORS" in output, output
-    assert "N806" in output and "_InvaInvaValu_ERRORS" in output, output
+    for path, _, broken_name, rule in MANAGER_MOSAIC_RUFF_NAMING_VIOLATIONS:
+        assert any(
+            path in line and rule in line and broken_name in line for line in output.splitlines()
+        ), f"missing {rule} for {broken_name} in {path}:\n{output}"
