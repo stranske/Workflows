@@ -1471,31 +1471,18 @@ def test_all_docs_scans_docs_tree_and_skips_archives(tmp_path: Path) -> None:
     assert not [doc for doc in docs if "archive" in doc or "evidence" in doc]
 
 
-def test_apply_issues_all_docs_scopes_verification_to_uncovered_batch_docs(monkeypatch) -> None:
-    finding = fix_agent.Finding(
-        source="deterministic",
-        kind="dangling_reference",
-        doc_path="docs/guides/GUIDE.md",
-        target="scripts/gone.py",
-        detail="missing",
+def test_apply_issues_all_docs_scopes_verification_to_uncovered_batch_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _history_repo(tmp_path)
+    unrelated_doc = "docs/other/UNRELATED.md"
+    _write(root / unrelated_doc, "A living document with no drift.\n")
+    plan = fix_agent.build_plan(
+        repo_root=root, repo="stranske/example", all_docs=True, require_history=True
     )
-    plan = {
-        "repo": "stranske/example",
-        "scope": "all-docs",
-        "docs": [
-            "docs/guides/GUIDE.md",
-            "docs/other/UNRELATED.md",
-            "docs/another/EXTRA.md",
-        ],
-        "batches": [
-            {
-                "batch_id": "docs-drift-01",
-                "issue_title": "[Docs Drift] Repair docs-drift-01",
-                "issue_body": "Batch-scoped plan body.\n",
-                "findings": [fix_agent.asdict(finding)],
-            }
-        ],
-    }
+    assert unrelated_doc in plan["docs"]
+    [batch] = plan["batches"]
+    assert unrelated_doc not in batch["issue_body"]
     calls: list[list[str]] = []
 
     class Result:
@@ -1519,8 +1506,7 @@ def test_apply_issues_all_docs_scopes_verification_to_uncovered_batch_docs(monke
     create_call = next(call for call in calls if call[:3] == ["gh", "issue", "create"])
     body = create_call[create_call.index("--body") + 1]
     assert "--docs docs/guides/GUIDE.md" in body
-    assert "docs/other/UNRELATED.md" not in body
-    assert "docs/another/EXTRA.md" not in body
+    assert unrelated_doc not in body
 
 
 def test_require_history_keeps_removed_targets_and_drops_never_existing(tmp_path: Path) -> None:
