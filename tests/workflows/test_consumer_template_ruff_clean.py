@@ -21,8 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "scripts" / "langchain" / "pr_verifier.py"
 CONSUMER_SELECT = "E,F,I,N,W,UP,B,C4,SIM"
 # Shipment paths that failed `python ci / lint-ruff` on stranske/Deliverable-Render#196 (issue #5811).
-# Parent of fix(sync): rename shipped except-tuple aliases (307e1710, issue #5811).
-_ISSUE_5811_PRE_FIX_PARENT = "307e1710^"
+# Pre-fix Workflows main revision shipped to Deliverable-Render#196.
+_ISSUE_5811_PRE_FIX_PARENT = "a6ba22107f981e9531d41c71fbf39ae9530e3279"
 # Open sync PR stranske/Deliverable-Render#196 (2026-12-09) recorded this source_commit in its tip.
 _DR196_STALE_SOURCE_COMMIT = "a6ba22107f981e9531d41c71fbf39ae9530e3279"
 _ISSUE_5811_FIX_SOURCE_COMMIT = "ee72a0d9"
