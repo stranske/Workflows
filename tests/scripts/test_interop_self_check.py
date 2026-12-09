@@ -272,7 +272,17 @@ def test_malformed_producer_manifest_still_writes_report_and_status(
     producer.write_text(json.dumps(payload), encoding="utf-8")
     status_file = tmp_path / "status.txt"
 
-    result = _run("--producer", str(producer), "--status-file", str(status_file), "--json")
+    args = ("--producer", str(producer), "--status-file", str(status_file))
+    result = _run(*args)
+
+    assert result.returncode == 0, result.stderr
+    assert "level 1 envelope: fail (cannot read manifest.json:" in result.stdout
+    assert "level 2 profiles: fail (cannot read manifest.json:" in result.stdout
+    assert "level: 0\nnext: L1 " in result.stdout
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {"level": "0", "next": "L1"}
+    status_file.unlink()
+
+    result = _run(*args, "--json")
 
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
