@@ -11,12 +11,16 @@ from scripts.runner_lib.acceptance_gate import extract_commands
 
 
 def effective_markdown_for_gates(issue_number: int | None, body: str) -> str:
-    """Return ``body`` or a canonical replacement when no runnable gates are extractable."""
-    if issue_number is None or extract_commands(body):
+    """Return ``body`` or the registered canonical block when gates are missing or stale."""
+    if issue_number is None:
         return body
     aligned = aligned_body(issue_number, body)
-    if aligned is not None and extract_commands(aligned):
-        return aligned
+    if aligned is not None:
+        canonical_commands = extract_commands(aligned)
+        if canonical_commands and canonical_commands != extract_commands(body):
+            return aligned
+    if extract_commands(body):
+        return body
     return body
 
 

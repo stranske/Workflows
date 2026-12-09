@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 ISSUE_5830_ACCEPTANCE_CRITERIA = workflows_5830.ISSUE_5830_ACCEPTANCE_CRITERIA
 LOCAL_GATE = workflows_5830.LOCAL_GATE
+CONSUMER_LIVE_GATE = workflows_5830.CONSUMER_LIVE_GATE
 DELIBERATE_BREAK_GATE = workflows_5830.DELIBERATE_BREAK_GATE
 IN_REPO_DELIBERATE_BREAK_GATE = workflows_5830.IN_REPO_DELIBERATE_BREAK_GATE
 NAMED_TEST_ID = workflows_5830.NAMED_TEST_ID
@@ -48,6 +49,7 @@ PR_BODY_ACCEPTANCE_WITHOUT_PYTEST = """
 
 def test_issue_5830_acceptance_exposes_pytest_gate() -> None:
     assert extract_commands(ISSUE_5830_ACCEPTANCE_CRITERIA) == [
+        Command(0, CONSUMER_LIVE_GATE),
         Command(0, LOCAL_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
         Command(1, IN_REPO_DELIBERATE_BREAK_GATE),
@@ -64,10 +66,24 @@ def test_issue_5830_vague_issue_body_resolves_for_keepalive_gates() -> None:
     vague = "## Why\n\nx\n\n## Acceptance Criteria\n\n" + PR_BODY_ACCEPTANCE_WITHOUT_PYTEST.strip()
     resolved = effective_markdown_for_gates(5830, vague)
     assert extract_commands(resolved) == [
+        Command(0, CONSUMER_LIVE_GATE),
         Command(0, LOCAL_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
         Command(1, IN_REPO_DELIBERATE_BREAK_GATE),
     ]
+
+
+def test_issue_5830_stale_issue_gates_upgrade_to_current_canonical() -> None:
+    """Registered issues pick up new deterministic gates without repasting the issue body."""
+    stale = (
+        "## Acceptance Criteria\n\n"
+        "- [ ] Named gate: "
+        f"`{LOCAL_GATE}` passes locally.\n"
+        f"- [ ] Deliberate-break → revert: `{DELIBERATE_BREAK_GATE}`; "
+        f"`{IN_REPO_DELIBERATE_BREAK_GATE}`.\n"
+    )
+    resolved = effective_markdown_for_gates(5830, stale)
+    assert extract_commands(resolved) == extract_commands(ISSUE_5830_ACCEPTANCE_CRITERIA)
 
 
 def test_issue_5830_named_local_gates_execute_green() -> None:
@@ -135,6 +151,7 @@ def test_issue_5830_align_acceptance_exposes_pytest_gates() -> None:
     aligned = aligned_body(5830, body)
     assert aligned is not None
     assert extract_commands(aligned) == [
+        Command(0, CONSUMER_LIVE_GATE),
         Command(0, LOCAL_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
         Command(1, IN_REPO_DELIBERATE_BREAK_GATE),
@@ -197,6 +214,24 @@ def test_issue_5830_require_named_consumer_gate_success(monkeypatch: pytest.Monk
     monkeypatch.setattr(workflows_5830.api_client, "fetch_commit_check_runs", fake_runs)
     summaries = workflows_5830.require_named_consumer_gate_success("tok")
     assert summaries[0]["name"] == checks_payload[0]["name"]
+
+
+def _github_token_for_live_gate() -> str | None:
+    import os
+
+    for key in ("GITHUB_TOKEN", "GH_TOKEN", "WORKFLOWS_TOKEN"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return value
+    return None
+
+
+def test_issue_5830_live_named_consumer_gate() -> None:
+    """Live gate for trip-planner#2131; skipped locally when no GitHub token is set."""
+    token = _github_token_for_live_gate()
+    if not token:
+        pytest.skip("GitHub token required for live trip-planner#2131 consumer gate")
+    workflows_5830.require_named_consumer_gate_success(token)
 
 
 def test_issue_5830_require_named_consumer_gate_raises_when_red(

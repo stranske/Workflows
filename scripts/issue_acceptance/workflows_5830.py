@@ -14,7 +14,7 @@ from scripts import api_client
 ISSUE_5830_ACCEPTANCE_CRITERIA = """
 ## Acceptance Criteria
 
-- [ ] Named gate: the check `Dependency resolution failure in cross-repo-full-product on sync PR st` passes on the regenerated sync PR stranske/trip-planner#2131 (verify with `gh run view <run-id>` on the Evidence run) and `pytest tests/scripts/test_pair_cross_repo_producer_issue_5830.py tests/scripts/test_pair_cross_repo_producer.py -m "not slow"` passes locally.
+- [ ] Named gate: the check `Dependency resolution failure in cross-repo-full-product on sync PR st` passes on the regenerated sync PR stranske/trip-planner#2131 (verify with `gh run view <run-id>` on the Evidence run); `pytest tests/scripts/test_issue_5830_acceptance_gates.py::test_issue_5830_live_named_consumer_gate -m "not slow"` when a GitHub token is available; and `pytest tests/scripts/test_pair_cross_repo_producer_issue_5830.py tests/scripts/test_pair_cross_repo_producer.py -m "not slow"` passes locally.
 - [ ] Deliberate-break → revert: `pytest tests/scripts/test_issue_5830_acceptance_gates.py::test_issue_5830_deliberate_break_gate_passes_on_branch` confirms the named regression fails on pre-fix base; `pytest tests/scripts/test_pair_cross_repo_producer.py::test_deliberate_break_issue_5830_named_test_fails_without_lock_persist` reintroduces unpersisted lock repair (manual revert: restore lock persistence in `scripts/pair_cross_repo_producer.py`).
 - [ ] Live: the next sync-core round classifies stranske/trip-planner#2131 without this finding.
 
@@ -24,6 +24,10 @@ ISSUE_5830_ACCEPTANCE_CRITERIA = """
 LOCAL_GATE = (
     "pytest tests/scripts/test_pair_cross_repo_producer_issue_5830.py "
     'tests/scripts/test_pair_cross_repo_producer.py -m "not slow"'
+)
+CONSUMER_LIVE_GATE = (
+    "pytest tests/scripts/test_issue_5830_acceptance_gates.py::"
+    'test_issue_5830_live_named_consumer_gate -m "not slow"'
 )
 DELIBERATE_BREAK_GATE = (
     "pytest tests/scripts/test_issue_5830_acceptance_gates.py::"

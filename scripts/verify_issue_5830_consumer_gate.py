@@ -11,8 +11,8 @@ from scripts.issue_acceptance import workflows_5830
 
 
 def _token_from_env() -> str | None:
-    for key in ("GH_TOKEN", "GITHUB_TOKEN"):
-        value = os.environ.get(key)
+    for key in ("GITHUB_TOKEN", "GH_TOKEN", "WORKFLOWS_TOKEN"):
+        value = os.environ.get(key, "").strip()
         if value:
             return value
     return None
