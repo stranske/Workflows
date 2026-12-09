@@ -191,6 +191,11 @@ const prBodyFixture = fs.readFileSync(path.join(fixturesDir, 'pr-body.md'), 'utf
 
 const { buildGithubStub, buildContext, buildCore } = require('./fixtures/keepalive-loop-test-context.js');
 
+// Default off the live Orchestrator capacity export so verification regressions are
+// not deferred by transient router holds. Tests that need route weights mock fetch
+// or set ROUTE_WEIGHTS_URL explicitly (see tests/workflows/test_acceptance_gate.py).
+process.env.ROUTE_WEIGHTS_URL ||= 'http://127.0.0.1:9/route-weights-fixture-unreachable.json';
+
 test.after(() => {
   const metricsPath = path.join(process.cwd(), 'keepalive-metrics.ndjson');
   try {
