@@ -576,6 +576,32 @@ for (const modulePath of [
   });
 }
 
+test('canonical acceptance fills zero gates for registered linked issues', async () => {
+  const pr = {
+    number: 5834,
+    head: { ref: 'orch/issue-5830', sha: 'gate-head' },
+    labels: [{ name: 'agent:cursor' }],
+    body: 'Closes #5830\n## Tasks\n- [x] fix\n## Acceptance Criteria\n- [ ] vague only',
+  };
+  const vagueIssue = [
+    '## Acceptance Criteria',
+    '- [ ] Named gate: vague wording without pytest backticks',
+    '- [ ] Deliberate-break → revert: re-introduce the reported behaviour',
+  ].join('\n');
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 5830);
+    return { data: { body: vagueIssue } };
+  };
+  const plan = await acceptanceGatePlan({
+    github, context: buildContext(pr.number), pr, state: {},
+  });
+  assert.ok(plan.total >= 2, `expected canonical gates, got ${plan.total}`);
+  assert.ok(
+    plan.commands.some(command => command.command.includes('test_pair_cross_repo_producer_issue_5830')),
+  );
+});
+
 test('deterministic evidence requires current head and live source commands', async () => {
   const pr = {
     number: 3979, head: { ref: 'feature/acceptance', sha: 'gate-head' },

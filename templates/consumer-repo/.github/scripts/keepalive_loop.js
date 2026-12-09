@@ -9,6 +9,25 @@ const { extractIssueNumberFromPull } = require('./source_context');
 
 // Use the same extractor for the stop decision and the pre-agent runner. A
 // missing interpreter/extractor is an error, never evidence of zero gates.
+const WORKFLOWS_REPO_ROOT = path.resolve(__dirname, '../..');
+
+async function resolveAcceptanceMarkdown(issueNumber, markdown) {
+  if (!issueNumber) return markdown;
+  return new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [
+      '-m', 'scripts.issue_acceptance.resolve_for_gates', '--issue', String(issueNumber),
+    ], { encoding: 'utf8', timeout: 30000, cwd: WORKFLOWS_REPO_ROOT }, (error, output, stderr) => {
+      if (error) {
+        reject(new Error(`Acceptance markdown resolve failed: ${error.message || stderr}`));
+      } else {
+        resolve(output);
+      }
+    });
+    child.stdin.on('error', error => reject(new Error(`Acceptance markdown resolve failed: ${error.message}`)));
+    child.stdin.end(markdown);
+  });
+}
+
 async function extractAcceptanceCommands(markdown) {
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
@@ -40,9 +59,10 @@ function findGateResult(results, command) {
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  const markdown = issueSnapshot ?? (issueNumber
+  const rawMarkdown = issueSnapshot ?? (issueNumber
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
+  const markdown = await resolveAcceptanceMarkdown(issueNumber, rawMarkdown);
   const commands = await extractAcceptanceCommands(markdown);
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);

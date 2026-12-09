@@ -14,12 +14,10 @@ import re
 import sys
 
 from scripts import api_client
-from scripts.issue_acceptance import workflows_5830
+from scripts.issue_acceptance.registry import CANONICAL_ACCEPTANCE_BY_ISSUE
 
 ACCEPTANCE_HEADING = "## Acceptance Criteria"
-_CANONICAL = {
-    5830: workflows_5830.ISSUE_5830_ACCEPTANCE_CRITERIA.strip(),
-}
+_CANONICAL = CANONICAL_ACCEPTANCE_BY_ISSUE
 
 
 def replace_markdown_section(body: str, heading: str, replacement: str) -> str:

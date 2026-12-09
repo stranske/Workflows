@@ -19,6 +19,7 @@ from pathlib import Path
 from scripts.align_workflows_issue_acceptance import aligned_body, replace_markdown_section
 from scripts.check_deliberate_break import VERDICT_PASS, parse_deliberate_break_spec, verify_spec
 from scripts.issue_acceptance import workflows_5830
+from scripts.issue_acceptance.resolve_for_gates import effective_markdown_for_gates
 from scripts.runner_lib.acceptance_gate import (
     Command,
     extract_commands,
@@ -55,6 +56,17 @@ def test_issue_5830_acceptance_exposes_pytest_gate() -> None:
 def test_issue_5830_pr_appendix_without_pytest_yields_zero_gates() -> None:
     """Regression: paste ISSUE_5830_ACCEPTANCE_CRITERIA onto Workflows#5830, not the PR appendix."""
     assert extract_commands(PR_BODY_ACCEPTANCE_WITHOUT_PYTEST) == []
+
+
+def test_issue_5830_vague_issue_body_resolves_for_keepalive_gates() -> None:
+    """Keepalive must not report 0/0 when the linked issue still has PR-appendix wording."""
+    vague = "## Why\n\nx\n\n## Acceptance Criteria\n\n" + PR_BODY_ACCEPTANCE_WITHOUT_PYTEST.strip()
+    resolved = effective_markdown_for_gates(5830, vague)
+    assert extract_commands(resolved) == [
+        Command(0, LOCAL_GATE),
+        Command(1, DELIBERATE_BREAK_GATE),
+        Command(1, IN_REPO_DELIBERATE_BREAK_GATE),
+    ]
 
 
 def test_issue_5830_named_local_gates_execute_green() -> None:
