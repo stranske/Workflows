@@ -32,7 +32,7 @@ Issues = "https://github.com/stranske/Workflows/issues"
 app = []
 dev = [
     "pre-commit==4.7.0",
-    "black==26.10.1",
+    "black==26.12.0",
     "ruff==0.17.6",
     "isort==9.0.2",
     "docformatter==1.7.8",
