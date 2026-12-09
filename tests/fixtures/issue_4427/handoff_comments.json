@@ -1,0 +1,24 @@
+{
+  "issue_comments": [
+    {
+      "id": 9000000001,
+      "created_at": "2026-12-08T12:00:00Z",
+      "body": "<!-- sync-core/v1 handoff fp=abc111 -->\nStill present on stranske/Trend_Model_Project#6186 head `73120b9a594e` (round 20261208T120000Z)."
+    },
+    {
+      "id": 9000000002,
+      "created_at": "2026-12-09T07:45:07Z",
+      "body": "<!-- sync-core/v1 handoff fp=e5f5f3fff988 -->\nStill present on stranske/trip-planner#2131 head `aa0fb2e3db3f` (round 20261209T074507Z)."
+    },
+    {
+      "id": 9000000003,
+      "created_at": "2026-12-09T08:00:35Z",
+      "body": "<!-- sync-core/v1 handoff fp=e5f5f3fff988 -->\nStill present on stranske/trip-planner#2131 head `aa0fb2e3db3f` (round 20261209T080035Z)."
+    },
+    {
+      "id": 9000000004,
+      "created_at": "2026-12-09T08:05:00Z",
+      "body": "Investigation note without a handoff marker."
+    }
+  ]
+}
