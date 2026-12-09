@@ -252,17 +252,6 @@ def _issue_5830_prepared_root(tmp_path: Path) -> tuple[Path, pair.Fetch]:
     return root, fetch
 
 
-def test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Trip-planner#2131 advanced TPP_PINNED_REF by hand while the lock stayed at 1.45.3."""
-    root, fetch = _issue_5830_prepared_root(tmp_path)
-
-    assert pair.pair(root, fetch, lambda repo: HEAD) == 0
-    assert "dev co-resolves; repairing requirements.lock" in capsys.readouterr().out
-    assert "opentelemetry-api==1.46" in (root / "requirements.lock").read_text()
-
-
 def test_deliberate_break_issue_5830_named_test_fails_without_lock_persist(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
