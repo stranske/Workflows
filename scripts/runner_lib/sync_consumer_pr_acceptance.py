@@ -163,6 +163,38 @@ def handoff_predates_head_update(
     return _parse_utc(handoff_created_at) <= _parse_utc(head_updated_at)
 
 
+def evaluate_handoff_timing(
+    comments: list[dict[str, Any]],
+    graphql_payload: dict[str, Any],
+) -> tuple[bool, list[str], dict[str, Any]]:
+    """Compare latest sync-core handoff time with the consumer PR head commit time."""
+    details: dict[str, Any] = {
+        "handoff_issue": f"{HANDOFF_ISSUE}#{HANDOFF_ISSUE_NUMBER}",
+        "consumer_pr": CONSUMER_PR_REF,
+    }
+    reasons: list[str] = []
+    handoff_at = latest_handoff_created_at(comments)
+    details["handoff_created_at"] = handoff_at
+    if not handoff_at:
+        reasons.append("no sync-core/v1 handoff comment found on issue #5809")
+        return False, reasons, details
+
+    pull_request = parse_graphql_pull_request(graphql_payload)
+    details["head_ref_oid"] = str(pull_request.get("headRefOid") or "")
+    head_updated_at = head_commit_updated_at(graphql_payload)
+    details["head_committed_at"] = head_updated_at
+    if not head_updated_at:
+        reasons.append("could not read PR #6300 head commit committedDate from GraphQL")
+        return False, reasons, details
+
+    details["handoff_predates_head"] = handoff_predates_head_update(handoff_at, head_updated_at)
+    if not details["handoff_predates_head"]:
+        reasons.append(
+            f"handoff {handoff_at!r} is after head commit {head_updated_at!r}",
+        )
+    return (not reasons, reasons, details)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)

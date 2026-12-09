@@ -15,9 +15,10 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "issue_5836"
 def test_probe_consumer_pr_uses_evaluator(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = json.loads((FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(probe, "fetch_consumer_pr_graphql", lambda _token: payload)
-    ok, reasons = probe.probe_consumer_pr("token")
+    ok, reasons, details = probe.probe_consumer_pr("token")
     assert ok
     assert reasons == []
+    assert details["head_ref_oid"].startswith("aaaaaaaa")
 
 
 def test_probe_maint71_wires_run_and_log(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -28,9 +29,11 @@ def test_probe_maint71_wires_run_and_log(monkeypatch: pytest.MonkeyPatch) -> Non
         lambda _token: {"id": 1, "conclusion": "success"},
     )
     monkeypatch.setattr(probe, "_maint71_run_log", lambda _database_id, _token: log)
-    ok, reasons = probe.probe_maint71("token")
+    ok, reasons, details = probe.probe_maint71("token")
     assert ok
     assert reasons == []
+    assert details["database_id"] == 1
+    assert details["mentions_consumer_pr"] is True
 
 
 def test_probe_handoff_timing_passes_when_handoff_first(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,9 +46,29 @@ def test_probe_handoff_timing_passes_when_handoff_first(monkeypatch: pytest.Monk
             {"body": "sync-core/v1 handoff", "created_at": "2026-12-09T10:00:00Z"},
         ],
     )
-    ok, reasons = probe.probe_handoff_timing("token")
+    ok, reasons, details = probe.probe_handoff_timing("token")
     assert ok
     assert reasons == []
+    assert details["handoff_predates_head"] is True
+    assert details["head_committed_at"] == "2026-12-09T14:00:00Z"
+
+
+def test_probe_handoff_timing_fails_when_handoff_after_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = json.loads((FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(probe, "fetch_consumer_pr_graphql", lambda _token: payload)
+    monkeypatch.setattr(
+        probe,
+        "_all_issue_comments",
+        lambda *_args: [
+            {"body": "sync-core/v1 handoff", "created_at": "2026-12-09T20:00:00Z"},
+        ],
+    )
+    ok, reasons, details = probe.probe_handoff_timing("token")
+    assert not ok
+    assert details["handoff_predates_head"] is False
+    assert any("after head commit" in reason for reason in reasons)
 
 
 def test_replay_stale_fixture_via_cli_graphql() -> None:

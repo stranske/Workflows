@@ -155,6 +155,14 @@ def test_head_commit_updated_at_from_graphql() -> None:
     assert scpa.head_commit_updated_at(payload) == "2026-12-09T14:00:00Z"
 
 
+def test_evaluate_handoff_timing_passes() -> None:
+    payload = json.loads((FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8"))
+    comments = [{"body": "sync-core/v1 handoff", "created_at": "2026-12-09T10:00:00Z"}]
+    ok, reasons, details = scpa.evaluate_handoff_timing(comments, payload)
+    assert ok and not reasons
+    assert details["handoff_predates_head"] is True
+
+
 def test_cli_maint71_log_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     log = (FIXTURES / "maint71_log_good.txt").read_text(encoding="utf-8")
     monkeypatch.setattr("sys.stdin", StringIO(log))
