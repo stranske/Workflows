@@ -91,6 +91,14 @@ def test_main_replay_fixtures_flag() -> None:
     assert probe.main(["--replay-fixtures", "--fixtures-dir", str(FIXTURES)]) == 0
 
 
+def test_consumer_pr_task_from_stale_graphql_file() -> None:
+    stale = FIXTURES / "graphql_stale_unresolved.json"
+    exit_code = probe.main(
+        ["consumer-pr-task", "--graphql-file", str(stale), "--json"],
+    )
+    assert exit_code == 1
+
+
 def test_verify_tasks_offline_cli() -> None:
     assert probe.main(["--verify-tasks", "--offline", "--fixtures-dir", str(FIXTURES)]) == 0
 
@@ -98,15 +106,8 @@ def test_verify_tasks_offline_cli() -> None:
 def test_verify_tasks_live_wires_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         probe,
-        "probe_consumer_pr",
-        lambda _token: (True, [], {"head_ref_oid": "abc"}),
-    )
-    monkeypatch.setattr(
-        probe,
-        "fetch_consumer_pr_graphql_task_query",
-        lambda _token: json.loads(
-            (FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8")
-        ),
+        "probe_consumer_pr_task_graphql",
+        lambda _token: (True, [], {"head_ref_oid": "abc", "acceptance_met": True}),
     )
     monkeypatch.setattr(probe, "probe_maint71", lambda _token: (True, [], {"database_id": 1}))
     monkeypatch.setattr(

@@ -80,9 +80,14 @@ def _gh_graphql_json(query: str, token: str) -> dict[str, Any]:
     return payload
 
 
-def probe_consumer_pr(token: str) -> tuple[bool, list[str], dict[str, Any]]:
-    payload = fetch_consumer_pr_graphql(token)
+def probe_consumer_pr(
+    token: str,
+    *,
+    graphql_payload: dict[str, Any] | None = None,
+) -> tuple[bool, list[str], dict[str, Any]]:
+    payload = graphql_payload if graphql_payload is not None else fetch_consumer_pr_graphql(token)
     ok, reasons = scpa.evaluate_consumer_pr_graphql(payload)
+    facts = scpa.consumer_pr_acceptance_facts(payload)
     pull_request = scpa.parse_graphql_pull_request(payload)
     threads = pull_request.get("reviewThreads", {}).get("nodes", [])
     thread_summaries: list[dict[str, Any]] = []
@@ -102,9 +107,42 @@ def probe_consumer_pr(token: str) -> tuple[bool, list[str], dict[str, Any]]:
                 },
             )
     details = {
-        "head_ref_oid": str(pull_request.get("headRefOid") or ""),
+        **facts,
         "review_threads": thread_summaries,
     }
+    return ok, reasons, details
+
+
+def probe_consumer_pr_task_graphql(
+    token: str,
+    *,
+    graphql_payload: dict[str, Any] | None = None,
+) -> tuple[bool, list[str], dict[str, Any]]:
+    """Run PR task #1 fields only (exact TASK_ACCEPTANCE_GRAPHQL_QUERY)."""
+    payload = (
+        graphql_payload
+        if graphql_payload is not None
+        else fetch_consumer_pr_graphql_task_query(token)
+    )
+    ok, reasons = scpa.evaluate_consumer_pr_graphql(payload)
+    facts = scpa.consumer_pr_acceptance_facts(payload)
+    details = {**facts, "query": "TASK_ACCEPTANCE_GRAPHQL_QUERY"}
+    gh_cli_ok: bool | None = None
+    gh_cli_error: str | None = None
+    if graphql_payload is None:
+        try:
+            gh_payload = _gh_graphql_json(scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY, token)
+            gh_cli_ok = scpa.evaluate_consumer_pr_graphql(gh_payload)[0]
+        except (
+            OSError,
+            subprocess.CalledProcessError,
+            json.JSONDecodeError,
+            RuntimeError,
+        ) as exc:
+            gh_cli_error = str(exc)
+    details["gh_cli_task_query_ok"] = gh_cli_ok
+    if gh_cli_error:
+        details["gh_cli_task_query_error"] = gh_cli_error
     return ok, reasons, details
 
 
@@ -232,17 +270,13 @@ def verify_tasks_live(token: str) -> tuple[bool, dict[str, Any]]:
     checklist: dict[str, Any] = {"mode": "live", "tasks": []}
     all_ok = True
 
-    consumer_ok, consumer_reasons, consumer_details = probe_consumer_pr(token)
-    task_payload = fetch_consumer_pr_graphql_task_query(token)
-    task_ok, task_reasons = scpa.evaluate_consumer_pr_graphql(task_payload)
-    consumer_ok = consumer_ok and task_ok
-    consumer_reasons = list(dict.fromkeys([*consumer_reasons, *task_reasons]))
+    consumer_ok, consumer_reasons, consumer_details = probe_consumer_pr_task_graphql(token)
     checklist["tasks"].append(
         {
             **scpa.TASK_CHECKLIST[0],
             "ok": consumer_ok,
             "reasons": consumer_reasons,
-            "details": {**consumer_details, "task_query_ok": task_ok},
+            "details": consumer_details,
         },
     )
     if not consumer_ok:
@@ -338,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "probe",
         nargs="?",
-        choices=("consumer-pr", "maint71", "handoff-timing", "all"),
+        choices=("consumer-pr", "consumer-pr-task", "maint71", "handoff-timing", "all"),
         default="all",
         help="which live probe to run (default: all)",
     )
@@ -367,6 +401,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=DEFAULT_FIXTURES_DIR,
         help="directory with issue_5836 replay fixtures (default: tests/fixtures/issue_5836)",
+    )
+    parser.add_argument(
+        "--graphql-file",
+        type=Path,
+        help="evaluate consumer-pr / consumer-pr-task from this GraphQL JSON file (no live API)",
     )
     args = parser.parse_args(argv)
 
@@ -405,41 +444,48 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"replay-fixtures: {failure}", file=sys.stderr)
         return 0 if ok else 1
 
-    try:
-        token = _github_token()
-    except (OSError, subprocess.CalledProcessError) as exc:
-        print(f"GitHub authentication required: {exc}", file=sys.stderr)
-        return 2
+    graphql_file_payload: dict[str, Any] | None = None
+    if args.graphql_file:
+        loaded = json.loads(args.graphql_file.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            print("--graphql-file must contain a JSON object", file=sys.stderr)
+            return 2
+        graphql_file_payload = loaded
+
+    token = ""
+    if graphql_file_payload is None:
+        try:
+            token = _github_token()
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"GitHub authentication required: {exc}", file=sys.stderr)
+            return 2
+
+    def _consumer_pr_probe(tok: str) -> tuple[bool, list[str], dict[str, Any]]:
+        return probe_consumer_pr(tok, graphql_payload=graphql_file_payload)
+
+    def _consumer_pr_task_probe(tok: str) -> tuple[bool, list[str], dict[str, Any]]:
+        return probe_consumer_pr_task_graphql(tok, graphql_payload=graphql_file_payload)
 
     probes = {
-        "consumer-pr": probe_consumer_pr,
+        "consumer-pr": _consumer_pr_probe,
+        "consumer-pr-task": _consumer_pr_task_probe,
         "maint71": probe_maint71,
         "handoff-timing": probe_handoff_timing,
     }
     selected = list(probes) if args.probe == "all" else [args.probe]
+    if graphql_file_payload is not None:
+        selected = [name for name in selected if name in ("consumer-pr", "consumer-pr-task")]
+        if not selected:
+            print(
+                "--graphql-file only applies to consumer-pr and consumer-pr-task probes",
+                file=sys.stderr,
+            )
+            return 2
 
     results: dict[str, Any] = {}
     exit_code = 0
     for name in selected:
         ok, reasons, details = probes[name](token)
-        if name == "consumer-pr":
-            task_payload = fetch_consumer_pr_graphql_task_query(token)
-            task_ok, task_reasons = scpa.evaluate_consumer_pr_graphql(task_payload)
-            details["task_query_ok"] = task_ok
-            details["task_query_reasons"] = task_reasons
-            try:
-                gh_payload = _gh_graphql_json(scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY, token)
-                details["gh_cli_task_query_ok"] = scpa.evaluate_consumer_pr_graphql(gh_payload)[0]
-            except (
-                OSError,
-                subprocess.CalledProcessError,
-                json.JSONDecodeError,
-                RuntimeError,
-            ) as exc:
-                details["gh_cli_task_query_error"] = str(exc)
-            if not task_ok:
-                ok = False
-                reasons = list(dict.fromkeys([*reasons, *task_reasons]))
         results[name] = {"ok": ok, "reasons": reasons, "details": details}
         if not args.json:
             exit_code = max(exit_code, _run_probe(name, ok, reasons))

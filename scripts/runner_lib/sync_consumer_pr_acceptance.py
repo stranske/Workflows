@@ -62,6 +62,46 @@ def parse_graphql_pull_request(payload: dict[str, Any]) -> dict[str, Any]:
     return pull_request
 
 
+def consumer_pr_acceptance_facts(
+    payload: dict[str, Any],
+    *,
+    stale_head_prefix: str = STALE_HEAD_PREFIX,
+    interop_path: str = INTEROP_SELF_CHECK_PATH,
+) -> dict[str, Any]:
+    """Structured fields for Trend_Model_Project#6300 GraphQL acceptance criteria."""
+    pull_request = parse_graphql_pull_request(payload)
+    head = str(pull_request.get("headRefOid") or "")
+    threads_nodes = pull_request.get("reviewThreads", {}).get("nodes", [])
+    if not isinstance(threads_nodes, list):
+        raise ValueError("reviewThreads.nodes must be a list")
+    threads = [node for node in threads_nodes if isinstance(node, dict)]
+    interop_threads: list[dict[str, Any]] = []
+    for thread in threads:
+        if thread.get("path") != interop_path:
+            continue
+        comment_nodes = (thread.get("comments") or {}).get("nodes") or []
+        first_comment = comment_nodes[0] if comment_nodes else {}
+        interop_threads.append(
+            {
+                "path": thread.get("path"),
+                "isResolved": thread.get("isResolved"),
+                "comment_url": (
+                    first_comment.get("url") if isinstance(first_comment, dict) else None
+                ),
+            },
+        )
+    head_advanced = head_ref_advanced(head, stale_prefix=stale_head_prefix)
+    interop_satisfied = interop_self_check_threads_satisfied(threads)
+    return {
+        "head_ref_oid": head,
+        "head_ref_advanced": head_advanced,
+        "stale_head_prefix": stale_head_prefix,
+        "interop_self_check_threads": interop_threads,
+        "interop_threads_satisfied": interop_satisfied,
+        "acceptance_met": head_advanced and interop_satisfied,
+    }
+
+
 def evaluate_consumer_pr_graphql(
     payload: dict[str, Any],
     *,

@@ -130,6 +130,24 @@ def test_fixture_replay_satisfied_state() -> None:
     assert ok and not reasons
 
 
+def test_consumer_pr_acceptance_facts_stale_fixture() -> None:
+    stale = json.loads((FIXTURES / "graphql_stale_unresolved.json").read_text(encoding="utf-8"))
+    facts = scpa.consumer_pr_acceptance_facts(stale)
+    assert facts["head_ref_oid"].startswith(scpa.STALE_HEAD_PREFIX)
+    assert facts["head_ref_advanced"] is False
+    assert facts["interop_threads_satisfied"] is False
+    assert facts["acceptance_met"] is False
+    assert facts["interop_self_check_threads"][0]["comment_url"] is not None
+
+
+def test_consumer_pr_acceptance_facts_satisfied_fixture() -> None:
+    satisfied = json.loads((FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8"))
+    facts = scpa.consumer_pr_acceptance_facts(satisfied)
+    assert facts["head_ref_advanced"] is True
+    assert facts["interop_threads_satisfied"] is True
+    assert facts["acceptance_met"] is True
+
+
 def test_evaluate_maint71_run_requires_success() -> None:
     log = (FIXTURES / "maint71_log_good.txt").read_text(encoding="utf-8")
     ok, reasons = scpa.evaluate_maint71_run("success", log)
