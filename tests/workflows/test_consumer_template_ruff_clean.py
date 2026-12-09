@@ -29,6 +29,25 @@ DELIVERED_RUFF_PATHS = (
 )
 
 
+def _run_ci_black_check(*paths: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "black",
+            "--check",
+            "--line-length",
+            "100",
+            "--exclude",
+            r"(\.venv|\.workflows-lib|node_modules)",
+            *(str(path) for path in paths),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+
 def _run_consumer_ruff(*paths: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -66,6 +85,36 @@ def test_delivered_scripts_pass_consumer_ruff_selection() -> None:
         assert path.is_file(), path
     result = _run_consumer_ruff(*paths)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_delivered_scripts_pass_ci_black_format() -> None:
+    """Guard sync shipment paths against `python ci / lint-format` (black --check)."""
+    paths = [ROOT / rel for rel in DELIVERED_RUFF_PATHS]
+    for path in paths:
+        assert path.is_file(), path
+    result = _run_ci_black_check(*paths)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_deliberate_break_collapsed_except_tuple_fails_ci_black(tmp_path: Path) -> None:
+    """Deliberate-break guard: one-line multi-type tuples fail lint-format (#5811)."""
+    source = ROOT / "scripts/langchain/issue_pr_context.py"
+    broken = source.read_text(encoding="utf-8").replace(
+        "_BINASCII_UNICODE_VALUE_ERRORS = (\n"
+        "    binascii.Error,\n"
+        "    UnicodeEncodeError,\n"
+        "    UnicodeDecodeError,\n"
+        "    ValueError,\n"
+        ")",
+        "_BINASCII_UNICODE_VALUE_ERRORS = (binascii.Error, UnicodeEncodeError, UnicodeDecodeError, ValueError)",
+    )
+    target = tmp_path / "issue_pr_context.py"
+    target.write_text(broken, encoding="utf-8")
+    result = _run_ci_black_check(target)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "would reformat" in output
+    assert "issue_pr_context.py" in output
 
 
 def test_deliberate_break_mixedcase_except_tuple_fails_consumer_ruff(tmp_path: Path) -> None:
