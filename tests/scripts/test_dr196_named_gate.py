@@ -34,6 +34,43 @@ def test_green_pseudo_log_clears_sync_core_finding() -> None:
 def test_source_is_post_fix_for_ee72a0d9_and_stale_parent() -> None:
     assert dr196_named_gate.source_is_post_fix("ee72a0d9deadbeefdeadbeefdeadbeefdeadbeef")
     assert not dr196_named_gate.source_is_post_fix("a6ba22107f981e9531d41c71fbf39ae9530e3279")
+    assert dr196_named_gate.source_is_post_fix(dr196_named_gate.ISSUE_5811_FIX_SOURCE_SHA)
+
+
+def test_post_resync_gate_clears_sync_core_classification() -> None:
+    """After Maint 68 re-ships past #5819, sync-core must stop quoting the DR196 fingerprint."""
+    gate = dr196_named_gate.Dr196LintRuffGate(
+        pr_number=196,
+        head_sha="cleared-head",
+        source_sha=dr196_named_gate.ISSUE_5811_FIX_SOURCE_SHA,
+        check_run_id=1,
+        conclusion="success",
+        status="completed",
+        sync_core_reports_finding=False,
+        source_is_post_fix=True,
+    )
+    assert gate.cleared
+    assert not dr196_named_gate.sync_core_should_report_dr196_finding(gate)
+
+
+def test_stale_sync_pr_keeps_sync_core_finding() -> None:
+    pseudo_log = dr196_named_gate.annotations_to_github_log(
+        json.loads(_RED_ANNOTATIONS.read_text(encoding="utf-8"))
+    )
+    gate = dr196_named_gate.Dr196LintRuffGate(
+        pr_number=196,
+        head_sha="stale-head",
+        source_sha=dr196_named_gate.STALE_DR196_SOURCE_SHA,
+        check_run_id=148071893245,
+        conclusion="failure",
+        status="completed",
+        sync_core_reports_finding=dr196_classifier.reports_dr196_check_deliberate_break_n816(
+            pseudo_log
+        ),
+        source_is_post_fix=False,
+    )
+    assert not gate.cleared
+    assert dr196_named_gate.sync_core_should_report_dr196_finding(gate)
 
 
 @pytest.mark.slow
@@ -43,6 +80,7 @@ def test_live_dr196_named_gate_reports_pending_until_resync() -> None:
     if gate.cleared:
         assert gate.conclusion == "success"
         assert not gate.sync_core_reports_finding
+        assert not dr196_named_gate.sync_core_should_report_dr196_finding(gate)
         assert gate.source_is_post_fix
         return
     assert (
@@ -50,3 +88,4 @@ def test_live_dr196_named_gate_reports_pending_until_resync() -> None:
     )
     assert gate.conclusion == "failure"
     assert gate.sync_core_reports_finding
+    assert dr196_named_gate.sync_core_should_report_dr196_finding(gate)

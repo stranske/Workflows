@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,8 +30,9 @@ GITHUB_API = "https://api.github.com"
 DELIVERABLE_RENDER = "stranske/Deliverable-Render"
 DELIVERABLE_RENDER_PR = 196
 LINT_RUFF_CHECK_NAME = "python ci / lint-ruff"
-# Workflows main revision that carries the consumer N816/N806 naming fix (#5819).
-ISSUE_5811_FIX_SOURCE_PREFIX = "ee72a0d9"
+# Workflows revision that carries the consumer N816/N806 naming fix (#5819).
+ISSUE_5811_FIX_SOURCE_SHA = "ee72a0d91d318786dce3908f104766a2f7928ccc"
+ISSUE_5811_FIX_SOURCE_PREFIX = ISSUE_5811_FIX_SOURCE_SHA[:8]
 STALE_DR196_SOURCE_SHA = "a6ba22107f981e9531d41c71fbf39ae9530e3279"
 _SOURCE_SHA_RE = re.compile(r"\*\*Source SHA:\*\*\s*`([0-9a-f]{40})`", re.IGNORECASE)
 
@@ -56,13 +58,30 @@ class Dr196LintRuffGate:
         )
 
 
+def sync_core_should_report_dr196_finding(gate: Dr196LintRuffGate) -> bool:
+    """Mirror the sync-core shipment round: quote the N816 fingerprint while lint-ruff is red."""
+    return gate.sync_core_reports_finding
+
+
+def _github_token() -> str | None:
+    for key in ("GITHUB_TOKEN", "GH_TOKEN", "WORKFLOWS_TOKEN"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return value
+    return None
+
+
 def _github_get(path: str) -> Any:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "workflows-dr196-named-gate",
+    }
+    token = _github_token()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(
         f"{GITHUB_API}{path}",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "workflows-dr196-named-gate",
-        },
+        headers=headers,
     )
     with urllib.request.urlopen(request, timeout=60) as response:
         return json.load(response)
@@ -78,11 +97,11 @@ def source_is_post_fix(source_sha: str | None, *, repo_root: Path | None = None)
         return False
     if source_sha.startswith(ISSUE_5811_FIX_SOURCE_PREFIX):
         return True
-    if source_sha.startswith(STALE_DR196_SOURCE_SHA[:7]):
+    if source_sha == STALE_DR196_SOURCE_SHA:
         return False
     root = repo_root or Path(__file__).resolve().parents[1]
     check = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", ISSUE_5811_FIX_SOURCE_PREFIX, source_sha],
+        ["git", "merge-base", "--is-ancestor", ISSUE_5811_FIX_SOURCE_SHA, source_sha],
         cwd=root,
         capture_output=True,
         text=True,
@@ -164,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
             "conclusion": gate.conclusion,
         },
         "sync_core_reports_finding": gate.sync_core_reports_finding,
+        "sync_core_should_report_finding": sync_core_should_report_dr196_finding(gate),
         "source_is_post_fix": gate.source_is_post_fix,
     }
     if args.json:
