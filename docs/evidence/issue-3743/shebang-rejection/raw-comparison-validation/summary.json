@@ -16,12 +16,12 @@
       "bytes": 27102
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "bytes": 46527
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "bytes": 46527
     },
     "tests/scripts/test_check_deliberate_break.py": {
       "sha256": "89ff4b415f60dd925701a9fe5c32ec6b8cc6aa793a723c30b84c8de0f82f5c06",
@@ -84,23 +84,23 @@
       "bytes": 6376
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "49654de447e0b934d2d716282a2d54889d781691088fa9d4030a5d95e8da53dc",
-      "bytes": 136728
+      "sha256": "4a3721dec6c0cfd47e16bb6b0fed548a03f2ae9bd782846065657e08fbb8fd74",
+      "bytes": 136729
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml": {
-      "sha256": "8ca5e4cb017ffc2359229d8047b0776774b87c2d30cf33da9be1cf7422f6e631",
+      "sha256": "0caa61e21783b741b67d6c2885415720fce5323a40b9cc17cb6381fd9ce4ced7",
       "bytes": 54204
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.xml": {
-      "sha256": "c67bbf2a0ba3e359934a2b6f23e7229d9b8c05b642527b9731f53287ae56eec3",
+      "sha256": "4bd88316b943423382ce9f6548be3c692e3942570648ecb5789d953cd0ebb011",
       "bytes": 55410
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.json": {
-      "sha256": "5577a45c0dfe16a01aa0bc34bc6657f76501796b65ae425d8b8fefb6d5b9a710",
+      "sha256": "8aa84059bccb29bee557ad1758e083616715b605385b8a790af6824129879209",
       "bytes": 96070
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json": {
-      "sha256": "f91748b14d88b9b33042e6d1aa8f3228f1910c173c30f969fc74f39164e18aad",
+      "sha256": "94e542a342650341f428e68dc430f9a69b8e608a5d50ed3b0759b16163242c46",
       "bytes": 96027
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/comparison.json": {
@@ -143,10 +143,10 @@
   "stop_rule": "One literal attempt per command, 120 seconds each; no interpreter substitution for literal acceptance. Independent validation commands have 180-second limits.",
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "6b3e54cdda452db2a737ddf63de42525e7282410cd6b7a15d842e62bd042fef4",
-    "bytes": 28513,
+    "sha256": "f1734dcb4d88927075c2873a529549331e010e8dee4d19f3b1b9fa6b3617085a",
+    "bytes": 28516,
     "verified_manifest_members": 38,
-    "manifest_sha256": "a936f051678c36620232dc4549a8440b621bb40be65285cf96fee5b7122182ef"
+    "manifest_sha256": "e10474b797b4910260dd2508e480d3a52e6835fc664afceeb73fb766aabdba77"
   },
   "commands": {
     "literal-pytest": 127,
@@ -544,7 +544,7 @@
     "pr_body_update_blocked": "Connector requires approval; approval policy is never."
   },
   "binding_refresh": {
-    "check_date": "2026-12-05",
-    "scope": "Refresh current bindings after matched-comparison interpreter availability fix (PR 5744). Command receipts remain historical."
+    "check_date": "2026-12-09",
+    "scope": "Refresh current bindings after acceptance-run re-capture (#5811)."
   }
 }
