@@ -82,8 +82,8 @@ The [offline audit archive](high-volume-workflows-api-audit.tar.gz) contains the
 
 | Member | Git blob ID | SHA-256 |
 | --- | --- | --- |
-| `docs/fixes/high-volume-workflows-api-audit.md` | `37de6be62844b98c2af65f3101844ed48efda02f` | `a5c4ade5103b645d5967cc8254ca7ea04f39e29d67b7eff84113efaf11f35f1f` |
-| `docs/fixes/high-volume-workflows-api-audit-table.csv` | `7b05225ae136050cb08208fef982b4385e961515` | `6dab27776df197a725e2b85795182930bbfb574b517b2d44b4aad0b775253f94` |
+| docs/fixes/high-volume-workflows-api-audit.md (archived member; no loose file) | `37de6be62844b98c2af65f3101844ed48efda02f` | `a5c4ade5103b645d5967cc8254ca7ea04f39e29d67b7eff84113efaf11f35f1f` |
+| docs/fixes/high-volume-workflows-api-audit-table.csv (archived member; no loose file) | `7b05225ae136050cb08208fef982b4385e961515` | `6dab27776df197a725e2b85795182930bbfb574b517b2d44b4aad0b775253f94` |
 
 Run from the repository root to recover and verify both files offline.
 

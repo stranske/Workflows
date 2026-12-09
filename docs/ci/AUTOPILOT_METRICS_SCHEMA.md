@@ -111,7 +111,7 @@ Example:
 
 ## Schema Output
 
-To output the JSON schema from the collector:
+Historically, the retired collector could output the JSON schema (script removed with Auto-Pilot; no longer runnable):
 
 ```bash
 python scripts/autopilot_metrics_collector.py --print-schema
@@ -119,9 +119,10 @@ python scripts/autopilot_metrics_collector.py --print-schema
 
 ## Historical Step Timing Proposal
 
-The proposal was to call `scripts/autopilot_step_timer.py` at each step's
-start and end, then pass the timestamps to `scripts/autopilot_metrics_collector.py`
-through `--started-at-ms` and `--ended-at-ms`.
+The proposal was to call scripts/autopilot_step_timer.py at each step's
+start and end, then pass the timestamps to scripts/autopilot_metrics_collector.py
+through `--started-at-ms` and `--ended-at-ms`. Both scripts were removed with
+Auto-Pilot, so this describes the historical proposal only.
 
 ## Failure Summary Records
 
