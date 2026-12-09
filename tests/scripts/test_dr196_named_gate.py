@@ -11,6 +11,8 @@ from scripts import sync_core_consumer_ruff_finding as dr196_classifier
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "issue_5811"
 _RED_ANNOTATIONS = _FIXTURES / "lint-ruff-annotations-red.json"
+_GREEN_ANNOTATIONS = _FIXTURES / "lint-ruff-annotations-green.json"
+_GREEN_LOG = _FIXTURES / "lint-ruff-green.log"
 
 
 def test_parse_source_sha_from_sync_pr_body() -> None:
@@ -29,6 +31,29 @@ def test_red_annotations_emit_sync_core_finding_from_live_run() -> None:
 def test_green_pseudo_log_clears_sync_core_finding() -> None:
     pseudo_log = dr196_named_gate.annotations_to_github_log([])
     assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo_log)
+
+
+def test_green_annotations_fixture_clears_sync_core_finding() -> None:
+    """Regenerated-head fixture: absent py annotations clear the #5811 fingerprint."""
+    annotations = json.loads(_GREEN_ANNOTATIONS.read_text(encoding="utf-8"))
+    assert annotations == []
+    pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
+    assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo_log)
+
+
+def test_green_pinned_log_fixture_clears_sync_core_finding() -> None:
+    """Agent-verifiable half of the named gate before the live DR196 job re-runs."""
+    log_text = _GREEN_LOG.read_text(encoding="utf-8")
+    assert log_text.strip()
+    assert "\x1b[" in log_text
+    assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(log_text)
+
+
+def test_maint68_resync_hint_targets_deliverable_render() -> None:
+    hint = dr196_named_gate.maint68_resync_hint()
+    assert "stranske/Deliverable-Render" in hint
+    assert str(dr196_named_gate.DELIVERABLE_RENDER_PR) in hint
+    assert dr196_named_gate.ISSUE_5811_FIX_SOURCE_PREFIX in hint
 
 
 def test_source_is_post_fix_for_ee72a0d9_and_stale_parent() -> None:
@@ -70,6 +95,24 @@ def test_stale_sync_pr_keeps_sync_core_finding() -> None:
         source_is_post_fix=False,
     )
     assert not gate.cleared
+    assert dr196_named_gate.sync_core_should_report_dr196_finding(gate)
+
+
+@pytest.mark.slow
+def test_live_gate_matches_pinned_fixtures_until_resync() -> None:
+    """Live GitHub state must match pinned red or green fixtures (#5811 named gate)."""
+    gate = dr196_named_gate.fetch_dr196_lint_ruff_gate()
+    if gate.cleared:
+        green = json.loads(_GREEN_ANNOTATIONS.read_text(encoding="utf-8"))
+        pseudo = dr196_named_gate.annotations_to_github_log(green)
+        assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo)
+        log_text = _GREEN_LOG.read_text(encoding="utf-8")
+        assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(log_text)
+        return
+    red = json.loads(_RED_ANNOTATIONS.read_text(encoding="utf-8"))
+    pseudo = dr196_named_gate.annotations_to_github_log(red)
+    assert dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo)
+    assert gate.sync_core_reports_finding
     assert dr196_named_gate.sync_core_should_report_dr196_finding(gate)
 
 

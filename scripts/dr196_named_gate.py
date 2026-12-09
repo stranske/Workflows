@@ -37,6 +37,15 @@ STALE_DR196_SOURCE_SHA = "a6ba22107f981e9531d41c71fbf39ae9530e3279"
 _SOURCE_SHA_RE = re.compile(r"\*\*Source SHA:\*\*\s*`([0-9a-f]{40})`", re.IGNORECASE)
 
 
+def maint68_resync_hint() -> str:
+    """Operator-facing next step while the open sync PR still ships pre-#5819 sources."""
+    return (
+        "Dispatch Maint 68 (maint-68-sync-consumer-repos.yml) with "
+        f"repos={DELIVERABLE_RENDER} and scope_head_sha at or after "
+        f"{ISSUE_5811_FIX_SOURCE_SHA} so sync PR #{DELIVERABLE_RENDER_PR} regenerates."
+    )
+
+
 @dataclass(frozen=True)
 class Dr196LintRuffGate:
     pr_number: int
@@ -185,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
         "sync_core_reports_finding": gate.sync_core_reports_finding,
         "sync_core_should_report_finding": sync_core_should_report_dr196_finding(gate),
         "source_is_post_fix": gate.source_is_post_fix,
+        "maint68_resync_hint": None if gate.cleared else maint68_resync_hint(),
     }
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -197,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
             f"sync_core_finding={gate.sync_core_reports_finding}",
             file=sys.stderr,
         )
+        print(maint68_resync_hint(), file=sys.stderr)
     return 0 if gate.cleared else 1
 
 
