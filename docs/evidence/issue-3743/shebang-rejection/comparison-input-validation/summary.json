@@ -12,8 +12,8 @@
       "bytes": 27102
     },
     "docs/evidence/issue-3743/shebang-rejection/replay.py": {
-      "sha256": "e21442de53fbd2979a369023666c936f71f91f741ff9e03ec8c322f4b2c81a95",
-      "bytes": 6376
+      "sha256": "693edd3ca29af1095dc12ab56f0212fc6a854f267be37c4d9587f7ce0d004977",
+      "bytes": 6394
     },
     "docs/evidence/issue-3743/shebang-rejection/coverage.ini": {
       "sha256": "fcd1233e5a269b4729be015daf9258224d6d5fd5d59637964a9e426e1958486a",
@@ -24,31 +24,31 @@
       "bytes": 13804
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "a84990936ee1bae148762fdb5d9234cabc933bca6998fe8a454f1c511e894f21",
+      "sha256": "eaa7a5488822755378ac780ff04c7bfbbe9424253d2594936714856b4386b749",
       "bytes": 136729
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
-      "sha256": "09a443c19aebedde4b328094fcf528d50eefc107a8fe954718af130b22f721c6",
+      "sha256": "85ab9e398ce4b4af9718a7e0f2306f8e811515cca5490154ac3824e78670c718",
       "bytes": 1576
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate-command.json": {
-      "sha256": "562ca8698e2521c552b8aeae77ca1a71ba1cab61ae56335bbde80f82b91fb4e9",
+      "sha256": "0572114c6882539a44800886a56162913cbd5a1fa4f5eadee115d9bf9dbaf650",
       "bytes": 1648
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml": {
-      "sha256": "1d87a62530c9ea2965cd747e165a338bc41175aeb2c8616b237275be6452615c",
+      "sha256": "860b8bb1b1a2c9715f3047f92feedd1da10525ba6deefc5e2390e2ac79de1105",
       "bytes": 54204
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.xml": {
-      "sha256": "6127c9b8e64d348af8fe4c98cfc3193868dad9bd39e7a0b5a04fe10571dc90af",
+      "sha256": "2f876adf6b64bbf6f1751d6aa2878ec1c15efb0537eff7d2437e29aa3c776629",
       "bytes": 55410
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.json": {
-      "sha256": "f608352bfd152eb729eadd0235e0b8fc1e64e381d15db720f413383325af2502",
+      "sha256": "27eb0d009c08cc7186ff350c57610cb0ac9c2f35bf717566fe6c62715b592193",
       "bytes": 96070
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json": {
-      "sha256": "abca21e02192013595a7200906f4ccaa5270292b90dd04576dd0899fdd253bb3",
+      "sha256": "3cfd821da16b504576373e066b1946d9ef45f7e0cbd198d99e75f670811ef78a",
       "bytes": 96027
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/comparison.json": {
@@ -56,12 +56,12 @@
       "bytes": 122752
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
-      "bytes": 46539
+      "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
+      "bytes": 46557
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
-      "bytes": 46539
+      "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
+      "bytes": 46557
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "9ab9af93bb51bfbd1e603fe5d5dd6be82965e08e8192aa206b3bef9e08e99856",
-    "bytes": 44249,
+    "sha256": "433928ddd34779947b7e6bb7013f0b626990004860a9a49177f21d32e2d41e0c",
+    "bytes": 43794,
     "verified_manifest_members": 47,
-    "manifest_sha256": "6b48203e92fd5c341cfd5696b7e12009bf3c924f871528ee58153d783472c547"
+    "manifest_sha256": "304563446f8beddb40abfb0b67691add7a56bf0eb886687814547c7e448c9b40"
   },
   "commands": {
     "literal-pytest": {
@@ -269,6 +269,6 @@
   },
   "binding_refresh": {
     "check_date": "2026-12-09",
-    "scope": "Refresh current bindings after Ruff N816 naming fix in check_deliberate_break.py (#5814). Command receipts remain historical."
+    "scope": "Refresh current bindings after Ruff N816 naming fix in check_deliberate_break.py and replay.py (#5816/#5840). Command receipts remain historical."
   }
 }

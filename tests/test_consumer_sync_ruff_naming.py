@@ -222,19 +222,19 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
         (
             "scripts/check_docs_drift.py",
             "_OSERROR_SUBPROCESS_TIMEOUT_ERRORS",
-            "_osErsubp_ERRORS",
+            "_subpOSEr_TIMEOUT_ERRORS",
             "N816",
         ),
         (
             "scripts/check_deliberate_break.py",
             "_OSERROR_UNICODE_INDEX_ERRORS",
-            "_osErUnicInde_ERRORS",
+            "_subpUnicInde_ERRORS",
             "N816",
         ),
         (
             "templates/consumer-repo/scripts/check_deliberate_break.py",
             "_OSERROR_UNICODE_INDEX_ERRORS",
-            "_osErUnicInde_ERRORS",
+            "_subpUnicInde_ERRORS",
             "N816",
         ),
         (
