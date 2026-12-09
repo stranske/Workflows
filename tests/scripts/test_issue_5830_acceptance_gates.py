@@ -1,5 +1,9 @@
 """Workflows#5830 acceptance criteria must expose runnable gates for keepalive and Gate.
 
+Keepalive reads the linked issue body (not this module). ``ISSUE_5830_ACCEPTANCE_CRITERIA``
+must stay paste-aligned with that issue: name ``pytest …`` commands in checkbox backticks
+so ``acceptance_gate.py`` does not report 0/0 deterministic gates (#4260).
+
 The trip-planner#2131 lock-repair fix is proven by the named regression test and by
 ``check_deliberate_break`` against ``origin/main`` (base lacks ``pair_cross_repo_producer``,
 so the copied named test fails until the PR lands).
@@ -16,9 +20,9 @@ from scripts.runner_lib.acceptance_gate import Command, extract_commands
 ISSUE_5830_ACCEPTANCE_CRITERIA = """
 ## Acceptance Criteria
 
-- [ ] `pytest tests/scripts/test_pair_cross_repo_producer_issue_5830.py tests/scripts/test_pair_cross_repo_producer.py -m "not slow"` passes locally and on Gate.
-- [ ] **Named test:** `tests/scripts/test_pair_cross_repo_producer_issue_5830.py::test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve` reproduces stranske/trip-planner#2131 lock repair after TPP pin advance.
-- [ ] **Deliberate-break → revert:** re-introduce pre-fix lock handling in `scripts/pair_cross_repo_producer.py` so the named test fails; revert before merge.
+- [ ] Named gate: the check `Dependency resolution failure in cross-repo-full-product on sync PR st` passes on the regenerated sync PR stranske/trip-planner#2131 (verify with `gh run view <run-id>` on the Evidence run) and `pytest tests/scripts/test_pair_cross_repo_producer_issue_5830.py tests/scripts/test_pair_cross_repo_producer.py -m "not slow"` passes locally.
+- [ ] Deliberate-break → revert: `pytest tests/scripts/test_issue_5830_acceptance_gates.py::test_issue_5830_deliberate_break_gate_passes_on_branch` confirms the named regression fails on pre-fix base; re-introduce the reported behaviour in `scripts/pair_cross_repo_producer.py` so `tests/scripts/test_pair_cross_repo_producer_issue_5830.py::test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve` fails, then revert.
+- [ ] Live: the next sync-core round classifies stranske/trip-planner#2131 without this finding.
 
 <!-- deliberate-break: test=tests/scripts/test_pair_cross_repo_producer_issue_5830.py::test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve test-file=tests/scripts/test_pair_cross_repo_producer_issue_5830.py break-file=scripts/pair_cross_repo_producer.py -->
 """
@@ -26,6 +30,10 @@ ISSUE_5830_ACCEPTANCE_CRITERIA = """
 LOCAL_GATE = (
     "pytest tests/scripts/test_pair_cross_repo_producer_issue_5830.py "
     'tests/scripts/test_pair_cross_repo_producer.py -m "not slow"'
+)
+DELIBERATE_BREAK_GATE = (
+    "pytest tests/scripts/test_issue_5830_acceptance_gates.py::"
+    "test_issue_5830_deliberate_break_gate_passes_on_branch"
 )
 NAMED_TEST_ID = (
     "tests/scripts/test_pair_cross_repo_producer_issue_5830.py::"
@@ -35,7 +43,10 @@ BREAK_FILE = "scripts/pair_cross_repo_producer.py"
 
 
 def test_issue_5830_acceptance_exposes_pytest_gate() -> None:
-    assert extract_commands(ISSUE_5830_ACCEPTANCE_CRITERIA) == [Command(0, LOCAL_GATE)]
+    assert extract_commands(ISSUE_5830_ACCEPTANCE_CRITERIA) == [
+        Command(0, LOCAL_GATE),
+        Command(1, DELIBERATE_BREAK_GATE),
+    ]
 
 
 def test_issue_5830_deliberate_break_marker_parses() -> None:
