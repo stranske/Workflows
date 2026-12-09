@@ -3,6 +3,9 @@
 Reproduces stranske/trip-planner#2131 (Workflows#5828): the wave bumped trip-planner to
 ``ruff==0.17.6`` while ``TPP_PINNED_REF`` still pointed at a Travel-Plan-Permission
 commit pinning ``ruff==0.17.5``, so Cross-Repo Smoke failed with ResolutionImpossible.
+
+Workflows#5830: dev pins already matched, but ``requirements.lock`` still pinned
+``opentelemetry-api==1.45.3`` under a producer runtime range of ``>=1.46,<1.47``.
 """
 
 from __future__ import annotations
@@ -19,6 +22,8 @@ MAINT52 = REPO_ROOT / ".github/workflows/maint-52-sync-dev-versions.yml"
 PRODUCER = "stranske/Travel-Plan-Permission"
 OLD = "50992156e4a1f97c1115b6c7af84a219a3b9aae7"
 HEAD = "d74324624ca411369b277e48e0df30b952e0a206"
+# Producer revision trip-planner#2131 pinned by hand (Workflows#5830 evidence).
+PINNED_NEW = "16701a184b33af6896f6cc891f3f04fcc1392905"
 
 WORKFLOW = f"""\
 name: Cross-Repo Smoke
@@ -149,7 +154,7 @@ def test_co_resolving_pin_is_left_alone(tmp_path: Path) -> None:
     assert OLD in (root / ".github/workflows/cross-repo-smoke.yml").read_text()
 
 
-def test_lock_conflict_with_new_pin_is_reported(
+def test_lock_conflict_with_new_pin_is_repaired(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = _consumer(tmp_path)
@@ -157,7 +162,59 @@ def test_lock_conflict_with_new_pin_is_reported(
     head = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
 
     assert pair.pair(root, _fetcher(head), lambda repo: HEAD) == 0
-    assert "WARNING lock conflict" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "repaired lock" in out
+    assert "opentelemetry-api==1.46" in (root / "requirements.lock").read_text()
+    assert "WARNING lock conflict" not in out
+
+
+def test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Trip-planner#2131 advanced TPP_PINNED_REF by hand while the lock stayed at 1.45.3."""
+    root = _consumer(tmp_path)
+    pinned = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
+    (root / ".github/workflows/cross-repo-smoke.yml").write_text(WORKFLOW.replace(OLD, PINNED_NEW))
+    # Consumer and pinned producer already share dev pins.
+    (root / "pyproject.toml").write_text(PRODUCER_AT_HEAD)
+    (root / "requirements.lock").write_text("opentelemetry-api==1.45.3\n")
+    fetch = lambda repository, ref: (repository == PRODUCER or pytest.fail(repository)) and {
+        PINNED_NEW: pinned,
+    }[ref]
+
+    assert pair.pair(root, fetch, lambda repo: HEAD) == 0
+    assert "dev co-resolves; repairing requirements.lock" in capsys.readouterr().out
+    assert "opentelemetry-api==1.46" in (root / "requirements.lock").read_text()
+
+
+def test_unrepairable_lock_conflict_defers_the_wave(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _consumer(tmp_path)
+    (root / "pyproject.toml").write_text(PRODUCER_AT_HEAD)
+    (root / "requirements.lock").write_text("opentelemetry-api==1.45.3\n")
+    pinned = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api<1.40")
+
+    assert pair.pair(root, _fetcher(pinned), lambda repo: HEAD) == pair.EXIT_DEFERRED
+    assert "lock blocking=" in capsys.readouterr().out
+
+
+def test_hashed_lock_conflict_is_repaired() -> None:
+    lock = (
+        "opentelemetry-api==1.45.3 \\\n"
+        "    --hash=sha256:aaaa \\\n"
+        "    --hash=sha256:bbbb\n"
+        "    # via x\n"
+        "ruff==0.17.6 --hash=sha256:cccc\n"
+    )
+    producer = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
+
+    repaired, fixes = pair.repair_lock_conflicts(lock, producer)
+
+    assert fixes and fixes[0].startswith("opentelemetry-api:")
+    assert "opentelemetry-api==1.46" in repaired
+    assert "--hash=sha256:aaaa" not in repaired
+    assert pair.find_lock_conflicts(repaired, producer) == []
 
 
 def test_hashed_lock_conflict_is_reported_not_raised() -> None:
