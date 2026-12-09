@@ -143,7 +143,7 @@
   "stop_rule": "One literal attempt per command, 120 seconds each; no interpreter substitution for literal acceptance. Independent validation commands have 180-second limits.",
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "f1734dcb4d88927075c2873a529549331e010e8dee4d19f3b1b9fa6b3617085a",
+    "sha256": "2193866c51a480e07357fd5ba6a4b2e62f1ba317c87eb29fe56fb68596e91ba8",
     "bytes": 28516,
     "verified_manifest_members": 38,
     "manifest_sha256": "e10474b797b4910260dd2508e480d3a52e6835fc664afceeb73fb766aabdba77"

@@ -7,7 +7,7 @@
     "-q",
     "-o",
     "addopts=",
-    "--junitxml=/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5820__closer/docs/evidence/issue-3743/shebang-rejection/.acceptance-attempt-ddll40g5/acceptance-run/focused.xml"
+    "--junitxml=/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5820__closer/docs/evidence/issue-3743/shebang-rejection/acceptance-run/focused.xml"
   ],
   "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5820__closer",
   "attempt": 1,

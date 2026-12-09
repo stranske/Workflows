@@ -70,7 +70,7 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "35f0c77a53d02d78a0897e24402e7561fd96ac2160212b73762406798b2b0358",
+    "sha256": "d56a4981ea2cb68a0ecde31b948e0587a795e4c299e903fecd9759485a9ca4c9",
     "bytes": 43790,
     "verified_manifest_members": 47,
     "manifest_sha256": "ce0806c8bec288bb01a2f256059b717d04c5fa61a24fec44fb7fb04b5000500e"
