@@ -12,6 +12,9 @@ so the copied named test fails until the PR lands).
 from __future__ import annotations
 
 import json
+import shlex
+import subprocess
+import sys
 
 from scripts.check_deliberate_break import VERDICT_PASS, parse_deliberate_break_spec, verify_spec
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
@@ -21,7 +24,7 @@ ISSUE_5830_ACCEPTANCE_CRITERIA = """
 ## Acceptance Criteria
 
 - [ ] Named gate: the check `Dependency resolution failure in cross-repo-full-product on sync PR st` passes on the regenerated sync PR stranske/trip-planner#2131 (verify with `gh run view <run-id>` on the Evidence run) and `pytest tests/scripts/test_pair_cross_repo_producer_issue_5830.py tests/scripts/test_pair_cross_repo_producer.py -m "not slow"` passes locally.
-- [ ] Deliberate-break → revert: `pytest tests/scripts/test_issue_5830_acceptance_gates.py::test_issue_5830_deliberate_break_gate_passes_on_branch` confirms the named regression fails on pre-fix base; re-introduce the reported behaviour in `scripts/pair_cross_repo_producer.py` so `tests/scripts/test_pair_cross_repo_producer_issue_5830.py::test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve` fails, then revert.
+- [ ] Deliberate-break → revert: `pytest tests/scripts/test_issue_5830_acceptance_gates.py::test_issue_5830_deliberate_break_gate_passes_on_branch` confirms the named regression fails on pre-fix base; `pytest tests/scripts/test_pair_cross_repo_producer.py::test_deliberate_break_issue_5830_named_test_fails_without_lock_persist` reintroduces unpersisted lock repair (manual revert: restore lock persistence in `scripts/pair_cross_repo_producer.py`).
 - [ ] Live: the next sync-core round classifies stranske/trip-planner#2131 without this finding.
 
 <!-- deliberate-break: test=tests/scripts/test_pair_cross_repo_producer_issue_5830.py::test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve test-file=tests/scripts/test_pair_cross_repo_producer_issue_5830.py break-file=scripts/pair_cross_repo_producer.py -->
@@ -35,6 +38,16 @@ DELIBERATE_BREAK_GATE = (
     "pytest tests/scripts/test_issue_5830_acceptance_gates.py::"
     "test_issue_5830_deliberate_break_gate_passes_on_branch"
 )
+IN_REPO_DELIBERATE_BREAK_GATE = (
+    "pytest tests/scripts/test_pair_cross_repo_producer.py::"
+    "test_deliberate_break_issue_5830_named_test_fails_without_lock_persist"
+)
+# PR task appendix often omits pytest backticks; keepalive reads the linked issue instead.
+PR_BODY_ACCEPTANCE_WITHOUT_PYTEST = """
+### Acceptance Criteria
+- [ ] Named gate: the check `Dependency resolution failure in cross-repo-full-product on sync PR st` passes on the regenerated sync PR stranske/trip-planner#2131 (verify with `gh run view <run-id>` on the Evidence run) and the repository's test command passes locally.
+- [ ] Deliberate-break → revert: re-introduce the reported behaviour → confirm the named test FAILS → revert.
+"""
 NAMED_TEST_ID = (
     "tests/scripts/test_pair_cross_repo_producer_issue_5830.py::"
     "test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve"
@@ -46,7 +59,22 @@ def test_issue_5830_acceptance_exposes_pytest_gate() -> None:
     assert extract_commands(ISSUE_5830_ACCEPTANCE_CRITERIA) == [
         Command(0, LOCAL_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
+        Command(1, IN_REPO_DELIBERATE_BREAK_GATE),
     ]
+
+
+def test_issue_5830_pr_appendix_without_pytest_yields_zero_gates() -> None:
+    """Regression: paste ISSUE_5830_ACCEPTANCE_CRITERIA onto Workflows#5830, not the PR appendix."""
+    assert extract_commands(PR_BODY_ACCEPTANCE_WITHOUT_PYTEST) == []
+
+
+def test_issue_5830_named_local_gates_execute_green() -> None:
+    """Named-gate local portion of acceptance criterion 0 plus in-repo deliberate-break guard."""
+    for gate in (LOCAL_GATE, IN_REPO_DELIBERATE_BREAK_GATE):
+        subprocess.run(
+            [sys.executable, "-m", "pytest", *shlex.split(gate.removeprefix("pytest "))],
+            check=True,
+        )
 
 
 def test_issue_5830_deliberate_break_marker_parses() -> None:
