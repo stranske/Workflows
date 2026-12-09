@@ -12,7 +12,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.test_consumer_sync_ruff_naming import COUNTER_RISK_RUFF_PYPROJECT
+
 ROOT = Path(__file__).resolve().parents[2]
+# Counter_Risk#1309 shipment title names ``scripts/check_d*`` (drift + deliberate-break).
+SHIPMENT_CHECK_D_PATHS = (
+    "scripts/check_deliberate_break.py",
+    "scripts/check_docs_drift.py",
+)
 # Consumers receive the root copy through the sync manifest (no template shadow since C1).
 TEMPLATE = ROOT / "scripts" / "langchain" / "pr_verifier.py"
 CONSUMER_SELECT = "E,F,I,N,W,UP,B,C4,SIM"
@@ -72,6 +79,26 @@ def test_synced_error_tuples_pass_consumer_naming_rules() -> None:
             "N816,N806",
             *[str(ROOT / p) for p in SYNCED_SCRIPTS_WITH_ERROR_TUPLES],
         ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_shipment_check_d_scripts_pass_counter_risk_ruff_config(tmp_path: Path) -> None:
+    """Counter_Risk#1309: full consumer ``lint-ruff`` selection on the titled paths."""
+    workspace = tmp_path / "counter-risk-check-d"
+    workspace.mkdir()
+    (workspace / "pyproject.toml").write_text(COUNTER_RISK_RUFF_PYPROJECT, encoding="utf-8")
+    for rel_path in SHIPMENT_CHECK_D_PATHS:
+        destination = workspace / rel_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text((ROOT / rel_path).read_text(encoding="utf-8"), encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "."],
+        cwd=workspace,
         capture_output=True,
         text=True,
         timeout=180,
