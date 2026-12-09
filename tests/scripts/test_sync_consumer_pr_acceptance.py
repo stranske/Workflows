@@ -7,7 +7,6 @@ from io import StringIO
 from pathlib import Path
 
 import pytest
-
 from scripts.runner_lib import sync_consumer_pr_acceptance as scpa
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "issue_5836"
