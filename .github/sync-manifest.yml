@@ -189,10 +189,10 @@ workflows:
     skip_repos:
       - repo: stranske/trip-planner
         reason: >-
-          trip-planner tunes emit-reference-run to python-version-file .python-version
-          (Python 3.15-only standard). Overwrite-sync reverts the shared template pin
-          (3.14) and breaks tests/test_backplane_conformance_python.py on generated
-          delivery. Incident: stranske/trip-planner#2138.
+          trip-planner enforces a Python 3.15-only runtime (pyproject requires-python
+          >=3.15,<3.16) and pins emit-reference-run to python-version 3.15 (trip-planner
+          PR 2135). Overwrite-sync reverts the pin to 3.14, failing pip install -e . and
+          tests/test_backplane_conformance_python.py on generated delivery (sync PR 2098).
 
   - source: .github/workflows/interop-self-check.yml
     description: "Interop self-check caller stub - runs scripts/interop_self_check.py when interop/producer.json exists. Report-only Level 0–2 grading; posts a success commit status on main and never fails the merge. Template lives under templates/consumer-repo/.github/workflows/."
@@ -1075,10 +1075,10 @@ templates:
     skip_repos:
       - repo: stranske/trip-planner
         reason: >-
-          trip-planner owns a Python 3.15-only runtime line (pyproject requires-python
-          >=3.15,<3.16). Overwrite-sync reverts CI_PYTHON_VERSION to 3.14 and fails
-          tests/test_backplane_conformance_python.py on generated delivery.
-          Incident: stranske/trip-planner#2138.
+          trip-planner enforces a Python 3.15-only runtime (pyproject requires-python
+          >=3.15,<3.16) and pins CI_PYTHON_VERSION=3.15 (trip-planner PR 2092).
+          Overwrite-sync reverts the shared defaults to 3.14 on generated delivery
+          (sync PR 2098).
 
 # Actions required by reusable workflows
 actions:

@@ -819,6 +819,58 @@ def test_trend_tested_helpers_skip_removal_while_other_consumers_retire_them() -
             assert (target in affected) == (row["repo"] != "stranske/Trend_Model_Project")
 
 
+TRIP_PLANNER_PYTHON_315_SKIP_ENTRIES = (
+    (
+        "workflows",
+        ".github/workflows/backplane-conformance.yml",
+        "test_backplane_conformance_python.py",
+    ),
+    ("templates", ".github/workflows/ci-python-versions.env", "3.15"),
+)
+
+
+def test_trip_planner_python_315_surfaces_are_skip_synced() -> None:
+    """Regression for Workflows#5848 / trip-planner#2098:
+    trip-planner enforces Python >=3.15,<3.16 and pins emit-reference-run to 3.15.
+    Overwrite-syncing the shared 3.14 backplane-conformance.yml and
+    ci-python-versions.env broke emit-reference-run and
+    tests/test_backplane_conformance_python.py. Both entries must skip
+    stranske/trip-planner while continuing to sync to all other registered consumers."""
+    manifest = _load_manifest()
+    for section, source, expected_token in TRIP_PLANNER_PYTHON_315_SKIP_ENTRIES:
+        entries = [
+            entry
+            for entry in (manifest.get(section) or [])
+            if isinstance(entry, dict) and entry.get("source") == source
+        ]
+        assert len(entries) == 1, f"expected exactly one {section} entry for {source}"
+        reasons = _skip_repo_reasons(entries[0])
+        assert "stranske/trip-planner" in reasons, (
+            f"{source}: stranske/trip-planner missing from skip_repos - the next "
+            "template sync would revert trip-planner's Python 3.15 pin to 3.14 "
+            "(Workflows#5848)"
+        )
+        assert "3.15" in reasons["stranske/trip-planner"]
+        assert expected_token in reasons["stranske/trip-planner"]
+
+    compiled = compile_manifest(MANIFEST_PATH, repo_root=REPO_ROOT).to_plan()
+    registered = extract_repos(SYNC_WORKFLOW_PATH, require_block=True)
+    canaries = json.loads(
+        (REPO_ROOT / "config" / "consumer_sync_canaries.json").read_text(encoding="utf-8")
+    )["canaries"]
+    preview = select_phase(
+        compiled,
+        phase="preview",
+        registered_repos=registered,
+        canaries=canaries,
+    )
+    assert any(row["repo"] == "stranske/trip-planner" for row in preview["prospective_diffs"])
+    for row in preview["prospective_diffs"]:
+        affected = set(row["affected_paths"])
+        for _, target, _ in TRIP_PLANNER_PYTHON_315_SKIP_ENTRIES:
+            assert (target in affected) == (row["repo"] != "stranske/trip-planner")
+
+
 def test_retired_lms_promotion_stops_before_selecting_any_writer(tmp_path: Path) -> None:
     workflow = yaml.safe_load(SYNC_WORKFLOW_PATH.read_text(encoding="utf-8"))
     step = next(
