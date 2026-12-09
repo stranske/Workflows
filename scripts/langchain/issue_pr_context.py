@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-_binaUnicUnicValu_ERRORS = (binascii.Error, UnicodeEncodeError, UnicodeDecodeError, ValueError)
+_BASE64_DECODE_ERRORS = (binascii.Error, UnicodeEncodeError, UnicodeDecodeError, ValueError)
 
 
 DEFAULT_TOKEN_BUDGET = 4000
@@ -566,7 +566,7 @@ def _embedded_body(payload: Mapping[str, Any]) -> str | None:
         return None
     try:
         return base64.b64decode(body_b64.encode("ascii")).decode("utf-8")
-    except _binaUnicUnicValu_ERRORS:
+    except _BASE64_DECODE_ERRORS:
         return None
 
 
