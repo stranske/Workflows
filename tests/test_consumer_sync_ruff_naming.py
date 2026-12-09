@@ -16,8 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from scripts import cr1309_named_gate
-from scripts import dr196_named_gate
+from scripts import cr1309_named_gate, dr196_named_gate
 from scripts import sync_core_counter_risk_ruff_finding as cr1309_classifier
 from scripts.consumer_sync import issue_5816_cr1309_sync_core_clearance as cr1309_clearance
 from scripts.sync_manifest_compiler import CompiledManifest, compile_manifest
@@ -431,6 +430,37 @@ def test_reintroducing_mixed_case_error_tuples_fails_ruff_naming(
     assert restored.returncode == 0, restored.stdout + restored.stderr
 
 
+# Workflows#5861 / Gate run 48423455694: ruff check/format on #5816 delivery Python.
+_ISSUE_5861_RUFF_GATE_PATHS: tuple[str, ...] = (
+    "scripts/consumer_sync/issue_5816_cr1309_sync_core_clearance.py",
+    "scripts/cr1309_named_gate.py",
+    "scripts/sync_core_counter_risk_ruff_finding.py",
+    "tests/test_consumer_sync_ruff_naming.py",
+)
+
+
+def test_issue_5861_delivery_python_passes_workflows_ruff() -> None:
+    paths = [REPO_ROOT / rel for rel in _ISSUE_5861_RUFF_GATE_PATHS]
+    check = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", *(str(path) for path in paths)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert check.returncode == 0, check.stdout + check.stderr
+    fmt = subprocess.run(
+        [sys.executable, "-m", "ruff", "format", "--check", *(str(path) for path in paths)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert fmt.returncode == 0, fmt.stdout + fmt.stderr
+
+
 _FIXTURES_5816 = Path(__file__).resolve().parent / "fixtures" / "issue_5816"
 _CR1309_RED_ANNOTATIONS = _FIXTURES_5816 / "lint-ruff-annotations-red.json"
 _CR1309_GREEN_ANNOTATIONS = _FIXTURES_5816 / "lint-ruff-annotations-green.json"
@@ -599,8 +629,9 @@ def test_live_cr1309_named_gate_matches_acceptance_state() -> None:
         assert cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(pseudo)
         assert gate.sync_core_reports_finding
         return
-    assert gate.sync_core_reports_finding == cr1309_named_gate.sync_core_should_report_cr1309_finding(
-        gate
+    assert (
+        gate.sync_core_reports_finding
+        == cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
     )
 
 
