@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.test_consumer_sync_ruff_naming import DOC_LINEAGE_RUFF_NAMING_PATHS
+
 ROOT = Path(__file__).resolve().parents[2]
 # Consumers receive the root copy through the sync manifest (no template shadow since C1).
 TEMPLATE = ROOT / "scripts" / "langchain" / "pr_verifier.py"
@@ -76,6 +78,11 @@ def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
     assert TEMPLATE.is_file(), TEMPLATE
     result = _run_consumer_ruff(TEMPLATE)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_delivered_ruff_paths_match_sync_naming_inventory() -> None:
+    """Keep Deliverable-Render#196 guards aligned with the manifest-wide naming gate."""
+    assert tuple(DELIVERED_RUFF_PATHS) == DOC_LINEAGE_RUFF_NAMING_PATHS
 
 
 def test_delivered_scripts_pass_consumer_ruff_selection() -> None:
