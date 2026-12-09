@@ -62,3 +62,15 @@ def test_scheduled_apply_is_limited_to_workflows_and_labels_a_priority() -> None
     assert apply_step["if"].count("github.event_name == 'schedule'") == 1
     assert '--priority-label "priority:normal"' in apply_step["run"]
     assert 'gh label create "priority:normal"' in apply_step["run"]
+
+
+def test_workflow_scans_all_docs_with_full_history() -> None:
+    source = WORKFLOW.read_text(encoding="utf-8")
+    steps = yaml.safe_load(source)["jobs"]["docs-drift-fix-agent"]["steps"]
+    checkout = next(step for step in steps if step["name"] == "Checkout")
+    assert checkout["with"]["fetch-depth"] == 0
+    plan_step = next(step for step in steps if step["name"] == "Build repair plan (report-only)")
+    apply_step = next(step for step in steps if step["name"] == "Create repair issues")
+    for step in (plan_step, apply_step):
+        assert step["run"].count("--all-docs") == 1
+        assert step["run"].count("--require-history") == 1

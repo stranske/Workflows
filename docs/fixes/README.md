@@ -76,14 +76,14 @@ Earlier incident reports preserve the commands, pins and test plan. [Root report
 
 ## February 2026 high-volume API audit
 
-The [February report](https://github.com/stranske/Workflows/blob/c81cbdc78829bcea31191b323e0e9d82d3de80a6/docs/fixes/high-volume-workflows-api-audit.md) and [follow-up](https://github.com/stranske/Workflows/blob/395fba3dda6d18a65f50a1e0acbf509e3b0b9cab/docs/fixes/high-volume-workflows-api-audit.md) document the token load balancer and retry-wrapper rollout. The [last report edition](https://github.com/stranske/Workflows/blob/1c4bd2076047fce01066b098b34ac4f226caff10/docs/fixes/high-volume-workflows-api-audit.md) retains its workflow sections and the [recorded remediation plan](https://github.com/stranske/Workflows/blob/1c4bd2076047fce01066b098b34ac4f226caff10/docs/fixes/high-volume-workflows-api-audit.md#remediation-plan-recorded). Open the [71-row table](https://github.com/stranske/Workflows/blob/c81cbdc78829bcea31191b323e0e9d82d3de80a6/docs/fixes/high-volume-workflows-api-audit-table.csv) directly from this index.
+The [February report](https://github.com/stranske/Workflows/blob/c81cbdc78829bcea31191b323e0e9d82d3de80a6/docs/fixes/high-volume-workflows-api-audit.md) and [follow-up](https://github.com/stranske/Workflows/blob/395fba3dda6d18a65f50a1e0acbf509e3b0b9cab/docs/fixes/high-volume-workflows-api-audit.md) document the token load balancer and retry-wrapper rollout. The [last report edition](https://github.com/stranske/Workflows/blob/1c4bd2076047fce01066b098b34ac4f226caff10/docs/fixes/high-volume-workflows-api-audit.md) retains its workflow sections and the [recorded remediation plan](https://github.com/stranske/Workflows/blob/1c4bd2076047fce01066b098b34ac4f226caff10/docs/fixes/high-volume-workflows-api-audit.md#remediation-plan-recorded). Open the [table](https://github.com/stranske/Workflows/blob/c81cbdc78829bcea31191b323e0e9d82d3de80a6/docs/fixes/high-volume-workflows-api-audit-table.csv) directly from this index. Neither file exists as a loose file in the current tree; the links above point to pinned historical revisions, and the archive below holds the recoverable copies.
 
 The [offline audit archive](high-volume-workflows-api-audit.tar.gz) contains the last report edition and the original table at their original paths and Git mode `100644`.
 
 | Member | Git blob ID | SHA-256 |
 | --- | --- | --- |
-| `docs/fixes/high-volume-workflows-api-audit.md` | `37de6be62844b98c2af65f3101844ed48efda02f` | `a5c4ade5103b645d5967cc8254ca7ea04f39e29d67b7eff84113efaf11f35f1f` |
-| `docs/fixes/high-volume-workflows-api-audit-table.csv` | `7b05225ae136050cb08208fef982b4385e961515` | `6dab27776df197a725e2b85795182930bbfb574b517b2d44b4aad0b775253f94` |
+| docs/fixes/high-volume-workflows-api-audit.md (archived member; no loose file) | `37de6be62844b98c2af65f3101844ed48efda02f` | `a5c4ade5103b645d5967cc8254ca7ea04f39e29d67b7eff84113efaf11f35f1f` |
+| docs/fixes/high-volume-workflows-api-audit-table.csv (archived member; no loose file) | `7b05225ae136050cb08208fef982b4385e961515` | `6dab27776df197a725e2b85795182930bbfb574b517b2d44b4aad0b775253f94` |
 
 Run from the repository root to recover and verify both files offline.
 
@@ -121,3 +121,20 @@ printf '%s  %s\n' ffe921a2bb43cc0a50e15d1e1b6c3a6f61e1a65f40eed7cae92fc0d252bf8f
 | [cursor-output-4709.md](https://github.com/stranske/Workflows/blob/51f9943bf3030134f20fe91a400ca2684d9cab5d/cursor-output-4709.md) | `f9d8f51bfa389806a7ed015803960b7ca4cb1044` | `ac2967efcaca1f7223a7d4ab1886cfd00346619401609d419f0b822687d4aab8` |
 
 Use the commit and filename in each link to recover the bytes with `git show <commit>:<filename>`. Piping that output to `git hash-object --stdin` prints the Git blob ID.
+
+## Docs-drift repair log
+
+Each row lists one repaired finding, its before and after claim, and the source used to verify it. Missing paths are written without code formatting on purpose, so this log does not recreate a dangling reference.
+
+| Finding | Before | After | Verified against |
+| --- | --- | --- | --- |
+| scripts/autopilot_metrics_collector.py cited as current | Collector is runnable and writes current metrics | Retired with Auto-Pilot in issue 5379; no runnable collector remains | Current tree has no such file; retired banner in AUTOPILOT_METRICS_SCHEMA.md |
+| scripts/autopilot_step_timer.py cited as current | Step timer is called at each step start and end | Historical proposal only; helper was removed with Auto-Pilot | Current tree has no such file; retired banner in AUTOPILOT_METRICS_SCHEMA.md |
+| docs/fixes/high-volume-workflows-api-audit.md cited as current | Report is a loose file in this folder | No loose file; pinned historical links and the offline audit archive hold the copies | Archive member table above, with Git blob IDs and SHA-256 values |
+| docs/fixes/high-volume-workflows-api-audit-table.csv cited as current | Table is a loose file in this folder | No loose file; recover it from the same offline audit archive | Archive member table above, with Git blob IDs and SHA-256 values |
+| tests/scripts/test_pr_verifier_chain_depth.py cited | Test lives directly under tests/scripts | Test lives under tests/scripts/pr_verifier | That file exists in the current tree and imports scripts.langchain.pr_verifier |
+| tests/scripts/test_verifier_config.py cited | Test lives directly under tests/scripts | Test lives under tests/scripts/pr_verifier | Corrected path used in the evidence plan inventory and Slice 5 |
+| tests/test_workflow_guide_verifier_sections.py cited | Test lives directly under tests | Test lives under tests/docs | That file exists in the current tree and reads docs/WORKFLOW_GUIDE.md |
+| tests/workflows/test_langsmith_fleet_conformance_workflow.py cited | Conformance test lives under tests/workflows | Conformance test is tests/scripts/test_langsmith_fleet_conformance.py | That file exists in the current tree and loads config/langsmith_fleet_registry.json |
+
+Verification command for this batch is the docs-drift check named in the pull request acceptance criteria, run over the three repaired docs and filtered to the eight paths above.

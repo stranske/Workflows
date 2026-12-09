@@ -559,6 +559,98 @@ def default_docs_from_config(repo_root: Path, *, repo: str = DEFAULT_REPO) -> li
     return [doc for doc in candidates if (repo_root / doc).is_file()]
 
 
+def all_markdown_docs(repo_root: Path, *, repo: str = DEFAULT_REPO) -> list[str]:
+    """The configured docs plus every living Markdown file under docs/ (see HISTORICAL_DOC_DIRS).
+
+    The configured list names the operational entry points; drift elsewhere under docs/ (guides,
+    contracts, plans) is just as real and was invisible to a configured-only scan (Maint 87 planned
+    0 findings for three weeks while 8 removed files were still cited, 2026-12-09).
+    """
+    docs = list(default_docs_from_config(repo_root, repo=repo))
+    docs_dir = repo_root / "docs"
+    if docs_dir.is_dir():
+        for path in sorted(docs_dir.rglob("*.md")):
+            rel = path.relative_to(repo_root)
+            if HISTORICAL_DOC_DIRS.intersection(rel.parts[1:-1]):
+                continue
+            if rel.as_posix() not in docs:
+                docs.append(rel.as_posix())
+    return docs
+
+
+# Directories under docs/ that hold dated records rather than living documentation: archives,
+# per-issue evidence and verification snapshots, analyses, reports and design proposals. They cite
+# files as they were when written, and the source-of-truth config excludes them for that reason, so
+# "repairing" them would rewrite history. (A first whole-tree scan, 2026-12-09, found 44 dangling
+# references, most in docs/evidence/issue-*/ snapshots.)
+HISTORICAL_DOC_DIRS = frozenset(
+    {
+        "archive",
+        "evidence",
+        "reverification",
+        "verification",
+        "validation",
+        "reports",
+        "analysis",
+        "plans",
+    }
+)
+
+HISTORY_FILTER_REASON = "target never existed in this repository's git history"
+
+
+def filter_by_history(
+    findings: Sequence[Finding], repo_root: Path
+) -> tuple[list[Finding], list[Finding]]:
+    """Keep a dangling reference only if its target once existed in this repository.
+
+    A target that existed and was removed is drift: the doc cites something that is gone. A target
+    that never existed here is usually a path in another repository or a planned file, which a
+    docs repair inside this repository cannot settle. Other finding kinds pass through unchanged.
+
+    A shallow clone cannot answer, and "cannot answer" must never read as "never existed", so it
+    raises instead of dropping every finding.
+    """
+    shallow = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--is-shallow-repository"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if shallow.returncode != 0:
+        raise RuntimeError(f"git history unavailable: {shallow.stderr.strip()}")
+    if shallow.stdout.strip() == "true":
+        raise RuntimeError("git history unavailable: shallow clone (check out with fetch-depth 0)")
+    kept: list[Finding] = []
+    dropped: list[Finding] = []
+    for finding in findings:
+        if finding.kind != "dangling_reference":
+            kept.append(finding)
+            continue
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "log",
+                "--all",
+                "-1",
+                "--format=%H",
+                "--",
+                finding.target,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"git log failed for {finding.target}: {result.stderr.strip()}")
+        (kept if result.stdout.strip() else dropped).append(finding)
+    return kept, dropped
+
+
 def collect_findings(
     *,
     repo_root: Path,
@@ -585,17 +677,37 @@ def build_plan(
     docs: Sequence[str] | None = None,
     scan_json: Path | None = None,
     max_per_batch: int = DEFAULT_MAX_PER_BATCH,
+    all_docs: bool = False,
+    require_history: bool = False,
 ) -> dict[str, Any]:
-    docs_to_scan = (
-        list(docs) if docs is not None else default_docs_from_config(repo_root, repo=repo)
-    )
+    if docs is not None:
+        docs_to_scan = list(docs)
+    elif all_docs:
+        docs_to_scan = all_markdown_docs(repo_root, repo=repo)
+    else:
+        docs_to_scan = default_docs_from_config(repo_root, repo=repo)
     findings = collect_findings(
         repo_root=repo_root, repo=repo, docs=docs_to_scan, scan_json=scan_json
     )
+    history_filtered: list[Finding] = []
+    if require_history:
+        findings, history_filtered = filter_by_history(findings, repo_root)
     batches = batch_findings(findings, max_per_batch=max_per_batch)
+
+    def batch_docs(batch: Any) -> list[str]:
+        # A whole-docs scan would otherwise paste every scanned doc into each batch's commands.
+        if not all_docs:
+            return docs_to_scan
+        return sorted({finding.doc_path for finding in batch.findings})
+
     return {
         "repo": repo,
         "repo_root": str(repo_root),
+        "scope": "all-docs" if all_docs and docs is None else "configured",
+        "history_filtered_count": len(history_filtered),
+        "history_filtered": [
+            {**asdict(finding), "reason": HISTORY_FILTER_REASON} for finding in history_filtered
+        ],
         "docs": docs_to_scan,
         "max_per_batch": max_per_batch,
         "finding_count": len(findings),
@@ -610,20 +722,20 @@ def build_plan(
                 "repair_prompt": build_repair_prompt(
                     batch,
                     repo=repo,
-                    checks=verification_commands(docs_to_scan, batch.findings),
-                    informational_checks=informational_commands(docs_to_scan),
+                    checks=verification_commands(batch_docs(batch), batch.findings),
+                    informational_checks=informational_commands(batch_docs(batch)),
                 ),
                 "issue_title": f"[Docs Drift] Repair {batch.batch_id}",
                 "issue_body": build_issue_body(
                     batch,
                     repo=repo,
-                    checks=verification_commands(docs_to_scan, batch.findings),
-                    informational_checks=informational_commands(docs_to_scan),
+                    checks=verification_commands(batch_docs(batch), batch.findings),
+                    informational_checks=informational_commands(batch_docs(batch)),
                 ),
                 "pr_plan": build_pr_plan(
                     batch,
-                    checks=verification_commands(docs_to_scan, batch.findings),
-                    informational_checks=informational_commands(docs_to_scan),
+                    checks=verification_commands(batch_docs(batch), batch.findings),
+                    informational_checks=informational_commands(batch_docs(batch)),
                 ),
             }
             for batch in batches
@@ -987,6 +1099,11 @@ def format_summary(plan: dict[str, Any], out_dir: Path | None = None) -> str:
     for batch in plan["batches"]:
         docs = sorted({finding["doc_path"] for finding in batch["findings"]})
         lines.append(f"  {batch['batch_id']}: {', '.join(docs)}")
+    if plan.get("history_filtered_count"):
+        lines.append(
+            f"  filtered: {plan['history_filtered_count']} dangling reference(s) whose target "
+            "never existed in this repository"
+        )
     if out_dir is not None:
         lines.append(f"Outputs: {out_dir}")
     return "\n".join(lines)
@@ -1005,6 +1122,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--json", action="store_true", help="print plan JSON")
     parser.add_argument(
         "--apply", action="store_true", help="create one GitHub issue per repair batch"
+    )
+    parser.add_argument(
+        "--all-docs",
+        action="store_true",
+        help="scan the configured docs plus every Markdown file under docs/ (archives excluded)",
+    )
+    parser.add_argument(
+        "--require-history",
+        action="store_true",
+        help="keep a dangling reference only if its target once existed in this repo's git history",
     )
     parser.add_argument(
         "--priority-label",
@@ -1031,6 +1158,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             docs=args.docs,
             scan_json=scan_json,
             max_per_batch=args.max_per_batch,
+            all_docs=args.all_docs,
+            require_history=args.require_history,
         )
         out_dir = args.out_dir.expanduser().resolve() if args.out_dir else None
         if out_dir is not None:

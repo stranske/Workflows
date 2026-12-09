@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 _OSErUnicjson_ERRORS = (OSError, UnicodeDecodeError, json.JSONDecodeError)
-_BINASCII_VALUE_ERRORS = (binascii.Error, ValueError)
+_BASE64_VALUE_ERRORS = (binascii.Error, ValueError)
 
 
 # Canonical status file patterns that should be ignored
@@ -536,7 +536,7 @@ def decode_repo_file(encoded: str, repo: str, path: str) -> str | None:
     sanitized = "".join(encoded.split())
     try:
         decoded_bytes = base64.b64decode(sanitized, validate=True)
-    except _BINASCII_VALUE_ERRORS as exc:
+    except _BASE64_VALUE_ERRORS as exc:
         print(f"Error decoding {path} from {repo}: {exc}", file=sys.stderr)
         return None
     try:
