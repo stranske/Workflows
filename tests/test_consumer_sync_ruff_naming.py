@@ -341,10 +341,18 @@ def test_reintroducing_mixed_case_error_tuples_fails_ruff_naming(
     mutant = tmp_path / source.name
     mutant.write_text(original.replace(fixed_name, broken_name), encoding="utf-8")
 
-    failed = _ruff_check([mutant], select="N")
+    # Only N816/N806 are in scope for this guard (the consumer finding and the
+    # companion test in tests/workflows/test_consumer_template_ruff_clean.py).
+    # Selecting all of N here made each param also depend on unrelated
+    # pep8-naming rules (N802/N803/N815/...) in files such as
+    # scripts/check_docs_drift.py and scripts/langchain/trace_utils.py that
+    # the consumer gate never selected, which is the suspected cause of the
+    # python-ci failures on Gate run 48309668232 (Finalize check results on
+    # python 3.13/3.14) after the mutant names were made lowercase-first.
+    failed = _ruff_check([mutant], select="N816,N806")
     assert failed.returncode != 0, failed.stdout + failed.stderr
     assert expected_code in failed.stdout
     assert broken_name in failed.stdout
 
-    restored = _ruff_check([source], select="N")
+    restored = _ruff_check([source], select="N816,N806")
     assert restored.returncode == 0, restored.stdout + restored.stderr
