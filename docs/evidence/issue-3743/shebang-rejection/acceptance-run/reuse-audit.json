@@ -5,11 +5,11 @@
     "--output",
     "/tmp/fresh-shebang-rejection-proof"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5815__opener",
   "output": "/tmp/fresh-shebang-rejection-proof",
   "exit": 1,
   "stdout": "",
-  "stderr": "Traceback (most recent call last):\n  File \"/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer/docs/evidence/issue-3743/shebang-rejection/replay.py\", line 153, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer/docs/evidence/issue-3743/shebang-rejection/replay.py\", line 147, in main\n    summary = replay(root, args.output.resolve())\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5744__closer/docs/evidence/issue-3743/shebang-rejection/replay.py\", line 93, in replay\n    output.mkdir(parents=True, exist_ok=False)\n  File \"/opt/anaconda3/lib/python3.12/pathlib.py\", line 1311, in mkdir\n    os.mkdir(self, mode)\nFileExistsError: [Errno 17] File exists: '/private/tmp/fresh-shebang-rejection-proof'\n",
+  "stderr": "Traceback (most recent call last):\n  File \"/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5815__opener/docs/evidence/issue-3743/shebang-rejection/replay.py\", line 153, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5815__opener/docs/evidence/issue-3743/shebang-rejection/replay.py\", line 147, in main\n    summary = replay(root, args.output.resolve())\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5815__opener/docs/evidence/issue-3743/shebang-rejection/replay.py\", line 93, in replay\n    output.mkdir(parents=True, exist_ok=False)\n  File \"/opt/anaconda3/lib/python3.12/pathlib.py\", line 1311, in mkdir\n    os.mkdir(self, mode)\nFileExistsError: [Errno 17] File exists: '/private/tmp/fresh-shebang-rejection-proof'\n",
   "file_count": 93,
   "all_bytes_unchanged": true,
   "files": {
@@ -18,19 +18,19 @@
       "bytes": 6376
     },
     "inputs/scripts/check_deliberate_break.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "inputs/templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "inputs/tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
       "bytes": 2093
     },
     "root-test_empty_pytest_launcher_has_no_probe/green.json": {
-      "sha256": "72292b37b484afd900317f5518eee3cbff0d212edde3d9b92cae41be06168970",
+      "sha256": "45eaf5876d7f3138d2a77895e69535ca485501bf7d846b38c91972d4cbf14001",
       "bytes": 613
     },
     "root-test_empty_pytest_launcher_has_no_probe/green.stderr": {
@@ -42,19 +42,19 @@
       "bytes": 98
     },
     "root-test_empty_pytest_launcher_has_no_probe/green.xml": {
-      "sha256": "7537ac870140f88feb05f641ca6a781f718fb6344c69f6b0e92766bb47b40460",
+      "sha256": "168a971893f2568b55d38a94306cdc135627095fb4eef07ad4d9ccb761d61ae4",
       "bytes": 404
     },
     "root-test_empty_pytest_launcher_has_no_probe/mutant.py": {
-      "sha256": "6cae7c894de33994d44e4e445720ce2f8a1afb907664ad29f93dc618d11e9b77",
-      "bytes": 46568
+      "sha256": "bc59bcc7570ed455171eefa5f540359ebcdee258fa380edd306c2d8ec4a7a37d",
+      "bytes": 46576
     },
     "root-test_empty_pytest_launcher_has_no_probe/original.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "root-test_empty_pytest_launcher_has_no_probe/red.json": {
-      "sha256": "cffe61c78f0319bb235a6f9056c637af40b936c9e2099de0440192fc239992dc",
+      "sha256": "29e245d8ae2fa9e2565254fb9f97bcf22a44713a346da0e23007dad2f94569c1",
       "bytes": 611
     },
     "root-test_empty_pytest_launcher_has_no_probe/red.stderr": {
@@ -62,19 +62,19 @@
       "bytes": 0
     },
     "root-test_empty_pytest_launcher_has_no_probe/red.stdout": {
-      "sha256": "7bdfc33b5a34a0511d1d93b35954d513772b3377828202e13fbf5adbc0be011f",
-      "bytes": 2694
+      "sha256": "97a1d22083c8532d2d8a2f8b9f5815884496a20e2a55e0d47a577e31e048a025",
+      "bytes": 2689
     },
     "root-test_empty_pytest_launcher_has_no_probe/red.xml": {
-      "sha256": "9b7f3a791f868300deb3f172fc55a164c46488110d4a8f518219c1f5e4112cf3",
-      "bytes": 2929
+      "sha256": "e77d9321d4fa338967399c0f2ffa71dd20ead9b7454c60da3c6d021d777c056b",
+      "bytes": 2924
     },
     "root-test_empty_pytest_launcher_has_no_probe/restored.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "root-test_missing_shebang_has_no_probe/green.json": {
-      "sha256": "44f168377e4a3f4d3911907ed1fcb651936fcd65d02b23998cd47df01b58df7d",
+      "sha256": "0926c1d83957e787d6e05244063cd6a5468be5116b6ecefcb5b59fab6d0c08bc",
       "bytes": 595
     },
     "root-test_missing_shebang_has_no_probe/green.stderr": {
@@ -82,23 +82,23 @@
       "bytes": 0
     },
     "root-test_missing_shebang_has_no_probe/green.stdout": {
-      "sha256": "a71df3ef716cabe43ead70bd8311cda3aeadcb986bea501da0ea9262f31c3925",
+      "sha256": "35d86279d96ed65491ba8ff0748e1c8e7891711531404dc5d4b9cd6ae33de3ec",
       "bytes": 98
     },
     "root-test_missing_shebang_has_no_probe/green.xml": {
-      "sha256": "8f372dc773ed199116d7e6c2ff4cf435099c6e1b2937eb76c8ba03d1d4ee6757",
+      "sha256": "0322e6b895d1c34c9579ccb489bc750ffab0b139f21f990e1f8d7e99d7b788e5",
       "bytes": 398
     },
     "root-test_missing_shebang_has_no_probe/mutant.py": {
-      "sha256": "77e0139fc80a69d8aaa78d86d068ef765ee41b95159124f574cc666650dcbc63",
-      "bytes": 46568
+      "sha256": "58f004ce4f455b44fb195d55d7d11780c519927ac8f84b73ab4dfe095dc46673",
+      "bytes": 46576
     },
     "root-test_missing_shebang_has_no_probe/original.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "root-test_missing_shebang_has_no_probe/red.json": {
-      "sha256": "e4d090a745697c71fc0026651a069e41cdbc8d8feecc982a615d1a347e9ef113",
+      "sha256": "828a7701dc750e03638ac6b89a51fbd91e5e34cb5161ace3b56daffa7b4611d5",
       "bytes": 593
     },
     "root-test_missing_shebang_has_no_probe/red.stderr": {
@@ -106,19 +106,19 @@
       "bytes": 0
     },
     "root-test_missing_shebang_has_no_probe/red.stdout": {
-      "sha256": "262bc5f474e554d665e77877936efcb69b3fd9702d4421f48d8f755899c98437",
-      "bytes": 2715
+      "sha256": "428e55e61708a1f389d6416e2c46601a26814a5b60c66856b066489bf158fe1c",
+      "bytes": 2710
     },
     "root-test_missing_shebang_has_no_probe/red.xml": {
-      "sha256": "dca1f2a974585f99d8419ed173f946e792edaec8e71d8e0c32ea165b13730927",
-      "bytes": 2950
+      "sha256": "bcf8c9dee05a57cdf88378f8b66faa0831a687bb3e12b1dff13c76c074b1f4c0",
+      "bytes": 2945
     },
     "root-test_missing_shebang_has_no_probe/restored.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "root-test_unclosed_shebang_quote_has_no_probe/green.json": {
-      "sha256": "fe496ab3a758d444e159ac605eee31c1402da79e1d10cee4cc829257d787cba7",
+      "sha256": "c6de1dfed63964c733aac614fe156e8f7422fc59f7fe0ab1055fcc86ded8dc36",
       "bytes": 616
     },
     "root-test_unclosed_shebang_quote_has_no_probe/green.stderr": {
@@ -126,23 +126,23 @@
       "bytes": 0
     },
     "root-test_unclosed_shebang_quote_has_no_probe/green.stdout": {
-      "sha256": "a71df3ef716cabe43ead70bd8311cda3aeadcb986bea501da0ea9262f31c3925",
+      "sha256": "35d86279d96ed65491ba8ff0748e1c8e7891711531404dc5d4b9cd6ae33de3ec",
       "bytes": 98
     },
     "root-test_unclosed_shebang_quote_has_no_probe/green.xml": {
-      "sha256": "28668ffbce6c1284e46e2146dbfb0bfef5cedb0793185a860c2a2d0d62c5a56b",
+      "sha256": "ce0e32bd31318376d01f151de07e30efb358541384063e3fdc516bf988eb8ee4",
       "bytes": 405
     },
     "root-test_unclosed_shebang_quote_has_no_probe/mutant.py": {
-      "sha256": "540f485fe57909efcfc7129da7231d7f29abb3d4dd18708384063d56235767a3",
-      "bytes": 46568
+      "sha256": "2c15270852f53e0963df2bdf87b89595730e36b031c63e45b0b54625f7d7b1c8",
+      "bytes": 46576
     },
     "root-test_unclosed_shebang_quote_has_no_probe/original.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "root-test_unclosed_shebang_quote_has_no_probe/red.json": {
-      "sha256": "ad0785f6c724882799227b9116761d2100eee0d51003407cd3ba160b123774f0",
+      "sha256": "6acdf7fa75ce904c428d03d3765d9500ae6fbdd7f1b59357d4de4d876d11cf54",
       "bytes": 614
     },
     "root-test_unclosed_shebang_quote_has_no_probe/red.stderr": {
@@ -150,19 +150,19 @@
       "bytes": 0
     },
     "root-test_unclosed_shebang_quote_has_no_probe/red.stdout": {
-      "sha256": "19291fabc30843c283c26007b18b43cef610af923da38ee1fa01cee8b22831fc",
-      "bytes": 2712
+      "sha256": "fc5173d0d3f2106a27d48673b13152727fc5d27fd710753c7df5b9c0c1f8deda",
+      "bytes": 2707
     },
     "root-test_unclosed_shebang_quote_has_no_probe/red.xml": {
-      "sha256": "82fd3deaef77b9f4eca51c6c59c7560254d6f7e6143c3975ef554fdbf01e034f",
-      "bytes": 2947
+      "sha256": "6509546700cc9e759c42edc165799f64d6cf5fb79878406d2ebe777462483aff",
+      "bytes": 2942
     },
     "root-test_unclosed_shebang_quote_has_no_probe/restored.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "root-test_unresolved_env_python_has_no_probe/green.json": {
-      "sha256": "02a4da5f659a49f780f4983aa46de992e395b8594729fef1f14479c63e97aec7",
+      "sha256": "2a6da12dc9d591989a958f6bb5a8508a01e4adfe339739f77c7c931ec8497dd7",
       "bytes": 613
     },
     "root-test_unresolved_env_python_has_no_probe/green.stderr": {
@@ -170,23 +170,23 @@
       "bytes": 0
     },
     "root-test_unresolved_env_python_has_no_probe/green.stdout": {
-      "sha256": "a71df3ef716cabe43ead70bd8311cda3aeadcb986bea501da0ea9262f31c3925",
+      "sha256": "35d86279d96ed65491ba8ff0748e1c8e7891711531404dc5d4b9cd6ae33de3ec",
       "bytes": 98
     },
     "root-test_unresolved_env_python_has_no_probe/green.xml": {
-      "sha256": "1b6277c43acc8067310e6df87c71c3cf7d390c8dfa6494100fd48a239cb2d1e6",
+      "sha256": "f763cd303209b3358100f1e14469658bf319faf636b92243db684b7dd09972ed",
       "bytes": 404
     },
     "root-test_unresolved_env_python_has_no_probe/mutant.py": {
-      "sha256": "0cbc38928dc357e7b0de2a1470e21c17d4ff353b98ca6a7544e81dcdc7b4dd94",
-      "bytes": 46568
+      "sha256": "b5eecc5b145364cdac5f3b23e20a948e96a5897f662fd21a896f36e481049f8e",
+      "bytes": 46576
     },
     "root-test_unresolved_env_python_has_no_probe/original.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "root-test_unresolved_env_python_has_no_probe/red.json": {
-      "sha256": "2c73479d6bda8628cf8846e1d727bafeb311522c815cbe6929e11fdb11d01404",
+      "sha256": "daaaa478ff9e9137cb3a3c90e2b360d5e89c4bf6e8f6f5fba4efb38834004bb3",
       "bytes": 611
     },
     "root-test_unresolved_env_python_has_no_probe/red.stderr": {
@@ -194,23 +194,23 @@
       "bytes": 0
     },
     "root-test_unresolved_env_python_has_no_probe/red.stdout": {
-      "sha256": "24d23db0d4b759d02d999bccdeca86bac3a1b5d6673f660738332b16be1e566c",
-      "bytes": 2716
+      "sha256": "6235de8228fdc406a45a9675ddf5fa3f4b68e47758cdb79b65ebe26aee4b1fce",
+      "bytes": 2711
     },
     "root-test_unresolved_env_python_has_no_probe/red.xml": {
-      "sha256": "dcb790b15f34d84383c1d117768e9f4bef72b08fe8d4b1c91758b5a335204097",
-      "bytes": 2951
+      "sha256": "fb79093dadb729c88503a93c2ecda1aa7843ed6a8e166e355f68d233c9b9bc44",
+      "bytes": 2946
     },
     "root-test_unresolved_env_python_has_no_probe/restored.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "summary.json": {
-      "sha256": "b3d19a202d08e8b5bf12991b10748274c1e3c62f8ab73c0aac292e138aac1f5c",
+      "sha256": "9100f72b09fb09ab19d7ad5f393f33496443df2ec604685ee9e0534bfdb496ad",
       "bytes": 15497
     },
     "template-test_empty_pytest_launcher_has_no_probe/green.json": {
-      "sha256": "11ae2982c8236e9bed0cc4df342438c88da41550e0590733032c119099e04612",
+      "sha256": "a830aa2a86638df66c0022181f3a5905ae55662e9a72c714e6e4fa56b4f422e7",
       "bytes": 625
     },
     "template-test_empty_pytest_launcher_has_no_probe/green.stderr": {
@@ -218,23 +218,23 @@
       "bytes": 0
     },
     "template-test_empty_pytest_launcher_has_no_probe/green.stdout": {
-      "sha256": "a71df3ef716cabe43ead70bd8311cda3aeadcb986bea501da0ea9262f31c3925",
+      "sha256": "35d86279d96ed65491ba8ff0748e1c8e7891711531404dc5d4b9cd6ae33de3ec",
       "bytes": 98
     },
     "template-test_empty_pytest_launcher_has_no_probe/green.xml": {
-      "sha256": "d456a3906c1ea214f197006dc0a039e0f27e9dfd7f2b369338fe732d28c19880",
+      "sha256": "5aa74d79811c924aeb4dd456ea1bca56127f1ff5110317dd3f2a194f7bf6b96f",
       "bytes": 408
     },
     "template-test_empty_pytest_launcher_has_no_probe/mutant.py": {
-      "sha256": "6cae7c894de33994d44e4e445720ce2f8a1afb907664ad29f93dc618d11e9b77",
-      "bytes": 46568
+      "sha256": "bc59bcc7570ed455171eefa5f540359ebcdee258fa380edd306c2d8ec4a7a37d",
+      "bytes": 46576
     },
     "template-test_empty_pytest_launcher_has_no_probe/original.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "template-test_empty_pytest_launcher_has_no_probe/red.json": {
-      "sha256": "124470dddf9dba636c0cb18a089ee3788422e10f4ddf224d35c1bbbe079d4d8d",
+      "sha256": "78e404aa6f98105dfdd326e085a2ff48f3b44ab233aedcc8aa6123d1c6bfffaa",
       "bytes": 623
     },
     "template-test_empty_pytest_launcher_has_no_probe/red.stderr": {
@@ -242,19 +242,19 @@
       "bytes": 0
     },
     "template-test_empty_pytest_launcher_has_no_probe/red.stdout": {
-      "sha256": "49efd63ca4639640f6ebf4c916da2bb144a8ea269ca88b3f9999394be97abc4d",
-      "bytes": 2698
+      "sha256": "0a02a7c1b5134f795b40ff3ad4d25ce1e9cf30d51ba2918add0242b193d8b6a0",
+      "bytes": 2693
     },
     "template-test_empty_pytest_launcher_has_no_probe/red.xml": {
-      "sha256": "b7ded9580575eb0db8876937b324fdd29260f7c9bf276c0c79505a06e30f1b8c",
-      "bytes": 2933
+      "sha256": "d53ecd9927d58a7f4aa14066a71f6698eec5342f821588fa5ee335fc08d1f30d",
+      "bytes": 2928
     },
     "template-test_empty_pytest_launcher_has_no_probe/restored.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "template-test_missing_shebang_has_no_probe/green.json": {
-      "sha256": "ba511d435e8d4059bc3fcd4cead62653daaac55b2743a5d17bd074d1b30df94a",
+      "sha256": "f99a9c0260cfe7055f27ef050285c0a31122d4a8f34a616ffddf9da6e70a1d50",
       "bytes": 607
     },
     "template-test_missing_shebang_has_no_probe/green.stderr": {
@@ -262,23 +262,23 @@
       "bytes": 0
     },
     "template-test_missing_shebang_has_no_probe/green.stdout": {
-      "sha256": "a71df3ef716cabe43ead70bd8311cda3aeadcb986bea501da0ea9262f31c3925",
+      "sha256": "35d86279d96ed65491ba8ff0748e1c8e7891711531404dc5d4b9cd6ae33de3ec",
       "bytes": 98
     },
     "template-test_missing_shebang_has_no_probe/green.xml": {
-      "sha256": "31b650848ce6e94d44865731ad7582a74492dc498223b7bbe71eadf68e366510",
+      "sha256": "c0216530b5d173995563a020af02d5a160046764c4bba638e666bc6713465d57",
       "bytes": 402
     },
     "template-test_missing_shebang_has_no_probe/mutant.py": {
-      "sha256": "77e0139fc80a69d8aaa78d86d068ef765ee41b95159124f574cc666650dcbc63",
-      "bytes": 46568
+      "sha256": "58f004ce4f455b44fb195d55d7d11780c519927ac8f84b73ab4dfe095dc46673",
+      "bytes": 46576
     },
     "template-test_missing_shebang_has_no_probe/original.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "template-test_missing_shebang_has_no_probe/red.json": {
-      "sha256": "2c46fd372431518893d58ef1f68a4c7dd8f4eed69ef104596d486da5647c1810",
+      "sha256": "dcdbe1d01d8020ac6c01b6fe24f20c909f61b2aa85e4d67b93fab38167f2b44a",
       "bytes": 605
     },
     "template-test_missing_shebang_has_no_probe/red.stderr": {
@@ -286,19 +286,19 @@
       "bytes": 0
     },
     "template-test_missing_shebang_has_no_probe/red.stdout": {
-      "sha256": "06f5ddeb6ccdb6191d312d3787fa8bbb017f2d17a76d4641ce61b33a5bc790a6",
-      "bytes": 2719
+      "sha256": "a19e85f9e25a6c96d61b8df4d0273933926739dcb062557ac1302b21ac38fa40",
+      "bytes": 2714
     },
     "template-test_missing_shebang_has_no_probe/red.xml": {
-      "sha256": "c56eaf1cbf156cdb8601c703fba2619ad9579ff20a0831b130fe08ade4af903d",
-      "bytes": 2954
+      "sha256": "d37661a000019c8207e17e3b4ba3d5ff2e704099e12622a31b0f52195d120a4a",
+      "bytes": 2949
     },
     "template-test_missing_shebang_has_no_probe/restored.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "template-test_unclosed_shebang_quote_has_no_probe/green.json": {
-      "sha256": "015b009675f907fe78e814b83bf2950a644b6e6004fbdcf650897e454c39d53a",
+      "sha256": "4980d4db7740139aa3546dbc6bec8a46dff445ff9d80ec47034b748e0f16d775",
       "bytes": 628
     },
     "template-test_unclosed_shebang_quote_has_no_probe/green.stderr": {
@@ -310,19 +310,19 @@
       "bytes": 98
     },
     "template-test_unclosed_shebang_quote_has_no_probe/green.xml": {
-      "sha256": "0c0e2202948a2cbc808fd823d4af65e224e27a474189044923f196106ebbb18f",
+      "sha256": "7f5bbe02ffba4e2e7cf1b70304aacba55d3b7e5ae0fb08775f61410e9ef62e69",
       "bytes": 409
     },
     "template-test_unclosed_shebang_quote_has_no_probe/mutant.py": {
-      "sha256": "540f485fe57909efcfc7129da7231d7f29abb3d4dd18708384063d56235767a3",
-      "bytes": 46568
+      "sha256": "2c15270852f53e0963df2bdf87b89595730e36b031c63e45b0b54625f7d7b1c8",
+      "bytes": 46576
     },
     "template-test_unclosed_shebang_quote_has_no_probe/original.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "template-test_unclosed_shebang_quote_has_no_probe/red.json": {
-      "sha256": "9c337fabcfa71844b2e61cec23d1ae8a5fdd59e2a5309d269819922d51a79a63",
+      "sha256": "19b040255d75a34373a4d6bfba8fb0e50e521151d855f2cad0a5d375fde972ba",
       "bytes": 626
     },
     "template-test_unclosed_shebang_quote_has_no_probe/red.stderr": {
@@ -330,19 +330,19 @@
       "bytes": 0
     },
     "template-test_unclosed_shebang_quote_has_no_probe/red.stdout": {
-      "sha256": "cf8fd4249c4a3b298c5884f263b44bdf61438e75af9ae0cf89eb0924ee2f2f47",
-      "bytes": 2716
+      "sha256": "6397f5c6698da93edbe67266458cc80d06e908bdbe66dc0a5c01a0983fa661eb",
+      "bytes": 2711
     },
     "template-test_unclosed_shebang_quote_has_no_probe/red.xml": {
-      "sha256": "2991afa7d7b76fe86dbe6b2973f757415385ff4f8de2645c159bd8355cb34178",
-      "bytes": 2951
+      "sha256": "5d2cd9b53b0ad364581c6b4acaf204fa9090d2329c4af35579c3cbf4c099916a",
+      "bytes": 2946
     },
     "template-test_unclosed_shebang_quote_has_no_probe/restored.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "template-test_unresolved_env_python_has_no_probe/green.json": {
-      "sha256": "6d2f9b5cb1bbd0ed4703b4a442219b912f1cfdb2a336b884c7f06c35e6dddd8c",
+      "sha256": "3dc80dc6b2edc2a42bedeaa6cfd81b97e9d53eb85164f2e2ce3b96c68318059b",
       "bytes": 625
     },
     "template-test_unresolved_env_python_has_no_probe/green.stderr": {
@@ -354,19 +354,19 @@
       "bytes": 98
     },
     "template-test_unresolved_env_python_has_no_probe/green.xml": {
-      "sha256": "cb4de26e5c50ea66d45a46a352cd19987722b2d9487e3a04920a60a08498d58b",
+      "sha256": "a8f9b50efe24f88962bb2f4bab4252eb522681429599e9b49af655529e933690",
       "bytes": 408
     },
     "template-test_unresolved_env_python_has_no_probe/mutant.py": {
-      "sha256": "0cbc38928dc357e7b0de2a1470e21c17d4ff353b98ca6a7544e81dcdc7b4dd94",
-      "bytes": 46568
+      "sha256": "b5eecc5b145364cdac5f3b23e20a948e96a5897f662fd21a896f36e481049f8e",
+      "bytes": 46576
     },
     "template-test_unresolved_env_python_has_no_probe/original.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "template-test_unresolved_env_python_has_no_probe/red.json": {
-      "sha256": "73ab41ed26df25777abab5d5c108b2a8b810ad40ad9aabb9e2875cc1e2580016",
+      "sha256": "b3b4a10ab35bfbb27042698cf8776389fc7156a8ded2e57f7af2affb975b3813",
       "bytes": 623
     },
     "template-test_unresolved_env_python_has_no_probe/red.stderr": {
@@ -374,16 +374,16 @@
       "bytes": 0
     },
     "template-test_unresolved_env_python_has_no_probe/red.stdout": {
-      "sha256": "9841199bc3f012df8fc369f156270487fd12ac2363513a1a8694a10398308db9",
-      "bytes": 2720
+      "sha256": "0645439b6a8d6290f2aeae4d49a87b2fa68e0a6859af9306b5cfeb15fde030d1",
+      "bytes": 2715
     },
     "template-test_unresolved_env_python_has_no_probe/red.xml": {
-      "sha256": "2d4e8154977af7df24f1ee97346e470a0193c340ede3dc943333158d8047bf1d",
-      "bytes": 2955
+      "sha256": "aad1460c9e22f922edc3943e86f3538da04172f42363d55cb7bd04ab750a690a",
+      "bytes": 2950
     },
     "template-test_unresolved_env_python_has_no_probe/restored.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     }
   },
   "preserves_proof_before_mutation": true

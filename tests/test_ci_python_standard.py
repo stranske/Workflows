@@ -1,8 +1,12 @@
-"""Consumer-primary-runtime Black gate for synced Workflows shipment paths."""
+"""Consumer-runtime Black and Ruff gates for synced Workflows shipment paths."""
 
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -21,6 +25,46 @@ from tests.workflows.github_scripts.consumer_primary_runtime_black import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
 TRIP_PLANNER = "stranske/trip-planner"
+MANAGER_MOSAIC = "stranske/Manager-Mosaic"
+
+# Ruff config mirroring stranske/Manager-Mosaic pyproject.toml (enables pep8-naming "N").
+MANAGER_MOSAIC_RUFF_PYPROJECT = """\
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "N",
+    "W",
+    "UP",
+    "B",
+    "C4",
+    "SIM",
+]
+ignore = [
+    "E501",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["manager_mosaic", "tools"]
+"""
+
+# Ruff N816/N806 failures from Manager-Mosaic PR #226, run 48218429905 job 148015607369.
+MANAGER_MOSAIC_RUFF_NAMING_PATHS: tuple[str, ...] = (
+    "scripts/check_deliberate_break.py",
+    "scripts/langchain/issue_pr_context.py",
+    "scripts/langchain/progress_reviewer.py",
+    "scripts/ledger_validate.py",
+    "scripts/runner_lib/core.py",
+    "scripts/sync_status_file_ignores.py",
+    "scripts/sync_test_dependencies.py",
+    "tools/llm_provider.py",
+)
 
 
 @pytest.fixture(scope="module")
@@ -111,3 +155,110 @@ def test_parenthesized_except_fails_consumer_primary_runtime_black(
     assert any(
         line.startswith("would reformat ") and line.endswith(target) for line in output.splitlines()
     ), output
+
+
+def _ruff_command() -> list[str]:
+    found = shutil.which("ruff")
+    if found:
+        return [found]
+    return [sys.executable, "-m", "ruff"]
+
+
+def _write_consumer_ruff_workspace(
+    tmp_path: Path,
+    sources: Mapping[str, Path],
+    *,
+    mutate: Callable[[str, str], str] | None = None,
+) -> Path:
+    workspace = tmp_path / "manager-mosaic"
+    workspace.mkdir()
+    (workspace / "pyproject.toml").write_text(MANAGER_MOSAIC_RUFF_PYPROJECT, encoding="utf-8")
+    for target, source in sources.items():
+        destination = workspace / target
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        text = source.read_text(encoding="utf-8")
+        if mutate is not None:
+            text = mutate(target, text)
+        destination.write_text(text, encoding="utf-8")
+    return workspace
+
+
+def _run_consumer_ruff_check(workspace: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            *_ruff_command(),
+            "check",
+            "--no-cache",
+            "--output-format",
+            "github",
+            "--extend-exclude",
+            ".workflows-lib",
+            ".",
+        ],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.fixture(scope="module")
+def manager_mosaic_python_shipment_sources(
+    compiled_manifest: CompiledManifest,
+) -> dict[str, Path]:
+    sources: dict[str, Path] = {}
+    for entry in compiled_manifest.all_entries():
+        if entry.include_repos and MANAGER_MOSAIC not in entry.include_repos:
+            continue
+        if any(rule.repo == MANAGER_MOSAIC for rule in entry.skip_repos):
+            continue
+        if entry.sync_mode == "create_only" and MANAGER_MOSAIC not in entry.overwrite_repos:
+            continue
+        source = REPO_ROOT / entry.resolved_source
+        if entry.is_directory:
+            for child in sorted(source.rglob("*.py")):
+                if child.is_file():
+                    target = (Path(entry.target) / child.relative_to(source)).as_posix()
+                    assert target not in sources, f"multiple shipment sources for {target}"
+                    sources[target] = child
+        elif source.is_file() and source.suffix == ".py":
+            assert entry.target not in sources, f"multiple shipment sources for {entry.target}"
+            sources[entry.target] = source
+    missing = sorted(set(MANAGER_MOSAIC_RUFF_NAMING_PATHS) - sources.keys())
+    assert not missing, f"sync plan cannot refresh these Manager-Mosaic paths: {missing}"
+    return sources
+
+
+def test_consumer_ruff_lint_passes_on_manager_mosaic_shipment_paths(
+    tmp_path: Path, manager_mosaic_python_shipment_sources: dict[str, Path]
+) -> None:
+    """Consumer lint-ruff (including pep8-naming N) passes on all Manager-Mosaic Python shipments."""
+    workspace = _write_consumer_ruff_workspace(tmp_path, manager_mosaic_python_shipment_sources)
+    completed = _run_consumer_ruff_check(workspace)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_mixed_case_except_tuples_fail_consumer_ruff_naming(
+    tmp_path: Path, manager_mosaic_python_shipment_sources: dict[str, Path]
+) -> None:
+    """Deliberate-break guard: mixedCase global and uppercase local except tuples fail N816/N806."""
+
+    def _reintroduce_naming_violations(target: str, text: str) -> str:
+        if target == "tools/llm_provider.py":
+            return text.replace("_JSON_VALUE_ERRORS", "_jsonValu_ERRORS")
+        if target == "scripts/sync_test_dependencies.py":
+            return text.replace("_invalid_pin_errors", "_InvaInvaValu_ERRORS")
+        return text
+
+    subset = {
+        path: manager_mosaic_python_shipment_sources[path]
+        for path in ("tools/llm_provider.py", "scripts/sync_test_dependencies.py")
+    }
+    workspace = _write_consumer_ruff_workspace(
+        tmp_path, subset, mutate=_reintroduce_naming_violations
+    )
+    completed = _run_consumer_ruff_check(workspace)
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 1, output
+    assert "N816" in output and "_jsonValu_ERRORS" in output, output
+    assert "N806" in output and "_InvaInvaValu_ERRORS" in output, output
