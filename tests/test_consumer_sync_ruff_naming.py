@@ -76,10 +76,29 @@ def _all_synced_python_sources(manifest: CompiledManifest) -> list[Path]:
     return sorted(sources)
 
 
+def _all_synced_python_targets(manifest: CompiledManifest) -> list[tuple[Path, str]]:
+    """Map every manifest Python source to its delivered consumer target path."""
+    targets: dict[str, Path] = {}
+    for entry in manifest.all_entries():
+        source = REPO_ROOT / entry.resolved_source
+        if source.is_dir():
+            for py_file in sorted(source.rglob("*.py")):
+                rel = py_file.relative_to(source).as_posix()
+                target = f"{entry.target.rstrip('/')}/{rel}"
+                targets[target] = py_file
+        elif source.suffix == ".py" and source.is_file():
+            targets[entry.target] = source
+    return [(source, target) for target, source in sorted(targets.items())]
+
+
 @pytest.fixture(scope="module")
-def synced_python_sources() -> list[Path]:
-    manifest = compile_manifest(MANIFEST_PATH)
-    return _all_synced_python_sources(manifest)
+def compiled_manifest() -> CompiledManifest:
+    return compile_manifest(MANIFEST_PATH)
+
+
+@pytest.fixture(scope="module")
+def synced_python_sources(compiled_manifest: CompiledManifest) -> list[Path]:
+    return _all_synced_python_sources(compiled_manifest)
 
 
 def test_synced_python_sources_pass_consumer_ruff_pep8_naming(
@@ -108,6 +127,27 @@ def test_doc_lineage_reported_paths_pass_consumer_ruff_config(tmp_path: Path) ->
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
+    tmp_path: Path, compiled_manifest: CompiledManifest
+) -> None:
+    """Verify all synced Python targets pass Doc-Lineage's full consumer Ruff config."""
+    synced_targets = _all_synced_python_targets(compiled_manifest)
+    delivered_targets = {target for _, target in synced_targets}
+    missing = sorted(set(DOC_LINEAGE_RUFF_NAMING_PATHS) - delivered_targets)
+    assert not missing, f"Reported Doc-Lineage paths missing from delivered targets: {missing}"
+
+    workspace = tmp_path / "doc-lineage-full"
+    workspace.mkdir()
+    (workspace / "pyproject.toml").write_text(CONSUMER_RUFF_PYPROJECT, encoding="utf-8")
+    for source, target in synced_targets:
+        destination = workspace / target
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+
+    result = _ruff_check([Path(".")], cwd=workspace)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize(
     ("rel_path", "fixed_name", "broken_name", "expected_code"),
     [
@@ -115,6 +155,48 @@ def test_doc_lineage_reported_paths_pass_consumer_ruff_config(tmp_path: Path) ->
             "scripts/check_deliberate_break.py",
             "_SUBPROCESS_IMPORT_OS_ERRORS",
             "_subpsubpImpoOSEr_ERRORS",
+            "N816",
+        ),
+        (
+            "templates/consumer-repo/scripts/check_deliberate_break.py",
+            "_SUBPROCESS_IMPORT_OS_ERRORS",
+            "_subpsubpImpoOSEr_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/langchain/issue_pr_context.py",
+            "_BASE64_DECODE_ERRORS",
+            "_binaUnicUnicValu_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/langchain/progress_reviewer.py",
+            "_JSON_VALIDATION_ERRORS",
+            "_jsonVali_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/ledger_validate.py",
+            "_SUBPROCESS_ERRORS",
+            "_subpsubp_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/runner_lib/core.py",
+            "_RECORD_DECODE_ERRORS",
+            "_binaUnicValujson_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/sync_status_file_ignores.py",
+            "_BASE64_VALUE_ERRORS",
+            "_binaValu_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/sync_test_dependencies.py",
+            "_CONFIG_READ_ERRORS",
+            "_confOSErUnic_ERRORS",
             "N816",
         ),
         (
@@ -130,7 +212,18 @@ def test_doc_lineage_reported_paths_pass_consumer_ruff_config(tmp_path: Path) ->
             "N816",
         ),
     ],
-    ids=["global-n816-deliberate-break", "local-n806-sync-deps", "global-n816-llm-provider"],
+    ids=[
+        "global-n816-deliberate-break",
+        "global-n816-template-deliberate-break",
+        "global-n816-issue-pr-context",
+        "global-n816-progress-reviewer",
+        "global-n816-ledger-validate",
+        "global-n816-runner-lib-core",
+        "global-n816-sync-status-file-ignores",
+        "global-n816-sync-test-deps",
+        "local-n806-sync-test-deps",
+        "global-n816-llm-provider",
+    ],
 )
 def test_reintroducing_mixed_case_error_tuples_fails_ruff_naming(
     tmp_path: Path,
