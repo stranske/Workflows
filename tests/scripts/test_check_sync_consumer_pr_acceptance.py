@@ -172,6 +172,19 @@ def test_verify_tasks_offline_single_task_consumer_pr_graphql() -> None:
     assert exit_code == 0
 
 
+def test_offline_consumer_pr_graphql_task_uses_consumer_pr_task_probe() -> None:
+    ok, report = probe.verify_tasks_offline(FIXTURES, task_id="consumer_pr_graphql")
+    assert ok
+    task = report["tasks"][0]
+    assert task["id"] == "consumer_pr_graphql"
+    details = task["details"]
+    assert details["fetch_source"] == "fixture"
+    assert details["query"] == "TASK_ACCEPTANCE_GRAPHQL_QUERY"
+    assert details["gh_api_argv"] == probe.task1_gh_api_argv()
+    assert details["positive_fixture"] == "graphql_resolved_advanced_head.json"
+    assert details["stale_probe_passed"] is False
+
+
 def test_verify_tasks_rejects_unknown_task_id() -> None:
     with pytest.raises(SystemExit) as exc_info:
         probe.main(

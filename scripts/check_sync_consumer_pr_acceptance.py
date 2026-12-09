@@ -383,6 +383,41 @@ def verify_tasks_live(
     return all_ok, checklist
 
 
+def _offline_consumer_pr_graphql_task(
+    *,
+    satisfied: dict[str, Any],
+    stale: dict[str, Any],
+    resolved: dict[str, Any] | None,
+) -> tuple[bool, list[str], dict[str, Any]]:
+    """Replay task #1 through the same probe used for live ``consumer-pr-task`` runs."""
+    positive = resolved if resolved is not None else satisfied
+    positive_name = (
+        "graphql_resolved_advanced_head.json" if resolved is not None else "graphql_satisfied.json"
+    )
+    ok_pass, reasons_pass, details_pass = probe_consumer_pr_task_graphql(
+        "offline",
+        graphql_payload=positive,
+    )
+    ok_stale, reasons_stale, _ = probe_consumer_pr_task_graphql(
+        "offline",
+        graphql_payload=stale,
+    )
+    consumer_ok = ok_pass and not ok_stale
+    reasons: list[str] = []
+    if not ok_pass:
+        reasons.extend(reasons_pass)
+    if ok_stale:
+        reasons.append("graphql_stale_unresolved.json should fail the task-1 GraphQL probe")
+    details = {
+        **details_pass,
+        "positive_fixture": positive_name,
+        "stale_fixture": "graphql_stale_unresolved.json",
+        "stale_probe_passed": ok_stale,
+        "stale_probe_reasons": reasons_stale,
+    }
+    return consumer_ok, reasons, details
+
+
 def verify_tasks_offline(
     fixtures_dir: Path,
     *,
@@ -404,13 +439,11 @@ def verify_tasks_offline(
         (fixtures_dir / "handoff_comments_good.json").read_text(encoding="utf-8"),
     )
 
-    satisfied_ok, _ = scpa.evaluate_consumer_pr_graphql(satisfied)
-    stale_ok, _ = scpa.evaluate_consumer_pr_graphql(stale)
-    resolved_ok = True
-    if resolved is not None:
-        resolved_ok, _ = scpa.evaluate_consumer_pr_graphql(resolved)
-    consumer_ok = satisfied_ok and not stale_ok and resolved_ok
-    task1_facts = scpa.consumer_pr_acceptance_facts(satisfied)
+    consumer_ok, consumer_reasons, consumer_details = _offline_consumer_pr_graphql_task(
+        satisfied=satisfied,
+        stale=stale,
+        resolved=resolved,
+    )
 
     maint_ok, maint_reasons = scpa.evaluate_maint71_run("success", log_text)
     blocked_log_fails = True
@@ -426,14 +459,8 @@ def verify_tasks_offline(
         {
             **scpa.TASK_CHECKLIST[0],
             "ok": consumer_ok,
-            "reasons": [] if consumer_ok else ["fixture replay failed for consumer-pr GraphQL"],
-            "details": {
-                **task1_facts,
-                "satisfied_fixture_ok": satisfied_ok,
-                "stale_fixture_fails": not stale_ok,
-                "resolved_fixture_ok": resolved_ok,
-                "task_graphql_query": scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY,
-            },
+            "reasons": consumer_reasons,
+            "details": consumer_details,
         },
         {
             **scpa.TASK_CHECKLIST[1],
