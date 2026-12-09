@@ -197,14 +197,11 @@ def test_lock_conflict_with_new_pin_is_repaired(
     assert "WARNING lock conflict" not in out
 
 
-def test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Trip-planner#2131 advanced TPP_PINNED_REF by hand while the lock stayed at 1.45.3."""
+def _issue_5830_prepared_root(tmp_path: Path) -> tuple[Path, pair.Fetch]:
+    """Consumer already pinned to PINNED_NEW; dev pins co-resolve; lock still at 1.45.3."""
     root = _consumer(tmp_path)
     pinned = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
     (root / ".github/workflows/cross-repo-smoke.yml").write_text(WORKFLOW.replace(OLD, PINNED_NEW))
-    # Consumer and pinned producer already share dev pins.
     (root / "pyproject.toml").write_text(PRODUCER_AT_HEAD)
     (root / "requirements.lock").write_text("opentelemetry-api==1.45.3\n")
 
@@ -212,9 +209,48 @@ def test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve(
         assert repository == PRODUCER
         return {PINNED_NEW: pinned}[ref]
 
+    return root, fetch
+
+
+def test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Trip-planner#2131 advanced TPP_PINNED_REF by hand while the lock stayed at 1.45.3."""
+    root, fetch = _issue_5830_prepared_root(tmp_path)
+
     assert pair.pair(root, fetch, lambda repo: HEAD) == 0
     assert "dev co-resolves; repairing requirements.lock" in capsys.readouterr().out
     assert "opentelemetry-api==1.46" in (root / "requirements.lock").read_text()
+
+
+def test_deliberate_break_issue_5830_named_test_fails_without_lock_persist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Acceptance: unpersisted lock repair reintroduces the #5830 failure mode."""
+
+    def apply_without_persist(
+        root: Path, producer_text: str, touched: list[str]
+    ) -> tuple[list[str], list[str]]:
+        lockfile = root / pair.LOCKFILE_FILE
+        if not lockfile.is_file():
+            return [], []
+        original = lockfile.read_text(encoding="utf-8")
+        remaining = pair.find_lock_conflicts(original, producer_text)
+        if remaining and pair._lockfile_uses_hashes(original):
+            return [], remaining
+        repaired, fixes = pair.repair_lock_conflicts(original, producer_text)
+        remaining = pair.find_lock_conflicts(repaired, producer_text)
+        return fixes, remaining
+
+    monkeypatch.setattr(pair, "_apply_lock_repairs", apply_without_persist)
+    root, fetch = _issue_5830_prepared_root(tmp_path)
+
+    assert pair.pair(root, fetch, lambda repo: HEAD) == 0
+    capsys.readouterr()
+    with pytest.raises(AssertionError):
+        assert "opentelemetry-api==1.46" in (root / "requirements.lock").read_text()
 
 
 def test_unrepairable_lock_conflict_defers_the_wave(
