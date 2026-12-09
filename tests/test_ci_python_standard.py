@@ -278,6 +278,32 @@ def manager_mosaic_python_shipment_sources(
     return sources
 
 
+def test_sync_plan_covers_manager_mosaic_ruff_naming_paths(
+    compiled_manifest: CompiledManifest,
+) -> None:
+    """Maint 68 full sync plan covers all 8 Manager-Mosaic#226 flagged shipment paths."""
+    plan, _ = select_plan(compiled_manifest.to_plan(), mode="full")
+    workflow = REPO_ROOT / ".github" / "workflows" / "maint-68-sync-consumer-repos.yml"
+    canary_config = REPO_ROOT / "config" / "consumer_sync_canaries.json"
+    registered_repos = extract_repos(workflow, require_block=True)
+    assert MANAGER_MOSAIC in registered_repos
+    selection = select_phase(
+        plan,
+        phase="preview",
+        registered_repos=registered_repos,
+        canaries=json.loads(canary_config.read_text(encoding="utf-8"))["canaries"],
+    )
+    delivery = next(row for row in selection["prospective_diffs"] if row["repo"] == MANAGER_MOSAIC)
+    assert delivery["desired_hash"] == plan["plan_id"]
+    affected = [Path(path) for path in delivery["affected_paths"]]
+    uncovered = [
+        target
+        for target in MANAGER_MOSAIC_RUFF_NAMING_PATHS
+        if not any(Path(target) == path or Path(target).is_relative_to(path) for path in affected)
+    ]
+    assert not uncovered, f"Maint 68 plan does not cover Manager-Mosaic paths: {uncovered}"
+
+
 def test_consumer_ruff_lint_passes_on_manager_mosaic_shipment_paths(
     tmp_path: Path, manager_mosaic_python_shipment_sources: dict[str, Path]
 ) -> None:
