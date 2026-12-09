@@ -82,6 +82,11 @@ def test_gate_run_48393411852_lint_format_log_pins_black_reformat_on_init() -> N
     assert "autofix_env" not in _PINNED_GATE_LINT_FORMAT_LOG.lower()
 
 
+def _fetch_gate_run_jobs_payload() -> dict:
+    with urllib.request.urlopen(GATE_JOBS_API, timeout=30) as response:
+        return json.load(response)
+
+
 def _gate_job_step_conclusions(job_id: int) -> dict[str, str]:
     url = f"https://api.github.com/repos/stranske/Workflows/actions/jobs/{job_id}"
     with urllib.request.urlopen(url, timeout=30) as response:
@@ -91,9 +96,13 @@ def _gate_job_step_conclusions(job_id: int) -> dict[str, str]:
 
 def test_gate_run_48393411852_jobs_api_confirms_lint_failures_and_pins() -> None:
     """Inspect Gate run 48393411852 when `gh run view --log-failed` is unavailable (no GH_TOKEN)."""
-    with urllib.request.urlopen(GATE_JOBS_API, timeout=30) as response:
-        jobs_payload = json.load(response)
+    jobs_payload = _fetch_gate_run_jobs_payload()
     jobs_by_id = {job["id"]: job for job in jobs_payload["jobs"]}
+
+    format_job = jobs_by_id[GATE_LINT_FORMAT_JOB_ID]
+    ruff_job = jobs_by_id[GATE_LINT_RUFF_JOB_ID]
+    assert format_job["name"] == "python ci / lint-format"
+    assert ruff_job["name"] == "python ci / lint-ruff"
 
     for job_id in (GATE_LINT_FORMAT_JOB_ID, GATE_LINT_RUFF_JOB_ID):
         job = jobs_by_id[job_id]
@@ -110,8 +119,7 @@ def test_gate_run_48393411852_jobs_api_confirms_lint_failures_and_pins() -> None
 
 def test_gate_run_48393411852_install_deps_success_implies_no_autofix_env_pin_failure() -> None:
     """``autofix_env`` pinning errors surface in Install dependencies, not lint log tails."""
-    with urllib.request.urlopen(GATE_JOBS_API, timeout=30) as response:
-        jobs_payload = json.load(response)
+    jobs_payload = _fetch_gate_run_jobs_payload()
     jobs_by_id = {job["id"]: job for job in jobs_payload["jobs"]}
     for job_id in (GATE_LINT_FORMAT_JOB_ID, GATE_LINT_RUFF_JOB_ID):
         steps = jobs_by_id[job_id]["steps"]
@@ -199,3 +207,15 @@ def test_gate_lint_format_black_command_passes_on_branch() -> None:
         check=False,
     )
     assert result.returncode == 0, (result.stdout + result.stderr).strip() or "black --check failed"
+
+
+def test_branch_ruff_check_dot_passes() -> None:
+    """Acceptance: ``ruff check .`` exits 0 (Gate uses --extend-exclude .workflows-lib)."""
+    result = subprocess.run(
+        ["ruff", "check", ".", "--extend-exclude", ".workflows-lib"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr).strip() or "ruff check . failed"
