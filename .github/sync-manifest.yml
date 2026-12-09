@@ -186,6 +186,13 @@ workflows:
   # Research-backplane run-contract/v1 conformance caller (opt-in, role-based)
   - source: .github/workflows/backplane-conformance.yml
     description: "Backplane conformance caller stub - calls reusable-backplane-conformance.yml@main to validate a repo's emitted run-contract/v1 envelope (producer) or ingested object (consumer). No-op for non-participants (opt-in); editable install runs only for real project/build metadata, not tool-only pyproject.toml. Template lives under templates/consumer-repo/.github/workflows/."
+    skip_repos:
+      - repo: stranske/trip-planner
+        reason: >-
+          trip-planner tunes emit-reference-run to python-version-file .python-version
+          (Python 3.15-only standard). Overwrite-sync reverts the shared template pin
+          (3.14) and breaks tests/test_backplane_conformance_python.py on generated
+          delivery. Incident: stranske/trip-planner#2138.
 
   - source: .github/workflows/interop-self-check.yml
     description: "Interop self-check caller stub - runs scripts/interop_self_check.py when interop/producer.json exists. Report-only Level 0–2 grading; posts a success commit status on main and never fails the merge. Template lives under templates/consumer-repo/.github/workflows/."
@@ -1065,6 +1072,13 @@ templates:
   - source: .github/workflows/ci-python-versions.env
     source_tree: template
     description: "Shared Python 3.14 CI defaults and compatible test/lint tool pins; repo-owned autofix pins take precedence"
+    skip_repos:
+      - repo: stranske/trip-planner
+        reason: >-
+          trip-planner owns a Python 3.15-only runtime line (pyproject requires-python
+          >=3.15,<3.16). Overwrite-sync reverts CI_PYTHON_VERSION to 3.14 and fails
+          tests/test_backplane_conformance_python.py on generated delivery.
+          Incident: stranske/trip-planner#2138.
 
 # Actions required by reusable workflows
 actions:
