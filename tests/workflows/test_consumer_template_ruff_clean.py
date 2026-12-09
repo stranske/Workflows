@@ -23,16 +23,10 @@ CONSUMER_SELECT = "E,F,I,N,W,UP,B,C4,SIM"
 # Shipment paths that failed `python ci / lint-ruff` on stranske/Deliverable-Render#196 (issue #5811).
 # Parent of fix(sync): rename shipped except-tuple aliases (307e1710, issue #5811).
 _ISSUE_5811_PRE_FIX_PARENT = "307e1710^"
-DELIVERED_RUFF_PATHS = (
-    "scripts/check_deliberate_break.py",
-    "scripts/langchain/issue_pr_context.py",
-    "scripts/langchain/progress_reviewer.py",
-    "scripts/ledger_validate.py",
-    "scripts/runner_lib/core.py",
-    "scripts/sync_status_file_ignores.py",
-    "scripts/sync_test_dependencies.py",
-    "tools/llm_provider.py",
-)
+# Open sync PR stranske/Deliverable-Render#196 (2026-12-09) recorded this source_commit in its tip.
+_DR196_STALE_SOURCE_COMMIT = "a6ba22107f981e9531d41c71fbf39ae9530e3279"
+_ISSUE_5811_FIX_SOURCE_COMMIT = "ee72a0d9"
+DELIVERED_RUFF_PATHS = DOC_LINEAGE_RUFF_NAMING_PATHS
 
 
 def _run_ci_black_check(*paths: Path) -> subprocess.CompletedProcess[str]:
@@ -52,6 +46,28 @@ def _run_ci_black_check(*paths: Path) -> subprocess.CompletedProcess[str]:
         text=True,
         timeout=180,
     )
+
+
+def _git_show_file(commit: str, rel_path: str) -> str:
+    shown = subprocess.run(
+        ["git", "show", f"{commit}:{rel_path}"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    return shown.stdout
+
+
+def _materialize_shipment_tree(tmp_path: Path, commit: str) -> list[Path]:
+    paths: list[Path] = []
+    for rel in DELIVERED_RUFF_PATHS:
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_git_show_file(commit, rel), encoding="utf-8")
+        paths.append(target)
+    return paths
 
 
 def _run_consumer_ruff(*paths: Path) -> subprocess.CompletedProcess[str]:
@@ -82,11 +98,6 @@ def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
     assert TEMPLATE.is_file(), TEMPLATE
     result = _run_consumer_ruff(TEMPLATE)
     assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_delivered_ruff_paths_match_sync_naming_inventory() -> None:
-    """Keep Deliverable-Render#196 guards aligned with the manifest-wide naming gate."""
-    assert tuple(DELIVERED_RUFF_PATHS) == DOC_LINEAGE_RUFF_NAMING_PATHS
 
 
 def test_delivered_scripts_pass_consumer_ruff_selection() -> None:
@@ -135,6 +146,22 @@ def test_deliberate_break_collapsed_except_tuple_fails_ci_black(tmp_path: Path) 
     assert result.returncode == 1, output
     assert "would reformat" in output
     assert "check_deliberate_break.py" in output
+
+
+def test_dr196_stale_sync_source_fails_consumer_ruff(tmp_path: Path) -> None:
+    """Deliverable-Render#196 lint-ruff stays red until Maint 68 re-syncs past the N816 fix."""
+    paths = _materialize_shipment_tree(tmp_path, _DR196_STALE_SOURCE_COMMIT)
+    broken = _run_consumer_ruff(*paths)
+    output = broken.stdout + broken.stderr
+    assert broken.returncode != 0, output
+    assert "N816" in output
+
+
+def test_issue_5811_fix_source_passes_consumer_ruff(tmp_path: Path) -> None:
+    """Consumer lint-ruff passes once sync ships from Workflows at or after #5819."""
+    paths = _materialize_shipment_tree(tmp_path, _ISSUE_5811_FIX_SOURCE_COMMIT)
+    fixed = _run_consumer_ruff(*paths)
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
 
 
 def test_issue_5811_pre_fix_check_deliberate_break_fails_consumer_ruff(tmp_path: Path) -> None:
