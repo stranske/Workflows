@@ -137,6 +137,7 @@ tracked stub is removed. Any subdirectories still require their own table rows.
 | `renovate-presets/` | Renovate presets for the fleet, including the generated consumer-managed paths |
 | `scripts/` | CLIs with an entry point ([Where code goes](#where-code-goes), rule 4) |
 | `scripts/consumer_sync/` | Undelivered consumer-sync CLIs (manifest/template validation, integration-repo delivery, campaign and drift reports) |
+| `scripts/issue_acceptance/` | Canonical acceptance-criteria blocks for linked GitHub issues (keepalive gate parity) |
 | `scripts/keepalive/` | Keepalive evidence validator |
 | `scripts/langchain/` | LangChain issue pipeline (formatter, optimizer, decomposer) |
 | `scripts/metrics/` | Metrics helpers shared by `scripts/*metrics*` CLIs |
