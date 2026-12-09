@@ -249,7 +249,10 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
     assert "timed out after 120s" in capsys.readouterr().out
 
 
-def test_malformed_producer_manifest_still_writes_report_and_status(tmp_path: Path) -> None:
+@pytest.mark.parametrize("manifest", [b"{", b"\xff"], ids=["invalid-json", "invalid-utf8"])
+def test_malformed_producer_manifest_still_writes_report_and_status(
+    tmp_path: Path, manifest: bytes
+) -> None:
     fixture = FIX / "producer"
     payload = json.loads((fixture / "producer.json").read_text(encoding="utf-8"))
     payload["reference_run"]["command"] = [
@@ -260,9 +263,10 @@ def test_malformed_producer_manifest_still_writes_report_and_status(tmp_path: Pa
         "from sys import argv\n"
         "output = Path(argv[2])\n"
         "copytree(argv[1], output, dirs_exist_ok=True)\n"
-        "(output / 'manifest.json').write_text('{', encoding='utf-8')\n",
+        "(output / 'manifest.json').write_bytes(bytes.fromhex(argv[3]))\n",
         str(fixture / "payload"),
         "{output}",
+        manifest.hex(),
     ]
     producer = tmp_path / "producer.json"
     producer.write_text(json.dumps(payload), encoding="utf-8")
