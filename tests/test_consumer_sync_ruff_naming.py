@@ -9,11 +9,17 @@ mixedCase global constants (N816) or non-lowercase local variables inside functi
 
 from __future__ import annotations
 
+import io
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from scripts import cr1309_named_gate
+from scripts import dr196_named_gate
+from scripts import sync_core_counter_risk_ruff_finding as cr1309_classifier
+from scripts.consumer_sync import issue_5816_cr1309_sync_core_clearance as cr1309_clearance
 from scripts.sync_manifest_compiler import CompiledManifest, compile_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -423,3 +429,190 @@ def test_reintroducing_mixed_case_error_tuples_fails_ruff_naming(
 
     restored = _ruff_check([source], select="N816,N806")
     assert restored.returncode == 0, restored.stdout + restored.stderr
+
+
+_FIXTURES_5816 = Path(__file__).resolve().parent / "fixtures" / "issue_5816"
+_CR1309_RED_ANNOTATIONS = _FIXTURES_5816 / "lint-ruff-annotations-red.json"
+_CR1309_GREEN_ANNOTATIONS = _FIXTURES_5816 / "lint-ruff-annotations-green.json"
+_CR1309_GREEN_LOG = _FIXTURES_5816 / "lint-ruff-green.log"
+_CR1309_RED_HANDOFF = json.loads(
+    (_FIXTURES_5816 / "sync_core_handoff_red.json").read_text(encoding="utf-8")
+)
+
+_PINNED_CR1309_RED_LINT_RUFF_LOG = """\
+2026-12-09T05:28:58.1234567Z ##[group]Run set -euo pipefail
+2026-12-09T05:28:58.1235000Z \x1b[36;1mruff check --output-format github --extend-exclude .workflows-lib .\x1b[0m
+2026-12-09T05:28:58.1236000Z ##[endgroup]
+2026-12-09T05:30:00.6543210Z ::error title=ruff (N816),file=scripts/check_deliberate_break.py,line=23,col=1,endLine=23,endColumn=25::scripts/check_deliberate_break.py:23:1: N816 Variable `_subpsubpImpoOSEr_ERRORS` in global scope should not be mixedCase
+2026-12-09T05:30:00.7000000Z ##[error]Process completed with exit code 1.
+"""
+
+
+def test_pinned_cr1309_red_handoff_cites_counter_risk_and_red_job() -> None:
+    body = _CR1309_RED_HANDOFF["body"]
+    assert cr1309_clearance.cites_counter_risk_1309(body)
+    assert cr1309_clearance.handoff_comment_still_cites_red_cr1309_job(body)
+    assert cr1309_named_gate.CR1309_RED_LINT_RUFF_JOB_ID in body
+
+
+def test_cr1309_red_annotations_emit_sync_core_n816_n806_finding() -> None:
+    """Pinned from Counter_Risk Gate run 48235574400 / job 148071850084 (public API)."""
+    annotations = json.loads(_CR1309_RED_ANNOTATIONS.read_text(encoding="utf-8"))
+    pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
+    assert cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(pseudo_log)
+    assert cr1309_classifier.reports_cr1309_check_deliberate_break_n816(pseudo_log)
+
+
+def test_cr1309_green_pseudo_log_clears_sync_core_finding() -> None:
+    annotations = json.loads(_CR1309_GREEN_ANNOTATIONS.read_text(encoding="utf-8"))
+    pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
+    assert not cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(pseudo_log)
+
+
+def test_cr1309_green_pinned_log_fixture_clears_sync_core_finding() -> None:
+    log_text = _CR1309_GREEN_LOG.read_text(encoding="utf-8")
+    assert "\x1b[" in log_text
+    assert not cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(log_text)
+
+
+def test_cr1309_source_is_post_fix_for_ff420d41_and_stale_parent() -> None:
+    assert cr1309_named_gate.source_is_post_fix(cr1309_named_gate.ISSUE_5816_FIX_SOURCE_SHA)
+    assert not cr1309_named_gate.source_is_post_fix(cr1309_named_gate.STALE_CR1309_SOURCE_SHA)
+
+
+def test_post_resync_cr1309_gate_clears_sync_core_classification() -> None:
+    gate = cr1309_named_gate.Cr1309LintRuffGate(
+        pr_number=1309,
+        head_sha="regenerated-head-after-e2ecd5ad",
+        source_sha=cr1309_named_gate.ISSUE_5816_FIX_SOURCE_SHA,
+        check_run_id=1,
+        conclusion="success",
+        status="completed",
+        sync_core_reports_finding=False,
+        source_is_post_fix=True,
+    )
+    assert gate.head_regenerated
+    assert gate.post_promotion_acceptance_met
+    assert not cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
+
+
+def test_stale_cr1309_sync_pr_keeps_sync_core_finding() -> None:
+    annotations = json.loads(_CR1309_RED_ANNOTATIONS.read_text(encoding="utf-8"))
+    pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
+    gate = cr1309_named_gate.Cr1309LintRuffGate(
+        pr_number=1309,
+        head_sha=cr1309_named_gate.PRE_REGENERATION_HEAD_SHA,
+        source_sha=cr1309_named_gate.STALE_CR1309_SOURCE_SHA,
+        check_run_id=148071850084,
+        conclusion="failure",
+        status="completed",
+        sync_core_reports_finding=cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(
+            pseudo_log
+        ),
+        source_is_post_fix=False,
+    )
+    assert not gate.head_regenerated
+    assert not gate.post_promotion_acceptance_met
+    assert cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
+
+
+@pytest.mark.parametrize(
+    ("log_text", "expect_reported"),
+    [
+        (_PINNED_CR1309_RED_LINT_RUFF_LOG, True),
+        (_CR1309_GREEN_LOG.read_text(encoding="utf-8"), False),
+    ],
+    ids=["pinned-red-evidence", "pinned-green-regenerated-head"],
+)
+def test_sync_core_classifier_on_pinned_counter_risk_logs(
+    log_text: str, expect_reported: bool
+) -> None:
+    assert cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(log_text) is expect_reported
+
+
+@pytest.mark.parametrize(
+    "reintroduce_mixedcase_alias",
+    [False, True],
+    ids=["cleared-for-sync-core", "emits-sync-core-finding"],
+)
+def test_counter_risk_consumer_ruff_clears_sync_core_cr1309_finding(
+    tmp_path: Path, reintroduce_mixedcase_alias: bool
+) -> None:
+    """Local proxy for #5816 Gate lint-ruff clearance and sync-core classification."""
+    workspace = tmp_path / "counter-risk"
+    workspace.mkdir()
+    (workspace / "pyproject.toml").write_text(COUNTER_RISK_RUFF_PYPROJECT, encoding="utf-8")
+    for rel_path in COUNTER_RISK_RUFF_NAMING_PATHS:
+        destination = workspace / rel_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+        if reintroduce_mixedcase_alias and rel_path == "scripts/check_deliberate_break.py":
+            text = text.replace("_SUBPROCESS_IMPORT_OS_ERRORS", "_subpsubpImpoOSEr_ERRORS")
+        destination.write_text(text, encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ruff",
+            "check",
+            "--output-format",
+            "github",
+            "--extend-exclude",
+            ".workflows-lib",
+            ".",
+        ],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    combined = result.stdout + result.stderr
+    if reintroduce_mixedcase_alias:
+        assert result.returncode != 0, combined
+        assert cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(combined), combined
+    else:
+        assert result.returncode == 0, combined
+        assert not cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(combined), combined
+
+
+def test_cr1309_sync_core_classifier_cli_stdin_clears_green(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(_CR1309_GREEN_LOG.read_text(encoding="utf-8")))
+    assert cr1309_classifier.main(["-"]) == 0
+    assert "cleared:" in capsys.readouterr().out
+
+
+@pytest.mark.slow
+def test_live_cr1309_named_gate_matches_acceptance_state() -> None:
+    """Live GitHub state must satisfy #5816 acceptance or remain pinned pre-regeneration."""
+    gate = cr1309_named_gate.fetch_cr1309_lint_ruff_gate()
+    if gate.post_promotion_acceptance_met:
+        assert gate.head_regenerated
+        assert gate.head_sha.lower() != cr1309_named_gate.PRE_REGENERATION_HEAD_SHA.lower()
+        assert gate.conclusion == "success"
+        assert not gate.sync_core_reports_finding
+        return
+    if gate.head_sha.lower() == cr1309_named_gate.PRE_REGENERATION_HEAD_SHA.lower():
+        assert gate.conclusion == "failure"
+        red = json.loads(_CR1309_RED_ANNOTATIONS.read_text(encoding="utf-8"))
+        pseudo = dr196_named_gate.annotations_to_github_log(red)
+        assert cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(pseudo)
+        assert gate.sync_core_reports_finding
+        return
+    assert gate.sync_core_reports_finding == cr1309_named_gate.sync_core_should_report_cr1309_finding(
+        gate
+    )
+
+
+@pytest.mark.slow
+def test_live_cr1309_sync_core_clearance_matches_named_gate() -> None:
+    payload = cr1309_clearance.assess_live_clearance()
+    gate = cr1309_named_gate.fetch_cr1309_lint_ruff_gate()
+    assert payload["named_gate_cleared"] == gate.lint_ruff_named_gate_passed
+    assert payload["head_regenerated"] == gate.head_regenerated
+    assert payload["sync_core_classifies_without_finding"] == (
+        not cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
+    )
+    if gate.post_promotion_acceptance_met:
+        assert payload["live_acceptance_met"] is True
+        assert payload["sync_core_reports_finding"] is False
