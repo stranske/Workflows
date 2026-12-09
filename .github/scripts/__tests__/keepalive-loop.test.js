@@ -191,6 +191,21 @@ const prBodyFixture = fs.readFileSync(path.join(fixturesDir, 'pr-body.md'), 'utf
 
 const { buildGithubStub, buildContext, buildCore } = require('./fixtures/keepalive-loop-test-context.js');
 
+// Gate and local runs reach the live Orchestrator export by default; keep unit
+// tests hermetic so verification routing does not defer on router capacity.
+const savedRouteWeightsUrl = process.env.ROUTE_WEIGHTS_URL;
+const ROUTE_WEIGHTS_FIXTURE_URL = 'http://127.0.0.1:9/route-weights-fixture.json';
+test.before(() => {
+  process.env.ROUTE_WEIGHTS_URL = ROUTE_WEIGHTS_FIXTURE_URL;
+});
+test.after(() => {
+  if (savedRouteWeightsUrl === undefined) {
+    delete process.env.ROUTE_WEIGHTS_URL;
+  } else {
+    process.env.ROUTE_WEIGHTS_URL = savedRouteWeightsUrl;
+  }
+});
+
 test.after(() => {
   const metricsPath = path.join(process.cwd(), 'keepalive-metrics.ndjson');
   try {
