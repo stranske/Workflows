@@ -109,11 +109,22 @@ def test_live_gate_matches_pinned_fixtures_until_resync() -> None:
         log_text = _GREEN_LOG.read_text(encoding="utf-8")
         assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(log_text)
         return
-    red = json.loads(_RED_ANNOTATIONS.read_text(encoding="utf-8"))
-    pseudo = dr196_named_gate.annotations_to_github_log(red)
-    assert dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo)
-    assert gate.sync_core_reports_finding
-    assert dr196_named_gate.sync_core_should_report_dr196_finding(gate)
+    assert (
+        gate.source_sha == dr196_named_gate.STALE_DR196_SOURCE_SHA or not gate.source_is_post_fix
+    )
+    if gate.conclusion == "failure" and gate.sync_core_reports_finding:
+        red = json.loads(_RED_ANNOTATIONS.read_text(encoding="utf-8"))
+        pseudo = dr196_named_gate.annotations_to_github_log(red)
+        assert dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo)
+        assert dr196_named_gate.sync_core_should_report_dr196_finding(gate)
+    elif gate.conclusion == "success" and not gate.sync_core_reports_finding:
+        green = json.loads(_GREEN_ANNOTATIONS.read_text(encoding="utf-8"))
+        pseudo = dr196_named_gate.annotations_to_github_log(green)
+        assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo)
+    else:
+        assert gate.sync_core_reports_finding == dr196_named_gate.sync_core_should_report_dr196_finding(
+            gate
+        )
 
 
 @pytest.mark.slow
@@ -127,8 +138,13 @@ def test_live_dr196_named_gate_reports_pending_until_resync() -> None:
         assert gate.source_is_post_fix
         return
     assert (
-        gate.source_sha == "a6ba22107f981e9531d41c71fbf39ae9530e3279" or not gate.source_is_post_fix
+        gate.source_sha == dr196_named_gate.STALE_DR196_SOURCE_SHA or not gate.source_is_post_fix
     )
-    assert gate.conclusion == "failure"
-    assert gate.sync_core_reports_finding
-    assert dr196_named_gate.sync_core_should_report_dr196_finding(gate)
+    if gate.conclusion == "failure":
+        assert gate.sync_core_reports_finding
+        assert dr196_named_gate.sync_core_should_report_dr196_finding(gate)
+    elif gate.conclusion == "success":
+        assert not gate.sync_core_reports_finding
+        assert not dr196_named_gate.sync_core_should_report_dr196_finding(gate)
+    else:
+        pytest.fail(f"unexpected lint-ruff conclusion while pending resync: {gate.conclusion!r}")

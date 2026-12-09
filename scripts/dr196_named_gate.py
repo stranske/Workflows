@@ -19,14 +19,13 @@ import re
 import subprocess
 import sys
 import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from scripts import api_client
 from scripts import sync_core_consumer_ruff_finding as dr196_classifier
 
-GITHUB_API = "https://api.github.com"
 DELIVERABLE_RENDER = "stranske/Deliverable-Render"
 DELIVERABLE_RENDER_PR = 196
 LINT_RUFF_CHECK_NAME = "python ci / lint-ruff"
@@ -80,22 +79,6 @@ def _github_token() -> str | None:
     return None
 
 
-def _github_get(path: str) -> Any:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "workflows-dr196-named-gate",
-    }
-    token = _github_token()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(
-        f"{GITHUB_API}{path}",
-        headers=headers,
-    )
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
-
-
 def parse_source_sha(pr_body: str) -> str | None:
     match = _SOURCE_SHA_RE.search(pr_body)
     return match.group(1).lower() if match else None
@@ -132,18 +115,21 @@ def annotations_to_github_log(annotations: list[dict[str, Any]]) -> str:
 
 def fetch_dr196_lint_ruff_gate() -> Dr196LintRuffGate:
     owner, repo = DELIVERABLE_RENDER.split("/", 1)
-    pull = _github_get(f"/repos/{owner}/{repo}/pulls/{DELIVERABLE_RENDER_PR}")
+    token = _github_token()
+    pull = api_client.fetch_pull_request(DELIVERABLE_RENDER, DELIVERABLE_RENDER_PR, token)
     head_sha = pull["head"]["sha"]
     source_sha = parse_source_sha(pull.get("body") or "")
 
-    checks = _github_get(f"/repos/{owner}/{repo}/commits/{head_sha}/check-runs?per_page=100")
+    checks = api_client.fetch_commit_check_runs(owner, repo, head_sha, token)
     lint_run = next(
         (run for run in checks.get("check_runs", []) if run.get("name") == LINT_RUFF_CHECK_NAME),
         None,
     )
     annotations: list[dict[str, Any]] = []
     if lint_run and lint_run.get("id"):
-        annotations = _github_get(f"/repos/{owner}/{repo}/check-runs/{lint_run['id']}/annotations")
+        annotations = api_client.fetch_check_run_annotations(
+            owner, repo, int(lint_run["id"]), token
+        )
 
     pseudo_log = annotations_to_github_log(annotations)
     return Dr196LintRuffGate(
@@ -177,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         gate = fetch_dr196_lint_ruff_gate()
-    except urllib.error.URLError as exc:
+    except (urllib.error.URLError, OSError, RuntimeError) as exc:
         print(f"dr196-named-gate: GitHub API error: {exc}", file=sys.stderr)
         return 2
 

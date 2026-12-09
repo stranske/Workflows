@@ -48,9 +48,23 @@ def _run_ci_black_check(*paths: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _git_object_available(ref: str) -> bool:
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", ref],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return probe.returncode == 0
+
+
 def _git_show_file(commit: str, rel_path: str) -> str:
+    obj = f"{commit}:{rel_path}"
+    if not _git_object_available(obj):
+        pytest.skip(f"{obj} not available (shallow clone or missing ref)")
     shown = subprocess.run(
-        ["git", "show", f"{commit}:{rel_path}"],
+        ["git", "show", obj],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -166,6 +180,10 @@ def test_issue_5811_fix_source_passes_consumer_ruff(tmp_path: Path) -> None:
 
 def test_issue_5811_fix_commit_is_ancestor_of_origin_main() -> None:
     """Consumer lint-ruff passes once sync ships from Workflows at or after #5819."""
+    if not _git_object_available("origin/main"):
+        pytest.skip("origin/main not available (shallow clone or missing ref)")
+    if not _git_object_available(_ISSUE_5811_FIX_SOURCE_COMMIT):
+        pytest.skip(f"{_ISSUE_5811_FIX_SOURCE_COMMIT} not available (shallow clone)")
     is_ancestor = subprocess.run(
         ["git", "merge-base", "--is-ancestor", _ISSUE_5811_FIX_SOURCE_COMMIT, "origin/main"],
         cwd=ROOT,
@@ -178,6 +196,8 @@ def test_issue_5811_fix_commit_is_ancestor_of_origin_main() -> None:
 
 def test_origin_main_shipment_passes_consumer_ruff(tmp_path: Path) -> None:
     """Main carries the #5819 naming fix; open sync PRs fail until Maint 68 re-ships."""
+    if not _git_object_available("origin/main"):
+        pytest.skip("origin/main not available (shallow clone or missing ref)")
     main_sha = subprocess.run(
         ["git", "rev-parse", "origin/main"],
         cwd=ROOT,
