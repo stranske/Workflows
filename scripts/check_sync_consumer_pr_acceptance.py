@@ -20,12 +20,20 @@ from scripts.runner_lib import sync_consumer_pr_acceptance as scpa  # noqa: E402
 
 WORKFLOWS_REPO = "stranske/Workflows"
 MAINT71_WORKFLOW = "maint-71-merge-sync-prs.yml"
+DEFAULT_FIXTURES_DIR = ROOT / "tests" / "fixtures" / "issue_5836"
+_TOKEN_ENV_KEYS = (
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "AGENTS_AUTOMATION_PAT",
+    "WORKFLOWS_TOKEN",
+)
 
 
 def _github_token() -> str:
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if token:
-        return token
+    for key in _TOKEN_ENV_KEYS:
+        token = os.environ.get(key)
+        if token:
+            return token
     result = subprocess.run(
         ["gh", "auth", "token"],
         check=True,
@@ -48,6 +56,28 @@ def _graphql(query: str, token: str) -> dict[str, Any]:
 
 def fetch_consumer_pr_graphql(token: str) -> dict[str, Any]:
     return _graphql(scpa.CONSUMER_PR_ACCEPTANCE_QUERY, token)
+
+
+def fetch_consumer_pr_graphql_task_query(token: str) -> dict[str, Any]:
+    """Run the exact GraphQL query named in the #5836 PR task checklist."""
+    return _graphql(scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY, token)
+
+
+def _gh_graphql_json(query: str, token: str) -> dict[str, Any]:
+    env = {**os.environ, "GH_TOKEN": token}
+    result = subprocess.run(
+        ["gh", "api", "graphql", "-f", f"query={query}"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    payload = json.loads(result.stdout)
+    if not isinstance(payload, dict):
+        raise RuntimeError("gh graphql output is not a JSON object")
+    if payload.get("errors"):
+        raise RuntimeError(f"GraphQL errors: {payload['errors']}")
+    return payload
 
 
 def probe_consumer_pr(token: str) -> tuple[bool, list[str], dict[str, Any]]:
@@ -152,6 +182,51 @@ def probe_handoff_timing(token: str) -> tuple[bool, list[str], dict[str, Any]]:
     return scpa.evaluate_handoff_timing(comments, payload)
 
 
+def replay_fixtures(fixtures_dir: Path) -> tuple[bool, list[str], dict[str, Any]]:
+    """Offline replay of #5836 probes using checked-in JSON/log fixtures."""
+    reports: dict[str, Any] = {}
+    failures: list[str] = []
+
+    satisfied_path = fixtures_dir / "graphql_satisfied.json"
+    stale_path = fixtures_dir / "graphql_stale_unresolved.json"
+    log_path = fixtures_dir / "maint71_log_good.txt"
+    handoff_path = fixtures_dir / "handoff_comments_good.json"
+
+    satisfied = json.loads(satisfied_path.read_text(encoding="utf-8"))
+    stale = json.loads(stale_path.read_text(encoding="utf-8"))
+    log_text = log_path.read_text(encoding="utf-8")
+    handoff_comments = json.loads(handoff_path.read_text(encoding="utf-8"))
+
+    ok_fresh, reasons_fresh = scpa.evaluate_consumer_pr_graphql(satisfied)
+    reports["consumer_pr_satisfied_fixture"] = {"ok": ok_fresh, "reasons": reasons_fresh}
+    if not ok_fresh:
+        failures.append("graphql_satisfied.json should pass consumer-pr acceptance")
+
+    ok_stale, reasons_stale = scpa.evaluate_consumer_pr_graphql(stale)
+    reports["consumer_pr_stale_fixture"] = {"ok": ok_stale, "reasons": reasons_stale}
+    if ok_stale:
+        failures.append("graphql_stale_unresolved.json should fail consumer-pr acceptance")
+
+    ok_maint71, reasons_maint71 = scpa.evaluate_maint71_run("success", log_text)
+    reports["maint71_log_fixture"] = {"ok": ok_maint71, "reasons": reasons_maint71}
+    if not ok_maint71:
+        failures.append("maint71_log_good.txt should pass maint-71 acceptance")
+
+    ok_handoff, reasons_handoff, details_handoff = scpa.evaluate_handoff_timing(
+        handoff_comments,
+        satisfied,
+    )
+    reports["handoff_timing_fixture"] = {
+        "ok": ok_handoff,
+        "reasons": reasons_handoff,
+        "details": details_handoff,
+    }
+    if not ok_handoff:
+        failures.append("handoff_comments_good.json should pass handoff-timing acceptance")
+
+    return (not failures, failures, reports)
+
+
 def _run_probe(name: str, ok: bool, reasons: list[str]) -> int:
     if ok:
         print(f"{name}: PASS")
@@ -176,7 +251,32 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="emit structured JSON instead of human-readable lines",
     )
+    parser.add_argument(
+        "--replay-fixtures",
+        action="store_true",
+        help="run offline fixture replay (no GitHub token); for CI and keepalive without PAT",
+    )
+    parser.add_argument(
+        "--fixtures-dir",
+        type=Path,
+        default=DEFAULT_FIXTURES_DIR,
+        help="directory with issue_5836 replay fixtures (default: tests/fixtures/issue_5836)",
+    )
     args = parser.parse_args(argv)
+
+    if args.replay_fixtures:
+        ok, failures, reports = replay_fixtures(args.fixtures_dir)
+        if args.json:
+            print(
+                json.dumps({"replay_fixtures": reports, "ok": ok, "failures": failures}, indent=2)
+            )
+        else:
+            for name, report in reports.items():
+                status = "PASS" if report.get("ok") else "FAIL"
+                print(f"{name}: {status}")
+            for failure in failures:
+                print(f"replay-fixtures: {failure}", file=sys.stderr)
+        return 0 if ok else 1
 
     try:
         token = _github_token()
@@ -195,6 +295,24 @@ def main(argv: list[str] | None = None) -> int:
     exit_code = 0
     for name in selected:
         ok, reasons, details = probes[name](token)
+        if name == "consumer-pr":
+            task_payload = fetch_consumer_pr_graphql_task_query(token)
+            task_ok, task_reasons = scpa.evaluate_consumer_pr_graphql(task_payload)
+            details["task_query_ok"] = task_ok
+            details["task_query_reasons"] = task_reasons
+            try:
+                gh_payload = _gh_graphql_json(scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY, token)
+                details["gh_cli_task_query_ok"] = scpa.evaluate_consumer_pr_graphql(gh_payload)[0]
+            except (
+                OSError,
+                subprocess.CalledProcessError,
+                json.JSONDecodeError,
+                RuntimeError,
+            ) as exc:
+                details["gh_cli_task_query_error"] = str(exc)
+            if not task_ok:
+                ok = False
+                reasons = list(dict.fromkeys([*reasons, *task_reasons]))
         results[name] = {"ok": ok, "reasons": reasons, "details": details}
         if not args.json:
             exit_code = max(exit_code, _run_probe(name, ok, reasons))

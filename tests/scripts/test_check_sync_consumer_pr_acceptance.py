@@ -76,3 +76,16 @@ def test_replay_stale_fixture_via_cli_graphql() -> None:
     ok, reasons = scpa.evaluate_consumer_pr_graphql(failing)
     assert not ok
     assert scpa.STALE_HEAD_PREFIX in reasons[0]
+
+
+def test_replay_fixtures_offline() -> None:
+    ok, failures, reports = probe.replay_fixtures(FIXTURES)
+    assert ok, failures
+    assert reports["consumer_pr_satisfied_fixture"]["ok"] is True
+    assert reports["consumer_pr_stale_fixture"]["ok"] is False
+    assert reports["maint71_log_fixture"]["ok"] is True
+    assert reports["handoff_timing_fixture"]["ok"] is True
+
+
+def test_main_replay_fixtures_flag() -> None:
+    assert probe.main(["--replay-fixtures", "--fixtures-dir", str(FIXTURES)]) == 0

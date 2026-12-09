@@ -172,3 +172,18 @@ def test_cli_maint71_log_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_cli_handoff_timing() -> None:
     assert scpa.main(["handoff-timing", "2026-12-09T10:00:00Z", "2026-12-09T12:00:00Z"]) == 0
     assert scpa.main(["handoff-timing", "2026-12-09T13:00:00Z", "2026-12-09T12:00:00Z"]) == 1
+
+
+def test_task_graphql_query_matches_task_checklist_fields() -> None:
+    task = scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY
+    for fragment in (
+        'repository(owner:"stranske", name:"Trend_Model_Project")',
+        "pullRequest(number:6300)",
+        "headRefOid",
+        "reviewThreads(first:20)",
+        "isResolved",
+        "comments(first:1)",
+    ):
+        assert fragment in task
+    assert "commits(last:1)" in scpa.CONSUMER_PR_ACCEPTANCE_QUERY
+    assert "commits(last:1)" not in task

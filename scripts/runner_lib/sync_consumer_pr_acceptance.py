@@ -16,6 +16,15 @@ BLOCKED_DISCUSSION_ID = "discussion_r4851080309"
 HANDOFF_ISSUE = "stranske/Workflows"
 HANDOFF_ISSUE_NUMBER = 5809
 HANDOFF_BODY_RE = re.compile(r"sync-core/v1 handoff")
+# Exact query from issue #5836 / PR task list (gh api graphql …).
+TASK_ACCEPTANCE_GRAPHQL_QUERY = (
+    'query { repository(owner:"stranske", name:"Trend_Model_Project") {'
+    " pullRequest(number:6300) { headRefOid"
+    " reviewThreads(first:20) { nodes { isResolved path"
+    " comments(first:1) { nodes { url } } } } } } }"
+)
+
+# Superset used by live probes (adds head commit time for handoff-timing).
 CONSUMER_PR_ACCEPTANCE_QUERY = (
     'query { repository(owner:"stranske", name:"Trend_Model_Project") {'
     " pullRequest(number:6300) { headRefOid"
