@@ -101,6 +101,7 @@ jobs:
             .github/workflows/maint-68-sync-consumer-repos.yml
             scripts/list_registered_consumer_repos.py
             scripts/sync_dev_dependencies.py
+            scripts/pair_cross_repo_producer.py
           sparse-checkout-cone-mode: false
 
       - name: Compute wave hash
@@ -112,6 +113,7 @@ jobs:
             sha256sum \
               .github/workflows/autofix-versions.env \
               scripts/sync_dev_dependencies.py \
+              scripts/pair_cross_repo_producer.py \
               | sha256sum \
               | cut -d' ' -f1
           )
@@ -158,6 +160,7 @@ jobs:
           name: sync-script
           path: |
             scripts/sync_dev_dependencies.py
+            scripts/pair_cross_repo_producer.py
             .github/workflows/autofix-versions.env
           retention-days: 1
 
@@ -217,6 +220,9 @@ jobs:
       - name: Sync versions (existing dev deps)
         id: sync
         if: steps.check.outputs.has_dev_deps == 'true'
+        env:
+          GH_TOKEN: ${{ env.REPO_TOKEN }}
+          MATRIX_REPO: ${{ matrix.repo }}
         run: |
           set -euo pipefail
           # Copy pin file to expected location
@@ -255,7 +261,22 @@ jobs:
           python ../scripts/sync_dev_dependencies.py --apply --pre-commit --resolve-locks 2>&1 \
             | tee /tmp/sync_output.txt
           if [ -f uv.lock ]; then uv lock; fi
-          if ! git diff --quiet; then
+
+          # A SHA-pinned cross-repo producer co-installs its [dev] extra with
+          # ours; move the pin with the wave or hold the wave (exit 3) rather
+          # than publish a PR that cannot resolve (Workflows#5828).
+          python -m pip install --disable-pip-version-check pyyaml packaging
+          pair_status=0
+          python ../scripts/pair_cross_repo_producer.py --touched-out ../pair_touched.txt 2>&1 \
+            | tee /tmp/pair_output.txt || pair_status=$?
+          cat /tmp/pair_output.txt >> /tmp/sync_output.txt
+          cat /tmp/pair_output.txt >> "$GITHUB_STEP_SUMMARY"
+          if [ "$pair_status" -eq 3 ]; then
+            echo "::warning::Dev-tool wave held for $MATRIX_REPO until its pinned cross-repo producer co-resolves"
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          elif [ "$pair_status" -ne 0 ]; then
+            exit "$pair_status"
+          elif ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
@@ -351,6 +372,8 @@ jobs:
           # Quoted dev-tool installs in this consumer-owned workflow are rewritten
           # by sync_dev_dependencies.py so they match the development pytest pin.
           if [ -f .github/workflows/pages-wasm-demo.yml ]; then git add .github/workflows/pages-wasm-demo.yml; fi
+          # Paired cross-repo producer pin, its snapshot and doc mirrors (if moved).
+          if [ -s ../pair_touched.txt ]; then git add --pathspec-from-file=../pair_touched.txt; fi
 
           matching_existing=false
           if [ -n "$existing_pr" ]; then
