@@ -2505,9 +2505,10 @@ the `harness` version (`ASSESSMENT_HARNESS` in `maint71_finding_assessment.js`);
 only an attempt by the current harness ends retries, so a harness repair
 assesses each handed-off finding once more (a verification posted before that
 older hand-off is not re-dispatched; the new assessment publishes its own).
-Harness 3 asks the assessment for a test that the fix commit alone makes pass,
-checked with the fix's files at the fix commit, because that is the bracket the
-runner applies when the revert conflicts. The
+Harness 3 asks the assessment for a test that the fix commit alone makes pass
+(the bracket the runner applies when the revert conflicts; named test files stay
+at head). The assessment's sandbox is read-only, so it checks this by reading
+`git diff <fix> HEAD -- <path>` for the fix's files, not by running the test. The
 named test files are matched in git's spelling (`./tests/x.py` is
 `tests/x.py`), so the fallback never stages them back to the fix commit. A published
 verification is re-dispatched while Maint 71 is busy and handed off after two

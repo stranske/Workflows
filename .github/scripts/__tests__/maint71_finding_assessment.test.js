@@ -436,9 +436,13 @@ test('the assessment asks for a test the fix commit alone makes pass (PAEM#2569,
   const found = await discover({ github, context: h.context, core: h.core, now: AFTER_WINDOW,
     env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' } });
   const { prompt } = found.matrix[0];
-  assert.match(prompt, /files the fix changed to their content at the fix commit/);
-  assert.match(prompt, /fail with those files at the fix's parent/);
-  assert.match(prompt, /git show <fix>:<path>/);
+  assert.match(prompt, /the files the fix changed to their content at the fix commit/);
+  assert.match(prompt, /the named test files stay at head on both sides/);
+  // Workflows#5804 review: the assessment runs `codex exec --sandbox read-only`, so the check is
+  // one it can make by reading (git diff), never a run that needs a written fix-commit tree.
+  assert.match(prompt, /sandbox is read-only, so check this by reading, not by running/);
+  assert.match(prompt, /git diff <fix> HEAD -- <path>/);
+  assert.doesNotMatch(prompt, /run it with the fix commit/);
   // The prompt change is a new harness, so findings the previous one handed off are assessed again.
   assert.equal(A.ASSESSMENT_HARNESS, 3);
 });
