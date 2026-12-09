@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "scripts" / "langchain" / "pr_verifier.py"
 CONSUMER_SELECT = "E,F,I,N,W,UP,B,C4,SIM"
 # Shipment paths that failed `python ci / lint-ruff` on stranske/Deliverable-Render#196 (issue #5811).
+# Parent of fix(sync): rename shipped except-tuple aliases (307e1710, issue #5811).
+_ISSUE_5811_PRE_FIX_PARENT = "307e1710^"
 DELIVERED_RUFF_PATHS = (
     "scripts/check_deliberate_break.py",
     "scripts/langchain/issue_pr_context.py",
@@ -133,6 +135,29 @@ def test_deliberate_break_collapsed_except_tuple_fails_ci_black(tmp_path: Path) 
     assert result.returncode == 1, output
     assert "would reformat" in output
     assert "check_deliberate_break.py" in output
+
+
+def test_issue_5811_pre_fix_check_deliberate_break_fails_consumer_ruff(tmp_path: Path) -> None:
+    """Pre-fix shipment from git reproduces Deliverable-Render#196 lint-ruff; fixed tree passes."""
+    pre_fix = subprocess.run(
+        ["git", "show", f"{_ISSUE_5811_PRE_FIX_PARENT}:scripts/check_deliberate_break.py"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout
+    assert "_subpsubpImpoOSEr_ERRORS" in pre_fix
+    target = tmp_path / "check_deliberate_break.py"
+    target.write_text(pre_fix, encoding="utf-8")
+    broken = _run_consumer_ruff(target)
+    output = broken.stdout + broken.stderr
+    assert broken.returncode != 0, output
+    assert "N816" in output
+    assert "_subpsubpImpoOSEr_ERRORS" in output
+
+    fixed = _run_consumer_ruff(ROOT / "scripts/check_deliberate_break.py")
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
 
 
 def test_deliberate_break_mixedcase_except_tuple_fails_consumer_ruff(tmp_path: Path) -> None:
