@@ -12,12 +12,18 @@ so the copied named test fails until the PR lands).
 from __future__ import annotations
 
 import json
-import shlex
-import subprocess
-import sys
+from pathlib import Path
 
 from scripts.check_deliberate_break import VERDICT_PASS, parse_deliberate_break_spec, verify_spec
-from scripts.runner_lib.acceptance_gate import Command, extract_commands
+from scripts.runner_lib.acceptance_gate import (
+    Command,
+    extract_commands,
+)
+from scripts.runner_lib.acceptance_gate import (
+    run as run_acceptance_gates,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Paste-aligned acceptance section for the orchestrator PR body (keepalive reads live body).
 ISSUE_5830_ACCEPTANCE_CRITERIA = """
@@ -69,12 +75,11 @@ def test_issue_5830_pr_appendix_without_pytest_yields_zero_gates() -> None:
 
 
 def test_issue_5830_named_local_gates_execute_green() -> None:
-    """Named-gate local portion of acceptance criterion 0 plus in-repo deliberate-break guard."""
-    for gate in (LOCAL_GATE, IN_REPO_DELIBERATE_BREAK_GATE):
-        subprocess.run(
-            [sys.executable, "-m", "pytest", *shlex.split(gate.removeprefix("pytest "))],
-            check=True,
-        )
+    """All extractable pytest gates pass via acceptance_gate.run (keepalive parity)."""
+    commands = extract_commands(ISSUE_5830_ACCEPTANCE_CRITERIA)
+    results = run_acceptance_gates(commands, REPO_ROOT)
+    failures = [result for result in results if result.exit_code != 0]
+    assert not failures, [(result.command, result.output) for result in failures]
 
 
 def test_issue_5830_deliberate_break_marker_parses() -> None:
