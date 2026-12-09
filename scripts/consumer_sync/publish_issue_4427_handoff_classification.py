@@ -38,15 +38,22 @@ def _issue_html_url(repo: str, issue_number: int) -> str:
     return f"https://github.com/{owner}/{name}/issues/{issue_number}"
 
 
+def _open_issue_url(repo: str, issue_number: int, token: str) -> str | None:
+    try:
+        issue = api_client.fetch_issue(repo, issue_number, token)
+    except RuntimeError:
+        return None
+    if isinstance(issue, dict) and not issue.get("pull_request"):
+        return str(issue.get("html_url") or _issue_html_url(repo, issue_number))
+    return None
+
+
 def resolve_trip_planner_follow_up(token: str) -> str:
     """Return the HTML URL for the consumer follow-up issue (existing or created)."""
-    preferred = TRIP_PLANNER_FOLLOW_UP_ISSUE
-    try:
-        issue = api_client.fetch_issue(TRIP_PLANNER_REPO, preferred, token)
-    except RuntimeError:
-        issue = None
-    if isinstance(issue, dict) and not issue.get("pull_request"):
-        return str(issue.get("html_url") or _issue_html_url(TRIP_PLANNER_REPO, preferred))
+    for issue_number in (TRIP_PLANNER_FOLLOW_UP_ISSUE, TRIP_PLANNER_HANDOFF_ISSUE):
+        url = _open_issue_url(TRIP_PLANNER_REPO, issue_number, token)
+        if url:
+            return url
 
     title = (
         f"Maint 52 pages-wasm-demo pytest alignment (Workflows #4427 fp={TRIP_PLANNER_FINGERPRINT})"
@@ -71,8 +78,7 @@ def publish(
     comments = api_client.fetch_issue_comments(repo, issue_number, token)
     rows = list_sync_core_handoff_rows(comments)
     follow_ups: dict[str, str] = {}
-    other_latest = {row.consumer_repo for row in rows if row.bucket == "other_consumer"}
-    if other_latest == {"trip-planner"} or "trip-planner" in other_latest:
+    if any(row.bucket == "other_consumer" and row.consumer_repo == "trip-planner" for row in rows):
         follow_ups["trip-planner"] = resolve_trip_planner_follow_up(token)
 
     body = build_handoff_classification_body(

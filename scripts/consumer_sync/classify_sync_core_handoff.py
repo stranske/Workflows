@@ -83,6 +83,14 @@ def list_sync_core_handoff_rows(comments: Sequence[Mapping[str, Any]]) -> list[S
     return rows
 
 
+def _bucket_label(bucket: str) -> str:
+    if bucket == "trend_model_project":
+        return "Trend_Model_Project"
+    if bucket == "other_consumer":
+        return "other consumer"
+    return bucket
+
+
 def _latest_by_consumer(rows: Sequence[SyncCoreHandoffRow]) -> dict[str, SyncCoreHandoffRow]:
     latest: dict[str, SyncCoreHandoffRow] = {}
     for row in rows:
@@ -114,11 +122,29 @@ def build_handoff_classification_body(
         f"Scanned `per_page=100` comments on stranske/Workflows#{workflows_issue}.",
         f"Counted {len(rows)} sync-core/v1 handoff comment(s).",
         "",
-        "### Trend_Model_Project (historical)",
-        f"- {len(tmp_rows)} handoff comment(s) cited `stranske/Trend_Model_Project`; cleared via Maint 71 (#6189 merged / #6186 closed).",
-        "",
-        "### Other consumers",
+        "### Per-handoff inventory",
     ]
+    if not rows:
+        lines.append("- None.")
+    else:
+        for row in sorted(rows, key=lambda item: (item.created_at, item.comment_id)):
+            repo = row.consumer_repo or "unknown"
+            label = _bucket_label(row.bucket)
+            fp = row.fingerprint or "unknown"
+            round_id = row.round_id or "unknown"
+            lines.append(
+                f"- comment {row.comment_id} ({row.created_at}): **{label}** — "
+                f"`stranske/{repo}` fp=`{fp}` round `{round_id}`."
+            )
+    lines.extend(
+        [
+            "",
+            "### Trend_Model_Project (historical)",
+            f"- {len(tmp_rows)} handoff comment(s) cited `stranske/Trend_Model_Project`; cleared via Maint 71 (#6189 merged / #6186 closed).",
+            "",
+            "### Other consumers",
+        ]
+    )
     if not other_rows:
         lines.append("- None.")
     else:

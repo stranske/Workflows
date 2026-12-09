@@ -58,6 +58,8 @@ def test_fixture_handoffs_classify_tmp_vs_trip_planner() -> None:
     assert "trip-planner" in body
     assert "e5f5f3fff988" in body
     assert "remaining active handoffs cite other consumers" in body
+    assert "Per-handoff inventory" in body
+    assert body.count("comment 900000000") == 3
     wrapped = wrap_classification_comment(body)
     assert wrapped.startswith("<!-- sync-core/v1 handoff-classification/v1 -->")
     assert not classification_comment_posted(data["issue_comments"], body)
