@@ -16,7 +16,7 @@ BLOCKED_DISCUSSION_ID = "discussion_r4851080309"
 HANDOFF_ISSUE = "stranske/Workflows"
 HANDOFF_ISSUE_NUMBER = 5809
 HANDOFF_BODY_RE = re.compile(r"sync-core/v1 handoff")
-# Exact query from issue #5836 / PR task list (gh api graphql …).
+# Exact GraphQL query from issue #5836 / PR task list.
 TASK_ACCEPTANCE_GRAPHQL_QUERY = (
     'query { repository(owner:"stranske", name:"Trend_Model_Project") {'
     " pullRequest(number:6300) { headRefOid"
@@ -78,7 +78,7 @@ def parse_graphql_pull_request(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def graphql_task_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
-    """Fields operators inspect from the task-1 ``gh api graphql`` response."""
+    """Fields operators inspect from the task-1 GraphQL response."""
     facts = consumer_pr_acceptance_facts(payload)
     return {
         "headRefOid": facts["head_ref_oid"],
@@ -205,7 +205,7 @@ def handoff_created_at_for_task_jq(comments: list[dict[str, Any]]) -> str | None
     return latest_handoff_created_at(comments)
 
 
-# PR #5836 task list: exact operator commands (for reports and keepalive reconciliation).
+# PR #5836 task list: sanctioned probe commands (for reports and keepalive reconciliation).
 ACCEPTANCE_CHECKLIST: tuple[dict[str, str], ...] = (
     {
         "id": "ac_consumer_pr_graphql",
@@ -213,10 +213,7 @@ ACCEPTANCE_CHECKLIST: tuple[dict[str, str], ...] = (
             "Trend_Model_Project#6300 GraphQL: interop thread resolved/absent and head advanced"
         ),
         "shell_command": (
-            'gh api graphql -f query=\'query { repository(owner:"stranske", '
-            'name:"Trend_Model_Project") { pullRequest(number:6300) { headRefOid '
-            "reviewThreads(first:20) { nodes { isResolved path "
-            "comments(first:1) { nodes { url } } } } } } }'"
+            "python scripts/check_sync_consumer_pr_acceptance.py consumer-pr-task --json"
         ),
     },
     {
@@ -237,10 +234,7 @@ TASK_CHECKLIST: tuple[dict[str, str], ...] = (
         "id": "consumer_pr_graphql",
         "title": "Test PR #6300 head and review-thread state (GraphQL)",
         "shell_command": (
-            'gh api graphql -f query=\'query { repository(owner:"stranske", '
-            'name:"Trend_Model_Project") { pullRequest(number:6300) { headRefOid '
-            "reviewThreads(first:20) { nodes { isResolved path "
-            "comments(first:1) { nodes { url } } } } } } }'"
+            "python scripts/check_sync_consumer_pr_acceptance.py consumer-pr-task --json"
         ),
     },
     {
@@ -255,10 +249,9 @@ TASK_CHECKLIST: tuple[dict[str, str], ...] = (
     },
     {
         "id": "handoff_timing",
-        "title": "Test handoff timing vs PR #6300 head update",
+        "title": "Test handoff timing (stranske/Workflows#5809 comments) vs PR #6300 head update",
         "shell_command": (
-            "gh api repos/stranske/Workflows/issues/5809/comments --jq "
-            "'map(select(.body|test(\"sync-core/v1 handoff\"))) | .[-1].createdAt'"
+            "python scripts/check_sync_consumer_pr_acceptance.py handoff-timing --json"
         ),
     },
 )

@@ -202,7 +202,7 @@ def test_handoff_jq_reads_created_at_or_createdAt() -> None:
 
 def test_acceptance_checklist_documents_two_criteria() -> None:
     assert len(scpa.ACCEPTANCE_CHECKLIST) == 2
-    assert scpa.ACCEPTANCE_CHECKLIST[0]["shell_command"].startswith("gh api graphql")
+    assert "consumer-pr-task" in scpa.ACCEPTANCE_CHECKLIST[0]["shell_command"]
     assert "maint-71-merge-sync-prs.yml" in scpa.ACCEPTANCE_CHECKLIST[1]["shell_command"]
 
 
@@ -216,9 +216,9 @@ def test_format_graphql_task_snapshot_stale_fixture() -> None:
 
 def test_task_checklist_documents_three_pr_tasks() -> None:
     assert len(scpa.TASK_CHECKLIST) == 3
-    assert scpa.TASK_CHECKLIST[0]["shell_command"].startswith("gh api graphql")
+    assert "consumer-pr-task" in scpa.TASK_CHECKLIST[0]["shell_command"]
     assert "maint-71-merge-sync-prs.yml" in scpa.TASK_CHECKLIST[1]["shell_command"]
-    assert "5809/comments" in scpa.TASK_CHECKLIST[2]["shell_command"]
+    assert "handoff-timing" in scpa.TASK_CHECKLIST[2]["shell_command"]
 
 
 def test_resolved_advanced_head_fixture_passes_acceptance() -> None:

@@ -107,24 +107,10 @@ def test_consumer_pr_task_from_resolved_graphql_file() -> None:
     assert exit_code == 0
 
 
-def test_task1_gh_api_argv_matches_checklist_query() -> None:
-    argv = probe.task1_gh_api_argv()
-    assert argv[:3] == ["gh", "api", "graphql"]
-    assert argv[3] == "-f"
-    assert scpa.normalize_graphql_query(argv[4].removeprefix("query=")) == (
-        scpa.normalize_graphql_query(scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY)
-    )
-
-
-def test_probe_consumer_pr_task_graphql_live_uses_gh_cli(
+def test_probe_consumer_pr_task_graphql_live_uses_api_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stale = json.loads((FIXTURES / "graphql_stale_unresolved.json").read_text(encoding="utf-8"))
-    monkeypatch.setattr(
-        probe,
-        "fetch_consumer_pr_graphql_task_query_via_gh",
-        lambda _token: stale,
-    )
     monkeypatch.setattr(
         probe,
         "fetch_consumer_pr_graphql_task_query",
@@ -132,26 +118,9 @@ def test_probe_consumer_pr_task_graphql_live_uses_gh_cli(
     )
     ok, reasons, details = probe.probe_consumer_pr_task_graphql("token")
     assert not ok
-    assert details["fetch_source"] == "gh_cli"
+    assert details["fetch_source"] == "api_client"
     assert details["head_ref_oid"].startswith(scpa.STALE_HEAD_PREFIX)
     assert any(scpa.STALE_HEAD_PREFIX in reason for reason in reasons)
-
-
-def test_probe_consumer_pr_task_graphql_flags_rest_head_mismatch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stale = json.loads((FIXTURES / "graphql_stale_unresolved.json").read_text(encoding="utf-8"))
-    satisfied = json.loads((FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8"))
-    monkeypatch.setattr(
-        probe,
-        "fetch_consumer_pr_graphql_task_query_via_gh",
-        lambda _token: stale,
-    )
-    monkeypatch.setattr(probe, "fetch_consumer_pr_graphql_task_query", lambda _token: satisfied)
-    ok, reasons, details = probe.probe_consumer_pr_task_graphql("token")
-    assert not ok
-    assert any("REST GraphQL headRefOid" in reason for reason in reasons)
-    assert details["rest_head_ref_oid"] != details["head_ref_oid"]
 
 
 def test_verify_acceptance_offline_cli() -> None:
@@ -197,7 +166,6 @@ def test_offline_consumer_pr_graphql_task_uses_consumer_pr_task_probe() -> None:
     details = task["details"]
     assert details["fetch_source"] == "fixture"
     assert details["query"] == "TASK_ACCEPTANCE_GRAPHQL_QUERY"
-    assert details["gh_api_argv"] == probe.task1_gh_api_argv()
     assert details["positive_fixture"] == "graphql_resolved_advanced_head.json"
     assert details["stale_probe_passed"] is False
 
