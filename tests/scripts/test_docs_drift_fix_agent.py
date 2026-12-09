@@ -718,10 +718,12 @@ def test_apply_issues_excludes_findings_already_covered_by_open_issue(monkeypatc
 
     monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
 
-    result = fix_agent.apply_issues(plan)
+    result = fix_agent.apply_issues(plan, priority_label="priority:normal")
 
     assert result[0]["disposition"] == "created"
     create_call = next(call for call in calls if call[:3] == ["gh", "issue", "create"])
+    labels = [create_call[i + 1] for i, arg in enumerate(create_call) if arg == "--label"]
+    assert labels == ["documentation", "priority:normal"], labels
     body = create_call[create_call.index("--body") + 1]
     assert "scripts/new.py" in body
     assert uncovered_marker in body

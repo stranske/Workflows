@@ -11,9 +11,12 @@ name: Maint 87 Docs Drift Fix Agent
 # ("this claim is no longer true"). This catches mechanical drift the checker proves
 # (dangling refs, workflow-inventory omissions) and is cheap enough to run weekly.
 #
-# REPORT-ONLY by default. `--apply` creates one issue per repair batch and is reachable only via
-# workflow_dispatch, so a scheduled run can never open issues on its own. The script never edits
-# repository files in either mode.
+# `--apply` creates one issue per repair batch (labelled documentation + priority:normal so the
+# opener can rank it; a finding that already has an open documentation issue is skipped). It runs
+# on workflow_dispatch with `apply`, and on the weekly SCHEDULE only in stranske/Workflows (owner
+# decision 2026-12-08: the schedule had planned 17 times and applied 0, with 0-2 findings a week).
+# Consumer repos receive this file byte-identical and stay report-only on schedule. The script
+# never edits repository files in either mode.
 
 on:
   schedule:
@@ -32,10 +35,10 @@ permissions:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.ref }}-${{
-      github.event_name == 'workflow_dispatch' && inputs.apply && 'apply' || 'plan'
+      ((github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && github.repository == 'stranske/Workflows')) && 'apply' || 'plan'
     }}
   # Never interrupt issue creation; a report-only run may still supersede an older report.
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.apply) }}
+  cancel-in-progress: ${{ !((github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && github.repository == 'stranske/Workflows')) }}
 
 jobs:
   docs-drift-fix-agent:
@@ -96,18 +99,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # Issue creation is dispatch-only AND requires findings, so a scheduled run never opens
-      # issues and a clean tree never opens an empty one.
-      - name: Create repair issues (dispatch-only)
+      # Issue creation needs an apply trigger (dispatch with `apply`, or the schedule in
+      # stranske/Workflows) AND findings, so a clean tree never opens an empty issue.
+      - name: Create repair issues
         if: >-
-          github.event_name == 'workflow_dispatch' &&
-          inputs.apply &&
+          ((github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && github.repository == 'stranske/Workflows')) &&
           steps.plan.outputs.findings != '0'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # The priority label must exist before `gh issue create` uses it; creating an existing
+          # label fails harmlessly and never edits it.
+          gh label create "priority:normal" --repo "${GITHUB_REPOSITORY}" \
+            --description "Normal-priority work" --color "fbca04" 2>/dev/null || true
           python3 scripts/docs_drift_fix_agent.py \
             --repo "${GITHUB_REPOSITORY}" \
             --out-dir docs-drift-plan \
+            --priority-label "priority:normal" \
             --apply
