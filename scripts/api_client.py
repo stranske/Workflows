@@ -226,6 +226,44 @@ def fetch_pull_request(
     return data
 
 
+def fetch_commit_check_runs(
+    repo: str,
+    head_sha: str,
+    token: str,
+    *,
+    per_page: int = 100,
+    retry_attempts: int | None = None,
+    retry_backoff: float | None = None,
+) -> list[dict[str, Any]]:
+    """Return every check run GitHub reports for ``head_sha`` (all apps, all attempts)."""
+    if per_page < 1 or per_page > 100:
+        raise ValueError("per_page must be between 1 and 100")
+    runs: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        url = (
+            f"{GITHUB_API}/repos/{repo}/commits/{head_sha}/check-runs"
+            f"?filter=all&per_page={per_page}&page={page}"
+        )
+        data = _request_json(
+            "GET",
+            url,
+            token,
+            payload=None,
+            **_retry_kwargs(retry_attempts, retry_backoff),
+        )
+        if not isinstance(data, dict):
+            raise RuntimeError("GitHub API did not return a JSON object for check runs.")
+        batch = data.get("check_runs")
+        if not isinstance(batch, list):
+            raise RuntimeError("GitHub API check_runs field was not a JSON array.")
+        runs.extend(item for item in batch if isinstance(item, dict))
+        if len(batch) < per_page:
+            break
+        page += 1
+    return runs
+
+
 def fetch_pull_request_diff(
     repo: str,
     pull_number: int,

@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from scripts import api_client
+
 ISSUE_5830_ACCEPTANCE_CRITERIA = """
 ## Acceptance Criteria
 
@@ -69,3 +71,40 @@ def named_consumer_gate_status(checks: Sequence[Mapping[str, Any]]) -> str:
         if conclusion in ("success", "skipped"):
             return "success"
     return "failure"
+
+
+class NamedConsumerGateError(RuntimeError):
+    """Raised when trip-planner#2131's named check is absent or not green."""
+
+
+def consumer_sync_pr_check_summaries(token: str) -> list[dict[str, Any]]:
+    """Summarize check runs on the sync PR head for ``named_consumer_gate_status``."""
+    pr = api_client.fetch_pull_request(CONSUMER_REPO, CONSUMER_SYNC_PR, token)
+    head = pr.get("head", {}).get("sha") if isinstance(pr.get("head"), dict) else None
+    if not isinstance(head, str) or not head:
+        raise RuntimeError(f"pull request head sha missing for {CONSUMER_REPO}#{CONSUMER_SYNC_PR}")
+    summaries: list[dict[str, Any]] = []
+    for run in api_client.fetch_commit_check_runs(CONSUMER_REPO, head, token):
+        if run.get("head_sha") != head:
+            continue
+        summaries.append(
+            {
+                "name": run.get("name"),
+                "conclusion": run.get("conclusion"),
+                "status": run.get("status"),
+            }
+        )
+    return summaries
+
+
+def require_named_consumer_gate_success(token: str) -> list[dict[str, Any]]:
+    """Return check summaries when the named consumer gate is green; else raise."""
+    checks = consumer_sync_pr_check_summaries(token)
+    status = named_consumer_gate_status(checks)
+    if status == "success":
+        return checks
+    matched = [check for check in checks if is_named_consumer_check(_check_display_name(check))]
+    raise NamedConsumerGateError(
+        f"named consumer gate {status!r} on {CONSUMER_REPO}#{CONSUMER_SYNC_PR}; "
+        f"matched={matched!r}"
+    )

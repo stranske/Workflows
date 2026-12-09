@@ -273,6 +273,27 @@ def test_fetch_pull_request_rejects_nonobject_payload(monkeypatch: pytest.Monkey
         api_client.fetch_pull_request("owner/repo", 7, "tok")
 
 
+def test_fetch_commit_check_runs_paginates(monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = [
+        {"check_runs": [{"id": 1}, {"id": 2}]},
+        {"check_runs": [{"id": 3}]},
+    ]
+    calls: list[str] = []
+
+    def fake_json(method: str, url: str, token: str, payload: object) -> dict[str, object]:
+        assert method == "GET"
+        assert token == "tok"
+        calls.append(url)
+        return pages.pop(0)
+
+    monkeypatch.setattr(api_client, "_request_json", fake_json)
+    runs = api_client.fetch_commit_check_runs("owner/repo", "sha", "tok", per_page=2)
+    assert [run["id"] for run in runs] == [1, 2, 3]
+    assert len(calls) == 2
+    assert "page=1" in calls[0]
+    assert "page=2" in calls[1]
+
+
 def test_fetch_issues_validates_shape_and_encodes_labels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -16,6 +16,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 from scripts.align_workflows_issue_acceptance import aligned_body, replace_markdown_section
 from scripts.check_deliberate_break import VERDICT_PASS, parse_deliberate_break_spec, verify_spec
 from scripts.issue_acceptance import workflows_5830
@@ -170,6 +171,56 @@ def test_issue_5830_named_consumer_gate_status_from_status_check_rollup() -> Non
     failing = [{**checks[1], "conclusion": "FAILURE"}]
     assert workflows_5830.named_consumer_gate_status(failing) == "failure"
     assert workflows_5830.named_consumer_gate_status(checks[:1]) == "missing"
+
+
+def test_issue_5830_require_named_consumer_gate_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    head = "abc123" * 5 + "abcde"
+    checks_payload = [
+        {
+            "head_sha": head,
+            "name": "Dependency resolution failure in cross-repo-full-product on sync PR st",
+            "conclusion": "success",
+            "status": "completed",
+        }
+    ]
+
+    def fake_pr(*_args: object, **_kwargs: object) -> dict[str, object]:
+        return {"head": {"sha": head}}
+
+    def fake_runs(repo: str, head_sha: str, token: str) -> list[dict[str, object]]:
+        assert repo == workflows_5830.CONSUMER_REPO
+        assert head_sha == head
+        assert token == "tok"
+        return checks_payload
+
+    monkeypatch.setattr(workflows_5830.api_client, "fetch_pull_request", fake_pr)
+    monkeypatch.setattr(workflows_5830.api_client, "fetch_commit_check_runs", fake_runs)
+    summaries = workflows_5830.require_named_consumer_gate_success("tok")
+    assert summaries[0]["name"] == checks_payload[0]["name"]
+
+
+def test_issue_5830_require_named_consumer_gate_raises_when_red(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head = "deadbeef" * 5
+    monkeypatch.setattr(
+        workflows_5830.api_client,
+        "fetch_pull_request",
+        lambda *_a, **_k: {"head": {"sha": head}},
+    )
+    monkeypatch.setattr(
+        workflows_5830.api_client,
+        "fetch_commit_check_runs",
+        lambda *_a, **_k: [
+            {
+                "head_sha": head,
+                "name": "Dependency resolution failure in cross-repo-full-product on sync PR st",
+                "conclusion": "failure",
+            }
+        ],
+    )
+    with pytest.raises(workflows_5830.NamedConsumerGateError, match="failure"):
+        workflows_5830.require_named_consumer_gate_success("tok")
 
 
 def test_issue_5830_deliberate_break_pre_fix_base_fails(tmp_path: Path) -> None:
