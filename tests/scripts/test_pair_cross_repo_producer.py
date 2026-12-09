@@ -594,6 +594,69 @@ def test_uv_lock_header_uses_compile_when_available(
     assert "opentelemetry-api==1.46.0" in (root / "requirements.lock").read_text()
 
 
+def test_two_producers_uv_compile_keeps_both_planned_upgrades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second producer's uv compile must start from the first producer's planned lock."""
+    root = _consumer(tmp_path)
+    second_producer = "stranske/Other-Producer"
+    second_ref = "1111111111111111111111111111111111111111"
+    multi_workflow = (
+        WORKFLOW.replace(OLD, PINNED_NEW).replace(
+            f"  TPP_PINNED_REF: {PINNED_NEW}\n",
+            f"  TPP_PINNED_REF: {PINNED_NEW}\n  OTHER_PINNED_REF: {second_ref}\n",
+        )
+        + f"""\
+      - name: Checkout Other-Producer at pinned ref
+        uses: actions/checkout@v7
+        with:
+          repository: {second_producer}
+          ref: ${{{{ env.OTHER_PINNED_REF }}}}
+          path: Other-Producer
+"""
+    )
+    (root / ".github/workflows/cross-repo-smoke.yml").write_text(multi_workflow)
+    (root / "pyproject.toml").write_text(PRODUCER_AT_HEAD)
+    lock_header = "# uv pip compile pyproject.toml -o requirements.lock\n"
+    (root / "requirements.lock").write_text(lock_header + "demo==1.0\nopentelemetry-api==1.45.3\n")
+    first_text = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
+    second_text = _pyproject("0.17.6", "26.12.0", otel="demo>=2.0")
+
+    def fetch(repository: str, ref: str) -> str:
+        if repository == PRODUCER:
+            return {PINNED_NEW: first_text}[ref]
+        if repository == second_producer:
+            return {second_ref: second_text}[ref]
+        raise AssertionError(repository)
+
+    def fake_uv(tokens, *, cwd, check, capture_output, text):
+        # Like uv pip compile: start from the lockfile on disk, apply the upgrades.
+        lockfile = cwd / "requirements.lock"
+        upgrades = dict(
+            tokens[i + 1].split("==", 1)
+            for i, token in enumerate(tokens)
+            if token == "--upgrade-package"
+        )
+        lines = [
+            (
+                f"{line.split('==', 1)[0]}=={upgrades[line.split('==', 1)[0]]}"
+                if line.split("==", 1)[0] in upgrades
+                else line
+            )
+            for line in lockfile.read_text(encoding="utf-8").splitlines()
+        ]
+        lockfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return subprocess.CompletedProcess(tokens, 0, "", "")
+
+    monkeypatch.setattr(pair.subprocess, "run", fake_uv)
+    heads = {PRODUCER: PINNED_NEW, second_producer: second_ref}
+
+    assert pair.pair(root, fetch, lambda repo: heads[repo]) == 0
+    lock = (root / "requirements.lock").read_text()
+    assert "opentelemetry-api==1.46" in lock
+    assert "demo==2.0" in lock
+
+
 def test_hashed_lock_conflict_is_reported_not_raised() -> None:
     lock = (
         "opentelemetry-api==1.45.3 \\\n"
@@ -635,6 +698,19 @@ def test_maint52_runs_pairing_and_holds_the_wave_on_exit_3() -> None:
     assert "git add --pathspec-from-file=../pair_touched.txt" in create_step
     dry_run_step = text[dry_run_idx:]
     assert "steps.pair.outputs.has_changes == 'true'" in dry_run_step
+    # Maint 71 source_sha replays may predate the helper: hash, upload and
+    # pairing must tolerate its absence, keeping exit-3 holds when present.
+    hash_step = text[text.index("- name: Compute wave hash") :]
+    hash_step = hash_step[: hash_step.index("- name: Record settled canonical source commit")]
+    assert "if [ -f scripts/pair_cross_repo_producer.py ]; then" in hash_step
+    upload_step = text[text.index("- name: Upload sync script") :]
+    upload_step = upload_step[: upload_step.index("  sync:")]
+    assert "if-no-files-found: ignore" in upload_step
+    guard = "if [ ! -f ../scripts/pair_cross_repo_producer.py ]; then"
+    assert guard in pair_step
+    absent = pair_step[pair_step.index(guard) : pair_step.index("pair_status=0")]
+    assert 'echo "has_changes=true"' in absent and "exit 0" in absent
+    assert pair_step.index(guard) < pair_step.index('if [ "$pair_status" -eq 3 ]')
 
 
 def test_main_writes_touched_manifest_for_the_commit_step(

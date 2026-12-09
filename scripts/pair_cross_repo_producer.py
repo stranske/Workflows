@@ -233,6 +233,9 @@ def _regenerate_lock_with_uv(
             return None
         for name, version in sorted(upgrades.items()):
             tokens.extend(["--upgrade-package", f"{name}=={version}"])
+        # Compile from the planned lock, not the disk copy, so a later producer
+        # keeps the upgrades an earlier producer already planned.
+        lockfile.write_text(lock_text, encoding="utf-8")
         subprocess.run(tokens, cwd=root, check=True, capture_output=True, text=True)
         return lockfile.read_text(encoding="utf-8")
     except (OSError, subprocess.CalledProcessError, ValueError):
@@ -240,6 +243,8 @@ def _regenerate_lock_with_uv(
     finally:
         if original is not None:
             lockfile.write_text(original, encoding="utf-8")
+        else:
+            lockfile.unlink(missing_ok=True)
 
 
 def _pin_lock_spec(req: Requirement, version: str) -> str:

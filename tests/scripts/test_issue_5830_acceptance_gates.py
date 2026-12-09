@@ -5,13 +5,15 @@ must stay paste-aligned with that issue: name ``pytest …`` commands in checkbo
 so ``acceptance_gate.py`` does not report 0/0 deterministic gates (#4260).
 
 The trip-planner#2131 lock-repair fix is proven by the named regression test and by
-``check_deliberate_break`` against ``origin/main`` (base lacks ``pair_cross_repo_producer``,
-so the copied named test fails until the PR lands).
+``check_deliberate_break`` against a self-contained temporary git repository whose base
+commit lacks the helper (or its lock persistence), so the copied named test fails there.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 from scripts.check_deliberate_break import VERDICT_PASS, parse_deliberate_break_spec, verify_spec
@@ -90,20 +92,58 @@ def test_issue_5830_deliberate_break_marker_parses() -> None:
     assert spec.test_file == "tests/scripts/test_pair_cross_repo_producer_issue_5830.py"
 
 
-def test_issue_5830_deliberate_break_gate_passes_on_branch() -> None:
+# Files the named test needs to import ``scripts.pair_cross_repo_producer`` in isolation.
+_PACKAGE_FILES = ("scripts/__init__.py", "tests/__init__.py", "tests/scripts/__init__.py")
+_LOCK_PERSIST_LINE = '            lockfile.write_text(plan.lock_text, encoding="utf-8")\n'
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _deliberate_break_repo(tmp_path: Path, base_helper: str | None) -> Path:
+    """Commit a pre-fix base, then the fixed helper and named test as HEAD."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    for rel in _PACKAGE_FILES:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / rel, repo / rel)
+    if base_helper is not None:
+        (repo / BREAK_FILE).write_text(base_helper, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "pre-fix base")
+    shutil.copy2(REPO_ROOT / BREAK_FILE, repo / BREAK_FILE)
+    named_test = NAMED_TEST_ID.split("::", 1)[0]
+    shutil.copy2(REPO_ROOT / named_test, repo / named_test)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "fix")
+    return repo
+
+
+def test_issue_5830_deliberate_break_gate_passes_on_branch(tmp_path: Path) -> None:
     """Mirror Gate test-quality: head green, base archive run fails with PR test only."""
     spec = parse_deliberate_break_spec(ISSUE_5830_ACCEPTANCE_CRITERIA)
     assert spec is not None
-    result = verify_spec(spec, base="origin/main", head="HEAD")
+    repo = _deliberate_break_repo(tmp_path, base_helper=None)
+    result = verify_spec(spec, base="HEAD~1", head="HEAD", cwd=repo)
     assert result["verdict"] == VERDICT_PASS
     assert result.get("reason") == "head-passed-base-failed"
 
 
-def test_issue_5830_deliberate_break_pre_fix_base_fails() -> None:
-    """Pre-5830 lock repair (913f64da) co-resolve path did not repair requirements.lock."""
+def test_issue_5830_deliberate_break_pre_fix_base_fails(tmp_path: Path) -> None:
+    """A base whose co-resolve path does not persist the lock repair fails the named test."""
     spec = parse_deliberate_break_spec(ISSUE_5830_ACCEPTANCE_CRITERIA)
     assert spec is not None
-    result = verify_spec(spec, base="913f64da", head="HEAD")
+    fixed = (REPO_ROOT / BREAK_FILE).read_text(encoding="utf-8")
+    assert fixed.count(_LOCK_PERSIST_LINE) == 1
+    repo = _deliberate_break_repo(tmp_path, base_helper=fixed.replace(_LOCK_PERSIST_LINE, ""))
+    result = verify_spec(spec, base="HEAD~1", head="HEAD", cwd=repo)
     assert result["verdict"] == VERDICT_PASS
     payload = json.dumps(result)
     assert "repairing requirements.lock" in payload or "head-passed-base-failed" in payload

@@ -133,7 +133,7 @@ const buildGithubStub = ({
         async listWorkflowRunsForRepo(args = {}) {
           let runs = workflowRuns;
           if (args.head_sha) {
-            runs = runs.filter((run) => !run.head_sha || run.head_sha === args.head_sha);
+            runs = runs.filter((run) => run.head_sha === args.head_sha);
           }
           return { data: { total_count: runs.length, workflow_runs: runs } };
         },

@@ -109,11 +109,17 @@ jobs:
         run: |
           # Include the propagation implementation so a script-only repair opens
           # a replacement wave instead of skipping PRs from the prior behavior.
+          # A Maint 71 source_sha replay may predate the pairing helper; hash
+          # only the files that exist so such a replay keeps its original wave.
+          optional_inputs=()
+          if [ -f scripts/pair_cross_repo_producer.py ]; then
+            optional_inputs+=(scripts/pair_cross_repo_producer.py)
+          fi
           hash=$(
             sha256sum \
               .github/workflows/autofix-versions.env \
               scripts/sync_dev_dependencies.py \
-              scripts/pair_cross_repo_producer.py \
+              "${optional_inputs[@]}" \
               | sha256sum \
               | cut -d' ' -f1
           )
@@ -162,6 +168,8 @@ jobs:
             scripts/sync_dev_dependencies.py
             scripts/pair_cross_repo_producer.py
             .github/workflows/autofix-versions.env
+          # An older source_sha replay may not contain the pairing helper.
+          if-no-files-found: ignore
           retention-days: 1
 
   sync:
@@ -325,6 +333,17 @@ jobs:
           # A SHA-pinned cross-repo producer co-installs its [dev] extra with
           # ours; move the pin with the wave or hold the wave (exit 3) rather
           # than publish a PR that cannot resolve (Workflows#5828).
+          # A Maint 71 source_sha replay may predate the helper: publish the
+          # sync result unpaired, as that source commit did.
+          if [ ! -f ../scripts/pair_cross_repo_producer.py ]; then
+            echo "Pairing helper absent from this source commit; skipping cross-repo pairing"
+            if ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+              echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
           python -m pip install --disable-pip-version-check pyyaml packaging
           pair_status=0
           python ../scripts/pair_cross_repo_producer.py --touched-out ../pair_touched.txt 2>&1 \
