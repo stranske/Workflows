@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import urllib.request
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 INIT = ROOT / "scripts" / "issue_acceptance" / "__init__.py"
@@ -104,6 +108,43 @@ def test_gate_run_48393411852_jobs_api_confirms_lint_failures_and_pins() -> None
     assert ruff_steps["Finalize lint"] == "failure"
 
 
+def test_gate_run_48393411852_install_deps_success_implies_no_autofix_env_pin_failure() -> None:
+    """``autofix_env`` pinning errors surface in Install dependencies, not lint log tails."""
+    with urllib.request.urlopen(GATE_JOBS_API, timeout=30) as response:
+        jobs_payload = json.load(response)
+    jobs_by_id = {job["id"]: job for job in jobs_payload["jobs"]}
+    for job_id in (GATE_LINT_FORMAT_JOB_ID, GATE_LINT_RUFF_JOB_ID):
+        steps = jobs_by_id[job_id]["steps"]
+        install = next(step for step in steps if step["name"] == "Install dependencies")
+        assert install["conclusion"] == "success"
+        install_log_hint = "must be pinned in"
+        assert install_log_hint not in _PINNED_GATE_LINT_FORMAT_LOG
+        assert install_log_hint not in _PINNED_GATE_LINT_RUFF_LOG
+        assert "autofix_env" not in _PINNED_GATE_LINT_FORMAT_LOG.lower()
+        assert "autofix_env" not in _PINNED_GATE_LINT_RUFF_LOG.lower()
+
+
+def test_gate_run_48393411852_failed_logs_via_gh_when_token_available() -> None:
+    """Fetch ``gh run view --log-failed`` when GH_TOKEN is available (keepalive runners often lack it)."""
+    if not os.environ.get("GH_TOKEN"):
+        pytest.skip("GH_TOKEN unset; Jobs API + pinned log excerpts cover run 48393411852")
+    if shutil.which("gh") is None:
+        pytest.skip("gh CLI not installed")
+    result = subprocess.run(
+        ["gh", "run", "view", str(GATE_RUN_ID), "--log-failed"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, combined.strip() or "gh run view --log-failed failed"
+    assert GATE_HEAD_SHA[:7] in combined or "W292" in combined
+    assert _ruff_w292_on_init(combined) or "issue_acceptance/__init__.py" in combined
+    assert "autofix_env" not in combined.lower() or "must be pinned in" not in combined
+
+
 def test_init_py_ends_with_trailing_newline() -> None:
     text = INIT.read_text(encoding="utf-8")
     assert text[-1:] == "\n"
@@ -120,6 +161,19 @@ def test_init_py_passes_ruff_check_without_w292() -> None:
     )
     assert result.returncode == 0, (result.stdout + result.stderr).strip() or "ruff check failed"
     assert "W292" not in (result.stdout + result.stderr)
+
+
+def test_init_py_passes_ruff_format_check() -> None:
+    result = subprocess.run(
+        ["ruff", "format", "--check", str(INIT)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        result.stdout + result.stderr
+    ).strip() or "ruff format --check failed"
 
 
 def test_gate_lint_ruff_command_passes_on_branch() -> None:
