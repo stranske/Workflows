@@ -18,7 +18,7 @@ RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
 def request_json_once(
     method: str,
     path: str,
-    token: str,
+    token: str | None = None,
     payload: Mapping[str, Any] | None = None,
     *,
     opener: Any = None,
@@ -30,16 +30,18 @@ def request_json_once(
     """
     if not path.startswith("/") or path.startswith("//") or "://" in path:
         raise ValueError("GitHub request requires a relative API path")
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(
         GITHUB_API + path,
         data=json.dumps(payload).encode() if payload is not None else None,
         method=method,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+        headers=headers,
     )
     with (opener or urllib.request.urlopen)(request, timeout=DEFAULT_TIMEOUT) as response:
         return json.load(response)
@@ -92,7 +94,7 @@ def _sleep_with_backoff(backoff: float, attempt: int) -> None:
 def _request_json(
     method: str,
     url: str,
-    token: str,
+    token: str | None,
     payload: dict[str, Any] | None,
     *,
     max_attempts: int = DEFAULT_RETRY_ATTEMPTS,
@@ -114,7 +116,7 @@ def _request_json(
 def _request_response(
     method: str,
     url: str,
-    token: str,
+    token: str | None,
     payload: dict[str, Any] | None,
     *,
     accept: str = "application/vnd.github+json",
@@ -127,11 +129,11 @@ def _request_response(
     attempts = max(1, max_attempts)
     for attempt in range(1, attempts + 1):
         try:
+            headers = {"Accept": accept}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
             request_kwargs: dict[str, Any] = {
-                "headers": {
-                    "Authorization": f"Bearer {token}",
-                    "Accept": accept,
-                },
+                "headers": headers,
                 "timeout": DEFAULT_TIMEOUT,
             }
             if payload is not None:
@@ -207,7 +209,7 @@ def fetch_issue(
 def fetch_pull_request(
     repo: str,
     pull_number: int,
-    token: str,
+    token: str | None = None,
     *,
     retry_attempts: int | None = None,
     retry_backoff: float | None = None,
@@ -223,6 +225,53 @@ def fetch_pull_request(
     )
     if not isinstance(data, dict):
         raise RuntimeError("GitHub API did not return a JSON object for the pull request.")
+    return data
+
+
+def fetch_commit_check_runs(
+    owner: str,
+    repo: str,
+    ref: str,
+    token: str | None = None,
+    *,
+    per_page: int = 100,
+    retry_attempts: int | None = None,
+    retry_backoff: float | None = None,
+) -> dict[str, Any]:
+    """Fetch check runs for a commit ref through the shared retrying API client."""
+    url = f"{GITHUB_API}/repos/{owner}/{repo}/commits/{ref}/check-runs?per_page={per_page}"
+    data = _request_json(
+        "GET",
+        url,
+        token,
+        payload=None,
+        **_retry_kwargs(retry_attempts, retry_backoff),
+    )
+    if not isinstance(data, dict):
+        raise RuntimeError("GitHub API did not return a JSON object for commit check runs.")
+    return data
+
+
+def fetch_check_run_annotations(
+    owner: str,
+    repo: str,
+    check_run_id: int,
+    token: str | None = None,
+    *,
+    retry_attempts: int | None = None,
+    retry_backoff: float | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch annotations for a check run through the shared retrying API client."""
+    url = f"{GITHUB_API}/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations"
+    data = _request_json(
+        "GET",
+        url,
+        token,
+        payload=None,
+        **_retry_kwargs(retry_attempts, retry_backoff),
+    )
+    if not isinstance(data, list):
+        raise RuntimeError("GitHub API did not return a JSON array for check run annotations.")
     return data
 
 
