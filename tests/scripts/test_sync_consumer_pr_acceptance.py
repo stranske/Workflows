@@ -122,3 +122,45 @@ def test_fixture_replay_still_failing_state() -> None:
     ok, reasons = scpa.evaluate_consumer_pr_graphql(failing)
     assert not ok
     assert len(reasons) >= 2
+
+
+def test_fixture_replay_satisfied_state() -> None:
+    satisfied = json.loads((FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8"))
+    ok, reasons = scpa.evaluate_consumer_pr_graphql(satisfied)
+    assert ok and not reasons
+
+
+def test_evaluate_maint71_run_requires_success() -> None:
+    log = (FIXTURES / "maint71_log_good.txt").read_text(encoding="utf-8")
+    ok, reasons = scpa.evaluate_maint71_run("success", log)
+    assert ok and not reasons
+
+    ok, reasons = scpa.evaluate_maint71_run("failure", log)
+    assert not ok
+    assert any("conclusion" in reason for reason in reasons)
+
+
+def test_latest_handoff_created_at() -> None:
+    comments = [
+        {"body": "noise", "created_at": "2026-12-09T08:00:00Z"},
+        {"body": "sync-core/v1 handoff payload", "created_at": "2026-12-09T10:00:00Z"},
+        {"body": "sync-core/v1 handoff again", "created_at": "2026-12-09T11:00:00Z"},
+    ]
+    assert scpa.latest_handoff_created_at(comments) == "2026-12-09T11:00:00Z"
+    assert scpa.latest_handoff_created_at([]) is None
+
+
+def test_head_commit_updated_at_from_graphql() -> None:
+    payload = json.loads((FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8"))
+    assert scpa.head_commit_updated_at(payload) == "2026-12-09T14:00:00Z"
+
+
+def test_cli_maint71_log_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    log = (FIXTURES / "maint71_log_good.txt").read_text(encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", StringIO(log))
+    assert scpa.main(["maint71-log"]) == 0
+
+
+def test_cli_handoff_timing() -> None:
+    assert scpa.main(["handoff-timing", "2026-12-09T10:00:00Z", "2026-12-09T12:00:00Z"]) == 0
+    assert scpa.main(["handoff-timing", "2026-12-09T13:00:00Z", "2026-12-09T12:00:00Z"]) == 1

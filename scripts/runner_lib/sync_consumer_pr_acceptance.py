@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime
 from typing import Any
@@ -12,6 +13,16 @@ STALE_HEAD_PREFIX = "5865cf6757bd"
 INTEROP_SELF_CHECK_PATH = "scripts/interop_self_check.py"
 CONSUMER_PR_REF = "stranske/Trend_Model_Project#6300"
 BLOCKED_DISCUSSION_ID = "discussion_r4851080309"
+HANDOFF_ISSUE = "stranske/Workflows"
+HANDOFF_ISSUE_NUMBER = 5809
+HANDOFF_BODY_RE = re.compile(r"sync-core/v1 handoff")
+CONSUMER_PR_ACCEPTANCE_QUERY = (
+    'query { repository(owner:"stranske", name:"Trend_Model_Project") {'
+    " pullRequest(number:6300) { headRefOid"
+    " commits(last:1) { nodes { commit { committedDate } } }"
+    " reviewThreads(first:20) { nodes { isResolved path"
+    " comments(first:1) { nodes { url } } } } } } }"
+)
 
 
 def _interop_threads(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -71,6 +82,54 @@ def evaluate_consumer_pr_graphql(
         ]
         reasons.append(f"unresolved interop review thread(s): {', '.join(unresolved)}")
 
+    return (not reasons, reasons)
+
+
+def latest_handoff_created_at(comments: list[dict[str, Any]]) -> str | None:
+    """Return created_at of the last sync-core handoff comment on the tracking issue."""
+    matching = [
+        comment for comment in comments if HANDOFF_BODY_RE.search(str(comment.get("body") or ""))
+    ]
+    if not matching:
+        return None
+    created = matching[-1].get("created_at")
+    return str(created) if created else None
+
+
+def head_commit_updated_at(payload: dict[str, Any]) -> str | None:
+    """Read committedDate for the PR head commit from a GraphQL pullRequest payload."""
+    pull_request = parse_graphql_pull_request(payload)
+    nodes = pull_request.get("commits", {}).get("nodes", [])
+    if not isinstance(nodes, list) or not nodes:
+        return None
+    head = nodes[-1]
+    if not isinstance(head, dict):
+        return None
+    commit = head.get("commit")
+    if not isinstance(commit, dict):
+        return None
+    committed = commit.get("committedDate")
+    return str(committed) if committed else None
+
+
+def evaluate_maint71_run(
+    conclusion: str,
+    log_text: str,
+    *,
+    consumer_ref: str = CONSUMER_PR_REF,
+    blocked_discussion: str = BLOCKED_DISCUSSION_ID,
+) -> tuple[bool, list[str]]:
+    """Check maint-71 run succeeded and its log satisfies the consumer PR acceptance."""
+    reasons: list[str] = []
+    if (conclusion or "").strip().lower() != "success":
+        reasons.append(f"maint-71 run conclusion is {conclusion!r}, expected 'success'")
+    ok_log, log_reasons = evaluate_maint71_merge_log(
+        log_text,
+        consumer_ref=consumer_ref,
+        blocked_discussion=blocked_discussion,
+    )
+    if not ok_log:
+        reasons.extend(log_reasons)
     return (not reasons, reasons)
 
 
