@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.34](https://github.com/stranske/Workflows/compare/v1.52.33...v1.52.34) (2026-12-09)
+
+
+### Bug Fixes
+
+* **sync:** resolve Ruff N816/N806 naming errors in synced Python sources ([#5814](https://github.com/stranske/Workflows/issues/5814)) ([#5819](https://github.com/stranske/Workflows/issues/5819)) ([ee72a0d](https://github.com/stranske/Workflows/commit/ee72a0d91d318786dce3908f104766a2f7928ccc))
+
 ## [1.52.33](https://github.com/stranske/Workflows/compare/v1.52.32...v1.52.33) (2026-12-08)
 
 
