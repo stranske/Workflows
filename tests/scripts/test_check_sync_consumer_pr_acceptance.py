@@ -99,6 +99,14 @@ def test_consumer_pr_task_from_stale_graphql_file() -> None:
     assert exit_code == 1
 
 
+def test_consumer_pr_task_from_resolved_graphql_file() -> None:
+    resolved = FIXTURES / "graphql_resolved_advanced_head.json"
+    exit_code = probe.main(
+        ["consumer-pr-task", "--graphql-file", str(resolved), "--json"],
+    )
+    assert exit_code == 0
+
+
 def test_verify_tasks_offline_cli() -> None:
     assert probe.main(["--verify-tasks", "--offline", "--fixtures-dir", str(FIXTURES)]) == 0
 

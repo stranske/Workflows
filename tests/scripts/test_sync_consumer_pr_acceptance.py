@@ -207,6 +207,24 @@ def test_task_checklist_documents_three_pr_tasks() -> None:
     assert "5809/comments" in scpa.TASK_CHECKLIST[2]["shell_command"]
 
 
+def test_resolved_advanced_head_fixture_passes_acceptance() -> None:
+    payload = json.loads(
+        (FIXTURES / "graphql_resolved_advanced_head.json").read_text(encoding="utf-8")
+    )
+    ok, reasons = scpa.evaluate_consumer_pr_graphql(payload)
+    assert ok, reasons
+    facts = scpa.consumer_pr_acceptance_facts(payload)
+    assert facts["interop_threads_satisfied"] is True
+    assert facts["head_ref_advanced"] is True
+
+
+def test_maint71_blocked_discussion_fixture_fails_log_check() -> None:
+    log = (FIXTURES / "maint71_log_blocked_discussion.txt").read_text(encoding="utf-8")
+    ok, reasons = scpa.evaluate_maint71_merge_log(log)
+    assert not ok
+    assert scpa.BLOCKED_DISCUSSION_ID in reasons[0]
+
+
 def test_task_graphql_query_matches_task_checklist_fields() -> None:
     task = scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY
     for fragment in (

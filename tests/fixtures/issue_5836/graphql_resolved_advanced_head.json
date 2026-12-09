@@ -1,0 +1,24 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "headRefOid": "9d2d542aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "reviewThreads": {
+          "nodes": [
+            {
+              "isResolved": true,
+              "path": "scripts/interop_self_check.py",
+              "comments": {
+                "nodes": [
+                  {
+                    "url": "https://github.com/stranske/Trend_Model_Project/pull/6300#discussion_r4851080309"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

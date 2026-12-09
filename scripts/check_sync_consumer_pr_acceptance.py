@@ -314,16 +314,31 @@ def verify_tasks_offline(fixtures_dir: Path) -> tuple[bool, dict[str, Any]]:
     """Offline stand-in for the three #5836 tasks using checked-in fixtures."""
     satisfied = json.loads((fixtures_dir / "graphql_satisfied.json").read_text(encoding="utf-8"))
     stale = json.loads((fixtures_dir / "graphql_stale_unresolved.json").read_text(encoding="utf-8"))
+    resolved_path = fixtures_dir / "graphql_resolved_advanced_head.json"
+    resolved = (
+        json.loads(resolved_path.read_text(encoding="utf-8")) if resolved_path.is_file() else None
+    )
     log_text = (fixtures_dir / "maint71_log_good.txt").read_text(encoding="utf-8")
+    blocked_log_path = fixtures_dir / "maint71_log_blocked_discussion.txt"
+    blocked_log_text = (
+        blocked_log_path.read_text(encoding="utf-8") if blocked_log_path.is_file() else ""
+    )
     handoff_comments = json.loads(
         (fixtures_dir / "handoff_comments_good.json").read_text(encoding="utf-8"),
     )
 
     satisfied_ok, _ = scpa.evaluate_consumer_pr_graphql(satisfied)
     stale_ok, _ = scpa.evaluate_consumer_pr_graphql(stale)
-    consumer_ok = satisfied_ok and not stale_ok
+    resolved_ok = True
+    if resolved is not None:
+        resolved_ok, _ = scpa.evaluate_consumer_pr_graphql(resolved)
+    consumer_ok = satisfied_ok and not stale_ok and resolved_ok
+    task1_facts = scpa.consumer_pr_acceptance_facts(satisfied)
 
     maint_ok, maint_reasons = scpa.evaluate_maint71_run("success", log_text)
+    blocked_log_fails = True
+    if blocked_log_text:
+        blocked_log_fails = not scpa.evaluate_maint71_merge_log(blocked_log_text)[0]
     handoff_ok, handoff_reasons, handoff_details = scpa.evaluate_handoff_timing(
         handoff_comments,
         satisfied,
@@ -336,15 +351,21 @@ def verify_tasks_offline(fixtures_dir: Path) -> tuple[bool, dict[str, Any]]:
             "ok": consumer_ok,
             "reasons": [] if consumer_ok else ["fixture replay failed for consumer-pr GraphQL"],
             "details": {
+                **task1_facts,
                 "satisfied_fixture_ok": satisfied_ok,
                 "stale_fixture_fails": not stale_ok,
+                "resolved_fixture_ok": resolved_ok,
+                "task_graphql_query": scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY,
             },
         },
         {
             **scpa.TASK_CHECKLIST[1],
-            "ok": maint_ok,
+            "ok": maint_ok and blocked_log_fails,
             "reasons": maint_reasons,
-            "details": {"log_fixture": "maint71_log_good.txt"},
+            "details": {
+                "log_fixture": "maint71_log_good.txt",
+                "blocked_log_fixture_fails": blocked_log_fails,
+            },
         },
         {
             **scpa.TASK_CHECKLIST[2],
