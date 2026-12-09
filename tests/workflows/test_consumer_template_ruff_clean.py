@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.test_consumer_sync_ruff_naming import DOC_LINEAGE_RUFF_NAMING_PATHS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -92,6 +94,15 @@ def test_delivered_scripts_pass_consumer_ruff_selection() -> None:
         assert path.is_file(), path
     result = _run_consumer_ruff(*paths)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("rel_path", DELIVERED_RUFF_PATHS)
+def test_each_delivered_path_passes_consumer_ruff_selection(rel_path: str) -> None:
+    """Pin Deliverable-Render#196 / issue #5811 lint-ruff failures to a single shipment file."""
+    path = ROOT / rel_path
+    assert path.is_file(), path
+    result = _run_consumer_ruff(path)
+    assert result.returncode == 0, f"{rel_path}:\n{result.stdout}{result.stderr}"
 
 
 def test_delivered_scripts_pass_ci_black_format() -> None:
