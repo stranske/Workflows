@@ -59,8 +59,18 @@ def fetch_consumer_pr_graphql(token: str) -> dict[str, Any]:
 
 
 def fetch_consumer_pr_graphql_task_query(token: str) -> dict[str, Any]:
-    """Run the exact GraphQL query named in the #5836 PR task checklist."""
+    """Run the PR task GraphQL query via the REST GraphQL endpoint."""
     return _graphql(scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY, token)
+
+
+def fetch_consumer_pr_graphql_task_query_via_gh(token: str) -> dict[str, Any]:
+    """Run the exact ``gh api graphql -f query=…`` probe from the #5836 task list."""
+    return _gh_graphql_json(scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY, token)
+
+
+def task1_gh_api_argv() -> list[str]:
+    """Argv for the checklist ``gh api graphql`` command (token via GH_TOKEN)."""
+    return ["gh", "api", "graphql", "-f", f"query={scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY}"]
 
 
 def _gh_graphql_json(query: str, token: str) -> dict[str, Any]:
@@ -119,30 +129,39 @@ def probe_consumer_pr_task_graphql(
     graphql_payload: dict[str, Any] | None = None,
 ) -> tuple[bool, list[str], dict[str, Any]]:
     """Run PR task #1 fields only (exact TASK_ACCEPTANCE_GRAPHQL_QUERY)."""
-    payload = (
-        graphql_payload
-        if graphql_payload is not None
-        else fetch_consumer_pr_graphql_task_query(token)
-    )
+    fetch_source = "fixture" if graphql_payload is not None else "gh_cli"
+    if graphql_payload is not None:
+        payload = graphql_payload
+    else:
+        payload = fetch_consumer_pr_graphql_task_query_via_gh(token)
     ok, reasons = scpa.evaluate_consumer_pr_graphql(payload)
+    reasons = list(reasons)
     facts = scpa.consumer_pr_acceptance_facts(payload)
-    details = {**facts, "query": "TASK_ACCEPTANCE_GRAPHQL_QUERY"}
-    gh_cli_ok: bool | None = None
-    gh_cli_error: str | None = None
+    details = {
+        **facts,
+        "query": "TASK_ACCEPTANCE_GRAPHQL_QUERY",
+        "fetch_source": fetch_source,
+        "gh_api_argv": task1_gh_api_argv(),
+    }
     if graphql_payload is None:
+        rest_head: str | None = None
+        rest_error: str | None = None
         try:
-            gh_payload = _gh_graphql_json(scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY, token)
-            gh_cli_ok = scpa.evaluate_consumer_pr_graphql(gh_payload)[0]
-        except (
-            OSError,
-            subprocess.CalledProcessError,
-            json.JSONDecodeError,
-            RuntimeError,
-        ) as exc:
-            gh_cli_error = str(exc)
-    details["gh_cli_task_query_ok"] = gh_cli_ok
-    if gh_cli_error:
-        details["gh_cli_task_query_error"] = gh_cli_error
+            rest_payload = fetch_consumer_pr_graphql_task_query(token)
+            rest_head = str(
+                scpa.parse_graphql_pull_request(rest_payload).get("headRefOid") or "",
+            )
+            task_head = str(scpa.parse_graphql_pull_request(payload).get("headRefOid") or "")
+            details["rest_head_ref_oid"] = rest_head
+            if rest_head and task_head and rest_head != task_head:
+                ok = False
+                reasons.append(
+                    f"REST GraphQL headRefOid {rest_head!r} != gh cli headRefOid {task_head!r}",
+                )
+        except (OSError, RuntimeError, ValueError) as exc:
+            rest_error = str(exc)
+        if rest_error:
+            details["rest_graphql_error"] = rest_error
     return ok, reasons, details
 
 
