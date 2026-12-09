@@ -23,7 +23,7 @@ from urllib.parse import urlsplit, urlunsplit
 import yaml
 
 _OSErjson_ERRORS = (OSError, json.JSONDecodeError)
-_subpsubp_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired)
+_SUBPROCESS_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired)
 
 
 try:
@@ -207,7 +207,7 @@ def _git_cat_file_batch_check(shas: list[str]) -> list[str] | None:
             check=True,
         )
         return proc.stdout.splitlines()
-    except _subpsubp_ERRORS:
+    except _SUBPROCESS_ERRORS:
         return None
 
 
