@@ -154,6 +154,24 @@ def test_co_resolving_pin_is_left_alone(tmp_path: Path) -> None:
     assert OLD in (root / ".github/workflows/cross-repo-smoke.yml").read_text()
 
 
+def test_uv_lock_via_comments_stay_attached_after_otel_repair() -> None:
+    """Trip-planner uses uv pip compile locks (no hashes) with indented # via lines."""
+    lock = (
+        "opentelemetry-api==1.45.3\n"
+        "    # via trip-planner (pyproject.toml)\n"
+        "ruff==0.17.6\n"
+        "    # via trip-planner (pyproject.toml)\n"
+    )
+    producer = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
+
+    repaired, fixes = pair.repair_lock_conflicts(lock, producer)
+
+    assert fixes
+    assert "opentelemetry-api==1.46\n" in repaired
+    assert "    # via trip-planner (pyproject.toml)\n" in repaired
+    assert pair.find_lock_conflicts(repaired, producer) == []
+
+
 def test_lock_conflict_with_new_pin_is_repaired(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
