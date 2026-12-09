@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 INIT = ROOT / "scripts" / "issue_acceptance" / "__init__.py"
+
+GATE_RUN_ID = 48_393_411_852
+GATE_HEAD_SHA = "527b143be37e3c2f2c76a24885ec095af09d7229"
+GATE_LINT_FORMAT_JOB_ID = 148_623_566_984
+GATE_LINT_RUFF_JOB_ID = 148_623_567_080
+GATE_JOBS_API = f"https://api.github.com/repos/stranske/Workflows/actions/runs/{GATE_RUN_ID}/jobs"
 
 # Gate run 48393411852 (PR #5855, head 527b143b): lint-ruff failed on W292; lint-format
 # failed because Black would reformat the same missing trailing newline.
@@ -39,6 +47,16 @@ _GATE_RUFF_CMD = [
     ".",
 ]
 
+_GATE_BLACK_CMD = [
+    "black",
+    "--check",
+    "--line-length",
+    "100",
+    "--exclude",
+    r"(\.venv|\.workflows-lib|node_modules)",
+    ".",
+]
+
 
 def _ruff_w292_on_init(log_text: str) -> bool:
     return bool(
@@ -52,11 +70,38 @@ def _ruff_w292_on_init(log_text: str) -> bool:
 def test_gate_run_48393411852_lint_ruff_log_pins_w292_on_init() -> None:
     assert _ruff_w292_on_init(_PINNED_GATE_LINT_RUFF_LOG)
     assert "Finalize lint" not in _PINNED_GATE_LINT_RUFF_LOG
+    assert "autofix_env" not in _PINNED_GATE_LINT_RUFF_LOG.lower()
 
 
 def test_gate_run_48393411852_lint_format_log_pins_black_reformat_on_init() -> None:
     assert "would reformat scripts/issue_acceptance/__init__.py" in _PINNED_GATE_LINT_FORMAT_LOG
     assert "autofix_env" not in _PINNED_GATE_LINT_FORMAT_LOG.lower()
+
+
+def _gate_job_step_conclusions(job_id: int) -> dict[str, str]:
+    url = f"https://api.github.com/repos/stranske/Workflows/actions/jobs/{job_id}"
+    with urllib.request.urlopen(url, timeout=30) as response:
+        payload = json.load(response)
+    return {step["name"]: step["conclusion"] for step in payload["steps"]}
+
+
+def test_gate_run_48393411852_jobs_api_confirms_lint_failures_and_pins() -> None:
+    """Inspect Gate run 48393411852 when `gh run view --log-failed` is unavailable (no GH_TOKEN)."""
+    with urllib.request.urlopen(GATE_JOBS_API, timeout=30) as response:
+        jobs_payload = json.load(response)
+    jobs_by_id = {job["id"]: job for job in jobs_payload["jobs"]}
+
+    for job_id in (GATE_LINT_FORMAT_JOB_ID, GATE_LINT_RUFF_JOB_ID):
+        job = jobs_by_id[job_id]
+        assert job["head_sha"] == GATE_HEAD_SHA
+        assert job["conclusion"] == "failure"
+
+    format_steps = _gate_job_step_conclusions(GATE_LINT_FORMAT_JOB_ID)
+    ruff_steps = _gate_job_step_conclusions(GATE_LINT_RUFF_JOB_ID)
+    assert format_steps["Install dependencies"] == "success"
+    assert ruff_steps["Install dependencies"] == "success"
+    assert format_steps["Finalize format check"] == "failure"
+    assert ruff_steps["Finalize lint"] == "failure"
 
 
 def test_init_py_ends_with_trailing_newline() -> None:
@@ -88,3 +133,15 @@ def test_gate_lint_ruff_command_passes_on_branch() -> None:
     )
     assert result.returncode == 0, (result.stdout + result.stderr).strip() or "ruff check failed"
     assert "W292" not in (result.stdout + result.stderr)
+
+
+def test_gate_lint_format_black_command_passes_on_branch() -> None:
+    """Proxy for python ci / lint-format Black step (reusable-10-ci-python.yml)."""
+    result = subprocess.run(
+        _GATE_BLACK_CMD,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr).strip() or "black --check failed"
