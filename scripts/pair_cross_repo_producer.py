@@ -143,6 +143,21 @@ def _is_hash_continuation(line: str) -> bool:
     return bool(line) and line[0].isspace() and "--hash" in line
 
 
+def _lockfile_uses_hashes(lock_text: str) -> bool:
+    return "--hash" in lock_text
+
+
+def _pin_lock_spec(req: Requirement, version: str) -> str:
+    """Exact pin for a lock entry, preserving extras and environment markers."""
+    name = req.name
+    if req.extras:
+        name += "[" + ",".join(sorted(req.extras)) + "]"
+    spec = f"{name}=={version}"
+    if req.marker is not None:
+        spec += f"; {req.marker}"
+    return spec
+
+
 def repair_lock_conflicts(lock_text: str, producer_text: str) -> tuple[str, list[str]]:
     """Raise conflicting exact lock pins to satisfy producer runtime dependencies."""
     producer = _requirements(producer_text)
@@ -174,7 +189,7 @@ def repair_lock_conflicts(lock_text: str, producer_text: str) -> tuple[str, list
                 if replacement:
                     break
         if replacement and replacement != pin and producer_req is not None:
-            replaced = body.replace(spec_text, f"{req.name}=={replacement}", 1)
+            replaced = body.replace(spec_text, _pin_lock_spec(req, replacement), 1)
             out.append(replaced.rstrip("\\").rstrip() + ("\n" if line.endswith("\n") else ""))
             repairs.append(
                 f"{req.name}: requirements.lock {pin} -> {replacement} "
@@ -255,6 +270,9 @@ def _apply_lock_repairs(
     if not lockfile.is_file():
         return [], []
     original = lockfile.read_text(encoding="utf-8")
+    remaining = find_lock_conflicts(original, producer_text)
+    if remaining and _lockfile_uses_hashes(original):
+        return [], remaining
     repaired, fixes = repair_lock_conflicts(original, producer_text)
     remaining = find_lock_conflicts(repaired, producer_text)
     if fixes and repaired != original:
@@ -305,9 +323,11 @@ def pair(
                 f"updated {', '.join(moved)}"
             )
         elif find_lock_conflicts(
-            (root / LOCKFILE_FILE).read_text(encoding="utf-8")
-            if (root / LOCKFILE_FILE).is_file()
-            else "",
+            (
+                (root / LOCKFILE_FILE).read_text(encoding="utf-8")
+                if (root / LOCKFILE_FILE).is_file()
+                else ""
+            ),
             pinned_text,
         ):
             print(

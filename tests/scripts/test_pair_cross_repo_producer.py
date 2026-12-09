@@ -178,9 +178,10 @@ def test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve(
     # Consumer and pinned producer already share dev pins.
     (root / "pyproject.toml").write_text(PRODUCER_AT_HEAD)
     (root / "requirements.lock").write_text("opentelemetry-api==1.45.3\n")
-    fetch = lambda repository, ref: (repository == PRODUCER or pytest.fail(repository)) and {
-        PINNED_NEW: pinned,
-    }[ref]
+
+    def fetch(repository: str, ref: str) -> str:
+        assert repository == PRODUCER
+        return {PINNED_NEW: pinned}[ref]
 
     assert pair.pair(root, fetch, lambda repo: HEAD) == 0
     assert "dev co-resolves; repairing requirements.lock" in capsys.readouterr().out
@@ -199,7 +200,9 @@ def test_unrepairable_lock_conflict_defers_the_wave(
     assert "lock blocking=" in capsys.readouterr().out
 
 
-def test_hashed_lock_conflict_is_repaired() -> None:
+def test_hashed_lock_conflict_defers_instead_of_partial_repair(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     lock = (
         "opentelemetry-api==1.45.3 \\\n"
         "    --hash=sha256:aaaa \\\n"
@@ -207,14 +210,29 @@ def test_hashed_lock_conflict_is_repaired() -> None:
         "    # via x\n"
         "ruff==0.17.6 --hash=sha256:cccc\n"
     )
-    producer = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
+    root = _consumer(tmp_path)
+    (root / "pyproject.toml").write_text(PRODUCER_AT_HEAD)
+    (root / "requirements.lock").write_text(lock)
+    pinned = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
 
-    repaired, fixes = pair.repair_lock_conflicts(lock, producer)
+    assert pair.pair(root, _fetcher(pinned), lambda repo: HEAD) == pair.EXIT_DEFERRED
+    assert (root / "requirements.lock").read_text() == lock
+    assert "lock blocking=" in capsys.readouterr().out
 
-    assert fixes and fixes[0].startswith("opentelemetry-api:")
-    assert "opentelemetry-api==1.46" in repaired
-    assert "--hash=sha256:aaaa" not in repaired
-    assert pair.find_lock_conflicts(repaired, producer) == []
+
+def test_lock_repair_preserves_environment_markers() -> None:
+    lock = 'demo==1.0; python_version < "3.12"\n'
+    producer_text = (
+        "[project]\n"
+        'dependencies = ["demo>=2.0"]\n'
+        "[project.optional-dependencies]\n"
+        'dev = ["ruff==0.17.6"]\n'
+    )
+
+    repaired, fixes = pair.repair_lock_conflicts(lock, producer_text)
+
+    assert fixes
+    assert 'demo==2.0; python_version < "3.12"' in repaired
 
 
 def test_hashed_lock_conflict_is_reported_not_raised() -> None:
