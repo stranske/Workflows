@@ -154,6 +154,17 @@ def test_co_resolving_pin_is_left_alone(tmp_path: Path) -> None:
     assert OLD in (root / ".github/workflows/cross-repo-smoke.yml").read_text()
 
 
+def test_issue_5830_deliberate_break_stale_lock_still_conflicts() -> None:
+    """Deliberate-break guard: unpersisted lock repair leaves producer conflicts (#5830)."""
+    lock = "opentelemetry-api==1.45.3\n"
+    producer = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
+    assert pair.find_lock_conflicts(lock, producer)
+    repaired, fixes = pair.repair_lock_conflicts(lock, producer)
+    assert fixes and pair.find_lock_conflicts(repaired, producer) == []
+    with pytest.raises(AssertionError):
+        assert pair.find_lock_conflicts(lock, producer) == []
+
+
 def test_uv_lock_via_comments_stay_attached_after_otel_repair() -> None:
     """Trip-planner uses uv pip compile locks (no hashes) with indented # via lines."""
     lock = (
