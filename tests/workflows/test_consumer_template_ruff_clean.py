@@ -16,11 +16,40 @@ ROOT = Path(__file__).resolve().parents[2]
 # Consumers receive the root copy through the sync manifest (no template shadow since C1).
 TEMPLATE = ROOT / "scripts" / "langchain" / "pr_verifier.py"
 CONSUMER_SELECT = "E,F,I,N,W,UP,B,C4,SIM"
+# Shipment paths that failed `python ci / lint-ruff` on stranske/Deliverable-Render#196 (issue #5811).
+DELIVERED_RUFF_PATHS = (
+    "scripts/check_deliberate_break.py",
+    "scripts/langchain/issue_pr_context.py",
+    "scripts/langchain/progress_reviewer.py",
+    "scripts/ledger_validate.py",
+    "scripts/runner_lib/core.py",
+    "scripts/sync_status_file_ignores.py",
+    "scripts/sync_test_dependencies.py",
+    "tools/llm_provider.py",
+)
 
 
-def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
-    assert TEMPLATE.is_file(), TEMPLATE
-    result = subprocess.run(
+def _run_ci_black_check(*paths: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "black",
+            "--check",
+            "--line-length",
+            "100",
+            "--exclude",
+            r"(\.venv|\.workflows-lib|node_modules)",
+            *(str(path) for path in paths),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+
+def _run_consumer_ruff(*paths: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
         [
             sys.executable,
             "-m",
@@ -35,13 +64,73 @@ def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
             "100",
             "--target-version",
             "py312",
-            str(TEMPLATE),
+            *(str(path) for path in paths),
         ],
         capture_output=True,
         text=True,
         timeout=180,
     )
+
+
+def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
+    assert TEMPLATE.is_file(), TEMPLATE
+    result = _run_consumer_ruff(TEMPLATE)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_delivered_scripts_pass_consumer_ruff_selection() -> None:
+    """Guard sync shipment paths that consumers lint with pep8-naming (`N`)."""
+    paths = [ROOT / rel for rel in DELIVERED_RUFF_PATHS]
+    for path in paths:
+        assert path.is_file(), path
+    result = _run_consumer_ruff(*paths)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_delivered_scripts_pass_ci_black_format() -> None:
+    """Guard sync shipment paths against `python ci / lint-format` (black --check)."""
+    paths = [ROOT / rel for rel in DELIVERED_RUFF_PATHS]
+    for path in paths:
+        assert path.is_file(), path
+    result = _run_ci_black_check(*paths)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_deliberate_break_collapsed_except_tuple_fails_ci_black(tmp_path: Path) -> None:
+    """Deliberate-break guard: one-line multi-type tuples fail lint-format (#5811)."""
+    source = ROOT / "scripts/check_deliberate_break.py"
+    broken = source.read_text(encoding="utf-8").replace(
+        "_SUBPROCESS_IMPORT_OS_ERRORS = (\n"
+        "    subprocess.TimeoutExpired,\n"
+        "    subprocess.CalledProcessError,\n"
+        "    ImportError,\n"
+        "    OSError,\n"
+        ")",
+        "_SUBPROCESS_IMPORT_OS_ERRORS = (subprocess.TimeoutExpired, subprocess.CalledProcessError, ImportError, OSError)",
+    )
+    target = tmp_path / "check_deliberate_break.py"
+    target.write_text(broken, encoding="utf-8")
+    result = _run_ci_black_check(target)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "would reformat" in output
+    assert "check_deliberate_break.py" in output
+
+
+def test_deliberate_break_mixedcase_except_tuple_fails_consumer_ruff(tmp_path: Path) -> None:
+    """Deliberate-break guard: mixedCase except tuple aliases fail consumer lint-ruff (#5811)."""
+    source = ROOT / "scripts/check_deliberate_break.py"
+    broken = source.read_text(encoding="utf-8").replace(
+        "_SUBPROCESS_IMPORT_OS_ERRORS",
+        "_subpsubpImpoOSEr_ERRORS",
+    )
+    target = tmp_path / "check_deliberate_break.py"
+    target.write_text(broken, encoding="utf-8")
+    result = _run_consumer_ruff(target)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "N816" in output
+    assert "_subpsubpImpoOSEr_ERRORS" in output
 
 
 def test_selftest_job_installs_the_consumer_lint_prerequisite():
