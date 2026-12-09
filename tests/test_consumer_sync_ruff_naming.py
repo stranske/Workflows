@@ -229,6 +229,42 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
             "_jsonValu_ERRORS",
             "N816",
         ),
+        (
+            "scripts/ledger_validate.py",
+            "_OSERROR_JSON_ERRORS",
+            "_OSErjson_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/sync_status_file_ignores.py",
+            "_OSERROR_UNICODE_JSON_ERRORS",
+            "_OSErUnicjson_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/sync_test_dependencies.py",
+            "_OSERROR_TOML_ERRORS",
+            "_OSErtoml_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/runner_lib/core.py",
+            "_KEY_TYPE_ERRORS",
+            "_KeyEType_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/langchain/trace_utils.py",
+            "_TYPE_VALUE_ERRORS",
+            "_TypeValu_ERRORS",
+            "N816",
+        ),
+        (
+            "tools/llm_provider.py",
+            "_TYPE_VALUE_ERRORS",
+            "_TypeValu_ERRORS",
+            "N816",
+        ),
     ],
     ids=[
         "global-n816-deliberate-break",
@@ -244,6 +280,12 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
         "global-n816-sync-test-deps",
         "local-n806-sync-test-deps",
         "global-n816-llm-provider",
+        "global-n816-ledger-validate-json",
+        "global-n816-sync-status-file-ignores-json",
+        "global-n816-sync-test-deps-toml",
+        "global-n816-runner-lib-core-key",
+        "global-n816-trace-utils",
+        "global-n816-llm-provider-type",
     ],
 )
 def test_reintroducing_mixed_case_error_tuples_fails_ruff_naming(

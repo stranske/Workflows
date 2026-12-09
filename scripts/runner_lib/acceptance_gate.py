@@ -16,8 +16,8 @@ import tomllib
 import venv
 from pathlib import Path
 
-_OSErValu_ERRORS = (OSError, ValueError)
-_OSErsubp_ERRORS = (OSError, subprocess.SubprocessError)
+_OSERROR_VALUE_ERRORS = (OSError, ValueError)
+_OSERROR_SUBPROCESS_ERRORS = (OSError, subprocess.SubprocessError)
 
 
 # `node --test` is how Workflows' own JS suites are named (10 of 25 gate commands in the source
@@ -160,7 +160,7 @@ def run(commands: list[Command], cwd: str | Path) -> list[Result]:
                     process.wait()
                     exit_code = 124
                     output.write(b"\nGate timed out.\n")
-            except _OSErValu_ERRORS as error:
+            except _OSERROR_VALUE_ERRORS as error:
                 exit_code = 127
                 output.write(str(error).encode())
             # Seek from the end: even a single huge line cannot allocate an
@@ -192,7 +192,7 @@ def make_gate_venv() -> tuple[Path, str]:
     try:
         venv.EnvBuilder(with_pip=True, clear=True).create(root)
         pip = f"{shlex.quote(str(python))} -m pip"
-    except _OSErsubp_ERRORS:
+    except _OSERROR_SUBPROCESS_ERRORS:
         venv.EnvBuilder(with_pip=False, clear=True).create(root)
         pip = f"{shlex.quote(sys.executable)} -m pip --python {shlex.quote(str(python))}"
     if not python.is_file():
@@ -212,7 +212,7 @@ def prepare(commands: list[Command], cwd: Path) -> list[Result]:
     if any(command.command.startswith((*PYTEST_PREFIXES, "ruff", "mypy")) for command in commands):
         try:
             gate_python, pip = make_gate_venv()
-        except _OSErsubp_ERRORS as error:
+        except _OSERROR_SUBPROCESS_ERRORS as error:
             reason = f"Gate environment setup failed: could not create a virtualenv: {error}"
             return [
                 Result(
