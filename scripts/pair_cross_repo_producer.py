@@ -178,6 +178,8 @@ def _suggested_lock_pin(locked_pin: str, producer_req: Requirement) -> str | Non
         return None
     lowers: list[Version] = []
     for spec in producer_req.specifier:
+        if spec.version.endswith(".*"):
+            continue
         if spec.operator in (">=", "=="):
             lowers.append(Version(spec.version))
         elif spec.operator == ">":
@@ -224,6 +226,7 @@ def _regenerate_lock_with_uv(
     command = _uv_compile_command(lock_text)
     if not command or not upgrades:
         return None
+    original = lockfile.read_text(encoding="utf-8") if lockfile.is_file() else None
     try:
         tokens = shlex.split(command)
         if tokens[:3] != ["uv", "pip", "compile"]:
@@ -234,6 +237,9 @@ def _regenerate_lock_with_uv(
         return lockfile.read_text(encoding="utf-8")
     except (OSError, subprocess.CalledProcessError, ValueError):
         return None
+    finally:
+        if original is not None:
+            lockfile.write_text(original, encoding="utf-8")
 
 
 def _pin_lock_spec(req: Requirement, version: str) -> str:
@@ -307,9 +313,11 @@ def repair_lock_conflicts(lock_text: str, producer_text: str) -> tuple[str, list
     return "".join(out), repairs
 
 
-def find_lock_conflicts(lock_text: str, producer_text: str) -> list[str]:
-    """Exact lockfile pins the producer rejects."""
-    producer = _requirements(producer_text)
+def find_lock_conflicts(
+    lock_text: str, producer_text: str, *, label: str = "producer"
+) -> list[str]:
+    """Exact lockfile pins the target pyproject rejects."""
+    target = _requirements(producer_text)
     conflicts = []
     for line in lock_text.splitlines():
         if not line or line[0].isspace() or line.lstrip().startswith(("#", "-")):
@@ -322,32 +330,42 @@ def find_lock_conflicts(lock_text: str, producer_text: str) -> list[str]:
         if req.marker is not None and not req.marker.evaluate(environment={"extra": ""}):
             continue
         pin = _exact_pin(req)
-        for theirs in producer.get(canonicalize_name(req.name), []):
+        for theirs in target.get(canonicalize_name(req.name), []):
             if pin and not theirs.specifier.contains(pin, prereleases=True):
-                conflicts.append(f"{req.name}: requirements.lock '{req}' vs producer '{theirs}'")
+                conflicts.append(f"{req.name}: requirements.lock '{req}' vs {label} '{theirs}'")
                 break
     return conflicts
 
 
 def _plan_lock_repairs(
-    root: Path, lock_text: str, producer_text: str
+    root: Path, lock_text: str, producer_text: str, consumer_text: str
 ) -> tuple[str, list[str], list[str]]:
-    remaining = find_lock_conflicts(lock_text, producer_text)
-    if not remaining:
+    initial_remaining = find_lock_conflicts(lock_text, producer_text)
+    if not initial_remaining:
         return lock_text, [], []
     if _lockfile_uses_hashes(lock_text):
-        return lock_text, [], remaining
+        return lock_text, [], initial_remaining
     repaired, fixes = repair_lock_conflicts(lock_text, producer_text)
-    remaining = find_lock_conflicts(repaired, producer_text)
-    if fixes and not remaining and _uv_compile_command(lock_text):
+    remaining = find_lock_conflicts(repaired, producer_text) + find_lock_conflicts(
+        repaired, consumer_text, label="consumer"
+    )
+    if remaining:
+        return lock_text, [], remaining
+    if fixes and _uv_compile_command(lock_text):
         lockfile = root / LOCKFILE_FILE
         uv_result = _regenerate_lock_with_uv(
             root, lockfile, lock_text, _upgrades_from_repairs(fixes)
         )
-        if uv_result is not None and not find_lock_conflicts(uv_result, producer_text):
-            uv_fixes = [f"{LOCKFILE_FILE}: regenerated transitive dependencies via uv pip compile"]
-            return uv_result, uv_fixes, []
-    return repaired, fixes, remaining
+        if uv_result is None:
+            return lock_text, [], initial_remaining
+        uv_remaining = find_lock_conflicts(uv_result, producer_text) + find_lock_conflicts(
+            uv_result, consumer_text, label="consumer"
+        )
+        if uv_remaining:
+            return lock_text, [], uv_remaining
+        uv_fixes = [f"{LOCKFILE_FILE}: regenerated transitive dependencies via uv pip compile"]
+        return uv_result, uv_fixes, []
+    return repaired, fixes, []
 
 
 def advance_pin(
@@ -435,7 +453,7 @@ def pair(
             announce_lock_repair = True
 
         planned_lock, lock_fixes, lock_remaining = _plan_lock_repairs(
-            root, lock_text, producer_text
+            root, lock_text, producer_text, consumer_text
         )
         if lock_remaining:
             deferred += 1
@@ -462,6 +480,28 @@ def pair(
         )
         lock_text = planned_lock
 
+    if deferred:
+        return EXIT_DEFERRED
+
+    if any(plan.lock_fixes for plan in plans):
+        final_consumer_conflicts = find_lock_conflicts(lock_text, consumer_text, label="consumer")
+        if final_consumer_conflicts:
+            deferred += 1
+            print(
+                f"cross-repo pairing: DEFERRED consumer: lock blocking="
+                f"{len(final_consumer_conflicts)} ({'; '.join(final_consumer_conflicts)}). "
+                "Clears when requirements.lock co-resolves with all pinned producers."
+            )
+    for plan in plans:
+        final_conflicts = find_lock_conflicts(lock_text, plan.producer_text)
+        if final_conflicts:
+            deferred += 1
+            print(
+                f"cross-repo pairing: DEFERRED {plan.label}: lock blocking="
+                f"{len(final_conflicts)} ({'; '.join(final_conflicts)}). "
+                f"Clears when requirements.lock co-resolves with {plan.producer.repository} "
+                "at the pinned ref."
+            )
     if deferred:
         return EXIT_DEFERRED
 

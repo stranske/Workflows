@@ -220,9 +220,6 @@ jobs:
       - name: Sync versions (existing dev deps)
         id: sync
         if: steps.check.outputs.has_dev_deps == 'true'
-        env:
-          GH_TOKEN: ${{ env.REPO_TOKEN }}
-          MATRIX_REPO: ${{ matrix.repo }}
         run: |
           set -euo pipefail
           # Copy pin file to expected location
@@ -262,21 +259,7 @@ jobs:
             | tee /tmp/sync_output.txt
           if [ -f uv.lock ]; then uv lock; fi
 
-          # A SHA-pinned cross-repo producer co-installs its [dev] extra with
-          # ours; move the pin with the wave or hold the wave (exit 3) rather
-          # than publish a PR that cannot resolve (Workflows#5828).
-          python -m pip install --disable-pip-version-check pyyaml packaging
-          pair_status=0
-          python ../scripts/pair_cross_repo_producer.py --touched-out ../pair_touched.txt 2>&1 \
-            | tee /tmp/pair_output.txt || pair_status=$?
-          cat /tmp/pair_output.txt >> /tmp/sync_output.txt
-          cat /tmp/pair_output.txt >> "$GITHUB_STEP_SUMMARY"
-          if [ "$pair_status" -eq 3 ]; then
-            echo "::warning::Dev-tool wave held for $MATRIX_REPO until its pinned cross-repo producer co-resolves"
-            echo "has_changes=false" >> "$GITHUB_OUTPUT"
-          elif [ "$pair_status" -ne 0 ]; then
-            exit "$pair_status"
-          elif ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+          if ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
@@ -329,9 +312,39 @@ jobs:
         run: |
           echo "Skipping $MATRIX_REPO: no pyproject.toml found"
 
+      - name: Pair cross-repo producer
+        id: pair
+        if: steps.check.outputs.has_pyproject == 'true'
+        env:
+          GH_TOKEN: ${{ env.REPO_TOKEN }}
+          MATRIX_REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          cd consumer
+
+          # A SHA-pinned cross-repo producer co-installs its [dev] extra with
+          # ours; move the pin with the wave or hold the wave (exit 3) rather
+          # than publish a PR that cannot resolve (Workflows#5828).
+          python -m pip install --disable-pip-version-check pyyaml packaging
+          pair_status=0
+          python ../scripts/pair_cross_repo_producer.py --touched-out ../pair_touched.txt 2>&1 \
+            | tee /tmp/pair_output.txt || pair_status=$?
+          cat /tmp/pair_output.txt >> ../sync_summary.txt
+          cat /tmp/pair_output.txt >> "$GITHUB_STEP_SUMMARY"
+          if [ "$pair_status" -eq 3 ]; then
+            echo "::warning::Dev-tool wave held for $MATRIX_REPO until its pinned cross-repo producer co-resolves"
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          elif [ "$pair_status" -ne 0 ]; then
+            exit "$pair_status"
+          elif ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create sync PR
         if: >-
-          (steps.sync.outputs.has_changes == 'true' || steps.add_deps.outputs.has_changes == 'true')
+          steps.pair.outputs.has_changes == 'true'
           && inputs.dry_run != true
         env:
           GH_TOKEN: ${{ env.REPO_TOKEN }}
@@ -456,10 +469,7 @@ jobs:
       - name: Dry run summary
         if: >-
           inputs.dry_run == true
-          && (
-            steps.sync.outputs.has_changes == 'true'
-            || steps.add_deps.outputs.has_changes == 'true'
-          )
+          && steps.pair.outputs.has_changes == 'true'
         run: |
           {
             echo "## Dry Run - ${{ matrix.repo }}"

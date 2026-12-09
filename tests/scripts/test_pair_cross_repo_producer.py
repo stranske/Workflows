@@ -307,6 +307,83 @@ def test_hashed_lock_conflict_defers_instead_of_partial_repair(
     assert "lock blocking=" in capsys.readouterr().out
 
 
+def test_wildcard_producer_pin_defers_instead_of_crashing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _consumer(tmp_path)
+    (root / "pyproject.toml").write_text(_pyproject("0.17.6", "26.12.0", otel="demo>=1,<3"))
+    lock = "demo==1\n"
+    (root / "requirements.lock").write_text(lock)
+    pinned = _pyproject("0.17.6", "26.12.0", otel="demo==2.*")
+
+    def fetch(repository: str, ref: str) -> str:
+        assert repository == PRODUCER
+        return {OLD: pinned}[ref]
+
+    assert pair.pair(root, fetch, lambda repo: HEAD) == pair.EXIT_DEFERRED
+    assert (root / "requirements.lock").read_text() == lock
+    out = capsys.readouterr().out
+    assert "DEFERRED" in out and "lock blocking=" in out
+
+
+def test_incompatible_consumer_and_producer_ranges_defer_without_saving_draft(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _consumer(tmp_path)
+    (root / "pyproject.toml").write_text(_pyproject("0.17.6", "26.12.0", otel="demo>=1,<2"))
+    lock = "demo==1\n"
+    (root / "requirements.lock").write_text(lock)
+    pinned = _pyproject("0.17.6", "26.12.0", otel="demo>=2,<3")
+
+    def fetch(repository: str, ref: str) -> str:
+        assert repository == PRODUCER
+        return {OLD: pinned}[ref]
+
+    assert pair.pair(root, fetch, lambda repo: HEAD) == pair.EXIT_DEFERRED
+    assert (root / "requirements.lock").read_text() == lock
+    out = capsys.readouterr().out
+    assert "DEFERRED" in out and "lock blocking=" in out
+
+
+def test_failed_uv_regeneration_defers_instead_of_saving_unregenerated_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, fetch = _issue_5830_prepared_root(tmp_path)
+    lock = "# uv pip compile pyproject.toml -o requirements.lock\nopentelemetry-api==1.45.3\n"
+    (root / "requirements.lock").write_text(lock)
+
+    def fail_run(tokens, *, cwd, check, capture_output, text):
+        raise subprocess.CalledProcessError(1, tokens, stderr="resolution failed")
+
+    monkeypatch.setattr(pair.subprocess, "run", fail_run)
+
+    assert pair.pair(root, fetch, lambda repo: HEAD) == pair.EXIT_DEFERRED
+    assert (root / "requirements.lock").read_text() == lock
+    out = capsys.readouterr().out
+    assert "DEFERRED" in out and "lock blocking=" in out
+
+
+def test_uv_regeneration_violating_consumer_defers_and_restores_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, fetch = _issue_5830_prepared_root(tmp_path)
+    lock_header = "# uv pip compile pyproject.toml -o requirements.lock\n"
+    lock = lock_header + "opentelemetry-api==1.45.3\n"
+    (root / "requirements.lock").write_text(lock)
+    bad_compiled = lock_header + "opentelemetry-api==1.46.0\nruff==0.17.5\n"
+
+    def bad_run(tokens, *, cwd, check, capture_output, text):
+        (cwd / "requirements.lock").write_text(bad_compiled, encoding="utf-8")
+        return subprocess.CompletedProcess(tokens, 0, "", "")
+
+    monkeypatch.setattr(pair.subprocess, "run", bad_run)
+
+    assert pair.pair(root, fetch, lambda repo: HEAD) == pair.EXIT_DEFERRED
+    assert (root / "requirements.lock").read_text() == lock
+    out = capsys.readouterr().out
+    assert "DEFERRED" in out and "lock blocking=" in out
+
+
 def test_lock_repair_preserves_environment_markers() -> None:
     lock = 'demo==1.0; python_version >= "3.12"\n'
     producer_text = (
@@ -422,6 +499,50 @@ def test_two_producers_both_advance_and_deduplicate_shared_paths(tmp_path: Path)
     ]
 
 
+def test_two_producers_with_conflicting_lock_repairs_defer_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _consumer(tmp_path)
+    second_producer = "stranske/Other-Producer"
+    second_old = "1111111111111111111111111111111111111111"
+    multi_workflow = (
+        WORKFLOW.replace(
+            f"  TPP_PINNED_REF: {OLD}\n",
+            f"  TPP_PINNED_REF: {OLD}\n  OTHER_PINNED_REF: {second_old}\n",
+        )
+        + f"""\
+      - name: Checkout Other-Producer at pinned ref
+        uses: actions/checkout@v7
+        with:
+          repository: {second_producer}
+          ref: ${{{{ env.OTHER_PINNED_REF }}}}
+          path: Other-Producer
+"""
+    )
+    (root / ".github/workflows/cross-repo-smoke.yml").write_text(multi_workflow)
+    (root / "pyproject.toml").write_text(_pyproject("0.17.6", "26.12.0", otel="demo>=1,<4"))
+    (root / "requirements.lock").write_text("demo==1\n")
+    producer_a = _pyproject("0.17.6", "26.12.0", otel="demo>=2,<4")
+    producer_b = _pyproject("0.17.6", "26.12.0", otel="demo>=1,<4,!=2")
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    touched: list[str] = []
+
+    def fetch(repository: str, ref: str) -> str:
+        if repository == PRODUCER:
+            return {OLD: producer_a}[ref]
+        if repository == second_producer:
+            return {second_old: producer_b}[ref]
+        raise AssertionError(repository)
+
+    status = pair.pair(root, fetch, lambda repo: HEAD, touched)
+
+    assert status == pair.EXIT_DEFERRED
+    assert touched == []
+    assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+    out = capsys.readouterr().out
+    assert "DEFERRED" in out and "lock blocking=" in out
+
+
 def test_find_pinned_producers_ignores_job_and_step_env_overrides() -> None:
     job_override = WORKFLOW.replace(
         "    runs-on: ubuntu-latest\n",
@@ -490,13 +611,30 @@ def test_hashed_lock_conflict_is_reported_not_raised() -> None:
 
 def test_maint52_runs_pairing_and_holds_the_wave_on_exit_3() -> None:
     text = MAINT52.read_text(encoding="utf-8")
-    assert text.count("scripts/pair_cross_repo_producer.py") >= 3  # checkout, hash, artifact
+    assert text.count("scripts/pair_cross_repo_producer.py") >= 4  # checkout, hash, artifact, step
     sync = text[text.index("- name: Sync versions (existing dev deps)") :]
     sync = sync[: sync.index("- name: Add dev dependencies")]
-    assert re.search(r"pair_cross_repo_producer\.py --touched-out \.\./pair_touched\.txt", sync)
-    held = sync[sync.index('if [ "$pair_status" -eq 3 ]') :]
+    assert "pair_cross_repo_producer.py" not in sync
+    add_deps_idx = text.index("- name: Add dev dependencies")
+    pair_idx = text.index("- name: Pair cross-repo producer")
+    create_idx = text.index("- name: Create sync PR")
+    dry_run_idx = text.index("- name: Dry run summary")
+    assert add_deps_idx < pair_idx < create_idx < dry_run_idx
+    pair_step = text[pair_idx:create_idx]
+    assert "if: steps.check.outputs.has_pyproject == 'true'" in pair_step
+    assert "GH_TOKEN: ${{ env.REPO_TOKEN }}" in pair_step
+    assert "MATRIX_REPO: ${{ matrix.repo }}" in pair_step
+    assert re.search(
+        r"pair_cross_repo_producer\.py --touched-out \.\./pair_touched\.txt", pair_step
+    )
+    held = pair_step[pair_step.index('if [ "$pair_status" -eq 3 ]') :]
     assert held.index('echo "has_changes=false"') < held.index('echo "has_changes=true"')
-    assert "git add --pathspec-from-file=../pair_touched.txt" in text
+    create_step = text[create_idx:dry_run_idx]
+    assert "steps.pair.outputs.has_changes == 'true'" in create_step
+    assert "steps.add_deps.outputs.has_changes" not in create_step
+    assert "git add --pathspec-from-file=../pair_touched.txt" in create_step
+    dry_run_step = text[dry_run_idx:]
+    assert "steps.pair.outputs.has_changes == 'true'" in dry_run_step
 
 
 def test_main_writes_touched_manifest_for_the_commit_step(
