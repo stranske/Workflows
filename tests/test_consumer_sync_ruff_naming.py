@@ -1,10 +1,10 @@
 """Consumer Ruff pep8-naming (N) regression gate for synced Workflows Python sources.
 
-Tracks stranske/Workflows#5814 (stranske/Doc-Lineage#240, run 48218525195 job 148015936311)
-and stranske/Counter_Risk#1309 (Gate run 48235574400, job 148071850084):
-consumer repos enable Ruff's ``N`` (pep8-naming) rule set, so synced Python files from
-``.github/sync-manifest.yml`` must not define mixedCase global constants (N816) or
-non-lowercase local variables inside functions (N806).
+Tracks stranske/Workflows#5811 / Deliverable-Render sync PR #196, #5814
+(stranske/Doc-Lineage#240, run 48218525195 job 148015936311), and stranske/Counter_Risk#1309
+(Gate run 48235574400, job 148071850084): consumer repos enable Ruff's ``N`` (pep8-naming)
+rule set, so synced Python files from ``.github/sync-manifest.yml`` must not define
+mixedCase global constants (N816) or non-lowercase local variables inside functions (N806).
 """
 
 from __future__ import annotations

@@ -1365,7 +1365,12 @@ Other scoped consumer exceptions do not imply a custom Gate:
   no-op for unsharded ones.
 - `trip-planner` skips the synced `.github/scripts/package.json` and vendored
   `.github/scripts/node_modules/` entries so its lockfile-based dependency
-  policy remains intact.
+  policy remains intact. It also skips `.github/workflows/backplane-conformance.yml`
+  and `.github/workflows/ci-python-versions.env` because it enforces a Python
+  3.15-only runtime (`requires-python = ">=3.15,<3.16"`) and pins
+  `emit-reference-run` to Python `3.15`; overwrite-syncing the shared 3.14
+  defaults broke `emit-reference-run` and
+  `tests/test_backplane_conformance_python.py` on workflow-sync PR #2098.
 - `Fine-Art-Archive` keeps archive-specific reverse-image-search guidance in
   its local `AGENTS.md` and `CLAUDE.md`; both are excluded from overwrite-sync.
   It still receives the managed `.github/renovate.json`; its

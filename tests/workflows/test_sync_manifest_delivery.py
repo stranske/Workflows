@@ -819,6 +819,199 @@ def test_trend_tested_helpers_skip_removal_while_other_consumers_retire_them() -
             assert (target in affected) == (row["repo"] != "stranske/Trend_Model_Project")
 
 
+TRIP_PLANNER_PYTHON_315_SKIP_ENTRIES = (
+    (
+        "workflows",
+        ".github/workflows/backplane-conformance.yml",
+        "test_backplane_conformance_python.py",
+    ),
+    ("templates", ".github/workflows/ci-python-versions.env", "3.15"),
+)
+
+
+def test_trip_planner_python_315_surfaces_are_skip_synced() -> None:
+    """Regression for Workflows#5848 / trip-planner#2098:
+    trip-planner enforces Python >=3.15,<3.16 and pins emit-reference-run to 3.15.
+    Overwrite-syncing the shared 3.14 backplane-conformance.yml and
+    ci-python-versions.env broke emit-reference-run and
+    tests/test_backplane_conformance_python.py. Both entries must skip
+    stranske/trip-planner while continuing to sync to all other registered consumers."""
+    manifest = _load_manifest()
+    for section, source, expected_token in TRIP_PLANNER_PYTHON_315_SKIP_ENTRIES:
+        entries = [
+            entry
+            for entry in (manifest.get(section) or [])
+            if isinstance(entry, dict) and entry.get("source") == source
+        ]
+        assert len(entries) == 1, f"expected exactly one {section} entry for {source}"
+        reasons = _skip_repo_reasons(entries[0])
+        assert "stranske/trip-planner" in reasons, (
+            f"{source}: stranske/trip-planner missing from skip_repos - the next "
+            "template sync would revert trip-planner's Python 3.15 pin to 3.14 "
+            "(Workflows#5848)"
+        )
+        assert "3.15" in reasons["stranske/trip-planner"]
+        assert expected_token in reasons["stranske/trip-planner"]
+
+    compiled = compile_manifest(MANIFEST_PATH, repo_root=REPO_ROOT).to_plan()
+    registered = extract_repos(SYNC_WORKFLOW_PATH, require_block=True)
+    canaries = json.loads(
+        (REPO_ROOT / "config" / "consumer_sync_canaries.json").read_text(encoding="utf-8")
+    )["canaries"]
+    preview = select_phase(
+        compiled,
+        phase="preview",
+        registered_repos=registered,
+        canaries=canaries,
+    )
+    assert any(row["repo"] == "stranske/trip-planner" for row in preview["prospective_diffs"])
+    for row in preview["prospective_diffs"]:
+        affected = set(row["affected_paths"])
+        for _, target, _ in TRIP_PLANNER_PYTHON_315_SKIP_ENTRIES:
+            assert (target in affected) == (row["repo"] != "stranske/trip-planner")
+
+
+def _run_maint68_detect_and_apply(
+    workdir: Path,
+    *,
+    plan: dict[str, Any],
+    repo: str,
+    consumer_files: dict[str, str],
+) -> tuple[Path, set[str], str]:
+    """Execute maint-68's actual 'Detect and apply changes' step in workdir."""
+    workflow = yaml.safe_load(SYNC_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    step = next(
+        item
+        for item in workflow["jobs"]["sync"]["steps"]
+        if item.get("name") == "Detect and apply changes"
+    )
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
+    (workdir / "workflows").symlink_to(REPO_ROOT, target_is_directory=True)
+    consumer = workdir / "consumer"
+    consumer.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=consumer, check=True)
+    for rel_path, content in consumer_files.items():
+        dst = consumer / rel_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(content, encoding="utf-8")
+    if consumer_files:
+        subprocess.run(["git", "add", *consumer_files], cwd=consumer, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "seed",
+            ],
+            cwd=consumer,
+            check=True,
+        )
+    github_output = workdir / "github-output"
+    github_output.write_text("", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", step["run"]],
+        cwd=workdir,
+        env={
+            **os.environ,
+            "CURRENT_REPO": repo,
+            "DRY_RUN": "false",
+            "FORCE": "true",
+            "GITHUB_OUTPUT": str(github_output),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, f"maint-68 sync failed:\n{result.stdout}\n{result.stderr}"
+    targets = set((workdir / "sync_targets.txt").read_text(encoding="utf-8").splitlines())
+    summary = (workdir / "sync_summary.md").read_text(encoding="utf-8")
+    return consumer, targets, summary
+
+
+def test_maint68_detect_and_apply_preserves_trip_planner_python_315_pins(
+    tmp_path: Path,
+) -> None:
+    """End-to-end regression for Workflows#5848 / trip-planner#2098:
+    running maint-68's actual 'Detect and apply changes' step (even under FORCE=true)
+    must leave stranske/trip-planner's Python 3.15 backplane-conformance.yml and
+    ci-python-versions.env untouched and out of sync_targets.txt, while still syncing
+    the shared 3.14 templates into standard consumers such as stranske/Template."""
+    plan = compile_manifest(MANIFEST_PATH, repo_root=REPO_ROOT).to_plan()
+    template_backplane = (
+        REPO_ROOT
+        / "templates"
+        / "consumer-repo"
+        / ".github"
+        / "workflows"
+        / "backplane-conformance.yml"
+    ).read_text(encoding="utf-8")
+    trip_planner_backplane = template_backplane.replace(
+        "python-version: '3.14'",
+        "python-version: '3.15'",
+        1,
+    )
+    assert "python-version: '3.15'" in trip_planner_backplane
+    trip_planner_env = "CI_PYTHON_VERSIONS=3.15\nCI_PYTHON_VERSION=3.15\n"
+    seeded_files = {
+        ".github/workflows/backplane-conformance.yml": trip_planner_backplane,
+        ".github/workflows/ci-python-versions.env": trip_planner_env,
+    }
+
+    tp_consumer, tp_targets, tp_summary = _run_maint68_detect_and_apply(
+        tmp_path / "trip-planner",
+        plan=plan,
+        repo="stranske/trip-planner",
+        consumer_files=seeded_files,
+    )
+    synced_backplane = yaml.safe_load(
+        (tp_consumer / ".github" / "workflows" / "backplane-conformance.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    setup_steps = [
+        s
+        for s in synced_backplane["jobs"]["emit-reference-run"]["steps"]
+        if "setup-python" in str(s.get("uses", ""))
+    ]
+    assert len(setup_steps) == 1
+    assert str(setup_steps[0]["with"]["python-version"]) == "3.15"
+    assert (tp_consumer / ".github" / "workflows" / "ci-python-versions.env").read_text(
+        encoding="utf-8"
+    ) == trip_planner_env
+    for _, target, _ in TRIP_PLANNER_PYTHON_315_SKIP_ENTRIES:
+        assert target not in tp_targets
+        assert f"- {target}:" in tp_summary
+
+    tpl_consumer, tpl_targets, _ = _run_maint68_detect_and_apply(
+        tmp_path / "template",
+        plan=plan,
+        repo="stranske/Template",
+        consumer_files=seeded_files,
+    )
+    tpl_backplane = yaml.safe_load(
+        (tpl_consumer / ".github" / "workflows" / "backplane-conformance.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    tpl_setup_steps = [
+        s
+        for s in tpl_backplane["jobs"]["emit-reference-run"]["steps"]
+        if "setup-python" in str(s.get("uses", ""))
+    ]
+    assert str(tpl_setup_steps[0]["with"]["python-version"]) == "3.14"
+    assert "CI_PYTHON_VERSION=3.14" in (
+        tpl_consumer / ".github" / "workflows" / "ci-python-versions.env"
+    ).read_text(encoding="utf-8")
+    for _, target, _ in TRIP_PLANNER_PYTHON_315_SKIP_ENTRIES:
+        assert target in tpl_targets
+
+
 def test_retired_lms_promotion_stops_before_selecting_any_writer(tmp_path: Path) -> None:
     workflow = yaml.safe_load(SYNC_WORKFLOW_PATH.read_text(encoding="utf-8"))
     step = next(

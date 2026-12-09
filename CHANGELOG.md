@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.52.37](https://github.com/stranske/Workflows/compare/v1.52.36...v1.52.37) (2026-12-09)
+
+
+### Bug Fixes
+
+* **sync:** skip overwriting trip-planner Python pins on generated delivery ([#5850](https://github.com/stranske/Workflows/issues/5850)) ([08dda16](https://github.com/stranske/Workflows/commit/08dda16088d7ccb13e8f6be627efa8cb314d84d2))
+
+## [1.52.36](https://github.com/stranske/Workflows/compare/v1.52.35...v1.52.36) (2026-12-09)
+
+
+### Bug Fixes
+
+* **sync:** consumer lint-ruff N816/N806 on Deliverable-Render shipment paths ([#5820](https://github.com/stranske/Workflows/issues/5820)) ([85042b0](https://github.com/stranske/Workflows/commit/85042b0ebbcf6b7d9ab7f9c1987525f50ff05a74))
+
 ## [1.52.35](https://github.com/stranske/Workflows/compare/v1.52.34...v1.52.35) (2026-12-09)
 
 
