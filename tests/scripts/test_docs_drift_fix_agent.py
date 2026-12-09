@@ -1471,6 +1471,58 @@ def test_all_docs_scans_docs_tree_and_skips_archives(tmp_path: Path) -> None:
     assert not [doc for doc in docs if "archive" in doc or "evidence" in doc]
 
 
+def test_apply_issues_all_docs_scopes_verification_to_uncovered_batch_docs(monkeypatch) -> None:
+    finding = fix_agent.Finding(
+        source="deterministic",
+        kind="dangling_reference",
+        doc_path="docs/guides/GUIDE.md",
+        target="scripts/gone.py",
+        detail="missing",
+    )
+    plan = {
+        "repo": "stranske/example",
+        "scope": "all-docs",
+        "docs": [
+            "docs/guides/GUIDE.md",
+            "docs/other/UNRELATED.md",
+            "docs/another/EXTRA.md",
+        ],
+        "batches": [
+            {
+                "batch_id": "docs-drift-01",
+                "issue_title": "[Docs Drift] Repair docs-drift-01",
+                "issue_body": "Batch-scoped plan body.\n",
+                "findings": [fix_agent.asdict(finding)],
+            }
+        ],
+    }
+    calls: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+        def __init__(self, stdout: str) -> None:
+            self.stdout = stdout
+
+    def fake_run(args, **kwargs):  # noqa: ANN001
+        call = list(args)
+        calls.append(call)
+        if call[:3] == ["gh", "issue", "list"]:
+            return Result("[]")
+        return Result("https://github.com/stranske/example/issues/1\n")
+
+    monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
+
+    fix_agent.apply_issues(plan)
+
+    create_call = next(call for call in calls if call[:3] == ["gh", "issue", "create"])
+    body = create_call[create_call.index("--body") + 1]
+    assert "--docs docs/guides/GUIDE.md" in body
+    assert "docs/other/UNRELATED.md" not in body
+    assert "docs/another/EXTRA.md" not in body
+
+
 def test_require_history_keeps_removed_targets_and_drops_never_existing(tmp_path: Path) -> None:
     root = _history_repo(tmp_path)
     plan = fix_agent.build_plan(
