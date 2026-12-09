@@ -1,6 +1,7 @@
 """Consumer Ruff pep8-naming (N) regression gate for synced Workflows Python sources.
 
-Tracks stranske/Workflows#5814 (stranske/Doc-Lineage#240, run 48218525195 job 148015936311):
+Tracks stranske/Workflows#5814 (stranske/Doc-Lineage#240, run 48218525195 job 148015936311)
+and stranske/Counter_Risk#1309 (Gate run 48235574400, job 148071850084):
 consumer repos enable Ruff's ``N`` (pep8-naming) rule set, so synced Python files from
 ``.github/sync-manifest.yml`` must not define mixedCase global constants (N816) or
 non-lowercase local variables inside functions (N806).
@@ -30,6 +31,25 @@ DOC_LINEAGE_RUFF_NAMING_PATHS: tuple[str, ...] = (
     "scripts/sync_test_dependencies.py",
     "tools/llm_provider.py",
 )
+
+# Paths that failed `Python CI / lint-ruff` on stranske/Counter_Risk#1309
+# (Gate run 48235574400, job 148071850084) with Ruff N816 / N806 diagnostics,
+# including scripts/check_deliberate_break.py:23 `_subpsubpImpoOSEr_ERRORS`.
+COUNTER_RISK_RUFF_NAMING_PATHS: tuple[str, ...] = DOC_LINEAGE_RUFF_NAMING_PATHS
+
+COUNTER_RISK_RUFF_PYPROJECT = """\
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["counter_risk", "tools"]
+"""
 
 CONSUMER_RUFF_PYPROJECT = """\
 [tool.ruff]
@@ -119,6 +139,20 @@ def test_doc_lineage_reported_paths_pass_consumer_ruff_config(tmp_path: Path) ->
     workspace.mkdir()
     (workspace / "pyproject.toml").write_text(CONSUMER_RUFF_PYPROJECT, encoding="utf-8")
     for rel_path in DOC_LINEAGE_RUFF_NAMING_PATHS:
+        destination = workspace / rel_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text((REPO_ROOT / rel_path).read_text(encoding="utf-8"), encoding="utf-8")
+
+    result = _ruff_check([Path(".")], cwd=workspace)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_counter_risk_reported_paths_pass_consumer_ruff_config(tmp_path: Path) -> None:
+    """Verify the Counter_Risk#1309 paths pass that consumer's Ruff configuration."""
+    workspace = tmp_path / "counter-risk"
+    workspace.mkdir()
+    (workspace / "pyproject.toml").write_text(COUNTER_RISK_RUFF_PYPROJECT, encoding="utf-8")
+    for rel_path in COUNTER_RISK_RUFF_NAMING_PATHS:
         destination = workspace / rel_path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text((REPO_ROOT / rel_path).read_text(encoding="utf-8"), encoding="utf-8")
