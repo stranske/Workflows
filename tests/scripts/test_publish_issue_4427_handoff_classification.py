@@ -29,8 +29,8 @@ def test_publish_dry_run_links_existing_trip_planner_follow_up() -> None:
         rendered = publisher.publish("token", dry_run=True)
 
     follow_up.assert_called_once_with("token")
-    assert "trip-planner/issues/2133" in rendered
-    assert "sync-core/v1 handoff-classification/v1" in rendered
+    assert rendered.count("trip-planner/issues/2133") == 1
+    assert rendered.count("sync-core/v1 handoff-classification/v1") == 1
 
 
 def test_resolve_trip_planner_follow_up_returns_existing_issue() -> None:
@@ -43,7 +43,7 @@ def test_resolve_trip_planner_follow_up_returns_existing_issue() -> None:
         },
     ):
         url = publisher.resolve_trip_planner_follow_up("token")
-    assert url.endswith("/issues/2133")
+    assert url == "https://github.com/stranske/trip-planner/issues/2133"
 
 
 def test_resolve_trip_planner_follow_up_creates_when_missing() -> None:
@@ -61,4 +61,4 @@ def test_resolve_trip_planner_follow_up_creates_when_missing() -> None:
         url = publisher.resolve_trip_planner_follow_up("token")
 
     create_issue.assert_called_once()
-    assert url.endswith("/issues/2199")
+    assert url == "https://github.com/stranske/trip-planner/issues/2199"
