@@ -16,7 +16,8 @@ def test_probe_consumer_pr_uses_evaluator(monkeypatch: pytest.MonkeyPatch) -> No
     payload = json.loads((FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(probe, "fetch_consumer_pr_graphql", lambda _token: payload)
     ok, reasons = probe.probe_consumer_pr("token")
-    assert ok and not reasons
+    assert ok
+    assert reasons == []
 
 
 def test_probe_maint71_wires_run_and_log(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -28,7 +29,8 @@ def test_probe_maint71_wires_run_and_log(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     monkeypatch.setattr(probe, "_maint71_run_log", lambda _database_id, _token: log)
     ok, reasons = probe.probe_maint71("token")
-    assert ok and not reasons
+    assert ok
+    assert reasons == []
 
 
 def test_probe_handoff_timing_passes_when_handoff_first(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -42,7 +44,8 @@ def test_probe_handoff_timing_passes_when_handoff_first(monkeypatch: pytest.Monk
         ],
     )
     ok, reasons = probe.probe_handoff_timing("token")
-    assert ok and not reasons
+    assert ok
+    assert reasons == []
 
 
 def test_replay_stale_fixture_via_cli_graphql() -> None:
