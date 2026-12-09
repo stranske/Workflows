@@ -127,7 +127,7 @@ tasks:
   status: done
   started_at: '2026-12-09T08:09:53Z'
   finished_at: '2026-12-09T08:12:21Z'
-  commit: ''
+  commit: '054ea096a31a5aae46b017dfcf1559983ca3922f'
   notes:
   - 'Maint 71 proof run https://github.com/stranske/Workflows/actions/runs/48258294245
     (workflow_dispatch dev-tool, success 2026-12-09T08:09:53Z). Verified:
