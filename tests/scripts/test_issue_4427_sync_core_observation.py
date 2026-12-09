@@ -5,7 +5,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
 from scripts.consumer_sync import issue_4427_sync_core_observation as observation
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/issue_4427/handoff_comments.json"

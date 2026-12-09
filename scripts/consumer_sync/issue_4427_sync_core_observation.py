@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from scripts import api_client
+from scripts.consumer_sync import publish_issue_4427_handoff_classification as publisher
 from scripts.consumer_sync.classify_sync_core_handoff import (
     list_sync_core_handoff_rows,
 )
-from scripts.consumer_sync import publish_issue_4427_handoff_classification as publisher
 
 WORKFLOWS_REPO = "stranske/Workflows"
 WORKFLOWS_ISSUE = 4427
