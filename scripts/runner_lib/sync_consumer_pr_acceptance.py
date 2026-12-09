@@ -1,0 +1,154 @@
+"""Pure helpers for issue #5836 / Trend_Model_Project#6300 live sync acceptance checks."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime
+from typing import Any
+
+STALE_HEAD_PREFIX = "5865cf6757bd"
+INTEROP_SELF_CHECK_PATH = "scripts/interop_self_check.py"
+CONSUMER_PR_REF = "stranske/Trend_Model_Project#6300"
+BLOCKED_DISCUSSION_ID = "discussion_r4851080309"
+
+
+def _interop_threads(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [thread for thread in threads if thread.get("path") == INTEROP_SELF_CHECK_PATH]
+
+
+def interop_self_check_threads_satisfied(threads: list[dict[str, Any]]) -> bool:
+    """True when no interop_self_check thread exists or every such thread is resolved."""
+    matching = _interop_threads(threads)
+    if not matching:
+        return True
+    return all(bool(thread.get("isResolved")) for thread in matching)
+
+
+def head_ref_advanced(head_ref_oid: str, *, stale_prefix: str = STALE_HEAD_PREFIX) -> bool:
+    """True when headRefOid is present and no longer matches the known stale prefix."""
+    oid = (head_ref_oid or "").strip()
+    if not oid:
+        return False
+    return not oid.startswith(stale_prefix)
+
+
+def parse_graphql_pull_request(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return pullRequest object from a GitHub GraphQL API JSON body."""
+    pull_request = payload.get("data", {}).get("repository", {}).get("pullRequest")
+    if not isinstance(pull_request, dict):
+        raise ValueError("graphql payload missing data.repository.pullRequest")
+    return pull_request
+
+
+def evaluate_consumer_pr_graphql(
+    payload: dict[str, Any],
+    *,
+    stale_head_prefix: str = STALE_HEAD_PREFIX,
+    interop_path: str = INTEROP_SELF_CHECK_PATH,
+) -> tuple[bool, list[str]]:
+    """Check Trend_Model_Project#6300 head and interop_self_check review-thread acceptance."""
+    reasons: list[str] = []
+    pull_request = parse_graphql_pull_request(payload)
+    head = str(pull_request.get("headRefOid") or "")
+    threads_nodes = pull_request.get("reviewThreads", {}).get("nodes", [])
+    if not isinstance(threads_nodes, list):
+        raise ValueError("reviewThreads.nodes must be a list")
+    threads = [node for node in threads_nodes if isinstance(node, dict)]
+
+    if not head_ref_advanced(head, stale_prefix=stale_head_prefix):
+        reasons.append(
+            f"headRefOid {head or '<empty>'!r} still matches stale prefix {stale_head_prefix!r}",
+        )
+
+    interop_threads = [thread for thread in threads if thread.get("path") == interop_path]
+    if interop_threads and not all(thread.get("isResolved") for thread in interop_threads):
+        unresolved = [
+            f"{thread.get('path')!r} isResolved={thread.get('isResolved')!r}"
+            for thread in interop_threads
+            if not thread.get("isResolved")
+        ]
+        reasons.append(f"unresolved interop review thread(s): {', '.join(unresolved)}")
+
+    return (not reasons, reasons)
+
+
+def evaluate_maint71_merge_log(
+    log_text: str,
+    *,
+    consumer_ref: str = CONSUMER_PR_REF,
+    blocked_discussion: str = BLOCKED_DISCUSSION_ID,
+) -> tuple[bool, list[str]]:
+    """Check maint-71 log lines for consumer PR presence and absence of the blocked thread."""
+    reasons: list[str] = []
+    if consumer_ref not in log_text:
+        reasons.append(f"log missing consumer reference {consumer_ref!r}")
+    if blocked_discussion in log_text:
+        reasons.append(f"log still mentions blocked thread {blocked_discussion!r}")
+    return (not reasons, reasons)
+
+
+def _parse_utc(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError(f"timestamp must include timezone: {value!r}")
+    return parsed
+
+
+def handoff_predates_head_update(
+    handoff_created_at: str,
+    head_updated_at: str,
+) -> bool:
+    """True when the sync-core handoff comment was posted before the PR head moved."""
+    return _parse_utc(handoff_created_at) <= _parse_utc(head_updated_at)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    graphql_cmd = sub.add_parser("graphql", help="Evaluate GraphQL pullRequest JSON from stdin")
+    graphql_cmd.add_argument(
+        "--stale-head-prefix",
+        default=STALE_HEAD_PREFIX,
+        help="headRefOid prefix that indicates the consumer sync PR has not refreshed yet",
+    )
+
+    log_cmd = sub.add_parser("maint71-log", help="Evaluate maint-71 run log text from stdin")
+    log_cmd.add_argument("--consumer-ref", default=CONSUMER_PR_REF)
+    log_cmd.add_argument("--blocked-discussion", default=BLOCKED_DISCUSSION_ID)
+
+    handoff_cmd = sub.add_parser(
+        "handoff-timing",
+        help="Compare handoff comment time vs PR head update time (ISO-8601)",
+    )
+    handoff_cmd.add_argument("handoff_created_at")
+    handoff_cmd.add_argument("head_updated_at")
+
+    args = parser.parse_args(argv)
+    if args.command == "graphql":
+        payload = json.load(sys.stdin)
+        ok, reasons = evaluate_consumer_pr_graphql(
+            payload,
+            stale_head_prefix=args.stale_head_prefix,
+        )
+    elif args.command == "maint71-log":
+        log_text = sys.stdin.read()
+        ok, reasons = evaluate_maint71_merge_log(
+            log_text,
+            consumer_ref=args.consumer_ref,
+            blocked_discussion=args.blocked_discussion,
+        )
+    else:
+        ok = handoff_predates_head_update(args.handoff_created_at, args.head_updated_at)
+        reasons = [] if ok else ["handoff comment is after the PR head update"]
+
+    if reasons:
+        for reason in reasons:
+            print(reason, file=sys.stderr)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
