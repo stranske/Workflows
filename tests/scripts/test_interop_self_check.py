@@ -249,6 +249,81 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
     assert "timed out after 120s" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("manifest", [b"{", b"\xff"], ids=["invalid-json", "invalid-utf8"])
+def test_malformed_producer_manifest_still_writes_report_and_status(
+    tmp_path: Path, manifest: bytes
+) -> None:
+    fixture = FIX / "producer"
+    payload = json.loads((fixture / "producer.json").read_text(encoding="utf-8"))
+    payload["reference_run"]["command"] = [
+        PYTHON,
+        "-c",
+        "from pathlib import Path\n"
+        "from shutil import copytree\n"
+        "from sys import argv\n"
+        "output = Path(argv[2])\n"
+        "copytree(argv[1], output, dirs_exist_ok=True)\n"
+        "(output / 'manifest.json').write_bytes(bytes.fromhex(argv[3]))\n",
+        str(fixture / "payload"),
+        "{output}",
+        manifest.hex(),
+    ]
+    producer = tmp_path / "producer.json"
+    producer.write_text(json.dumps(payload), encoding="utf-8")
+    status_file = tmp_path / "status.txt"
+
+    args = ("--producer", str(producer), "--status-file", str(status_file))
+    result = _run(*args)
+
+    assert result.returncode == 0, result.stderr
+    assert "level 1 envelope: fail (cannot read manifest.json:" in result.stdout
+    assert "level 2 profiles: fail (cannot read manifest.json:" in result.stdout
+    assert "level: 0\nnext: L1 " in result.stdout
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {"level": "0", "next": "L1"}
+    status_file.unlink()
+
+    result = _run(*args, "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "0"
+    assert [level["status"] for level in report["levels"]] == ["pass", "fail", "fail"]
+    for level in report["levels"][1:]:
+        assert level["reason"].startswith("cannot read manifest.json:")
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {"level": "0", "next": "L1"}
+
+
+def test_unreadable_producer_manifest_still_writes_report_and_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    producer = FIX / "producer" / "producer.json"
+    runs = tmp_path / "runs"
+    manifest = runs / "run-1" / "manifest.json"
+    status_file = tmp_path / "status.txt"
+    load_json = isc._load_json
+
+    def deny_manifest_read(path: Path) -> object:
+        if path == manifest:
+            raise PermissionError("fixture manifest is unreadable")
+        return load_json(path)
+
+    monkeypatch.setattr(isc, "_load_json", deny_manifest_read)
+    args = ["--producer", str(producer), "--workdir", str(runs), "--status-file", str(status_file)]
+    result = isc.main(args)
+    output, errors = capsys.readouterr()
+    assert result == 0, errors
+    assert (
+        "level 1 envelope: fail (cannot read manifest.json: fixture manifest is unreadable)"
+        in output
+    )
+    assert (
+        "level 2 profiles: fail (cannot read manifest.json: fixture manifest is unreadable)"
+        in output
+    )
+    assert "level: 0\nnext: L1 " in output
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {"level": "0", "next": "L1"}
+
+
 def test_missing_producer_executable_is_reported_as_level_zero_failure(tmp_path: Path) -> None:
     producer = tmp_path / "producer.json"
     producer.write_text(
