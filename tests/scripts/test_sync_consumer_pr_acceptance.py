@@ -200,6 +200,20 @@ def test_handoff_jq_reads_created_at_or_createdAt() -> None:
     assert scpa.handoff_created_at_for_task_jq(comments) == "2026-12-09T10:00:00Z"
 
 
+def test_acceptance_checklist_documents_two_criteria() -> None:
+    assert len(scpa.ACCEPTANCE_CHECKLIST) == 2
+    assert scpa.ACCEPTANCE_CHECKLIST[0]["shell_command"].startswith("gh api graphql")
+    assert "maint-71-merge-sync-prs.yml" in scpa.ACCEPTANCE_CHECKLIST[1]["shell_command"]
+
+
+def test_format_graphql_task_snapshot_stale_fixture() -> None:
+    stale = json.loads((FIXTURES / "graphql_stale_unresolved.json").read_text(encoding="utf-8"))
+    text = scpa.format_graphql_task_snapshot(stale)
+    assert scpa.STALE_HEAD_PREFIX in text
+    assert "isResolved=False" in text
+    assert "acceptance_met: False" in text
+
+
 def test_task_checklist_documents_three_pr_tasks() -> None:
     assert len(scpa.TASK_CHECKLIST) == 3
     assert scpa.TASK_CHECKLIST[0]["shell_command"].startswith("gh api graphql")

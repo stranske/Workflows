@@ -154,6 +154,23 @@ def test_probe_consumer_pr_task_graphql_flags_rest_head_mismatch(
     assert details["rest_head_ref_oid"] != details["head_ref_oid"]
 
 
+def test_verify_acceptance_offline_cli() -> None:
+    assert probe.main(["--verify-acceptance", "--offline", "--fixtures-dir", str(FIXTURES)]) == 0
+
+
+def test_consumer_pr_task_snapshot_from_stale_graphql_file(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    stale = FIXTURES / "graphql_stale_unresolved.json"
+    exit_code = probe.main(
+        ["consumer-pr-task", "--graphql-file", str(stale), "--snapshot"],
+    )
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert scpa.STALE_HEAD_PREFIX in captured.out
+    assert "isResolved=False" in captured.out
+
+
 def test_verify_tasks_offline_cli() -> None:
     assert probe.main(["--verify-tasks", "--offline", "--fixtures-dir", str(FIXTURES)]) == 0
 

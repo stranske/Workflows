@@ -77,6 +77,38 @@ def parse_graphql_pull_request(payload: dict[str, Any]) -> dict[str, Any]:
     return pull_request
 
 
+def graphql_task_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
+    """Fields operators inspect from the task-1 ``gh api graphql`` response."""
+    facts = consumer_pr_acceptance_facts(payload)
+    return {
+        "headRefOid": facts["head_ref_oid"],
+        "interop_self_check_threads": facts["interop_self_check_threads"],
+        "acceptance_met": facts["acceptance_met"],
+    }
+
+
+def format_graphql_task_snapshot(payload: dict[str, Any]) -> str:
+    """Human-readable lines for keepalive comments and operator reconciliation."""
+    snapshot = graphql_task_snapshot(payload)
+    lines = [
+        f"headRefOid: {snapshot['headRefOid']}",
+        f"acceptance_met: {snapshot['acceptance_met']}",
+    ]
+    threads = snapshot.get("interop_self_check_threads") or []
+    if not threads:
+        lines.append(f"interop {INTEROP_SELF_CHECK_PATH}: (no review thread)")
+    else:
+        for thread in threads:
+            lines.append(
+                "interop {path}: isResolved={resolved} url={url}".format(
+                    path=thread.get("path"),
+                    resolved=thread.get("isResolved"),
+                    url=thread.get("comment_url"),
+                ),
+            )
+    return "\n".join(lines)
+
+
 def consumer_pr_acceptance_facts(
     payload: dict[str, Any],
     *,
@@ -174,6 +206,32 @@ def handoff_created_at_for_task_jq(comments: list[dict[str, Any]]) -> str | None
 
 
 # PR #5836 task list: exact operator commands (for reports and keepalive reconciliation).
+ACCEPTANCE_CHECKLIST: tuple[dict[str, str], ...] = (
+    {
+        "id": "ac_consumer_pr_graphql",
+        "title": (
+            "Trend_Model_Project#6300 GraphQL: interop thread resolved/absent and head advanced"
+        ),
+        "shell_command": (
+            'gh api graphql -f query=\'query { repository(owner:"stranske", '
+            'name:"Trend_Model_Project") { pullRequest(number:6300) { headRefOid '
+            "reviewThreads(first:20) { nodes { isResolved path "
+            "comments(first:1) { nodes { url } } } } } } }'"
+        ),
+    },
+    {
+        "id": "ac_maint71_log",
+        "title": "Latest maint-71 run succeeded and log omits blocked discussion",
+        "shell_command": (
+            "gh run list --repo stranske/Workflows --workflow maint-71-merge-sync-prs.yml "
+            "--limit 1 --json databaseId -q '.[0].databaseId' && "
+            "gh run view <id> --repo stranske/Workflows --log | "
+            "rg 'Trend_Model_Project#6300|discussion_r4851080309'"
+        ),
+    },
+)
+
+
 TASK_CHECKLIST: tuple[dict[str, str], ...] = (
     {
         "id": "consumer_pr_graphql",

@@ -354,6 +354,84 @@ def _tasks_for_verify(
     return filtered_entries, filtered_probes
 
 
+def verify_acceptance_live(token: str) -> tuple[bool, dict[str, Any]]:
+    """Run the two PR acceptance criteria (live GraphQL + latest maint-71 log)."""
+    graphql_ok, graphql_reasons, graphql_details = probe_consumer_pr_task_graphql(token)
+    maint_ok, maint_reasons, maint_details = probe_maint71(token)
+    criteria = [
+        {
+            **scpa.ACCEPTANCE_CHECKLIST[0],
+            "ok": graphql_ok,
+            "reasons": graphql_reasons,
+            "details": graphql_details,
+        },
+        {
+            **scpa.ACCEPTANCE_CHECKLIST[1],
+            "ok": maint_ok,
+            "reasons": maint_reasons,
+            "details": maint_details,
+        },
+    ]
+    all_ok = graphql_ok and maint_ok
+    return all_ok, {"mode": "live", "ok": all_ok, "criteria": criteria}
+
+
+def verify_acceptance_offline(fixtures_dir: Path) -> tuple[bool, dict[str, Any]]:
+    """Offline stand-in for the two PR acceptance criteria."""
+    stale = json.loads((fixtures_dir / "graphql_stale_unresolved.json").read_text(encoding="utf-8"))
+    resolved_path = fixtures_dir / "graphql_resolved_advanced_head.json"
+    resolved = json.loads(resolved_path.read_text(encoding="utf-8"))
+    log_text = (fixtures_dir / "maint71_log_good.txt").read_text(encoding="utf-8")
+    blocked_log_text = (fixtures_dir / "maint71_log_blocked_discussion.txt").read_text(
+        encoding="utf-8",
+    )
+
+    graphql_ok, graphql_reasons, graphql_details = probe_consumer_pr_task_graphql(
+        "offline",
+        graphql_payload=resolved,
+    )
+    stale_ok, stale_reasons, _ = probe_consumer_pr_task_graphql(
+        "offline",
+        graphql_payload=stale,
+    )
+    graphql_acceptance = graphql_ok and not stale_ok
+    graphql_reasons_out = list(graphql_reasons)
+    if stale_ok:
+        graphql_reasons_out.append(
+            "graphql_stale_unresolved.json should fail GraphQL acceptance",
+        )
+    graphql_details = {
+        **graphql_details,
+        "positive_fixture": "graphql_resolved_advanced_head.json",
+        "stale_fixture_rejected": not stale_ok,
+        "stale_probe_reasons": stale_reasons,
+    }
+
+    maint_ok, maint_reasons = scpa.evaluate_maint71_run("success", log_text)
+    blocked_fails = not scpa.evaluate_maint71_merge_log(blocked_log_text)[0]
+    maint_acceptance = maint_ok and blocked_fails
+
+    criteria = [
+        {
+            **scpa.ACCEPTANCE_CHECKLIST[0],
+            "ok": graphql_acceptance,
+            "reasons": graphql_reasons_out,
+            "details": graphql_details,
+        },
+        {
+            **scpa.ACCEPTANCE_CHECKLIST[1],
+            "ok": maint_acceptance,
+            "reasons": maint_reasons,
+            "details": {
+                "log_fixture": "maint71_log_good.txt",
+                "blocked_log_fixture_fails": blocked_fails,
+            },
+        },
+    ]
+    all_ok = graphql_acceptance and maint_acceptance
+    return all_ok, {"mode": "offline", "ok": all_ok, "criteria": criteria}
+
+
 def verify_tasks_live(
     token: str,
     *,
@@ -525,6 +603,16 @@ def main(argv: list[str] | None = None) -> int:
         help="run the three PR task checklist probes (live with token, or offline with --offline)",
     )
     parser.add_argument(
+        "--verify-acceptance",
+        action="store_true",
+        help="run the two PR acceptance criteria (live with token, or offline with --offline)",
+    )
+    parser.add_argument(
+        "--snapshot",
+        action="store_true",
+        help="with consumer-pr-task, print human-readable GraphQL fields (uses --graphql-file if set)",
+    )
+    parser.add_argument(
         "--offline",
         action="store_true",
         help="with --verify-tasks, use fixtures instead of live GitHub APIs",
@@ -546,6 +634,27 @@ def main(argv: list[str] | None = None) -> int:
         help="evaluate consumer-pr / consumer-pr-task from this GraphQL JSON file (no live API)",
     )
     args = parser.parse_args(argv)
+
+    if args.verify_acceptance:
+        if args.offline:
+            ok, report = verify_acceptance_offline(args.fixtures_dir)
+        else:
+            try:
+                token = _github_token()
+            except (OSError, subprocess.CalledProcessError) as exc:
+                print(f"GitHub authentication required: {exc}", file=sys.stderr)
+                return 2
+            ok, report = verify_acceptance_live(token)
+        if args.json:
+            print(json.dumps({"verify_acceptance": report}, indent=2))
+        else:
+            for criterion in report["criteria"]:
+                status = "PASS" if criterion["ok"] else "FAIL"
+                print(f"{criterion['id']}: {status}")
+                if criterion.get("reasons"):
+                    for reason in criterion["reasons"]:
+                        print(f"  - {reason}", file=sys.stderr)
+        return 0 if ok else 1
 
     if args.verify_tasks:
         if args.offline:
@@ -635,6 +744,11 @@ def main(argv: list[str] | None = None) -> int:
         results[name] = {"ok": ok, "reasons": reasons, "details": details}
         if not args.json:
             exit_code = max(exit_code, _run_probe(name, ok, reasons))
+            if args.snapshot and name == "consumer-pr-task":
+                payload = graphql_file_payload
+                if payload is None:
+                    payload = fetch_consumer_pr_graphql_task_query_via_gh(token)
+                print(scpa.format_graphql_task_snapshot(payload))
             if name == "handoff-timing" and details.get("handoff_created_at"):
                 print(
                     "handoff-timing: "
