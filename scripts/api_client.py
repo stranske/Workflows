@@ -294,6 +294,28 @@ def fetch_issue_comments(
     return data
 
 
+def create_issue_comment(
+    repo: str,
+    issue_number: int,
+    token: str,
+    body: str,
+    *,
+    retry_attempts: int | None = None,
+    retry_backoff: float | None = None,
+) -> dict[str, Any]:
+    url = f"{GITHUB_API}/repos/{repo}/issues/{issue_number}/comments"
+    data = _request_json(
+        "POST",
+        url,
+        token,
+        payload={"body": body},
+        **_retry_kwargs(retry_attempts, retry_backoff),
+    )
+    if not isinstance(data, dict):
+        raise RuntimeError("GitHub API did not return a JSON object for the issue comment.")
+    return data
+
+
 def create_issue(
     repo: str,
     token: str,
