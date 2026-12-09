@@ -30,7 +30,12 @@ _TypeValu_ERRORS = (TypeError, ValueError)
 _ValuAttr_ERRORS = (ValueError, AttributeError)
 _ValuRecu_ERRORS = (ValueError, RecursionError)
 _ValuType_ERRORS = (ValueError, TypeError)
-_BINASCII_UNICODE_VALUE_JSON_ERRORS = (binascii.Error, UnicodeDecodeError, ValueError, json.JSONDecodeError)
+_BINASCII_UNICODE_VALUE_JSON_ERRORS = (
+    binascii.Error,
+    UnicodeDecodeError,
+    ValueError,
+    json.JSONDecodeError,
+)
 
 
 MARKER_VERSION = "v1"

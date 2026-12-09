@@ -60,9 +60,19 @@ SYNCED_SCRIPTS_WITH_ERROR_TUPLES = [
 def test_synced_error_tuples_pass_consumer_naming_rules() -> None:
     """Regression for Workflows#5816: mixedCase ``*_ERRORS`` tuples failed N816/N806 in consumers."""
     result = subprocess.run(
-        [sys.executable, "-m", "ruff", "check", "--isolated", "--select", "N816,N806",
-         *[str(ROOT / p) for p in SYNCED_SCRIPTS_WITH_ERROR_TUPLES]],
-        capture_output=True, text=True, timeout=180,
+        [
+            sys.executable,
+            "-m",
+            "ruff",
+            "check",
+            "--isolated",
+            "--select",
+            "N816,N806",
+            *[str(ROOT / p) for p in SYNCED_SCRIPTS_WITH_ERROR_TUPLES],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
