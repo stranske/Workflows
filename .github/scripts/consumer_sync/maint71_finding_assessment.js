@@ -26,7 +26,10 @@ const ATTEMPT_RE = /<!-- maint71-finding-assessment-attempt:v1 ([\s\S]*?) -->/g;
 // evidence it can produce; each handed-off finding is then assessed once more.
 // 2: test extras installed, conflicting reverts fall back to the fix's parent
 // content (PAEM#2569 was handed off twice by harness 1, Dec 2026).
-const ASSESSMENT_HARNESS = 2;
+// 3: the prompt asks for a test that the fix commit alone makes pass (the
+// fix-point bracket); 2 of PAEM#2569's 3 assessments named a test whose current
+// version also needs later changes, which the bracket rightly rejects.
+const ASSESSMENT_HARNESS = 3;
 const DISPATCH_MARKER = 'maint90-maint71-dispatch:v1';
 const DISPATCH_RE = /<!-- maint90-maint71-dispatch:v1 ([\s\S]*?) -->/g;
 // Exit code every allowlisted runner uses for "tests ran and failed" (pytest,
@@ -202,6 +205,14 @@ function buildAssessmentPrompt(candidate, { baseRef, receiverPulls = [] } = {}) 
     'that passes with the fix and fails without it. The runner executes the command without a shell, so',
     'it must start with `python -m pytest`, `pytest`, `node --test` or `npm test --`, and use only paths,',
     'test ids and flags. It runs from the root of the repository you name.',
+    'The runner checks the test as a bracket. When reverting the fix conflicts with later commits, it sets',
+    'the files the fix changed to their content at the fix commit (the test must pass there) and at the',
+    "fix's parent (the test must fail there); the named test files stay at head on both sides, and so does",
+    'everything else. A test whose current version relies on later changes to those files is rejected.',
+    'Your sandbox is read-only, so check this by reading, not by running: compare each file the fix changed',
+    'at the fix commit with head (git diff <fix> HEAD -- <path>) and name a test whose assertions do not',
+    'depend on what changed after the fix. When several tests qualify, name the one that checks the finding',
+    'most directly.',
     'For Node test names, use a distinctive plain substring, e.g. --test-name-pattern=deferred.',
     'The command parser rejects quotes, spaces inside arguments and wildcards such as *.',
     '',
