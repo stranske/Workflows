@@ -643,7 +643,9 @@ def write_plan_outputs(plan: dict[str, Any], out_dir: Path) -> None:
         (out_dir / f"{batch_id}-pr-plan.md").write_text(batch["pr_plan"], encoding="utf-8")
 
 
-def apply_issues(plan: dict[str, Any], *, priority_label: str | None = None) -> list[dict[str, Any]]:
+def apply_issues(
+    plan: dict[str, Any], *, priority_label: str | None = None
+) -> list[dict[str, Any]]:
     created: list[dict[str, Any]] = []
     existing_by_marker: dict[str, tuple[str, str]] = {}
     legacy_markers = _legacy_markers_by_finding(plan)
