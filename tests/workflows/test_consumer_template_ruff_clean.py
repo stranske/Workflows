@@ -88,6 +88,14 @@ def test_synced_error_tuples_pass_consumer_naming_rules() -> None:
 
 def test_shipment_check_d_scripts_pass_counter_risk_ruff_config(tmp_path: Path) -> None:
     """Counter_Risk#1309: full consumer ``lint-ruff`` selection on the titled paths."""
+    docs_drift = (ROOT / "scripts/check_docs_drift.py").read_text(encoding="utf-8")
+    deliberate_break = (ROOT / "scripts/check_deliberate_break.py").read_text(encoding="utf-8")
+    assert "_OSERROR_SUBPROCESS_TIMEOUT_ERRORS" in docs_drift
+    assert "_OSERROR_UNICODE_INDEX_ERRORS" in deliberate_break
+    assert "_SUBPROCESS_IMPORT_OS_ERRORS" in deliberate_break
+    for broken in ("_OSErsubp_ERRORS", "_OSErUnicInde_ERRORS", "_subpsubpImpoOSEr_ERRORS"):
+        assert broken not in docs_drift + deliberate_break
+
     workspace = tmp_path / "counter-risk-check-d"
     workspace.mkdir()
     (workspace / "pyproject.toml").write_text(COUNTER_RISK_RUFF_PYPROJECT, encoding="utf-8")
