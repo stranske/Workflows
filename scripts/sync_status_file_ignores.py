@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
-_OSErUnicjson_ERRORS = (OSError, UnicodeDecodeError, json.JSONDecodeError)
+_OSERROR_UNICODE_JSON_ERRORS = (OSError, UnicodeDecodeError, json.JSONDecodeError)
 _BASE64_VALUE_ERRORS = (binascii.Error, ValueError)
 
 
@@ -219,7 +219,7 @@ def package_declares_vendored_node_modules(repo_root: Path) -> bool:
     package_path = Path(repo_root) / ".github/scripts/package.json"
     try:
         payload = json.loads(package_path.read_text(encoding="utf-8"))
-    except _OSErUnicjson_ERRORS:
+    except _OSERROR_UNICODE_JSON_ERRORS:
         return False
     return _package_payload_declares_vendored_node_modules(payload)
 

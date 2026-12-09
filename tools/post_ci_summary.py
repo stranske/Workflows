@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
-_TypeValu_ERRORS = (TypeError, ValueError)
+_TYPE_VALUE_ERRORS = (TypeError, ValueError)
 
 
 try:
@@ -697,14 +697,14 @@ def _format_jobs_table(rows: Sequence[JobRecord]) -> list[str]:
 def _format_percent(value: Any) -> str | None:
     try:
         return f"{float(value):.2f}%"
-    except _TypeValu_ERRORS:
+    except _TYPE_VALUE_ERRORS:
         return None
 
 
 def _format_delta_pp(value: Any, *, signed: bool = True) -> str | None:
     try:
         number = float(value)
-    except _TypeValu_ERRORS:
+    except _TYPE_VALUE_ERRORS:
         return None
     if not signed:
         return f"{abs(number):.2f} pp"

@@ -130,11 +130,12 @@ const buildGithubStub = ({
           }
           return { data: { workflow_runs: workflowRuns } };
         },
-        async listWorkflowRunsForRepo({ head_sha: headSha } = {}) {
-          const runs = headSha
-            ? workflowRuns.filter((run) => !run.head_sha || run.head_sha === headSha)
-            : workflowRuns;
-          return { data: { workflow_runs: runs, total_count: runs.length } };
+        async listWorkflowRunsForRepo(args = {}) {
+          let runs = workflowRuns;
+          if (args.head_sha) {
+            runs = runs.filter((run) => !run.head_sha || run.head_sha === args.head_sha);
+          }
+          return { data: { total_count: runs.length, workflow_runs: runs } };
         },
         async getWorkflowRun() {
           return { data: workflowRun || {} };
