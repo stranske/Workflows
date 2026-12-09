@@ -24,6 +24,7 @@ const {
   renderDeterministicGates,
   buildTaskAppendix,
 } = require('../keepalive_loop.js');
+const { parseScopeTasksAcceptanceSections } = require('../issue_scope_parser');
 
 test('task progress snapshot preserves actionable checklist identity across check changes', () => {
   const before = buildTaskProgressSnapshot(`
@@ -617,13 +618,16 @@ test('buildTaskAppendix prefers resolved linked-issue acceptance over vague PR t
   const plan = await acceptanceGatePlan({
     github, context: buildContext(pr.number), pr, state: {},
   });
+  const resolvedAcceptance = parseScopeTasksAcceptanceSections(plan.markdown).acceptance;
+  assert.ok(resolvedAcceptance, 'canonical linked-issue acceptance should resolve for registry issues');
   const appendix = buildTaskAppendix(
     { tasks: '- [x] fix', acceptance: '- [ ] vague only' },
     { total: 2, checked: 1, unchecked: 1 },
     {},
-    { resolvedAcceptance: `- [ ] gate with \`${plan.commands[0].command}\`` },
+    { resolvedAcceptance },
   );
   assert.match(appendix, /test_pair_cross_repo_producer_issue_5830/);
+  assert.match(appendix, /test_issue_5830_live_named_consumer_gate/);
   assert.doesNotMatch(appendix, /vague only/);
 });
 
