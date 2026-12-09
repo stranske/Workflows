@@ -38,14 +38,27 @@ def test_docs_drift_apply_lane_is_not_cancelled() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     concurrency = workflow["concurrency"]
 
-    assert "inputs.apply && 'apply' || 'plan'" in concurrency["group"]
-    assert concurrency["cancel-in-progress"] == (
-        "${{ !(github.event_name == 'workflow_dispatch' && inputs.apply) }}"
-    )
+    assert APPLY_TRIGGER in concurrency["group"] and "&& 'apply' || 'plan'" in concurrency["group"]
+    assert concurrency["cancel-in-progress"] == "${{ !(" + APPLY_TRIGGER + ") }}"
     steps = workflow["jobs"]["docs-drift-fix-agent"]["steps"]
-    apply_step = next(
-        step for step in steps if step["name"] == "Create repair issues (dispatch-only)"
-    )
-    assert "github.event_name == 'workflow_dispatch'" in apply_step["if"]
-    assert "inputs.apply" in apply_step["if"]
+    apply_step = next(step for step in steps if step["name"] == "Create repair issues")
+    assert APPLY_TRIGGER in apply_step["if"]
     assert "steps.plan.outputs.findings != '0'" in apply_step["if"]
+
+
+# Owner decision 2026-12-08: the weekly schedule applies in stranske/Workflows only. Consumer repos
+# get this file byte-identical (test above) and must stay report-only on schedule.
+APPLY_TRIGGER = (
+    "(github.event_name == 'workflow_dispatch' && inputs.apply) || "
+    "(github.event_name == 'schedule' && github.repository == 'stranske/Workflows')"
+)
+
+
+def test_scheduled_apply_is_limited_to_workflows_and_labels_a_priority() -> None:
+    source = WORKFLOW.read_text(encoding="utf-8")
+    steps = yaml.safe_load(source)["jobs"]["docs-drift-fix-agent"]["steps"]
+    apply_step = next(step for step in steps if step["name"] == "Create repair issues")
+    assert "github.repository == 'stranske/Workflows'" in apply_step["if"]
+    assert apply_step["if"].count("github.event_name == 'schedule'") == 1
+    assert '--priority-label "priority:normal"' in apply_step["run"]
+    assert 'gh label create "priority:normal"' in apply_step["run"]

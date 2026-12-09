@@ -643,7 +643,9 @@ def write_plan_outputs(plan: dict[str, Any], out_dir: Path) -> None:
         (out_dir / f"{batch_id}-pr-plan.md").write_text(batch["pr_plan"], encoding="utf-8")
 
 
-def apply_issues(plan: dict[str, Any]) -> list[dict[str, Any]]:
+def apply_issues(
+    plan: dict[str, Any], *, priority_label: str | None = None
+) -> list[dict[str, Any]]:
     created: list[dict[str, Any]] = []
     existing_by_marker: dict[str, tuple[str, str]] = {}
     legacy_markers = _legacy_markers_by_finding(plan)
@@ -774,6 +776,9 @@ def apply_issues(plan: dict[str, Any]) -> list[dict[str, Any]]:
                 f"{issue_body.rstrip()}\n\n{' '.join(issue_markers)}\n",
                 "--label",
                 "documentation",
+                # The opener orders work by priority:* labels; an issue filed without one is
+                # never selected, so a filed repair batch would sit untouched.
+                *(["--label", priority_label] if priority_label else []),
             ],
             capture_output=True,
             text=True,
@@ -1001,6 +1006,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--apply", action="store_true", help="create one GitHub issue per repair batch"
     )
+    parser.add_argument(
+        "--priority-label",
+        help="also label each created issue (e.g. priority:normal) so the opener can rank it",
+    )
     return parser.parse_args(argv)
 
 
@@ -1027,7 +1036,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if out_dir is not None:
             write_plan_outputs(plan, out_dir)
         if args.apply:
-            plan["created_issues"] = apply_issues(plan)
+            plan["created_issues"] = apply_issues(plan, priority_label=args.priority_label)
         if args.json:
             print(json.dumps(plan, indent=2))
         else:

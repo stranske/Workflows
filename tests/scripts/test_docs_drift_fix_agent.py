@@ -592,7 +592,10 @@ def test_cli_drift_fixture_exit_one_and_writes_outputs(tmp_path: Path, capsys) -
     assert (out_dir / "docs-drift-01-pr-plan.md").is_file()
 
 
-def test_cli_apply_creates_one_issue_per_batch(tmp_path: Path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("priority", [None, "priority:normal"])
+def test_cli_apply_creates_one_issue_per_batch(
+    tmp_path: Path, monkeypatch, capsys, priority: str | None
+) -> None:
     root = _repo(
         tmp_path / "repo",
         workflows=("a.yml", "b.yml"),
@@ -626,6 +629,7 @@ def test_cli_apply_creates_one_issue_per_batch(tmp_path: Path, monkeypatch, caps
             "--max-per-batch",
             "1",
             "--apply",
+            *(["--priority-label", priority] if priority else []),
         ]
     )
 
@@ -634,6 +638,10 @@ def test_cli_apply_creates_one_issue_per_batch(tmp_path: Path, monkeypatch, caps
     issue_calls = [call for call in calls if call[:3] == ["gh", "issue", "create"]]
     assert len(issue_calls) == 2
     assert all("<!-- docs-drift-finding:" in call[call.index("--body") + 1] for call in issue_calls)
+    expected_labels = ["documentation", *([priority] if priority else [])]
+    for call in issue_calls:
+        labels = [call[i + 1] for i, arg in enumerate(call) if arg == "--label"]
+        assert labels == expected_labels, labels
 
 
 def test_finding_marker_is_stable_across_mutable_batch_text() -> None:
@@ -718,10 +726,12 @@ def test_apply_issues_excludes_findings_already_covered_by_open_issue(monkeypatc
 
     monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
 
-    result = fix_agent.apply_issues(plan)
+    result = fix_agent.apply_issues(plan, priority_label="priority:normal")
 
     assert result[0]["disposition"] == "created"
     create_call = next(call for call in calls if call[:3] == ["gh", "issue", "create"])
+    labels = [create_call[i + 1] for i, arg in enumerate(create_call) if arg == "--label"]
+    assert labels == ["documentation", "priority:normal"], labels
     body = create_call[create_call.index("--body") + 1]
     assert "scripts/new.py" in body
     assert uncovered_marker in body
