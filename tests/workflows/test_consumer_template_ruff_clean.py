@@ -44,6 +44,39 @@ def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+SYNCED_SCRIPTS_WITH_ERROR_TUPLES = [
+    "scripts/check_deliberate_break.py",
+    "scripts/langchain/issue_pr_context.py",
+    "scripts/langchain/progress_reviewer.py",
+    "scripts/ledger_validate.py",
+    "scripts/runner_lib/core.py",
+    "scripts/sync_status_file_ignores.py",
+    "scripts/sync_test_dependencies.py",
+    "tools/llm_provider.py",
+    "templates/consumer-repo/scripts/check_deliberate_break.py",
+]
+
+
+def test_synced_error_tuples_pass_consumer_naming_rules() -> None:
+    """Regression for Workflows#5816: mixedCase ``*_ERRORS`` tuples failed N816/N806 in consumers."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ruff",
+            "check",
+            "--isolated",
+            "--select",
+            "N816,N806",
+            *[str(ROOT / p) for p in SYNCED_SCRIPTS_WITH_ERROR_TUPLES],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_selftest_job_installs_the_consumer_lint_prerequisite():
     import yaml
     from scripts.sync_tool_versions import parse_env_file
