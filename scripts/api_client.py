@@ -278,10 +278,13 @@ def fetch_issue_comments(
     issue_number: int,
     token: str,
     *,
+    per_page: int = 100,
     retry_attempts: int | None = None,
     retry_backoff: float | None = None,
 ) -> list[dict[str, Any]]:
-    url = f"{GITHUB_API}/repos/{repo}/issues/{issue_number}/comments?per_page=100"
+    if per_page < 1 or per_page > 100:
+        raise ValueError("per_page must be between 1 and 100")
+    url = f"{GITHUB_API}/repos/{repo}/issues/{issue_number}/comments?per_page={per_page}"
     data = _request_json(
         "GET",
         url,

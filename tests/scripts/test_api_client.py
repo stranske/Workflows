@@ -294,11 +294,19 @@ def test_fetch_issues_validates_shape_and_encodes_labels(
 def test_fetch_issue_comments_validates_shape_and_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = install_fake_requests(monkeypatch, FakeResponse(payload=[{"body": "hi"}]))
+    fake = install_fake_requests(
+        monkeypatch,
+        FakeResponse(payload=[{"body": "hi"}]),
+        FakeResponse(payload=[{"body": "p5"}]),
+    )
 
     assert api_client.fetch_issue_comments("owner/repo", 7, "tok") == [{"body": "hi"}]
     assert (
         fake.calls[0][1] == "https://api.github.com/repos/owner/repo/issues/7/comments?per_page=100"
+    )
+    assert api_client.fetch_issue_comments("owner/repo", 7, "tok", per_page=5) == [{"body": "p5"}]
+    assert (
+        fake.calls[1][1] == "https://api.github.com/repos/owner/repo/issues/7/comments?per_page=5"
     )
 
     install_fake_requests(monkeypatch, FakeResponse(payload={"not": "a list"}))
