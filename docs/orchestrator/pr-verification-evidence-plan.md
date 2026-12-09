@@ -61,7 +61,7 @@ The table below is derived from repository files only (workflows, scripts, contr
 | **Problem** | Post-merge verification can finish with verdict comments but leave no durable, machine-readable context bundle when context extraction or diff summarization fails. |
 | **Likely touched paths** | `.github/workflows/reusable-agents-verifier.yml`, `.github/scripts/agents_verifier_context.js`, `scripts/langchain/pr_verifier.py`, `scripts/langchain/verifier_config.py`, `.github/sync-manifest.yml`, `templates/consumer-repo/.github/workflows/agents-verifier.yml`, `docs/LABELS.md` |
 | **Acceptance criteria** | 1) Every non-skipped verifier run uploads a minimum artifact set: context summary, diff summary (or explicit empty marker with reason), and `evaluation.json` when LLM modes run. 2) Missing required artifacts downgrade the posted verdict to CONCERNS with a stable reason code. 3) Unit/workflow tests assert artifact presence rules without live LLM calls. 4) Consumer template and sync manifest updated if new artifact paths are added. |
-| **Validation command** | `pytest tests/workflows/test_verifier_terminal_disposition.py tests/scripts/test_pr_verifier_structured_output.py tests/scripts/pr_verifier/test_verifier_config.py -q` |
+| **Validation command** | `pytest tests/workflows/test_verifier_terminal_disposition.py tests/scripts/pr_verifier/test_pr_verifier_structured_output.py tests/scripts/pr_verifier/test_verifier_config.py -q` |
 | **Non-goals** | Changing compare-mode prompts or model slots; re-enabling automatic follow-up issue creation; modifying Gate detect routing. |
 
 ### Slice 2 — Gate detect and summary evidence backfill
