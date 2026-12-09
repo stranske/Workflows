@@ -182,6 +182,10 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+# Mutant names must be lowercase-first after the leading underscore: Ruff's
+# is_mixed_case (N816) only flags a name whose first letter after one leading
+# underscore is lowercase, so CapWords-style mutants such as _TypeValu_ERRORS
+# or _OSErjson_ERRORS pass Ruff and would make this guard fail on itself.
 @pytest.mark.parametrize(
     ("rel_path", "fixed_name", "broken_name", "expected_code"),
     [
@@ -200,19 +204,19 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
         (
             "scripts/check_docs_drift.py",
             "_OSERROR_SUBPROCESS_TIMEOUT_ERRORS",
-            "_OSErsubp_ERRORS",
+            "_osErsubp_ERRORS",
             "N816",
         ),
         (
             "scripts/check_deliberate_break.py",
             "_OSERROR_UNICODE_INDEX_ERRORS",
-            "_OSErUnicInde_ERRORS",
+            "_osErUnicInde_ERRORS",
             "N816",
         ),
         (
             "templates/consumer-repo/scripts/check_deliberate_break.py",
             "_OSERROR_UNICODE_INDEX_ERRORS",
-            "_OSErUnicInde_ERRORS",
+            "_osErUnicInde_ERRORS",
             "N816",
         ),
         (
@@ -266,37 +270,37 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
         (
             "scripts/ledger_validate.py",
             "_OSERROR_JSON_ERRORS",
-            "_OSErjson_ERRORS",
+            "_osErjson_ERRORS",
             "N816",
         ),
         (
             "scripts/sync_status_file_ignores.py",
             "_OSERROR_UNICODE_JSON_ERRORS",
-            "_OSErUnicjson_ERRORS",
+            "_osErUnicjson_ERRORS",
             "N816",
         ),
         (
             "scripts/sync_test_dependencies.py",
             "_OSERROR_TOML_ERRORS",
-            "_OSErtoml_ERRORS",
+            "_osErtoml_ERRORS",
             "N816",
         ),
         (
             "scripts/runner_lib/core.py",
             "_KEY_TYPE_ERRORS",
-            "_KeyEType_ERRORS",
+            "_keyEType_ERRORS",
             "N816",
         ),
         (
             "scripts/langchain/trace_utils.py",
             "_TYPE_VALUE_ERRORS",
-            "_TypeValu_ERRORS",
+            "_typeValu_ERRORS",
             "N816",
         ),
         (
             "tools/llm_provider.py",
             "_TYPE_VALUE_ERRORS",
-            "_TypeValu_ERRORS",
+            "_typeValu_ERRORS",
             "N816",
         ),
     ],
