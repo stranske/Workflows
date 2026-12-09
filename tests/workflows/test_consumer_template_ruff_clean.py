@@ -164,6 +164,18 @@ def test_issue_5811_fix_source_passes_consumer_ruff(tmp_path: Path) -> None:
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
 
 
+def test_issue_5811_fix_commit_is_ancestor_of_origin_main() -> None:
+    """Consumer lint-ruff passes once sync ships from Workflows at or after #5819."""
+    is_ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", _ISSUE_5811_FIX_SOURCE_COMMIT, "origin/main"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert is_ancestor.returncode == 0, (is_ancestor.stderr, _ISSUE_5811_FIX_SOURCE_COMMIT)
+
+
 def test_origin_main_shipment_passes_consumer_ruff(tmp_path: Path) -> None:
     """Main carries the #5819 naming fix; open sync PRs fail until Maint 68 re-ships."""
     main_sha = subprocess.run(
