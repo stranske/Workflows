@@ -30,7 +30,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-_jsonVali_ERRORS = (json.JSONDecodeError, ValidationError)
+_JSON_OR_VALIDATION_ERRORS = (json.JSONDecodeError, ValidationError)
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +323,7 @@ def parse_llm_response(content: str) -> ProgressReviewResult | None:
         data["trajectory"] = traj
 
         return ProgressReviewResult(**data)
-    except _jsonVali_ERRORS:
+    except _JSON_OR_VALIDATION_ERRORS:
         return None
 
 

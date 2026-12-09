@@ -22,7 +22,7 @@ _OSErUnic_ERRORS = (OSError, UnicodeDecodeError)
 _OSErUnic_ERRORS_2 = (OSError, UnicodeError)
 _OSErtoml_ERRORS = (OSError, tomllib.TOMLDecodeError)
 _SyntUnic_ERRORS = (SyntaxError, UnicodeDecodeError)
-_confOSErUnic_ERRORS = (configparser.Error, OSError, UnicodeDecodeError)
+_CONFIG_OS_UNICODE_ERRORS = (configparser.Error, OSError, UnicodeDecodeError)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -308,7 +308,7 @@ def _tests_dir_on_ini_pythonpath(config_file: Path, section_names: tuple[str, ..
     config = configparser.ConfigParser(interpolation=None)
     try:
         read_files = config.read(config_file, encoding="utf-8")
-    except _confOSErUnic_ERRORS:
+    except _CONFIG_OS_UNICODE_ERRORS:
         return False
     if not read_files:
         return False
@@ -486,7 +486,7 @@ def _locked_nonpackage_dependencies() -> tuple[set[str], dict[str, list[str]]]:
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.version import InvalidVersion, Version
 
-    _InvaInvaValu_ERRORS = (InvalidRequirement, InvalidVersion, ValueError)
+    _invalid_requirement_version_value_errors = (InvalidRequirement, InvalidVersion, ValueError)
 
     try:
         lines = lock.read_text(encoding="utf-8").splitlines()
@@ -511,7 +511,7 @@ def _locked_nonpackage_dependencies() -> tuple[set[str], dict[str, list[str]]]:
             ):
                 raise ValueError("expected one unconditional exact pin")
             Version(specs[0].version)
-        except _InvaInvaValu_ERRORS as exc:
+        except _invalid_requirement_version_value_errors as exc:
             raise LockDeclarationError(
                 f"{lock}:{number}: unsupported declaration; expected name==version "
                 "without includes, URLs, options, extras or markers"
