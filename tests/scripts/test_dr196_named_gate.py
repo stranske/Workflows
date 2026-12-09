@@ -109,9 +109,7 @@ def test_live_gate_matches_pinned_fixtures_until_resync() -> None:
         log_text = _GREEN_LOG.read_text(encoding="utf-8")
         assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(log_text)
         return
-    assert (
-        gate.source_sha == dr196_named_gate.STALE_DR196_SOURCE_SHA or not gate.source_is_post_fix
-    )
+    assert gate.source_sha == dr196_named_gate.STALE_DR196_SOURCE_SHA or not gate.source_is_post_fix
     if gate.conclusion == "failure" and gate.sync_core_reports_finding:
         red = json.loads(_RED_ANNOTATIONS.read_text(encoding="utf-8"))
         pseudo = dr196_named_gate.annotations_to_github_log(red)
@@ -122,8 +120,9 @@ def test_live_gate_matches_pinned_fixtures_until_resync() -> None:
         pseudo = dr196_named_gate.annotations_to_github_log(green)
         assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo)
     else:
-        assert gate.sync_core_reports_finding == dr196_named_gate.sync_core_should_report_dr196_finding(
-            gate
+        assert (
+            gate.sync_core_reports_finding
+            == dr196_named_gate.sync_core_should_report_dr196_finding(gate)
         )
 
 
@@ -137,9 +136,7 @@ def test_live_dr196_named_gate_reports_pending_until_resync() -> None:
         assert not dr196_named_gate.sync_core_should_report_dr196_finding(gate)
         assert gate.source_is_post_fix
         return
-    assert (
-        gate.source_sha == dr196_named_gate.STALE_DR196_SOURCE_SHA or not gate.source_is_post_fix
-    )
+    assert gate.source_sha == dr196_named_gate.STALE_DR196_SOURCE_SHA or not gate.source_is_post_fix
     if gate.conclusion == "failure":
         assert gate.sync_core_reports_finding
         assert dr196_named_gate.sync_core_should_report_dr196_finding(gate)
