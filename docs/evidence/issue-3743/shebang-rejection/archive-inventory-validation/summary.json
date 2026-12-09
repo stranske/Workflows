@@ -3,12 +3,12 @@
   "interpreter": "/opt/hostedtoolcache/Python/3.14.10/x64/bin/python",
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "73c21d5679eb0456315f4d4dcd57a5fdef0ea447d05f5aa460a62e37a5c52cd7",
-      "bytes": 46531
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -29,10 +29,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "f47bf34e8ae4f640ce9aacabaf339aa87e90a5ba97bdad928e6eee842d4e616a",
-    "bytes": 20191,
+    "sha256": "5c33d159fe0b8f541d4d25d0296cb7c844c18e39078953f8713c0aa54c1f7a3d",
+    "bytes": 20308,
     "verified_manifest_members": 19,
-    "manifest_sha256": "ad1c2eedb95ec422ec7d865b2f3c8d6fac0df2364836d5384d80ccf3f82a9348"
+    "manifest_sha256": "df392f9a9e854289f228cc08002da8edc1f923396cd7f9b7fa4e6cb5acc694f6"
   },
   "measured_file_counts": {
     "workflows_directory_yml": 130,

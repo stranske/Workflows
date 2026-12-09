@@ -30,7 +30,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 _TypeValu_ERRORS = (TypeError, ValueError)
-_jsonValu_ERRORS = (json.JSONDecodeError, ValueError)
+_JSON_VALUE_ERRORS = (json.JSONDecodeError, ValueError)
 
 
 logger = logging.getLogger(__name__)
@@ -581,7 +581,7 @@ Be conservative - if unsure, don't mark as completed."""
                 confidence_adjusted=adjusted_confidence != raw_confidence,
                 quality_warnings=warnings if warnings else None,
             )
-        except _jsonValu_ERRORS as e:
+        except _JSON_VALUE_ERRORS as e:
             logger.warning(f"Failed to parse LLM response: {e}")
             # Return empty analysis on parse failure
             return CompletionAnalysis(

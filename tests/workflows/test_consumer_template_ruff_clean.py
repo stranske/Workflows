@@ -2,8 +2,8 @@
 
 Consumer repos select the pep8-naming rules (`N`) in their own pyproject.toml; Workflows' own ruff
 selection has no `N`, so a template file that Workflows lints green can turn `lint-ruff` red on
-`main` in every consumer after a sync (2026-10-16: scripts/langchain/pr_verifier.py N806 in seven
-repos). This test runs the consumer selection, isolated from any local config, on that file.
+`main` in consumers after a sync. These tests run the relevant consumer rules on the delivery
+sources, isolated from the Workflows configuration.
 """
 
 from __future__ import annotations
@@ -18,8 +18,9 @@ TEMPLATE = ROOT / "scripts" / "langchain" / "pr_verifier.py"
 CONSUMER_SELECT = "E,F,I,N,W,UP,B,C4,SIM"
 
 
-def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
-    assert TEMPLATE.is_file(), TEMPLATE
+def _assert_ruff_clean(paths: tuple[Path, ...], rules: str) -> None:
+    for path in paths:
+        assert path.is_file(), path
     result = subprocess.run(
         [
             sys.executable,
@@ -28,20 +29,40 @@ def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
             "check",
             "--isolated",
             "--select",
-            CONSUMER_SELECT,
+            rules,
             "--ignore",
             "E501",
             "--line-length",
             "100",
             "--target-version",
             "py312",
-            str(TEMPLATE),
+            *(str(path) for path in paths),
         ],
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
+    _assert_ruff_clean((TEMPLATE,), CONSUMER_SELECT)
+
+
+def test_synced_exception_tuples_pass_consumer_naming_rules() -> None:
+    # Sources behind the N806/N816 diagnostics on stranske/Template#1144.
+    paths = (
+        "scripts/check_deliberate_break.py",
+        "scripts/langchain/issue_pr_context.py",
+        "scripts/langchain/progress_reviewer.py",
+        "scripts/ledger_validate.py",
+        "scripts/runner_lib/core.py",
+        "scripts/sync_status_file_ignores.py",
+        "scripts/sync_test_dependencies.py",
+        "tools/llm_provider.py",
+        "templates/consumer-repo/scripts/check_deliberate_break.py",
+    )
+    _assert_ruff_clean(tuple(ROOT / path for path in paths), "N806,N816")
 
 
 def test_selftest_job_installs_the_consumer_lint_prerequisite():
