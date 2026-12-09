@@ -10,7 +10,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Literal
 
-_TypeValu_ERRORS = (TypeError, ValueError)
+_TYPE_VALUE_ERRORS = (TypeError, ValueError)
 
 
 LOGGER = logging.getLogger(__name__)
@@ -129,7 +129,7 @@ def extract_trace_info(response: Any) -> TraceInfo:
 def _invoke_config_support(invoke: Any) -> ConfigSupport:
     try:
         signature = inspect.signature(invoke)
-    except _TypeValu_ERRORS:
+    except _TYPE_VALUE_ERRORS:
         return "unknown"
 
     accepts_variadic_kwargs = False

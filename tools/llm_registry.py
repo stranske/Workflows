@@ -14,9 +14,9 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-_AttrOSErUnicValu_ERRORS = (AttributeError, OSError, UnicodeError, ValueError)
-_OSErUnicjson_ERRORS = (OSError, UnicodeDecodeError, json.JSONDecodeError)
-_TypeValu_ERRORS = (TypeError, ValueError)
+_ATTRIBUTE_OSERROR_UNICODE_VALUE_ERRORS = (AttributeError, OSError, UnicodeError, ValueError)
+_OSERROR_UNICODE_JSON_ERRORS = (OSError, UnicodeDecodeError, json.JSONDecodeError)
+_TYPE_VALUE_ERRORS = (TypeError, ValueError)
 
 
 logger = logging.getLogger(__name__)
@@ -116,7 +116,7 @@ def native_capacity_facts_for(provider: str, model: str) -> NativeCapacityFacts:
             object_pairs_hook=unique_object,
             parse_constant=reject_constant,
         )
-    except _AttrOSErUnicValu_ERRORS as exc:
+    except _ATTRIBUTE_OSERROR_UNICODE_VALUE_ERRORS as exc:
         raise ValueError("native capacity registry unreadable or malformed") from exc
     if not isinstance(payload, dict) or payload.get("schema_version") != "2.0.0":
         raise ValueError("unsupported native capacity registry schema")
@@ -197,7 +197,7 @@ def native_capacity_facts_for(provider: str, model: str) -> NativeCapacityFacts:
     try:
         if type(as_of) is not str or date.fromisoformat(as_of).isoformat() != as_of:
             raise ValueError("invalid date")
-    except _TypeValu_ERRORS as exc:
+    except _TYPE_VALUE_ERRORS as exc:
         raise ValueError("native capacity provenance date invalid") from exc
     if provider == "openai":
         sources = [f"https://developers.openai.com/api/docs/models/{model}"]
@@ -270,7 +270,7 @@ def _load_object(path: Path | None, *, label: str) -> dict[str, object] | None:
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except _OSErUnicjson_ERRORS:
+    except _OSERROR_UNICODE_JSON_ERRORS:
         logger.warning("Could not read %s %s", label, path)
         return None
     if not isinstance(payload, dict):
