@@ -16,7 +16,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from scripts.align_workflows_issue_acceptance import aligned_body, replace_markdown_section
 from scripts.check_deliberate_break import VERDICT_PASS, parse_deliberate_break_spec, verify_spec
+from scripts.issue_acceptance import workflows_5830
 from scripts.runner_lib.acceptance_gate import (
     Command,
     extract_commands,
@@ -27,40 +29,19 @@ from scripts.runner_lib.acceptance_gate import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Paste-aligned acceptance section for the orchestrator PR body (keepalive reads live body).
-ISSUE_5830_ACCEPTANCE_CRITERIA = """
-## Acceptance Criteria
+ISSUE_5830_ACCEPTANCE_CRITERIA = workflows_5830.ISSUE_5830_ACCEPTANCE_CRITERIA
+LOCAL_GATE = workflows_5830.LOCAL_GATE
+DELIBERATE_BREAK_GATE = workflows_5830.DELIBERATE_BREAK_GATE
+IN_REPO_DELIBERATE_BREAK_GATE = workflows_5830.IN_REPO_DELIBERATE_BREAK_GATE
+NAMED_TEST_ID = workflows_5830.NAMED_TEST_ID
+BREAK_FILE = workflows_5830.BREAK_FILE
 
-- [ ] Named gate: the check `Dependency resolution failure in cross-repo-full-product on sync PR st` passes on the regenerated sync PR stranske/trip-planner#2131 (verify with `gh run view <run-id>` on the Evidence run) and `pytest tests/scripts/test_pair_cross_repo_producer_issue_5830.py tests/scripts/test_pair_cross_repo_producer.py -m "not slow"` passes locally.
-- [ ] Deliberate-break → revert: `pytest tests/scripts/test_issue_5830_acceptance_gates.py::test_issue_5830_deliberate_break_gate_passes_on_branch` confirms the named regression fails on pre-fix base; `pytest tests/scripts/test_pair_cross_repo_producer.py::test_deliberate_break_issue_5830_named_test_fails_without_lock_persist` reintroduces unpersisted lock repair (manual revert: restore lock persistence in `scripts/pair_cross_repo_producer.py`).
-- [ ] Live: the next sync-core round classifies stranske/trip-planner#2131 without this finding.
-
-<!-- deliberate-break: test=tests/scripts/test_pair_cross_repo_producer_issue_5830.py::test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve test-file=tests/scripts/test_pair_cross_repo_producer_issue_5830.py break-file=scripts/pair_cross_repo_producer.py -->
-"""
-
-LOCAL_GATE = (
-    "pytest tests/scripts/test_pair_cross_repo_producer_issue_5830.py "
-    'tests/scripts/test_pair_cross_repo_producer.py -m "not slow"'
-)
-DELIBERATE_BREAK_GATE = (
-    "pytest tests/scripts/test_issue_5830_acceptance_gates.py::"
-    "test_issue_5830_deliberate_break_gate_passes_on_branch"
-)
-IN_REPO_DELIBERATE_BREAK_GATE = (
-    "pytest tests/scripts/test_pair_cross_repo_producer.py::"
-    "test_deliberate_break_issue_5830_named_test_fails_without_lock_persist"
-)
 # PR task appendix often omits pytest backticks; keepalive reads the linked issue instead.
 PR_BODY_ACCEPTANCE_WITHOUT_PYTEST = """
 ### Acceptance Criteria
 - [ ] Named gate: the check `Dependency resolution failure in cross-repo-full-product on sync PR st` passes on the regenerated sync PR stranske/trip-planner#2131 (verify with `gh run view <run-id>` on the Evidence run) and the repository's test command passes locally.
 - [ ] Deliberate-break → revert: re-introduce the reported behaviour → confirm the named test FAILS → revert.
 """
-NAMED_TEST_ID = (
-    "tests/scripts/test_pair_cross_repo_producer_issue_5830.py::"
-    "test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve"
-)
-BREAK_FILE = "scripts/pair_cross_repo_producer.py"
 
 
 def test_issue_5830_acceptance_exposes_pytest_gate() -> None:
@@ -134,6 +115,30 @@ def test_issue_5830_deliberate_break_gate_passes_on_branch(tmp_path: Path) -> No
     result = verify_spec(spec, base="HEAD~1", head="HEAD", cwd=repo)
     assert result["verdict"] == VERDICT_PASS
     assert result.get("reason") == "head-passed-base-failed"
+
+
+def test_issue_5830_align_acceptance_exposes_pytest_gates() -> None:
+    body = "## Why\nx\n\n## Acceptance Criteria\n\n- [ ] vague gate only\n"
+    aligned = aligned_body(5830, body)
+    assert aligned is not None
+    assert extract_commands(aligned) == [
+        Command(0, LOCAL_GATE),
+        Command(1, DELIBERATE_BREAK_GATE),
+        Command(1, IN_REPO_DELIBERATE_BREAK_GATE),
+    ]
+
+
+def test_replace_markdown_section_preserves_siblings() -> None:
+    body = "## Tasks\n\n- [ ] one\n\n## Acceptance Criteria\n\nold\n\n## Notes\n\ntail\n"
+    replaced = replace_markdown_section(
+        body, "## Acceptance Criteria", "## Acceptance Criteria\n\nnew"
+    )
+    assert (
+        "## Tasks" in replaced
+        and "## Notes" in replaced
+        and "new" in replaced
+        and "old" not in replaced
+    )
 
 
 def test_issue_5830_deliberate_break_pre_fix_base_fails(tmp_path: Path) -> None:

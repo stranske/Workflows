@@ -333,6 +333,21 @@ def test_create_issue_builds_payload_and_validates_shape(
         api_client.create_issue("owner/repo", "tok", "Title", None, None)
 
 
+def test_update_issue_body_patches_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = install_fake_requests(
+        monkeypatch,
+        FakeResponse(payload={"number": 4, "body": "aligned"}),
+    )
+
+    assert api_client.update_issue_body("owner/repo", 4, "tok", "aligned") == {
+        "number": 4,
+        "body": "aligned",
+    }
+    assert fake.calls[0][0] == "PATCH"
+    assert fake.calls[0][1] == "https://api.github.com/repos/owner/repo/issues/4"
+    assert fake.calls[0][2]["json"] == {"body": "aligned"}
+
+
 def test_fetch_oauth_scopes_handles_headers_and_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
