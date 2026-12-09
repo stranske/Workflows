@@ -249,6 +249,36 @@ def test_producer_command_runs_twice_without_shell_and_times_out_at_120_seconds(
     assert "timed out after 120s" in capsys.readouterr().out
 
 
+def test_malformed_producer_manifest_still_writes_report_and_status(tmp_path: Path) -> None:
+    fixture = FIX / "producer"
+    payload = json.loads((fixture / "producer.json").read_text(encoding="utf-8"))
+    payload["reference_run"]["command"] = [
+        PYTHON,
+        "-c",
+        "from pathlib import Path\n"
+        "from shutil import copytree\n"
+        "from sys import argv\n"
+        "output = Path(argv[2])\n"
+        "copytree(argv[1], output, dirs_exist_ok=True)\n"
+        "(output / 'manifest.json').write_text('{', encoding='utf-8')\n",
+        str(fixture / "payload"),
+        "{output}",
+    ]
+    producer = tmp_path / "producer.json"
+    producer.write_text(json.dumps(payload), encoding="utf-8")
+    status_file = tmp_path / "status.txt"
+
+    result = _run("--producer", str(producer), "--status-file", str(status_file), "--json")
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "0"
+    assert [level["status"] for level in report["levels"]] == ["pass", "fail", "fail"]
+    for level in report["levels"][1:]:
+        assert level["reason"].startswith("cannot read manifest.json:")
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {"level": "0", "next": "L1"}
+
+
 def test_missing_producer_executable_is_reported_as_level_zero_failure(tmp_path: Path) -> None:
     producer = tmp_path / "producer.json"
     producer.write_text(

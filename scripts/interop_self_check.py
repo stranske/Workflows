@@ -244,7 +244,10 @@ def _check_level2(
     manifest_path = run_dir / "manifest.json"
     if not manifest_path.is_file():
         return LevelResult(2, name, "fail", "missing manifest.json for tracked_variables")
-    manifest = _load_json(manifest_path)
+    try:
+        manifest = _load_json(manifest_path)
+    except (OSError, json.JSONDecodeError) as exc:
+        return LevelResult(2, name, "fail", f"cannot read manifest.json: {exc}")
     if not isinstance(manifest, dict):
         return LevelResult(2, name, "fail", "manifest.json must be an object")
     artifacts = manifest.get("artifacts")
