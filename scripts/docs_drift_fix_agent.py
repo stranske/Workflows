@@ -864,7 +864,12 @@ def apply_issues(
                 batch_id=str(batch["batch_id"]),
                 findings=uncovered_findings,
             )
-            docs = plan.get("docs") or sorted({finding.doc_path for finding in uncovered_findings})
+            if plan.get("scope") == "all-docs":
+                docs = sorted({finding.doc_path for finding in uncovered_findings})
+            else:
+                docs = plan.get("docs") or sorted(
+                    {finding.doc_path for finding in uncovered_findings}
+                )
             issue_body = build_issue_body(
                 issue_batch,
                 repo=plan["repo"],

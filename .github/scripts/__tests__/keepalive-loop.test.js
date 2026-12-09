@@ -191,11 +191,47 @@ const prBodyFixture = fs.readFileSync(path.join(fixturesDir, 'pr-body.md'), 'utf
 
 const { buildGithubStub, buildContext, buildCore } = require('./fixtures/keepalive-loop-test-context.js');
 
-// Unit tests must not consult live Orchestrator route-weights exports: capacity
-// holds there can shed every verifier and flip verification routing to defer.
-if (!process.env.ROUTE_WEIGHTS_URL) {
+/** Keep verification routing offline: live route-weights exports can shed codex and defer tests. */
+let routeWeightsTestIsolation = null;
+
+test.beforeEach(() => {
+  routeWeightsTestIsolation = {
+    fetch: global.fetch,
+    HAS_CODEX_AUTH: process.env.HAS_CODEX_AUTH,
+    HAS_CLAUDE_OAUTH: process.env.HAS_CLAUDE_OAUTH,
+    ROUTE_WEIGHTS_URL: process.env.ROUTE_WEIGHTS_URL,
+  };
+  const baseFetch = routeWeightsTestIsolation.fetch;
+  global.fetch = async (...args) => {
+    const target = args[0];
+    const url = String(
+      (typeof target === 'string' ? target : target?.url) || '',
+    );
+    if (url.includes('route-weights') || url.includes('Orchestrator/exports/route-weights')) {
+      throw new Error('route weights fetch isolated for keepalive-loop regression');
+    }
+    return baseFetch(...args);
+  };
+  process.env.HAS_CODEX_AUTH = 'true';
+  process.env.HAS_CLAUDE_OAUTH = 'true';
   process.env.ROUTE_WEIGHTS_URL = 'http://127.0.0.1:9/route-weights-unreachable.json';
-}
+});
+
+test.afterEach(() => {
+  if (!routeWeightsTestIsolation) {
+    return;
+  }
+  global.fetch = routeWeightsTestIsolation.fetch;
+  for (const key of ['HAS_CODEX_AUTH', 'HAS_CLAUDE_OAUTH', 'ROUTE_WEIGHTS_URL']) {
+    const value = routeWeightsTestIsolation[key];
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+  routeWeightsTestIsolation = null;
+});
 
 test.after(() => {
   const metricsPath = path.join(process.cwd(), 'keepalive-metrics.ndjson');
