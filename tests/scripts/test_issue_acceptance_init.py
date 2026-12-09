@@ -10,6 +10,6 @@ INIT = ROOT / "scripts" / "issue_acceptance" / "__init__.py"
 
 def test_init_py_ends_with_trailing_newline() -> None:
     text = INIT.read_text(encoding="utf-8")
-    assert text.endswith(
-        "\n"
-    ), "scripts/issue_acceptance/__init__.py must end with a newline (Ruff W292)"
+    assert text[-1:] == "\n", (
+        "scripts/issue_acceptance/__init__.py must end with a newline (Ruff W292)"
+    )
