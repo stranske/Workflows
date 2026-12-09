@@ -1,7 +1,7 @@
 {
   "role": "Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.",
   "check_date": "2026-12-09",
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5820__closer",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5814__opener",
   "interpreter": {
     "path": "/opt/anaconda3/bin/python3",
     "version": "3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ]",
@@ -10,11 +10,11 @@
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 56.577
+      "duration_seconds": 66.305
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 80.471
+      "duration_seconds": 62.596
     }
   },
   "comparison": {
@@ -3678,12 +3678,12 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "bytes": 46527
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "bytes": 46527
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "tests/scripts/test_check_deliberate_break.py": {
       "sha256": "89ff4b415f60dd925701a9fe5c32ec6b8cc6aa793a723c30b84c8de0f82f5c06",
@@ -3789,12 +3789,12 @@
       "bytes": 2652
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "bytes": 46527
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "bytes": 46527
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -3807,9 +3807,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "be7e476b5a61476d7463ca237a2ccf2a1f3f8c1fd2e55a272e13bbde1799fafc",
-    "bytes": 44040,
+    "sha256": "5d9687192a525a72144bbf29aa62ee345c80999d74e2e4941adc9474837efada",
+    "bytes": 44076,
     "verified_manifest_members": 19,
-    "manifest_sha256": "7e575d53121c99048fadca1906767e514f8349f7e5dc65eeb2742e91f3ba33b9"
+    "manifest_sha256": "8787a780aeb2edc232ccc65d18ef279938bead1c24a3e5456fa77573b9892580"
   }
 }

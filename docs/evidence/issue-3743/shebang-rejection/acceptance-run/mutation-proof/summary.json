@@ -3,9 +3,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_empty_pytest_launcher_has_no_probe[root]",
       "source": "scripts/check_deliberate_break.py",
-      "original_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "mutant_sha256": "b1f56eaa9a53534c9abed19b70d5d355b39034be5755b9630fe4de0d0833f0d7",
-      "restored_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "original_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "mutant_sha256": "bc59bcc7570ed455171eefa5f540359ebcdee258fa380edd306c2d8ec4a7a37d",
+      "restored_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
       "red": {
         "argv": [
           "/opt/anaconda3/bin/python3",
@@ -19,7 +19,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_empty_pytest_launcher_has_no_probe/red.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 1,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_empty_pytest_launcher_has_no_probe[root]"
       },
@@ -36,7 +36,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_empty_pytest_launcher_has_no_probe/green.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 0,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_empty_pytest_launcher_has_no_probe[root]"
       }
@@ -44,9 +44,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_missing_shebang_has_no_probe[root]",
       "source": "scripts/check_deliberate_break.py",
-      "original_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "mutant_sha256": "bf2808a06e34ec600cb839079c1c1ee818420d00b1af649356f0395a3d04ddda",
-      "restored_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "original_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "mutant_sha256": "58f004ce4f455b44fb195d55d7d11780c519927ac8f84b73ab4dfe095dc46673",
+      "restored_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
       "red": {
         "argv": [
           "/opt/anaconda3/bin/python3",
@@ -60,7 +60,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_missing_shebang_has_no_probe/red.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 1,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_missing_shebang_has_no_probe[root]"
       },
@@ -77,7 +77,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_missing_shebang_has_no_probe/green.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 0,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_missing_shebang_has_no_probe[root]"
       }
@@ -85,9 +85,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[root]",
       "source": "scripts/check_deliberate_break.py",
-      "original_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "mutant_sha256": "d3cba2bf7e1399dfd884a2351468c05e9e144f27ce520d0b069378df6bccca29",
-      "restored_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "original_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "mutant_sha256": "2c15270852f53e0963df2bdf87b89595730e36b031c63e45b0b54625f7d7b1c8",
+      "restored_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
       "red": {
         "argv": [
           "/opt/anaconda3/bin/python3",
@@ -101,7 +101,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_unclosed_shebang_quote_has_no_probe/red.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 1,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[root]"
       },
@@ -118,7 +118,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_unclosed_shebang_quote_has_no_probe/green.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 0,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[root]"
       }
@@ -126,9 +126,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unresolved_env_python_has_no_probe[root]",
       "source": "scripts/check_deliberate_break.py",
-      "original_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "mutant_sha256": "1720c6e4950c2384e607bbe105722208e378950f4846c320a265bb78c76f14a0",
-      "restored_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "original_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "mutant_sha256": "b5eecc5b145364cdac5f3b23e20a948e96a5897f662fd21a896f36e481049f8e",
+      "restored_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
       "red": {
         "argv": [
           "/opt/anaconda3/bin/python3",
@@ -142,7 +142,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_unresolved_env_python_has_no_probe/red.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 1,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unresolved_env_python_has_no_probe[root]"
       },
@@ -159,7 +159,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_unresolved_env_python_has_no_probe/green.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 0,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unresolved_env_python_has_no_probe[root]"
       }
@@ -167,9 +167,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_empty_pytest_launcher_has_no_probe[template]",
       "source": "templates/consumer-repo/scripts/check_deliberate_break.py",
-      "original_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "mutant_sha256": "b1f56eaa9a53534c9abed19b70d5d355b39034be5755b9630fe4de0d0833f0d7",
-      "restored_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "original_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "mutant_sha256": "bc59bcc7570ed455171eefa5f540359ebcdee258fa380edd306c2d8ec4a7a37d",
+      "restored_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
       "red": {
         "argv": [
           "/opt/anaconda3/bin/python3",
@@ -183,7 +183,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/template-test_empty_pytest_launcher_has_no_probe/red.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 1,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_empty_pytest_launcher_has_no_probe[template]"
       },
@@ -200,7 +200,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/template-test_empty_pytest_launcher_has_no_probe/green.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 0,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_empty_pytest_launcher_has_no_probe[template]"
       }
@@ -208,9 +208,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_missing_shebang_has_no_probe[template]",
       "source": "templates/consumer-repo/scripts/check_deliberate_break.py",
-      "original_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "mutant_sha256": "bf2808a06e34ec600cb839079c1c1ee818420d00b1af649356f0395a3d04ddda",
-      "restored_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "original_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "mutant_sha256": "58f004ce4f455b44fb195d55d7d11780c519927ac8f84b73ab4dfe095dc46673",
+      "restored_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
       "red": {
         "argv": [
           "/opt/anaconda3/bin/python3",
@@ -224,7 +224,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/template-test_missing_shebang_has_no_probe/red.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 1,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_missing_shebang_has_no_probe[template]"
       },
@@ -241,7 +241,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/template-test_missing_shebang_has_no_probe/green.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 0,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_missing_shebang_has_no_probe[template]"
       }
@@ -249,9 +249,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[template]",
       "source": "templates/consumer-repo/scripts/check_deliberate_break.py",
-      "original_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "mutant_sha256": "d3cba2bf7e1399dfd884a2351468c05e9e144f27ce520d0b069378df6bccca29",
-      "restored_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "original_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "mutant_sha256": "2c15270852f53e0963df2bdf87b89595730e36b031c63e45b0b54625f7d7b1c8",
+      "restored_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
       "red": {
         "argv": [
           "/opt/anaconda3/bin/python3",
@@ -265,7 +265,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/template-test_unclosed_shebang_quote_has_no_probe/red.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 1,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[template]"
       },
@@ -282,7 +282,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/template-test_unclosed_shebang_quote_has_no_probe/green.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 0,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[template]"
       }
@@ -290,9 +290,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unresolved_env_python_has_no_probe[template]",
       "source": "templates/consumer-repo/scripts/check_deliberate_break.py",
-      "original_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "mutant_sha256": "1720c6e4950c2384e607bbe105722208e378950f4846c320a265bb78c76f14a0",
-      "restored_sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
+      "original_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "mutant_sha256": "b5eecc5b145364cdac5f3b23e20a948e96a5897f662fd21a896f36e481049f8e",
+      "restored_sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
       "red": {
         "argv": [
           "/opt/anaconda3/bin/python3",
@@ -306,7 +306,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/template-test_unresolved_env_python_has_no_probe/red.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 1,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unresolved_env_python_has_no_probe[template]"
       },
@@ -323,7 +323,7 @@
           "not slow",
           "--junitxml=/private/tmp/fresh-shebang-rejection-proof/template-test_unresolved_env_python_has_no_probe/green.xml"
         ],
-        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+        "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
         "exit": 0,
         "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unresolved_env_python_has_no_probe[template]"
       }

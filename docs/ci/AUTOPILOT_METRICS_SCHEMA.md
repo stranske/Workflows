@@ -23,10 +23,10 @@ All record types include the following fields:
 - `langsmith_trace_id` (optional): LangSmith trace identifier when tracing is enabled.
 - `langsmith_trace_url` (optional): Clickable LangSmith trace URL for the run.
 
-The metrics collector always writes NDJSON records to the configured log file **and**
-prints the JSON record to stdout for CI visibility.
+Historically, the metrics collector wrote NDJSON records to the configured log
+file **and** printed the JSON record to stdout for CI visibility.
 
-## Log Output Paths
+## Historical Log Output Paths
 
 - `--path`: Explicit NDJSON output path (default: `autopilot-metrics.ndjson`).
 - `AUTOPILOT_METRICS_LOG_PATH`: Environment override for the default output path.
@@ -111,23 +111,21 @@ Example:
 
 ## Schema Output
 
-To output the JSON schema from the collector:
-
-```bash
-python scripts/autopilot_metrics_collector.py --print-schema
-```
+Historically, the retired collector could output the JSON schema. The collector script was removed with Auto-Pilot, so no runnable schema command exists in the current tree.
 
 ## Historical Step Timing Proposal
 
-The proposal was to call `scripts/autopilot_step_timer.py` at each step's
-start and end, then pass the timestamps to `scripts/autopilot_metrics_collector.py`
-through `--started-at-ms` and `--ended-at-ms`.
+The proposal was to call the retired `autopilot_step_timer.py` helper at each
+step's start and end, then pass the timestamps to the retired
+`autopilot_metrics_collector.py` collector through `--started-at-ms` and
+`--ended-at-ms`. Both scripts were removed with Auto-Pilot, so this describes
+the historical proposal only.
 
 ## Failure Summary Records
 
-When `AUTOPILOT_METRICS_SUMMARY_PATH` is set, failures in the metrics collector or
-step timer append a summary record describing the error. These records are **not**
-validated by the main schema, but provide observability in CI logs.
+When `AUTOPILOT_METRICS_SUMMARY_PATH` was set, failures in the metrics collector
+or step timer appended a summary record describing the error. These records are
+**not** validated by the main schema, but provided observability in CI logs.
 
 Fields:
 

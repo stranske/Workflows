@@ -11,6 +11,11 @@ name: Maint 87 Docs Drift Fix Agent
 # ("this claim is no longer true"). This catches mechanical drift the checker proves
 # (dangling refs, workflow-inventory omissions) and is cheap enough to run weekly.
 #
+# Scope (2026-12-09): the configured docs plus every living Markdown file under docs/ (archives,
+# evidence snapshots, reports and plans excluded: scripts/docs_drift_fix_agent.py HISTORICAL_DOC_DIRS),
+# keeping a dangling reference only if its target once existed in this repository. The configured
+# list alone planned 0 findings for three weeks while 8 removed files were still cited elsewhere.
+#
 # `--apply` creates one issue per repair batch (labelled documentation + priority:normal so the
 # opener can rank it; a finding that already has an open documentation issue is skipped). It runs
 # on workflow_dispatch with `apply`, and on the weekly SCHEDULE only in stranske/Workflows (owner
@@ -49,6 +54,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # --require-history asks git whether a cited file ever existed; a shallow clone cannot
+          # answer, and the script refuses rather than dropping every finding.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -66,6 +74,8 @@ jobs:
           python3 scripts/docs_drift_fix_agent.py \
             --repo "${GITHUB_REPOSITORY}" \
             --out-dir docs-drift-plan \
+            --all-docs \
+            --require-history \
             --json > docs-drift-plan.json
           agent_status=$?
           set -e
@@ -75,6 +85,7 @@ jobs:
           cat docs-drift-plan.json
           findings=$(python3 -c "import json;print(json.load(open('docs-drift-plan.json'))['finding_count'])")
           batches=$(python3 -c "import json;print(json.load(open('docs-drift-plan.json'))['batch_count'])")
+          filtered=$(python3 -c "import json;print(json.load(open('docs-drift-plan.json')).get('history_filtered_count', 0))")
           echo "findings=${findings}" >> "$GITHUB_OUTPUT"
           echo "batches=${batches}" >> "$GITHUB_OUTPUT"
           {
@@ -82,6 +93,7 @@ jobs:
             echo ""
             echo "- findings: ${findings}"
             echo "- repair batches: ${batches}"
+            echo "- dropped (target never existed in this repo): ${filtered}"
             echo ""
             if [ "${findings}" = "0" ]; then
               echo "No deterministic docs drift. This is the healthy state, not a skipped run."
@@ -116,5 +128,7 @@ jobs:
           python3 scripts/docs_drift_fix_agent.py \
             --repo "${GITHUB_REPOSITORY}" \
             --out-dir docs-drift-plan \
+            --all-docs \
+            --require-history \
             --priority-label "priority:normal" \
             --apply

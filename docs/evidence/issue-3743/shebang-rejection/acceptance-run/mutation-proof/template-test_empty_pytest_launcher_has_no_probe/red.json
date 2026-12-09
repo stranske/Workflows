@@ -11,7 +11,7 @@
     "not slow",
     "--junitxml=/private/tmp/fresh-shebang-rejection-proof/template-test_empty_pytest_launcher_has_no_probe/red.xml"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-nx1x7npc",
+  "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/gemini/tmp/shebang-rejection-proof-jvpwcwzu",
   "exit": 1,
   "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_empty_pytest_launcher_has_no_probe[template]"
 }

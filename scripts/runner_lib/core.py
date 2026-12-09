@@ -30,12 +30,7 @@ _TypeValu_ERRORS = (TypeError, ValueError)
 _ValuAttr_ERRORS = (ValueError, AttributeError)
 _ValuRecu_ERRORS = (ValueError, RecursionError)
 _ValuType_ERRORS = (ValueError, TypeError)
-_BINA_UNICODE_VALU_JSON_ERRORS = (
-    binascii.Error,
-    UnicodeDecodeError,
-    ValueError,
-    json.JSONDecodeError,
-)
+_RECORD_DECODE_ERRORS = (binascii.Error, UnicodeDecodeError, ValueError, json.JSONDecodeError)
 
 
 MARKER_VERSION = "v1"
@@ -1012,7 +1007,7 @@ def _extract_record(
     for candidate in candidates:
         try:
             payload = json.loads(_decode_record_candidate(candidate))
-        except _BINA_UNICODE_VALU_JSON_ERRORS:
+        except _RECORD_DECODE_ERRORS:
             continue
         if isinstance(payload, dict) and payload.get("provider") == provider:
             return payload

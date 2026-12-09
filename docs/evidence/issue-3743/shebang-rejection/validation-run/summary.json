@@ -187,20 +187,20 @@
     },
     "docs/evidence/issue-3743/shebang-rejection/acceptance-run": {
       "kind": "tree",
-      "sha256": "c3ecd377c95a6aa2214817aa6dd27af0ffc25575016fb1a69da1b2bac3561d58",
-      "bytes": 1319192,
+      "sha256": "d4891a0ff97a9161a2898bbc2654de54136196cf152b6d24dcffbb9987ca4b7e",
+      "bytes": 1319562,
       "files": 111
     },
     "scripts/check_deliberate_break.py": {
       "kind": "file",
-      "sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "bytes": 46527,
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539,
       "files": 1
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "kind": "file",
-      "sha256": "14d3d221885be8e5b21ecb13f9f984abaee57b73dab80076dd438168ddda4799",
-      "bytes": 46527,
+      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
+      "bytes": 46539,
       "files": 1
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {

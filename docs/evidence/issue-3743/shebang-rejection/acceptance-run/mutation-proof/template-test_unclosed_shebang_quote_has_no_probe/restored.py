@@ -20,7 +20,7 @@ from io import BytesIO
 from pathlib import Path
 
 _OSErUnicInde_ERRORS = (OSError, UnicodeError, IndexError)
-_SUBP_IMPORT_OS_ERRORS = (
+_SUBPROCESS_IMPORT_OS_ERRORS = (
     subprocess.TimeoutExpired,
     subprocess.CalledProcessError,
     ImportError,
@@ -799,7 +799,7 @@ def _run_with_runtime_deps(
 
     try:
         _ensure_pytest_runtime_deps()
-    except _SUBP_IMPORT_OS_ERRORS as exc:
+    except _SUBPROCESS_IMPORT_OS_ERRORS as exc:
         raise RuntimeDependencyError(exc) from exc
     try:
         probe_succeeded = _pyyaml_probe_succeeds(command, cwd)

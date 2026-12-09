@@ -1425,3 +1425,95 @@ def test_main_validation_and_json_output(tmp_path: Path, monkeypatch, capsys) ->
         == 0
     )
     assert '"finding_count": 0' in capsys.readouterr().out
+
+
+def _git(root: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            "HOME": str(root),
+            "PATH": __import__("os").environ["PATH"],
+        },
+    )
+
+
+def _history_repo(root: Path) -> Path:
+    """A repo whose guide cites one removed file and one file that never existed."""
+    _write(root / "scripts/gone.py", "x = 1\n")
+    _write(root / "scripts/kept.py", "x = 1\n")
+    _write(
+        root / "docs/guides/GUIDE.md",
+        "Run `scripts/gone.py`, then `scripts/never.py`, then `scripts/kept.py`.\n",
+    )
+    _write(root / "docs/archive/OLD.md", "Historic: `scripts/ancient.py`.\n")
+    _write(root / "docs/evidence/issue-1/README.md", "Snapshot: `scripts/ancient.py`.\n")
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "init")
+    (root / "scripts/gone.py").unlink()
+    _git(root, "commit", "-q", "-am", "remove gone.py")
+    return root
+
+
+def test_all_docs_scans_docs_tree_and_skips_archives(tmp_path: Path) -> None:
+    root = _history_repo(tmp_path)
+    docs = fix_agent.all_markdown_docs(root, repo="stranske/example")
+    assert "docs/guides/GUIDE.md" in docs
+    assert not [doc for doc in docs if "archive" in doc or "evidence" in doc]
+
+
+def test_require_history_keeps_removed_targets_and_drops_never_existing(tmp_path: Path) -> None:
+    root = _history_repo(tmp_path)
+    plan = fix_agent.build_plan(
+        repo_root=root, repo="stranske/example", all_docs=True, require_history=True
+    )
+    targets = sorted(finding["target"] for finding in plan["findings"])
+    assert targets == ["scripts/gone.py"], targets
+    assert plan["history_filtered_count"] == 1
+    assert [row["target"] for row in plan["history_filtered"]] == ["scripts/never.py"]
+    assert plan["scope"] == "all-docs"
+    # Per-batch commands name only the batch's own docs, not every scanned doc.
+    [batch] = plan["batches"]
+    assert "--docs docs/guides/GUIDE.md" in batch["issue_body"]
+    assert "docs/archive" not in batch["issue_body"]
+
+
+def test_without_require_history_every_dangling_reference_is_kept(tmp_path: Path) -> None:
+    root = _history_repo(tmp_path)
+    plan = fix_agent.build_plan(repo_root=root, repo="stranske/example", all_docs=True)
+    targets = sorted(finding["target"] for finding in plan["findings"])
+    assert targets == ["scripts/gone.py", "scripts/never.py"], targets
+    assert plan["history_filtered_count"] == 0
+
+
+def test_require_history_refuses_a_shallow_clone(tmp_path: Path) -> None:
+    origin = _history_repo(tmp_path / "origin")
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{origin}", str(shallow))
+    with pytest.raises(RuntimeError, match="shallow clone"):
+        fix_agent.build_plan(
+            repo_root=shallow, repo="stranske/example", all_docs=True, require_history=True
+        )
+    # The CLI turns that into exit 2, which the workflow treats as a failed run, never as zero.
+    assert (
+        fix_agent.main(
+            [
+                "--repo-root",
+                str(shallow),
+                "--repo",
+                "stranske/example",
+                "--all-docs",
+                "--require-history",
+            ]
+        )
+        == 2
+    )

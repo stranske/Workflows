@@ -40,7 +40,7 @@
     "bytes": 1455
   },
   "input-bindings.json": {
-    "sha256": "e1f8f4106f69f9dc2016a956533d1cf95741d1226709bd666fc740cb20b9f9a3",
+    "sha256": "b4053e3f2472ec05fbcac4ffeea8ce33713b652aeaa24bf8d74299ec6aa81f3f",
     "bytes": 1007
   },
   "inventory-final.json": {
@@ -66,10 +66,6 @@
   "preservation.json": {
     "sha256": "7ef02eb38c8467af59cbb1c0907eaad545011008c451d94b380464d8c3b51b4d",
     "bytes": 596
-  },
-  "previous-input-bindings.json": {
-    "sha256": "ee80c8e53c9afd5008cba89f80a2fe6648c0a01719e4425d171c1f66ce588c43",
-    "bytes": 1007
   },
   "ruff-final.json": {
     "sha256": "2dd30435433b359a56c84e1c13d28bae9974a0c116343b13fb783a421cde2d23",
