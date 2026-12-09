@@ -164,6 +164,24 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
             "N816",
         ),
         (
+            "scripts/check_docs_drift.py",
+            "_OSERROR_SUBPROCESS_TIMEOUT_ERRORS",
+            "_OSErsubp_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/check_deliberate_break.py",
+            "_OSERROR_UNICODE_INDEX_ERRORS",
+            "_OSErUnicInde_ERRORS",
+            "N816",
+        ),
+        (
+            "templates/consumer-repo/scripts/check_deliberate_break.py",
+            "_OSERROR_UNICODE_INDEX_ERRORS",
+            "_OSErUnicInde_ERRORS",
+            "N816",
+        ),
+        (
             "scripts/langchain/issue_pr_context.py",
             "_BASE64_DECODE_ERRORS",
             "_binaUnicUnicValu_ERRORS",
@@ -215,6 +233,9 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
     ids=[
         "global-n816-deliberate-break",
         "global-n816-template-deliberate-break",
+        "global-n816-check-docs-drift",
+        "global-n816-check-deliberate-break-os-unicode-index",
+        "global-n816-template-check-deliberate-break-os-unicode-index",
         "global-n816-issue-pr-context",
         "global-n816-progress-reviewer",
         "global-n816-ledger-validate",
