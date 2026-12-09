@@ -191,6 +191,10 @@ const prBodyFixture = fs.readFileSync(path.join(fixturesDir, 'pr-body.md'), 'utf
 
 const { buildGithubStub, buildContext, buildCore } = require('./fixtures/keepalive-loop-test-context.js');
 
+if (!process.env.ROUTE_WEIGHTS_URL) {
+  process.env.ROUTE_WEIGHTS_URL = 'http://127.0.0.1:9/route-weights-unreachable.json';
+}
+
 test.after(() => {
   const metricsPath = path.join(process.cwd(), 'keepalive-metrics.ndjson');
   try {
