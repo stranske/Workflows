@@ -9,8 +9,12 @@ _CONSUMER_RE = re.compile(r"stranske/([A-Za-z0-9_.-]+)#\d+")
 _FINGERPRINT_RE = re.compile(r"fp=([a-f0-9]+)")
 
 
+def _is_sync_core_handoff(body: str) -> bool:
+    return body.lstrip().startswith(HANDOFF_MARKER)
+
+
 def extract_sync_core_handoff_fingerprint(body: str) -> str | None:
-    if HANDOFF_MARKER not in body:
+    if not _is_sync_core_handoff(body):
         return None
     match = _FINGERPRINT_RE.search(body)
     return match.group(1) if match else None
@@ -18,7 +22,7 @@ def extract_sync_core_handoff_fingerprint(body: str) -> str | None:
 
 def classify_sync_core_handoff_consumer(body: str) -> str | None:
     """Return a consumer bucket for a handoff body, or None when not a handoff."""
-    if HANDOFF_MARKER not in body:
+    if not _is_sync_core_handoff(body):
         return None
     match = _CONSUMER_RE.search(body)
     if not match:

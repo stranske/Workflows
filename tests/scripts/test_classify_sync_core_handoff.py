@@ -25,3 +25,8 @@ def test_classify_trip_planner_handoff() -> None:
 def test_non_handoff_returns_none() -> None:
     assert classify_sync_core_handoff_consumer("plain comment") is None
     assert extract_sync_core_handoff_fingerprint("plain comment") is None
+
+
+def test_prose_mentioning_handoff_marker_is_not_classified() -> None:
+    body = "## sync-core/v1 handoff classification\nnot a real handoff"
+    assert classify_sync_core_handoff_consumer(body) is None
