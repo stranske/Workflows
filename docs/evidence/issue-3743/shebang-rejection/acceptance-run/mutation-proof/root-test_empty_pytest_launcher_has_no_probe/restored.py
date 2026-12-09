@@ -19,7 +19,7 @@ from importlib import import_module, metadata
 from io import BytesIO
 from pathlib import Path
 
-_OSErUnicInde_ERRORS = (OSError, UnicodeError, IndexError)
+_OSERROR_UNICODE_INDEX_ERRORS = (OSError, UnicodeError, IndexError)
 _SUBPROCESS_IMPORT_OS_ERRORS = (
     subprocess.TimeoutExpired,
     subprocess.CalledProcessError,
@@ -669,7 +669,7 @@ def _python_shebang_launcher(
     """Return a verified Python shebang launcher, preserving interpreter flags."""
     try:
         shebang = executable.read_text(encoding="utf-8").splitlines()[0]
-    except _OSErUnicInde_ERRORS:
+    except _OSERROR_UNICODE_INDEX_ERRORS:
         return None
     if not shebang.startswith("#!"):
         return None

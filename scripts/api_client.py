@@ -327,10 +327,13 @@ def fetch_issue_comments(
     issue_number: int,
     token: str,
     *,
+    per_page: int = 100,
     retry_attempts: int | None = None,
     retry_backoff: float | None = None,
 ) -> list[dict[str, Any]]:
-    url = f"{GITHUB_API}/repos/{repo}/issues/{issue_number}/comments?per_page=100"
+    if per_page < 1 or per_page > 100:
+        raise ValueError("per_page must be between 1 and 100")
+    url = f"{GITHUB_API}/repos/{repo}/issues/{issue_number}/comments?per_page={per_page}"
     data = _request_json(
         "GET",
         url,
@@ -340,6 +343,28 @@ def fetch_issue_comments(
     )
     if not isinstance(data, list):
         raise RuntimeError("GitHub API did not return a JSON array for issue comments.")
+    return data
+
+
+def create_issue_comment(
+    repo: str,
+    issue_number: int,
+    token: str,
+    body: str,
+    *,
+    retry_attempts: int | None = None,
+    retry_backoff: float | None = None,
+) -> dict[str, Any]:
+    url = f"{GITHUB_API}/repos/{repo}/issues/{issue_number}/comments"
+    data = _request_json(
+        "POST",
+        url,
+        token,
+        payload={"body": body},
+        **_retry_kwargs(retry_attempts, retry_backoff),
+    )
+    if not isinstance(data, dict):
+        raise RuntimeError("GitHub API did not return a JSON object for the issue comment.")
     return data
 
 

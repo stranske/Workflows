@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
-_OSErsubp_ERRORS = (OSError, subprocess.TimeoutExpired)
+_OSERROR_SUBPROCESS_TIMEOUT_ERRORS = (OSError, subprocess.TimeoutExpired)
 
 
 DriftRecord = dict[str, str]
@@ -174,7 +174,7 @@ def _is_ignored_repo_path(root: Path, token: str) -> bool:
             stderr=subprocess.DEVNULL,
             timeout=5,
         )
-    except _OSErsubp_ERRORS:
+    except _OSERROR_SUBPROCESS_TIMEOUT_ERRORS:
         return False
     return result.returncode == 0
 

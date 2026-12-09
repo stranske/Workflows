@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-_Filejson_ERRORS = (FileNotFoundError, json.JSONDecodeError)
-_TypeValu_ERRORS = (TypeError, ValueError)
+_FILE_JSON_ERRORS = (FileNotFoundError, json.JSONDecodeError)
+_TYPE_VALUE_ERRORS = (TypeError, ValueError)
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -24,7 +24,7 @@ def _load_json(path: Path) -> dict[str, Any]:
         if isinstance(data, dict):
             return data
         return {}
-    except _Filejson_ERRORS:
+    except _FILE_JSON_ERRORS:
         return {}
 
 
@@ -61,7 +61,7 @@ def _resolve_baseline(path: Path | None) -> tuple[float | None, str]:
         if key in payload:
             try:
                 return float(payload[key]), "ok"
-            except _TypeValu_ERRORS:
+            except _TYPE_VALUE_ERRORS:
                 return None, "unreadable"
     return None, "no_recognised_key"
 

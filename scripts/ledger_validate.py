@@ -22,7 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
-_OSErjson_ERRORS = (OSError, json.JSONDecodeError)
+_OSERROR_JSON_ERRORS = (OSError, json.JSONDecodeError)
 _SUBPROCESS_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired)
 
 
@@ -152,7 +152,7 @@ def _pull_request_head_repo_url() -> str | None:
     try:
         with open(event_path, encoding="utf-8") as handle:
             payload = json.load(handle)
-    except _OSErjson_ERRORS:
+    except _OSERROR_JSON_ERRORS:
         return None
     pull_request = payload.get("pull_request")
     if not isinstance(pull_request, dict):

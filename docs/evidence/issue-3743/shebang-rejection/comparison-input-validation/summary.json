@@ -12,8 +12,8 @@
       "bytes": 27102
     },
     "docs/evidence/issue-3743/shebang-rejection/replay.py": {
-      "sha256": "e21442de53fbd2979a369023666c936f71f91f741ff9e03ec8c322f4b2c81a95",
-      "bytes": 6376
+      "sha256": "693edd3ca29af1095dc12ab56f0212fc6a854f267be37c4d9587f7ce0d004977",
+      "bytes": 6394
     },
     "docs/evidence/issue-3743/shebang-rejection/coverage.ini": {
       "sha256": "fcd1233e5a269b4729be015daf9258224d6d5fd5d59637964a9e426e1958486a",
@@ -24,7 +24,7 @@
       "bytes": 13804
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "a84990936ee1bae148762fdb5d9234cabc933bca6998fe8a454f1c511e894f21",
+      "sha256": "51ebf8e8053c47a5ccef5dfb903c6a1d62779bd4d4aa4f33c43cde9fa38ea20e",
       "bytes": 136729
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
@@ -56,12 +56,12 @@
       "bytes": 122752
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
-      "bytes": 46539
+      "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
+      "bytes": 46557
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
-      "bytes": 46539
+      "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
+      "bytes": 46557
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "9ab9af93bb51bfbd1e603fe5d5dd6be82965e08e8192aa206b3bef9e08e99856",
-    "bytes": 44249,
+    "sha256": "782d2c24bb319e14d91923d7b9d91f3e0d54eee5ea8231c2c6612d1c1b3c3118",
+    "bytes": 43794,
     "verified_manifest_members": 47,
-    "manifest_sha256": "6b48203e92fd5c341cfd5696b7e12009bf3c924f871528ee58153d783472c547"
+    "manifest_sha256": "89eb64bf517a7e964da85f8ed029a840d317e285363306ef5c3733ebbcb5b57a"
   },
   "commands": {
     "literal-pytest": {

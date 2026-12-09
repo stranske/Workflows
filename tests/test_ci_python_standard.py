@@ -97,7 +97,7 @@ def test_parenthesized_except_fails_consumer_primary_runtime_black(
 
     def _revert_named_tuple(_destination: Path, text: str) -> str:
         return text.replace(
-            "except _OSErsubp_ERRORS:",
+            "except _OSERROR_SUBPROCESS_TIMEOUT_ERRORS:",
             "except (OSError, subprocess.TimeoutExpired):",
         )
 
