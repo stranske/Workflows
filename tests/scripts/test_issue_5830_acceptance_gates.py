@@ -153,6 +153,25 @@ def test_replace_markdown_section_preserves_siblings() -> None:
     )
 
 
+def test_issue_5830_named_consumer_check_matches_truncated_ci_title() -> None:
+    title = "Dependency resolution failure in cross-repo-full-product on sync PR st"
+    assert workflows_5830.is_named_consumer_check(title)
+
+
+def test_issue_5830_named_consumer_gate_status_from_status_check_rollup() -> None:
+    checks = [
+        {"name": "Python CI / python 3.15", "conclusion": "SUCCESS"},
+        {
+            "name": "Dependency resolution failure in cross-repo-full-product on sync PR st",
+            "conclusion": "SUCCESS",
+        },
+    ]
+    assert workflows_5830.named_consumer_gate_status(checks) == "success"
+    failing = [{**checks[1], "conclusion": "FAILURE"}]
+    assert workflows_5830.named_consumer_gate_status(failing) == "failure"
+    assert workflows_5830.named_consumer_gate_status(checks[:1]) == "missing"
+
+
 def test_issue_5830_deliberate_break_pre_fix_base_fails(tmp_path: Path) -> None:
     """A base whose co-resolve path does not persist the lock repair fails the named test."""
     spec = parse_deliberate_break_spec(ISSUE_5830_ACCEPTANCE_CRITERIA)

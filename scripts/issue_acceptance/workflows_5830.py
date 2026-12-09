@@ -6,6 +6,9 @@ name runnable ``pytest …`` commands so ``acceptance_gate.py`` does not report 
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 ISSUE_5830_ACCEPTANCE_CRITERIA = """
 ## Acceptance Criteria
 
@@ -33,3 +36,36 @@ NAMED_TEST_ID = (
     "test_issue_5830_repairs_lock_when_dev_pins_already_co_resolve"
 )
 BREAK_FILE = "scripts/pair_cross_repo_producer.py"
+
+CONSUMER_REPO = "stranske/trip-planner"
+CONSUMER_SYNC_PR = 2131
+NAMED_CONSUMER_CHECK_MARKERS = (
+    "Dependency resolution failure",
+    "cross-repo-full-product",
+)
+
+
+def _check_display_name(check: Mapping[str, Any]) -> str:
+    for key in ("name", "context"):
+        value = check.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def is_named_consumer_check(name: str) -> bool:
+    """True when ``name`` is the truncated sync-core / CI title for trip-planner#2131."""
+    lowered = name.casefold()
+    return all(marker.casefold() in lowered for marker in NAMED_CONSUMER_CHECK_MARKERS)
+
+
+def named_consumer_gate_status(checks: Sequence[Mapping[str, Any]]) -> str:
+    """Classify the named consumer check as ``success``, ``failure``, or ``missing``."""
+    matched = [check for check in checks if is_named_consumer_check(_check_display_name(check))]
+    if not matched:
+        return "missing"
+    for check in matched:
+        conclusion = str(check.get("conclusion") or check.get("state") or "").casefold()
+        if conclusion in ("success", "skipped"):
+            return "success"
+    return "failure"
