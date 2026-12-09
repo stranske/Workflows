@@ -22,6 +22,7 @@ const {
   selectEscalationDisposition,
   acceptanceGatePlan,
   renderDeterministicGates,
+  buildTaskAppendix,
 } = require('../keepalive_loop.js');
 
 test('task progress snapshot preserves actionable checklist identity across check changes', () => {
@@ -600,6 +601,30 @@ test('canonical acceptance fills zero gates for registered linked issues', async
   assert.ok(
     plan.commands.some(command => command.command.includes('test_pair_cross_repo_producer_issue_5830')),
   );
+});
+
+test('buildTaskAppendix prefers resolved linked-issue acceptance over vague PR text', async () => {
+  const prBody = 'Closes #5830\n## Tasks\n- [x] fix\n## Acceptance Criteria\n- [ ] vague only';
+  const pr = {
+    number: 5834,
+    head: { ref: 'orch/issue-5830', sha: 'gate-head' },
+    body: prBody,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async () => ({
+    data: { body: '## Acceptance Criteria\n- [ ] Named gate: vague wording without pytest backticks\n' },
+  });
+  const plan = await acceptanceGatePlan({
+    github, context: buildContext(pr.number), pr, state: {},
+  });
+  const appendix = buildTaskAppendix(
+    { tasks: '- [x] fix', acceptance: '- [ ] vague only' },
+    { total: 2, checked: 1, unchecked: 1 },
+    {},
+    { resolvedAcceptance: `- [ ] gate with \`${plan.commands[0].command}\`` },
+  );
+  assert.match(appendix, /test_pair_cross_repo_producer_issue_5830/);
+  assert.doesNotMatch(appendix, /vague only/);
 });
 
 test('deterministic evidence requires current head and live source commands', async () => {

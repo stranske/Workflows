@@ -1915,6 +1915,7 @@ function validateScopeCompliance(filesChanged, scopePatterns) {
  * @param {object} [state] - Optional keepalive state for reconciliation info
  * @param {object} [options] - Additional options
  * @param {string} [options.prBody] - Full PR body to extract Source section from
+ * @param {string} [options.resolvedAcceptance] - Linked-issue acceptance (canonical gates)
  */
 function buildTaskAppendix(sections, checkboxCounts, state = {}, options = {}) {
   const lines = [];
@@ -1955,11 +1956,12 @@ function buildTaskAppendix(sections, checkboxCounts, state = {}, options = {}) {
     lines.push('');
   }
 
-  if (sections?.acceptance) {
+  const acceptanceBlock = options.resolvedAcceptance || sections?.acceptance;
+  if (acceptanceBlock) {
     lines.push('### Acceptance Criteria');
     lines.push('The PR is complete when ALL of these are satisfied:');
     lines.push('');
-    lines.push(sections.acceptance);
+    lines.push(acceptanceBlock);
     lines.push('');
   }
 
@@ -3288,9 +3290,15 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const shouldStopForMaxIterations = reachedMaxIterations && !forceRetry;
 
     // Build task appendix for the agent prompt (after state load for reconciliation info)
+    const resolvedAcceptance = deterministicGates?.markdown
+      ? parseScopeTasksAcceptanceSections(deterministicGates.markdown).acceptance
+      : null;
     const taskAppendix = [
       deterministicGatePrompt(deterministicGates),
-      buildTaskAppendix(normalisedSections, checkboxCounts, state, { prBody: pr.body }),
+      buildTaskAppendix(normalisedSections, checkboxCounts, state, {
+        prBody: pr.body,
+        resolvedAcceptance,
+      }),
     ].filter(Boolean).join('\n\n');
 
     // Check for merge conflicts - this takes priority over other work
