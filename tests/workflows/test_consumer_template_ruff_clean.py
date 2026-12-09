@@ -164,6 +164,21 @@ def test_issue_5811_fix_source_passes_consumer_ruff(tmp_path: Path) -> None:
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
 
 
+def test_origin_main_shipment_passes_consumer_ruff(tmp_path: Path) -> None:
+    """Main carries the #5819 naming fix; open sync PRs fail until Maint 68 re-ships."""
+    main_sha = subprocess.run(
+        ["git", "rev-parse", "origin/main"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    ).stdout.strip()
+    paths = _materialize_shipment_tree(tmp_path, main_sha)
+    result = _run_consumer_ruff(*paths)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_issue_5811_pre_fix_check_deliberate_break_fails_consumer_ruff(tmp_path: Path) -> None:
     """Pre-fix shipment from git reproduces Deliverable-Render#196 lint-ruff; fixed tree passes."""
     pre_fix = subprocess.run(
