@@ -1555,3 +1555,51 @@ def test_require_history_refuses_a_shallow_clone(tmp_path: Path) -> None:
         )
         == 2
     )
+
+
+def test_main_all_docs_apply_preserves_batch_scoped_issue_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _history_repo(tmp_path)
+    unrelated_doc = "docs/other/UNRELATED.md"
+    _write(root / unrelated_doc, "A living document with no drift.\n")
+    calls: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+        def __init__(self, stdout: str) -> None:
+            self.stdout = stdout
+
+    real_run = fix_agent.subprocess.run
+
+    def fake_run(args, **kwargs):  # noqa: ANN001
+        call = list(args)
+        if call[:1] != ["gh"]:
+            return real_run(args, **kwargs)
+        calls.append(call)
+        if call[:3] == ["gh", "issue", "list"]:
+            return Result("[]")
+        return Result("https://github.com/stranske/example/issues/1\n")
+
+    monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
+
+    assert (
+        fix_agent.main(
+            [
+                "--repo-root",
+                str(root),
+                "--repo",
+                "stranske/example",
+                "--all-docs",
+                "--require-history",
+                "--apply",
+            ]
+        )
+        == 0
+    )
+    create_call = next(call for call in calls if call[:3] == ["gh", "issue", "create"])
+    body = create_call[create_call.index("--body") + 1]
+    assert "--docs docs/guides/GUIDE.md" in body
+    assert unrelated_doc not in body
