@@ -1,0 +1,52 @@
+"""Deliverable-Render#196 lint-ruff named gate and sync-core live classification (#5811)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from scripts import dr196_named_gate
+from scripts import sync_core_consumer_ruff_finding as dr196_classifier
+
+_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "issue_5811"
+_RED_ANNOTATIONS = _FIXTURES / "lint-ruff-annotations-red.json"
+
+
+def test_parse_source_sha_from_sync_pr_body() -> None:
+    body = "**Source:** stranske/Workflows\n**Source SHA:** `a6ba22107f981e9531d41c71fbf39ae9530e3279`\n"
+    assert dr196_named_gate.parse_source_sha(body) == "a6ba22107f981e9531d41c71fbf39ae9530e3279"
+
+
+def test_red_annotations_emit_sync_core_finding_from_live_run() -> None:
+    """Pinned from Deliverable-Render run 48235540260 / job lint-ruff (public API)."""
+    annotations = json.loads(_RED_ANNOTATIONS.read_text(encoding="utf-8"))
+    pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
+    assert dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo_log)
+    assert dr196_classifier.DR196_CHECK_DELIBERATE_BREAK_N816 in pseudo_log
+
+
+def test_green_pseudo_log_clears_sync_core_finding() -> None:
+    pseudo_log = dr196_named_gate.annotations_to_github_log([])
+    assert not dr196_classifier.reports_dr196_check_deliberate_break_n816(pseudo_log)
+
+
+def test_source_is_post_fix_for_ee72a0d9_and_stale_parent() -> None:
+    assert dr196_named_gate.source_is_post_fix("ee72a0d9deadbeefdeadbeefdeadbeefdeadbeef")
+    assert not dr196_named_gate.source_is_post_fix("a6ba22107f981e9531d41c71fbf39ae9530e3279")
+
+
+@pytest.mark.slow
+def test_live_dr196_named_gate_reports_pending_until_resync() -> None:
+    """Live API gate: clears only after Maint 68 re-ships past the #5819 naming fix."""
+    gate = dr196_named_gate.fetch_dr196_lint_ruff_gate()
+    if gate.cleared:
+        assert gate.conclusion == "success"
+        assert not gate.sync_core_reports_finding
+        assert gate.source_is_post_fix
+        return
+    assert (
+        gate.source_sha == "a6ba22107f981e9531d41c71fbf39ae9530e3279" or not gate.source_is_post_fix
+    )
+    assert gate.conclusion == "failure"
+    assert gate.sync_core_reports_finding
