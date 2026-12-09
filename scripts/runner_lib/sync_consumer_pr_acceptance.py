@@ -94,6 +94,15 @@ def evaluate_consumer_pr_graphql(
     return (not reasons, reasons)
 
 
+def _comment_created_at(comment: dict[str, Any]) -> str | None:
+    """REST uses created_at; some jq snippets incorrectly say createdAt."""
+    for key in ("created_at", "createdAt"):
+        value = comment.get(key)
+        if value:
+            return str(value)
+    return None
+
+
 def latest_handoff_created_at(comments: list[dict[str, Any]]) -> str | None:
     """Return created_at of the last sync-core handoff comment on the tracking issue."""
     matching = [
@@ -101,8 +110,45 @@ def latest_handoff_created_at(comments: list[dict[str, Any]]) -> str | None:
     ]
     if not matching:
         return None
-    created = matching[-1].get("created_at")
-    return str(created) if created else None
+    return _comment_created_at(matching[-1])
+
+
+def handoff_created_at_for_task_jq(comments: list[dict[str, Any]]) -> str | None:
+    """Mirror ``map(select(.body|test(...))) | .[-1].createdAt`` on REST issue comments."""
+    return latest_handoff_created_at(comments)
+
+
+# PR #5836 task list: exact operator commands (for reports and keepalive reconciliation).
+TASK_CHECKLIST: tuple[dict[str, str], ...] = (
+    {
+        "id": "consumer_pr_graphql",
+        "title": "Test PR #6300 head and review-thread state (GraphQL)",
+        "shell_command": (
+            'gh api graphql -f query=\'query { repository(owner:"stranske", '
+            'name:"Trend_Model_Project") { pullRequest(number:6300) { headRefOid '
+            "reviewThreads(first:20) { nodes { isResolved path "
+            "comments(first:1) { nodes { url } } } } } } }'"
+        ),
+    },
+    {
+        "id": "maint71_log",
+        "title": "Test latest maint-71-merge-sync-prs.yml log",
+        "shell_command": (
+            "gh run list --repo stranske/Workflows --workflow maint-71-merge-sync-prs.yml "
+            "--limit 1 --json databaseId -q '.[0].databaseId' && "
+            "gh run view <id> --repo stranske/Workflows --log | "
+            "rg 'Trend_Model_Project#6300|discussion_r4851080309'"
+        ),
+    },
+    {
+        "id": "handoff_timing",
+        "title": "Test handoff timing vs PR #6300 head update",
+        "shell_command": (
+            "gh api repos/stranske/Workflows/issues/5809/comments --jq "
+            "'map(select(.body|test(\"sync-core/v1 handoff\"))) | .[-1].createdAt'"
+        ),
+    },
+)
 
 
 def head_commit_updated_at(payload: dict[str, Any]) -> str | None:

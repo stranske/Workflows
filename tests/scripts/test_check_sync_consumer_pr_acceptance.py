@@ -89,3 +89,32 @@ def test_replay_fixtures_offline() -> None:
 
 def test_main_replay_fixtures_flag() -> None:
     assert probe.main(["--replay-fixtures", "--fixtures-dir", str(FIXTURES)]) == 0
+
+
+def test_verify_tasks_offline_cli() -> None:
+    assert probe.main(["--verify-tasks", "--offline", "--fixtures-dir", str(FIXTURES)]) == 0
+
+
+def test_verify_tasks_live_wires_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        probe,
+        "probe_consumer_pr",
+        lambda _token: (True, [], {"head_ref_oid": "abc"}),
+    )
+    monkeypatch.setattr(
+        probe,
+        "fetch_consumer_pr_graphql_task_query",
+        lambda _token: json.loads(
+            (FIXTURES / "graphql_satisfied.json").read_text(encoding="utf-8")
+        ),
+    )
+    monkeypatch.setattr(probe, "probe_maint71", lambda _token: (True, [], {"database_id": 1}))
+    monkeypatch.setattr(
+        probe,
+        "probe_handoff_timing",
+        lambda _token: (True, [], {"handoff_predates_head": True}),
+    )
+    ok, report = probe.verify_tasks_live("token")
+    assert ok
+    assert len(report["tasks"]) == 3
+    assert all(task["ok"] for task in report["tasks"])

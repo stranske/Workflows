@@ -227,6 +227,102 @@ def replay_fixtures(fixtures_dir: Path) -> tuple[bool, list[str], dict[str, Any]
     return (not failures, failures, reports)
 
 
+def verify_tasks_live(token: str) -> tuple[bool, dict[str, Any]]:
+    """Run the three #5836 PR tasks via probes and return a structured checklist report."""
+    checklist: dict[str, Any] = {"mode": "live", "tasks": []}
+    all_ok = True
+
+    consumer_ok, consumer_reasons, consumer_details = probe_consumer_pr(token)
+    task_payload = fetch_consumer_pr_graphql_task_query(token)
+    task_ok, task_reasons = scpa.evaluate_consumer_pr_graphql(task_payload)
+    consumer_ok = consumer_ok and task_ok
+    consumer_reasons = list(dict.fromkeys([*consumer_reasons, *task_reasons]))
+    checklist["tasks"].append(
+        {
+            **scpa.TASK_CHECKLIST[0],
+            "ok": consumer_ok,
+            "reasons": consumer_reasons,
+            "details": {**consumer_details, "task_query_ok": task_ok},
+        },
+    )
+    if not consumer_ok:
+        all_ok = False
+
+    maint_ok, maint_reasons, maint_details = probe_maint71(token)
+    checklist["tasks"].append(
+        {
+            **scpa.TASK_CHECKLIST[1],
+            "ok": maint_ok,
+            "reasons": maint_reasons,
+            "details": maint_details,
+        },
+    )
+    if not maint_ok:
+        all_ok = False
+
+    handoff_ok, handoff_reasons, handoff_details = probe_handoff_timing(token)
+    checklist["tasks"].append(
+        {
+            **scpa.TASK_CHECKLIST[2],
+            "ok": handoff_ok,
+            "reasons": handoff_reasons,
+            "details": handoff_details,
+        },
+    )
+    if not handoff_ok:
+        all_ok = False
+
+    checklist["ok"] = all_ok
+    return all_ok, checklist
+
+
+def verify_tasks_offline(fixtures_dir: Path) -> tuple[bool, dict[str, Any]]:
+    """Offline stand-in for the three #5836 tasks using checked-in fixtures."""
+    satisfied = json.loads((fixtures_dir / "graphql_satisfied.json").read_text(encoding="utf-8"))
+    stale = json.loads((fixtures_dir / "graphql_stale_unresolved.json").read_text(encoding="utf-8"))
+    log_text = (fixtures_dir / "maint71_log_good.txt").read_text(encoding="utf-8")
+    handoff_comments = json.loads(
+        (fixtures_dir / "handoff_comments_good.json").read_text(encoding="utf-8"),
+    )
+
+    satisfied_ok, _ = scpa.evaluate_consumer_pr_graphql(satisfied)
+    stale_ok, _ = scpa.evaluate_consumer_pr_graphql(stale)
+    consumer_ok = satisfied_ok and not stale_ok
+
+    maint_ok, maint_reasons = scpa.evaluate_maint71_run("success", log_text)
+    handoff_ok, handoff_reasons, handoff_details = scpa.evaluate_handoff_timing(
+        handoff_comments,
+        satisfied,
+    )
+    handoff_jq = scpa.handoff_created_at_for_task_jq(handoff_comments)
+
+    tasks = [
+        {
+            **scpa.TASK_CHECKLIST[0],
+            "ok": consumer_ok,
+            "reasons": [] if consumer_ok else ["fixture replay failed for consumer-pr GraphQL"],
+            "details": {
+                "satisfied_fixture_ok": satisfied_ok,
+                "stale_fixture_fails": not stale_ok,
+            },
+        },
+        {
+            **scpa.TASK_CHECKLIST[1],
+            "ok": maint_ok,
+            "reasons": maint_reasons,
+            "details": {"log_fixture": "maint71_log_good.txt"},
+        },
+        {
+            **scpa.TASK_CHECKLIST[2],
+            "ok": handoff_ok,
+            "reasons": handoff_reasons,
+            "details": {**handoff_details, "jq_handoff_created_at": handoff_jq},
+        },
+    ]
+    all_ok = all(task["ok"] for task in tasks)
+    return all_ok, {"mode": "offline", "ok": all_ok, "tasks": tasks}
+
+
 def _run_probe(name: str, ok: bool, reasons: list[str]) -> int:
     if ok:
         print(f"{name}: PASS")
@@ -257,12 +353,43 @@ def main(argv: list[str] | None = None) -> int:
         help="run offline fixture replay (no GitHub token); for CI and keepalive without PAT",
     )
     parser.add_argument(
+        "--verify-tasks",
+        action="store_true",
+        help="run the three PR task checklist probes (live with token, or offline with --offline)",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="with --verify-tasks, use fixtures instead of live GitHub APIs",
+    )
+    parser.add_argument(
         "--fixtures-dir",
         type=Path,
         default=DEFAULT_FIXTURES_DIR,
         help="directory with issue_5836 replay fixtures (default: tests/fixtures/issue_5836)",
     )
     args = parser.parse_args(argv)
+
+    if args.verify_tasks:
+        if args.offline:
+            ok, report = verify_tasks_offline(args.fixtures_dir)
+        else:
+            try:
+                token = _github_token()
+            except (OSError, subprocess.CalledProcessError) as exc:
+                print(f"GitHub authentication required: {exc}", file=sys.stderr)
+                return 2
+            ok, report = verify_tasks_live(token)
+        if args.json:
+            print(json.dumps({"verify_tasks": report}, indent=2))
+        else:
+            for task in report["tasks"]:
+                status = "PASS" if task["ok"] else "FAIL"
+                print(f"{task['id']}: {status}")
+                if task.get("reasons"):
+                    for reason in task["reasons"]:
+                        print(f"  - {reason}", file=sys.stderr)
+        return 0 if ok else 1
 
     if args.replay_fixtures:
         ok, failures, reports = replay_fixtures(args.fixtures_dir)

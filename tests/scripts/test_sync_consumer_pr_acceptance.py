@@ -174,6 +174,21 @@ def test_cli_handoff_timing() -> None:
     assert scpa.main(["handoff-timing", "2026-12-09T13:00:00Z", "2026-12-09T12:00:00Z"]) == 1
 
 
+def test_handoff_jq_reads_created_at_or_createdAt() -> None:
+    comments = [
+        {"body": "noise", "created_at": "2026-01-01T00:00:00Z"},
+        {"body": "sync-core/v1 handoff", "createdAt": "2026-12-09T10:00:00Z"},
+    ]
+    assert scpa.handoff_created_at_for_task_jq(comments) == "2026-12-09T10:00:00Z"
+
+
+def test_task_checklist_documents_three_pr_tasks() -> None:
+    assert len(scpa.TASK_CHECKLIST) == 3
+    assert scpa.TASK_CHECKLIST[0]["shell_command"].startswith("gh api graphql")
+    assert "maint-71-merge-sync-prs.yml" in scpa.TASK_CHECKLIST[1]["shell_command"]
+    assert "5809/comments" in scpa.TASK_CHECKLIST[2]["shell_command"]
+
+
 def test_task_graphql_query_matches_task_checklist_fields() -> None:
     task = scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY
     for fragment in (
