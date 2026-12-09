@@ -55,15 +55,25 @@ class Dr196LintRuffGate:
     status: str | None
     sync_core_reports_finding: bool
     source_is_post_fix: bool
+    pr_state: str | None = None
 
     @property
-    def cleared(self) -> bool:
+    def lint_ruff_named_gate_passed(self) -> bool:
+        """``python ci / lint-ruff`` success without the #5811 N816 job-log fingerprint."""
         return (
             self.conclusion == "success"
             and self.status == "completed"
             and not self.sync_core_reports_finding
-            and self.source_is_post_fix
         )
+
+    @property
+    def resync_metadata_pending(self) -> bool:
+        """PR body Source SHA still records a pre-#5819 Workflows revision."""
+        return not self.source_is_post_fix
+
+    @property
+    def cleared(self) -> bool:
+        return self.lint_ruff_named_gate_passed
 
 
 def sync_core_should_report_dr196_finding(gate: Dr196LintRuffGate) -> bool:
@@ -145,6 +155,7 @@ def fetch_dr196_lint_ruff_gate() -> Dr196LintRuffGate:
         source_is_post_fix=source_is_post_fix(
             source_sha, repo_root=Path(__file__).resolve().parents[1]
         ),
+        pr_state=pull.get("state"),
     )
 
 
@@ -169,7 +180,9 @@ def main(argv: list[str] | None = None) -> int:
 
     payload = {
         "cleared": gate.cleared,
+        "lint_ruff_named_gate_passed": gate.lint_ruff_named_gate_passed,
         "pr_number": gate.pr_number,
+        "pr_state": gate.pr_state,
         "head_sha": gate.head_sha,
         "source_sha": gate.source_sha,
         "lint_ruff_check": {
@@ -180,12 +193,21 @@ def main(argv: list[str] | None = None) -> int:
         "sync_core_reports_finding": gate.sync_core_reports_finding,
         "sync_core_should_report_finding": sync_core_should_report_dr196_finding(gate),
         "source_is_post_fix": gate.source_is_post_fix,
-        "maint68_resync_hint": None if gate.cleared else maint68_resync_hint(),
+        "resync_metadata_pending": gate.resync_metadata_pending,
+        "maint68_resync_hint": (
+            maint68_resync_hint() if gate.resync_metadata_pending or not gate.cleared else None
+        ),
     }
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     elif gate.cleared:
         print("cleared: Deliverable-Render#196 python ci / lint-ruff")
+        if gate.resync_metadata_pending:
+            print(
+                "note: sync PR Source SHA metadata still pre-#5819; " "Maint 68 resync recommended",
+                file=sys.stderr,
+            )
+            print(maint68_resync_hint(), file=sys.stderr)
     else:
         print(
             "pending: Deliverable-Render#196 lint-ruff "

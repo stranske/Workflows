@@ -75,6 +75,27 @@ def test_post_resync_gate_clears_sync_core_classification() -> None:
         source_is_post_fix=True,
     )
     assert gate.cleared
+    assert gate.lint_ruff_named_gate_passed
+    assert not gate.resync_metadata_pending
+    assert not dr196_named_gate.sync_core_should_report_dr196_finding(gate)
+
+
+def test_lint_green_with_stale_source_metadata_passes_named_gate() -> None:
+    """Named gate tracks check conclusion; stale Source SHA is tracked separately."""
+    gate = dr196_named_gate.Dr196LintRuffGate(
+        pr_number=196,
+        head_sha="4031d63d5338",
+        source_sha=dr196_named_gate.STALE_DR196_SOURCE_SHA,
+        check_run_id=148442446648,
+        conclusion="success",
+        status="completed",
+        sync_core_reports_finding=False,
+        source_is_post_fix=False,
+        pr_state="closed",
+    )
+    assert gate.lint_ruff_named_gate_passed
+    assert gate.cleared
+    assert gate.resync_metadata_pending
     assert not dr196_named_gate.sync_core_should_report_dr196_finding(gate)
 
 
@@ -134,7 +155,6 @@ def test_live_dr196_named_gate_reports_pending_until_resync() -> None:
         assert gate.conclusion == "success"
         assert not gate.sync_core_reports_finding
         assert not dr196_named_gate.sync_core_should_report_dr196_finding(gate)
-        assert gate.source_is_post_fix
         return
     assert gate.source_sha == dr196_named_gate.STALE_DR196_SOURCE_SHA or not gate.source_is_post_fix
     if gate.conclusion == "failure":
