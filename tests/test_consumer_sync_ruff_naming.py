@@ -35,7 +35,13 @@ DOC_LINEAGE_RUFF_NAMING_PATHS: tuple[str, ...] = (
 # Paths that failed `Python CI / lint-ruff` on stranske/Counter_Risk#1309
 # (Gate run 48235574400, job 148071850084) with Ruff N816 / N806 diagnostics,
 # including scripts/check_deliberate_break.py:23 `_subpsubpImpoOSEr_ERRORS`.
-COUNTER_RISK_RUFF_NAMING_PATHS: tuple[str, ...] = DOC_LINEAGE_RUFF_NAMING_PATHS
+# The shipment title names `scripts/check_d...`, so the synced
+# scripts/check_docs_drift.py is listed explicitly here as well: it was
+# only covered by the all-synced N816/N806 sweep and by one mutant param,
+# never by this Counter_Risk full-config (E,F,I,W,UP,B,C4,SIM) test.
+COUNTER_RISK_RUFF_NAMING_PATHS: tuple[str, ...] = DOC_LINEAGE_RUFF_NAMING_PATHS + (
+    "scripts/check_docs_drift.py",
+)
 
 # The consumer configs below keep the consumers' full non-naming rule
 # selection, but scope pep8-naming to N816/N806: those are the only naming
@@ -350,6 +356,18 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
             "_typeValu_ERRORS",
             "N816",
         ),
+        (
+            "scripts/docs_drift_fix_agent.py",
+            "_OSERROR_VALUE_RUNTIME_JSON_ERRORS",
+            "_osErValuRuntiJson_ERRORS",
+            "N816",
+        ),
+        (
+            "scripts/docs_drift_fix_agent.py",
+            "_TYPE_VALUE_ERRORS",
+            "_typeValu_ERRORS",
+            "N816",
+        ),
     ],
     ids=[
         "global-n816-deliberate-break",
@@ -371,6 +389,8 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
         "global-n816-runner-lib-core-key",
         "global-n816-trace-utils",
         "global-n816-llm-provider-type",
+        "global-n816-docs-drift-fix-agent-json",
+        "global-n816-docs-drift-fix-agent-type",
     ],
 )
 def test_reintroducing_mixed_case_error_tuples_fails_ruff_naming(

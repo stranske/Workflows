@@ -46,6 +46,8 @@ def test_consumer_template_passes_the_consumer_ruff_selection() -> None:
 
 SYNCED_SCRIPTS_WITH_ERROR_TUPLES = [
     "scripts/check_deliberate_break.py",
+    "scripts/check_docs_drift.py",
+    "scripts/docs_drift_fix_agent.py",
     "scripts/langchain/issue_pr_context.py",
     "scripts/langchain/progress_reviewer.py",
     "scripts/ledger_validate.py",
