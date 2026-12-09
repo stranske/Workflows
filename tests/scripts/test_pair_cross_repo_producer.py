@@ -11,6 +11,7 @@ Workflows#5830: dev pins already matched, but ``requirements.lock`` still pinned
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -154,6 +155,45 @@ def test_co_resolving_pin_is_left_alone(tmp_path: Path) -> None:
     assert OLD in (root / ".github/workflows/cross-repo-smoke.yml").read_text()
 
 
+def test_gt_producer_specifier_suggests_lock_bump_without_type_error() -> None:
+    """``>`` lower bounds use release bumps; ``Version + Version`` is invalid."""
+    producer = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>1.45")
+    lock = "opentelemetry-api==1.45\n"
+
+    repaired, fixes = pair.repair_lock_conflicts(lock, producer)
+
+    assert fixes
+    assert "opentelemetry-api==1.46" in repaired
+    assert pair.find_lock_conflicts(repaired, producer) == []
+
+
+def test_lock_conflicts_skip_inactive_markers_and_strip_inline_comments() -> None:
+    lock = (
+        "opentelemetry-api==1.45.3 ; python_version < '2.0'\n" "ruff==0.17.5  # inline pin note\n"
+    )
+    producer = _pyproject("0.17.6", "26.12.0", otel="opentelemetry-api>=1.46,<1.47")
+
+    conflicts = pair.find_lock_conflicts(lock, producer)
+
+    assert len(conflicts) == 1 and conflicts[0].startswith("ruff:")
+
+
+def test_repair_lock_conflicts_strip_inline_comments_and_skip_inactive_markers() -> None:
+    lock = 'demo==1.0 ; python_version < "2.0"\nruff==0.17.5  # keep this comment trail\n'
+    producer_text = (
+        "[project]\n"
+        'dependencies = ["ruff>=0.17.6"]\n'
+        "[project.optional-dependencies]\n"
+        'dev = ["black==26.12.0"]\n'
+    )
+
+    repaired, fixes = pair.repair_lock_conflicts(lock, producer_text)
+
+    assert fixes and "ruff==0.17.6" in repaired
+    assert "# keep this comment trail" in repaired
+    assert "demo==1.0" in repaired
+
+
 def test_issue_5830_deliberate_break_stale_lock_still_conflicts() -> None:
     """Deliberate-break guard: unpersisted lock repair leaves producer conflicts (#5830)."""
     lock = "opentelemetry-api==1.45.3\n"
@@ -229,28 +269,21 @@ def test_deliberate_break_issue_5830_named_test_fails_without_lock_persist(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Acceptance: unpersisted lock repair reintroduces the #5830 failure mode."""
-
-    def apply_without_persist(
-        root: Path, producer_text: str, touched: list[str]
-    ) -> tuple[list[str], list[str]]:
-        lockfile = root / pair.LOCKFILE_FILE
-        if not lockfile.is_file():
-            return [], []
-        original = lockfile.read_text(encoding="utf-8")
-        remaining = pair.find_lock_conflicts(original, producer_text)
-        if remaining and pair._lockfile_uses_hashes(original):
-            return [], remaining
-        repaired, fixes = pair.repair_lock_conflicts(original, producer_text)
-        remaining = pair.find_lock_conflicts(repaired, producer_text)
-        return fixes, remaining
-
-    monkeypatch.setattr(pair, "_apply_lock_repairs", apply_without_persist)
     root, fetch = _issue_5830_prepared_root(tmp_path)
+    real_write_text = Path.write_text
+
+    def skip_lock_write(self, text, encoding="utf-8"):
+        if self.name == pair.LOCKFILE_FILE.name and self.parent == root:
+            return None
+        return real_write_text(self, text, encoding=encoding)
+
+    monkeypatch.setattr(Path, "write_text", skip_lock_write)
+    lockfile = root / pair.LOCKFILE_FILE
 
     assert pair.pair(root, fetch, lambda repo: HEAD) == 0
     capsys.readouterr()
     with pytest.raises(AssertionError):
-        assert "opentelemetry-api==1.46" in (root / "requirements.lock").read_text()
+        assert "opentelemetry-api==1.46" in lockfile.read_text()
 
 
 def test_unrepairable_lock_conflict_defers_the_wave(
@@ -286,7 +319,7 @@ def test_hashed_lock_conflict_defers_instead_of_partial_repair(
 
 
 def test_lock_repair_preserves_environment_markers() -> None:
-    lock = 'demo==1.0; python_version < "3.12"\n'
+    lock = 'demo==1.0; python_version >= "3.12"\n'
     producer_text = (
         "[project]\n"
         'dependencies = ["demo>=2.0"]\n'
@@ -297,7 +330,158 @@ def test_lock_repair_preserves_environment_markers() -> None:
     repaired, fixes = pair.repair_lock_conflicts(lock, producer_text)
 
     assert fixes
-    assert 'demo==2.0; python_version < "3.12"' in repaired
+    assert 'demo==2.0; python_version >= "3.12"' in repaired
+
+
+def test_deferred_second_producer_leaves_first_producer_untouched(tmp_path: Path) -> None:
+    root = _consumer(tmp_path)
+    second_producer = "stranske/Other-Producer"
+    second_old = "1111111111111111111111111111111111111111"
+    second_head = "2222222222222222222222222222222222222222"
+    multi_workflow = (
+        WORKFLOW.replace(
+            f"  TPP_PINNED_REF: {OLD}\n",
+            f"  TPP_PINNED_REF: {OLD}\n  OTHER_PINNED_REF: {second_old}\n",
+        )
+        + f"""\
+      - name: Checkout Other-Producer at pinned ref
+        uses: actions/checkout@v7
+        with:
+          repository: {second_producer}
+          ref: ${{{{ env.OTHER_PINNED_REF }}}}
+          path: Other-Producer
+"""
+    )
+    (root / ".github/workflows/cross-repo-smoke.yml").write_text(multi_workflow)
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    touched: list[str] = []
+
+    def fetch(repository: str, ref: str) -> str:
+        if repository == PRODUCER:
+            return {OLD: PRODUCER_AT_OLD, HEAD: PRODUCER_AT_HEAD}[ref]
+        if repository == second_producer:
+            return {second_old: PRODUCER_AT_OLD, second_head: PRODUCER_AT_OLD}[ref]
+        raise AssertionError(repository)
+
+    heads = {PRODUCER: HEAD, second_producer: second_head}
+    status = pair.pair(root, fetch, lambda repo: heads[repo], touched)
+
+    assert status == pair.EXIT_DEFERRED
+    assert touched == []
+    assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+
+
+def test_two_producers_both_advance_and_deduplicate_shared_paths(tmp_path: Path) -> None:
+    root = _consumer(tmp_path)
+    second_producer = "stranske/Other-Producer"
+    second_old = "1111111111111111111111111111111111111111"
+    second_head = "2222222222222222222222222222222222222222"
+    second_doc_line = (
+        f"Other routes; `.github/workflows/cross-repo-smoke.yml` pins `{second_old}`.\n"
+    )
+    multi_workflow = (
+        WORKFLOW.replace(
+            f"  TPP_PINNED_REF: {OLD}\n",
+            f"  TPP_PINNED_REF: {OLD}\n  OTHER_PINNED_REF: {second_old}\n",
+        )
+        + f"""\
+      - name: Checkout Other-Producer at pinned ref
+        uses: actions/checkout@v7
+        with:
+          repository: {second_producer}
+          ref: ${{{{ env.OTHER_PINNED_REF }}}}
+          path: Other-Producer
+"""
+    )
+    (root / ".github/workflows/cross-repo-smoke.yml").write_text(multi_workflow)
+    second_snapshot = root / "tests/fixtures/other_dev_pins" / second_old / "pyproject.toml"
+    second_snapshot.parent.mkdir(parents=True)
+    second_snapshot.write_text(PRODUCER_AT_OLD)
+    (root / "docs/design-coverage-map.md").write_text(DOC_LINE + second_doc_line + HISTORY_LINE)
+    touched: list[str] = []
+
+    def fetch(repository: str, ref: str) -> str:
+        if repository == PRODUCER:
+            return {OLD: PRODUCER_AT_OLD, HEAD: PRODUCER_AT_HEAD}[ref]
+        if repository == second_producer:
+            return {second_old: PRODUCER_AT_OLD, second_head: PRODUCER_AT_HEAD}[ref]
+        raise AssertionError(repository)
+
+    heads = {PRODUCER: HEAD, second_producer: second_head}
+    status = pair.pair(root, fetch, lambda repo: heads[repo], touched)
+
+    assert status == 0
+    workflow = (root / ".github/workflows/cross-repo-smoke.yml").read_text()
+    assert f"TPP_PINNED_REF: {HEAD}\n" in workflow and OLD not in workflow
+    assert f"OTHER_PINNED_REF: {second_head}\n" in workflow and second_old not in workflow
+    assert (root / "tests/fixtures/tpp_dev_pins" / HEAD / "pyproject.toml").read_text() == (
+        PRODUCER_AT_HEAD
+    )
+    assert (
+        root / "tests/fixtures/other_dev_pins" / second_head / "pyproject.toml"
+    ).read_text() == (PRODUCER_AT_HEAD)
+    assert (root / "docs/design-coverage-map.md").read_text() == (
+        DOC_LINE.replace(OLD, HEAD)
+        + second_doc_line.replace(second_old, second_head)
+        + HISTORY_LINE
+    )
+    assert touched == [
+        ".github/workflows/cross-repo-smoke.yml",
+        f"tests/fixtures/tpp_dev_pins/{HEAD}/pyproject.toml",
+        "docs/design-coverage-map.md",
+        f"tests/fixtures/other_dev_pins/{second_head}/pyproject.toml",
+    ]
+
+
+def test_find_pinned_producers_ignores_job_and_step_env_overrides() -> None:
+    job_override = WORKFLOW.replace(
+        "    runs-on: ubuntu-latest\n",
+        f"    runs-on: ubuntu-latest\n    env:\n      TPP_PINNED_REF: {HEAD}\n",
+    )
+    assert pair.find_pinned_producers(job_override) == []
+
+    step_override = WORKFLOW.replace(
+        "          path: Travel-Plan-Permission\n",
+        f"          path: Travel-Plan-Permission\n        env:\n          tpp_pinned_ref: {HEAD}\n",
+    )
+    assert pair.find_pinned_producers(step_override) == []
+
+    mixed_jobs = job_override + f"""\
+  unshadowed-job:
+    runs-on: ubuntu-latest
+    env:
+      OTHER_VAR: "1"
+    steps:
+      - name: Checkout Travel-Plan-Permission at top-level ref
+        uses: actions/checkout@v7
+        with:
+          repository: {PRODUCER}
+          ref: ${{{{ env.TPP_PINNED_REF }}}}
+"""
+    assert pair.find_pinned_producers(mixed_jobs) == [
+        pair.PinnedProducer("TPP_PINNED_REF", PRODUCER, OLD)
+    ]
+
+
+def test_uv_lock_header_uses_compile_when_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, fetch = _issue_5830_prepared_root(tmp_path)
+    lock_header = "# uv pip compile pyproject.toml -o requirements.lock\n"
+    (root / "requirements.lock").write_text(lock_header + "opentelemetry-api==1.45.3\n")
+    compiled = lock_header + "opentelemetry-api==1.46.0\n    # via trip-planner (pyproject.toml)\n"
+    calls: list[list[str]] = []
+
+    def fake_run(tokens, *, cwd, check, capture_output, text):
+        calls.append(tokens)
+        (cwd / "requirements.lock").write_text(compiled, encoding="utf-8")
+        return subprocess.CompletedProcess(tokens, 0, "", "")
+
+    monkeypatch.setattr(pair.subprocess, "run", fake_run)
+
+    assert pair.pair(root, fetch, lambda repo: HEAD) == 0
+    assert calls and "--upgrade-package" in calls[0]
+    assert "opentelemetry-api==1.46.0" in (root / "requirements.lock").read_text()
 
 
 def test_hashed_lock_conflict_is_reported_not_raised() -> None:
@@ -324,3 +508,35 @@ def test_maint52_runs_pairing_and_holds_the_wave_on_exit_3() -> None:
     held = sync[sync.index('if [ "$pair_status" -eq 3 ]') :]
     assert held.index('echo "has_changes=false"') < held.index('echo "has_changes=true"')
     assert "git add --pathspec-from-file=../pair_touched.txt" in text
+
+
+def test_main_writes_touched_manifest_for_the_commit_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _consumer(tmp_path / "consumer")
+    manifest = tmp_path / "pair_touched.txt"
+    monkeypatch.setattr(pair, "gh_fetch", _fetcher(PRODUCER_AT_HEAD))
+    monkeypatch.setattr(pair, "gh_resolve_head", lambda repo: HEAD)
+
+    status = pair.main(["--root", str(root), "--touched-out", str(manifest)])
+
+    assert status == 0
+    assert manifest.read_text(encoding="utf-8").splitlines() == [
+        ".github/workflows/cross-repo-smoke.yml",
+        f"tests/fixtures/tpp_dev_pins/{HEAD}/pyproject.toml",
+        "docs/design-coverage-map.md",
+    ]
+
+
+def test_main_writes_empty_manifest_and_exit_3_when_deferred(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _consumer(tmp_path / "consumer")
+    manifest = tmp_path / "pair_touched.txt"
+    monkeypatch.setattr(pair, "gh_fetch", _fetcher(PRODUCER_AT_OLD))
+    monkeypatch.setattr(pair, "gh_resolve_head", lambda repo: HEAD)
+
+    status = pair.main(["--root", str(root), "--touched-out", str(manifest)])
+
+    assert status == pair.EXIT_DEFERRED
+    assert manifest.is_file() and manifest.read_text(encoding="utf-8") == ""

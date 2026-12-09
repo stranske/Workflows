@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -48,7 +49,9 @@ LOCKFILE_FILE = Path("requirements.lock")
 EXIT_DEFERRED = 3
 
 _SHA = re.compile(r"[0-9a-f]{40}")
+_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 _ENV_REF = re.compile(r"^\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$")
+_REPAIR_FIX = re.compile(r"^([^:]+): requirements\.lock ([^ ]+) -> ([^ ]+) \(producer '")
 
 Fetch = Callable[[str, str], str]
 ResolveHead = Callable[[str], str]
@@ -61,23 +64,63 @@ class PinnedProducer:
     ref: str
 
 
+@dataclass
+class _ProducerPlan:
+    producer: PinnedProducer
+    label: str
+    producer_text: str
+    dev_conflicts: list[str]
+    advance: tuple[str, str] | None
+    lock_text: str
+    lock_fixes: list[str]
+    announce_lock_repair: bool
+    co_resolves_only: bool
+
+
 def find_pinned_producers(workflow_text: str) -> list[PinnedProducer]:
     """Return checkouts of another repository at a top-level ``env`` commit SHA."""
     data = yaml.safe_load(workflow_text) or {}
-    env = data.get("env") or {}
+    if not isinstance(data, dict):
+        return []
+    env = data.get("env")
+    jobs = data.get("jobs")
+    if not isinstance(env, dict) or not isinstance(jobs, dict):
+        return []
     producers: dict[str, PinnedProducer] = {}
-    for job in (data.get("jobs") or {}).values():
-        for step in (job or {}).get("steps") or []:
+    for job in jobs.values():
+        if not isinstance(job, dict):
+            continue
+        job_env = job.get("env")
+        job_env_keys = {str(k).casefold() for k in job_env} if isinstance(job_env, dict) else set()
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
             if not str(step.get("uses", "")).startswith("actions/checkout@"):
                 continue
             options = step.get("with") or {}
+            if not isinstance(options, dict):
+                continue
             repository = options.get("repository")
             match = _ENV_REF.match(str(options.get("ref", "")).strip())
-            if not repository or not match:
+            if (
+                not isinstance(repository, str)
+                or not _REPO.fullmatch(repository.strip())
+                or not match
+            ):
                 continue
-            ref = str(env.get(match.group(1), ""))
+            env_key = match.group(1)
+            step_env = step.get("env")
+            step_env_keys = (
+                {str(k).casefold() for k in step_env} if isinstance(step_env, dict) else set()
+            )
+            if env_key.casefold() in job_env_keys or env_key.casefold() in step_env_keys:
+                continue
+            ref = str(env.get(env_key, "")).strip()
             if _SHA.fullmatch(ref):
-                producers[match.group(1)] = PinnedProducer(match.group(1), repository, ref)
+                producers[env_key] = PinnedProducer(env_key, repository.strip(), ref)
     return list(producers.values())
 
 
@@ -121,6 +164,14 @@ def find_pin_conflicts(consumer_text: str, producer_text: str) -> list[str]:
     return conflicts
 
 
+def _bump_release(version: Version) -> Version:
+    release = list(version.release)
+    if not release:
+        return Version("0.0.1")
+    release[-1] += 1
+    return Version(".".join(str(part) for part in release))
+
+
 def _suggested_lock_pin(locked_pin: str, producer_req: Requirement) -> str | None:
     """Smallest producer lower-bound version that accepts the locked package name."""
     if producer_req.specifier.contains(locked_pin, prereleases=True):
@@ -130,7 +181,7 @@ def _suggested_lock_pin(locked_pin: str, producer_req: Requirement) -> str | Non
         if spec.operator in (">=", "=="):
             lowers.append(Version(spec.version))
         elif spec.operator == ">":
-            lowers.append(Version(spec.version) + Version("0.0.1"))
+            lowers.append(_bump_release(Version(spec.version)))
     if not lowers:
         return None
     candidate = str(max(lowers))
@@ -147,6 +198,44 @@ def _lockfile_uses_hashes(lock_text: str) -> bool:
     return "--hash" in lock_text
 
 
+def _uv_compile_command(lock_text: str) -> str:
+    return next(
+        (
+            line[1:].strip()
+            for line in lock_text.splitlines()
+            if line.startswith("#") and line[1:].strip().startswith("uv pip compile ")
+        ),
+        "",
+    )
+
+
+def _upgrades_from_repairs(fixes: list[str]) -> dict[str, str]:
+    upgrades: dict[str, str] = {}
+    for fix in fixes:
+        match = _REPAIR_FIX.match(fix)
+        if match is not None:
+            upgrades[match.group(1)] = match.group(3)
+    return upgrades
+
+
+def _regenerate_lock_with_uv(
+    root: Path, lockfile: Path, lock_text: str, upgrades: dict[str, str]
+) -> str | None:
+    command = _uv_compile_command(lock_text)
+    if not command or not upgrades:
+        return None
+    try:
+        tokens = shlex.split(command)
+        if tokens[:3] != ["uv", "pip", "compile"]:
+            return None
+        for name, version in sorted(upgrades.items()):
+            tokens.extend(["--upgrade-package", f"{name}=={version}"])
+        subprocess.run(tokens, cwd=root, check=True, capture_output=True, text=True)
+        return lockfile.read_text(encoding="utf-8")
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return None
+
+
 def _pin_lock_spec(req: Requirement, version: str) -> str:
     """Exact pin for a lock entry, preserving extras and environment markers."""
     name = req.name
@@ -156,6 +245,10 @@ def _pin_lock_spec(req: Requirement, version: str) -> str:
     if req.marker is not None:
         spec += f"; {req.marker}"
     return spec
+
+
+def _lock_spec_text(line_body: str) -> str:
+    return line_body.split(" --", 1)[0].split("#", 1)[0].strip().removesuffix("\\").strip()
 
 
 def repair_lock_conflicts(lock_text: str, producer_text: str) -> tuple[str, list[str]]:
@@ -172,12 +265,19 @@ def repair_lock_conflicts(lock_text: str, producer_text: str) -> tuple[str, list
             out.append(line)
             index += 1
             continue
-        spec_text = body.split(" --", 1)[0].strip().removesuffix("\\").strip()
+        spec_text = _lock_spec_text(body)
         try:
             req = Requirement(spec_text)
         except InvalidRequirement:
             out.append(line)
             index += 1
+            continue
+        if req.marker is not None and not req.marker.evaluate(environment={"extra": ""}):
+            out.append(line)
+            index += 1
+            while index < len(lines) and _is_hash_continuation(lines[index]):
+                out.append(lines[index])
+                index += 1
             continue
         pin = _exact_pin(req)
         replacement: str | None = None
@@ -214,11 +314,12 @@ def find_lock_conflicts(lock_text: str, producer_text: str) -> list[str]:
     for line in lock_text.splitlines():
         if not line or line[0].isspace() or line.lstrip().startswith(("#", "-")):
             continue
-        # --generate-hashes locks: "pkg==1.0 \" with indented --hash continuations.
-        spec = line.split(" --", 1)[0].strip().removesuffix("\\").strip()
+        spec = _lock_spec_text(line)
         try:
             req = Requirement(spec)
         except InvalidRequirement:
+            continue
+        if req.marker is not None and not req.marker.evaluate(environment={"extra": ""}):
             continue
         pin = _exact_pin(req)
         for theirs in producer.get(canonicalize_name(req.name), []):
@@ -228,10 +329,33 @@ def find_lock_conflicts(lock_text: str, producer_text: str) -> list[str]:
     return conflicts
 
 
+def _plan_lock_repairs(
+    root: Path, lock_text: str, producer_text: str
+) -> tuple[str, list[str], list[str]]:
+    remaining = find_lock_conflicts(lock_text, producer_text)
+    if not remaining:
+        return lock_text, [], []
+    if _lockfile_uses_hashes(lock_text):
+        return lock_text, [], remaining
+    repaired, fixes = repair_lock_conflicts(lock_text, producer_text)
+    remaining = find_lock_conflicts(repaired, producer_text)
+    if fixes and not remaining and _uv_compile_command(lock_text):
+        lockfile = root / LOCKFILE_FILE
+        uv_result = _regenerate_lock_with_uv(
+            root, lockfile, lock_text, _upgrades_from_repairs(fixes)
+        )
+        if uv_result is not None and not find_lock_conflicts(uv_result, producer_text):
+            uv_fixes = [f"{LOCKFILE_FILE}: regenerated transitive dependencies via uv pip compile"]
+            return uv_result, uv_fixes, []
+    return repaired, fixes, remaining
+
+
 def advance_pin(
     root: Path, producer: PinnedProducer, new_ref: str, producer_text: str
 ) -> list[str]:
     """Move the pinned ref and its in-repo mirrors to ``new_ref``; return touched paths."""
+    if not _SHA.fullmatch(new_ref):
+        raise ValueError(f"{producer.repository}: expected 40-hex commit SHA, got {new_ref!r}")
     old = producer.ref
     workflow = root / WORKFLOW_FILE
     pattern = re.compile(
@@ -243,14 +367,12 @@ def advance_pin(
     workflow.write_text(text, encoding="utf-8")
     touched = [str(WORKFLOW_FILE)]
 
-    # Offline producer snapshots keyed by the pinned SHA (old snapshots stay for history).
     for snapshot in sorted(root.glob(f"tests/**/{old}/pyproject.toml")):
         target = snapshot.parent.parent / new_ref / "pyproject.toml"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(producer_text, encoding="utf-8")
         touched.append(str(target.relative_to(root)))
 
-    # Docs that state the current pin of this workflow.
     for doc in sorted(root.glob("docs/**/*.md")):
         lines = doc.read_text(encoding="utf-8").splitlines(keepends=True)
         updated = [
@@ -263,26 +385,6 @@ def advance_pin(
     return touched
 
 
-def _apply_lock_repairs(
-    root: Path, producer_text: str, touched: list[str]
-) -> tuple[list[str], list[str]]:
-    lockfile = root / LOCKFILE_FILE
-    if not lockfile.is_file():
-        return [], []
-    original = lockfile.read_text(encoding="utf-8")
-    remaining = find_lock_conflicts(original, producer_text)
-    if remaining and _lockfile_uses_hashes(original):
-        return [], remaining
-    repaired, fixes = repair_lock_conflicts(original, producer_text)
-    remaining = find_lock_conflicts(repaired, producer_text)
-    if fixes and repaired != original:
-        lockfile.write_text(repaired, encoding="utf-8")
-        rel = str(LOCKFILE_FILE)
-        if rel not in touched:
-            touched.append(rel)
-    return fixes, remaining
-
-
 def pair(
     root: Path, fetch: Fetch, resolve_head: ResolveHead, touched: list[str] | None = None
 ) -> int:
@@ -293,17 +395,31 @@ def pair(
         print("cross-repo pairing: no pinned producer workflow; nothing to pair")
         return 0
     consumer_text = pyproject.read_text(encoding="utf-8")
+    lock_text = (
+        (root / LOCKFILE_FILE).read_text(encoding="utf-8")
+        if (root / LOCKFILE_FILE).is_file()
+        else ""
+    )
     deferred = 0
+    plans: list[_ProducerPlan] = []
+
     for producer in find_pinned_producers(workflow.read_text(encoding="utf-8")):
         label = f"{producer.repository}@{producer.ref[:12]} ({producer.env_key})"
         pinned_text = fetch(producer.repository, producer.ref)
         dev_conflicts = find_pin_conflicts(consumer_text, pinned_text)
         producer_text = pinned_text
+        advance: tuple[str, str] | None = None
+        announce_lock_repair = False
 
         if dev_conflicts:
-            head = resolve_head(producer.repository)
-            head_text = fetch(producer.repository, head)
-            head_conflicts = find_pin_conflicts(consumer_text, head_text)
+            head = resolve_head(producer.repository).strip()
+            if not _SHA.fullmatch(head):
+                raise ValueError(f"{producer.repository}: expected 40-hex HEAD SHA, got {head!r}")
+            if head == producer.ref:
+                head_text, head_conflicts = pinned_text, dev_conflicts
+            else:
+                head_text = fetch(producer.repository, head)
+                head_conflicts = find_pin_conflicts(consumer_text, head_text)
             if head_conflicts:
                 deferred += 1
                 print(
@@ -313,31 +429,14 @@ def pair(
                     "its dev-tool sync; the next Maint 52 run pairs it."
                 )
                 continue
-            moved = advance_pin(root, producer, head, head_text)
-            touched.extend(moved)
+            advance = (head, head_text)
             producer_text = head_text
-            label = f"{producer.repository}@{head[:12]} ({producer.env_key})"
-            print(
-                f"cross-repo pairing: advanced {label}: blocking={len(dev_conflicts)} "
-                f"pairable={len(dev_conflicts)} ({'; '.join(dev_conflicts)}); "
-                f"updated {', '.join(moved)}"
-            )
-        elif find_lock_conflicts(
-            (
-                (root / LOCKFILE_FILE).read_text(encoding="utf-8")
-                if (root / LOCKFILE_FILE).is_file()
-                else ""
-            ),
-            pinned_text,
-        ):
-            print(
-                f"cross-repo pairing: {label} dev co-resolves; repairing requirements.lock "
-                "conflicts with pinned producer"
-            )
+        elif find_lock_conflicts(lock_text, pinned_text):
+            announce_lock_repair = True
 
-        lock_fixes, lock_remaining = _apply_lock_repairs(root, producer_text, touched)
-        for repair in lock_fixes:
-            print(f"cross-repo pairing: repaired lock {repair}")
+        planned_lock, lock_fixes, lock_remaining = _plan_lock_repairs(
+            root, lock_text, producer_text
+        )
         if lock_remaining:
             deferred += 1
             print(
@@ -346,9 +445,61 @@ def pair(
                 f"with {producer.repository} at the pinned ref."
             )
             continue
-        if not dev_conflicts and not lock_fixes:
-            print(f"cross-repo pairing: {label} co-resolves; blocking=0")
-    return EXIT_DEFERRED if deferred else 0
+
+        co_resolves_only = not dev_conflicts and not lock_fixes and not announce_lock_repair
+        plans.append(
+            _ProducerPlan(
+                producer=producer,
+                label=label,
+                producer_text=producer_text,
+                dev_conflicts=dev_conflicts,
+                advance=advance,
+                lock_text=planned_lock,
+                lock_fixes=lock_fixes,
+                announce_lock_repair=announce_lock_repair,
+                co_resolves_only=co_resolves_only,
+            )
+        )
+        lock_text = planned_lock
+
+    if deferred:
+        return EXIT_DEFERRED
+
+    seen = set(touched)
+    for plan in plans:
+        if plan.advance is not None:
+            head, head_text = plan.advance
+            moved = advance_pin(root, plan.producer, head, head_text)
+            for path in moved:
+                if path not in seen:
+                    seen.add(path)
+                    touched.append(path)
+            advanced_label = f"{plan.producer.repository}@{head[:12]} ({plan.producer.env_key})"
+            print(
+                f"cross-repo pairing: advanced {advanced_label}: blocking={len(plan.dev_conflicts)} "
+                f"pairable={len(plan.dev_conflicts)} ({'; '.join(plan.dev_conflicts)}); "
+                f"updated {', '.join(moved)}"
+            )
+        elif plan.announce_lock_repair:
+            print(
+                f"cross-repo pairing: {plan.label} dev co-resolves; repairing requirements.lock "
+                "conflicts with pinned producer"
+            )
+
+        if plan.lock_fixes:
+            lockfile = root / LOCKFILE_FILE
+            lockfile.write_text(plan.lock_text, encoding="utf-8")
+            rel = str(LOCKFILE_FILE)
+            if rel not in seen:
+                seen.add(rel)
+                touched.append(rel)
+            for repair in plan.lock_fixes:
+                print(f"cross-repo pairing: repaired lock {repair}")
+
+        if plan.co_resolves_only:
+            print(f"cross-repo pairing: {plan.label} co-resolves; blocking=0")
+
+    return 0
 
 
 def _gh(*args: str) -> str:
