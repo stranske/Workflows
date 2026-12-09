@@ -146,6 +146,36 @@ def probe_consumer_pr_task_graphql(
     return ok, reasons, details
 
 
+def _gh_latest_maint71_database_id(token: str) -> int:
+    """Mirror PR task #2: gh run list … --json databaseId -q '.[0].databaseId'."""
+    env = {**os.environ, "GH_TOKEN": token}
+    result = subprocess.run(
+        [
+            "gh",
+            "run",
+            "list",
+            "--repo",
+            WORKFLOWS_REPO,
+            "--workflow",
+            MAINT71_WORKFLOW,
+            "--limit",
+            "1",
+            "--json",
+            "databaseId",
+            "-q",
+            ".[0].databaseId",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    text = (result.stdout or "").strip()
+    if not text:
+        raise RuntimeError("gh run list returned empty databaseId")
+    return int(text)
+
+
 def _latest_maint71_run(token: str) -> dict[str, Any]:
     owner, repo = WORKFLOWS_REPO.split("/", 1)
     path = f"/repos/{owner}/{repo}/actions/workflows/{MAINT71_WORKFLOW}/runs?per_page=1"
@@ -183,16 +213,36 @@ def _maint71_run_log(database_id: int, token: str) -> str:
 
 def probe_maint71(token: str) -> tuple[bool, list[str], dict[str, Any]]:
     run = _latest_maint71_run(token)
-    database_id = int(run["id"])
+    database_id = scpa.workflow_run_database_id(run)
     conclusion = str(run.get("conclusion") or "")
     log_text = _maint71_run_log(database_id, token)
     ok, reasons = scpa.evaluate_maint71_run(conclusion, log_text)
+    gh_cli_database_id: int | None = None
+    gh_cli_error: str | None = None
+    try:
+        gh_cli_database_id = _gh_latest_maint71_database_id(token)
+    except (
+        OSError,
+        subprocess.CalledProcessError,
+        ValueError,
+        RuntimeError,
+    ) as exc:
+        gh_cli_error = str(exc)
     details = {
         "database_id": database_id,
         "conclusion": conclusion,
         "mentions_consumer_pr": scpa.CONSUMER_PR_REF in log_text,
         "mentions_blocked_discussion": scpa.BLOCKED_DISCUSSION_ID in log_text,
+        "gh_cli_database_id": gh_cli_database_id,
     }
+    if gh_cli_error:
+        details["gh_cli_database_id_error"] = gh_cli_error
+    elif gh_cli_database_id is not None and gh_cli_database_id != database_id:
+        ok = False
+        reasons = list(reasons)
+        reasons.append(
+            f"REST database_id {database_id} != gh run list databaseId {gh_cli_database_id}",
+        )
     return ok, reasons, details
 
 
@@ -265,52 +315,60 @@ def replay_fixtures(fixtures_dir: Path) -> tuple[bool, list[str], dict[str, Any]
     return (not failures, failures, reports)
 
 
-def verify_tasks_live(token: str) -> tuple[bool, dict[str, Any]]:
+def _tasks_for_verify(
+    task_id: str | None,
+) -> tuple[list[dict[str, str]], list[tuple[str, Any]]]:
+    """Return (checklist entries, live probe callables) optionally filtered by task id."""
+    live_probes: list[tuple[str, Any]] = [
+        ("consumer_pr_graphql", probe_consumer_pr_task_graphql),
+        ("maint71_log", probe_maint71),
+        ("handoff_timing", probe_handoff_timing),
+    ]
+    entries = list(scpa.TASK_CHECKLIST)
+    if task_id is None:
+        return entries, live_probes
+    filtered_entries = [entry for entry in entries if entry["id"] == task_id]
+    if not filtered_entries:
+        known = ", ".join(entry["id"] for entry in entries)
+        raise ValueError(f"unknown --task-id {task_id!r}; expected one of: {known}")
+    filtered_probes = [item for item in live_probes if item[0] == task_id]
+    return filtered_entries, filtered_probes
+
+
+def verify_tasks_live(
+    token: str,
+    *,
+    task_id: str | None = None,
+) -> tuple[bool, dict[str, Any]]:
     """Run the three #5836 PR tasks via probes and return a structured checklist report."""
     checklist: dict[str, Any] = {"mode": "live", "tasks": []}
+    if task_id:
+        checklist["task_id"] = task_id
     all_ok = True
 
-    consumer_ok, consumer_reasons, consumer_details = probe_consumer_pr_task_graphql(token)
-    checklist["tasks"].append(
-        {
-            **scpa.TASK_CHECKLIST[0],
-            "ok": consumer_ok,
-            "reasons": consumer_reasons,
-            "details": consumer_details,
-        },
-    )
-    if not consumer_ok:
-        all_ok = False
-
-    maint_ok, maint_reasons, maint_details = probe_maint71(token)
-    checklist["tasks"].append(
-        {
-            **scpa.TASK_CHECKLIST[1],
-            "ok": maint_ok,
-            "reasons": maint_reasons,
-            "details": maint_details,
-        },
-    )
-    if not maint_ok:
-        all_ok = False
-
-    handoff_ok, handoff_reasons, handoff_details = probe_handoff_timing(token)
-    checklist["tasks"].append(
-        {
-            **scpa.TASK_CHECKLIST[2],
-            "ok": handoff_ok,
-            "reasons": handoff_reasons,
-            "details": handoff_details,
-        },
-    )
-    if not handoff_ok:
-        all_ok = False
+    entries, live_probes = _tasks_for_verify(task_id)
+    for entry, (_probe_id, probe_fn) in zip(entries, live_probes, strict=True):
+        ok, reasons, details = probe_fn(token)
+        checklist["tasks"].append(
+            {
+                **entry,
+                "ok": ok,
+                "reasons": reasons,
+                "details": details,
+            },
+        )
+        if not ok:
+            all_ok = False
 
     checklist["ok"] = all_ok
     return all_ok, checklist
 
 
-def verify_tasks_offline(fixtures_dir: Path) -> tuple[bool, dict[str, Any]]:
+def verify_tasks_offline(
+    fixtures_dir: Path,
+    *,
+    task_id: str | None = None,
+) -> tuple[bool, dict[str, Any]]:
     """Offline stand-in for the three #5836 tasks using checked-in fixtures."""
     satisfied = json.loads((fixtures_dir / "graphql_satisfied.json").read_text(encoding="utf-8"))
     stale = json.loads((fixtures_dir / "graphql_stale_unresolved.json").read_text(encoding="utf-8"))
@@ -374,8 +432,16 @@ def verify_tasks_offline(fixtures_dir: Path) -> tuple[bool, dict[str, Any]]:
             "details": {**handoff_details, "jq_handoff_created_at": handoff_jq},
         },
     ]
+    if task_id is not None:
+        tasks = [task for task in tasks if task["id"] == task_id]
+        if not tasks:
+            known = ", ".join(entry["id"] for entry in scpa.TASK_CHECKLIST)
+            raise ValueError(f"unknown --task-id {task_id!r}; expected one of: {known}")
     all_ok = all(task["ok"] for task in tasks)
-    return all_ok, {"mode": "offline", "ok": all_ok, "tasks": tasks}
+    report: dict[str, Any] = {"mode": "offline", "ok": all_ok, "tasks": tasks}
+    if task_id:
+        report["task_id"] = task_id
+    return all_ok, report
 
 
 def _run_probe(name: str, ok: bool, reasons: list[str]) -> int:
@@ -424,6 +490,11 @@ def main(argv: list[str] | None = None) -> int:
         help="directory with issue_5836 replay fixtures (default: tests/fixtures/issue_5836)",
     )
     parser.add_argument(
+        "--task-id",
+        choices=tuple(entry["id"] for entry in scpa.TASK_CHECKLIST),
+        help="with --verify-tasks, run a single PR checklist task (default: all three)",
+    )
+    parser.add_argument(
         "--graphql-file",
         type=Path,
         help="evaluate consumer-pr / consumer-pr-task from this GraphQL JSON file (no live API)",
@@ -432,14 +503,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify_tasks:
         if args.offline:
-            ok, report = verify_tasks_offline(args.fixtures_dir)
+            try:
+                ok, report = verify_tasks_offline(args.fixtures_dir, task_id=args.task_id)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
         else:
             try:
                 token = _github_token()
             except (OSError, subprocess.CalledProcessError) as exc:
                 print(f"GitHub authentication required: {exc}", file=sys.stderr)
                 return 2
-            ok, report = verify_tasks_live(token)
+            try:
+                ok, report = verify_tasks_live(token, task_id=args.task_id)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
         if args.json:
             print(json.dumps({"verify_tasks": report}, indent=2))
         else:

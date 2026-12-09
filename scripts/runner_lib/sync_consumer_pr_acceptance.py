@@ -24,6 +24,21 @@ TASK_ACCEPTANCE_GRAPHQL_QUERY = (
     " comments(first:1) { nodes { url } } } } } } }"
 )
 
+
+def normalize_graphql_query(query: str) -> str:
+    """Collapse whitespace so PR-body and module query strings can be compared."""
+    return " ".join((query or "").split())
+
+
+def workflow_run_database_id(run: dict[str, Any]) -> int:
+    """Database ID used by ``gh run view`` (matches ``gh run list --json databaseId``)."""
+    for key in ("database_id", "databaseId", "id"):
+        value = run.get(key)
+        if value is not None and str(value).strip():
+            return int(value)
+    raise ValueError("workflow run object has no database id field")
+
+
 # Superset used by live probes (adds head commit time for handoff-timing).
 CONSUMER_PR_ACCEPTANCE_QUERY = (
     'query { repository(owner:"stranske", name:"Trend_Model_Project") {'

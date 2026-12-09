@@ -225,6 +225,22 @@ def test_maint71_blocked_discussion_fixture_fails_log_check() -> None:
     assert scpa.BLOCKED_DISCUSSION_ID in reasons[0]
 
 
+def test_task1_graphql_query_matches_pr_appendix() -> None:
+    appendix_query = (
+        'query { repository(owner:"stranske", name:"Trend_Model_Project") { '
+        "pullRequest(number:6300) { headRefOid reviewThreads(first:20) { nodes { "
+        "isResolved path comments(first:1) { nodes { url } } } } } } }"
+    )
+    assert scpa.normalize_graphql_query(scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY) == (
+        scpa.normalize_graphql_query(appendix_query)
+    )
+
+
+def test_workflow_run_database_id_prefers_database_id_field() -> None:
+    assert scpa.workflow_run_database_id({"id": 1, "database_id": 99}) == 99
+    assert scpa.workflow_run_database_id({"id": 7}) == 7
+
+
 def test_task_graphql_query_matches_task_checklist_fields() -> None:
     task = scpa.TASK_ACCEPTANCE_GRAPHQL_QUERY
     for fragment in (

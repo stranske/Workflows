@@ -111,6 +111,50 @@ def test_verify_tasks_offline_cli() -> None:
     assert probe.main(["--verify-tasks", "--offline", "--fixtures-dir", str(FIXTURES)]) == 0
 
 
+def test_verify_tasks_offline_single_task_consumer_pr_graphql() -> None:
+    exit_code = probe.main(
+        [
+            "--verify-tasks",
+            "--offline",
+            "--task-id",
+            "consumer_pr_graphql",
+            "--fixtures-dir",
+            str(FIXTURES),
+        ],
+    )
+    assert exit_code == 0
+
+
+def test_verify_tasks_rejects_unknown_task_id() -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        probe.main(
+            [
+                "--verify-tasks",
+                "--offline",
+                "--task-id",
+                "not_a_task",
+                "--fixtures-dir",
+                str(FIXTURES),
+            ],
+        )
+    assert exc_info.value.code == 2
+
+
+def test_probe_maint71_uses_database_id_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    log = (FIXTURES / "maint71_log_good.txt").read_text(encoding="utf-8")
+    monkeypatch.setattr(
+        probe,
+        "_latest_maint71_run",
+        lambda _token: {"id": 1, "database_id": 42, "conclusion": "success"},
+    )
+    monkeypatch.setattr(probe, "_maint71_run_log", lambda database_id, _token: log)
+    monkeypatch.setattr(probe, "_gh_latest_maint71_database_id", lambda _token: 42)
+    ok, reasons, details = probe.probe_maint71("token")
+    assert ok
+    assert details["database_id"] == 42
+    assert reasons == []
+
+
 def test_verify_tasks_live_wires_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         probe,
