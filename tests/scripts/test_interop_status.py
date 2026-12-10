@@ -513,6 +513,27 @@ def test_recipe_whose_job_failed_is_declared_not_passing(
     )
 
 
+def test_successful_fixture_job_counts_only_toward_fixtures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents", "demo": "fixtures"},
+        runs=[_recipe_run(7, "schedule")],
+        jobs={7: {"recipe demo": "success", "recipe fee-path-preview": "success"}},
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    report = json.loads(capsys.readouterr().out)["recipes"]
+    assert (report["declared"], report["passing"]) == (1, 0)
+    assert report["fixtures"] == {"declared": 1, "passing": 1}
+    assert report["recipes"] == [
+        {"id": "fee-path", "stage": "real_documents", "conclusion": None},
+        {"id": "demo", "stage": "fixtures", "conclusion": "success"},
+    ]
+
+
 def test_recipe_without_a_job_in_latest_unattended_run_is_declared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -623,6 +644,13 @@ def test_readers_config_rejects_missing_or_mistyped_recipe_settings(
         (f"{RECIPES_PATH}/fee-path.json", 200, "{}", "missing a stage string"),
         (f"{RECIPES_PATH}/fee-path.json", 404, "", "HTTP 404"),
         (RECIPE_RUNS_PATH, 200, '{"workflow_runs": [{}]}', "missing an event"),
+        (
+            RECIPE_RUNS_PATH,
+            200,
+            '{"workflow_runs": [{"event": "schedule"}]}',
+            "missing required metadata",
+        ),
+        ("/repos/stranske/Workflows/actions/runs/7/jobs?per_page=100", 404, "", "HTTP 404"),
         (
             "/repos/stranske/Workflows/actions/runs/7/jobs?per_page=100",
             200,
