@@ -92,6 +92,35 @@
       "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$",
       "description": "Statement effective date as an ISO calendar date (YYYY-MM-DD)."
     },
+    "period_end": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$",
+      "description": "End date of the period covered by a period_value fact (YYYY-MM-DD)."
+    },
+    "frequency": {
+      "type": "string",
+      "enum": [
+        "D",
+        "W",
+        "M",
+        "Q",
+        "A"
+      ],
+      "description": "Period cadence for a period_value fact (interop rule A5)."
+    },
+    "return_basis": {
+      "type": "string",
+      "enum": [
+        "net",
+        "gross"
+      ],
+      "description": "Whether a per-period return is net or gross of fees (interop rule A6)."
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "description": "ISO 4217 currency for a per-period return."
+    },
     "step": {
       "type": "integer",
       "minimum": 0,

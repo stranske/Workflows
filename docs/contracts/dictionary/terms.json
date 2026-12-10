@@ -17,6 +17,26 @@
         "Manager-Mosaic": "fees.management_fee_rate"
       },
       "added_for_join": "Doc-Lineage and Inv-Man-Intake to Manager-Mosaic"
+    },
+    "perf.period_return": {
+      "definition": "Total return of an entity over one period as a decimal fraction (0.0123 means 1.23% for that period); not annualised.",
+      "value_type": "number",
+      "canonical_unit": "ratio_per_period",
+      "sign": "any",
+      "entity_types": [
+        "fund"
+      ],
+      "kind": "period_value",
+      "stepped": false,
+      "frequencies": [
+        "M",
+        "Q"
+      ],
+      "aliases": {
+        "Inv-Man-Intake": "performance.monthly",
+        "Trend_Model_Project": "returns frame column"
+      },
+      "added_for_join": "Inv-Man-Intake to Trend_Model_Project (returns path)"
     }
   }
 }

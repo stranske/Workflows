@@ -529,6 +529,200 @@ def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, cap
     assert "as_reported_value" in capsys.readouterr().err
 
 
+def _period_return_fact_set_helpers(tmp_path: Path):
+    """Shared builders for perf.period_return --fact-set tests."""
+    mod = _import_validator()
+    dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
+    doc_hash = "b" * 64
+    document_id = f"document:{doc_hash}"
+
+    def _make_return_fact(*, variable_id: str, period_end: str, row: int) -> dict:
+        return {
+            "schema_version": "tracked-variable/v1",
+            "variable_id": variable_id,
+            "ontology_key": "perf.period_return",
+            "entity_ref": "fund:summit_arc_special_situations",
+            "document_id": document_id,
+            "period_end": period_end,
+            "frequency": "M",
+            "return_basis": "net",
+            "currency": "USD",
+            "value": 0.0123,
+            "unit": "ratio_per_period",
+            "as_reported_value": 1.23,
+            "as_reported_unit": "percent_per_period",
+            "text_basis": "native",
+            "provenance": {
+                "document": {"source_id": doc_hash, "locator": {"sheet": "returns", "row": row}},
+                "mirror": {},
+            },
+            "evidence": {
+                "schema_version": "evidence-object/v1",
+                "evidence_id": f"ev:{variable_id}",
+                "fact_ref": variable_id,
+                "source_id": doc_hash,
+                "method": "parser",
+                "excerpt": "1.23%",
+                "locator": {"sheet": "returns", "row": row},
+            },
+        }
+
+    def _valid_returns_payload() -> dict:
+        return {
+            "schema_version": "fact-set/v1",
+            "producer": "stranske/Inv-Man-Intake",
+            "dictionary_version": "1",
+            "facts": [
+                _make_return_fact(variable_id="var:ret-jan", period_end="2024-01-31", row=2),
+                _make_return_fact(variable_id="var:ret-feb", period_end="2024-02-29", row=3),
+            ],
+        }
+
+    def _write(name: str, payload: object) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def _report_for(path: Path):
+        return mod.validate_fact_sets(
+            paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+        )
+
+    return mod, dictionary_path, _make_return_fact, _valid_returns_payload, _write, _report_for
+
+
+def test_fact_set_accepts_monthly_return_facts(tmp_path: Path, capsys) -> None:
+    mod, dictionary_path, _, _valid_returns_payload, _write, _report_for = (
+        _period_return_fact_set_helpers(tmp_path)
+    )
+    valid_path = _write("monthly_returns.json", _valid_returns_payload())
+    report = _report_for(valid_path)
+    assert report.conformant, [v.message for v in report.violations]
+    assert (
+        mod.main(
+            [
+                "--fact-set",
+                str(valid_path),
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--dictionary",
+                str(dictionary_path),
+            ]
+        )
+        == 0
+    )
+    assert "fact-set/v1: 1 file(s) conform to schema" in capsys.readouterr().out
+
+
+def test_fact_set_rejects_bad_period_return_facts(tmp_path: Path) -> None:
+    mod, dictionary_path, _make_return_fact, _valid_returns_payload, _write, _report_for = (
+        _period_return_fact_set_helpers(tmp_path)
+    )
+
+    def _semantic_violations(report):
+        return [
+            v for v in report.violations if not v.message.startswith("fact-set schema validation")
+        ]
+
+    def _assert_one_failure(mutator) -> None:
+        payload = _valid_returns_payload()
+        mutator(payload)
+        path = _write("bad_return.json", payload)
+        report = _report_for(path)
+        assert not report.conformant
+        semantic = _semantic_violations(report)
+        assert len(semantic) == 1, [v.message for v in report.violations]
+
+    _assert_one_failure(lambda p: p["facts"][0].pop("period_end", None))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("period_end", "2024-02-30"))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("frequency", "X"))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("return_basis", "total"))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("currency", "usd"))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("unit", "percent_per_period"))
+    _assert_one_failure(
+        lambda p: p["facts"].append(
+            {**_make_return_fact(variable_id="var:ret-dup", period_end="2024-01-31", row=4)}
+        )
+    )
+    _assert_one_failure(lambda p: p["facts"][0]["evidence"]["locator"].pop("row"))
+
+    missing_row_payload = _valid_returns_payload()
+    missing_row_payload["facts"][0]["evidence"]["locator"] = {"sheet": "returns"}
+    missing_row_path = _write("missing_row.json", missing_row_payload)
+    missing_row_report = _report_for(missing_row_path)
+    assert not missing_row_report.conformant
+    assert len(_semantic_violations(missing_row_report)) == 1
+    assert mod.main(["--fact-set", str(missing_row_path)]) == 1
+
+
+def test_fee_facts_still_require_as_of_and_page(tmp_path: Path, capsys) -> None:
+    mod = _import_validator()
+    dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
+    doc_hash = "c" * 64
+    document_id = f"document:{doc_hash}"
+
+    fee_fact = {
+        "schema_version": "tracked-variable/v1",
+        "variable_id": "var:fee",
+        "ontology_key": "fees.management_fee_rate",
+        "entity_ref": "fund:summit_arc_special_situations",
+        "document_id": document_id,
+        "as_of": "2024-06-30",
+        "value": 0.0175,
+        "unit": "ratio_per_year",
+        "as_reported_value": 1.75,
+        "as_reported_unit": "percent_per_year",
+        "text_basis": "native",
+        "provenance": {
+            "document": {"source_id": doc_hash, "locator": {"page": 0}},
+            "mirror": {},
+        },
+        "evidence": {
+            "schema_version": "evidence-object/v1",
+            "evidence_id": "ev:fee",
+            "fact_ref": "var:fee",
+            "source_id": doc_hash,
+            "method": "parser",
+            "excerpt": "1.75%",
+            "locator": {"page": 0},
+        },
+    }
+    valid_path = tmp_path / "fee_valid.json"
+    valid_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "fact-set/v1",
+                "producer": "stranske/Doc-Lineage",
+                "dictionary_version": "1",
+                "facts": [fee_fact],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        mod.main(
+            [
+                "--fact-set",
+                str(valid_path),
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--dictionary",
+                str(dictionary_path),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    missing_as_of = json.loads(valid_path.read_text())
+    del missing_as_of["facts"][0]["as_of"]
+    missing_path = tmp_path / "fee_missing_as_of.json"
+    missing_path.write_text(json.dumps(missing_as_of), encoding="utf-8")
+    assert mod.main(["--fact-set", str(missing_path)]) == 1
+    err = capsys.readouterr().err
+    assert "as_of must be a valid ISO calendar date (YYYY-MM-DD)" in err
+
+
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in --schema-dir."""
     mod = _import_validator()
