@@ -602,6 +602,27 @@ def test_no_recipes_folder_prints_zero_of_zero(
     )
 
 
+def test_recipe_listing_ignores_directories_and_non_json_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = [
+        {"name": "README.md", "type": "file"},
+        {"name": "examples.json", "type": "dir"},
+        {"name": "fee-path.json", "type": "file"},
+    ]
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        overrides={RECIPES_PATH: (200, json.dumps(entries))},
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    report = json.loads(capsys.readouterr().out)["recipes"]
+    assert report["declared"] == 1
+    assert report["recipes"] == [{"id": "fee-path", "stage": "real_documents", "conclusion": None}]
+
+
 def test_recipes_unreadable_is_not_zero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
