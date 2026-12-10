@@ -8,8 +8,8 @@ GitHub Actions job logs prefix each line with a timestamp and often wrap command
 lines in ANSI color codes. Normalize before matching so sanitized excerpts and raw
 downloaded job logs classify the same way::
 
-    python scripts/sync_core_counter_risk_ruff_finding.py path/to/lint-ruff.log
-    python scripts/sync_core_counter_risk_ruff_finding.py - < path/to/lint-ruff.log
+    python -m scripts.sync_core_counter_risk_ruff_finding path/to/lint-ruff.log
+    python -m scripts.sync_core_counter_risk_ruff_finding -
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ CR1309_CHECK_DELIBERATE_BREAK_N816 = (
 )
 
 _N816_N806_ERRORS_LINE_RE = re.compile(
-    r": (N816|N806) Variable `[^`]*_ERRORS` in (global scope|function) should not be "
-    r"(mixedCase|lowercase)"
+    r": N816 Variable `[^`]*_ERRORS` in global scope should not be mixedCase"
+    r"|: N806 Variable `[^`]*_ERRORS` in function should be lowercase"
 )
 
 

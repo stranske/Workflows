@@ -6,12 +6,10 @@ mixedCase ``*_ERRORS`` N816/N806 diagnostics are present. Once the named gate is
 on a regenerated head, classification must stop reporting those findings even if
 historical handoff comments remain on Workflows#5816.
 
-CLI (module suffix is ``iss`` + ``ue_5816_cr1309_sync_core_clearance``)::
+CLI::
 
-    python -m scripts.consumer_sync.iss
-    ue_5816_cr1309_sync_core_clearance
-    python -m scripts.consumer_sync.iss
-    ue_5816_cr1309_sync_core_clearance --json
+    python -m scripts.consumer_sync.issue_5816_cr1309_sync_core_clearance
+    python -m scripts.consumer_sync.issue_5816_cr1309_sync_core_clearance --json
 """
 
 from __future__ import annotations
@@ -51,8 +49,11 @@ def sync_core_classifies_cr1309_without_finding(gate: cr1309_named_gate.Cr1309Li
     return not cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
 
 
-def assess_live_clearance() -> dict[str, object]:
-    gate = cr1309_named_gate.fetch_cr1309_lint_ruff_gate()
+def assess_live_clearance(
+    gate: cr1309_named_gate.Cr1309LintRuffGate | None = None,
+) -> dict[str, object]:
+    if gate is None:
+        gate = cr1309_named_gate.fetch_cr1309_lint_ruff_gate()
     classifies_cleared = sync_core_classifies_cr1309_without_finding(gate)
     return {
         "workflows_issue": WORKFLOWS_ISSUE,

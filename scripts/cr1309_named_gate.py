@@ -40,9 +40,11 @@ CR1309_RED_LINT_RUFF_JOB_ID = "148071850084"
 def maint68_resync_hint() -> str:
     """Operator-facing next step while the open sync PR still ships pre-#5823 sources."""
     return (
-        "Dispatch Maint 68 (maint-68-sync-consumer-repos.yml) with "
-        f"repos={COUNTER_RISK} and scope_head_sha at or after "
-        f"{ISSUE_5816_FIX_SOURCE_SHA} so sync PR #{COUNTER_RISK_PR} regenerates."
+        "Follow docs/ops/CONSUMER_REPO_MAINTENANCE.md (configured canaries first, then "
+        "Maint 71 promotion with plan-bound evidence) so non-canary sync PR "
+        f"#{COUNTER_RISK_PR} regenerates with scope_head_sha at or after "
+        f"{ISSUE_5816_FIX_SOURCE_SHA}. Do not dispatch repos="
+        f"{COUNTER_RISK} on a canary-only Maint 68 run."
     )
 
 
@@ -77,7 +79,9 @@ class Cr1309LintRuffGate:
 
     @property
     def cleared(self) -> bool:
-        return self.head_regenerated and self.lint_ruff_named_gate_passed
+        return (
+            self.head_regenerated and self.lint_ruff_named_gate_passed and self.source_is_post_fix
+        )
 
     @property
     def post_promotion_acceptance_met(self) -> bool:
