@@ -18,7 +18,9 @@ import os
 import sys
 import urllib.error
 from dataclasses import dataclass
+from pathlib import Path
 
+from scripts import tp2098_named_gate
 from scripts.api_client import request_json_once
 
 WORKFLOWS_REPO = "stranske/Workflows"
@@ -30,13 +32,20 @@ MAINT68_WORKFLOW = "maint-68-sync-consumer-repos.yml"
 @dataclass(frozen=True)
 class Maint68Post5850State:
     success_runs_after_merge: tuple[int, ...]
+    post_fix_success_runs_after_merge: tuple[int, ...]
     latest_success_run_id: int | None
     latest_success_head_sha: str | None
     latest_success_created_at: str | None
+    latest_success_head_is_post_fix: bool
 
     @property
     def observed(self) -> bool:
-        return bool(self.success_runs_after_merge)
+        return bool(self.post_fix_success_runs_after_merge)
+
+
+def _maint68_run_used_post_5850_source(head_sha: str) -> bool:
+    repo_root = Path(__file__).resolve().parents[1]
+    return tp2098_named_gate.source_is_post_fix(head_sha, repo_root=repo_root)
 
 
 def _github_token() -> str | None:
@@ -57,28 +66,33 @@ def fetch_maint68_post_5850_state(token: str | None = None) -> Maint68Post5850St
     )
     runs = payload.get("workflow_runs") or []
     successes: list[tuple[int, str, str]] = []
+    post_fix_successes: list[tuple[int, str, str]] = []
     for run in runs:
         if run.get("conclusion") != "success":
             continue
         created_at = str(run.get("created_at") or "")
         if created_at <= WORKFLOWS_5850_MERGED_AT:
             continue
-        successes.append((int(run["id"]), str(run.get("head_sha") or ""), created_at))
+        row = (int(run["id"]), str(run.get("head_sha") or ""), created_at)
+        successes.append(row)
+        if _maint68_run_used_post_5850_source(row[1]):
+            post_fix_successes.append(row)
     run_ids = tuple(run_id for run_id, _, _ in successes)
-    latest = successes[0] if successes else None
+    post_fix_run_ids = tuple(run_id for run_id, _, _ in post_fix_successes)
+    latest = post_fix_successes[0] if post_fix_successes else None
     return Maint68Post5850State(
         success_runs_after_merge=run_ids,
+        post_fix_success_runs_after_merge=post_fix_run_ids,
         latest_success_run_id=latest[0] if latest else None,
         latest_success_head_sha=latest[1] if latest else None,
         latest_success_created_at=latest[2] if latest else None,
+        latest_success_head_is_post_fix=bool(latest),
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description=(
-            "Exit 0 when at least one Maint 68 run succeeded after Workflows#5850 merged."
-        )
+        description=("Exit 0 when at least one Maint 68 run succeeded after Workflows#5850 merged.")
     )
     parser.add_argument("--json", action="store_true", help="Print state JSON on stdout")
     args = parser.parse_args(argv)
@@ -94,9 +108,12 @@ def main(argv: list[str] | None = None) -> int:
         "observed": state.observed,
         "success_run_count": len(state.success_runs_after_merge),
         "success_run_ids": list(state.success_runs_after_merge),
+        "post_fix_success_run_count": len(state.post_fix_success_runs_after_merge),
+        "post_fix_success_run_ids": list(state.post_fix_success_runs_after_merge),
         "latest_success_run_id": state.latest_success_run_id,
         "latest_success_head_sha": state.latest_success_head_sha,
         "latest_success_created_at": state.latest_success_created_at,
+        "latest_success_head_is_post_fix": state.latest_success_head_is_post_fix,
     }
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -107,8 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         print(
-            "pending: no successful Maint 68 run after "
-            f"{WORKFLOWS_5850_MERGED_AT}",
+            f"pending: no successful Maint 68 run after {WORKFLOWS_5850_MERGED_AT}",
             file=sys.stderr,
         )
     return 0 if state.observed else 1

@@ -275,6 +275,27 @@ def fetch_check_run_annotations(
     return data
 
 
+def fetch_actions_job_log(
+    owner: str,
+    repo: str,
+    job_id: int,
+    token: str | None = None,
+    *,
+    retry_attempts: int | None = None,
+    retry_backoff: float | None = None,
+) -> str:
+    """Fetch a GitHub Actions job log (follows the logs redirect to stored output)."""
+    url = f"{GITHUB_API}/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"
+    response = _request_response(
+        "GET",
+        url,
+        token,
+        payload=None,
+        **_retry_kwargs(retry_attempts, retry_backoff),
+    )
+    return response.text
+
+
 def fetch_pull_request_diff(
     repo: str,
     pull_number: int,

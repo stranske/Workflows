@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify sync-core would clear the trip-planner#2098 backplane finding (#5848 / #5859).
+"""Verify sync-core would clear the trip-planner#2098 backplane finding (Workflows#5859).
 
 Sync-core shipment rounds quote the consumer ``Python CI / python 3.15`` job while
 ``tests/test_backplane_conformance_python.py`` reports the 3.14 emit-reference-run pin.
@@ -8,8 +8,8 @@ that shipment-caused finding.
 
 CLI::
 
-    python -m scripts.consumer_sync.issue_5848_tp2098_sync_core_clearance
-    python -m scripts.consumer_sync.issue_5848_tp2098_sync_core_clearance --json
+    python -m scripts.consumer_sync.issue_5859_tp2098_sync_core_clearance
+    python -m scripts.consumer_sync.issue_5859_tp2098_sync_core_clearance --json
 """
 
 from __future__ import annotations
@@ -20,11 +20,11 @@ import re
 import sys
 import urllib.error
 
-from scripts import tp2098_named_gate
 from scripts import sync_core_trip_planner_backplane_finding as tp2098_classifier
+from scripts import tp2098_named_gate
 from scripts.consumer_sync.classify_sync_core_handoff import _is_sync_core_handoff
 
-WORKFLOWS_ISSUE = 5848
+WORKFLOWS_ISSUE = 5859
 TRIP_PLANNER_SYNC_PR = "stranske/trip-planner#2098"
 
 
@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Exit 0 when sync-core would classify trip-planner#2098 without the "
-            "#5848 Python CI / python 3.15 backplane finding on a regenerated head."
+            "Python CI / python 3.15 backplane finding on a regenerated head."
         )
     )
     parser.add_argument("--json", action="store_true", help="Print assessment JSON on stdout")
@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     elif payload["live_acceptance_met"]:
-        print("cleared: sync-core classifies trip-planner#2098 without #5848 finding")
+        print("cleared: sync-core classifies trip-planner#2098 without backplane finding")
     else:
         print(
             "pending: sync-core would still report the trip-planner#2098 finding "

@@ -15,11 +15,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
+
 from scripts import api_client, dr196_named_gate
 from scripts import sync_core_trip_planner_backplane_finding as tp2098_classifier
 
@@ -80,6 +82,50 @@ def sync_core_should_report_tp2098_finding(gate: Tp2098Python315Gate) -> bool:
     return gate.sync_core_reports_finding
 
 
+def _actions_job_id_from_check_run(check_run: dict[str, object]) -> int | None:
+    details_url = str(check_run.get("details_url") or "")
+    match = re.search(r"/actions/runs/\d+/job/(\d+)", details_url)
+    if match:
+        return int(match.group(1))
+    external_id = check_run.get("external_id")
+    if external_id is not None and str(external_id).isdigit():
+        return int(external_id)
+    return None
+
+
+def _python_315_job_log_excerpt(
+    owner: str,
+    repo: str,
+    check_run: dict[str, object],
+    annotations: list[dict[str, object]],
+    token: str | None,
+) -> tuple[str, bool]:
+    log_excerpt = dr196_named_gate.annotations_to_github_log(annotations)
+    if log_excerpt.strip():
+        return log_excerpt, True
+    if check_run.get("conclusion") != "failure":
+        return log_excerpt, True
+    job_id = _actions_job_id_from_check_run(check_run)
+    if job_id is None:
+        return log_excerpt, False
+    try:
+        job_log = api_client.fetch_actions_job_log(owner, repo, job_id, token)
+    except RuntimeError:
+        return log_excerpt, False
+    if not job_log.strip():
+        return log_excerpt, False
+    tail = job_log[-80_000:]
+    return tail, True
+
+
+def _sync_core_reports_tp2098_finding(
+    log_excerpt: str, *, conclusion: str | None, log_known: bool
+) -> bool:
+    if conclusion == "failure" and not log_known:
+        return True
+    return tp2098_classifier.reports_trip_planner_python_315_backplane_finding(log_excerpt)
+
+
 def source_is_post_fix(source_sha: str | None, *, repo_root: Path | None = None) -> bool:
     if not source_sha:
         return False
@@ -120,18 +166,17 @@ def fetch_tp2098_python_315_gate() -> Tp2098Python315Gate:
         None,
     )
     log_excerpt = ""
+    log_known = True
     if python_run and python_run.get("id"):
         annotations = api_client.fetch_check_run_annotations(
             owner, repo, int(python_run["id"]), token
         )
-        log_excerpt = dr196_named_gate.annotations_to_github_log(annotations)
-        if python_run.get("conclusion") == "failure" and not log_excerpt.strip():
-            log_excerpt = f"FAILED {tp2098_classifier.TP2098_BACKPLANE_TEST_NODE}"
+        log_excerpt, log_known = _python_315_job_log_excerpt(
+            owner, repo, python_run, annotations, token
+        )
 
     diff_paths = _pr_diff_paths(owner, repo, TRIP_PLANNER_PR, token)
-    skipped_absent = (
-        all(path not in diff_paths for path in SKIP_SYNC_PATHS) if diff_paths else None
-    )
+    skipped_absent = all(path not in diff_paths for path in SKIP_SYNC_PATHS) if diff_paths else None
 
     return Tp2098Python315Gate(
         pr_number=TRIP_PLANNER_PR,
@@ -140,8 +185,10 @@ def fetch_tp2098_python_315_gate() -> Tp2098Python315Gate:
         check_run_id=python_run.get("id") if python_run else None,
         conclusion=python_run.get("conclusion") if python_run else None,
         status=python_run.get("status") if python_run else None,
-        sync_core_reports_finding=tp2098_classifier.reports_trip_planner_python_315_backplane_finding(
-            log_excerpt
+        sync_core_reports_finding=_sync_core_reports_tp2098_finding(
+            log_excerpt,
+            conclusion=python_run.get("conclusion") if python_run else None,
+            log_known=log_known,
         ),
         source_is_post_fix=source_is_post_fix(
             source_sha, repo_root=Path(__file__).resolve().parents[1]

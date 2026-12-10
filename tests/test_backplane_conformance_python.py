@@ -16,10 +16,9 @@ from pathlib import Path
 
 import pytest
 import yaml
-
-from scripts import maint68_post_5850_gate, tp2098_named_gate
+from scripts import api_client, maint68_post_5850_gate, tp2098_named_gate
 from scripts import sync_core_trip_planner_backplane_finding as tp2098_classifier
-from scripts.consumer_sync import issue_5848_tp2098_sync_core_clearance as tp2098_clearance
+from scripts.consumer_sync import issue_5859_tp2098_sync_core_clearance as tp2098_clearance
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
@@ -154,9 +153,7 @@ def test_sync_core_classifier_on_pinned_python_315_logs(
 
 def test_post_5850_source_sha_is_post_fix() -> None:
     assert tp2098_named_gate.source_is_post_fix(tp2098_named_gate.WORKFLOWS_5850_MERGE_SHA)
-    assert not tp2098_named_gate.source_is_post_fix(
-        tp2098_named_gate.PRE_REGENERATION_HEAD_SHA
-    )
+    assert not tp2098_named_gate.source_is_post_fix(tp2098_named_gate.PRE_REGENERATION_HEAD_SHA)
 
 
 def test_regenerated_gate_model_clears_sync_core_classification() -> None:
@@ -194,6 +191,39 @@ def test_stale_head_keeps_sync_core_backplane_finding() -> None:
     assert not gate.head_regenerated
     assert not gate.post_merge_acceptance_met
     assert tp2098_named_gate.sync_core_should_report_tp2098_finding(gate)
+
+
+def test_tp2098_failure_without_log_evidence_still_reports_finding() -> None:
+    assert tp2098_named_gate._sync_core_reports_tp2098_finding(
+        "",
+        conclusion="failure",
+        log_known=False,
+    )
+
+
+def test_tp2098_job_log_excerpt_prefers_downloaded_log_over_empty_annotations(
+    monkeypatch,
+) -> None:
+    red_log = (_FIXTURES / "python-315-red.joblog").read_text(encoding="utf-8")
+    check_run = {
+        "conclusion": "failure",
+        "details_url": "https://github.com/stranske/trip-planner/actions/runs/1/job/99",
+    }
+
+    def _fake_job_log(owner: str, repo: str, job_id: int, token: str | None) -> str:
+        assert owner == "stranske" and repo == "trip-planner" and job_id == 99
+        return red_log
+
+    monkeypatch.setattr(api_client, "fetch_actions_job_log", _fake_job_log)
+    excerpt, known = tp2098_named_gate._python_315_job_log_excerpt(
+        "stranske",
+        "trip-planner",
+        check_run,
+        [],
+        None,
+    )
+    assert known
+    assert tp2098_classifier.reports_trip_planner_python_315_backplane_finding(excerpt)
 
 
 def test_tp2098_classifier_cli_stdin_clears_green(monkeypatch, capsys) -> None:
