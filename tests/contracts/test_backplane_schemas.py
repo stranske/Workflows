@@ -86,6 +86,39 @@ def test_identity_ref_pattern_is_canonical() -> None:
     assert pat == r"^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$"
 
 
+def test_interop_readers_includes_trend_model_project() -> None:
+    repo_root = SCHEMA_DIR.parent.parent.parent
+    readers_path = repo_root / "config" / "interop_readers.json"
+    data = json.loads(readers_path.read_text())
+    assert "stranske/Trend_Model_Project" in data["readers"]
+    assert data["readers"][:2] == ["stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
+
+
+def test_dictionary_perf_period_return_term() -> None:
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    data = json.loads(dictionary_path.read_text())
+    assert data["version"] == "1"
+    assert "fees.management_fee_rate" in data["terms"]
+    assert data["terms"]["perf.period_return"] == {
+        "definition": (
+            "Total return of an entity over one period as a decimal fraction "
+            "(0.0123 means 1.23% for that period); not annualised."
+        ),
+        "value_type": "number",
+        "canonical_unit": "ratio_per_period",
+        "sign": "any",
+        "entity_types": ["fund"],
+        "kind": "period_value",
+        "stepped": False,
+        "frequencies": ["M", "Q"],
+        "aliases": {
+            "Inv-Man-Intake": "performance.monthly",
+            "Trend_Model_Project": "returns frame column",
+        },
+        "added_for_join": "Inv-Man-Intake to Trend_Model_Project (returns path)",
+    }
+
+
 def test_manifest_path_rejects_traversal() -> None:
     schema = _load("artifact-manifest-v1.schema.json")
     item = schema["properties"]["artifacts"]["items"]
@@ -284,6 +317,33 @@ def test_tracked_variable_typed_fields_validate() -> None:
         list(err.absolute_path) == ["text_basis"] and err.validator == "enum"
         for err in basis_errors
     )
+
+    period_typed = {
+        **base,
+        "value": 0.0123,
+        "unit": "ratio_per_period",
+        "as_reported_value": 1.23,
+        "as_reported_unit": "percent_per_period",
+        "period_end": "2024-01-31",
+        "frequency": "M",
+        "return_basis": "net",
+        "currency": "USD",
+        "text_basis": "native",
+    }
+    assert not list(validator.iter_errors(period_typed))
+
+    for field, bad_value, validator_name in (
+        ("period_end", "2024/01/31", "pattern"),
+        ("frequency", "X", "enum"),
+        ("return_basis", "total", "enum"),
+        ("currency", "usd", "pattern"),
+    ):
+        bad_period = {**period_typed, field: bad_value}
+        period_errors = list(validator.iter_errors(bad_period))
+        assert any(
+            list(err.absolute_path) == [field] and err.validator == validator_name
+            for err in period_errors
+        ), f"expected {field}={bad_value!r} to fail {validator_name}"
 
 
 def _mosaic_fixture(kind: str) -> dict:

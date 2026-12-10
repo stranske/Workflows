@@ -3,6 +3,7 @@
   "readers": [
     "stranske/Manager-Mosaic",
     "stranske/Deliverable-Render",
-    "stranske/Pension-Data"
+    "stranske/Pension-Data",
+    "stranske/Trend_Model_Project"
   ]
 }
