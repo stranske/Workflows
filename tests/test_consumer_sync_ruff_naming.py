@@ -736,6 +736,22 @@ def test_cr1309_sync_core_clearance_main_pending(monkeypatch, capsys) -> None:
     assert "pending:" in capsys.readouterr().err
 
 
+def test_cr1309_sync_core_clearance_main_github_api_error(monkeypatch, capsys) -> None:
+    def raise_runtime_error() -> cr1309_named_gate.Cr1309LintRuffGate:
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(cr1309_named_gate, "fetch_cr1309_lint_ruff_gate", raise_runtime_error)
+    assert cr1309_clearance.main([]) == 2
+    assert "offline" in capsys.readouterr().err
+
+
+def test_cr1309_named_gate_main_cleared_stdout(monkeypatch, capsys) -> None:
+    gate = _post_resync_cr1309_gate()
+    monkeypatch.setattr(cr1309_named_gate, "fetch_cr1309_lint_ruff_gate", lambda: gate)
+    assert cr1309_named_gate.main([]) == 0
+    assert "cleared:" in capsys.readouterr().out
+
+
 def test_cr1309_sync_core_clearance_assess_live_clearance_reuses_gate() -> None:
     gate = _post_resync_cr1309_gate()
     payload = cr1309_clearance.assess_live_clearance(gate)
