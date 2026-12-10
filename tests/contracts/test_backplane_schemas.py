@@ -85,6 +85,14 @@ def test_identity_ref_pattern_is_canonical() -> None:
     assert pat == r"^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$"
 
 
+def test_interop_readers_includes_trend_model_project() -> None:
+    repo_root = SCHEMA_DIR.parent.parent.parent
+    readers_path = repo_root / "config" / "interop_readers.json"
+    data = json.loads(readers_path.read_text())
+    assert "stranske/Trend_Model_Project" in data["readers"]
+    assert data["readers"][:2] == ["stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
+
+
 def test_dictionary_perf_period_return_term() -> None:
     dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
     data = json.loads(dictionary_path.read_text())
