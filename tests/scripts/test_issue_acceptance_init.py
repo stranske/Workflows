@@ -389,11 +389,15 @@ def test_pr_gate_lint_jobs_and_summary_succeed_on_branch_head() -> None:
     """Acceptance: Gate ``lint-format``, ``lint-ruff``, and ``summary`` succeed on pushed branch tip."""
     head = _newest_sha_with_check_runs(("@{u}", "origin/orch/issue-5856", "HEAD"))
     by_name = _check_runs_by_name(head)
-    required = (
+    required: tuple[str, ...] = (
         "python ci / lint-format",
         "python ci / lint-ruff",
-        "summary",
     )
+    # Summary aggregates python-ci matrix results for this commit. Asserting it inside
+    # ``python ci / python 3.13`` (or 3.14) creates a feedback loop: this test fails,
+    # Finalize check results fails, summary stays ``failure`` (Gate 48454661849).
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        required = (*required, "summary")
     missing = [name for name in required if name not in by_name]
     if missing:
         pytest.skip(f"check runs not registered yet on {head[:7]}: {missing}")
