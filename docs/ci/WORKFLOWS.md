@@ -103,9 +103,10 @@ GitHub scripts, PDF package, issue consistency, and ledger jobs for their
 separate results.
 
 The Workflows Gate and create-only consumer Gate template omit REST `_links`
-from resolved PR metadata. The failure tracker ignores runner `GATE_PR_JSON`
-environment lines when selecting a stack token, so quoted errors in PR metadata
-do not obscure the failing job diagnostic.
+from resolved PR metadata. The deliberate-break step reads the body from that
+snapshot at runtime and passes it to the checker through standard input. The
+failure tracker skips runner `GATE_PR_JSON` environment lines when selecting a
+stack token.
 
 | Job ID | Display name | Purpose | Selection | Artifacts / outputs |
 | --- | --- | --- | --- | --- |

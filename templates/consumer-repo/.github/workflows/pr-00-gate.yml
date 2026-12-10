@@ -601,13 +601,19 @@ jobs:
       - name: Check deliberate-break acceptance criterion
         id: deliberate_break
         if: ${{ hashFiles('scripts/check_deliberate_break.py') != '' }}
-        run: >-
-          python scripts/check_deliberate_break.py
-          --base "refs/remotes/upstream/${GATE_BASE_REF}"
-          --head HEAD
+        run: |
+          set -euo pipefail
+          python - <<'PYTHON' | python scripts/check_deliberate_break.py \
+            --base "refs/remotes/upstream/${GATE_BASE_REF}" \
+            --head HEAD --pr-body-file /dev/stdin
+          import json
+          import os
+          import sys
+          body = json.loads(os.environ["GATE_PR_JSON"]).get("body") or ""
+          sys.stdout.buffer.write(body.encode("utf-8"))
+          PYTHON
         env:
           GATE_BASE_REF: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).base.ref }}
-          PR_BODY: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).body || '' }}
       - name: Skip deliberate-break check
         if: ${{ hashFiles('scripts/check_deliberate_break.py') == '' }}
         run: >-

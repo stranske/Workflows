@@ -1,13 +1,57 @@
 """Replay the failure tracker against GitHub runner output from issue consistency."""
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("relative_root", [".", "templates/consumer-repo"])
+def test_deliberate_break_receives_body_without_echoing_it(
+    relative_root: str, tmp_path: Path
+) -> None:
+    workflow_path = ROOT / relative_root / ".github/workflows/pr-00-gate.yml"
+    gate = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    step = next(
+        step
+        for step in gate["jobs"]["test-quality"]["steps"]
+        if step.get("id") == "deliberate_break"
+    )
+    assert "PR_BODY" not in step["env"]
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "check_deliberate_break.py").write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "Path('received').write_bytes(Path(sys.argv[-1]).read_bytes())\n",
+        encoding="utf-8",
+    )
+    python = tmp_path / "python"
+    python.symlink_to(sys.executable)
+    body = '## Acceptance criteria\nDiscuss GATE_PR_JSON: {"_links" and café.\n\n'
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "GATE_BASE_REF": "main",
+            "GATE_PR_JSON": json.dumps({"body": body}),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "received").read_bytes() == body.encode()
+    assert 'GATE_PR_JSON: {"_links"' not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("relative_root", [".", "templates/consumer-repo"])
