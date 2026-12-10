@@ -632,6 +632,91 @@ def validate_fact_sets(
     return report
 
 
+def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
+    """Validate one or more identity-map/v1 JSON files against the schema and conventions."""
+    report = Report(repo="identity-map/v1")
+    validator = _validator_for_schema(schema_dir, "identity-map-v1.schema.json")
+    for path in paths:
+        try:
+            document = _load_json(path)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            report.fail(f"cannot load identity map {path}: {exc}", str(path))
+            continue
+
+        if isinstance(document, list):
+            report.fail(
+                "identity-map/v1 requires a container object, not a bare JSON array",
+                f"{path}:/",
+            )
+            continue
+
+        for err in sorted(
+            validator.iter_errors(document),
+            key=lambda e: list(e.absolute_path),
+        ):
+            pointer = "/".join(str(p) for p in err.absolute_path)
+            report.fail(
+                f"identity-map schema validation failed ({err.validator})",
+                f"{path}:/{pointer}",
+            )
+
+        if not isinstance(document, dict):
+            continue
+
+        entity_type = document.get("entity_type")
+        entries = document.get("entries")
+        if not isinstance(entity_type, str) or not isinstance(entries, list):
+            continue
+
+        seen_canonical_ids: set[str] = set()
+        for idx, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            entry_prefix = f"{path}:/entries/{idx}/"
+            cid = entry.get("canonical_id")
+            if not isinstance(cid, str) or ":" not in cid:
+                continue
+            prefix, key = cid.split(":", 1)
+            if prefix != entity_type:
+                report.fail(
+                    f"canonical_id entity prefix {prefix!r} does not match map entity_type "
+                    f"{entity_type!r}",
+                    f"{entry_prefix}canonical_id",
+                )
+            if cid in seen_canonical_ids:
+                report.fail(f"duplicate canonical_id {cid!r}", f"{entry_prefix}canonical_id")
+            seen_canonical_ids.add(cid)
+
+            if "resolved" in entry:
+                resolved = entry.get("resolved")
+                if isinstance(resolved, bool):
+                    unresolved_key = key.startswith("unresolved_")
+                    if resolved is False and not unresolved_key:
+                        report.fail(
+                            "resolved false requires canonical_id key to start with unresolved_",
+                            f"{entry_prefix}resolved",
+                        )
+                    elif resolved is True and unresolved_key:
+                        report.fail(
+                            "resolved true requires canonical_id key not to start with unresolved_",
+                            f"{entry_prefix}resolved",
+                        )
+
+            if entity_type == "manager":
+                registry_ids = entry.get("registry_ids")
+                if isinstance(registry_ids, dict):
+                    cik = registry_ids.get("cik")
+                    if isinstance(cik, str):
+                        expected = f"manager:cik_{cik}"
+                        if cid != expected:
+                            report.fail(
+                                f"manager entry with registry_ids.cik must use canonical_id "
+                                f"{expected!r}, got {cid!r}",
+                                f"{entry_prefix}canonical_id",
+                            )
+    return report
+
+
 def validate_mirror_manifests(*, paths: list[Path], schema_dir: Path) -> Report:
     """Validate one or more document-mirror/v1 JSON files against the schema."""
     report = Report(repo="document-mirror/v1")
@@ -1108,6 +1193,13 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Validate one or more document-mirror/v1 JSON catalog files against the schema.",
     )
+    parser.add_argument(
+        "--identity-map",
+        type=Path,
+        nargs="+",
+        default=None,
+        help="Validate one or more identity-map/v1 JSON files against the schema.",
+    )
     args = parser.parse_args(argv)
 
     if args.require_bundled_fixtures and not args.self_smoke:
@@ -1120,11 +1212,12 @@ def main(argv: list[str] | None = None) -> int:
         args.fact_set,
         args.render_store,
         args.mirror_manifest,
+        args.identity_map,
     ]
     if sum(bool(mode) for mode in modes) > 1:
         parser.error(
-            "--self-smoke, --evidence-objects, --tracked-variables, --fact-set, --render-store"
-            " and --mirror-manifest are mutually exclusive"
+            "--self-smoke, --evidence-objects, --tracked-variables, --fact-set, --render-store,"
+            " --mirror-manifest and --identity-map are mutually exclusive"
         )
 
     standalone_schema_mode = (
@@ -1133,6 +1226,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.fact_set
         or args.render_store
         or args.mirror_manifest
+        or args.identity_map
     )
 
     # Standalone schema validation does not consult participant routing. Keep
@@ -1178,6 +1272,12 @@ def main(argv: list[str] | None = None) -> int:
             schema_dir=args.schema_dir,
         )
         label = "document-mirror/v1"
+    elif args.identity_map:
+        report = validate_identity_maps(
+            paths=list(args.identity_map),
+            schema_dir=args.schema_dir,
+        )
+        label = "identity-map/v1"
     else:
         report = None
 
@@ -1188,6 +1288,7 @@ def main(argv: list[str] | None = None) -> int:
             or args.fact_set
             or args.render_store
             or args.mirror_manifest
+            or args.identity_map
             or []
         )
         if report.conformant:

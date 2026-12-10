@@ -1808,6 +1808,117 @@ def test_document_identity_cross_checks_reject_conflicting_or_noncanonical_value
     assert not report.conformant
 
 
+def test_identity_map_validator_enforces_contract(tmp_path: Path, capsys) -> None:
+    mod = _import_validator()
+
+    def _entry(
+        canonical_id: str,
+        *,
+        aliases: list[str] | None = None,
+        resolved: bool | None = None,
+        registry_ids: dict | None = None,
+    ) -> dict:
+        row: dict = {
+            "canonical_id": canonical_id,
+            "aliases": aliases or ["alias"],
+            "native_keys": {},
+            "confidence": 1.0,
+        }
+        if resolved is not None:
+            row["resolved"] = resolved
+        if registry_ids is not None:
+            row["registry_ids"] = registry_ids
+        return row
+
+    def _valid_payload() -> dict:
+        return {
+            "schema_version": "identity-map/v1",
+            "entity_type": "manager",
+            "publisher": "stranske/Manager-Database",
+            "published_at": "2024-06-30T12:00:00Z",
+            "entries": [
+                _entry(
+                    "manager:cik_0001067983",
+                    registry_ids={"cik": "0001067983"},
+                ),
+                _entry(
+                    "manager:crd_105958",
+                    registry_ids={"crd": "105958"},
+                ),
+                _entry(
+                    "manager:unresolved_summit_arc_advisors",
+                    resolved=False,
+                ),
+            ],
+        }
+
+    def _write(name: str, payload: object) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    valid_path = _write("valid_identity_map.json", _valid_payload())
+    report = mod.validate_identity_maps(paths=[valid_path], schema_dir=SCHEMA_DIR)
+    assert report.conformant, [v.message for v in report.violations]
+    assert mod.main(["--identity-map", str(valid_path), "--schema-dir", str(SCHEMA_DIR)]) == 0
+
+    wrong_type = _valid_payload()
+    wrong_type["entries"][0]["canonical_id"] = "fund:summit_arc"
+    assert mod.main(["--identity-map", str(_write("wrong_type.json", wrong_type))]) == 1
+
+    duplicate = _valid_payload()
+    duplicate["entries"][1]["canonical_id"] = duplicate["entries"][0]["canonical_id"]
+    assert mod.main(["--identity-map", str(_write("duplicate.json", duplicate))]) == 1
+
+    resolved_on_cik = _valid_payload()
+    resolved_on_cik["entries"][0]["resolved"] = False
+    assert mod.main(["--identity-map", str(_write("resolved_cik.json", resolved_on_cik))]) == 1
+
+    bad_cik = _valid_payload()
+    bad_cik["entries"][0]["registry_ids"] = {"cik": "0009999999"}
+    assert mod.main(["--identity-map", str(_write("bad_cik.json", bad_cik))]) == 1
+
+    empty_aliases = _valid_payload()
+    empty_aliases["entries"][0]["aliases"] = []
+    assert mod.main(["--identity-map", str(_write("empty_aliases.json", empty_aliases))]) == 1
+
+    bad_confidence = _valid_payload()
+    bad_confidence["entries"][0]["confidence"] = 1.5
+    assert mod.main(["--identity-map", str(_write("bad_confidence.json", bad_confidence))]) == 1
+
+    bare_array_path = _write("bare_array.json", [])
+    bare_report = mod.validate_identity_maps(paths=[bare_array_path], schema_dir=SCHEMA_DIR)
+    assert not bare_report.conformant
+    assert any("identity-map/v1" in v.message for v in bare_report.violations)
+    assert mod.main(["--identity-map", str(bare_array_path)]) == 1
+    assert "identity-map/v1" in capsys.readouterr().err
+
+    space_id = _valid_payload()
+    space_id["entries"][0]["canonical_id"] = "manager:summit arc"
+    assert mod.main(["--identity-map", str(_write("space_id.json", space_id))]) == 1
+
+
+def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> None:
+    mod = _import_validator()
+    payload = {
+        "schema_version": "identity-map/v1",
+        "entity_type": "manager",
+        "publisher": "stranske/Pension-Data",
+        "published_at": "2024-06-30T12:00:00Z",
+        "entries": [
+            {
+                "canonical_id": "manager:summit_arc_advisors",
+                "aliases": ["Summit Arc Advisors LLC"],
+                "native_keys": {"name": "Summit Arc Advisors LLC"},
+                "confidence": 0.9,
+            }
+        ],
+    }
+    path = tmp_path / "pension_style_map.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert mod.main(["--identity-map", str(path), "--schema-dir", str(SCHEMA_DIR)]) == 0
+
+
 def test_standalone_validators_and_evidence_paths_fail_closed_on_unreadable_inputs(
     tmp_path: Path,
 ) -> None:

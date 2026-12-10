@@ -22,6 +22,7 @@ SCHEMAS = {
     "document-mirror-v1.schema.json": "document-mirror/v1",
     "output-substrate-v1.schema.json": "output-substrate/v1",
     "render-store-v1.schema.json": "render-store/v1",
+    "identity-map-v1.schema.json": "identity-map/v1",
 }
 
 

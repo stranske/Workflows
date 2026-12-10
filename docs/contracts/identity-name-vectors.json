@@ -1,0 +1,13 @@
+{
+  "schema_version": "identity-name-vectors/v1",
+  "vectors": [
+    {"input": "Summit Arc Advisors, LLC", "key": "summit_arc_advisors"},
+    {"input": "SUMMIT ARC ADVISORS L.L.C.", "key": "summit_arc_advisors"},
+    {"input": "Summit-Arc Advisors", "key": "summit_arc_advisors"},
+    {"input": "The Summit Arc Advisors Inc.", "key": "summit_arc_advisors"},
+    {"input": "Summit & Arc Advisors", "key": "summit_and_arc_advisors"},
+    {"input": "Summit and Arc Advisors", "key": "summit_and_arc_advisors"},
+    {"input": "Ｓｕｍｍｉｔ Arc Advisors LLC", "key": "summit_arc_advisors"},
+    {"input": "Company LLC", "key": "company"}
+  ]
+}
