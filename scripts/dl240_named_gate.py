@@ -178,7 +178,7 @@ def verify_shipment_sources_at_ref(
     repository: str = DOC_LINEAGE,
     token: str | None = None,
 ) -> tuple[bool, tuple[str, ...]]:
-    """Mirror ``gh api .../contents/...`` and the post-sync ``rg`` acceptance scan."""
+    """Mirror GitHub Contents API via ``scripts.api_client`` and the post-sync ``rg`` acceptance scan."""
     auth = token if token is not None else _github_token()
     hits: list[str] = []
     line_23_ok = False
