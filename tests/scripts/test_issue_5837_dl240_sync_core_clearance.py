@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from scripts import dl240_named_gate
-from scripts.consumer_sync import issue_5814_dl240_sync_core_clearance as clearance
+from scripts.consumer_sync import issue_5837_dl240_sync_core_clearance as clearance
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "issue_5837"
 _RED_HANDOFF = json.loads((_FIXTURES / "sync_core_handoff_red.json").read_text(encoding="utf-8"))

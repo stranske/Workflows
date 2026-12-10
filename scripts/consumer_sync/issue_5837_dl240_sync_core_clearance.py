@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify sync-core would clear the Doc-Lineage#240 lint-ruff finding (#5814 / #5837).
+"""Verify sync-core would clear the Doc-Lineage#240 lint-ruff finding (#5837).
 
 Sync-core shipment rounds quote the consumer ``python ci / lint-ruff`` job while the
 verbatim N816 fingerprint for ``scripts/check_deliberate_break.py`` is present. After
@@ -8,8 +8,8 @@ classification must stop reporting that fingerprint.
 
 CLI::
 
-    python -m scripts.consumer_sync.issue_5814_dl240_sync_core_clearance
-    python -m scripts.consumer_sync.issue_5814_dl240_sync_core_clearance --json
+    python -m scripts.consumer_sync.issue_5837_dl240_sync_core_clearance
+    python -m scripts.consumer_sync.issue_5837_dl240_sync_core_clearance --json
 """
 
 from __future__ import annotations

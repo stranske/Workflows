@@ -1,0 +1,682 @@
+﻿2026-12-10T05:28:25.2493469Z Current runner version: '2.338.2'
+2026-12-10T05:28:25.2514481Z ##[group]Runner Image Provisioner
+2026-12-10T05:28:25.2515178Z Hosted Compute Agent
+2026-12-10T05:28:25.2515698Z Version: 20261111.635
+2026-12-10T05:28:25.2516292Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-10T05:28:25.2516898Z Build Date: 2026-11-11T01:49:01Z
+2026-12-10T05:28:25.2517470Z Worker ID: {28a25212-f506-4f68-8647-a4eb1e0062c2}
+2026-12-10T05:28:25.2518305Z Region: westus2
+2026-12-10T05:28:25.2518755Z Cloud: Azure
+2026-12-10T05:28:25.2519239Z ##[endgroup]
+2026-12-10T05:28:25.2520434Z ##[group]Operating System
+2026-12-10T05:28:25.2520981Z Ubuntu
+2026-12-10T05:28:25.2521458Z 26.04.1
+2026-12-10T05:28:25.2521881Z LTS
+2026-12-10T05:28:25.2522343Z ##[endgroup]
+2026-12-10T05:28:25.2522800Z ##[group]Runner Image
+2026-12-10T05:28:25.2523279Z Image: ubuntu-26.04
+2026-12-10T05:28:25.2523810Z Version: 20261129.15.1
+2026-12-10T05:28:25.2524808Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-10T05:28:25.2526130Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-10T05:28:25.2526872Z ##[endgroup]
+2026-12-10T05:28:25.2528032Z ##[group]GITHUB_TOKEN Permissions
+2026-12-10T05:28:25.2529901Z Contents: read
+2026-12-10T05:28:25.2530468Z Metadata: read
+2026-12-10T05:28:25.2530934Z ##[endgroup]
+2026-12-10T05:28:25.2532751Z Secret source: Actions
+2026-12-10T05:28:25.2533478Z Cache mode: write
+2026-12-10T05:28:25.2534102Z Prepare workflow directory
+2026-12-10T05:28:25.2988649Z Prepare all required actions
+2026-12-10T05:28:25.3043819Z Getting action download info
+2026-12-10T05:28:25.6239399Z Download action repository 'actions/checkout@v7' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-10T05:28:25.7117681Z Download action repository 'actions/setup-python@v7' (SHA:6d4fd22b20465ccc0f7354476588e8df7c9ca0e0)
+2026-12-10T05:28:25.7984865Z Download action repository 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce' (SHA:8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce)
+2026-12-10T05:28:26.0581132Z Download action repository 'astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9' (SHA:c771a70e6277c0a99b617c7a806ffedaca235ff9)
+2026-12-10T05:28:26.3474117Z Download action repository 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' (SHA:55cc8345863c7cc4c66a329aec7e433d2d1c52a9)
+2026-12-10T05:28:26.6051242Z Uses: stranske/Workflows/.github/workflows/reusable-10-ci-python.yml@refs/heads/main (21bef43d138e5693b3cf47ea180b0751fa14f5f1)
+2026-12-10T05:28:26.6056036Z ##[group] Inputs
+2026-12-10T05:28:26.6056884Z   working-directory: .
+2026-12-10T05:28:26.6057725Z   workflows_ref: main
+2026-12-10T05:28:26.6058720Z   python-version: 
+2026-12-10T05:28:26.6059527Z   python-versions: ["3.13", "3.14"]
+2026-12-10T05:28:26.6060465Z   changed-files-json: []
+2026-12-10T05:28:26.6061630Z   force-full: false
+2026-12-10T05:28:26.6062440Z   primary-python-version: 3.14
+2026-12-10T05:28:26.6063393Z   marker: not quarantine and not slow
+2026-12-10T05:28:26.6064413Z   pytest_markers: not quarantine and not slow
+2026-12-10T05:28:26.6065421Z   pytest_args: 
+2026-12-10T05:28:26.6066192Z   pytest-workers: auto
+2026-12-10T05:28:26.6067467Z   tests-timeout-minutes: 60
+2026-12-10T05:28:26.6068568Z   pytest-faulthandler-timeout: 600
+2026-12-10T05:28:26.6069499Z   coverage-min: 
+2026-12-10T05:28:26.6070249Z   lint: true
+2026-12-10T05:28:26.6070984Z   format_check: true
+2026-12-10T05:28:26.6071750Z   typecheck: true
+2026-12-10T05:28:26.6072496Z   run-mypy: true
+2026-12-10T05:28:26.6073245Z   typecheck-paths: src
+2026-12-10T05:28:26.6074082Z   coverage-python-version: 
+2026-12-10T05:28:26.6075144Z   coverage: true
+2026-12-10T05:28:26.6075999Z   cache: true
+2026-12-10T05:28:26.6076814Z   enable-metrics: false
+2026-12-10T05:28:26.6077750Z   slow-test-top: 15
+2026-12-10T05:28:26.6078821Z   slow-test-min-seconds: 1
+2026-12-10T05:28:26.6079761Z   enable-history: false
+2026-12-10T05:28:26.6080698Z   enable-classification: false
+2026-12-10T05:28:26.6082148Z   history-artifact-name: metrics-history.ndjson
+2026-12-10T05:28:26.6083531Z   enable-coverage-delta: false
+2026-12-10T05:28:26.6084476Z   baseline-coverage: 0
+2026-12-10T05:28:26.6085283Z   coverage-alert-drop: 1
+2026-12-10T05:28:26.6086234Z   fail-on-coverage-drop: false
+2026-12-10T05:28:26.6087146Z   coverage-drop-label: coverage-drop
+2026-12-10T05:28:26.6088249Z   enable-soft-gate: true
+2026-12-10T05:28:26.6089134Z   require-measured-coverage-trend: false
+2026-12-10T05:28:26.6090114Z   artifact-prefix: gate-
+2026-12-10T05:28:26.6090940Z ##[endgroup]
+2026-12-10T05:28:26.6091703Z Complete job name: python ci / lint-ruff
+2026-12-10T05:28:26.6907595Z ##[group]Run actions/checkout@v7
+2026-12-10T05:28:26.6908896Z with:
+2026-12-10T05:28:26.6909578Z   submodules: false
+2026-12-10T05:28:26.6910327Z   fetch-depth: 1
+2026-12-10T05:28:26.6911092Z   repository: stranske/Doc-Lineage
+2026-12-10T05:28:26.6918103Z   token: ***
+2026-12-10T05:28:26.6918814Z   ssh-strict: true
+2026-12-10T05:28:26.6919537Z   ssh-user: git
+2026-12-10T05:28:26.6920305Z   persist-credentials: true
+2026-12-10T05:28:26.6921114Z   clean: true
+2026-12-10T05:28:26.6921895Z   sparse-checkout-cone-mode: true
+2026-12-10T05:28:26.6922781Z   fetch-tags: false
+2026-12-10T05:28:26.6923524Z   show-progress: true
+2026-12-10T05:28:26.6924264Z   lfs: false
+2026-12-10T05:28:26.6924968Z   set-safe-directory: true
+2026-12-10T05:28:26.6925804Z   allow-unsafe-pr-checkout: false
+2026-12-10T05:28:26.6926823Z env:
+2026-12-10T05:28:26.6927477Z   WORKDIR: .
+2026-12-10T05:28:26.6928452Z   WORKSPACE_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:26.6929723Z   PROJECT_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:26.6930748Z ##[endgroup]
+2026-12-10T05:28:26.9311356Z Syncing repository: stranske/Doc-Lineage
+2026-12-10T05:28:26.9314779Z ##[group]Getting Git version info
+2026-12-10T05:28:26.9316583Z Working directory is '/home/runner/work/Doc-Lineage/Doc-Lineage'
+2026-12-10T05:28:26.9319453Z [command]/usr/bin/git version
+2026-12-10T05:28:26.9320868Z git version 2.56.1
+2026-12-10T05:28:26.9328271Z ##[endgroup]
+2026-12-10T05:28:26.9337258Z Temporarily overriding HOME='/home/runner/work/_temp/6a4e5c99-4ed0-4837-b248-22f2f66320ca' before making global git config changes
+2026-12-10T05:28:26.9340975Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-10T05:28:26.9343890Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:26.9422817Z Deleting the contents of '/home/runner/work/Doc-Lineage/Doc-Lineage'
+2026-12-10T05:28:26.9426200Z ##[group]Determining repository object format
+2026-12-10T05:28:26.9428854Z ##[endgroup]
+2026-12-10T05:28:26.9430983Z ##[group]Initializing the repository
+2026-12-10T05:28:26.9433075Z [command]/usr/bin/git init /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:26.9509682Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-10T05:28:26.9511584Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-10T05:28:26.9513824Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-10T05:28:26.9515531Z hint: call:
+2026-12-10T05:28:26.9516653Z hint:
+2026-12-10T05:28:26.9518253Z hint: 	git config --global init.defaultBranch <name>
+2026-12-10T05:28:26.9519822Z hint:
+2026-12-10T05:28:26.9521512Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-10T05:28:26.9523436Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-10T05:28:26.9524900Z hint:
+2026-12-10T05:28:26.9526024Z hint: 	git branch -m <name>
+2026-12-10T05:28:26.9527163Z hint:
+2026-12-10T05:28:26.9528809Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-10T05:28:26.9531445Z Initialized empty Git repository in /home/runner/work/Doc-Lineage/Doc-Lineage/.git/
+2026-12-10T05:28:26.9534718Z [command]/usr/bin/git remote add origin https://github.com/stranske/Doc-Lineage
+2026-12-10T05:28:26.9577724Z ##[endgroup]
+2026-12-10T05:28:26.9579568Z ##[group]Disabling automatic garbage collection
+2026-12-10T05:28:26.9581295Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-10T05:28:26.9608686Z ##[endgroup]
+2026-12-10T05:28:26.9610294Z ##[group]Setting up auth
+2026-12-10T05:28:26.9611375Z Removing SSH command configuration
+2026-12-10T05:28:26.9613266Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-10T05:28:26.9640885Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-10T05:28:27.0213215Z Removing HTTP extra header
+2026-12-10T05:28:27.0217747Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-10T05:28:27.0247507Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-10T05:28:27.0485477Z Removing includeIf entries pointing to credentials config files
+2026-12-10T05:28:27.0489230Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-10T05:28:27.0520459Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-10T05:28:27.0752348Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-10T05:28:27.0785229Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Doc-Lineage/Doc-Lineage/.git.path /home/runner/work/_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config
+2026-12-10T05:28:27.0813314Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/Doc-Lineage/Doc-Lineage/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config
+2026-12-10T05:28:27.0842880Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config
+2026-12-10T05:28:27.0870132Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config
+2026-12-10T05:28:27.0934923Z ##[endgroup]
+2026-12-10T05:28:27.0936166Z ##[group]Fetching the repository
+2026-12-10T05:28:27.0939964Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +6809d84791b41081e2b952e2358866c5bc9073b6:refs/remotes/pull/251/merge
+2026-12-10T05:28:27.6653155Z From https://github.com/stranske/Doc-Lineage
+2026-12-10T05:28:27.6654833Z  * [new ref]         6809d84791b41081e2b952e2358866c5bc9073b6 -> pull/251/merge
+2026-12-10T05:28:27.6658042Z ##[endgroup]
+2026-12-10T05:28:27.6659308Z ##[group]Determining the checkout info
+2026-12-10T05:28:27.6660648Z ##[endgroup]
+2026-12-10T05:28:27.6663856Z [command]/usr/bin/git sparse-checkout disable
+2026-12-10T05:28:27.6710601Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-10T05:28:27.6739196Z ##[group]Checking out the ref
+2026-12-10T05:28:27.6741394Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/251/merge
+2026-12-10T05:28:27.7949914Z Note: switching to 'refs/remotes/pull/251/merge'.
+2026-12-10T05:28:27.7951000Z 
+2026-12-10T05:28:27.7951825Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-10T05:28:27.7953779Z changes and commit them, and you can discard any commits you make in this
+2026-12-10T05:28:27.7955757Z state without impacting any branches by switching back to a branch.
+2026-12-10T05:28:27.7956901Z 
+2026-12-10T05:28:27.7957655Z If you want to create a new branch to retain commits you create, you may
+2026-12-10T05:28:27.7959702Z do so (now or later) by using -c with the switch command. Example:
+2026-12-10T05:28:27.7960985Z 
+2026-12-10T05:28:27.7961406Z   git switch -c <new-branch-name>
+2026-12-10T05:28:27.7961962Z 
+2026-12-10T05:28:27.7962308Z Or undo this operation with:
+2026-12-10T05:28:27.7962794Z 
+2026-12-10T05:28:27.7963069Z   git switch -
+2026-12-10T05:28:27.7963453Z 
+2026-12-10T05:28:27.7964165Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-10T05:28:27.7965378Z 
+2026-12-10T05:28:27.7966310Z HEAD is now at 6809d84 Merge 893e5512b95a321c0c1a6fde283047453f910469 into 65075372925a316afa2c7b0a65495e69c8b2b5e7
+2026-12-10T05:28:27.7969870Z ##[endgroup]
+2026-12-10T05:28:27.8009029Z [command]/usr/bin/git log -1 --format=%H
+2026-12-10T05:28:27.8031939Z 6809d84791b41081e2b952e2358866c5bc9073b6
+2026-12-10T05:28:27.8453144Z ##[group]Run actions/setup-python@v7
+2026-12-10T05:28:27.8454007Z with:
+2026-12-10T05:28:27.8454751Z   python-version: 3.14
+2026-12-10T05:28:27.8455469Z   check-latest: false
+2026-12-10T05:28:27.8463794Z   token: ***
+2026-12-10T05:28:27.8464827Z   mirror: https://raw.githubusercontent.com/actions/python-versions/main
+2026-12-10T05:28:27.8466002Z   update-environment: true
+2026-12-10T05:28:27.8466788Z   allow-prereleases: false
+2026-12-10T05:28:27.8467540Z   freethreaded: false
+2026-12-10T05:28:27.8468320Z env:
+2026-12-10T05:28:27.8468918Z   WORKDIR: .
+2026-12-10T05:28:27.8469795Z   WORKSPACE_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:27.8470962Z   PROJECT_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:27.8471919Z ##[endgroup]
+2026-12-10T05:28:27.9439979Z ##[group]Installed versions
+2026-12-10T05:28:27.9519574Z Successfully set up CPython (3.14.10)
+2026-12-10T05:28:27.9521157Z ##[endgroup]
+2026-12-10T05:28:27.9719851Z ##[group]Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+2026-12-10T05:28:27.9720941Z with:
+2026-12-10T05:28:27.9721535Z   node-version: 24
+2026-12-10T05:28:27.9722175Z   check-latest: false
+2026-12-10T05:28:27.9722831Z   allow-alpha: false
+2026-12-10T05:28:27.9729277Z   token: ***
+2026-12-10T05:28:27.9729919Z   package-manager-cache: true
+2026-12-10T05:28:27.9730633Z env:
+2026-12-10T05:28:27.9731195Z   WORKDIR: .
+2026-12-10T05:28:27.9731972Z   WORKSPACE_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:27.9733074Z   PROJECT_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:27.9734146Z   pythonLocation: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:27.9735347Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib/pkgconfig
+2026-12-10T05:28:27.9736564Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:27.9737657Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:27.9738981Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:27.9740100Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib
+2026-12-10T05:28:27.9741038Z ##[endgroup]
+2026-12-10T05:28:28.0999308Z Found in cache @ /opt/hostedtoolcache/node/24.22.3/x64
+2026-12-10T05:28:28.1552413Z ##[group]Environment details
+2026-12-10T05:28:28.5558196Z node: v24.22.3
+2026-12-10T05:28:28.5558681Z npm: 11.19.1
+2026-12-10T05:28:28.5559721Z yarn: 1.22.22
+2026-12-10T05:28:28.5560863Z ##[endgroup]
+2026-12-10T05:28:28.5803771Z ##[group]Run astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+2026-12-10T05:28:28.5804150Z with:
+2026-12-10T05:28:28.5804368Z   enable-cache: false
+2026-12-10T05:28:28.5804615Z   activate-environment: false
+2026-12-10T05:28:28.5804863Z   no-project: false
+2026-12-10T05:28:28.5805147Z   working-directory: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:28.5807168Z   github-token: ***
+2026-12-10T05:28:28.5807668Z   cache-dependency-glob: **/*requirements*.txt
+**/*requirements*.in
+**/*constraints*.txt
+**/*constraints*.in
+**/pyproject.toml
+**/uv.lock
+**/*.py.lock
+
+2026-12-10T05:28:28.5808381Z   restore-cache: true
+2026-12-10T05:28:28.5808610Z   save-cache: true
+2026-12-10T05:28:28.5808835Z   prune-cache: false
+2026-12-10T05:28:28.5809231Z   cache-python: false
+2026-12-10T05:28:28.5809474Z   ignore-nothing-to-cache: false
+2026-12-10T05:28:28.5809729Z   ignore-empty-workdir: false
+2026-12-10T05:28:28.5810000Z   download-from-astral-mirror: true
+2026-12-10T05:28:28.5810304Z   add-problem-matchers: true
+2026-12-10T05:28:28.5810541Z   quiet: false
+2026-12-10T05:28:28.5810761Z   resolution-strategy: highest
+2026-12-10T05:28:28.5810993Z env:
+2026-12-10T05:28:28.5811180Z   WORKDIR: .
+2026-12-10T05:28:28.5811438Z   WORKSPACE_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:28.5811798Z   PROJECT_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:28.5812148Z   pythonLocation: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:28.5812533Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib/pkgconfig
+2026-12-10T05:28:28.5812922Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:28.5813316Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:28.5813717Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:28.5814068Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib
+2026-12-10T05:28:28.5814373Z ##[endgroup]
+2026-12-10T05:28:28.7242209Z Trying to find version for uv in: /home/runner/work/Doc-Lineage/Doc-Lineage/uv.toml
+2026-12-10T05:28:28.7243326Z Could not find file: /home/runner/work/Doc-Lineage/Doc-Lineage/uv.toml
+2026-12-10T05:28:28.7244294Z Trying to find version for uv in: /home/runner/work/Doc-Lineage/Doc-Lineage/pyproject.toml
+2026-12-10T05:28:28.7245320Z Could not determine uv version from uv.toml or pyproject.toml. Falling back to latest.
+2026-12-10T05:28:28.7247413Z Fetching manifest data from https://raw.githubusercontent.com/astral-sh/versions/main/v1/uv.ndjson ...
+2026-12-10T05:28:28.7833532Z Downloading uv from "https://releases.astral.sh/github/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz" ...
+2026-12-10T05:28:28.9281491Z [command]/usr/bin/tar xz --warning=no-unknown-keyword --overwrite -C /home/runner/work/_temp/5aa48fd5-7d0e-4711-ad3d-283370f8498f -f /home/runner/work/_temp/677dee1a-0ea7-47a9-8a9a-66d3ab2f00df
+2026-12-10T05:28:29.2943910Z Added /home/runner/.local/bin to the path
+2026-12-10T05:28:29.2946324Z Added /opt/hostedtoolcache/uv/0.13.13/x86_64 to the path
+2026-12-10T05:28:29.2947462Z Set UV_PYTHON_INSTALL_DIR to /home/runner/work/_temp/uv-python-dir
+2026-12-10T05:28:29.2948463Z Added /home/runner/work/_temp/uv-python-dir to the path
+2026-12-10T05:28:29.2953791Z Successfully installed uv version 0.13.13
+2026-12-10T05:28:30.0860850Z ##[group]Run actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+2026-12-10T05:28:30.0861187Z with:
+2026-12-10T05:28:30.0861356Z   path: ~/.cache/uv
+
+2026-12-10T05:28:30.0861882Z   key: uv-Linux-3.14-84b9cf141dfd47e09d1f73f318c5c276b942f8af802a0c8409273bd71912376b-5742becf83a24c140bac51d694aa4813d9828e5cf73c932c2a6fa01d72b54f79
+2026-12-10T05:28:30.0862441Z   restore-keys: uv-Linux-
+
+2026-12-10T05:28:30.0862651Z   enableCrossOsArchive: false
+2026-12-10T05:28:30.0862881Z   fail-on-cache-miss: false
+2026-12-10T05:28:30.0863073Z   lookup-only: false
+2026-12-10T05:28:30.0863255Z   save-always: false
+2026-12-10T05:28:30.0863414Z env:
+2026-12-10T05:28:30.0863583Z   WORKDIR: .
+2026-12-10T05:28:30.0863803Z   WORKSPACE_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:30.0864117Z   PROJECT_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:30.0864416Z   pythonLocation: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:30.0864809Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib/pkgconfig
+2026-12-10T05:28:30.0865146Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:30.0865453Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:30.0865742Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:30.0866033Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib
+2026-12-10T05:28:30.0866341Z   UV_PYTHON_INSTALL_DIR: /home/runner/work/_temp/uv-python-dir
+2026-12-10T05:28:30.0866777Z ##[endgroup]
+2026-12-10T05:28:30.4206577Z Cache hit for: uv-Linux-3.14-84b9cf141dfd47e09d1f73f318c5c276b942f8af802a0c8409273bd71912376b-5742becf83a24c140bac51d694aa4813d9828e5cf73c932c2a6fa01d72b54f79
+2026-12-10T05:28:31.7406082Z Received 8388608 of 878504891 (1.0%), 8.0 MBs/sec
+2026-12-10T05:28:32.7409950Z Received 138412032 of 878504891 (15.8%), 66.0 MBs/sec
+2026-12-10T05:28:33.7412242Z Received 301989888 of 878504891 (34.4%), 96.0 MBs/sec
+2026-12-10T05:28:34.7445641Z Received 457179136 of 878504891 (52.0%), 109.0 MBs/sec
+2026-12-10T05:28:35.7417404Z Received 616562688 of 878504891 (70.2%), 117.6 MBs/sec
+2026-12-10T05:28:36.7490789Z Received 805306368 of 878504891 (91.7%), 127.8 MBs/sec
+2026-12-10T05:28:37.6767601Z Received 878504891 of 878504891 (100.0%), 120.8 MBs/sec
+2026-12-10T05:28:37.6770367Z Cache Size: ~838 MB (878504891 B)
+2026-12-10T05:28:37.6829254Z [command]/usr/bin/tar -xf /home/runner/work/_temp/441a0967-3b3f-498b-9bfb-52fc80499496/cache.tzst -P -C /home/runner/work/Doc-Lineage/Doc-Lineage --use-compress-program unzstd
+2026-12-10T05:28:44.9854703Z Cache restored successfully
+2026-12-10T05:28:45.0669073Z Cache restored from key: uv-Linux-3.14-84b9cf141dfd47e09d1f73f318c5c276b942f8af802a0c8409273bd71912376b-5742becf83a24c140bac51d694aa4813d9828e5cf73c932c2a6fa01d72b54f79
+2026-12-10T05:28:45.0870995Z ##[group]Run set -euo pipefail
+2026-12-10T05:28:45.0871686Z [36;1mset -euo pipefail[0m
+2026-12-10T05:28:45.0871904Z [36;1mstart_ts=$(date +%s)[0m
+2026-12-10T05:28:45.0872107Z [36;1m[0m
+2026-12-10T05:28:45.0872267Z [36;1mto_bool() {[0m
+2026-12-10T05:28:45.0872523Z [36;1m  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in[0m
+2026-12-10T05:28:45.0872837Z [36;1m    1|true|yes|y|on) echo "true" ;;[0m
+2026-12-10T05:28:45.0873085Z [36;1m    *) echo "false" ;;[0m
+2026-12-10T05:28:45.0873282Z [36;1m  esac[0m
+2026-12-10T05:28:45.0873444Z [36;1m}[0m
+2026-12-10T05:28:45.0873597Z [36;1m[0m
+2026-12-10T05:28:45.0873776Z [36;1mlint_enabled=$(to_bool "$INPUT_LINT")[0m
+2026-12-10T05:28:45.0874072Z [36;1mformat_enabled=$(to_bool "$INPUT_FORMAT_CHECK")[0m
+2026-12-10T05:28:45.0874365Z [36;1mtypecheck_enabled=$(to_bool "$INPUT_TYPECHECK")[0m
+2026-12-10T05:28:45.0874641Z [36;1mrun_mypy_enabled=$(to_bool "$INPUT_RUN_MYPY")[0m
+2026-12-10T05:28:45.0874955Z [36;1mcoverage_enabled=$(to_bool "$INPUT_COVERAGE")[0m
+2026-12-10T05:28:45.0875282Z [36;1minstall_project_deps=$(to_bool "${INPUT_INSTALL_PROJECT_DEPS:-true}")[0m
+2026-12-10T05:28:45.0875596Z [36;1mmypy_enabled="false"[0m
+2026-12-10T05:28:45.0875898Z [36;1mif [ "$typecheck_enabled" = "true" ] && [ "$run_mypy_enabled" = "true" ]; then[0m
+2026-12-10T05:28:45.0876211Z [36;1m  mypy_enabled="true"[0m
+2026-12-10T05:28:45.0876405Z [36;1mfi[0m
+2026-12-10T05:28:45.0876562Z [36;1m[0m
+2026-12-10T05:28:45.0876724Z [36;1madd_tool() {[0m
+2026-12-10T05:28:45.0876903Z [36;1m  specs+=("$1")[0m
+2026-12-10T05:28:45.0877094Z [36;1m  tools_installed+=("$2")[0m
+2026-12-10T05:28:45.0877297Z [36;1m}[0m
+2026-12-10T05:28:45.0877456Z [36;1m[0m
+2026-12-10T05:28:45.0877607Z [36;1mskip_tool() {[0m
+2026-12-10T05:28:45.0877976Z [36;1m  tools_skipped+=("$1")[0m
+2026-12-10T05:28:45.0878200Z [36;1m}[0m
+2026-12-10T05:28:45.0878360Z [36;1m[0m
+2026-12-10T05:28:45.0878611Z [36;1m# A pyproject.toml that only carries tool configuration (e.g.[0m
+2026-12-10T05:28:45.0879014Z [36;1m# [tool.coverage]) is not an installable distribution. Treat the repo[0m
+2026-12-10T05:28:45.0879372Z [36;1m# as a package only when it declares [project] (PEP 621),[0m
+2026-12-10T05:28:45.0879734Z [36;1m# [build-system], or [tool.poetry]; otherwise `-e .[app,dev]` fails[0m
+2026-12-10T05:28:45.0880100Z [36;1m# for a consumer that merely wants somewhere to keep tool config.[0m
+2026-12-10T05:28:45.0880410Z [36;1mpyproject_declares_distribution() {[0m
+2026-12-10T05:28:45.0880656Z [36;1m  [ -f pyproject.toml ] || return 1[0m
+2026-12-10T05:28:45.0880886Z [36;1m  grep -Eq \[0m
+2026-12-10T05:28:45.0881175Z [36;1m    '^[[:space:]]*\[[[:space:]]*(project|build-system|tool\.poetry)[[:space:]]*\]' \[0m
+2026-12-10T05:28:45.0881675Z [36;1m    pyproject.toml[0m
+2026-12-10T05:28:45.0881869Z [36;1m}[0m
+2026-12-10T05:28:45.0882027Z [36;1m[0m
+2026-12-10T05:28:45.0882212Z [36;1mif [ -n "${PRIVATE_PYPI_TOKEN:-}" ]; then[0m
+2026-12-10T05:28:45.0882586Z [36;1m  export PIP_INDEX_URL="https://__token__:${PRIVATE_PYPI_TOKEN}@pypi.org/simple"[0m
+2026-12-10T05:28:45.0882919Z [36;1mfi[0m
+2026-12-10T05:28:45.0883089Z [36;1mspecs=()[0m
+2026-12-10T05:28:45.0883266Z [36;1mtools_installed=()[0m
+2026-12-10T05:28:45.0883460Z [36;1mtools_skipped=()[0m
+2026-12-10T05:28:45.0883643Z [36;1m[0m
+2026-12-10T05:28:45.0883837Z [36;1mif [ "$install_project_deps" = "true" ]; then[0m
+2026-12-10T05:28:45.0884095Z [36;1m  if [ -f requirements.lock ]; then[0m
+2026-12-10T05:28:45.0884340Z [36;1m    specs+=('-r' 'requirements.lock')[0m
+2026-12-10T05:28:45.0884564Z [36;1m  fi[0m
+2026-12-10T05:28:45.0884723Z [36;1m[0m
+2026-12-10T05:28:45.0884902Z [36;1m  if pyproject_declares_distribution \[0m
+2026-12-10T05:28:45.0885167Z [36;1m    || [ -f setup.cfg ] || [ -f setup.py ]; then[0m
+2026-12-10T05:28:45.0885416Z [36;1m    specs+=('-e' '.[app,dev]')[0m
+2026-12-10T05:28:45.0885638Z [36;1m  fi[0m
+2026-12-10T05:28:45.0885790Z [36;1mfi[0m
+2026-12-10T05:28:45.0886079Z [36;1m[0m
+2026-12-10T05:28:45.0886235Z [36;1mblack_spec="black"[0m
+2026-12-10T05:28:45.0886444Z [36;1mdocformatter_spec="docformatter"[0m
+2026-12-10T05:28:45.0886676Z [36;1misort_spec="isort"[0m
+2026-12-10T05:28:45.0887149Z [36;1mruff_spec="ruff"[0m
+2026-12-10T05:28:45.0887448Z [36;1mmypy_spec="mypy"[0m
+2026-12-10T05:28:45.0887728Z [36;1mpytest_spec=""[0m
+2026-12-10T05:28:45.0888137Z [36;1mpytest_cov_spec=""[0m
+2026-12-10T05:28:45.0888423Z [36;1mcoverage_spec=""[0m
+2026-12-10T05:28:45.0888694Z [36;1mpytest_xdist_spec=""[0m
+2026-12-10T05:28:45.0889097Z [36;1m# Do not install heavyweight "baseline" test deps implicitly.[0m
+2026-12-10T05:28:45.0889640Z [36;1m# Repos should declare their own runtime/test dependencies.[0m
+2026-12-10T05:28:45.0890066Z [36;1m[0m
+2026-12-10T05:28:45.0890307Z [36;1mresolve_spec() {[0m
+2026-12-10T05:28:45.0890604Z [36;1m  local package=$1[0m
+2026-12-10T05:28:45.0890891Z [36;1m  local version=${2:-}[0m
+2026-12-10T05:28:45.0891208Z [36;1m  local default_version=${3:-}[0m
+2026-12-10T05:28:45.0891534Z [36;1m  if [ -n "$version" ]; then[0m
+2026-12-10T05:28:45.0891874Z [36;1m    echo "${package}==${version}"[0m
+2026-12-10T05:28:45.0892257Z [36;1m  elif [ -n "$default_version" ]; then[0m
+2026-12-10T05:28:45.0892629Z [36;1m    echo "${package}>=${default_version}"[0m
+2026-12-10T05:28:45.0892978Z [36;1m  else[0m
+2026-12-10T05:28:45.0893223Z [36;1m    echo "$package"[0m
+2026-12-10T05:28:45.0893500Z [36;1m  fi[0m
+2026-12-10T05:28:45.0893727Z [36;1m}[0m
+2026-12-10T05:28:45.0893948Z [36;1m[0m
+2026-12-10T05:28:45.0894332Z [36;1m# Shared fallback pins are delivered by consumer sync. Keep existing[0m
+2026-12-10T05:28:45.0894977Z [36;1m# repo-owned autofix overrides authoritative (including older consumers).[0m
+2026-12-10T05:28:45.0895610Z [36;1mci_env="${GITHUB_WORKSPACE}/.github/workflows/ci-python-versions.env"[0m
+2026-12-10T05:28:45.0896082Z [36;1mif [ -f "$ci_env" ]; then[0m
+2026-12-10T05:28:45.0896492Z [36;1m  # shellcheck source=.github/workflows/ci-python-versions.env[0m
+2026-12-10T05:28:45.0896792Z [36;1m  source "$ci_env"[0m
+2026-12-10T05:28:45.0896982Z [36;1mfi[0m
+2026-12-10T05:28:45.0897241Z [36;1mautofix_env="${GITHUB_WORKSPACE}/.github/workflows/autofix-versions.env"[0m
+2026-12-10T05:28:45.0897568Z [36;1mrequire_exact_pin() {[0m
+2026-12-10T05:28:45.0897885Z [36;1m  local tool=$1[0m
+2026-12-10T05:28:45.0898109Z [36;1m  local spec=${2:-}[0m
+2026-12-10T05:28:45.0898351Z [36;1m  if [ -z "$spec" ] || [ "${spec#*==}" = "$spec" ]; then[0m
+2026-12-10T05:28:45.0898771Z [36;1m    echo "Error: ${tool} must be pinned in ${autofix_env}; refusing to install unpinned tooling." >&2[0m
+2026-12-10T05:28:45.0899258Z [36;1m    exit 1[0m
+2026-12-10T05:28:45.0899429Z [36;1m  fi[0m
+2026-12-10T05:28:45.0899589Z [36;1m}[0m
+2026-12-10T05:28:45.0899893Z [36;1m# Always honor tool pins when present. Lock files typically only capture runtime deps.[0m
+2026-12-10T05:28:45.0900250Z [36;1mif [ -f "$autofix_env" ]; then[0m
+2026-12-10T05:28:45.0900550Z [36;1m  # shellcheck source=.github/workflows/autofix-versions.env[0m
+2026-12-10T05:28:45.0900848Z [36;1m  source "$autofix_env"[0m
+2026-12-10T05:28:45.0901062Z [36;1mfi[0m
+2026-12-10T05:28:45.0901273Z [36;1mif [ -f "$ci_env" ] || [ -f "$autofix_env" ]; then[0m
+2026-12-10T05:28:45.0901594Z [36;1m  black_spec=$(resolve_spec "black" "${BLACK_VERSION:-}" "")[0m
+2026-12-10T05:28:45.0901985Z [36;1m  docformatter_spec=$(resolve_spec "docformatter" "${DOCFORMATTER_VERSION:-}" "")[0m
+2026-12-10T05:28:45.0902370Z [36;1m  isort_spec=$(resolve_spec "isort" "${ISORT_VERSION:-}" "")[0m
+2026-12-10T05:28:45.0902687Z [36;1m  ruff_spec=$(resolve_spec "ruff" "${RUFF_VERSION:-}" "")[0m
+2026-12-10T05:28:45.0902996Z [36;1m  mypy_spec=$(resolve_spec "mypy" "${MYPY_VERSION:-}" "")[0m
+2026-12-10T05:28:45.0903334Z [36;1m  pytest_spec=$(resolve_spec "pytest" "${PYTEST_VERSION:-}" "")[0m
+2026-12-10T05:28:45.0903711Z [36;1m  pytest_cov_spec=$(resolve_spec "pytest-cov" "${PYTEST_COV_VERSION:-}" "")[0m
+2026-12-10T05:28:45.0904216Z [36;1m  coverage_spec=$(resolve_spec "coverage" "${COVERAGE_VERSION:-}" "")[0m
+2026-12-10T05:28:45.0904629Z [36;1m  pytest_xdist_spec=$(resolve_spec "pytest-xdist" "${PYTEST_XDIST_VERSION:-}" "")[0m
+2026-12-10T05:28:45.0904954Z [36;1melse[0m
+2026-12-10T05:28:45.0905247Z [36;1m  echo "Error: ${autofix_env} is required; refusing to install unpinned tooling." >&2[0m
+2026-12-10T05:28:45.0905576Z [36;1m  exit 1[0m
+2026-12-10T05:28:45.0905750Z [36;1mfi[0m
+2026-12-10T05:28:45.0905904Z [36;1m[0m
+2026-12-10T05:28:45.0906097Z [36;1mrequire_exact_pin "pytest" "$pytest_spec"[0m
+2026-12-10T05:28:45.0906398Z [36;1mrequire_exact_pin "pytest-xdist" "$pytest_xdist_spec"[0m
+2026-12-10T05:28:45.0906694Z [36;1mif [ "$coverage_enabled" = "true" ]; then[0m
+2026-12-10T05:28:45.0907076Z [36;1m  require_exact_pin "pytest-cov" "$pytest_cov_spec"[0m
+2026-12-10T05:28:45.0907525Z [36;1m  require_exact_pin "coverage" "$coverage_spec"[0m
+2026-12-10T05:28:45.0907986Z [36;1mfi[0m
+2026-12-10T05:28:45.0908229Z [36;1m[0m
+2026-12-10T05:28:45.0908637Z [36;1m# Always install dev tools - lock files only contain runtime deps, not dev tools[0m
+2026-12-10T05:28:45.0909170Z [36;1mif [ "$format_enabled" = "true" ]; then[0m
+2026-12-10T05:28:45.0909536Z [36;1m  add_tool "$black_spec" "black"[0m
+2026-12-10T05:28:45.0909815Z [36;1m  add_tool "$docformatter_spec" "docformatter"[0m
+2026-12-10T05:28:45.0910067Z [36;1m  add_tool "$isort_spec" "isort"[0m
+2026-12-10T05:28:45.0910276Z [36;1melse[0m
+2026-12-10T05:28:45.0910476Z [36;1m  skip_tool "black (format_check disabled)"[0m
+2026-12-10T05:28:45.0910771Z [36;1m  skip_tool "docformatter (format_check disabled)"[0m
+2026-12-10T05:28:45.0911054Z [36;1m  skip_tool "isort (format_check disabled)"[0m
+2026-12-10T05:28:45.0911278Z [36;1mfi[0m
+2026-12-10T05:28:45.0911433Z [36;1m[0m
+2026-12-10T05:28:45.0911613Z [36;1mif [ "$lint_enabled" = "true" ]; then[0m
+2026-12-10T05:28:45.0911858Z [36;1m  add_tool "$ruff_spec" "ruff"[0m
+2026-12-10T05:28:45.0912071Z [36;1melse[0m
+2026-12-10T05:28:45.0912246Z [36;1m  skip_tool "ruff (lint disabled)"[0m
+2026-12-10T05:28:45.0912475Z [36;1mfi[0m
+2026-12-10T05:28:45.0912629Z [36;1m[0m
+2026-12-10T05:28:45.0912802Z [36;1mif [ "$mypy_enabled" = "true" ]; then[0m
+2026-12-10T05:28:45.0913034Z [36;1m  add_tool "$mypy_spec" "mypy"[0m
+2026-12-10T05:28:45.0913350Z [36;1melse[0m
+2026-12-10T05:28:45.0913672Z [36;1m  skip_tool "mypy (typecheck disabled)"[0m
+2026-12-10T05:28:45.0914068Z [36;1mfi[0m
+2026-12-10T05:28:45.0914399Z [36;1m[0m
+2026-12-10T05:28:45.0914646Z [36;1madd_tool "$pytest_spec" "pytest"[0m
+2026-12-10T05:28:45.0915055Z [36;1madd_tool "$pytest_xdist_spec" "pytest-xdist"[0m
+2026-12-10T05:28:45.0915517Z [36;1m[0m
+2026-12-10T05:28:45.0915891Z [36;1mif [ "$coverage_enabled" = "true" ]; then[0m
+2026-12-10T05:28:45.0916242Z [36;1m  add_tool "$pytest_cov_spec" "pytest-cov"[0m
+2026-12-10T05:28:45.0916589Z [36;1m  add_tool "$coverage_spec" "coverage"[0m
+2026-12-10T05:28:45.0916989Z [36;1melse[0m
+2026-12-10T05:28:45.0917280Z [36;1m  skip_tool "pytest-cov (coverage disabled)"[0m
+2026-12-10T05:28:45.0917702Z [36;1m  skip_tool "coverage (coverage disabled)"[0m
+2026-12-10T05:28:45.0932829Z [36;1mfi[0m
+2026-12-10T05:28:45.0933014Z [36;1m[0m
+2026-12-10T05:28:45.0933189Z [36;1mif [ ${#specs[@]} -eq 0 ]; then[0m
+2026-12-10T05:28:45.0933527Z [36;1m  echo "No install targets found; skipping dependency installation."[0m
+2026-12-10T05:28:45.0933824Z [36;1melse[0m
+2026-12-10T05:28:45.0934019Z [36;1m  uv pip install --system "${specs[@]}"[0m
+2026-12-10T05:28:45.0934255Z [36;1mfi[0m
+2026-12-10T05:28:45.0934418Z [36;1m[0m
+2026-12-10T05:28:45.0934574Z [36;1mend_ts=$(date +%s)[0m
+2026-12-10T05:28:45.0934791Z [36;1mduration=$((end_ts - start_ts))[0m
+2026-12-10T05:28:45.0935036Z [36;1mif [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then[0m
+2026-12-10T05:28:45.0935291Z [36;1m  installed_label="none"[0m
+2026-12-10T05:28:45.0935501Z [36;1m  skipped_label="none"[0m
+2026-12-10T05:28:45.0935892Z [36;1m  if [ ${#tools_installed[@]} -gt 0 ]; then[0m
+2026-12-10T05:28:45.0936198Z [36;1m    installed_label=$(printf '%s, ' "${tools_installed[@]}")[0m
+2026-12-10T05:28:45.0936507Z [36;1m    installed_label=${installed_label%, }[0m
+2026-12-10T05:28:45.0936734Z [36;1m  fi[0m
+2026-12-10T05:28:45.0936914Z [36;1m  if [ ${#tools_skipped[@]} -gt 0 ]; then[0m
+2026-12-10T05:28:45.0937186Z [36;1m    skipped_label=$(printf '%s, ' "${tools_skipped[@]}")[0m
+2026-12-10T05:28:45.0937476Z [36;1m    skipped_label=${skipped_label%, }[0m
+2026-12-10T05:28:45.0937696Z [36;1m  fi[0m
+2026-12-10T05:28:45.0937972Z [36;1m  {[0m
+2026-12-10T05:28:45.0938182Z [36;1m    printf '## Dependency installation timing\n'[0m
+2026-12-10T05:28:45.0938479Z [36;1m    printf -- '- Duration: %ss\n' "$duration"[0m
+2026-12-10T05:28:45.0938770Z [36;1m    printf -- '- Tools installed: %s\n' "$installed_label"[0m
+2026-12-10T05:28:45.0939100Z [36;1m    printf -- '- Tools skipped (disabled): %s\n' "$skipped_label"[0m
+2026-12-10T05:28:45.0939402Z [36;1m    if [ ${#tools_skipped[@]} -gt 0 ]; then[0m
+2026-12-10T05:28:45.0939760Z [36;1m      printf -- '- Note: skipping %d tool(s) avoids extra setup time when disabled.\n' \[0m
+2026-12-10T05:28:45.0940122Z [36;1m        "${#tools_skipped[@]}"[0m
+2026-12-10T05:28:45.0940336Z [36;1m    fi[0m
+2026-12-10T05:28:45.0940627Z [36;1m    req_hash=$(sha256sum requirements.lock 2>/dev/null | cut -d' ' -f1 || echo none)[0m
+2026-12-10T05:28:45.0941093Z [36;1m    pyproject_hash=$(sha256sum pyproject.toml 2>/dev/null | cut -d' ' -f1 || echo none)[0m
+2026-12-10T05:28:45.0941469Z [36;1m    printf -- '- Cache key: uv-%s-%s-%s-%s\n' \[0m
+2026-12-10T05:28:45.0941709Z [36;1m      "Linux" \[0m
+2026-12-10T05:28:45.0941902Z [36;1m      "$INPUT_PYTHON_VERSION" \[0m
+2026-12-10T05:28:45.0942116Z [36;1m      "$req_hash" \[0m
+2026-12-10T05:28:45.0942322Z [36;1m      "$pyproject_hash"[0m
+2026-12-10T05:28:45.0942529Z [36;1m  } >>"${GITHUB_STEP_SUMMARY}"[0m
+2026-12-10T05:28:45.0942731Z [36;1mfi[0m
+2026-12-10T05:28:45.0982889Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-10T05:28:45.0983181Z env:
+2026-12-10T05:28:45.0983348Z   WORKDIR: .
+2026-12-10T05:28:45.0983586Z   WORKSPACE_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:45.0983909Z   PROJECT_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:45.0984203Z   pythonLocation: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.0984530Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib/pkgconfig
+2026-12-10T05:28:45.0984871Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.0985175Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.0985640Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.0985937Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib
+2026-12-10T05:28:45.0986254Z   UV_PYTHON_INSTALL_DIR: /home/runner/work/_temp/uv-python-dir
+2026-12-10T05:28:45.0986624Z   PRIVATE_PYPI_TOKEN: 
+2026-12-10T05:28:45.0986907Z   INPUT_LINT: true
+2026-12-10T05:28:45.0987164Z   INPUT_FORMAT_CHECK: false
+2026-12-10T05:28:45.0987429Z   INPUT_INSTALL_PROJECT_DEPS: false
+2026-12-10T05:28:45.0987645Z   INPUT_TYPECHECK: false
+2026-12-10T05:28:45.0987996Z   INPUT_RUN_MYPY: false
+2026-12-10T05:28:45.0988182Z   INPUT_COVERAGE: false
+2026-12-10T05:28:45.0988373Z   INPUT_PYTHON_VERSION: 3.14
+2026-12-10T05:28:45.0988573Z ##[endgroup]
+2026-12-10T05:28:45.1404144Z Using Python 3.14.10 environment at: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.2120532Z Resolved 8 packages in 62ms
+2026-12-10T05:28:45.2529170Z Installed 8 packages in 40ms
+2026-12-10T05:28:45.2529575Z  + execnet==2.1.2
+2026-12-10T05:28:45.2530038Z  + iniconfig==2.3.1
+2026-12-10T05:28:45.2530247Z  + packaging==26.4
+2026-12-10T05:28:45.2530530Z  + pluggy==1.7.0
+2026-12-10T05:28:45.2530723Z  + pygments==2.21.0
+2026-12-10T05:28:45.2530945Z  + pytest==9.2.0
+2026-12-10T05:28:45.2531206Z  + pytest-xdist==3.8.0
+2026-12-10T05:28:45.2531788Z  + ruff==0.17.6
+2026-12-10T05:28:45.3052558Z ##[group]Run set -euo pipefail
+2026-12-10T05:28:45.3052892Z [36;1mset -euo pipefail[0m
+2026-12-10T05:28:45.3053196Z [36;1m# Keep the pre-0.16 default rule family stable for consumers that do[0m
+2026-12-10T05:28:45.3053591Z [36;1m# not declare their own Ruff selection. A consumer's explicit[0m
+2026-12-10T05:28:45.3053972Z [36;1m# selection remains authoritative. Exclude .workflows-lib since it[0m
+2026-12-10T05:28:45.3054354Z [36;1m# is synced from the source repo with different Ruff configuration.[0m
+2026-12-10T05:28:45.3054657Z [36;1mif python - <<'PY'[0m
+2026-12-10T05:28:45.3054889Z [36;1mfrom pathlib import Path[0m
+2026-12-10T05:28:45.3055123Z [36;1mimport re[0m
+2026-12-10T05:28:45.3055302Z [36;1mimport sys[0m
+2026-12-10T05:28:45.3055474Z [36;1m[0m
+2026-12-10T05:28:45.3055641Z [36;1mtry:[0m
+2026-12-10T05:28:45.3055818Z [36;1m    import tomllib[0m
+2026-12-10T05:28:45.3056059Z [36;1mexcept ModuleNotFoundError:  # Python < 3.11[0m
+2026-12-10T05:28:45.3056347Z [36;1m    try:[0m
+2026-12-10T05:28:45.3056533Z [36;1m        import tomli as tomllib[0m
+2026-12-10T05:28:45.3056764Z [36;1m    except ModuleNotFoundError:[0m
+2026-12-10T05:28:45.3056985Z [36;1m        tomllib = None[0m
+2026-12-10T05:28:45.3057190Z [36;1m[0m
+2026-12-10T05:28:45.3057378Z [36;1mSELECT_KEYS = ("select", "extend-select")[0m
+2026-12-10T05:28:45.3057690Z [36;1mSELECT_LINE = re.compile(r"(?m)^\s*(?:extend-)?select\s*=")[0m
+2026-12-10T05:28:45.3058117Z [36;1m[0m
+2026-12-10T05:28:45.3058308Z [36;1mdef has_explicit_selection(config):[0m
+2026-12-10T05:28:45.3058618Z [36;1m    lint = config.get("lint", {}) if isinstance(config, dict) else {}[0m
+2026-12-10T05:28:45.3058980Z [36;1m    return any(key in lint or key in config for key in SELECT_KEYS)[0m
+2026-12-10T05:28:45.3059273Z [36;1m[0m
+2026-12-10T05:28:45.3059476Z [36;1mdef text_has_selection(text, *, pyproject):[0m
+2026-12-10T05:28:45.3059732Z [36;1m    if not pyproject:[0m
+2026-12-10T05:28:45.3059971Z [36;1m        return bool(SELECT_LINE.search(text))[0m
+2026-12-10T05:28:45.3060244Z [36;1m    for part in re.split(r"(?m)^\[", text):[0m
+2026-12-10T05:28:45.3060502Z [36;1m        header, _, body = part.partition("]")[0m
+2026-12-10T05:28:45.3060750Z [36;1m        header = header.strip()[0m
+2026-12-10T05:28:45.3061043Z [36;1m        if header == "tool.ruff" or header.startswith("tool.ruff."):[0m
+2026-12-10T05:28:45.3061355Z [36;1m            if SELECT_LINE.search(body):[0m
+2026-12-10T05:28:45.3061591Z [36;1m                return True[0m
+2026-12-10T05:28:45.3061816Z [36;1m    return False[0m
+2026-12-10T05:28:45.3062005Z [36;1m[0m
+2026-12-10T05:28:45.3062194Z [36;1mdef pyproject_has_ruff_config(text):[0m
+2026-12-10T05:28:45.3062646Z [36;1m    return bool(re.search(r"(?m)^\[tool\.ruff(?:\.|\])", text))[0m
+2026-12-10T05:28:45.3062924Z [36;1m[0m
+2026-12-10T05:28:45.3063165Z [36;1m# Ruff discovers the nearest configuration from the directory of the[0m
+2026-12-10T05:28:45.3063547Z [36;1m# files being linted. Stop at the first usable config so a parent[0m
+2026-12-10T05:28:45.3063914Z [36;1m# selection is not incorrectly inherited through a child config.[0m
+2026-12-10T05:28:45.3064252Z [36;1mfor directory in (Path.cwd(), *Path.cwd().parents):[0m
+2026-12-10T05:28:45.3064584Z [36;1m    for name in (".ruff.toml", "ruff.toml", "pyproject.toml"):[0m
+2026-12-10T05:28:45.3064877Z [36;1m        path = directory / name[0m
+2026-12-10T05:28:45.3065105Z [36;1m        if not path.is_file():[0m
+2026-12-10T05:28:45.3065319Z [36;1m            continue[0m
+2026-12-10T05:28:45.3065546Z [36;1m        text = path.read_text(encoding="utf-8")[0m
+2026-12-10T05:28:45.3065884Z [36;1m        if name == "pyproject.toml" and not pyproject_has_ruff_config(text):[0m
+2026-12-10T05:28:45.3066191Z [36;1m            continue[0m
+2026-12-10T05:28:45.3066387Z [36;1m        if tomllib is None:[0m
+2026-12-10T05:28:45.3066722Z [36;1m            sys.exit([0m
+2026-12-10T05:28:45.3067012Z [36;1m                0[0m
+2026-12-10T05:28:45.3067589Z [36;1m                if text_has_selection(text, pyproject=(name == "pyproject.toml"))[0m
+2026-12-10T05:28:45.3068110Z [36;1m                else 1[0m
+2026-12-10T05:28:45.3068324Z [36;1m            )[0m
+2026-12-10T05:28:45.3068533Z [36;1m        with path.open("rb") as handle:[0m
+2026-12-10T05:28:45.3068784Z [36;1m            data = tomllib.load(handle)[0m
+2026-12-10T05:28:45.3069116Z [36;1m        config = data.get("tool", {}).get("ruff", {}) if name == "pyproject.toml" else data[0m
+2026-12-10T05:28:45.3069501Z [36;1m        sys.exit(0 if has_explicit_selection(config) else 1)[0m
+2026-12-10T05:28:45.3069770Z [36;1msys.exit(1)[0m
+2026-12-10T05:28:45.3069955Z [36;1mPY[0m
+2026-12-10T05:28:45.3070119Z [36;1mthen[0m
+2026-12-10T05:28:45.3070392Z [36;1m  ruff check --output-format github --extend-exclude .workflows-lib .[0m
+2026-12-10T05:28:45.3070692Z [36;1melse[0m
+2026-12-10T05:28:45.3070985Z [36;1m  ruff check --select E4,E7,E9,F --output-format github --extend-exclude .workflows-lib .[0m
+2026-12-10T05:28:45.3071310Z [36;1mfi[0m
+2026-12-10T05:28:45.3101779Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-10T05:28:45.3102054Z env:
+2026-12-10T05:28:45.3102222Z   WORKDIR: .
+2026-12-10T05:28:45.3102447Z   WORKSPACE_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:45.3102766Z   PROJECT_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:45.3103064Z   pythonLocation: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.3103404Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib/pkgconfig
+2026-12-10T05:28:45.3103741Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.3104052Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.3104349Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.3104657Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib
+2026-12-10T05:28:45.3104977Z   UV_PYTHON_INSTALL_DIR: /home/runner/work/_temp/uv-python-dir
+2026-12-10T05:28:45.3105227Z ##[endgroup]
+2026-12-10T05:28:45.4292907Z ##[group]Run set -euo pipefail
+2026-12-10T05:28:45.4293206Z [36;1mset -euo pipefail[0m
+2026-12-10T05:28:45.4293464Z [36;1mecho "outcome=${RUFF_OUTCOME}" >> "${GITHUB_OUTPUT}"[0m
+2026-12-10T05:28:45.4293765Z [36;1mif [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then[0m
+2026-12-10T05:28:45.4294002Z [36;1m  {[0m
+2026-12-10T05:28:45.4294196Z [36;1m    printf '## Ruff lint\n'[0m
+2026-12-10T05:28:45.4294446Z [36;1m    printf -- '- Outcome: %s\n' "${RUFF_OUTCOME}"[0m
+2026-12-10T05:28:45.4294711Z [36;1m  } >>"${GITHUB_STEP_SUMMARY}"[0m
+2026-12-10T05:28:45.4294924Z [36;1mfi[0m
+2026-12-10T05:28:45.4295334Z [36;1mif [ "${RUFF_OUTCOME}" != "success" ] && [ "${RUFF_OUTCOME}" != "skipped" ]; then[0m
+2026-12-10T05:28:45.4295739Z [36;1m  printf 'Ruff lint failed with outcome: %s\n' "${RUFF_OUTCOME}" >&2[0m
+2026-12-10T05:28:45.4296029Z [36;1m  exit 1[0m
+2026-12-10T05:28:45.4296197Z [36;1mfi[0m
+2026-12-10T05:28:45.4326641Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-10T05:28:45.4326971Z env:
+2026-12-10T05:28:45.4327136Z   WORKDIR: .
+2026-12-10T05:28:45.4327363Z   WORKSPACE_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:45.4327670Z   PROJECT_ROOT: /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:45.4328117Z   pythonLocation: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.4328456Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib/pkgconfig
+2026-12-10T05:28:45.4328788Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.4329092Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.4329407Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.14.10/x64
+2026-12-10T05:28:45.4329710Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.14.10/x64/lib
+2026-12-10T05:28:45.4330025Z   UV_PYTHON_INSTALL_DIR: /home/runner/work/_temp/uv-python-dir
+2026-12-10T05:28:45.4330287Z   RUFF_OUTCOME: success
+2026-12-10T05:28:45.4330471Z ##[endgroup]
+2026-12-10T05:28:45.5518115Z Post job cleanup.
+2026-12-10T05:28:45.6574903Z Cache hit occurred on the primary key uv-Linux-3.14-84b9cf141dfd47e09d1f73f318c5c276b942f8af802a0c8409273bd71912376b-5742becf83a24c140bac51d694aa4813d9828e5cf73c932c2a6fa01d72b54f79, not saving cache.
+2026-12-10T05:28:45.6812172Z Post job cleanup.
+2026-12-10T05:28:45.7709050Z UV_PYTHON_INSTALL_DIR is already set to /home/runner/work/_temp/uv-python-dir
+2026-12-10T05:28:45.9028215Z Post job cleanup.
+2026-12-10T05:28:46.0622269Z Post job cleanup.
+2026-12-10T05:28:46.2048021Z Post job cleanup.
+2026-12-10T05:28:46.2778331Z [command]/usr/bin/git version
+2026-12-10T05:28:46.2812057Z git version 2.56.1
+2026-12-10T05:28:46.2839690Z Temporarily overriding HOME='/home/runner/work/_temp/182f387c-9f15-4693-ac23-78018c7e0e4d' before making global git config changes
+2026-12-10T05:28:46.2840797Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-10T05:28:46.2843961Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Doc-Lineage/Doc-Lineage
+2026-12-10T05:28:46.3236389Z Removing SSH command configuration
+2026-12-10T05:28:46.3244470Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-10T05:28:46.3284599Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-10T05:28:46.4177419Z Removing HTTP extra header
+2026-12-10T05:28:46.4182470Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-10T05:28:46.4217038Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-10T05:28:46.4459164Z Removing includeIf entries pointing to credentials config files
+2026-12-10T05:28:46.4464389Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-10T05:28:46.4490655Z includeif.gitdir:/home/runner/work/Doc-Lineage/Doc-Lineage/.git.path
+2026-12-10T05:28:46.4491678Z includeif.gitdir:/home/runner/work/Doc-Lineage/Doc-Lineage/.git/worktrees/*.path
+2026-12-10T05:28:46.4492576Z includeif.gitdir:/github/workspace/.git.path
+2026-12-10T05:28:46.4493234Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-10T05:28:46.4498145Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Doc-Lineage/Doc-Lineage/.git.path
+2026-12-10T05:28:46.4519015Z /home/runner/work/_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config
+2026-12-10T05:28:46.4526601Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Doc-Lineage/Doc-Lineage/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-f450956c\-3077\-481a\-a73c\-4abd871efed5\.config
+2026-12-10T05:28:46.4617303Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/Doc-Lineage/Doc-Lineage/.git/worktrees/*.path
+2026-12-10T05:28:46.4638635Z /home/runner/work/_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config
+2026-12-10T05:28:46.4645301Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/Doc-Lineage/Doc-Lineage/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-f450956c\-3077\-481a\-a73c\-4abd871efed5\.config
+2026-12-10T05:28:46.4678917Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-10T05:28:46.4698229Z /github/runner_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config
+2026-12-10T05:28:46.4704837Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-f450956c\-3077\-481a\-a73c\-4abd871efed5\.config
+2026-12-10T05:28:46.4758382Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-10T05:28:46.4780164Z /github/runner_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config
+2026-12-10T05:28:46.4786950Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-f450956c\-3077\-481a\-a73c\-4abd871efed5\.config
+2026-12-10T05:28:46.4841712Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-10T05:28:46.5085896Z Removing credentials config '/home/runner/work/_temp/git-credentials-f450956c-3077-481a-a73c-4abd871efed5.config'
+2026-12-10T05:28:46.5222256Z Evaluate and set job outputs
+2026-12-10T05:28:46.5227201Z Set output 'lint_outcome'
+2026-12-10T05:28:46.5229236Z Cleaning up orphan processes

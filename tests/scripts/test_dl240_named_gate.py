@@ -113,7 +113,11 @@ def test_live_dl240_named_gate_reports_cleared_after_maint68_promotion() -> None
         assert gate.head_sha.lower() == dl240_named_gate.POST_PROMOTION_HEAD_SHA.lower()
         assert not dl240_named_gate.sync_core_should_report_dl240_finding(gate)
         return
-    assert gate.head_sha.lower() in {
-        dl240_named_gate.PRE_REGENERATION_HEAD_SHA.lower(),
-        dl240_named_gate.CLOSED_240_FINAL_HEAD_SHA.lower(),
-    } or not gate.head_regenerated
+    assert (
+        gate.head_sha.lower()
+        in {
+            dl240_named_gate.PRE_REGENERATION_HEAD_SHA.lower(),
+            dl240_named_gate.CLOSED_240_FINAL_HEAD_SHA.lower(),
+        }
+        or not gate.head_regenerated
+    )

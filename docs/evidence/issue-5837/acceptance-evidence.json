@@ -52,12 +52,12 @@
     "sync_core_classification": {
       "verdict": "MET_BY_LIVE_CLASSIFIER",
       "last_red_handoff": "https://github.com/stranske/Workflows/issues/5814#issuecomment-7542262924",
-      "live_clearance_module": "scripts.consumer_sync.issue_5814_dl240_sync_core_clearance",
+      "live_clearance_module": "scripts.consumer_sync.issue_5837_dl240_sync_core_clearance",
       "red_job_pinned": "148071804902"
     }
   },
   "named_gate_modules": [
     "scripts/dl240_named_gate.py",
-    "scripts/consumer_sync/issue_5814_dl240_sync_core_clearance.py"
+    "scripts/consumer_sync/issue_5837_dl240_sync_core_clearance.py"
   ]
 }
