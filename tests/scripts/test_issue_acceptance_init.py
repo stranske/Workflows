@@ -382,6 +382,11 @@ def _newest_sha_with_check_runs(candidates: tuple[str, ...]) -> str:
 
 def test_pr_gate_lint_jobs_and_summary_succeed_on_branch_head() -> None:
     """Acceptance: Gate ``lint-format``, ``lint-ruff``, and ``summary`` succeed on pushed branch tip."""
+    if os.environ.get("GITHUB_ACTIONS", "").strip().lower() == "true":
+        pytest.skip(
+            "summary cannot be success while Gate python-ci jobs are still running "
+            "(post-push keepalive / local verification only)"
+        )
     head = _newest_sha_with_check_runs(("@{u}", "origin/orch/issue-5856", "HEAD"))
     by_name = _check_runs_by_name(head)
     required = (
