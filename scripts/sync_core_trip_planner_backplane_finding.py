@@ -22,19 +22,15 @@ from scripts.sync_core_consumer_ruff_finding import normalize_job_log
 TP2098_EMIT_REFERENCE_RUN_VIOLATION = (
     "emit-reference-run Python (3, 14) violates requires-python '>=3.15,<3.16'"
 )
-TP2098_BACKPLANE_TEST_NODE = (
-    "tests/test_backplane_conformance_python.py::test_emit_reference_run_python_satisfies_requires_python"
-)
+TP2098_BACKPLANE_TEST_NODE = "tests/test_backplane_conformance_python.py::test_emit_reference_run_python_satisfies_requires_python"
 
 
 def reports_trip_planner_python_315_backplane_finding(log_text: str) -> bool:
     """Return True when a python 3.15 job log still carries the #5848 backplane failure."""
     normalized = normalize_job_log(log_text)
-    if TP2098_EMIT_REFERENCE_RUN_VIOLATION in normalized:
-        return True
-    if TP2098_BACKPLANE_TEST_NODE in normalized and "AssertionError" in normalized:
-        return True
-    return False
+    return TP2098_EMIT_REFERENCE_RUN_VIOLATION in normalized or (
+        TP2098_BACKPLANE_TEST_NODE in normalized and "AssertionError" in normalized
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

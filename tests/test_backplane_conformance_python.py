@@ -102,9 +102,9 @@ def test_sync_manifest_skips_trip_planner_python_315_pin_surfaces() -> None:
             ]
         assert len(matches) == 1, f"expected one manifest entry for {source_path}"
         reasons = _skip_repo_reasons(matches[0])
-        assert "stranske/trip-planner" in reasons, (
-            f"{source_path}: stranske/trip-planner must stay in skip_repos (Workflows#5850)"
-        )
+        assert (
+            "stranske/trip-planner" in reasons
+        ), f"{source_path}: stranske/trip-planner must stay in skip_repos (Workflows#5850)"
         assert "3.15" in reasons["stranske/trip-planner"]
         if source_path.endswith("backplane-conformance.yml"):
             assert "test_backplane_conformance_python.py" in reasons["stranske/trip-planner"]
