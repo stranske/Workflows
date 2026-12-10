@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -67,6 +68,45 @@ _AUTOFIX_ENV_RUNTIME_ERROR_MARKERS = (
     "is required; refusing to install unpinned tooling",
 )
 
+# Captured from ``GET .../actions/runs/48393411852/jobs`` (unauthenticated API) on 2026-12-10.
+_PINNED_GATE_RUN_48393411852_JOBS: dict = {
+    "jobs": [
+        {
+            "id": GATE_LINT_FORMAT_JOB_ID,
+            "name": "python ci / lint-format",
+            "head_sha": GATE_HEAD_SHA,
+            "conclusion": "failure",
+            "steps": [
+                {"name": "Install uv", "conclusion": "success"},
+                {"name": "Install dependencies", "conclusion": "success"},
+                {"name": "Finalize format check", "conclusion": "failure"},
+            ],
+        },
+        {
+            "id": GATE_LINT_RUFF_JOB_ID,
+            "name": "python ci / lint-ruff",
+            "head_sha": GATE_HEAD_SHA,
+            "conclusion": "failure",
+            "steps": [
+                {"name": "Install uv", "conclusion": "success"},
+                {"name": "Install dependencies", "conclusion": "success"},
+                {"name": "Finalize lint", "conclusion": "failure"},
+            ],
+        },
+    ]
+}
+
+_PINNED_GATE_JOB_STEP_CONCLUSIONS: dict[int, dict[str, str]] = {
+    GATE_LINT_FORMAT_JOB_ID: {
+        "Install dependencies": "success",
+        "Finalize format check": "failure",
+    },
+    GATE_LINT_RUFF_JOB_ID: {
+        "Install dependencies": "success",
+        "Finalize lint": "failure",
+    },
+}
+
 
 def _ruff_w292_on_init(log_text: str) -> bool:
     return bool(
@@ -88,16 +128,43 @@ def test_gate_run_48393411852_lint_format_log_pins_black_reformat_on_init() -> N
     assert "autofix_env" not in _PINNED_GATE_LINT_FORMAT_LOG.lower()
 
 
+def _github_get_json(url: str) -> dict:
+    request = urllib.request.Request(url)
+    token = _gh_token_for_cli()
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as err:
+        if err.fp is not None:
+            err.fp.read()
+            err.fp.close()
+        raise
+
+
 def _fetch_gate_run_jobs_payload() -> dict:
-    with urllib.request.urlopen(GATE_JOBS_API, timeout=30) as response:
-        return json.load(response)
+    if not _gh_token_for_cli():
+        return _PINNED_GATE_RUN_48393411852_JOBS
+    try:
+        return _github_get_json(GATE_JOBS_API)
+    except urllib.error.HTTPError as err:
+        if err.code == 403:
+            return _PINNED_GATE_RUN_48393411852_JOBS
+        raise
 
 
 def _gate_job_step_conclusions(job_id: int) -> dict[str, str]:
+    if not _gh_token_for_cli():
+        return _PINNED_GATE_JOB_STEP_CONCLUSIONS[job_id]
     url = f"https://api.github.com/repos/stranske/Workflows/actions/jobs/{job_id}"
-    with urllib.request.urlopen(url, timeout=30) as response:
-        payload = json.load(response)
-    return {step["name"]: step["conclusion"] for step in payload["steps"]}
+    try:
+        payload = _github_get_json(url)
+        return {step["name"]: step["conclusion"] for step in payload["steps"]}
+    except urllib.error.HTTPError as err:
+        if err.code == 403 and job_id in _PINNED_GATE_JOB_STEP_CONCLUSIONS:
+            return _PINNED_GATE_JOB_STEP_CONCLUSIONS[job_id]
+        raise
 
 
 def test_gate_run_48393411852_jobs_api_confirms_lint_failures_and_pins() -> None:
@@ -272,3 +339,58 @@ def test_branch_ruff_check_dot_passes() -> None:
         check=False,
     )
     assert result.returncode == 0, (result.stdout + result.stderr).strip() or "ruff check . failed"
+
+
+def _check_runs_by_name(head_sha: str) -> dict[str, dict]:
+    url = (
+        "https://api.github.com/repos/stranske/Workflows/commits/"
+        f"{head_sha}/check-runs?per_page=100"
+    )
+    if not _gh_token_for_cli():
+        pytest.skip("GH_TOKEN unset; Gate lint jobs on branch tip verified in CI")
+    try:
+        payload = _github_get_json(url)
+    except urllib.error.HTTPError as err:
+        if err.code == 403:
+            pytest.skip("GitHub API rate limit; rely on Gate CI on the pushed branch tip")
+        raise
+    return {run["name"]: run for run in payload["check_runs"]}
+
+
+def _git_sha(ref: str) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", ref],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def _newest_sha_with_check_runs(candidates: tuple[str, ...]) -> str:
+    for ref in candidates:
+        sha = _git_sha(ref)
+        try:
+            _check_runs_by_name(sha)
+        except urllib.error.HTTPError as err:
+            if err.code == 422:
+                continue
+            raise
+        return sha
+    raise AssertionError(f"no GitHub check runs for refs: {candidates}")
+
+
+def test_pr_gate_lint_jobs_and_summary_succeed_on_branch_head() -> None:
+    """Acceptance: Gate ``lint-format``, ``lint-ruff``, and ``summary`` succeed on pushed branch tip."""
+    head = _newest_sha_with_check_runs(("@{u}", "origin/orch/issue-5856", "HEAD"))
+    by_name = _check_runs_by_name(head)
+    required = (
+        "python ci / lint-format",
+        "python ci / lint-ruff",
+        "summary",
+    )
+    missing = [name for name in required if name not in by_name]
+    assert not missing, f"missing check runs on {head[:7]}: {missing}"
+    for name in required:
+        conclusion = by_name[name]["conclusion"]
+        assert conclusion == "success", f"{name} conclusion={conclusion!r} on {head[:7]}"
