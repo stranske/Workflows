@@ -39,6 +39,21 @@ def test_source_is_post_fix_for_ee72a0d9_and_stale_parent() -> None:
     assert not dl240_named_gate.source_is_post_fix(dl240_named_gate.STALE_DL240_SOURCE_SHA)
 
 
+def test_check_deliberate_break_line_23_matches_workflows_source() -> None:
+    source = Path(__file__).resolve().parents[2] / "scripts" / "check_deliberate_break.py"
+    assert dl240_named_gate.check_deliberate_break_line_23(source.read_text(encoding="utf-8"))
+
+
+def test_scan_pre_fix_mixedcase_literals_detects_stale_alias() -> None:
+    mutant = "_subpsubpImpoOSEr_ERRORS = (OSError,)\n"
+    hits = dl240_named_gate.scan_pre_fix_mixedcase_literals(mutant)
+    assert hits == ("_subpsubpImpoOSEr_ERRORS",)
+    fixed = dl240_named_gate.scan_pre_fix_mixedcase_literals(
+        f"{dl240_named_gate.EXPECTED_CHECK_DELIBERATE_BREAK_LINE_23} = (OSError,)\n"
+    )
+    assert not fixed
+
+
 def test_post_resync_gate_clears_sync_core_classification() -> None:
     gate = dl240_named_gate.Dl240LintRuffGate(
         pr_number=dl240_named_gate.DOC_LINEAGE_SYNC_PR,
@@ -50,6 +65,7 @@ def test_post_resync_gate_clears_sync_core_classification() -> None:
         sync_core_reports_finding=False,
         source_is_post_fix=True,
         pr_state="merged",
+        check_deliberate_break_line_23_ok=True,
     )
     assert gate.head_regenerated
     assert gate.post_promotion_acceptance_met
@@ -111,6 +127,8 @@ def test_live_dl240_named_gate_reports_cleared_after_maint68_promotion() -> None
     gate = dl240_named_gate.fetch_dl240_lint_ruff_gate()
     if gate.post_promotion_acceptance_met:
         assert gate.head_sha.lower() == dl240_named_gate.POST_PROMOTION_HEAD_SHA.lower()
+        assert gate.check_deliberate_break_line_23_ok
+        assert gate.shipment_sources_accepted
         assert not dl240_named_gate.sync_core_should_report_dl240_finding(gate)
         return
     assert (

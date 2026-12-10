@@ -31,6 +31,7 @@ def test_sync_core_classifies_dl240_without_finding_when_named_gate_green() -> N
         sync_core_reports_finding=False,
         source_is_post_fix=True,
         pr_state="merged",
+        check_deliberate_break_line_23_ok=True,
     )
     assert clearance.sync_core_classifies_dl240_without_finding(gate)
 
