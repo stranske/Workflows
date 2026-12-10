@@ -752,6 +752,19 @@ def test_deliberate_break_period_value_branch_required(tmp_path: Path) -> None:
     assert not report.conformant
     messages = [v.message for v in report.violations]
     assert messages.count("as_of must be a valid ISO calendar date (YYYY-MM-DD)") == 2
+    assert (
+        broken.main(
+            [
+                "--fact-set",
+                str(path),
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--dictionary",
+                str(dictionary_path),
+            ]
+        )
+        == 1
+    )
 
 
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
