@@ -5,6 +5,7 @@ Guards Workflows#3918/#3919: a runner nobody dispatches (or a label nobody route
 
 import os
 import re
+import textwrap
 import shlex
 import subprocess
 from pathlib import Path
@@ -307,3 +308,41 @@ def test_no_agent_runner_exports_a_credential_through_github_env():
         "reusable-gemini-run.yml",
         "reusable-muse-run.yml",
     ]
+
+
+def _failure_summary_block() -> str:
+    text = (ROOT / ".github/workflows/reusable-muse-run.yml").read_text(encoding="utf-8")
+    start = text.index('          parse_input="$output_file"\n')
+    end = text.index("          PYTHONPATH=", start)
+    return textwrap.dedent(text[start:end])
+
+
+@pytest.mark.parametrize(
+    ("status", "stdout_text", "expect_stderr_summary"),
+    [(1, "", True), (1, "  \n", True), (1, "partial answer", False), (0, "", False)],
+)
+def test_silent_failure_is_summarised_from_muse_error_lines(tmp_path, status, stdout_text, expect_stderr_summary):
+    """2026-12-10, Trend_Model_Project#6304: a spent Muse window printed its 429 on stderr only, the summary read
+    "No output captured", and the completion was classified "failed" instead of "rate_limited"."""
+    output_file = tmp_path / "muse-output.md"
+    output_file.write_text(stdout_text, encoding="utf-8")
+    stderr_file = tmp_path / "muse-stderr.log"
+    stderr_file.write_text(
+        "muse: workspace root: /home/runner/work/x/x (cwd default)\n"
+        "muse: warning: rules file exists, but the workspace is untrusted\n"
+        "agent loop failed: model failed: API error 429 [request_id=abc]: Subscription quota exhausted. "
+        "Your usage window resets at 2026-12-14T00:00:00Z. (rate_limit_error)\n",
+        encoding="utf-8",
+    )
+    script = (
+        f'status={status}\noutput_file="{output_file}"\nSTDERR_FILE="{stderr_file}"\nRUNNER_TEMP="{tmp_path}"\n'
+        + _failure_summary_block()
+        + 'printf "%s" "$parse_input"\n'
+    )
+    chosen = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True).stdout
+    if expect_stderr_summary:
+        summary = Path(chosen).read_text(encoding="utf-8")
+        assert "Subscription quota exhausted" in summary
+        assert "workspace root" not in summary
+    else:
+        assert chosen == str(output_file)

@@ -7760,6 +7760,9 @@ test('classifyCompletion covers provider quota, HTTP 429, failure and clean succ
   assert.equal(classifyCompletion('Implemented quota reporting', 0, true), 'progressed');
   assert.equal(classifyCompletion('Documented rate limit behavior', 0), 'progressed');
   assert.equal(classifyCompletion('rate limits exceeded', 1), 'rate_limited');
+  // Muse's spent subscription window (Trend_Model_Project#6304, 2026-12-10), as the runner now summarises it.
+  assert.equal(classifyCompletion('agent loop failed: model failed: API error 429 [request_id=910f617a-9310-48c3-a32c-e6d15574a6d8]: Subscription quota exhausted. Your usage window resets at 2026-12-14T00:00:00Z. (rate_limit_error)', 1), 'rate_limited');
+  assert.equal(classifyCompletion('Subscription quota exhausted.', 1), 'rate_limited');
   assert.equal(classifyCompletion('usage limits exceeded', 1), 'rate_limited');
   assert.equal(classifyCompletion('quota exceeded', 1, true), 'progressed');
 });

@@ -1128,10 +1128,24 @@ jobs:
 
 
           echo "exit-code=$status" >> "$GITHUB_OUTPUT"
+          # A failed run that printed nothing on stdout has its reason on stderr only (2026-12-10,
+          # Trend_Model_Project#6304: "API error 429 ...: Subscription quota exhausted"). The summary
+          # was "No output captured", so the completion read "failed" instead of "rate_limited" and
+          # keepalive retried a spent provider. Summarise from Muse's own error lines in that case only;
+          # stderr notices never reach the summary of a run that answered.
+          parse_input="$output_file"
+          if [ "$status" -ne 0 ] && ! grep -q '[^[:space:]]' "$output_file" 2>/dev/null; then
+            failure_summary="${RUNNER_TEMP:-/tmp}/muse-failure-summary.txt"
+            grep -iE 'agent loop failed|error' "$STDERR_FILE" 2>/dev/null | tail -n 3 | cut -c1-400 \
+              > "$failure_summary" || true
+            if [ -s "$failure_summary" ]; then
+              parse_input="$failure_summary"
+            fi
+          fi
           PYTHONPATH="${GITHUB_WORKSPACE}/.workflows-lib:${GITHUB_WORKSPACE}" \
             python -m scripts.runner_lib parse-output \
               --provider muse \
-              --raw-output-file "$output_file" >/tmp/muse-runner-result.json
+              --raw-output-file "$parse_input" >/tmp/muse-runner-result.json
 
           if [ "$status" -ne 0 ]; then
             exit "$status"
