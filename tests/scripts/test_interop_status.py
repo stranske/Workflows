@@ -392,6 +392,13 @@ def test_direct_script_without_pythonpath(tmp_path: Path, monkeypatch: pytest.Mo
     ]
 
 
+def test_recipes_are_null_in_json_without_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert is_.main(["--json", *_join_only_args(tmp_path, [])]) == 0
+    assert json.loads(capsys.readouterr().out)["recipes"] is None
+
+
 RECIPES_CONFIG = {
     "repo": "stranske/Workflows",
     "dir": "recipes",
@@ -643,6 +650,7 @@ def test_readers_config_rejects_missing_or_mistyped_recipe_settings(
         (RECIPES_PATH, 200, "[", "not valid JSON"),
         (f"{RECIPES_PATH}/fee-path.json", 200, "{}", "missing a stage string"),
         (f"{RECIPES_PATH}/fee-path.json", 404, "", "HTTP 404"),
+        (RECIPE_RUNS_PATH, 500, "", "HTTP 500"),
         (RECIPE_RUNS_PATH, 200, '{"workflow_runs": [{}]}', "missing an event"),
         (
             RECIPE_RUNS_PATH,
