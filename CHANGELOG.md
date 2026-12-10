@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.54.1](https://github.com/stranske/Workflows/compare/v1.54.0...v1.54.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **keepalive:** classify a spent Muse window as rate_limited ([#5886](https://github.com/stranske/Workflows/issues/5886)) ([eff7192](https://github.com/stranske/Workflows/commit/eff7192684a6f76334439979c6a420241c5d22db))
+
 ## [1.54.0](https://github.com/stranske/Workflows/compare/v1.53.1...v1.54.0) (2026-12-10)
 
 
