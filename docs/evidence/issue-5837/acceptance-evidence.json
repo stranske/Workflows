@@ -1,7 +1,15 @@
 {
   "issue": "stranske/Workflows#5837",
   "parent_issue": "stranske/Workflows#5814",
-  "collected_at": "2026-12-10T10:30:00Z",
+  "collected_at": "2026-12-10T11:35:00Z",
+  "keepalive_round": {
+    "round": 4,
+    "verified_at": "2026-12-10T11:35:00Z",
+    "workflows_pr": 5875,
+    "head_sha": "8e01579f24b0dc0f1a96427d297aa970e82bd3df",
+    "focused_tests": "python3.13 -m pytest tests/scripts/test_dl240_named_gate.py tests/scripts/test_issue_5837_dl240_sync_core_clearance.py -m 'not slow' -q → 9 passed",
+    "review_thread_4870801473": "tests/fixtures/issue_5837/lint-ruff-green.log committed on 8e01579f2"
+  },
   "workflows_source_fix": {
     "pr": "stranske/Workflows#5819",
     "merge_sha": "ee72a0d91d318786dce3908f104766a2f7928ccc",
@@ -53,7 +61,15 @@
       "verdict": "MET_BY_LIVE_CLASSIFIER",
       "last_red_handoff": "https://github.com/stranske/Workflows/issues/5814#issuecomment-7542262924",
       "live_clearance_module": "scripts.consumer_sync.issue_5837_dl240_sync_core_clearance",
-      "red_job_pinned": "148071804902"
+      "red_job_pinned": "148071804902",
+      "classification_excerpt": {
+        "command": "python3.13 -m scripts.consumer_sync.issue_5837_dl240_sync_core_clearance --json",
+        "live_acceptance_met": true,
+        "sync_core_classifies_without_finding": true,
+        "sync_core_reports_finding": false,
+        "post_promotion_acceptance_met": true,
+        "note": "No new sync-core handoff comment after promote; live classifier on post-promotion head supersedes stale #5814 red round."
+      }
     }
   },
   "named_gate_modules": [
