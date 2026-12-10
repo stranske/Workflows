@@ -408,10 +408,21 @@ RECIPES_CONFIG = {
     "branch": "main",
 }
 RECIPES_PATH = "/repos/stranske/Workflows/contents/recipes"
-RECIPE_RUNS_PATH = (
+RECIPE_RUNS_BASE = (
     "/repos/stranske/Workflows/actions/workflows/maint-95-interop-recipes.yml"
-    "/runs?branch=main&status=completed&per_page=30"
+    "/runs?branch=main&status=completed"
 )
+
+
+def _recipe_runs_path(event: str) -> str:
+    return f"{RECIPE_RUNS_BASE}&event={event}&per_page=1"
+
+
+def _recipe_jobs_path(run_id: int, *, page: int = 1) -> str:
+    return f"/repos/stranske/Workflows/actions/runs/{run_id}/jobs?per_page=100&page={page}"
+
+
+RECIPE_RUNS_PATH = _recipe_runs_path("schedule")
 
 
 def _recipe_run(run_id: int, event: str, conclusion: str = "success") -> dict[str, str | int]:
@@ -441,29 +452,42 @@ def _stub_recipes_api(
         ),
         encoding="utf-8",
     )
-    responses = {
+    responses: dict[str, tuple[int, str]] = {
         RECIPES_PATH: (
             directory_status,
             json.dumps([{"name": f"{recipe_id}.json", "type": "file"} for recipe_id in stages]),
         ),
-        RECIPE_RUNS_PATH: (404 if runs is None else 200, json.dumps({"workflow_runs": runs})),
     }
+    run_rows = runs if runs is not None else []
+    for event in RECIPES_CONFIG["unattended_events"]:
+        matching = [row for row in run_rows if row.get("event") == event]
+        matching.sort(key=lambda row: str(row.get("created_at", "")), reverse=True)
+        body = json.dumps({"workflow_runs": matching[:1]})
+        if runs is None:
+            responses[_recipe_runs_path(event)] = (404, "Not Found")
+        else:
+            responses[_recipe_runs_path(event)] = (200, body)
     for recipe_id, stage in stages.items():
         responses[f"{RECIPES_PATH}/{recipe_id}.json"] = (200, json.dumps({"stage": stage}))
     for run_id, conclusions in (jobs or {}).items():
         rows = [
             {"name": name, "conclusion": conclusion} for name, conclusion in conclusions.items()
         ]
-        responses[f"/repos/stranske/Workflows/actions/runs/{run_id}/jobs?per_page=100"] = (
-            200,
-            json.dumps({"jobs": rows}),
-        )
+        responses[_recipe_jobs_path(run_id)] = (200, json.dumps({"jobs": rows}))
     responses.update(overrides or {})
 
     def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
         assert method == "GET"
         if path.startswith(f"{RECIPES_PATH}/"):
             assert kwargs["accept"] == "application/vnd.github.raw"
+        if path not in responses and path.startswith(RECIPE_RUNS_BASE):
+            parsed = path.removeprefix(RECIPE_RUNS_BASE + "&")
+            if not path.startswith(RECIPE_RUNS_BASE + "&event="):
+                raise AssertionError(f"runs request missing event filter: {path}")
+            event = parsed.removeprefix("event=").split("&", 1)[0]
+            return responses.get(
+                _recipe_runs_path(event), (200, json.dumps({"workflow_runs": []}))
+            )
         return responses[path]
 
     monkeypatch.setattr(is_, "_github_response", fake_github_response)
@@ -500,6 +524,95 @@ def test_recipes_passing_counts_success_jobs_of_last_unattended_run(
             {"id": "demo", "stage": "fixtures", "conclusion": "failure"},
         ],
     }
+
+
+def test_unattended_run_behind_newer_manual_runs_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scheduled = _recipe_run(5, "schedule")
+    seen_runs_requests: list[str] = []
+    args = _join_only_args(tmp_path, [])
+    Path(args[1]).write_text(
+        json.dumps(
+            {"schema_version": "interop-readers/v1", "readers": [], "recipes": RECIPES_CONFIG}
+        ),
+        encoding="utf-8",
+    )
+    stages = {"fee-path": "real_documents"}
+    responses = {
+        RECIPES_PATH: (
+            200,
+            json.dumps([{"name": f"{recipe_id}.json", "type": "file"} for recipe_id in stages]),
+        ),
+        f"{RECIPES_PATH}/fee-path.json": (200, json.dumps({"stage": "real_documents"})),
+        _recipe_jobs_path(5): (
+            200,
+            json.dumps({"jobs": [{"name": "recipe fee-path", "conclusion": "success"}]}),
+        ),
+    }
+
+    def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
+        assert method == "GET"
+        if path.startswith(RECIPE_RUNS_BASE):
+            seen_runs_requests.append(path)
+            assert "event=" in path
+            if path == _recipe_runs_path("schedule"):
+                return 200, json.dumps({"workflow_runs": [scheduled]})
+            if path == _recipe_runs_path("push"):
+                return 200, json.dumps({"workflow_runs": []})
+            return 200, json.dumps({"workflow_runs": []})
+        if path.startswith(f"{RECIPES_PATH}/"):
+            assert kwargs["accept"] == "application/vnd.github.raw"
+        return responses[path]
+
+    monkeypatch.setattr(is_, "_github_response", fake_github_response)
+
+    assert is_.main(["--text", *args]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == (
+        "recipes passing: 1 / 1; last unattended run 2026-12-10 schedule success"
+    )
+    assert seen_runs_requests
+    assert all("event=" in path for path in seen_runs_requests)
+
+
+def test_recipe_job_on_a_later_jobs_page_is_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = _recipe_run(7, "schedule")
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        runs=[run],
+        overrides={
+            _recipe_jobs_path(7, page=1): (
+                200,
+                json.dumps(
+                    {
+                        "total_count": 101,
+                        "jobs": [
+                            {"name": f"other {index}", "conclusion": "success"}
+                            for index in range(100)
+                        ],
+                    }
+                ),
+            ),
+            _recipe_jobs_path(7, page=2): (
+                200,
+                json.dumps(
+                    {
+                        "total_count": 101,
+                        "jobs": [{"name": "recipe fee-path", "conclusion": "success"}],
+                    }
+                ),
+            ),
+        },
+    )
+
+    assert is_.main(["--text", *args]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == (
+        "recipes passing: 1 / 1; last unattended run 2026-12-10 schedule success"
+    )
 
 
 def test_recipe_whose_job_failed_is_declared_not_passing(
@@ -580,14 +693,18 @@ def test_recipes_without_unattended_run_print_no_run_yet(
     )
 
 
+@pytest.mark.parametrize("event", ["workflow_dispatch", "pull_request"])
 def test_recipes_with_only_manually_dispatched_runs_report_no_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    event: str,
 ) -> None:
     args = _stub_recipes_api(
         tmp_path,
         monkeypatch,
         stages={"fee-path": "real_documents"},
-        runs=[_recipe_run(9, "workflow_dispatch")],
+        runs=[_recipe_run(9, event)],
     )
 
     assert is_.main(["--json", *args]) == 0
@@ -649,6 +766,29 @@ def test_recipes_unreadable_is_not_zero(
     ]
 
 
+def test_recipe_transport_failure_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _stub_recipes_api(tmp_path, monkeypatch, stages={"fee-path": "real_documents"})
+
+    def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
+        if path == RECIPES_PATH:
+            raise RuntimeError("boom")
+        assert method == "GET"
+        if path.startswith(f"{RECIPES_PATH}/"):
+            assert kwargs["accept"] == "application/vnd.github.raw"
+        raise AssertionError(f"unexpected GitHub request: {method} {path}")
+
+    monkeypatch.setattr(is_, "_github_response", fake_github_response)
+
+    assert is_.main(["--text", *args]) == 2
+    assert capsys.readouterr().out.splitlines()[1].startswith("recipes: UNREADABLE:")
+
+    assert is_.main(["--json", *args]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert "boom" in report["recipes"]["unreadable"]
+
+
 def test_production_config_declares_the_recipes_measure() -> None:
     config = json.loads(is_.DEFAULT_READERS_CONFIG.read_text(encoding="utf-8"))
     assert config["recipes"] == RECIPES_CONFIG
@@ -659,6 +799,28 @@ def test_production_config_declares_the_recipes_measure() -> None:
         "stranske/Pension-Data",
         "stranske/Trend_Model_Project",
     ]
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [
+        lambda tmp: tmp / "missing-readers.json",
+        lambda tmp: (
+            (tmp / "bad-readers.json").write_text("{not json", encoding="utf-8"),
+            tmp / "bad-readers.json",
+        )[1],
+    ],
+    ids=["missing", "malformed-json"],
+)
+def test_readers_config_missing_or_malformed_file_is_invalid(
+    tmp_path: Path, prepare: Any
+) -> None:
+    path = prepare(tmp_path)
+    with pytest.raises(SystemExit) as exc_info:
+        is_._load_readers_config(path)
+    message = str(exc_info.value)
+    assert message.startswith("invalid readers config:")
+    assert str(path) in message
 
 
 @pytest.mark.parametrize("key", RECIPES_CONFIG)
@@ -695,9 +857,9 @@ def test_readers_config_rejects_missing_or_mistyped_recipe_settings(
             '{"workflow_runs": [{"event": "schedule"}]}',
             "missing required metadata",
         ),
-        ("/repos/stranske/Workflows/actions/runs/7/jobs?per_page=100", 404, "", "HTTP 404"),
+        (_recipe_jobs_path(7), 404, "", "HTTP 404"),
         (
-            "/repos/stranske/Workflows/actions/runs/7/jobs?per_page=100",
+            _recipe_jobs_path(7),
             200,
             '{"jobs": [{"name": "recipe fee-path"}]}',
             "missing a name or conclusion",
@@ -852,7 +1014,7 @@ def _stub_program_api(
         if method == "GET" and path.startswith("/repos/"):
             _, _, owner, name, suffix = path.split("/", 4)
             repo = f"{owner}/{name}"
-            if path in (RECIPES_PATH, RECIPE_RUNS_PATH):
+            if path == RECIPES_PATH or path.startswith(RECIPE_RUNS_BASE):
                 return 404, "Not Found"
             if suffix.startswith("commits/"):
                 assert suffix == f"commits/{STATUS_OID}/status?per_page=100"
