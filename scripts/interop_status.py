@@ -202,8 +202,9 @@ query($owner: String!, $name: String!) {{
 
 
 def read_self_check(repo: str) -> dict[str, Any]:
+    owner, name = _split_repo(repo)
     _, oid = main_state(repo, main_only=True)
-    path = f"/repos/{repo}/commits/{oid}/status?per_page=100"
+    path = f"/repos/{owner}/{name}/commits/{oid}/status?per_page=100"
     try:
         status, body = _github_response("GET", path)
     except RuntimeError as exc:
@@ -326,8 +327,11 @@ def assess_stage(report: dict[str, Any], program: dict[str, Any]) -> dict[str, A
             payload = read_joins(reader)
         except ReaderUnreadable as exc:
             declared[pair["name"]] = None
-            unreadable.append(reader)
-            report["unreadable"].append({"repo": reader, "reason": exc.reason})
+            if reader not in unreadable:
+                unreadable.append(reader)
+            entry = {"repo": reader, "reason": exc.reason}
+            if entry not in report["unreadable"]:
+                report["unreadable"].append(entry)
             continue
         declared[pair["name"]] = payload is not None and any(
             join.get("upstream") == pair["upstream"] for join in payload["joins"]
@@ -515,11 +519,11 @@ def main(argv: list[str] | None = None) -> int:
     report = assess_readers(readers)
     report["producers"] = assess_producers(program["producers"])
     report["stage"] = assess_stage(report, program)
-    report["unreadable"].extend(
-        {"repo": row["repo"], "reason": row["reason"]}
-        for row in report["producers"]["rows"]
-        if row["kind"] == "unreadable"
-    )
+    for row in report["producers"]["rows"]:
+        if row["kind"] == "unreadable":
+            entry = {"repo": row["repo"], "reason": row["reason"]}
+            if entry not in report["unreadable"]:
+                report["unreadable"].append(entry)
 
     if args.json:
         sys.stdout.write(json.dumps(report, indent=2) + "\n")

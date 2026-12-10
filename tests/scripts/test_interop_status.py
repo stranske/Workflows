@@ -503,12 +503,13 @@ def _stub_program_api(
     real_joins: int = 0,
 ) -> None:
     stage2_sources = stage2_sources or {}
+    default_readers = set(is_._load_readers_config(is_.DEFAULT_READERS_CONFIG))
 
     def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
         if (method, path) == ("POST", "/graphql"):
             payload = kwargs["payload"]
             repo = f"{payload['variables']['owner']}/{payload['variables']['name']}"
-            if repo not in READERS:
+            if repo not in default_readers:
                 assert 'qualifiedName: "refs/heads/main"' in payload["query"]
             return 200, _graphql_main_body({"state": "SUCCESS"})
         if method == "GET" and path.startswith("/repos/"):
@@ -715,7 +716,8 @@ def test_json_keeps_existing_keys_and_adds_producers_and_stage(
         "stage",
     }
     assert report["real_documents"] == report["fixtures"] == {"declared": 0, "passing": 0}
-    assert report["readers"] == [{"repo": reader, "kind": "none"} for reader in READERS]
+    expected_readers = is_._load_readers_config(is_.DEFAULT_READERS_CONFIG)
+    assert report["readers"] == [{"repo": reader, "kind": "none"} for reader in expected_readers]
     assert report["unreadable"] == []
     assert report["producers"]["graded"] == 0
     assert report["producers"]["total"] == 7
