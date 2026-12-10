@@ -543,6 +543,26 @@ def test_recipes_without_unattended_run_print_no_run_yet(
     )
 
 
+def test_recipes_with_only_manually_dispatched_runs_report_no_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        runs=[_recipe_run(9, "workflow_dispatch")],
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["recipes"] == {
+        "declared": 1,
+        "passing": 0,
+        "fixtures": {"declared": 0, "passing": 0},
+        "run": None,
+        "recipes": [{"id": "fee-path", "stage": "real_documents", "conclusion": None}],
+    }
+
+
 def test_no_recipes_folder_prints_zero_of_zero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
