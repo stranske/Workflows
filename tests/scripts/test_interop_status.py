@@ -513,6 +513,25 @@ def test_recipe_whose_job_failed_is_declared_not_passing(
     )
 
 
+def test_recipe_without_a_job_in_latest_unattended_run_is_declared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    latest = _recipe_run(7, "push")
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        runs=[latest, _recipe_run(6, "schedule")],
+        jobs={7: {"list": "success"}, 6: {"recipe fee-path": "success"}},
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    report = json.loads(capsys.readouterr().out)["recipes"]
+    assert report["run"] == latest
+    assert (report["declared"], report["passing"]) == (1, 0)
+    assert report["recipes"] == [{"id": "fee-path", "stage": "real_documents", "conclusion": None}]
+
+
 def test_recipes_without_unattended_run_print_no_run_yet(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -553,8 +572,14 @@ def test_recipes_unreadable_is_not_zero(
 
 
 def test_production_config_declares_the_recipes_measure() -> None:
-    _, recipes = is_._load_readers_config(is_.DEFAULT_READERS_CONFIG)
-    assert recipes == RECIPES_CONFIG
+    config = json.loads(is_.DEFAULT_READERS_CONFIG.read_text(encoding="utf-8"))
+    assert config["recipes"] == RECIPES_CONFIG
+    assert config["schema_version"] == "interop-readers/v1"
+    assert config["readers"] == [
+        "stranske/Manager-Mosaic",
+        "stranske/Deliverable-Render",
+        "stranske/Pension-Data",
+    ]
 
 
 @pytest.mark.parametrize("key", RECIPES_CONFIG)
