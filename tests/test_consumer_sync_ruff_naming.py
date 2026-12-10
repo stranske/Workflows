@@ -597,6 +597,7 @@ def test_live_cr1309_named_gate_matches_acceptance_state() -> None:
         pseudo = dr196_named_gate.annotations_to_github_log(red)
         assert cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(pseudo)
         assert gate.sync_core_reports_finding
+        cr1309_named_gate.verify_pre_promotion_fleet_pins()
         return
     assert (
         gate.sync_core_reports_finding

@@ -24,6 +24,7 @@ from typing import Any
 
 from scripts import api_client, dr196_named_gate
 from scripts import sync_core_counter_risk_ruff_finding as cr1309_classifier
+from scripts.api_client import request_json_once
 
 COUNTER_RISK = "stranske/Counter_Risk"
 COUNTER_RISK_PR = 1309
@@ -35,6 +36,52 @@ STALE_CR1309_SOURCE_SHA = "a6ba22107f981e9531d41c71fbf39ae9530e3279"
 # Head bound before Maint 68 canary promotion regenerates the open sync PR (#5816).
 PRE_REGENERATION_HEAD_SHA = "e2ecd5ad9cb8f1d8893b8517037acfff3584a288"
 CR1309_RED_LINT_RUFF_JOB_ID = "148071850084"
+TRIP_PLANNER_CANARY_PR = 2098
+TRIP_PLANNER_CANARY_HEAD_SHA = "9e8453a50a05ca30e9907861976c48a258ae50ce"
+# Bound from Workflows#5850 merge: Maint 68/71 must not run again before CR1309 regenerates.
+WORKFLOWS_5850_MERGED_AT = "2026-12-09T20:51:04Z"
+PINNED_MAINT_68_RUN_ID = 48353652101
+PINNED_MAINT_71_RUN_ID = 48354158255
+WORKFLOWS_REPO = "stranske/Workflows"
+
+
+def verify_pre_promotion_fleet_pins(token: str | None = None) -> None:
+    """Fail when the #5816 pre-promotion fleet canary or maint sync cadence has advanced."""
+    auth = token or _github_token()
+    trip_planner = api_client.fetch_pull_request(
+        "stranske/trip-planner", TRIP_PLANNER_CANARY_PR, auth
+    )
+    canary_head = trip_planner["head"]["sha"]
+    if canary_head.lower() != TRIP_PLANNER_CANARY_HEAD_SHA.lower():
+        raise AssertionError(
+            "trip-planner canary head moved before Counter_Risk#1309 regeneration: "
+            f"expected {TRIP_PLANNER_CANARY_HEAD_SHA}, got {canary_head}"
+        )
+    owner, repo = WORKFLOWS_REPO.split("/", 1)
+    for workflow_file, pinned_run_id in (
+        ("maint-68-sync-consumer-repos.yml", PINNED_MAINT_68_RUN_ID),
+        ("maint-71-merge-sync-prs.yml", PINNED_MAINT_71_RUN_ID),
+    ):
+        payload = request_json_once(
+            "GET",
+            f"/repos/{owner}/{repo}/actions/workflows/{workflow_file}/runs?per_page=5",
+            auth,
+        )
+        runs = payload.get("workflow_runs") or []
+        if not runs:
+            raise AssertionError(f"no workflow runs returned for {workflow_file}")
+        if runs[0]["id"] != pinned_run_id:
+            raise AssertionError(
+                f"latest {workflow_file} run moved before CR1309 promotion: "
+                f"expected {pinned_run_id}, got {runs[0]['id']}"
+            )
+        newer = [run for run in runs if run.get("created_at", "") > WORKFLOWS_5850_MERGED_AT]
+        if newer:
+            ids = ", ".join(str(run["id"]) for run in newer)
+            raise AssertionError(
+                f"{workflow_file} ran after Workflows#5850 merge "
+                f"({WORKFLOWS_5850_MERGED_AT}): {ids}"
+            )
 
 
 def maint68_resync_hint() -> str:
