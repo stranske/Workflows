@@ -1,0 +1,63 @@
+{
+  "issue": "stranske/Workflows#5837",
+  "parent_issue": "stranske/Workflows#5814",
+  "collected_at": "2026-12-10T10:30:00Z",
+  "workflows_source_fix": {
+    "pr": "stranske/Workflows#5819",
+    "merge_sha": "ee72a0d91d318786dce3908f104766a2f7928ccc",
+    "check_deliberate_break_line_23": "_SUBPROCESS_IMPORT_OS_ERRORS"
+  },
+  "maint_68_post_fix": {
+    "canary_run_id": 48476323898,
+    "canary_created_at": "2026-12-10T05:01:15Z",
+    "promote_run_id": 48479025945,
+    "promote_created_at": "2026-12-10T05:22:20Z",
+    "source_sha_observed_on_delivery": "21bef43d138e5693b3cf47ea180b0751fa14f5f1"
+  },
+  "doc_lineage_delivery": {
+    "original_sync_pr": 240,
+    "original_final_head": "63f3c9b8a1bba420c329d5257f63cbd996817c82",
+    "post_promotion_sync_pr": 251,
+    "post_promotion_head": "893e5512b95a321c0c1a6fde283047453f910469",
+    "merged_at": "2026-12-10T05:41:52Z",
+    "note": "Closed Doc-Lineage#240 never received a post-#5819 head; Maint 68 promotion delivered a regenerated sync PR #251."
+  },
+  "lint_ruff_named_gate": {
+    "check_name": "python ci / lint-ruff",
+    "green_run_id": 48479221246,
+    "green_job_id": 148924239640,
+    "conclusion": "success",
+    "url": "https://github.com/stranske/Doc-Lineage/actions/runs/48479221246/job/148924239640"
+  },
+  "acceptance_criteria": {
+    "pr_checks_240_literal": {
+      "verdict": "SUPERSEDED",
+      "command": "gh pr checks 240 --repo stranske/Doc-Lineage",
+      "observed": "python ci skipping on sealed-head failure; use post-promotion head on #251 instead",
+      "successor_command": "gh pr checks 251 --repo stranske/Doc-Lineage",
+      "successor_lint_ruff": "pass"
+    },
+    "rg_mixedcase_on_post_sync_head": {
+      "verdict": "MET",
+      "ref": "893e5512b95a321c0c1a6fde283047453f910469",
+      "command": "rg '_subpsubpImpoOSEr_ERRORS|_binaUnicUnicValu_ERRORS|_jsonVali_ERRORS|_subpsubp_ERRORS|_binaUnicValujson_ERRORS|_binaValu_ERRORS|_confOSErUnic_ERRORS|_InvaInvaValu_ERRORS' scripts tools",
+      "matches_in_shipment_sources": 0,
+      "matches_in_classifier_literals_only": true
+    },
+    "check_deliberate_break_line_23": {
+      "verdict": "MET",
+      "ref": "893e5512b95a321c0c1a6fde283047453f910469",
+      "line_23": "_SUBPROCESS_IMPORT_OS_ERRORS"
+    },
+    "sync_core_classification": {
+      "verdict": "MET_BY_LIVE_CLASSIFIER",
+      "last_red_handoff": "https://github.com/stranske/Workflows/issues/5814#issuecomment-7542262924",
+      "live_clearance_module": "scripts.consumer_sync.issue_5814_dl240_sync_core_clearance",
+      "red_job_pinned": "148071804902"
+    }
+  },
+  "named_gate_modules": [
+    "scripts/dl240_named_gate.py",
+    "scripts/consumer_sync/issue_5814_dl240_sync_core_clearance.py"
+  ]
+}
