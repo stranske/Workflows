@@ -723,6 +723,37 @@ def test_fee_facts_still_require_as_of_and_page(tmp_path: Path, capsys) -> None:
     assert "as_of must be a valid ISO calendar date (YYYY-MM-DD)" in err
 
 
+_PERIOD_VALUE_KIND_LINE = '            is_period_value = term_kind == "period_value"\n'
+
+
+def test_deliberate_break_period_value_branch_required(tmp_path: Path) -> None:
+    """Acceptance: period_value facts must not fall back to the as_of-only rule."""
+    source = VALIDATOR.read_text(encoding="utf-8")
+    assert _PERIOD_VALUE_KIND_LINE in source
+    broken_path = tmp_path / "validate_run_contract_broken.py"
+    broken_path.write_text(
+        source.replace(_PERIOD_VALUE_KIND_LINE, "            is_period_value = False\n"),
+        encoding="utf-8",
+    )
+    module_name = "validate_run_contract_broken"
+    spec = importlib.util.spec_from_file_location(module_name, broken_path)
+    assert spec is not None and spec.loader is not None
+    broken = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = broken
+    spec.loader.exec_module(broken)
+
+    _, dictionary_path, _, valid_returns_payload, _write, _ = _period_return_fact_set_helpers(
+        tmp_path
+    )
+    path = _write("broken_monthly_returns.json", valid_returns_payload())
+    report = broken.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert not report.conformant
+    messages = [v.message for v in report.violations]
+    assert messages.count("as_of must be a valid ISO calendar date (YYYY-MM-DD)") == 2
+
+
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in --schema-dir."""
     mod = _import_validator()
