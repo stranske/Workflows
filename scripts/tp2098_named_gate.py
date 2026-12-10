@@ -73,7 +73,7 @@ class Tp2098Python315Gate:
         """Acceptance for #5859 once regeneration preserves 3.15 pins and the named gate is green."""
         return (
             self.python_315_named_gate_passed
-            and self.skipped_shipment_paths_absent_from_diff is not False
+            and self.skipped_shipment_paths_absent_from_diff is True
             and (self.pr_state == "MERGED" or self.head_regenerated)
         )
 
@@ -93,6 +93,13 @@ def _actions_job_id_from_check_run(check_run: dict[str, object]) -> int | None:
     return None
 
 
+def _annotations_establish_tp2098_finding(annotations: list[dict[str, object]]) -> bool:
+    pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
+    if not pseudo_log.strip():
+        return False
+    return tp2098_classifier.reports_trip_planner_python_315_backplane_finding(pseudo_log)
+
+
 def _python_315_job_log_excerpt(
     owner: str,
     repo: str,
@@ -101,10 +108,10 @@ def _python_315_job_log_excerpt(
     token: str | None,
 ) -> tuple[str, bool]:
     log_excerpt = dr196_named_gate.annotations_to_github_log(annotations)
-    if log_excerpt.strip():
+    if log_excerpt.strip() and _annotations_establish_tp2098_finding(annotations):
         return log_excerpt, True
     if check_run.get("conclusion") != "failure":
-        return log_excerpt, True
+        return log_excerpt, bool(log_excerpt.strip())
     job_id = _actions_job_id_from_check_run(check_run)
     if job_id is None:
         return log_excerpt, False
@@ -114,8 +121,7 @@ def _python_315_job_log_excerpt(
         return log_excerpt, False
     if not job_log.strip():
         return log_excerpt, False
-    tail = job_log[-80_000:]
-    return tail, True
+    return job_log, True
 
 
 def _sync_core_reports_tp2098_finding(
@@ -127,11 +133,28 @@ def _sync_core_reports_tp2098_finding(
 
 
 def source_is_post_fix(source_sha: str | None, *, repo_root: Path | None = None) -> bool:
+    ancestry = source_post_fix_ancestry(source_sha, repo_root=repo_root)
+    return ancestry is True
+
+
+def source_post_fix_ancestry(
+    source_sha: str | None, *, repo_root: Path | None = None
+) -> bool | None:
+    """True when post-#5850, False when pre-fix, None when local history is incomplete."""
     if not source_sha:
         return False
     if source_sha.startswith(WORKFLOWS_5850_MERGE_PREFIX):
         return True
     root = repo_root or Path(__file__).resolve().parents[1]
+    verify = subprocess.run(
+        ["git", "cat-file", "-e", f"{source_sha}^{{commit}}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if verify.returncode != 0:
+        return None
     check = subprocess.run(
         ["git", "merge-base", "--is-ancestor", WORKFLOWS_5850_MERGE_SHA, source_sha],
         cwd=root,
@@ -139,18 +162,29 @@ def source_is_post_fix(source_sha: str | None, *, repo_root: Path | None = None)
         text=True,
         timeout=30,
     )
-    return check.returncode == 0
+    if check.returncode == 0:
+        return True
+    if check.returncode == 1:
+        return False
+    return None
 
 
-def _pr_diff_paths(owner: str, repo: str, pr_number: int, token: str | None) -> set[str]:
-    payload = api_client.request_json_once(
-        "GET",
-        f"/repos/{owner}/{repo}/pulls/{pr_number}/files?per_page=100",
-        token,
-    )
-    if isinstance(payload, list):
-        return {str(item.get("filename") or "") for item in payload}
-    return set()
+def _pr_diff_paths(owner: str, repo: str, pr_number: int, token: str | None) -> set[str] | None:
+    paths: set[str] = set()
+    page = 1
+    while True:
+        payload = api_client.request_json_once(
+            "GET",
+            f"/repos/{owner}/{repo}/pulls/{pr_number}/files?per_page=100&page={page}",
+            token,
+        )
+        if not isinstance(payload, list):
+            return None
+        paths.update(str(item.get("filename") or "") for item in payload)
+        if len(payload) < 100:
+            break
+        page += 1
+    return paths
 
 
 def fetch_tp2098_python_315_gate() -> Tp2098Python315Gate:
@@ -176,7 +210,11 @@ def fetch_tp2098_python_315_gate() -> Tp2098Python315Gate:
         )
 
     diff_paths = _pr_diff_paths(owner, repo, TRIP_PLANNER_PR, token)
-    skipped_absent = all(path not in diff_paths for path in SKIP_SYNC_PATHS) if diff_paths else None
+    skipped_absent = (
+        all(path not in diff_paths for path in SKIP_SYNC_PATHS)
+        if diff_paths is not None
+        else None
+    )
 
     return Tp2098Python315Gate(
         pr_number=TRIP_PLANNER_PR,

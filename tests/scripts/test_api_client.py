@@ -349,6 +349,31 @@ def test_fetch_oauth_scopes_handles_headers_and_failures(
     assert api_client.fetch_oauth_scopes("tok", retry_attempts=1) is None
 
 
+def test_fetch_actions_job_log_requests_job_logs_url_and_returns_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = install_fake_requests(
+        monkeypatch,
+        FakeResponse(status_code=200, text="ERROR: backplane\n", payload={"ignored": True}),
+    )
+
+    log_text = api_client.fetch_actions_job_log(
+        "owner",
+        "repo",
+        4242,
+        "tok",
+        retry_attempts=4,
+        retry_backoff=0.25,
+    )
+
+    assert log_text == "ERROR: backplane\n"
+    method, url, kwargs = fake.calls[0]
+    assert method == "GET"
+    assert url == "https://api.github.com/repos/owner/repo/actions/jobs/4242/logs"
+    assert kwargs["headers"]["Authorization"] == "Bearer tok"
+    assert len(fake.calls) == 1
+
+
 def test_client_handles_zero_backoff_default_parser_and_non_mapping_scope_headers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

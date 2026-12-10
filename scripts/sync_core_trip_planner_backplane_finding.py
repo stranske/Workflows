@@ -6,8 +6,8 @@ against trip-planner's ``requires-python >=3.15,<3.16`` (Workflows#5848 / #5859)
 
 CLI::
 
-    python scripts/sync_core_trip_planner_backplane_finding.py path/to/python-315.log
-    python scripts/sync_core_trip_planner_backplane_finding.py - < path/to/python-315.log
+    python -m scripts.sync_core_trip_planner_backplane_finding path/to/python-315.log
+    python -m scripts.sync_core_trip_planner_backplane_finding - < path/to/python-315.log
 """
 
 from __future__ import annotations

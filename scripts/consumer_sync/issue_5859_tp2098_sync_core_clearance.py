@@ -52,12 +52,13 @@ def assess_live_clearance() -> dict[str, object]:
     gate = tp2098_named_gate.fetch_tp2098_python_315_gate()
     classifies_cleared = sync_core_classifies_tp2098_without_finding(gate)
     maint68 = None
+    maint68_fetch_error: str | None = None
     try:
         from scripts import maint68_post_5850_gate
 
         maint68 = maint68_post_5850_gate.fetch_maint68_post_5850_state()
-    except (urllib.error.URLError, OSError, RuntimeError):
-        maint68 = None
+    except (urllib.error.URLError, OSError, RuntimeError) as exc:
+        maint68_fetch_error = str(exc)
     return {
         "workflows_issue": WORKFLOWS_ISSUE,
         "trip_planner_pr": tp2098_named_gate.TRIP_PLANNER_PR,
@@ -75,6 +76,7 @@ def assess_live_clearance() -> dict[str, object]:
         "pr_state": gate.pr_state,
         "skipped_shipment_paths_absent_from_diff": gate.skipped_shipment_paths_absent_from_diff,
         "maint68_observed_after_5850": maint68.observed if maint68 else None,
+        "maint68_fetch_error": maint68_fetch_error,
         "maint68_resync_hint": (
             tp2098_named_gate.maint68_resync_hint()
             if gate.resync_metadata_pending or not gate.python_315_named_gate_passed
@@ -103,13 +105,29 @@ def main(argv: list[str] | None = None) -> int:
     elif payload["live_acceptance_met"]:
         print("cleared: sync-core classifies trip-planner#2098 without backplane finding")
     else:
-        print(
-            "pending: sync-core would still report the trip-planner#2098 finding "
-            f"(python_315={payload['python_315_conclusion']!r}, "
-            f"head_regenerated={payload['head_regenerated']}, "
-            f"sync_core_finding={payload['sync_core_reports_finding']})",
-            file=sys.stderr,
-        )
+        if payload["python_315_conclusion"] is None:
+            print(
+                "pending: sync-core acceptance waiting for trip-planner#2098 "
+                "Python CI / python 3.15 check to appear on the PR head",
+                file=sys.stderr,
+            )
+        elif payload["sync_core_reports_finding"]:
+            print(
+                "pending: sync-core would still report the trip-planner#2098 "
+                f"backplane finding (python_315={payload['python_315_conclusion']!r}, "
+                f"head_regenerated={payload['head_regenerated']})",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "pending: trip-planner#2098 sync-core clearance not met "
+                f"(python_315={payload['python_315_conclusion']!r}, "
+                f"head_regenerated={payload['head_regenerated']})",
+                file=sys.stderr,
+            )
+        maint68_error = payload.get("maint68_fetch_error")
+        if maint68_error:
+            print(f"warning: optional Maint 68 state fetch failed: {maint68_error}", file=sys.stderr)
         hint = payload.get("maint68_resync_hint")
         if hint:
             print(hint, file=sys.stderr)

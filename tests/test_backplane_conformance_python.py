@@ -250,7 +250,7 @@ def test_live_tp2098_named_gate_matches_acceptance_state() -> None:
     gate = tp2098_named_gate.fetch_tp2098_python_315_gate()
     if gate.post_merge_acceptance_met:
         assert gate.python_315_named_gate_passed
-        assert gate.skipped_shipment_paths_absent_from_diff is not False
+        assert gate.skipped_shipment_paths_absent_from_diff is True
         assert not gate.sync_core_reports_finding
         return
     if gate.head_sha.lower() == tp2098_named_gate.PRE_REGENERATION_HEAD_SHA.lower():

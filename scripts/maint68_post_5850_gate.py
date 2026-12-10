@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 from dataclasses import dataclass
@@ -43,9 +44,23 @@ class Maint68Post5850State:
         return bool(self.post_fix_success_runs_after_merge)
 
 
-def _maint68_run_used_post_5850_source(head_sha: str) -> bool:
-    repo_root = Path(__file__).resolve().parents[1]
-    return tp2098_named_gate.source_is_post_fix(head_sha, repo_root=repo_root)
+def _maint68_run_source_commit(run: dict[str, object]) -> str | None:
+    title = str(run.get("display_title") or "")
+    source_match = re.search(r"source=([0-9a-f]{40})", title, re.IGNORECASE)
+    if source_match:
+        return source_match.group(1).lower()
+    run_shas = re.findall(r"[0-9a-f]{40}", title, re.IGNORECASE)
+    for sha in reversed(run_shas):
+        if len(sha) == 40:
+            return sha.lower()
+    return None
+
+
+def _maint68_run_used_post_5850_source(source_sha: str, *, repo_root: Path) -> bool | None:
+    ancestry = tp2098_named_gate.source_post_fix_ancestry(source_sha, repo_root=repo_root)
+    if ancestry is None:
+        return None
+    return ancestry
 
 
 def _github_token() -> str | None:
@@ -59,24 +74,41 @@ def _github_token() -> str | None:
 def fetch_maint68_post_5850_state(token: str | None = None) -> Maint68Post5850State:
     auth = token or _github_token()
     owner, repo = WORKFLOWS_REPO.split("/", 1)
-    payload = request_json_once(
-        "GET",
-        f"/repos/{owner}/{repo}/actions/workflows/{MAINT68_WORKFLOW}/runs?per_page=30",
-        auth,
-    )
-    runs = payload.get("workflow_runs") or []
+    repo_root = Path(__file__).resolve().parents[1]
     successes: list[tuple[int, str, str]] = []
     post_fix_successes: list[tuple[int, str, str]] = []
-    for run in runs:
-        if run.get("conclusion") != "success":
-            continue
-        created_at = str(run.get("created_at") or "")
-        if created_at <= WORKFLOWS_5850_MERGED_AT:
-            continue
-        row = (int(run["id"]), str(run.get("head_sha") or ""), created_at)
-        successes.append(row)
-        if _maint68_run_used_post_5850_source(row[1]):
-            post_fix_successes.append(row)
+    page = 1
+    while True:
+        payload = request_json_once(
+            "GET",
+            (
+                f"/repos/{owner}/{repo}/actions/workflows/{MAINT68_WORKFLOW}/runs"
+                f"?per_page=30&page={page}&status=success"
+            ),
+            auth,
+        )
+        runs = payload.get("workflow_runs") or []
+        if not runs:
+            break
+        reached_pre_merge_window = False
+        for run in runs:
+            if run.get("conclusion") != "success":
+                continue
+            created_at = str(run.get("created_at") or "")
+            if created_at <= WORKFLOWS_5850_MERGED_AT:
+                reached_pre_merge_window = True
+                continue
+            source_sha = _maint68_run_source_commit(run)
+            if not source_sha:
+                continue
+            row = (int(run["id"]), source_sha, created_at)
+            successes.append(row)
+            post_fix = _maint68_run_used_post_5850_source(source_sha, repo_root=repo_root)
+            if post_fix is True:
+                post_fix_successes.append(row)
+        if reached_pre_merge_window or len(runs) < 30:
+            break
+        page += 1
     run_ids = tuple(run_id for run_id, _, _ in successes)
     post_fix_run_ids = tuple(run_id for run_id, _, _ in post_fix_successes)
     latest = post_fix_successes[0] if post_fix_successes else None
