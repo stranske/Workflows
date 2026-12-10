@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -87,19 +89,17 @@ def _validate_arg_placeholders(
     while i < length:
         ch = arg[i]
         if ch == "}":
-            problems.append(f"{step_label}.args[{arg_index}]: unmatched '}}' in argument {arg!r}")
+            problems.append(f"{step_label}.args[{arg_index}]: unmatched '}}' at offset {i}")
             i += 1
             continue
         if ch == "{":
             close = arg.find("}", i + 1)
             next_open = arg.find("{", i + 1)
             if close == -1:
-                problems.append(
-                    f"{step_label}.args[{arg_index}]: unclosed '{{' in argument {arg!r}"
-                )
+                problems.append(f"{step_label}.args[{arg_index}]: unclosed '{{' at offset {i}")
                 break
             if next_open != -1 and next_open < close:
-                problems.append(f"{step_label}.args[{arg_index}]: nested '{{' in argument {arg!r}")
+                problems.append(f"{step_label}.args[{arg_index}]: nested '{{' at offset {i}")
                 i = next_open
                 continue
             token = arg[i + 1 : close]
@@ -127,13 +127,20 @@ def _validate_arg_placeholders(
         i += 1
 
 
-def load_recipe(path: Path | str) -> dict[str, Any]:
-    """Load and validate a recipe/v1 JSON file, raising RecipeError with all problems."""
+def _load_recipe_with_sha256(path: Path | str) -> tuple[dict[str, Any], str]:
+    """Read, hash, and validate a recipe/v1 JSON file from a single read."""
     recipe_path = Path(path)
     try:
-        raw_text = recipe_path.read_text(encoding="utf-8")
+        raw_bytes = recipe_path.read_bytes()
     except OSError as exc:
         raise RecipeError(f"cannot read recipe file {recipe_path}: {exc}") from exc
+
+    recipe_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RecipeError(f"recipe file {recipe_path} is not valid UTF-8: {exc}") from exc
 
     try:
         data = json.loads(raw_text)
@@ -226,6 +233,7 @@ def load_recipe(path: Path | str) -> dict[str, Any]:
                 if "ref" in step and (
                     not isinstance(ref, str)
                     or not ref
+                    or "\x00" in ref
                     or any(ch.isspace() for ch in ref)
                     or ref.startswith("-")
                 ):
@@ -243,6 +251,7 @@ def load_recipe(path: Path | str) -> dict[str, Any]:
                             if (
                                 not isinstance(extra, str)
                                 or not extra
+                                or "\x00" in extra
                                 or any(ch.isspace() for ch in extra)
                             ):
                                 problems.append(
@@ -265,6 +274,11 @@ def load_recipe(path: Path | str) -> dict[str, Any]:
                             if not isinstance(arg, str):
                                 problems.append(f"{step_label}.args[{a_idx}] must be a string")
                             else:
+                                if "\x00" in arg:
+                                    problems.append(
+                                        f"{step_label}.args[{a_idx}] must not contain NUL "
+                                        "characters"
+                                    )
                                 _validate_arg_placeholders(
                                     arg,
                                     step_label=step_label,
@@ -342,6 +356,12 @@ def load_recipe(path: Path | str) -> dict[str, Any]:
     if problems:
         raise RecipeError(problems)
 
+    return data, recipe_sha256
+
+
+def load_recipe(path: Path | str) -> dict[str, Any]:
+    """Load and validate a recipe/v1 JSON file, raising RecipeError with all problems."""
+    data, _ = _load_recipe_with_sha256(path)
     return data
 
 
@@ -360,6 +380,48 @@ def _sha256_file(path: Path) -> str:
 def _tail_lines(text: str, count: int = 20) -> str:
     lines = text.splitlines()
     return "\n".join(lines[-count:])
+
+
+def _read_stderr_tail(stderr_file: Path, count: int = 20) -> tuple[str, str | None]:
+    try:
+        text = stderr_file.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return "", f"unable to read stderr log {stderr_file.name}: {exc}"
+    return _tail_lines(text, count=count), None
+
+
+def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            capture_output=True,
+            shell=False,
+            check=False,
+        )
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        return
+
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(proc.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            break
+        time.sleep(0.01)
 
 
 def _venv_python_path(venv_dir: Path) -> str:
@@ -468,18 +530,45 @@ def run_recipe(
     absent/empty. Returns (exit_code, run_record).
     """
     recipe_file = Path(recipe_path)
-    recipe = load_recipe(recipe_file)
+    recipe, recipe_sha256 = _load_recipe_with_sha256(recipe_file)
 
     out_path = Path(out_dir)
     out_error = _check_out_dir_empty(out_path)
     if out_error is not None:
         raise ValueError(out_error)
 
-    recipe_sha256 = _sha256_file(recipe_file)
+    temp_work: tempfile.TemporaryDirectory[str] | None = None
+    if work_dir is None:
+        temp_work = tempfile.TemporaryDirectory(prefix="run-recipe-")
+        active_work_dir = Path(temp_work.name).resolve()
+        run_work_dir = active_work_dir
+    else:
+        work_path = Path(work_dir)
+        resolved_out = out_path.resolve()
+        resolved_work = work_path.resolve()
+        if resolved_work == resolved_out or resolved_out in resolved_work.parents:
+            raise ValueError("--work directory must not be inside or equal to --out directory")
+        if work_path.exists() and not work_path.is_dir():
+            raise ValueError(f"--work path exists and is not a directory: {work_path}")
+        try:
+            work_path.mkdir(parents=True, exist_ok=True)
+            active_work_dir = work_path.resolve()
+            run_work_dir = Path(tempfile.mkdtemp(prefix="run-", dir=active_work_dir)).resolve()
+        except OSError as exc:
+            raise ValueError(f"cannot prepare --work directory {work_path}: {exc}") from exc
+
     started_at = _utc_now_iso()
 
-    out_path.mkdir(parents=True, exist_ok=True)
-    out_path = out_path.resolve()
+    try:
+        out_path.mkdir(parents=True, exist_ok=True)
+        out_path = out_path.resolve()
+    except OSError as exc:
+        if temp_work is not None:
+            temp_work.cleanup()
+        else:
+            with contextlib.suppress(OSError):
+                run_work_dir.rmdir()
+        raise ValueError(f"cannot create --out directory {out_path}: {exc}") from exc
 
     checkout_overrides: dict[str, Path] = {
         repo: Path(path).resolve() for repo, path in (checkouts or {}).items()
@@ -489,15 +578,6 @@ def run_recipe(
         repo: os.path.abspath(str(path))
         for repo, path in (pythons or {}).items()
     }
-
-    temp_work: tempfile.TemporaryDirectory[str] | None = None
-    if work_dir is None:
-        temp_work = tempfile.TemporaryDirectory(prefix="run-recipe-")
-        active_work_dir = Path(temp_work.name).resolve()
-    else:
-        active_work_dir = Path(work_dir)
-        active_work_dir.mkdir(parents=True, exist_ok=True)
-        active_work_dir = active_work_dir.resolve()
 
     clones: dict[tuple[str, str], Path] = {}
     step_out_dirs: dict[str, Path] = {}
@@ -539,7 +619,7 @@ def run_recipe(
                 if clone_key in clones:
                     checkout_dir = clones[clone_key]
                 else:
-                    clone_root = active_work_dir / "checkouts"
+                    clone_root = run_work_dir / "checkouts"
                     clone_root.mkdir(parents=True, exist_ok=True)
                     checkout_dir = clone_root / _clone_slug(repo, ref)
                     clone_cmd = [
@@ -603,11 +683,11 @@ def run_recipe(
                     )
                     continue
             else:
-                venv_dir = active_work_dir / "venvs" / step_id
+                venv_dir = run_work_dir / "venvs" / step_id
                 venv_dir.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     venv_proc = subprocess.run(
-                        [sys.executable, "-m", "venv", str(venv_dir)],
+                        [sys.executable, "-m", "venv", "--clear", str(venv_dir)],
                         capture_output=True,
                         text=True,
                         shell=False,
@@ -692,7 +772,17 @@ def run_recipe(
                         "detail": f"input path escapes checkout: {rel_input}",
                     }
                     break
-                if not candidate.is_file():
+                try:
+                    is_input_file = candidate.is_file()
+                except OSError as exc:
+                    inputs_ok = False
+                    first_failure = {
+                        "step": step_id,
+                        "at": "inputs",
+                        "detail": f"unreadable input file {rel_input}: {exc}",
+                    }
+                    break
+                if not is_input_file:
                     inputs_ok = False
                     first_failure = {
                         "step": step_id,
@@ -700,7 +790,17 @@ def run_recipe(
                         "detail": f"missing input file: {rel_input}",
                     }
                     break
-                verified_inputs.append({"path": rel_input, "sha256": _sha256_file(candidate)})
+                try:
+                    digest = _sha256_file(candidate)
+                except OSError as exc:
+                    inputs_ok = False
+                    first_failure = {
+                        "step": step_id,
+                        "at": "inputs",
+                        "detail": f"unreadable input file {rel_input}: {exc}",
+                    }
+                    break
+                verified_inputs.append({"path": rel_input, "sha256": digest})
 
             if not inputs_ok:
                 step_records.append(
@@ -743,25 +843,35 @@ def run_recipe(
                     stdout_file.open("wb") as stdout_handle,
                     stderr_file.open("wb") as stderr_handle,
                 ):
-                    run_proc = subprocess.run(
-                        argv,
-                        cwd=str(checkout_root),
-                        stdout=stdout_handle,
-                        stderr=stderr_handle,
-                        shell=False,
-                        timeout=timeout_seconds,
-                        check=False,
-                    )
-                exit_code = run_proc.returncode
+                    popen_kwargs: dict[str, Any] = {
+                        "cwd": str(checkout_root),
+                        "stdout": stdout_handle,
+                        "stderr": stderr_handle,
+                        "shell": False,
+                    }
+                    if os.name == "nt":
+                        popen_kwargs["creationflags"] = getattr(
+                            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                        )
+                    else:
+                        popen_kwargs["start_new_session"] = True
+                    run_proc = subprocess.Popen(argv, **popen_kwargs)
+                    try:
+                        exit_code = run_proc.wait(timeout=timeout_seconds)
+                    except subprocess.TimeoutExpired:
+                        _terminate_process_tree(run_proc)
+                        raise
+                    except BaseException:
+                        if run_proc.poll() is None:
+                            _terminate_process_tree(run_proc)
+                        raise
             except subprocess.TimeoutExpired:
-                stderr_tail = _tail_lines(
-                    stderr_file.read_text(encoding="utf-8", errors="replace")
-                    if stderr_file.is_file()
-                    else ""
-                )
+                stderr_tail, stderr_read_err = _read_stderr_tail(stderr_file, count=20)
                 run_error_detail = f"step timed out after {timeout_seconds}s"
                 if stderr_tail:
                     run_error_detail = f"{run_error_detail}\n{stderr_tail}"
+                elif stderr_read_err:
+                    run_error_detail = f"{run_error_detail}\n({stderr_read_err})"
             except OSError as exc:
                 run_error_detail = f"failed to launch step: {exc}"
 
@@ -790,11 +900,12 @@ def run_recipe(
                 continue
 
             if exit_code != 0:
-                stderr_text = stderr_file.read_text(encoding="utf-8", errors="replace")
-                stderr_tail = _tail_lines(stderr_text, count=20)
+                stderr_tail, stderr_read_err = _read_stderr_tail(stderr_file, count=20)
                 detail = f"step exited with code {exit_code}"
                 if stderr_tail:
                     detail = f"{detail}\n{stderr_tail}"
+                elif stderr_read_err:
+                    detail = f"{detail}\n({stderr_read_err})"
                 first_failure = {
                     "step": step_id,
                     "at": "run",
@@ -840,12 +951,12 @@ def run_recipe(
             for entry in recipe["expect"]:
                 exp_step = entry["step"]
                 detail_msg = ""
+                ok = False
                 if "file" in entry:
                     rel_file = entry["file"]
                     needle = entry["contains"]
                     step_dir = (out_path / "steps" / exp_step).resolve()
                     target = (step_dir / rel_file).resolve()
-                    ok = False
                     try:
                         target.relative_to(step_dir)
                         within_step = True
@@ -853,24 +964,49 @@ def run_recipe(
                         within_step = False
                     if not within_step:
                         detail_msg = f"expected file escapes step output directory: {rel_file}"
-                    elif not target.is_file():
-                        detail_msg = f"expected file missing: steps/{exp_step}/{rel_file}"
                     else:
-                        content = target.read_text(encoding="utf-8", errors="replace")
-                        ok = needle in content
-                        if not ok:
-                            detail_msg = f"steps/{exp_step}/{rel_file} did not contain {needle!r}"
+                        try:
+                            target_is_file = target.is_file()
+                        except OSError as exc:
+                            detail_msg = f"unable to read steps/{exp_step}/{rel_file}: {exc}"
+                        else:
+                            if not target_is_file:
+                                detail_msg = f"expected file missing: steps/{exp_step}/{rel_file}"
+                            else:
+                                try:
+                                    content = target.read_text(encoding="utf-8", errors="replace")
+                                except OSError as exc:
+                                    detail_msg = (
+                                        f"unable to read steps/{exp_step}/{rel_file}: {exc}"
+                                    )
+                                else:
+                                    ok = needle in content
+                                    if not ok:
+                                        detail_msg = (
+                                            f"steps/{exp_step}/{rel_file} did not contain "
+                                            f"{needle!r}"
+                                        )
                 else:
                     needle = entry["stdout_contains"]
                     stdout_log = out_path / "logs" / f"{exp_step}.stdout.txt"
-                    if not stdout_log.is_file():
-                        ok = False
-                        detail_msg = f"stdout log missing: logs/{exp_step}.stdout.txt"
+                    try:
+                        log_is_file = stdout_log.is_file()
+                    except OSError as exc:
+                        detail_msg = f"unable to read logs/{exp_step}.stdout.txt: {exc}"
                     else:
-                        content = stdout_log.read_text(encoding="utf-8", errors="replace")
-                        ok = needle in content
-                        if not ok:
-                            detail_msg = f"logs/{exp_step}.stdout.txt did not contain {needle!r}"
+                        if not log_is_file:
+                            detail_msg = f"stdout log missing: logs/{exp_step}.stdout.txt"
+                        else:
+                            try:
+                                content = stdout_log.read_text(encoding="utf-8", errors="replace")
+                            except OSError as exc:
+                                detail_msg = f"unable to read logs/{exp_step}.stdout.txt: {exc}"
+                            else:
+                                ok = needle in content
+                                if not ok:
+                                    detail_msg = (
+                                        f"logs/{exp_step}.stdout.txt did not contain {needle!r}"
+                                    )
 
                 expect_records.append({**entry, "ok": ok})
                 if not ok and first_failure is None:
@@ -905,7 +1041,7 @@ def run_recipe(
 
 def _parse_repo_override(raw: str, flag_name: str) -> tuple[str, str]:
     repo, sep, value = raw.partition("=")
-    if not sep or not _is_valid_repo(repo) or not value:
+    if not sep or not _is_valid_repo(repo) or not value or "\x00" in value:
         raise ValueError(f"invalid {flag_name} value {raw!r}: expected OWNER/NAME=PATH")
     return repo, value
 
