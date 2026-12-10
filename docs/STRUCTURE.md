@@ -134,6 +134,7 @@ tracked stub is removed. Any subdirectories still require their own table rows.
 | `packages/` | Separately versioned packages |
 | `packages/app-baseline-kit/` | App baseline kit package |
 | `packages/stranske_pdf_extract/` | PDF extraction package |
+| `recipes/` | Interoperability recipes (`recipe/v1`) executed by `scripts/run_recipe.py` |
 | `renovate-presets/` | Renovate presets for the fleet, including the generated consumer-managed paths |
 | `scripts/` | CLIs with an entry point ([Where code goes](#where-code-goes), rule 4) |
 | `scripts/consumer_sync/` | Undelivered consumer-sync CLIs (manifest/template validation, integration-repo delivery, campaign and drift reports) |
