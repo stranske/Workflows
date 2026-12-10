@@ -119,7 +119,7 @@ def test_shared_template_backplane_still_pins_python_314() -> None:
 
 
 def test_template_python_314_pin_matches_sync_core_red_excerpt() -> None:
-    red_log = (_FIXTURES / "python-315-red.log").read_text(encoding="utf-8")
+    red_log = (_FIXTURES / "python-315-red.joblog").read_text(encoding="utf-8")
     pin = _emit_reference_run_python_version(TEMPLATE_BACKPLANE)
     assert pin == (3, 14)
     assert "emit-reference-run Python (3, 14)" in red_log
@@ -137,8 +137,8 @@ def test_pinned_red_handoff_cites_trip_planner_and_red_job() -> None:
 @pytest.mark.parametrize(
     ("fixture_name", "expect_reported"),
     [
-        ("python-315-red.log", True),
-        ("python-315-green.log", False),
+        ("python-315-red.joblog", True),
+        ("python-315-green.joblog", False),
     ],
     ids=["pinned-red-evidence", "pinned-green-regenerated-head"],
 )
@@ -177,7 +177,7 @@ def test_regenerated_gate_model_clears_sync_core_classification() -> None:
 
 
 def test_stale_head_keeps_sync_core_backplane_finding() -> None:
-    red_log = (_FIXTURES / "python-315-red.log").read_text(encoding="utf-8")
+    red_log = (_FIXTURES / "python-315-red.joblog").read_text(encoding="utf-8")
     gate = tp2098_named_gate.Tp2098Python315Gate(
         pr_number=2098,
         head_sha=tp2098_named_gate.PRE_REGENERATION_HEAD_SHA,
@@ -200,7 +200,7 @@ def test_tp2098_classifier_cli_stdin_clears_green(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
         sys,
         "stdin",
-        io.StringIO((_FIXTURES / "python-315-green.log").read_text(encoding="utf-8")),
+        io.StringIO((_FIXTURES / "python-315-green.joblog").read_text(encoding="utf-8")),
     )
     assert tp2098_classifier.main(["-"]) == 0
     assert "cleared:" in capsys.readouterr().out
@@ -224,7 +224,7 @@ def test_live_tp2098_named_gate_matches_acceptance_state() -> None:
         assert not gate.sync_core_reports_finding
         return
     if gate.head_sha.lower() == tp2098_named_gate.PRE_REGENERATION_HEAD_SHA.lower():
-        red_log = (_FIXTURES / "python-315-red.log").read_text(encoding="utf-8")
+        red_log = (_FIXTURES / "python-315-red.joblog").read_text(encoding="utf-8")
         assert gate.conclusion == "failure"
         assert tp2098_classifier.reports_trip_planner_python_315_backplane_finding(red_log)
         assert gate.sync_core_reports_finding or gate.conclusion == "failure"
