@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stranske/Workflows/docs/contracts/schemas/identity-map-v1.schema.json",
+  "title": "Research Backplane Identity Map v1",
+  "description": "Publisher snapshot mapping canonical entity IDs to aliases and native keys for one entity type.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "entity_type",
+    "publisher",
+    "published_at",
+    "entries"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "identity-map/v1"
+    },
+    "entity_type": {
+      "type": "string",
+      "enum": [
+        "manager",
+        "fund",
+        "pension",
+        "provider",
+        "person",
+        "strategy"
+      ]
+    },
+    "publisher": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "published_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    }
+  },
+  "$defs": {
+    "canonical_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$"
+    },
+    "registry_ids": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cik": {
+          "type": "string",
+          "pattern": "^[0-9]{10}$"
+        },
+        "crd": {
+          "type": "string",
+          "pattern": "^[0-9]{1,9}$"
+        },
+        "sec_file_number": {
+          "type": "string",
+          "pattern": "^801-[0-9]{1,7}$"
+        },
+        "lei": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{20}$"
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "canonical_id",
+        "aliases",
+        "native_keys",
+        "confidence"
+      ],
+      "properties": {
+        "canonical_id": {
+          "$ref": "#/$defs/canonical_id"
+        },
+        "aliases": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "native_keys": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "resolved": {
+          "type": "boolean"
+        },
+        "supersedes_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/canonical_id"
+          }
+        },
+        "registry_ids": {
+          "$ref": "#/$defs/registry_ids"
+        }
+      }
+    }
+  }
+}
