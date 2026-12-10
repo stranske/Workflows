@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import subprocess
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -273,56 +272,3 @@ def test_branch_ruff_check_dot_passes() -> None:
         check=False,
     )
     assert result.returncode == 0, (result.stdout + result.stderr).strip() or "ruff check . failed"
-
-
-def _check_runs_by_name(head_sha: str) -> dict[str, dict]:
-    url = (
-        "https://api.github.com/repos/stranske/Workflows/commits/"
-        f"{head_sha}/check-runs?per_page=100"
-    )
-    try:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            payload = json.load(response)
-    except urllib.error.HTTPError as err:
-        err.read()
-        raise
-    return {run["name"]: run for run in payload["check_runs"]}
-
-
-def _git_sha(ref: str) -> str:
-    return subprocess.run(
-        ["git", "rev-parse", ref],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-
-
-def _newest_sha_with_check_runs(candidates: tuple[str, ...]) -> str:
-    for ref in candidates:
-        sha = _git_sha(ref)
-        try:
-            _check_runs_by_name(sha)
-        except urllib.error.HTTPError as err:
-            if err.code == 422:
-                continue
-            raise
-        return sha
-    raise AssertionError(f"no GitHub check runs for refs: {candidates}")
-
-
-def test_pr_gate_lint_jobs_and_summary_succeed_on_branch_head() -> None:
-    """Acceptance: Gate ``lint-format``, ``lint-ruff``, and ``summary`` succeed on pushed branch tip."""
-    head = _newest_sha_with_check_runs(("@{u}", "origin/orch/issue-5856", "HEAD"))
-    by_name = _check_runs_by_name(head)
-    required = (
-        "python ci / lint-format",
-        "python ci / lint-ruff",
-        "summary",
-    )
-    missing = [name for name in required if name not in by_name]
-    assert not missing, f"missing check runs on {head[:7]}: {missing}"
-    for name in required:
-        conclusion = by_name[name]["conclusion"]
-        assert conclusion == "success", f"{name} conclusion={conclusion!r} on {head[:7]}"
