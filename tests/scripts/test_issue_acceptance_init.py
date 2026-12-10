@@ -376,19 +376,52 @@ def _check_runs_by_name(head_sha: str) -> dict[str, dict]:
     return {run["name"]: run for run in payload["check_runs"]}
 
 
-def _git_sha(ref: str) -> str:
-    return subprocess.run(
+def _git_sha_optional(ref: str) -> str | None:
+    result = subprocess.run(
         ["git", "rev-parse", ref],
         cwd=ROOT,
         capture_output=True,
         text=True,
-        check=True,
-    ).stdout.strip()
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    value = result.stdout.strip()
+    return value or None
+
+
+def _resolve_git_ref(ref: str) -> str | None:
+    if re.fullmatch(r"[0-9a-f]{40}", ref):
+        return ref
+    return _git_sha_optional(ref)
+
+
+def _gate_check_head_ref_candidates() -> tuple[str, ...]:
+    """Refs for live Gate check-run assertions (python-ci uses detached HEAD, fetch-depth 1)."""
+    candidates: list[str] = []
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        github_sha = os.environ.get("GITHUB_SHA", "").strip()
+        if github_sha:
+            candidates.append(github_sha)
+    candidates.append("HEAD")
+    head_ref = os.environ.get("GITHUB_HEAD_REF", "").strip()
+    if head_ref:
+        candidates.append(f"origin/{head_ref}")
+    candidates.extend(("@{u}", "origin/orch/issue-5856"))
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in candidates:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return tuple(ordered)
 
 
 def _newest_sha_with_check_runs(candidates: tuple[str, ...]) -> str:
     for ref in candidates:
-        sha = _git_sha(ref)
+        sha = _resolve_git_ref(ref)
+        if not sha:
+            continue
         try:
             _check_runs_by_name(sha)
         except urllib.error.HTTPError as err:
@@ -401,7 +434,7 @@ def _newest_sha_with_check_runs(candidates: tuple[str, ...]) -> str:
 
 def test_pr_gate_lint_jobs_and_summary_succeed_on_branch_head() -> None:
     """Acceptance: Gate ``lint-format``, ``lint-ruff``, and ``summary`` succeed on pushed branch tip."""
-    head = _newest_sha_with_check_runs(("@{u}", "origin/orch/issue-5856", "HEAD"))
+    head = _newest_sha_with_check_runs(_gate_check_head_ref_candidates())
     by_name = _check_runs_by_name(head)
     required: tuple[str, ...] = (
         "python ci / lint-format",
