@@ -1,0 +1,111 @@
+{
+  "schema_version": "recipe/v1",
+  "id": "fee-path",
+  "title": "BPEA Private Equity Fund IX management fee: two producers, one comparison, one page",
+  "stage": "real_documents",
+  "steps": [
+    {
+      "id": "doc-lineage",
+      "repo": "stranske/Doc-Lineage",
+      "ref": "main",
+      "extras": [],
+      "module": "doc_lineage.cli",
+      "args": [
+        "reference-run",
+        "tests/fixtures/public_corpus/ri_sic/2025-02/bpea-ix-staff-memo.pdf",
+        "--output",
+        "{out}",
+        "--entity-ref",
+        "fund:bpea_private_equity_fund_ix",
+        "--as-of",
+        "2025-02-26"
+      ],
+      "inputs": [
+        "tests/fixtures/public_corpus/ri_sic/2025-02/bpea-ix-staff-memo.pdf"
+      ]
+    },
+    {
+      "id": "inv-man-intake",
+      "repo": "stranske/Inv-Man-Intake",
+      "ref": "main",
+      "extras": [
+        "extraction-doc-lineage"
+      ],
+      "module": "inv_man_intake.cli.ingest",
+      "args": [
+        "tests/fixtures/real_documents/nj_bpea_ix_bundle.json",
+        "--out",
+        "{out}"
+      ],
+      "inputs": [
+        "tests/fixtures/real_documents/nj_bpea_ix_bundle.json",
+        "tests/fixtures/real_documents/nj-doi-2025-01-23-bpea-ix.pdf"
+      ]
+    },
+    {
+      "id": "manager-mosaic",
+      "repo": "stranske/Manager-Mosaic",
+      "ref": "main",
+      "extras": [],
+      "module": "manager_mosaic.importer",
+      "args": [
+        "{step:doc-lineage}",
+        "{step:inv-man-intake}",
+        "--output",
+        "{out}"
+      ],
+      "inputs": []
+    },
+    {
+      "id": "deliverable-render",
+      "repo": "stranske/Deliverable-Render",
+      "ref": "main",
+      "extras": [],
+      "module": "deliverable_render.cli.render_html",
+      "args": [
+        "--store",
+        "{step:manager-mosaic}/render-store.json",
+        "--document-paths",
+        "{step:manager-mosaic}/document-paths.json",
+        "--document-root",
+        "{step:manager-mosaic}",
+        "--out",
+        "{out}/hub.html",
+        "--title",
+        "BPEA Private Equity Fund IX: management fee"
+      ],
+      "inputs": []
+    }
+  ],
+  "expect": [
+    {
+      "step": "doc-lineage",
+      "file": "facts.json",
+      "contains": "0.0155"
+    },
+    {
+      "step": "inv-man-intake",
+      "file": "facts.json",
+      "contains": "0.017"
+    },
+    {
+      "step": "manager-mosaic",
+      "stdout_contains": "\"discrepancies\": 1"
+    },
+    {
+      "step": "deliverable-render",
+      "file": "hub.html",
+      "contains": "Sources differ"
+    },
+    {
+      "step": "deliverable-render",
+      "file": "hub.html",
+      "contains": "176555769998f0823e4e3cc7545d3f65a327cdfa0f8ab6abbecb19b300db1dc3.pdf#page=3"
+    },
+    {
+      "step": "deliverable-render",
+      "file": "hub.html",
+      "contains": "7b1a46c2df6ab3663296d3d5a8603f24418d80a037697328db5e927040b54cc3.pdf#page=4"
+    }
+  ]
+}
