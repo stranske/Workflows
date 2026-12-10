@@ -352,9 +352,7 @@ def test_fetch_oauth_scopes_handles_headers_and_failures(
 def test_fetch_actions_job_log_requests_job_logs_url_and_returns_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    response = FakeResponse(
-        status_code=200, text="ERROR: backplane\n", payload={"ignored": True}
-    )
+    response = FakeResponse(status_code=200, text="ERROR: backplane\n", payload={"ignored": True})
     fake = install_fake_requests(monkeypatch, response)
 
     log_text = api_client.fetch_actions_job_log(
