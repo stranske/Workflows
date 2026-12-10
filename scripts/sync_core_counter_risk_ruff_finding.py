@@ -35,10 +35,7 @@ _N816_N806_ERRORS_LINE_RE = re.compile(
 def reports_counter_risk_lint_ruff_n816_n806(log_text: str) -> bool:
     """Return True when a Counter_Risk lint-ruff log still carries #5816 N816/N806 findings."""
     normalized = normalize_job_log(log_text)
-    for line in normalized.splitlines():
-        if _N816_N806_ERRORS_LINE_RE.search(line):
-            return True
-    return False
+    return any(_N816_N806_ERRORS_LINE_RE.search(line) for line in normalized.splitlines())
 
 
 def reports_cr1309_check_deliberate_break_n816(log_text: str) -> bool:
@@ -67,7 +64,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         log_text = args.log_path.read_text(encoding="utf-8")
     if reports_counter_risk_lint_ruff_n816_n806(log_text):
-        print("still-reported: Counter_Risk#1309 Python CI / lint-ruff N816/N806 *_ERRORS", file=sys.stderr)
+        print(
+            "still-reported: Counter_Risk#1309 Python CI / lint-ruff N816/N806 *_ERRORS",
+            file=sys.stderr,
+        )
         return 1
     print("cleared: Counter_Risk lint-ruff N816/N806 *_ERRORS findings absent")
     return 0

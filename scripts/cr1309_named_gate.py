@@ -22,8 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scripts import api_client
-from scripts import dr196_named_gate
+from scripts import api_client, dr196_named_gate
 from scripts import sync_core_counter_risk_ruff_finding as cr1309_classifier
 
 COUNTER_RISK = "stranske/Counter_Risk"

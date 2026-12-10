@@ -16,8 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from scripts import cr1309_named_gate
-from scripts import dr196_named_gate
+from scripts import cr1309_named_gate, dr196_named_gate
 from scripts import sync_core_counter_risk_ruff_finding as cr1309_classifier
 from scripts.consumer_sync import issue_5816_cr1309_sync_core_clearance as cr1309_clearance
 from scripts.sync_manifest_compiler import CompiledManifest, compile_manifest
@@ -599,8 +598,9 @@ def test_live_cr1309_named_gate_matches_acceptance_state() -> None:
         assert cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(pseudo)
         assert gate.sync_core_reports_finding
         return
-    assert gate.sync_core_reports_finding == cr1309_named_gate.sync_core_should_report_cr1309_finding(
-        gate
+    assert (
+        gate.sync_core_reports_finding
+        == cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
     )
 
 
