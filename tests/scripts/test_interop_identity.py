@@ -36,7 +36,11 @@ def test_module_uses_standard_library_only() -> None:
 
 def test_interop_readers_config_lists_pension_data_last() -> None:
     data = json.loads(READERS_PATH.read_text(encoding="utf-8"))
-    assert data["readers"][-1] == "stranske/Pension-Data"
+    assert data["readers"] == [
+        "stranske/Manager-Mosaic",
+        "stranske/Deliverable-Render",
+        "stranske/Pension-Data",
+    ]
 
 
 _SUFFIX_STRIP_LOOP = (
