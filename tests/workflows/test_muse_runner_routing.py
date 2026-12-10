@@ -5,9 +5,9 @@ Guards Workflows#3918/#3919: a runner nobody dispatches (or a label nobody route
 
 import os
 import re
-import textwrap
 import shlex
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -321,7 +321,9 @@ def _failure_summary_block() -> str:
     ("status", "stdout_text", "expect_stderr_summary"),
     [(1, "", True), (1, "  \n", True), (1, "partial answer", False), (0, "", False)],
 )
-def test_silent_failure_is_summarised_from_muse_error_lines(tmp_path, status, stdout_text, expect_stderr_summary):
+def test_silent_failure_is_summarised_from_muse_error_lines(
+    tmp_path, status, stdout_text, expect_stderr_summary
+):
     """2026-12-10, Trend_Model_Project#6304: a spent Muse window printed its 429 on stderr only, the summary read
     "No output captured", and the completion was classified "failed" instead of "rate_limited"."""
     output_file = tmp_path / "muse-output.md"
@@ -339,7 +341,9 @@ def test_silent_failure_is_summarised_from_muse_error_lines(tmp_path, status, st
         + _failure_summary_block()
         + 'printf "%s" "$parse_input"\n'
     )
-    chosen = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True).stdout
+    chosen = subprocess.run(
+        ["bash", "-c", script], check=True, capture_output=True, text=True
+    ).stdout
     if expect_stderr_summary:
         summary = Path(chosen).read_text(encoding="utf-8")
         assert "Subscription quota exhausted" in summary
