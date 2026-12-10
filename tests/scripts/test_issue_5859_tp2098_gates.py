@@ -103,6 +103,15 @@ def test_pr_diff_paths_returns_none_when_files_response_invalid(
     assert tp2098_named_gate._pr_diff_paths("stranske", "trip-planner", 2098, "tok") is None
 
 
+def test_pr_diff_paths_empty_list_returns_empty_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        tp2098_named_gate.api_client,
+        "request_json_once",
+        lambda *args, **kwargs: [],
+    )
+    assert tp2098_named_gate._pr_diff_paths("stranske", "trip-planner", 2098, "tok") == set()
+
+
 def test_pr_diff_paths_empty_list_means_skip_paths_absent() -> None:
     gate = tp2098_named_gate.Tp2098Python315Gate(
         pr_number=2098,
@@ -284,6 +293,15 @@ def test_clearance_main_pending_when_named_check_missing(
     )
     assert clearance.main([]) == 1
     assert "acceptance waiting" in capsys.readouterr().err
+
+
+def test_clearance_main_fetch_error_exit_two(capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    def raise_fetch() -> dict[str, object]:
+        raise RuntimeError("GitHub API error 502: bad gateway")
+
+    monkeypatch.setattr(clearance, "assess_live_clearance", raise_fetch)
+    assert clearance.main([]) == 2
+    assert "502" in capsys.readouterr().err
 
 
 def test_clearance_main_cleared_exit_zero(capsys, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -373,6 +373,26 @@ def test_fetch_actions_job_log_requests_job_logs_url_and_returns_text(
     assert len(fake.calls) == 1
 
 
+def test_fetch_actions_job_log_forwards_retry_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = install_fake_requests(
+        monkeypatch,
+        FakeResponse(status_code=503, payload={"message": "try later"}),
+        FakeResponse(status_code=200, text="step log\n"),
+    )
+
+    log_text = api_client.fetch_actions_job_log(
+        "owner",
+        "repo",
+        99,
+        "tok",
+        retry_attempts=2,
+        retry_backoff=0,
+    )
+
+    assert log_text == "step log\n"
+    assert len(fake.calls) == 2
+
+
 def test_client_handles_zero_backoff_default_parser_and_non_mapping_scope_headers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
