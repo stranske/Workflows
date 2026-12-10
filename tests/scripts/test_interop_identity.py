@@ -43,6 +43,8 @@ def test_interop_readers_config_lists_pension_data_last() -> None:
     assert "stranske/Manager-Mosaic" in readers
     assert "stranske/Deliverable-Render" in readers
     assert readers.index("stranske/Manager-Mosaic") < readers.index("stranske/Deliverable-Render")
+    assert "stranske/Trend_Model_Project" in readers
+    assert readers.index("stranske/Pension-Data") < readers.index("stranske/Trend_Model_Project")
 
 
 _SUFFIX_STRIP_LOOP = (
