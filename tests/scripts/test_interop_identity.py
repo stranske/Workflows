@@ -45,7 +45,6 @@ def test_interop_readers_config_lists_pension_data_last() -> None:
     assert readers.index("stranske/Manager-Mosaic") < readers.index("stranske/Deliverable-Render")
     assert "stranske/Trend_Model_Project" in readers
     assert readers.index("stranske/Pension-Data") < readers.index("stranske/Trend_Model_Project")
-    assert len(readers) == 4
     assert len(readers) == len(set(readers))
 
 

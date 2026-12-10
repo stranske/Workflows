@@ -153,7 +153,13 @@ def _validate_iso_calendar_date_field(
     return True
 
 
-def _validate_fact_set_evidence_locator(report: Report, evidence: Any, pointer_prefix: str) -> None:
+def _validate_fact_set_evidence_locator(
+    report: Report,
+    evidence: Any,
+    pointer_prefix: str,
+    *,
+    is_period_value: bool,
+) -> None:
     if not isinstance(evidence, dict):
         report.fail(
             "fact-set evidence requires a zero-based locator.page",
@@ -163,7 +169,7 @@ def _validate_fact_set_evidence_locator(report: Report, evidence: Any, pointer_p
     locator = evidence.get("locator")
     if isinstance(locator, dict) and "page" in locator:
         return
-    if isinstance(locator, dict):
+    if is_period_value and isinstance(locator, dict):
         sheet = locator.get("sheet")
         row = locator.get("row")
         if isinstance(sheet, str) and sheet:
@@ -492,7 +498,7 @@ def validate_fact_sets(
                     )
                 if isinstance(term, dict) and term.get("canonical_unit") == "ratio_per_period":
                     return_basis = fact.get("return_basis")
-                    if return_basis not in RETURN_BASIS_VALUES:
+                    if not isinstance(return_basis, str) or return_basis not in RETURN_BASIS_VALUES:
                         report.fail(
                             f"return_basis {return_basis!r} must be one of "
                             f"{sorted(RETURN_BASIS_VALUES)}",
@@ -548,7 +554,12 @@ def validate_fact_sets(
 
             evidence = fact.get("evidence")
             if isinstance(evidence, dict):
-                _validate_fact_set_evidence_locator(report, evidence, f"{fact_prefix}evidence/")
+                _validate_fact_set_evidence_locator(
+                    report,
+                    evidence,
+                    f"{fact_prefix}evidence/",
+                    is_period_value=is_period_value,
+                )
                 if (
                     isinstance(variable_id, str)
                     and variable_id

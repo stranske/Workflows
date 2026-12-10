@@ -128,7 +128,10 @@ Every record in a `fact-set/v1` file must carry:
 When readers compare outputs across producers for one entity and term:
 
 1. Group facts by `(entity_ref, ontology_key)`.
-2. For each producer, select its latest statement (greatest `as_of`).
+2. For point-in-time terms (those that require `as_of`), for each producer select
+   its latest statement (greatest `as_of`). Do not use greatest `as_of` for
+   `period_value` terms; compare those only when `period_end` and `frequency`
+   match (rule A5).
 3. Order the selected statement's facts by `step` (or the single unstepped fact)
    and compare the ordered step-value lists (for example `[0.0175, 0.0125]` vs
    `[0.0125]`).

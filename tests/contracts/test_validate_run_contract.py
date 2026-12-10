@@ -637,6 +637,7 @@ def test_fact_set_rejects_bad_period_return_facts(tmp_path: Path) -> None:
     _assert_one_failure(lambda p: p["facts"][0].__setitem__("period_end", "2024-02-30"))
     _assert_one_failure(lambda p: p["facts"][0].__setitem__("frequency", "X"))
     _assert_one_failure(lambda p: p["facts"][0].__setitem__("return_basis", "total"))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("return_basis", []))
     _assert_one_failure(lambda p: p["facts"][0].__setitem__("currency", "usd"))
     _assert_one_failure(lambda p: p["facts"][0].__setitem__("unit", "percent_per_period"))
     _assert_one_failure(
@@ -721,6 +722,14 @@ def test_fee_facts_still_require_as_of_and_page(tmp_path: Path, capsys) -> None:
     assert mod.main(["--fact-set", str(missing_path)]) == 1
     err = capsys.readouterr().err
     assert "as_of must be a valid ISO calendar date (YYYY-MM-DD)" in err
+
+    sheet_locator = json.loads(valid_path.read_text())
+    sheet_locator["facts"][0]["evidence"]["locator"] = {"sheet": "returns", "row": 1}
+    sheet_path = tmp_path / "fee_sheet_locator.json"
+    sheet_path.write_text(json.dumps(sheet_locator), encoding="utf-8")
+    assert mod.main(["--fact-set", str(sheet_path)]) == 1
+    sheet_err = capsys.readouterr().err
+    assert "fact-set evidence requires a zero-based locator.page" in sheet_err
 
 
 _PERIOD_VALUE_KIND_LINE = '            is_period_value = term_kind == "period_value"\n'
