@@ -61,6 +61,12 @@ _GATE_BLACK_CMD = [
     ".",
 ]
 
+# Runtime failures from reusable-10-ci-python.yml Install dependencies (not script echo).
+_AUTOFIX_ENV_RUNTIME_ERROR_MARKERS = (
+    "must be pinned in",
+    "is required; refusing to install unpinned tooling",
+)
+
 
 def _ruff_w292_on_init(log_text: str) -> bool:
     return bool(
@@ -130,6 +136,34 @@ def test_gate_run_48393411852_install_deps_success_implies_no_autofix_env_pin_fa
         assert install_log_hint not in _PINNED_GATE_LINT_RUFF_LOG
         assert "autofix_env" not in _PINNED_GATE_LINT_FORMAT_LOG.lower()
         assert "autofix_env" not in _PINNED_GATE_LINT_RUFF_LOG.lower()
+
+
+def test_gate_run_48393411852_autofix_env_echo_is_script_not_lint_exit_cause() -> None:
+    """Gate 48393411852: lint jobs failed on W292/Black only; pin env files and Install deps OK.
+
+    ``reusable-10-ci-python.yml`` echoes ``${autofix_env}`` error lines in the Install
+    dependencies script block (visible as cyan script text). Those lines exit non-zero only
+    when env files are missing or pins are loose. Jobs API shows Install dependencies
+    succeeded; failed-log tails contain no autofix runtime error markers.
+    """
+    autofix_env = ROOT / ".github" / "workflows" / "autofix-versions.env"
+    ci_env = ROOT / ".github" / "workflows" / "ci-python-versions.env"
+    assert autofix_env.is_file(), "workflow pin file must exist (no env regression)"
+    assert ci_env.is_file(), "ci-python pin file must exist (no env regression)"
+
+    for log in (_PINNED_GATE_LINT_RUFF_LOG, _PINNED_GATE_LINT_FORMAT_LOG):
+        for marker in _AUTOFIX_ENV_RUNTIME_ERROR_MARKERS:
+            assert marker not in log
+
+    jobs_payload = _fetch_gate_run_jobs_payload()
+    jobs_by_id = {job["id"]: job for job in jobs_payload["jobs"]}
+    for job_id, finalize_name in (
+        (GATE_LINT_FORMAT_JOB_ID, "Finalize format check"),
+        (GATE_LINT_RUFF_JOB_ID, "Finalize lint"),
+    ):
+        steps = {step["name"]: step for step in jobs_by_id[job_id]["steps"]}
+        assert steps["Install dependencies"]["conclusion"] == "success"
+        assert steps[finalize_name]["conclusion"] == "failure"
 
 
 def test_gate_run_48393411852_failed_logs_via_gh_when_token_available() -> None:
