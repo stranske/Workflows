@@ -474,15 +474,14 @@ def test_recipes_passing_counts_success_jobs_of_last_unattended_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     scheduled = _recipe_run(7, "schedule")
+    conclusions = {"list": "success", "recipe fee-path": "success", "recipe demo": "failure"}
     args = _stub_recipes_api(
         tmp_path,
         monkeypatch,
         stages={"fee-path": "real_documents", "demo": "fixtures"},
         runs=[_recipe_run(9, "workflow_dispatch"), scheduled],
-        jobs={
-            7: {"list": "success", "recipe fee-path": "success", "recipe demo": "failure"},
-            9: {},
-        },
+        # Identical job results make this test distinguish the runs by their metadata.
+        jobs={7: conclusions, 9: conclusions},
     )
 
     assert is_.main(["--text", *args]) == 0
@@ -506,18 +505,28 @@ def test_recipes_passing_counts_success_jobs_of_last_unattended_run(
 def test_recipe_whose_job_failed_is_declared_not_passing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    run = _recipe_run(7, "push", "failure")
     args = _stub_recipes_api(
         tmp_path,
         monkeypatch,
         stages={"fee-path": "real_documents"},
-        runs=[_recipe_run(7, "push", "failure")],
-        jobs={7: {"recipe fee-path": "failure"}},
+        runs=[run],
+        jobs={7: {"list": "success", "recipe fee-path": "failure"}},
     )
 
     assert is_.main(["--text", *args]) == 0
     assert capsys.readouterr().out.splitlines()[1] == (
         "recipes passing: 0 / 1; last unattended run 2026-12-10 push failure"
     )
+
+    assert is_.main(["--json", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["recipes"] == {
+        "declared": 1,
+        "passing": 0,
+        "fixtures": {"declared": 0, "passing": 0},
+        "run": run,
+        "recipes": [{"id": "fee-path", "stage": "real_documents", "conclusion": "failure"}],
+    }
 
 
 def test_successful_fixture_job_counts_only_toward_fixtures(
