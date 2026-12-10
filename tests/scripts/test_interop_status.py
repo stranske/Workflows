@@ -53,13 +53,25 @@ READERS = ["stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
 STATUS_OID = "abc123deadbeef"
 
 
-def _write_readers_config(tmp_path: Path, readers: list[str]) -> Path:
+def _join_only_args(tmp_path: Path, readers: list[str]) -> list[str]:
     path = tmp_path / "interop_readers.json"
     path.write_text(
         json.dumps({"schema_version": "interop-readers/v1", "readers": readers}),
         encoding="utf-8",
     )
-    return path
+    program = tmp_path / "interop_program.json"
+    program.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-program/v1",
+                "producers": [],
+                "stage2_joins": [],
+                "stage3_real_document_joins": 3,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return ["--readers-config", str(path), "--program-config", str(program)]
 
 
 def _patch_happy_path(
@@ -92,10 +104,10 @@ def _patch_happy_path(
 def test_counts_reference_run_joins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, READERS)
+    args = _join_only_args(tmp_path, READERS)
     _patch_happy_path(monkeypatch)
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
     first_line = out.splitlines()[0]
 
@@ -106,13 +118,13 @@ def test_counts_reference_run_joins(
 def test_red_main_counts_declared_not_passing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, READERS)
+    args = _join_only_args(tmp_path, READERS)
     _patch_happy_path(
         monkeypatch,
         states={"stranske/Manager-Mosaic": "SUCCESS", "stranske/Deliverable-Render": "FAILURE"},
     )
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
     first_line = out.splitlines()[0]
 
@@ -123,7 +135,7 @@ def test_red_main_counts_declared_not_passing(
 def test_missing_test_file_is_not_passing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, READERS)
+    args = _join_only_args(tmp_path, READERS)
     _patch_happy_path(monkeypatch)
 
     def fake_path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
@@ -131,7 +143,7 @@ def test_missing_test_file_is_not_passing(
 
     monkeypatch.setattr(is_, "path_exists", fake_path_exists)
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
     first_line = out.splitlines()[0]
 
@@ -142,7 +154,7 @@ def test_missing_test_file_is_not_passing(
 def test_unreadable_reader_is_not_zero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, READERS)
+    args = _join_only_args(tmp_path, READERS)
     _patch_happy_path(monkeypatch)
 
     def fake_read_joins(repo: str) -> dict[str, Any] | None:
@@ -152,7 +164,7 @@ def test_unreadable_reader_is_not_zero(
 
     monkeypatch.setattr(is_, "read_joins", fake_read_joins)
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
     first_line = out.splitlines()[0]
 
@@ -160,7 +172,7 @@ def test_unreadable_reader_is_not_zero(
     assert any("UNREADABLE" in line for line in out.splitlines())
 
     capsys.readouterr()
-    rc_json = is_.main(["--json", "--readers-config", str(config)])
+    rc_json = is_.main(["--json", *args])
     report = json.loads(capsys.readouterr().out)
     assert any(u["repo"] == "stranske/Deliverable-Render" for u in report["unreadable"])
     assert rc == 2
@@ -194,7 +206,7 @@ def test_absent_joins_file_declares_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     readers = ["stranske/Workflows", "stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
-    config = _write_readers_config(tmp_path, readers)
+    args = _join_only_args(tmp_path, readers)
     monkeypatch.setenv("GH_TOKEN", "test-token")
 
     mosaic_raw = json.dumps(MOSAIC_JOINS)
@@ -227,13 +239,13 @@ def test_absent_joins_file_declares_none(
 
     monkeypatch.setattr(is_.api_client, "_request_response", fake_request_response)
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
 
     assert any(line == "stranske/Workflows  declares no joins" for line in out.splitlines())
     assert rc == 0
 
-    rc_json = is_.main(["--json", "--readers-config", str(config)])
+    rc_json = is_.main(["--json", *args])
     report = json.loads(capsys.readouterr().out)
     assert report["unreadable"] == []
     assert rc_json == 0
@@ -242,7 +254,7 @@ def test_absent_joins_file_declares_none(
 def test_joins_file_http_403_is_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, ["stranske/Secret-Reader"])
+    args = _join_only_args(tmp_path, ["stranske/Secret-Reader"])
     monkeypatch.setenv("GH_TOKEN", "test-token")
 
     def fake_request_response(
@@ -261,7 +273,7 @@ def test_joins_file_http_403_is_unreadable(
 
     monkeypatch.setattr(is_.api_client, "_request_response", fake_request_response)
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
 
     assert "UNREADABLE" in out
@@ -272,7 +284,7 @@ def test_joins_file_http_403_is_unreadable(
 def test_malformed_join_stage_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, ["stranske/Bad-Joins"])
+    args = _join_only_args(tmp_path, ["stranske/Bad-Joins"])
     monkeypatch.setenv("GH_TOKEN", "test-token")
     bad_joins = json.dumps({"joins": [{"stage": [], "test": "tests/test_join.py"}]})
 
@@ -292,7 +304,7 @@ def test_malformed_join_stage_unreadable(
 
     monkeypatch.setattr(is_.api_client, "_request_response", fake_request_response)
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
 
     assert "UNREADABLE" in out
@@ -303,7 +315,7 @@ def test_malformed_join_stage_unreadable(
 def test_graphql_malformed_data_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, ["stranske/Manager-Mosaic"])
+    args = _join_only_args(tmp_path, ["stranske/Manager-Mosaic"])
     monkeypatch.setenv("GH_TOKEN", "test-token")
 
     mosaic_raw = json.dumps(MOSAIC_JOINS)
@@ -326,7 +338,7 @@ def test_graphql_malformed_data_unreadable(
 
     monkeypatch.setattr(is_.api_client, "_request_response", fake_request_response)
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
 
     assert "UNREADABLE" in out
@@ -337,7 +349,7 @@ def test_graphql_malformed_data_unreadable(
 def test_null_rollup_counts_declared_without_passing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, [READERS[1]])
+    args = _join_only_args(tmp_path, [READERS[1]])
     monkeypatch.setattr(is_, "read_joins", lambda repo: RENDER_JOINS)
 
     def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
@@ -346,7 +358,7 @@ def test_null_rollup_counts_declared_without_passing(
 
     monkeypatch.setattr(is_, "_github_response", fake_github_response)
 
-    rc = is_.main(["--json", "--readers-config", str(config)])
+    rc = is_.main(["--json", *args])
     report = json.loads(capsys.readouterr().out)
 
     assert rc == 0
@@ -356,7 +368,7 @@ def test_null_rollup_counts_declared_without_passing(
 
 
 def test_direct_script_without_pythonpath(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = _write_readers_config(tmp_path, [])
+    args = _join_only_args(tmp_path, [])
     monkeypatch.delenv("PYTHONPATH", raising=False)
 
     result = subprocess.run(
@@ -364,8 +376,7 @@ def test_direct_script_without_pythonpath(tmp_path: Path, monkeypatch: pytest.Mo
             sys.executable,
             str(ROOT / "scripts/interop_status.py"),
             "--text",
-            "--readers-config",
-            str(config),
+            *args,
         ],
         cwd=tmp_path,
         env=os.environ.copy(),
@@ -375,7 +386,9 @@ def test_direct_script_without_pythonpath(tmp_path: Path, monkeypatch: pytest.Mo
         check=True,
     )
 
-    assert result.stdout == "joins passing on real documents 0 / 0; on reference runs 0 / 0\n"
+    assert result.stdout.splitlines()[0] == (
+        "joins passing on real documents 0 / 0; on reference runs 0 / 0"
+    )
 
 
 def test_path_exists_encodes_ref(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -410,7 +423,7 @@ def test_path_metadata_missing_type_is_unreadable(monkeypatch: pytest.MonkeyPatc
 def test_unreadable_reader_does_not_retain_partial_totals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, ["stranske/Manager-Mosaic"])
+    args = _join_only_args(tmp_path, ["stranske/Manager-Mosaic"])
     _patch_happy_path(monkeypatch, states={"stranske/Manager-Mosaic": "SUCCESS"})
 
     calls = {"n": 0}
@@ -423,7 +436,7 @@ def test_unreadable_reader_does_not_retain_partial_totals(
 
     monkeypatch.setattr(is_, "path_exists", fake_path_exists)
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
     first_line = out.splitlines()[0]
 
@@ -437,7 +450,7 @@ def test_unreadable_reader_does_not_retain_partial_totals(
 def test_real_documents_stage_counted_separately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _write_readers_config(tmp_path, ["stranske/Manager-Mosaic"])
+    args = _join_only_args(tmp_path, ["stranske/Manager-Mosaic"])
     _patch_happy_path(monkeypatch, states={"stranske/Manager-Mosaic": "SUCCESS"})
 
     extra = {
@@ -457,9 +470,287 @@ def test_real_documents_stage_counted_separately(
 
     monkeypatch.setattr(is_, "read_joins", fake_read_joins)
 
-    rc = is_.main(["--text", "--readers-config", str(config)])
+    rc = is_.main(["--text", *args])
     out = capsys.readouterr().out
     first_line = out.splitlines()[0]
 
     assert first_line.startswith("joins passing on real documents 1 / 1")
     assert rc == 0
+
+
+RETURNS_READER = "stranske/Trend_Model_Project"
+IDENTITY_READER = "stranske/Pension-Data"
+RETURNS_UPSTREAM = "stranske/Inv-Man-Intake"
+IDENTITY_UPSTREAM = "stranske/Manager-Database"
+PRODUCER = "stranske/Doc-Lineage"
+CHECKED_AT = "2026-12-05T17:00:00Z"
+
+
+def _status(
+    description: str = "interop-self-check/v1 level=2 next=none",
+    *,
+    context: str = "interop/self-check",
+) -> dict[str, str]:
+    return {"context": context, "description": description, "updated_at": CHECKED_AT}
+
+
+def _stub_program_api(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    statuses: list[dict[str, str]] | None = None,
+    status_code: int = 200,
+    stage2_sources: dict[str, str | int] | None = None,
+    real_joins: int = 0,
+) -> None:
+    stage2_sources = stage2_sources or {}
+    default_readers = set(is_._load_readers_config(is_.DEFAULT_READERS_CONFIG))
+
+    def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
+        if (method, path) == ("POST", "/graphql"):
+            payload = kwargs["payload"]
+            repo = f"{payload['variables']['owner']}/{payload['variables']['name']}"
+            if repo not in default_readers:
+                assert 'qualifiedName: "refs/heads/main"' in payload["query"]
+            return 200, _graphql_main_body({"state": "SUCCESS"})
+        if method == "GET" and path.startswith("/repos/"):
+            _, _, owner, name, suffix = path.split("/", 4)
+            repo = f"{owner}/{name}"
+            if suffix.startswith("commits/"):
+                assert suffix == f"commits/{STATUS_OID}/status?per_page=100"
+                return status_code, json.dumps({"statuses": statuses or []})
+            if suffix == "contents/interop/joins.json":
+                source = stage2_sources.get(repo)
+                if isinstance(source, int):
+                    return source, "forced failure"
+                if isinstance(source, str):
+                    return 200, json.dumps({"joins": [{"upstream": source}]})
+                if repo == READERS[0] and real_joins > 0:
+                    joins = [
+                        {"stage": "real_documents", "test": f"tests/test_join_{i}.py"}
+                        for i in range(real_joins)
+                    ]
+                    return 200, json.dumps({"joins": joins})
+                return 404, "Not Found"
+            if suffix.startswith("contents/tests/test_join_"):
+                assert suffix.endswith(f"?ref={STATUS_OID}")
+                return 200, '{"type": "file"}'
+        raise AssertionError(f"unexpected GitHub request: {method} {path}")
+
+    monkeypatch.setattr(is_, "_github_response", fake_github_response)
+
+
+def test_producer_with_self_check_status_on_main_head_is_graded_with_level(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_program_api(
+        monkeypatch,
+        statuses=[
+            _status("unrelated CI", context="ci"),
+            _status("interop-self-check/v1 level=1 next=L2"),
+        ],
+    )
+    assert is_.assess_producers([PRODUCER]) == {
+        "graded": 1,
+        "total": 1,
+        "by_level": {"2": 0, "1": 1, "0": 0, "none": 0, "unmeasured": 0},
+        "rows": [
+            {
+                "repo": PRODUCER,
+                "kind": "graded",
+                "level": "1",
+                "next": "L2",
+                "sha": STATUS_OID,
+                "updated_at": CHECKED_AT,
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("status_code", [200, 404])
+def test_producer_without_self_check_status_prints_not_graded_and_exit_is_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status_code: int
+) -> None:
+    _stub_program_api(monkeypatch, status_code=status_code)
+
+    assert is_.main(["--text"]) == 0
+    expected = f"{PRODUCER}  not graded: no interop/self-check status on main {STATUS_OID[:7]}"
+    assert expected in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize("description", ["invalid", "interop-self-check/v1 level=8 next=none"])
+def test_status_with_unparseable_description_is_unreadable_and_exit_is_two(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], description: str
+) -> None:
+    _stub_program_api(monkeypatch, statuses=[_status(description)])
+
+    assert is_.main(["--text"]) == 2
+    output = capsys.readouterr().out
+    assert f"{PRODUCER}  UNREADABLE: invalid interop/self-check description" in output
+    assert is_.main(["--json"]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["producers"]["graded"] == 0
+    assert PRODUCER in {row["repo"] for row in report["unreadable"]}
+
+
+def test_status_for_another_context_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_program_api(monkeypatch, statuses=[_status(context="ci")])
+    assert is_.read_self_check(PRODUCER)["kind"] == "not_graded"
+
+
+def test_zero_graded_prints_graded_0_of_7_not_unmeasured(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_program_api(monkeypatch)
+
+    assert is_.main(["--text"]) == 0
+    output = capsys.readouterr().out
+    assert "producers graded 0 of 7" in output
+    assert "unmeasured" not in output
+    assert output.count("  not graded:") == 7
+
+
+def test_all_producers_at_level_2_prints_at_level_2_7_of_7(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_program_api(monkeypatch, statuses=[_status()])
+
+    assert is_.main(["--text"]) == 0
+    output = capsys.readouterr().out
+    assert "producers graded 7 of 7; at Level 2: 7" in output
+    assert "not graded: 0" in output
+    assert output.count("  level 2  next none  checked 2026-12-05") == 7
+
+
+def test_only_stage_1_when_no_stage2_join_is_declared_and_fewer_than_three_real_joins_pass(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_program_api(monkeypatch, real_joins=2)
+
+    assert is_.main(["--json"]) == 0
+    stage = json.loads(capsys.readouterr().out)["stage"]
+    assert stage == {
+        "in_force": [1],
+        "stage2": False,
+        "stage3": False,
+        "reason": "not yet: returns, identity not declared",
+        "stage2_declared": {"returns": False, "identity": False},
+    }
+
+
+def test_stage_2_not_in_force_when_only_the_returns_join_is_declared(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_program_api(
+        monkeypatch,
+        stage2_sources={RETURNS_READER: RETURNS_UPSTREAM, IDENTITY_READER: RETURNS_UPSTREAM},
+    )
+
+    assert is_.main(["--json"]) == 0
+    stage = json.loads(capsys.readouterr().out)["stage"]
+    assert stage["stage2"] is False
+    assert stage["in_force"] == [1]
+    assert stage["stage2_declared"] == {"returns": True, "identity": False}
+    assert stage["reason"] == "not yet: identity not declared"
+
+
+def test_stage_2_in_force_when_returns_and_identity_joins_are_declared(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_program_api(
+        monkeypatch,
+        stage2_sources={RETURNS_READER: RETURNS_UPSTREAM, IDENTITY_READER: IDENTITY_UPSTREAM},
+    )
+
+    assert is_.main(["--json"]) == 0
+    stage = json.loads(capsys.readouterr().out)["stage"]
+    assert stage == {
+        "in_force": [1, 2],
+        "stage2": True,
+        "stage3": False,
+        "reason": "in force",
+        "stage2_declared": {"returns": True, "identity": True},
+    }
+
+
+def test_stages_1_and_3_when_three_real_joins_pass_and_stage2_joins_are_not_declared(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_program_api(monkeypatch, real_joins=3)
+
+    assert is_.main(["--text"]) == 0
+    output = capsys.readouterr().out
+    assert "joins passing on real documents 3 / 3" in output
+    assert "standards stages in force: 1 and 3; stage 2: not yet:" in output
+
+
+def test_stage_2_is_unreadable_not_false_when_a_stage2_reader_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_program_api(
+        monkeypatch, stage2_sources={RETURNS_READER: RETURNS_UPSTREAM, IDENTITY_READER: 403}
+    )
+
+    assert is_.main(["--json"]) == 2
+    report = json.loads(capsys.readouterr().out)
+    stage = report["stage"]
+    assert stage["stage2"] is None
+    assert stage["in_force"] == [1]
+    assert stage["stage2_declared"] == {"returns": True, "identity": None}
+    assert stage["reason"] == f"unreadable: {IDENTITY_READER}"
+    assert [row["repo"] for row in report["unreadable"]] == [IDENTITY_READER]
+
+
+def test_json_keeps_existing_keys_and_adds_producers_and_stage(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_program_api(monkeypatch)
+
+    assert is_.main(["--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert set(report) == {
+        "real_documents",
+        "fixtures",
+        "readers",
+        "unreadable",
+        "producers",
+        "stage",
+    }
+    assert report["real_documents"] == report["fixtures"] == {"declared": 0, "passing": 0}
+    expected_readers = is_._load_readers_config(is_.DEFAULT_READERS_CONFIG)
+    assert report["readers"] == [{"repo": reader, "kind": "none"} for reader in expected_readers]
+    assert report["unreadable"] == []
+    assert report["producers"]["graded"] == 0
+    assert report["producers"]["total"] == 7
+    assert report["producers"]["by_level"] == {"2": 0, "1": 0, "0": 0, "none": 0, "unmeasured": 0}
+    assert report["stage"]["in_force"] == [1]
+
+
+def test_program_config_lists_seven_producers_and_two_stage2_pairs() -> None:
+    assert is_._load_program_config(is_.DEFAULT_PROGRAM_CONFIG) == {
+        "schema_version": "interop-program/v1",
+        "producers": [
+            IDENTITY_READER,
+            RETURNS_UPSTREAM,
+            IDENTITY_UPSTREAM,
+            PRODUCER,
+            RETURNS_READER,
+            "stranske/Portable-Alpha-Extension-Model",
+            "stranske/Counter_Risk",
+        ],
+        "stage2_joins": [
+            {"name": "returns", "reader": RETURNS_READER, "upstream": RETURNS_UPSTREAM},
+            {"name": "identity", "reader": IDENTITY_READER, "upstream": IDENTITY_UPSTREAM},
+        ],
+        "stage3_real_document_joins": 3,
+    }
+
+
+@pytest.mark.parametrize("body", [None, "{", "[]", '{"schema_version": "interop-program/v1"}'])
+def test_program_config_rejects_missing_and_malformed_files(
+    tmp_path: Path, body: str | None
+) -> None:
+    config = tmp_path / "interop_program.json"
+    if body is not None:
+        config.write_text(body, encoding="utf-8")
+    with pytest.raises(SystemExit, match="invalid program config"):
+        is_._load_program_config(config)
