@@ -648,6 +648,7 @@ def test_production_config_declares_the_recipes_measure() -> None:
         "stranske/Manager-Mosaic",
         "stranske/Deliverable-Render",
         "stranske/Pension-Data",
+        "stranske/Trend_Model_Project",
     ]
 
 

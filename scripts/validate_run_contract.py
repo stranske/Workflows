@@ -96,6 +96,9 @@ UNSAFE_RAW_FIELDS = (
 ENTITY_REF_RE = re.compile(r"^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$")
 DOCUMENT_ID_RE = re.compile(r"^document:([a-f0-9]{64})$")
 ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+PERIOD_FREQUENCIES_DEFAULT = ("D", "W", "M", "Q", "A")
+RETURN_BASIS_VALUES = frozenset({"net", "gross"})
 # Interoperability standards rule A13: explicit null value with a qualifying status.
 MISSING_VALUE_STATUSES = frozenset(
     {"asserted", "inferred", "not_disclosed", "not_applicable", "unknown"}
@@ -123,6 +126,64 @@ class Report:
 
 def _load_json(path: Path) -> Any:
     return json.loads(path.read_text())
+
+
+def _validate_iso_calendar_date_field(
+    report: Report,
+    value: Any,
+    field_name: str,
+    pointer: str,
+) -> bool:
+    """Return True when value is a valid ISO calendar date (YYYY-MM-DD)."""
+    if not isinstance(value, str) or not ISO_DATE_RE.fullmatch(value):
+        report.fail(
+            f"{field_name} must be a valid ISO calendar date (YYYY-MM-DD)",
+            pointer,
+        )
+        return False
+    try:
+        if date.fromisoformat(value).isoformat() != value:
+            raise ValueError("non-canonical date")
+    except ValueError:
+        report.fail(
+            f"{field_name} {value!r} is not a valid ISO calendar date (YYYY-MM-DD)",
+            pointer,
+        )
+        return False
+    return True
+
+
+def _validate_fact_set_evidence_locator(
+    report: Report,
+    evidence: Any,
+    pointer_prefix: str,
+    *,
+    is_period_value: bool,
+) -> None:
+    if not isinstance(evidence, dict):
+        report.fail(
+            "fact-set evidence requires a zero-based locator.page",
+            f"{pointer_prefix}locator/page",
+        )
+        return
+    locator = evidence.get("locator")
+    if isinstance(locator, dict) and "page" in locator:
+        return
+    if is_period_value and isinstance(locator, dict):
+        sheet = locator.get("sheet")
+        row = locator.get("row")
+        if isinstance(sheet, str) and sheet:
+            if isinstance(row, int) and row >= 1:
+                return
+            report.fail(
+                "fact-set evidence locator with sheet requires a one-based integer row",
+                f"{pointer_prefix}locator/row",
+            )
+            return
+    report.fail(
+        "fact-set evidence requires a zero-based locator.page",
+        f"{pointer_prefix}locator/page",
+    )
 
 
 def _load_schema(schema_dir: Path, name: str) -> dict[str, Any]:
@@ -351,6 +412,7 @@ def validate_fact_sets(
 
         seen_variable_ids: set[str] = set()
         step_groups: dict[tuple[str, str, str], list[tuple[int, Any]]] = defaultdict(list)
+        period_dup_groups: dict[tuple[str, str, str, str, str], list[int]] = defaultdict(list)
 
         for idx, fact in enumerate(facts):
             fact_prefix = f"{path}:/facts/{idx}/"
@@ -412,21 +474,49 @@ def validate_fact_sets(
                         f"{fact_prefix}as_reported_value",
                     )
 
-            as_of = fact.get("as_of")
-            if not isinstance(as_of, str) or not ISO_DATE_RE.fullmatch(as_of):
-                report.fail(
-                    "as_of must be a valid ISO calendar date (YYYY-MM-DD)",
+            term_kind = term.get("kind") if isinstance(term, dict) else None
+            is_period_value = term_kind == "period_value"
+
+            if is_period_value:
+                period_end = fact.get("period_end")
+                _validate_iso_calendar_date_field(
+                    report,
+                    period_end,
+                    "period_end",
+                    f"{fact_prefix}period_end",
+                )
+                term_freqs = term.get("frequencies") if isinstance(term, dict) else None
+                if isinstance(term_freqs, list) and term_freqs:
+                    allowed_freqs = frozenset(term_freqs)
+                else:
+                    allowed_freqs = frozenset(PERIOD_FREQUENCIES_DEFAULT)
+                frequency = fact.get("frequency")
+                if not isinstance(frequency, str) or frequency not in allowed_freqs:
+                    report.fail(
+                        f"frequency {frequency!r} must be one of {sorted(allowed_freqs)}",
+                        f"{fact_prefix}frequency",
+                    )
+                if isinstance(term, dict) and term.get("canonical_unit") == "ratio_per_period":
+                    return_basis = fact.get("return_basis")
+                    if not isinstance(return_basis, str) or return_basis not in RETURN_BASIS_VALUES:
+                        report.fail(
+                            f"return_basis {return_basis!r} must be one of "
+                            f"{sorted(RETURN_BASIS_VALUES)}",
+                            f"{fact_prefix}return_basis",
+                        )
+                    currency = fact.get("currency")
+                    if not isinstance(currency, str) or not CURRENCY_RE.fullmatch(currency):
+                        report.fail(
+                            "currency must match ^[A-Z]{3}$",
+                            f"{fact_prefix}currency",
+                        )
+            else:
+                _validate_iso_calendar_date_field(
+                    report,
+                    fact.get("as_of"),
+                    "as_of",
                     f"{fact_prefix}as_of",
                 )
-            else:
-                try:
-                    if date.fromisoformat(as_of).isoformat() != as_of:
-                        raise ValueError("non-canonical date")
-                except ValueError:
-                    report.fail(
-                        f"as_of {as_of!r} is not a valid ISO calendar date (YYYY-MM-DD)",
-                        f"{fact_prefix}as_of",
-                    )
 
             entity_ref = fact.get("entity_ref")
             if not isinstance(entity_ref, str) or not ENTITY_REF_RE.fullmatch(entity_ref):
@@ -464,12 +554,12 @@ def validate_fact_sets(
 
             evidence = fact.get("evidence")
             if isinstance(evidence, dict):
-                locator = evidence.get("locator")
-                if not (isinstance(locator, dict) and "page" in locator):
-                    report.fail(
-                        "fact-set evidence requires a zero-based locator.page",
-                        f"{fact_prefix}evidence/locator/page",
-                    )
+                _validate_fact_set_evidence_locator(
+                    report,
+                    evidence,
+                    f"{fact_prefix}evidence/",
+                    is_period_value=is_period_value,
+                )
                 if (
                     isinstance(variable_id, str)
                     and variable_id
@@ -494,6 +584,38 @@ def validate_fact_sets(
             ):
                 step_val = fact.get("step") if "step" in fact else None
                 step_groups[(entity_ref, ontology_key, document_id)].append((idx, step_val))
+            if (
+                is_period_value
+                and isinstance(entity_ref, str)
+                and isinstance(ontology_key, str)
+                and isinstance(document_id, str)
+                and isinstance(fact.get("period_end"), str)
+                and isinstance(fact.get("frequency"), str)
+            ):
+                period_key = (
+                    entity_ref,
+                    ontology_key,
+                    document_id,
+                    fact["period_end"],
+                    fact["frequency"],
+                )
+                period_dup_groups[period_key].append(idx)
+
+        for (
+            _entity_ref,
+            _ontology_key,
+            _document_id,
+            _period_end,
+            _frequency,
+        ), indices in period_dup_groups.items():
+            if len(indices) > 1:
+                dup_idx = indices[1]
+                report.fail(
+                    "duplicate period_value fact for "
+                    f"({_entity_ref}, {_ontology_key!r}, {_document_id}, "
+                    f"{_period_end!r}, {_frequency!r})",
+                    f"{path}:/facts/{dup_idx}/period_end",
+                )
 
         for (entity_ref, ontology_key, document_id), members in step_groups.items():
             if all(step_val is None for _, step_val in members):
