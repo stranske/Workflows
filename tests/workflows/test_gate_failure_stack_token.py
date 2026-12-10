@@ -4,13 +4,15 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_gate_snapshot_omits_rest_link_relations() -> None:
-    workflow_path = ROOT / ".github/workflows/pr-00-gate.yml"
+@pytest.mark.parametrize("relative_root", [".", "templates/consumer-repo"])
+def test_gate_snapshot_omits_rest_link_relations(relative_root: str) -> None:
+    workflow_path = ROOT / relative_root / ".github/workflows/pr-00-gate.yml"
     gate = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     resolver = gate["jobs"]["resolve-pr"]["steps"][0]["with"]["script"]
     script = r"""
