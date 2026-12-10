@@ -284,6 +284,33 @@ def test_tracked_variable_typed_fields_validate() -> None:
         for err in basis_errors
     )
 
+    period_typed = {
+        **base,
+        "value": 0.0123,
+        "unit": "ratio_per_period",
+        "as_reported_value": 1.23,
+        "as_reported_unit": "percent_per_period",
+        "period_end": "2024-01-31",
+        "frequency": "M",
+        "return_basis": "net",
+        "currency": "USD",
+        "text_basis": "native",
+    }
+    assert not list(validator.iter_errors(period_typed))
+
+    for field, bad_value, validator_name in (
+        ("period_end", "2024/01/31", "pattern"),
+        ("frequency", "X", "enum"),
+        ("return_basis", "total", "enum"),
+        ("currency", "usd", "pattern"),
+    ):
+        bad_period = {**period_typed, field: bad_value}
+        period_errors = list(validator.iter_errors(bad_period))
+        assert any(
+            list(err.absolute_path) == [field] and err.validator == validator_name
+            for err in period_errors
+        ), f"expected {field}={bad_value!r} to fail {validator_name}"
+
 
 def _mosaic_fixture(kind: str) -> dict:
     return json.loads((FIXTURES / f"valid_mosaic_{kind}.json").read_text())
