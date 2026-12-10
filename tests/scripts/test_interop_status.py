@@ -386,9 +386,345 @@ def test_direct_script_without_pythonpath(tmp_path: Path, monkeypatch: pytest.Mo
         check=True,
     )
 
-    assert result.stdout.splitlines()[0] == (
-        "joins passing on real documents 0 / 0; on reference runs 0 / 0"
+    assert result.stdout.splitlines()[:2] == [
+        "joins passing on real documents 0 / 0; on reference runs 0 / 0",
+        "recipes: not configured",
+    ]
+
+
+def test_recipes_are_null_in_json_without_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert is_.main(["--json", *_join_only_args(tmp_path, [])]) == 0
+    assert json.loads(capsys.readouterr().out)["recipes"] is None
+
+
+RECIPES_CONFIG = {
+    "repo": "stranske/Workflows",
+    "dir": "recipes",
+    "workflow": "maint-95-interop-recipes.yml",
+    "job_prefix": "recipe ",
+    "unattended_events": ["schedule", "push"],
+    "branch": "main",
+}
+RECIPES_PATH = "/repos/stranske/Workflows/contents/recipes"
+RECIPE_RUNS_PATH = (
+    "/repos/stranske/Workflows/actions/workflows/maint-95-interop-recipes.yml"
+    "/runs?branch=main&status=completed&per_page=30"
+)
+
+
+def _recipe_run(run_id: int, event: str, conclusion: str = "success") -> dict[str, str | int]:
+    return {
+        "id": run_id,
+        "event": event,
+        "created_at": "2026-12-10T10:00:00Z",
+        "conclusion": conclusion,
+        "html_url": f"https://github.com/stranske/Workflows/actions/runs/{run_id}",
+    }
+
+
+def _stub_recipes_api(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stages: dict[str, str],
+    runs: list[dict[str, str | int]] | None = None,
+    jobs: dict[int, dict[str, str]] | None = None,
+    directory_status: int = 200,
+    overrides: dict[str, tuple[int, str]] | None = None,
+) -> list[str]:
+    args = _join_only_args(tmp_path, [])
+    Path(args[1]).write_text(
+        json.dumps(
+            {"schema_version": "interop-readers/v1", "readers": [], "recipes": RECIPES_CONFIG}
+        ),
+        encoding="utf-8",
     )
+    responses = {
+        RECIPES_PATH: (
+            directory_status,
+            json.dumps([{"name": f"{recipe_id}.json", "type": "file"} for recipe_id in stages]),
+        ),
+        RECIPE_RUNS_PATH: (404 if runs is None else 200, json.dumps({"workflow_runs": runs})),
+    }
+    for recipe_id, stage in stages.items():
+        responses[f"{RECIPES_PATH}/{recipe_id}.json"] = (200, json.dumps({"stage": stage}))
+    for run_id, conclusions in (jobs or {}).items():
+        rows = [
+            {"name": name, "conclusion": conclusion} for name, conclusion in conclusions.items()
+        ]
+        responses[f"/repos/stranske/Workflows/actions/runs/{run_id}/jobs?per_page=100"] = (
+            200,
+            json.dumps({"jobs": rows}),
+        )
+    responses.update(overrides or {})
+
+    def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
+        assert method == "GET"
+        if path.startswith(f"{RECIPES_PATH}/"):
+            assert kwargs["accept"] == "application/vnd.github.raw"
+        return responses[path]
+
+    monkeypatch.setattr(is_, "_github_response", fake_github_response)
+    return args
+
+
+def test_recipes_passing_counts_success_jobs_of_last_unattended_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scheduled = _recipe_run(7, "schedule")
+    conclusions = {"list": "success", "recipe fee-path": "success", "recipe demo": "failure"}
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents", "demo": "fixtures"},
+        runs=[_recipe_run(9, "workflow_dispatch"), scheduled],
+        # Identical job results make this test distinguish the runs by their metadata.
+        jobs={7: conclusions, 9: conclusions},
+    )
+
+    assert is_.main(["--text", *args]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == (
+        "recipes passing: 1 / 1; last unattended run 2026-12-10 schedule success"
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["recipes"] == {
+        "declared": 1,
+        "passing": 1,
+        "fixtures": {"declared": 1, "passing": 0},
+        "run": scheduled,
+        "recipes": [
+            {"id": "fee-path", "stage": "real_documents", "conclusion": "success"},
+            {"id": "demo", "stage": "fixtures", "conclusion": "failure"},
+        ],
+    }
+
+
+def test_recipe_whose_job_failed_is_declared_not_passing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = _recipe_run(7, "push", "failure")
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        runs=[run],
+        jobs={7: {"list": "success", "recipe fee-path": "failure"}},
+    )
+
+    assert is_.main(["--text", *args]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == (
+        "recipes passing: 0 / 1; last unattended run 2026-12-10 push failure"
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["recipes"] == {
+        "declared": 1,
+        "passing": 0,
+        "fixtures": {"declared": 0, "passing": 0},
+        "run": run,
+        "recipes": [{"id": "fee-path", "stage": "real_documents", "conclusion": "failure"}],
+    }
+
+
+def test_successful_fixture_job_counts_only_toward_fixtures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents", "demo": "fixtures"},
+        runs=[_recipe_run(7, "schedule")],
+        jobs={7: {"recipe demo": "success", "recipe fee-path-preview": "success"}},
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    report = json.loads(capsys.readouterr().out)["recipes"]
+    assert (report["declared"], report["passing"]) == (1, 0)
+    assert report["fixtures"] == {"declared": 1, "passing": 1}
+    assert report["recipes"] == [
+        {"id": "fee-path", "stage": "real_documents", "conclusion": None},
+        {"id": "demo", "stage": "fixtures", "conclusion": "success"},
+    ]
+
+
+def test_recipe_without_a_job_in_latest_unattended_run_is_declared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    latest = _recipe_run(7, "push")
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        runs=[latest, _recipe_run(6, "schedule")],
+        jobs={7: {"list": "success"}, 6: {"recipe fee-path": "success"}},
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    report = json.loads(capsys.readouterr().out)["recipes"]
+    assert report["run"] == latest
+    assert (report["declared"], report["passing"]) == (1, 0)
+    assert report["recipes"] == [{"id": "fee-path", "stage": "real_documents", "conclusion": None}]
+
+
+def test_recipes_without_unattended_run_print_no_run_yet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _stub_recipes_api(tmp_path, monkeypatch, stages={"fee-path": "real_documents"})
+
+    assert is_.main(["--text", *args]) == 0
+    assert (
+        capsys.readouterr().out.splitlines()[1] == "recipes passing: 0 / 1; no unattended run yet"
+    )
+
+
+def test_recipes_with_only_manually_dispatched_runs_report_no_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        runs=[_recipe_run(9, "workflow_dispatch")],
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["recipes"] == {
+        "declared": 1,
+        "passing": 0,
+        "fixtures": {"declared": 0, "passing": 0},
+        "run": None,
+        "recipes": [{"id": "fee-path", "stage": "real_documents", "conclusion": None}],
+    }
+
+
+def test_no_recipes_folder_prints_zero_of_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _stub_recipes_api(tmp_path, monkeypatch, stages={}, directory_status=404)
+
+    assert is_.main(["--text", *args]) == 0
+    assert (
+        capsys.readouterr().out.splitlines()[1] == "recipes passing: 0 / 0; no unattended run yet"
+    )
+
+
+def test_recipe_listing_ignores_directories_and_non_json_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = [
+        {"name": "README.md", "type": "file"},
+        {"name": "examples.json", "type": "dir"},
+        {"name": "fee-path.json", "type": "file"},
+    ]
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        overrides={RECIPES_PATH: (200, json.dumps(entries))},
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    report = json.loads(capsys.readouterr().out)["recipes"]
+    assert report["declared"] == 1
+    assert report["recipes"] == [{"id": "fee-path", "stage": "real_documents", "conclusion": None}]
+
+
+def test_recipes_unreadable_is_not_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _stub_recipes_api(tmp_path, monkeypatch, stages={}, directory_status=500)
+
+    assert is_.main(["--text", *args]) == 2
+    first, second, *_ = capsys.readouterr().out.splitlines()
+    assert first.endswith("unreadable 1 (stranske/Workflows)")
+    assert second.startswith("recipes: UNREADABLE:")
+
+    assert is_.main(["--json", *args]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["unreadable"] == [
+        {"repo": "stranske/Workflows", "reason": report["recipes"]["unreadable"]}
+    ]
+
+
+def test_production_config_declares_the_recipes_measure() -> None:
+    config = json.loads(is_.DEFAULT_READERS_CONFIG.read_text(encoding="utf-8"))
+    assert config["recipes"] == RECIPES_CONFIG
+    assert config["schema_version"] == "interop-readers/v1"
+    assert config["readers"] == [
+        "stranske/Manager-Mosaic",
+        "stranske/Deliverable-Render",
+        "stranske/Pension-Data",
+        "stranske/Trend_Model_Project",
+    ]
+
+
+@pytest.mark.parametrize("key", RECIPES_CONFIG)
+def test_readers_config_rejects_missing_or_mistyped_recipe_settings(
+    tmp_path: Path, key: str
+) -> None:
+    config = tmp_path / "interop_readers.json"
+    for recipes in (
+        {name: value for name, value in RECIPES_CONFIG.items() if name != key},
+        {**RECIPES_CONFIG, key: [42] if key == "unattended_events" else False},
+    ):
+        config.write_text(json.dumps({"readers": [], "recipes": recipes}), encoding="utf-8")
+        with pytest.raises(SystemExit, match="invalid readers config: .*interop_readers.json"):
+            is_._load_readers_config(config)
+
+
+@pytest.mark.parametrize(
+    ("path", "status", "body", "reason"),
+    [
+        (RECIPES_PATH, 200, "[", "not valid JSON"),
+        (
+            f"{RECIPES_PATH}/fee-path.json",
+            200,
+            '{"stage": "real_documents", "amount": NaN}',
+            "not valid JSON",
+        ),
+        (f"{RECIPES_PATH}/fee-path.json", 200, "{}", "missing a stage string"),
+        (f"{RECIPES_PATH}/fee-path.json", 404, "", "HTTP 404"),
+        (RECIPE_RUNS_PATH, 500, "", "HTTP 500"),
+        (RECIPE_RUNS_PATH, 200, '{"workflow_runs": [{}]}', "missing an event"),
+        (
+            RECIPE_RUNS_PATH,
+            200,
+            '{"workflow_runs": [{"event": "schedule"}]}',
+            "missing required metadata",
+        ),
+        ("/repos/stranske/Workflows/actions/runs/7/jobs?per_page=100", 404, "", "HTTP 404"),
+        (
+            "/repos/stranske/Workflows/actions/runs/7/jobs?per_page=100",
+            200,
+            '{"jobs": [{"name": "recipe fee-path"}]}',
+            "missing a name or conclusion",
+        ),
+    ],
+)
+def test_malformed_recipe_responses_are_unreadable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    path: str,
+    status: int,
+    body: str,
+    reason: str,
+) -> None:
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        runs=[_recipe_run(7, "schedule")],
+        jobs={7: {"recipe fee-path": "success"}},
+        overrides={path: (status, body)},
+    )
+
+    assert is_.main(["--json", *args]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert reason in report["recipes"]["unreadable"]
 
 
 def test_path_exists_encodes_ref(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -503,7 +839,8 @@ def _stub_program_api(
     real_joins: int = 0,
 ) -> None:
     stage2_sources = stage2_sources or {}
-    default_readers = set(is_._load_readers_config(is_.DEFAULT_READERS_CONFIG))
+    readers, _ = is_._load_readers_config(is_.DEFAULT_READERS_CONFIG)
+    default_readers = set(readers)
 
     def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
         if (method, path) == ("POST", "/graphql"):
@@ -515,6 +852,8 @@ def _stub_program_api(
         if method == "GET" and path.startswith("/repos/"):
             _, _, owner, name, suffix = path.split("/", 4)
             repo = f"{owner}/{name}"
+            if path in (RECIPES_PATH, RECIPE_RUNS_PATH):
+                return 404, "Not Found"
             if suffix.startswith("commits/"):
                 assert suffix == f"commits/{STATUS_OID}/status?per_page=100"
                 return status_code, json.dumps({"statuses": statuses or []})
@@ -714,9 +1053,10 @@ def test_json_keeps_existing_keys_and_adds_producers_and_stage(
         "unreadable",
         "producers",
         "stage",
+        "recipes",
     }
     assert report["real_documents"] == report["fixtures"] == {"declared": 0, "passing": 0}
-    expected_readers = is_._load_readers_config(is_.DEFAULT_READERS_CONFIG)
+    expected_readers, _ = is_._load_readers_config(is_.DEFAULT_READERS_CONFIG)
     assert report["readers"] == [{"repo": reader, "kind": "none"} for reader in expected_readers]
     assert report["unreadable"] == []
     assert report["producers"]["graded"] == 0
