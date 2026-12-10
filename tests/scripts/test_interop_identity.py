@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -36,3 +37,22 @@ def test_module_uses_standard_library_only() -> None:
 def test_interop_readers_config_lists_pension_data_last() -> None:
     data = json.loads(READERS_PATH.read_text(encoding="utf-8"))
     assert data["readers"][-1] == "stranske/Pension-Data"
+
+
+_SUFFIX_STRIP_LOOP = (
+    "    while len(tokens) > 1 and tokens[-1] in _LEGAL_SUFFIXES:\n        tokens.pop()\n"
+)
+
+
+def test_deliberate_break_trailing_suffix_strip_fails_first_vector(tmp_path: Path) -> None:
+    """Acceptance: dropping trailing legal-form tokens is required for vector keys."""
+    source = MODULE_PATH.read_text(encoding="utf-8")
+    assert _SUFFIX_STRIP_LOOP in source
+    broken_path = tmp_path / "interop_identity_broken.py"
+    broken_path.write_text(source.replace(_SUFFIX_STRIP_LOOP, ""), encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("interop_identity_broken", broken_path)
+    assert spec is not None and spec.loader is not None
+    broken = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(broken)
+    first = json.loads(VECTORS_PATH.read_text(encoding="utf-8"))["vectors"][0]
+    assert broken.normalize_name(first["input"]) != first["key"]
