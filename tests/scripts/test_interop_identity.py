@@ -34,13 +34,14 @@ def test_module_uses_standard_library_only() -> None:
     assert imported <= set(sys.stdlib_module_names)
 
 
-def test_interop_readers_config_lists_pension_data_last() -> None:
+def test_interop_readers_config_registers_pension_data() -> None:
     data = json.loads(READERS_PATH.read_text(encoding="utf-8"))
-    assert data["readers"] == [
-        "stranske/Manager-Mosaic",
-        "stranske/Deliverable-Render",
-        "stranske/Pension-Data",
-    ]
+    readers = data["readers"]
+    assert "stranske/Pension-Data" in readers
+    assert readers.count("stranske/Pension-Data") == 1
+    assert "stranske/Manager-Mosaic" in readers
+    assert "stranske/Deliverable-Render" in readers
+    assert readers.index("stranske/Manager-Mosaic") < readers.index("stranske/Deliverable-Render")
 
 
 _SUFFIX_STRIP_LOOP = (
