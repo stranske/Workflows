@@ -479,9 +479,13 @@ def _read_recipe_json(
         return if_missing
     if status != 200:
         raise ReaderUnreadable(repo, f"HTTP {status} reading {path}")
+
+    def reject_non_json_number(value: str) -> None:
+        raise ValueError(f"invalid numeric literal {value}")
+
     try:
-        return json.loads(body)
-    except json.JSONDecodeError as exc:
+        return json.loads(body, parse_constant=reject_non_json_number)
+    except ValueError as exc:
         raise ReaderUnreadable(repo, f"{path} is not valid JSON: {exc}") from exc
 
 

@@ -670,6 +670,12 @@ def test_readers_config_rejects_missing_or_mistyped_recipe_settings(
     ("path", "status", "body", "reason"),
     [
         (RECIPES_PATH, 200, "[", "not valid JSON"),
+        (
+            f"{RECIPES_PATH}/fee-path.json",
+            200,
+            '{"stage": "real_documents", "amount": NaN}',
+            "not valid JSON",
+        ),
         (f"{RECIPES_PATH}/fee-path.json", 200, "{}", "missing a stage string"),
         (f"{RECIPES_PATH}/fee-path.json", 404, "", "HTTP 404"),
         (RECIPE_RUNS_PATH, 500, "", "HTTP 500"),
@@ -703,6 +709,7 @@ def test_malformed_recipe_responses_are_unreadable(
         monkeypatch,
         stages={"fee-path": "real_documents"},
         runs=[_recipe_run(7, "schedule")],
+        jobs={7: {"recipe fee-path": "success"}},
         overrides={path: (status, body)},
     )
 
