@@ -72,12 +72,75 @@ def test_fetch_maint68_state_paginates_success_pages(monkeypatch: pytest.MonkeyP
             ]
         }
 
+    def fake_post_fix_source(source_sha: str, *, repo_root: Path) -> bool | None:
+        if source_sha == "21bef43d138e5693b3cf47ea180b0751fa14f5f1":
+            return True
+        if source_sha == "a6ba22107f981e9531d41c71fbf39ae9530e3279":
+            return False
+        return None
+
+    monkeypatch.setattr(
+        maint68_post_5850_gate,
+        "_maint68_run_used_post_5850_source",
+        fake_post_fix_source,
+    )
     monkeypatch.setattr(maint68_post_5850_gate, "request_json_once", fake_request)
     state = maint68_post_5850_gate.fetch_maint68_post_5850_state("tok")
     assert state.observed is True
     assert state.post_fix_success_runs_after_merge == (99,)
     assert "status=success" in calls[0]
     assert any("page=2" in path for path in calls)
+
+
+def test_pr_diff_paths_returns_none_when_files_response_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        tp2098_named_gate.api_client,
+        "request_json_once",
+        lambda *args, **kwargs: {"message": "not a list"},
+    )
+    assert tp2098_named_gate._pr_diff_paths("stranske", "trip-planner", 2098, "tok") is None
+
+
+def test_pr_diff_paths_empty_list_means_skip_paths_absent() -> None:
+    gate = tp2098_named_gate.Tp2098Python315Gate(
+        pr_number=2098,
+        head_sha="abc123",
+        source_sha=None,
+        check_run_id=1,
+        conclusion="success",
+        status="completed",
+        sync_core_reports_finding=False,
+        source_is_post_fix=True,
+        pr_state="OPEN",
+        skipped_shipment_paths_absent_from_diff=True,
+    )
+    assert gate.post_merge_acceptance_met is True
+
+
+def test_regenerated_green_gate_blocks_when_diff_evidence_unknown() -> None:
+    gate = tp2098_named_gate.Tp2098Python315Gate(
+        pr_number=2098,
+        head_sha="regenerated-head-sha0000000000000000000000000001",
+        source_sha="21bef43d138e5693b3cf47ea180b0751fa14f5f1",
+        check_run_id=1,
+        conclusion="success",
+        status="completed",
+        sync_core_reports_finding=False,
+        source_is_post_fix=True,
+        pr_state="OPEN",
+        skipped_shipment_paths_absent_from_diff=None,
+    )
+    assert gate.python_315_named_gate_passed is True
+    assert gate.head_regenerated is True
+    assert gate.post_merge_acceptance_met is False
+
+
+def test_sync_core_reports_finding_when_failure_and_log_unknown() -> None:
+    assert tp2098_named_gate._sync_core_reports_tp2098_finding(
+        "", conclusion="failure", log_known=False
+    )
 
 
 def test_pr_diff_paths_paginates_before_absence_check(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -97,7 +160,9 @@ def test_pr_diff_paths_paginates_before_absence_check(monkeypatch: pytest.Monkey
     assert len(paths) == 101
 
 
-def test_failure_with_unrelated_annotation_downloads_job_log(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failure_with_unrelated_annotation_downloads_job_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     red_log = (_FIXTURES / "python-315-red.joblog").read_text(encoding="utf-8")
     annotations = [
         {"path": "scripts/unrelated.py", "message": "unused import"},
@@ -170,7 +235,9 @@ def test_source_post_fix_ancestry_unknown_when_commit_missing_locally(
     )
 
 
-def test_clearance_main_reports_maint68_fetch_error(capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clearance_main_reports_maint68_fetch_error(
+    capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = tp2098_named_gate.Tp2098Python315Gate(
         pr_number=2098,
         head_sha=tp2098_named_gate.PRE_REGENERATION_HEAD_SHA,
@@ -200,7 +267,9 @@ def test_clearance_main_reports_maint68_fetch_error(capsys, monkeypatch: pytest.
     assert "optional Maint 68 state fetch failed" in err
 
 
-def test_clearance_main_pending_when_named_check_missing(capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clearance_main_pending_when_named_check_missing(
+    capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(
         clearance,
         "assess_live_clearance",

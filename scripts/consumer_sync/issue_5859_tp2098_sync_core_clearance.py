@@ -127,7 +127,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         maint68_error = payload.get("maint68_fetch_error")
         if maint68_error:
-            print(f"warning: optional Maint 68 state fetch failed: {maint68_error}", file=sys.stderr)
+            print(
+                f"warning: optional Maint 68 state fetch failed: {maint68_error}", file=sys.stderr
+            )
         hint = payload.get("maint68_resync_hint")
         if hint:
             print(hint, file=sys.stderr)

@@ -211,9 +211,7 @@ def fetch_tp2098_python_315_gate() -> Tp2098Python315Gate:
 
     diff_paths = _pr_diff_paths(owner, repo, TRIP_PLANNER_PR, token)
     skipped_absent = (
-        all(path not in diff_paths for path in SKIP_SYNC_PATHS)
-        if diff_paths is not None
-        else None
+        all(path not in diff_paths for path in SKIP_SYNC_PATHS) if diff_paths is not None else None
     )
 
     return Tp2098Python315Gate(
