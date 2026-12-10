@@ -257,9 +257,15 @@ def _gh_token_for_cli() -> str | None:
     return None
 
 
+def _explicit_gh_cli_token() -> str | None:
+    """Token for optional ``gh run view`` probes; exclude ``GITHUB_TOKEN`` (always set in Actions)."""
+    value = os.environ.get("GH_TOKEN", "").strip()
+    return value or None
+
+
 def test_gate_run_48393411852_failed_logs_via_gh_when_token_available() -> None:
     """Fetch ``gh run view --log-failed`` when GH_TOKEN is available (keepalive runners often lack it)."""
-    token = _gh_token_for_cli()
+    token = _explicit_gh_cli_token()
     if not token:
         pytest.skip("GH_TOKEN unset; Jobs API + pinned log excerpts cover run 48393411852")
     if shutil.which("gh") is None:
@@ -277,7 +283,15 @@ def test_gate_run_48393411852_failed_logs_via_gh_when_token_available() -> None:
     assert result.returncode == 0, combined.strip() or "gh run view --log-failed failed"
     assert GATE_HEAD_SHA[:7] in combined or "W292" in combined
     assert _ruff_w292_on_init(combined) or "issue_acceptance/__init__.py" in combined
-    assert "autofix_env" not in combined.lower() or "must be pinned in" not in combined
+    # Full failed-job logs include Install dependencies script text (cyan echoes), not runtime pin exits.
+    for line in combined.splitlines():
+        if "##[error]" not in line:
+            continue
+        for marker in _AUTOFIX_ENV_RUNTIME_ERROR_MARKERS:
+            assert marker not in line, (
+                "autofix pin guard must not appear on ##[error] lines in failed logs: "
+                f"{line[:200]}"
+            )
 
 
 def test_init_py_ends_with_trailing_newline() -> None:
