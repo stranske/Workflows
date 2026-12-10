@@ -8,6 +8,7 @@
     {"input": "Summit & Arc Advisors", "key": "summit_and_arc_advisors"},
     {"input": "Summit and Arc Advisors", "key": "summit_and_arc_advisors"},
     {"input": "Ｓｕｍｍｉｔ Arc Advisors LLC", "key": "summit_arc_advisors"},
-    {"input": "Company LLC", "key": "company"}
+    {"input": "Company LLC", "key": "company"},
+    {"input": "Series 1.2 Capital", "key": "series_1_2_capital"}
   ]
 }

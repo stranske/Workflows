@@ -33,7 +33,7 @@ _LEGAL_SUFFIXES = frozenset(
 )
 
 _NON_ALNUM_RUN = re.compile(r"[^a-z0-9]+")
-_DOT_BETWEEN_LETTERS = re.compile(r"(?<=[a-z0-9])\.(?=[a-z0-9])")
+_DOT_BETWEEN_LETTERS = re.compile(r"(?<=[a-z])\.(?=[a-z])")
 
 
 def normalize_name(text: str) -> str:
