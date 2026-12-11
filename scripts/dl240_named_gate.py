@@ -49,7 +49,8 @@ EXPECTED_CHECK_DELIBERATE_BREAK_LINE_23 = "_SUBPROCESS_IMPORT_OS_ERRORS"
 # Pre-#5819 mixedCase aliases quoted by consumer ``python ci / lint-ruff`` on closed #240.
 PRE_FIX_MIXEDCASE_LITERAL_RE = re.compile(
     r"_subpsubpImpoOSEr_ERRORS|_binaUnicUnicValu_ERRORS|_jsonVali_ERRORS|_subpsubp_ERRORS|"
-    r"_binaUnicValujson_ERRORS|_binaValu_ERRORS|_confOSErUnic_ERRORS|_InvaInvaValu_ERRORS"
+    r"_binaUnicValujson_ERRORS|_binaValu_ERRORS|_confOSErUnic_ERRORS|_InvaInvaValu_ERRORS|"
+    r"_jsonValu_ERRORS"
 )
 DOC_LINEAGE_SHIPMENT_NAMING_PATHS: tuple[str, ...] = (
     CHECK_DELIBERATE_BREAK_PATH,
@@ -133,13 +134,23 @@ def source_is_post_fix(source_sha: str | None, *, repo_root: Path | None = None)
     if source_sha == STALE_DL240_SOURCE_SHA:
         return False
     root = repo_root or Path(__file__).resolve().parents[1]
-    check = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", ISSUE_5814_FIX_SOURCE_SHA, source_sha],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        check = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ISSUE_5814_FIX_SOURCE_SHA, source_sha],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"git merge-base timed out after {exc.timeout}s for {source_sha}"
+        ) from exc
+    if check.returncode not in (0, 1):
+        detail = check.stderr.strip()
+        raise RuntimeError(
+            f"git merge-base failed for {source_sha} (exit {check.returncode}): {detail}"
+        )
     return check.returncode == 0
 
 
@@ -261,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         gate = fetch_dl240_lint_ruff_gate()
     except (urllib.error.URLError, OSError, RuntimeError) as exc:
-        print(f"dl240-named-gate: GitHub API error: {exc}", file=sys.stderr)
+        print(f"dl240-named-gate: lookup error: {exc}", file=sys.stderr)
         return 2
 
     payload = {

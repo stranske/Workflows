@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import base64
 import json
+import subprocess
 import urllib.error
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from scripts import api_client, dl240_named_gate, dr196_named_gate
 from scripts import sync_core_consumer_ruff_finding as dl240_classifier
+from scripts.consumer_sync import issue_5837_dl240_sync_core_clearance as clearance
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "issue_5837"
 _RED_ANNOTATIONS = _FIXTURES / "lint-ruff-annotations-red.json"
@@ -41,6 +45,51 @@ def test_source_is_post_fix_for_ee72a0d9_and_stale_parent() -> None:
     assert not dl240_named_gate.source_is_post_fix(dl240_named_gate.STALE_DL240_SOURCE_SHA)
 
 
+@pytest.mark.parametrize(
+    "returncode", [0, 1, 128], ids=["ancestor", "non-ancestor", "lookup-error"]
+)
+def test_source_is_post_fix_git_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int
+) -> None:
+    source_sha = "21bef43d138e5693b3cf47ea180b0751fa14f5f1"
+
+    def merge_base(
+        command: list[str], *, cwd: Path, capture_output: bool, text: bool, timeout: int
+    ) -> subprocess.CompletedProcess[str]:
+        assert command == [
+            "git",
+            "merge-base",
+            "--is-ancestor",
+            dl240_named_gate.ISSUE_5814_FIX_SOURCE_SHA,
+            source_sha,
+        ]
+        assert cwd == tmp_path
+        assert capture_output and text and timeout == 30
+        return subprocess.CompletedProcess(command, returncode, "", "fatal: bad object")
+
+    monkeypatch.setattr(subprocess, "run", merge_base)
+    if returncode == 128:
+        with pytest.raises(RuntimeError, match="bad object"):
+            dl240_named_gate.source_is_post_fix(source_sha, repo_root=tmp_path)
+    else:
+        assert dl240_named_gate.source_is_post_fix(source_sha, repo_root=tmp_path) == (
+            returncode == 0
+        )
+
+
+def test_github_token_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", " primary ")
+    monkeypatch.setenv("GH_TOKEN", "secondary")
+    monkeypatch.setenv("WORKFLOWS_TOKEN", "fallback")
+    assert dl240_named_gate._github_token() == "primary"
+    monkeypatch.setenv("GITHUB_TOKEN", " ")
+    assert dl240_named_gate._github_token() == "secondary"
+    monkeypatch.delenv("GH_TOKEN")
+    assert dl240_named_gate._github_token() == "fallback"
+    monkeypatch.delenv("WORKFLOWS_TOKEN")
+    assert dl240_named_gate._github_token() is None
+
+
 def test_check_deliberate_break_line_23_matches_workflows_source() -> None:
     source = Path(__file__).resolve().parents[2] / "scripts" / "check_deliberate_break.py"
     assert dl240_named_gate.check_deliberate_break_line_23(source.read_text(encoding="utf-8"))
@@ -56,8 +105,9 @@ def test_scan_pre_fix_mixedcase_literals_detects_stale_alias() -> None:
     assert not fixed
 
 
-def test_post_resync_gate_clears_sync_core_classification() -> None:
-    gate = dl240_named_gate.Dl240LintRuffGate(
+@pytest.fixture
+def green_gate() -> dl240_named_gate.Dl240LintRuffGate:
+    return dl240_named_gate.Dl240LintRuffGate(
         pr_number=dl240_named_gate.DOC_LINEAGE_SYNC_PR,
         head_sha=dl240_named_gate.POST_PROMOTION_HEAD_SHA,
         source_sha=dl240_named_gate.ISSUE_5814_FIX_SOURCE_SHA,
@@ -69,9 +119,86 @@ def test_post_resync_gate_clears_sync_core_classification() -> None:
         pr_state="merged",
         check_deliberate_break_line_23_ok=True,
     )
-    assert gate.head_regenerated
-    assert gate.post_promotion_acceptance_met
-    assert not dl240_named_gate.sync_core_should_report_dl240_finding(gate)
+
+
+def test_post_resync_gate_clears_sync_core_classification(
+    green_gate: dl240_named_gate.Dl240LintRuffGate,
+) -> None:
+    assert green_gate.head_regenerated
+    assert green_gate.post_promotion_acceptance_met
+    assert not dl240_named_gate.sync_core_should_report_dl240_finding(green_gate)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("check_deliberate_break_line_23_ok", False),
+        ("shipment_pre_fix_literal_hits", ("_subpsubpImpoOSEr_ERRORS",)),
+        ("head_sha", dl240_named_gate.CLOSED_240_FINAL_HEAD_SHA),
+        ("conclusion", "failure"),
+        ("status", "in_progress"),
+        ("sync_core_reports_finding", True),
+    ],
+)
+def test_post_promotion_rejects_each_blocker(
+    green_gate: dl240_named_gate.Dl240LintRuffGate, field: str, value: object
+) -> None:
+    assert green_gate.post_promotion_acceptance_met
+    assert not replace(green_gate, **{field: value}).post_promotion_acceptance_met
+
+
+def test_shipment_rejects_only_json_value_legacy_alias(
+    monkeypatch: pytest.MonkeyPatch, green_gate: dl240_named_gate.Dl240LintRuffGate
+) -> None:
+    sources = {
+        dl240_named_gate.CHECK_DELIBERATE_BREAK_PATH: (
+            "\n" * 22 + f"{dl240_named_gate.EXPECTED_CHECK_DELIBERATE_BREAK_LINE_23} = ()\n"
+        ),
+        "tools/llm_provider.py": "_jsonValu_ERRORS = (ValueError,)\n",
+    }
+    monkeypatch.setattr(
+        dl240_named_gate,
+        "fetch_repository_text_at_ref",
+        lambda repo, path, ref, token: sources.get(path, ""),
+    )
+    line_23_ok, hits = dl240_named_gate.verify_shipment_sources_at_ref(
+        green_gate.head_sha, token=""
+    )
+    gate = replace(green_gate, check_deliberate_break_line_23_ok=line_23_ok)
+    assert gate.shipment_sources_accepted
+    assert line_23_ok
+    assert not replace(gate, shipment_pre_fix_literal_hits=hits).shipment_sources_accepted
+    assert hits == ("_jsonValu_ERRORS",)
+
+
+@pytest.mark.parametrize("main", [dl240_named_gate.main, clearance.main], ids=["gate", "clearance"])
+def test_cli_handles_git_merge_base_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    main: Callable[[list[str]], int],
+) -> None:
+    monkeypatch.setattr(
+        api_client,
+        "fetch_pull_request",
+        lambda repo, pr, token: {
+            "head": {"sha": dl240_named_gate.POST_PROMOTION_HEAD_SHA},
+            "body": "**Source SHA:** `21bef43d138e5693b3cf47ea180b0751fa14f5f1`",
+        },
+    )
+    monkeypatch.setattr(api_client, "fetch_commit_check_runs", lambda *args: {"check_runs": []})
+    monkeypatch.setattr(
+        dl240_named_gate, "verify_shipment_sources_at_ref", lambda ref, token=None: (True, ())
+    )
+
+    def timeout(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(command, 30)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert main(["--json"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "git merge-base timed out" in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_stale_sync_pr_keeps_sync_core_finding() -> None:
@@ -273,7 +400,7 @@ def test_main_cli_outputs_cleared_pending_and_api_error(
 
     monkeypatch.setattr(dl240_named_gate, "fetch_dl240_lint_ruff_gate", _boom)
     assert dl240_named_gate.main([]) == 2
-    assert "GitHub API error" in capsys.readouterr().err
+    assert "lookup error:" in capsys.readouterr().err
 
 
 @pytest.mark.slow

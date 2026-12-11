@@ -2,6 +2,8 @@
   "issue": "stranske/Workflows#5837",
   "parent_issue": "stranske/Workflows#5814",
   "collected_at": "2026-12-10T11:35:00Z",
+  "original_pr_checked_on": "2026-12-11",
+  "live_acceptance_met": false,
   "keepalive_round": {
     "round": 4,
     "verified_at": "2026-12-10T11:35:00Z",
@@ -24,14 +26,16 @@
   },
   "doc_lineage_delivery": {
     "original_sync_pr": 240,
+    "original_pr_state": "CLOSED",
     "original_final_head": "63f3c9b8a1bba420c329d5257f63cbd996817c82",
     "post_promotion_sync_pr": 251,
     "post_promotion_head": "893e5512b95a321c0c1a6fde283047453f910469",
     "merged_at": "2026-12-10T05:41:52Z",
-    "note": "Closed Doc-Lineage#240 never received a post-#5819 head; Maint 68 promotion delivered a regenerated sync PR #251."
+    "note": "Doc-Lineage#240 closed without merging and never received a post-#5819 head. The #251 run is the source of the committed green fixture."
   },
   "lint_ruff_named_gate": {
     "check_name": "python ci / lint-ruff",
+    "fixture_source_pr": 251,
     "green_run_id": 48479221246,
     "green_job_id": 148924239640,
     "conclusion": "success",
@@ -39,37 +43,28 @@
   },
   "acceptance_criteria": {
     "pr_checks_240_literal": {
-      "verdict": "SUPERSEDED",
+      "verdict": "NOT_SATISFIED",
       "command": "gh pr checks 240 --repo stranske/Doc-Lineage",
-      "observed": "python ci skipping on sealed-head failure; use post-promotion head on #251 instead",
-      "successor_command": "gh pr checks 251 --repo stranske/Doc-Lineage",
-      "successor_lint_ruff": "pass"
+      "observed": "Gate failed because its sealed head did not match the PR head. No passing named check was observed for the final head.",
+      "gate_run": "https://github.com/stranske/Doc-Lineage/actions/runs/48289438566"
     },
     "rg_mixedcase_on_post_sync_head": {
-      "verdict": "MET",
-      "ref": "893e5512b95a321c0c1a6fde283047453f910469",
+      "verdict": "NOT_SATISFIED",
+      "ref": "63f3c9b8a1bba420c329d5257f63cbd996817c82",
       "command": "rg '_subpsubpImpoOSEr_ERRORS|_binaUnicUnicValu_ERRORS|_jsonVali_ERRORS|_subpsubp_ERRORS|_binaUnicValujson_ERRORS|_binaValu_ERRORS|_confOSErUnic_ERRORS|_InvaInvaValu_ERRORS' scripts tools",
-      "matches_in_shipment_sources": 0,
-      "matches_in_classifier_literals_only": true
+      "observed_match": "scripts/check_deliberate_break.py:23:_subpsubpImpoOSEr_ERRORS = ("
     },
     "check_deliberate_break_line_23": {
-      "verdict": "MET",
-      "ref": "893e5512b95a321c0c1a6fde283047453f910469",
-      "line_23": "_SUBPROCESS_IMPORT_OS_ERRORS"
+      "verdict": "NOT_SATISFIED",
+      "ref": "63f3c9b8a1bba420c329d5257f63cbd996817c82",
+      "line_23": "_subpsubpImpoOSEr_ERRORS = ("
     },
     "sync_core_classification": {
-      "verdict": "MET_BY_LIVE_CLASSIFIER",
+      "verdict": "NOT_SATISFIED",
       "last_red_handoff": "https://github.com/stranske/Workflows/issues/5814#issuecomment-7542262924",
       "live_clearance_module": "scripts.consumer_sync.issue_5837_dl240_sync_core_clearance",
       "red_job_pinned": "148071804902",
-      "classification_excerpt": {
-        "command": "python3.13 -m scripts.consumer_sync.issue_5837_dl240_sync_core_clearance --json",
-        "live_acceptance_met": true,
-        "sync_core_classifies_without_finding": true,
-        "sync_core_reports_finding": false,
-        "post_promotion_acceptance_met": true,
-        "note": "No new sync-core handoff comment after promote; live classifier on post-promotion head supersedes stale #5814 red round."
-      }
+      "observed": "No clearance evidence for Doc-Lineage#240 at its final head."
     }
   },
   "named_gate_modules": [
