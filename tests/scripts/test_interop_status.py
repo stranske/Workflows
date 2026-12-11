@@ -528,6 +528,10 @@ def test_unattended_run_behind_newer_manual_runs_is_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     scheduled = _recipe_run(5, "schedule")
+    manual_dispatch = {
+        **_recipe_run(9, "workflow_dispatch"),
+        "created_at": "2026-12-11T12:00:00Z",
+    }
     seen_runs_requests: list[str] = []
     args = _join_only_args(tmp_path, [])
     Path(args[1]).write_text(
@@ -547,13 +551,20 @@ def test_unattended_run_behind_newer_manual_runs_is_found(
             200,
             json.dumps({"jobs": [{"name": "recipe fee-path", "conclusion": "success"}]}),
         ),
+        _recipe_runs_path("workflow_dispatch"): (
+            200,
+            json.dumps({"workflow_runs": [manual_dispatch]}),
+        ),
     }
 
     def fake_github_response(method: str, path: str, **kwargs: Any) -> tuple[int, str]:
         assert method == "GET"
         if path.startswith(RECIPE_RUNS_BASE):
+            if not path.startswith(f"{RECIPE_RUNS_BASE}&event="):
+                raise AssertionError(f"runs request missing event filter: {path}")
             seen_runs_requests.append(path)
-            assert "event=" in path
+            if path == _recipe_runs_path("workflow_dispatch"):
+                raise AssertionError("workflow_dispatch runs must not be queried")
             if path == _recipe_runs_path("schedule"):
                 return 200, json.dumps({"workflow_runs": [scheduled]})
             if path == _recipe_runs_path("push"):
@@ -569,8 +580,10 @@ def test_unattended_run_behind_newer_manual_runs_is_found(
     assert capsys.readouterr().out.splitlines()[1] == (
         "recipes passing: 1 / 1; last unattended run 2026-12-10 schedule success"
     )
-    assert seen_runs_requests
-    assert all("event=" in path for path in seen_runs_requests)
+    assert seen_runs_requests == [
+        _recipe_runs_path("schedule"),
+        _recipe_runs_path("push"),
+    ]
 
 
 def test_recipe_job_on_a_later_jobs_page_is_counted(
