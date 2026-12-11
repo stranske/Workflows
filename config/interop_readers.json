@@ -5,5 +5,13 @@
     "stranske/Deliverable-Render",
     "stranske/Pension-Data",
     "stranske/Trend_Model_Project"
-  ]
+  ],
+  "recipes": {
+    "repo": "stranske/Workflows",
+    "dir": "recipes",
+    "workflow": "maint-95-interop-recipes.yml",
+    "job_prefix": "recipe ",
+    "unattended_events": ["schedule", "push"],
+    "branch": "main"
+  }
 }

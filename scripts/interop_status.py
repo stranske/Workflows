@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report interop joins, producer levels and standards stages."""
+"""Report interop joins, recipes, producer levels and standards stages."""
 
 from __future__ import annotations
 
@@ -252,12 +252,28 @@ def _test_file_path(test_ref: str) -> str:
     return test_ref
 
 
-def _load_readers_config(path: Path) -> list[str]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    readers = payload.get("readers")
+def _load_readers_config(path: Path) -> tuple[list[str], dict[str, Any] | None]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"invalid readers config: {path}: {exc}") from exc
+    readers = payload.get("readers") if isinstance(payload, dict) else None
     if not isinstance(readers, list) or not all(isinstance(r, str) for r in readers):
         raise SystemExit(f"invalid readers config: {path}")
-    return readers
+    if "recipes" not in payload:
+        return readers, None
+    recipes = payload["recipes"]
+    if (
+        not isinstance(recipes, dict)
+        or not all(
+            isinstance(recipes.get(key), str)
+            for key in ("repo", "dir", "workflow", "job_prefix", "branch")
+        )
+        or not isinstance(recipes.get("unattended_events"), list)
+        or not all(isinstance(event, str) for event in recipes["unattended_events"])
+    ):
+        raise SystemExit(f"invalid readers config: {path}: invalid recipes settings")
+    return readers, recipes
 
 
 def _load_program_config(path: Path) -> dict[str, Any]:
@@ -445,6 +461,118 @@ def assess_readers(readers: list[str]) -> dict[str, Any]:
     }
 
 
+def _read_recipe_json(
+    repo: str,
+    path: str,
+    *,
+    raw: bool = False,
+    if_missing: list[Any] | dict[str, Any] | None = None,
+) -> Any:
+    try:
+        if raw:
+            status, body = _github_response("GET", path, accept="application/vnd.github.raw")
+        else:
+            status, body = _github_response("GET", path)
+    except RuntimeError as exc:
+        raise ReaderUnreadable(repo, f"reading {path} failed: {exc}") from exc
+    if status == 404 and if_missing is not None:
+        return if_missing
+    if status != 200:
+        raise ReaderUnreadable(repo, f"HTTP {status} reading {path}")
+
+    def reject_non_json_number(value: str) -> None:
+        raise ValueError(f"invalid numeric literal {value}")
+
+    try:
+        return json.loads(body, parse_constant=reject_non_json_number)
+    except ValueError as exc:
+        raise ReaderUnreadable(repo, f"{path} is not valid JSON: {exc}") from exc
+
+
+def assess_recipes(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Count recipe stages and match recipe jobs from the latest unattended run."""
+    repo = cfg["repo"]
+    base = f"/repos/{quote(repo, safe='/')}"
+    directory = f"{base}/contents/{quote(cfg['dir'], safe='/')}"
+    entries = _read_recipe_json(repo, directory, if_missing=[])
+    if not isinstance(entries, list):
+        raise ReaderUnreadable(repo, f"{directory} response is not a list")
+
+    recipes = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not all(
+            isinstance(entry.get(key), str) for key in ("name", "type")
+        ):
+            raise ReaderUnreadable(repo, f"{directory} entry missing a name or type")
+        name = entry["name"]
+        if entry["type"] != "file" or not name.endswith(".json"):
+            continue
+        path = f"{directory}/{quote(name, safe='')}"
+        recipe = _read_recipe_json(repo, path, raw=True)
+        stage = recipe.get("stage") if isinstance(recipe, dict) else None
+        if not isinstance(stage, str):
+            raise ReaderUnreadable(repo, f"{path} missing a stage string")
+        recipes.append({"id": name.removesuffix(".json"), "stage": stage, "conclusion": None})
+
+    workflow = quote(cfg["workflow"], safe="")
+    branch = quote(cfg["branch"], safe="")
+    runs_path = (
+        f"{base}/actions/workflows/{workflow}/runs?branch={branch}&status=completed&per_page=30"
+    )
+    payload = _read_recipe_json(repo, runs_path, if_missing={"workflow_runs": []})
+    runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
+    if not isinstance(runs, list):
+        raise ReaderUnreadable(repo, f"{runs_path} response missing a workflow_runs list")
+
+    run = None
+    for candidate in runs:
+        if not isinstance(candidate, dict) or not isinstance(candidate.get("event"), str):
+            raise ReaderUnreadable(repo, f"{runs_path} run missing an event")
+        if candidate["event"] in cfg["unattended_events"]:
+            text_fields = ("event", "created_at", "conclusion", "html_url")
+            if type(candidate.get("id")) is not int or not all(
+                isinstance(candidate.get(field), str) for field in text_fields
+            ):
+                raise ReaderUnreadable(repo, f"{runs_path} run missing required metadata")
+            run = {field: candidate[field] for field in ("id", *text_fields)}
+            break
+
+    conclusions = {}
+    if run is not None:
+        jobs_path = f"{base}/actions/runs/{run['id']}/jobs?per_page=100"
+        payload = _read_recipe_json(repo, jobs_path)
+        jobs = payload.get("jobs") if isinstance(payload, dict) else None
+        if not isinstance(jobs, list):
+            raise ReaderUnreadable(repo, f"{jobs_path} response missing a jobs list")
+        for job in jobs:
+            if (
+                not isinstance(job, dict)
+                or not isinstance(job.get("name"), str)
+                or "conclusion" not in job
+                or (job["conclusion"] is not None and not isinstance(job["conclusion"], str))
+            ):
+                raise ReaderUnreadable(repo, f"{jobs_path} job missing a name or conclusion")
+            if job["name"].startswith(cfg["job_prefix"]):
+                conclusions[job["name"]] = job["conclusion"]
+
+    totals = {stage: {"declared": 0, "passing": 0} for stage in COUNTED_STAGES}
+    for recipe in recipes:
+        conclusion = conclusions.get(f"{cfg['job_prefix']}{recipe['id']}")
+        recipe["conclusion"] = conclusion
+        if recipe["stage"] in totals:
+            counts = totals[recipe["stage"]]
+            counts["declared"] += 1
+            if conclusion == "success":
+                counts["passing"] += 1
+
+    return {
+        **totals[STAGE_REAL_DOCUMENTS],
+        "fixtures": totals[STAGE_FIXTURES],
+        "run": run,
+        "recipes": recipes,
+    }
+
+
 def format_text(report: dict[str, Any]) -> str:
     rd = report["real_documents"]
     fx = report["fixtures"]
@@ -457,6 +585,21 @@ def format_text(report: dict[str, Any]) -> str:
         repos = ", ".join(item["repo"] for item in unreadable)
         first += f"; unreadable {len(unreadable)} ({repos})"
 
+    recipes = report["recipes"]
+    if recipes is None:
+        recipes_line = "recipes: not configured"
+    elif "unreadable" in recipes:
+        recipes_line = f"recipes: UNREADABLE: {recipes['unreadable']}"
+    else:
+        recipes_line = f"recipes passing: {recipes['passing']} / {recipes['declared']}"
+        run = recipes["run"]
+        if run is None:
+            recipes_line += "; no unattended run yet"
+        else:
+            recipes_line += (
+                f"; last unattended run {run['created_at'][:10]} {run['event']} {run['conclusion']}"
+            )
+
     stage = report["stage"]
     stages = [str(number) for number in stage["in_force"]]
     stage_list = stages[0] if len(stages) == 1 else f"{', '.join(stages[:-1])} and {stages[-1]}"
@@ -464,6 +607,7 @@ def format_text(report: dict[str, Any]) -> str:
     levels = producers["by_level"]
     lines = [
         first,
+        recipes_line,
         f"standards stages in force: {stage_list}; stage 2: {stage['reason']}",
         f"producers graded {producers['graded']} of {producers['total']}; "
         f"at Level 2: {levels['2']}; at Level 1: {levels['1']}; "
@@ -495,7 +639,7 @@ def format_text(report: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Interop joins, producer levels and standards stages."
+        description="Interop joins, recipes, producer levels and standards stages."
     )
     parser.add_argument(
         "--readers-config",
@@ -514,9 +658,16 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--json", action="store_true", help="Print JSON report.")
     args = parser.parse_args(argv)
 
-    readers = _load_readers_config(args.readers_config)
+    readers, recipes = _load_readers_config(args.readers_config)
     program = _load_program_config(args.program_config)
     report = assess_readers(readers)
+    report["recipes"] = None
+    if recipes is not None:
+        try:
+            report["recipes"] = assess_recipes(recipes)
+        except ReaderUnreadable as exc:
+            report["recipes"] = {"unreadable": exc.reason}
+            report["unreadable"].append({"repo": exc.repo, "reason": exc.reason})
     report["producers"] = assess_producers(program["producers"])
     report["stage"] = assess_stage(report, program)
     for row in report["producers"]["rows"]:
