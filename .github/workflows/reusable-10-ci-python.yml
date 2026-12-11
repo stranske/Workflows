@@ -723,6 +723,9 @@ jobs:
 
           # Always install dev tools - lock files only contain runtime deps, not dev tools
           if [ "$format_enabled" = "true" ]; then
+            require_exact_pin "black" "$black_spec"
+            require_exact_pin "docformatter" "$docformatter_spec"
+            require_exact_pin "isort" "$isort_spec"
             add_tool "$black_spec" "black"
             add_tool "$docformatter_spec" "docformatter"
             add_tool "$isort_spec" "isort"
@@ -733,12 +736,14 @@ jobs:
           fi
 
           if [ "$lint_enabled" = "true" ]; then
+            require_exact_pin "ruff" "$ruff_spec"
             add_tool "$ruff_spec" "ruff"
           else
             skip_tool "ruff (lint disabled)"
           fi
 
           if [ "$mypy_enabled" = "true" ]; then
+            require_exact_pin "mypy" "$mypy_spec"
             add_tool "$mypy_spec" "mypy"
           else
             skip_tool "mypy (typecheck disabled)"
@@ -1127,6 +1132,9 @@ jobs:
 
           # Always install dev tools - lock files only contain runtime deps, not dev tools
           if [ "$format_enabled" = "true" ]; then
+            require_exact_pin "black" "$black_spec"
+            require_exact_pin "docformatter" "$docformatter_spec"
+            require_exact_pin "isort" "$isort_spec"
             add_tool "$black_spec" "black"
             add_tool "$docformatter_spec" "docformatter"
             add_tool "$isort_spec" "isort"
@@ -1137,12 +1145,14 @@ jobs:
           fi
 
           if [ "$lint_enabled" = "true" ]; then
+            require_exact_pin "ruff" "$ruff_spec"
             add_tool "$ruff_spec" "ruff"
           else
             skip_tool "ruff (lint disabled)"
           fi
 
           if [ "$mypy_enabled" = "true" ]; then
+            require_exact_pin "mypy" "$mypy_spec"
             add_tool "$mypy_spec" "mypy"
           else
             skip_tool "mypy (typecheck disabled)"
@@ -1522,6 +1532,9 @@ jobs:
 
           # Always install dev tools - lock files only contain runtime deps, not dev tools
           if [ "$format_enabled" = "true" ]; then
+            require_exact_pin "black" "$black_spec"
+            require_exact_pin "docformatter" "$docformatter_spec"
+            require_exact_pin "isort" "$isort_spec"
             add_tool "$black_spec" "black"
             add_tool "$docformatter_spec" "docformatter"
             add_tool "$isort_spec" "isort"
@@ -1532,12 +1545,14 @@ jobs:
           fi
 
           if [ "$lint_enabled" = "true" ]; then
+            require_exact_pin "ruff" "$ruff_spec"
             add_tool "$ruff_spec" "ruff"
           else
             skip_tool "ruff (lint disabled)"
           fi
 
           if [ "$mypy_enabled" = "true" ]; then
+            require_exact_pin "mypy" "$mypy_spec"
             add_tool "$mypy_spec" "mypy"
           else
             skip_tool "mypy (typecheck disabled)"
@@ -1958,6 +1973,9 @@ jobs:
 
           # Always install dev tools - lock files only contain runtime deps, not dev tools
           if [ "$format_enabled" = "true" ]; then
+            require_exact_pin "black" "$black_spec"
+            require_exact_pin "docformatter" "$docformatter_spec"
+            require_exact_pin "isort" "$isort_spec"
             add_tool "$black_spec" "black"
             add_tool "$docformatter_spec" "docformatter"
             add_tool "$isort_spec" "isort"
@@ -1968,12 +1986,14 @@ jobs:
           fi
 
           if [ "$mypy_enabled" = "true" ]; then
+            require_exact_pin "mypy" "$mypy_spec"
             add_tool "$mypy_spec" "mypy"
           else
             skip_tool "mypy (typecheck disabled)"
           fi
 
           if [ "$lint_enabled" = "true" ]; then
+            require_exact_pin "ruff" "$ruff_spec"
             add_tool "$ruff_spec" "ruff"
           else
             skip_tool "ruff (lint disabled)"
