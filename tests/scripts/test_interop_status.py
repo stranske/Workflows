@@ -485,9 +485,7 @@ def _stub_recipes_api(
             if not path.startswith(RECIPE_RUNS_BASE + "&event="):
                 raise AssertionError(f"runs request missing event filter: {path}")
             event = parsed.removeprefix("event=").split("&", 1)[0]
-            return responses.get(
-                _recipe_runs_path(event), (200, json.dumps({"workflow_runs": []}))
-            )
+            return responses.get(_recipe_runs_path(event), (200, json.dumps({"workflow_runs": []})))
         return responses[path]
 
     monkeypatch.setattr(is_, "_github_response", fake_github_response)
@@ -812,9 +810,7 @@ def test_production_config_declares_the_recipes_measure() -> None:
     ],
     ids=["missing", "malformed-json"],
 )
-def test_readers_config_missing_or_malformed_file_is_invalid(
-    tmp_path: Path, prepare: Any
-) -> None:
+def test_readers_config_missing_or_malformed_file_is_invalid(tmp_path: Path, prepare: Any) -> None:
     path = prepare(tmp_path)
     with pytest.raises(SystemExit) as exc_info:
         is_._load_readers_config(path)
