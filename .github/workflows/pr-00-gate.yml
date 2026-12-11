@@ -61,7 +61,10 @@ jobs:
               pr = dispatchedPr ? data : { ...pr, title: data.title, body: data.body, labels: data.labels,
                 state: data.state };
             }
-            core.setOutput('pull_request', JSON.stringify(pr));
+            // Gate helpers use the PR data directly, without the API link relations.
+            const snapshot = pr ? { ...pr } : null;
+            if (snapshot) delete snapshot._links;
+            core.setOutput('pull_request', JSON.stringify(snapshot));
 
   detect:
     needs: resolve-pr
@@ -741,13 +744,19 @@ jobs:
           --baseline tests/fixtures/pr-00-gate-known-green-host-detect.yml
       - name: Check deliberate-break acceptance criterion
         id: deliberate_break
-        run: >-
-          python scripts/check_deliberate_break.py
-          --base "refs/remotes/upstream/${GATE_BASE_REF}"
-          --head HEAD
+        run: |
+          set -euo pipefail
+          python - <<'PYTHON' | python scripts/check_deliberate_break.py \
+            --base "refs/remotes/upstream/${GATE_BASE_REF}" \
+            --head HEAD --pr-body-file /dev/stdin
+          import json
+          import os
+          import sys
+          body = json.loads(os.environ["GATE_PR_JSON"]).get("body") or ""
+          sys.stdout.buffer.write(body.encode("utf-8"))
+          PYTHON
         env:
           GATE_BASE_REF: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).base.ref }}
-          PR_BODY: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).body || '' }}
       - name: Verify open sync-manifest issue citations
         if: ${{ hashFiles('tests/scripts/test_sync_manifest_docs.py') != '' }}
         env:

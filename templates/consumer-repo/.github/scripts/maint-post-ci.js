@@ -764,12 +764,12 @@ async function updateFailureTracker({ github: rawGithub, context, core, jobs: su
   if (STACK_TOKENS_ENABLED) {
     const zlib = require('zlib');
     const STACK_TOKEN_RAW = /^true$/i.test(process.env.STACK_TOKEN_RAW || 'false');
+    const timestampPrefix = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s*/;
     function normalizeToken(raw, maxLen) {
       if (STACK_TOKEN_RAW) return (raw || 'no-stack').slice(0, maxLen);
       if (!raw) return 'no-stack';
       let t = raw;
-      const ISO_TIMESTAMP_START_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s*/;
-      t = t.replace(ISO_TIMESTAMP_START_REGEX, '');
+      t = t.replace(timestampPrefix, '');
       t = t.replace(/\s+\[[0-9]{1,3}%\]\s*/g, ' ');
       t = t.replace(/\s+/g, ' ').trim();
       const m = t.match(/^[^:]+: [^:]+/);
@@ -786,6 +786,8 @@ async function updateFailureTracker({ github: rawGithub, context, core, jobs: su
           : buffer.toString('utf8');
         const lines = text.split(/\r?\n/);
         for (const line of lines) {
+          // The runner echoes PR metadata, which can itself quote an error or traceback.
+          if (line.replace(timestampPrefix, '').trimStart().startsWith('GATE_PR_JSON:')) continue;
           if (line.includes('Traceback') || line.includes('Error:')) {
             return normalizeToken(line, STACK_TOKEN_MAX_LEN);
           }
