@@ -573,6 +573,40 @@ def test_workflow_requires_exact_test_tool_pins() -> None:
     assert run_block.count('require_exact_pin "pytest-xdist" "$pytest_xdist_spec"') == 4
     assert run_block.count('require_exact_pin "pytest-cov" "$pytest_cov_spec"') == 4
     assert run_block.count('require_exact_pin "coverage" "$coverage_spec"') == 4
+    assert run_block.count('require_exact_pin "black" "$black_spec"') == 4
+    assert run_block.count('require_exact_pin "docformatter" "$docformatter_spec"') == 4
+    assert run_block.count('require_exact_pin "isort" "$isort_spec"') == 4
+    assert run_block.count('require_exact_pin "ruff" "$ruff_spec"') == 4
+    assert run_block.count('require_exact_pin "mypy" "$mypy_spec"') == 4
+
+
+def test_ci_install_refuses_unpinned_format_tools(tmp_path: Path) -> None:
+    steps = _load_workflow()["jobs"]["lint-format"]["steps"]
+    install = next(step["run"] for step in steps if step.get("name") == "Install dependencies")
+    start = install.index("require_exact_pin() {")
+    end = install.index("# Always honor tool pins", start)
+    pin_guard = install[start:end].rstrip()
+    pins = tmp_path / ".github/workflows"
+    pins.mkdir(parents=True)
+    (pins / "autofix-versions.env").write_text(
+        "RUFF_VERSION=0.17.1\nPYTEST_VERSION=9.2.0\nPYTEST_XDIST_VERSION=3.8.0\n",
+        encoding="utf-8",
+    )
+    (pins / "ci-python-versions.env").write_text("CI_PYTHON_VERSION=3.14\n", encoding="utf-8")
+    script = textwrap.dedent(f"""\
+        autofix_env="{tmp_path}/.github/workflows/autofix-versions.env"
+        {pin_guard}
+        black_spec="black"
+        require_exact_pin "black" "$black_spec"
+        """)
+    result = subprocess.run(
+        ["bash", "-eu", "-c", script],
+        env={**os.environ, "PATH": os.defpath, "GITHUB_WORKSPACE": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0, result.stdout
+    assert "black must be pinned" in result.stderr
 
 
 def test_working_directory_propagates_to_steps() -> None:
