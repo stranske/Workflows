@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import urllib.error
 from pathlib import Path
 
 import pytest
-from scripts import dl240_named_gate, dr196_named_gate
+from scripts import api_client, dl240_named_gate, dr196_named_gate
 from scripts import sync_core_consumer_ruff_finding as dl240_classifier
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "issue_5837"
@@ -97,6 +99,181 @@ def test_green_annotations_fixture_clears_sync_core_finding() -> None:
     annotations = json.loads(_GREEN_ANNOTATIONS.read_text(encoding="utf-8"))
     pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
     assert not dl240_classifier.reports_dr196_check_deliberate_break_n816(pseudo_log)
+
+
+def test_source_is_post_fix_rejects_empty_and_short_file_check() -> None:
+    assert not dl240_named_gate.source_is_post_fix(None)
+    assert not dl240_named_gate.source_is_post_fix("")
+    assert not dl240_named_gate.check_deliberate_break_line_23("only\ntwo\nlines\n")
+
+
+def test_fetch_repository_text_at_ref_decodes_and_validates_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    encoded = base64.b64encode(b"line1\nline2\n").decode("ascii")
+    monkeypatch.setattr(
+        api_client,
+        "request_json_once",
+        lambda method, path, token: {"content": encoded},
+    )
+    assert (
+        dl240_named_gate.fetch_repository_text_at_ref(
+            dl240_named_gate.DOC_LINEAGE,
+            dl240_named_gate.CHECK_DELIBERATE_BREAK_PATH,
+            dl240_named_gate.POST_PROMOTION_HEAD_SHA,
+            None,
+        )
+        == "line1\nline2\n"
+    )
+
+    monkeypatch.setattr(api_client, "request_json_once", lambda method, path, token: {})
+    with pytest.raises(RuntimeError, match="missing content"):
+        dl240_named_gate.fetch_repository_text_at_ref(
+            dl240_named_gate.DOC_LINEAGE,
+            dl240_named_gate.CHECK_DELIBERATE_BREAK_PATH,
+            dl240_named_gate.POST_PROMOTION_HEAD_SHA,
+            None,
+        )
+
+
+def test_verify_shipment_sources_at_ref_clean_and_mutated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clean_lines = "\n" * 22 + f"{dl240_named_gate.EXPECTED_CHECK_DELIBERATE_BREAK_LINE_23} = ()\n"
+    monkeypatch.setattr(
+        dl240_named_gate,
+        "fetch_repository_text_at_ref",
+        lambda repo, path, ref, token: (
+            clean_lines if path == dl240_named_gate.CHECK_DELIBERATE_BREAK_PATH else "ok = True\n"
+        ),
+    )
+    line_23_ok, hits = dl240_named_gate.verify_shipment_sources_at_ref(
+        dl240_named_gate.POST_PROMOTION_HEAD_SHA,
+        token="",
+    )
+    assert line_23_ok is True
+    assert hits == ()
+
+    mutated_lines = "\n" * 22 + "_subpsubpImpoOSEr_ERRORS = (OSError,)\n"
+    monkeypatch.setattr(
+        dl240_named_gate,
+        "fetch_repository_text_at_ref",
+        lambda repo, path, ref, token: (
+            mutated_lines
+            if path == dl240_named_gate.CHECK_DELIBERATE_BREAK_PATH
+            else "_jsonVali_ERRORS = (ValueError,)\n"
+        ),
+    )
+    line_23_ok, hits = dl240_named_gate.verify_shipment_sources_at_ref(
+        dl240_named_gate.POST_PROMOTION_HEAD_SHA,
+        token="",
+    )
+    assert line_23_ok is False
+    assert hits == ("_subpsubpImpoOSEr_ERRORS", "_jsonVali_ERRORS")
+
+
+def test_fetch_dl240_lint_ruff_gate_post_promotion_and_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        api_client,
+        "fetch_pull_request",
+        lambda repo, pr, token: {
+            "state": "closed",
+            "head": {"sha": dl240_named_gate.POST_PROMOTION_HEAD_SHA},
+            "body": f"**Source SHA:** `{dl240_named_gate.ISSUE_5814_FIX_SOURCE_SHA}`",
+        },
+    )
+    monkeypatch.setattr(
+        api_client,
+        "fetch_commit_check_runs",
+        lambda owner, repo, sha, token: {
+            "check_runs": [
+                {
+                    "id": int(dl240_named_gate.DL240_GREEN_LINT_RUFF_JOB_ID),
+                    "name": dl240_named_gate.LINT_RUFF_CHECK_NAME,
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        api_client,
+        "fetch_check_run_annotations",
+        lambda owner, repo, check_id, token: [],
+    )
+    monkeypatch.setattr(
+        dl240_named_gate,
+        "verify_shipment_sources_at_ref",
+        lambda ref, token=None: (True, ()),
+    )
+    gate = dl240_named_gate.fetch_dl240_lint_ruff_gate()
+    assert gate.post_promotion_acceptance_met
+    assert not gate.resync_metadata_pending
+
+    monkeypatch.setattr(
+        api_client,
+        "fetch_pull_request",
+        lambda repo, pr, token: {
+            "state": "closed",
+            "head": {"sha": dl240_named_gate.PRE_REGENERATION_HEAD_SHA},
+            "body": f"**Source SHA:** `{dl240_named_gate.STALE_DL240_SOURCE_SHA}`",
+        },
+    )
+    stale_gate = dl240_named_gate.fetch_dl240_lint_ruff_gate()
+    assert not stale_gate.head_regenerated
+    assert stale_gate.resync_metadata_pending
+    assert not stale_gate.post_promotion_acceptance_met
+
+
+def test_main_cli_outputs_cleared_pending_and_api_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cleared_gate = dl240_named_gate.Dl240LintRuffGate(
+        pr_number=dl240_named_gate.DOC_LINEAGE_SYNC_PR,
+        head_sha=dl240_named_gate.POST_PROMOTION_HEAD_SHA,
+        source_sha=dl240_named_gate.ISSUE_5814_FIX_SOURCE_SHA,
+        check_run_id=int(dl240_named_gate.DL240_GREEN_LINT_RUFF_JOB_ID),
+        conclusion="success",
+        status="completed",
+        sync_core_reports_finding=False,
+        source_is_post_fix=True,
+        pr_state="closed",
+        check_deliberate_break_line_23_ok=True,
+    )
+    monkeypatch.setattr(dl240_named_gate, "fetch_dl240_lint_ruff_gate", lambda: cleared_gate)
+    assert dl240_named_gate.main(["--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["post_promotion_acceptance_met"] is True
+    assert payload["maint68_resync_hint"] is None
+
+    assert dl240_named_gate.main([]) == 0
+    assert "cleared: Doc-Lineage#251" in capsys.readouterr().out
+
+    pending_gate = dl240_named_gate.Dl240LintRuffGate(
+        pr_number=dl240_named_gate.DOC_LINEAGE_ORIGINAL_PR,
+        head_sha=dl240_named_gate.PRE_REGENERATION_HEAD_SHA,
+        source_sha=dl240_named_gate.STALE_DL240_SOURCE_SHA,
+        check_run_id=int(dl240_named_gate.DL240_RED_LINT_RUFF_JOB_ID),
+        conclusion="failure",
+        status="completed",
+        sync_core_reports_finding=True,
+        source_is_post_fix=False,
+    )
+    monkeypatch.setattr(dl240_named_gate, "fetch_dl240_lint_ruff_gate", lambda: pending_gate)
+    assert dl240_named_gate.main([]) == 1
+    err = capsys.readouterr().err
+    assert "pending: Doc-Lineage lint-ruff" in err
+    assert dl240_named_gate.DOC_LINEAGE in err
+
+    def _boom() -> dl240_named_gate.Dl240LintRuffGate:
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(dl240_named_gate, "fetch_dl240_lint_ruff_gate", _boom)
+    assert dl240_named_gate.main([]) == 2
+    assert "GitHub API error" in capsys.readouterr().err
 
 
 @pytest.mark.slow

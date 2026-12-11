@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,66 @@ def test_sync_core_classifies_dl240_without_finding_when_named_gate_green() -> N
         check_deliberate_break_line_23_ok=True,
     )
     assert clearance.sync_core_classifies_dl240_without_finding(gate)
+
+
+def test_handoff_comment_still_cites_red_dl240_job_branches() -> None:
+    assert not clearance.handoff_comment_still_cites_red_dl240_job("plain comment on #240")
+    assert not clearance.handoff_comment_still_cites_red_dl240_job(
+        "<!-- sync-core/v1 handoff fp=abc -->\nAll clear on stranske/Doc-Lineage#240."
+    )
+    assert clearance.handoff_comment_still_cites_red_dl240_job(
+        "<!-- sync-core/v1 handoff fp=abc -->\n"
+        "Still failing on Doc-Lineage#240: scripts/check_deliberate_break.py:23:1 N816"
+    )
+
+
+def test_assess_live_clearance_and_cli_branches(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cleared_gate = dl240_named_gate.Dl240LintRuffGate(
+        pr_number=dl240_named_gate.DOC_LINEAGE_SYNC_PR,
+        head_sha=dl240_named_gate.POST_PROMOTION_HEAD_SHA,
+        source_sha=dl240_named_gate.ISSUE_5814_FIX_SOURCE_SHA,
+        check_run_id=int(dl240_named_gate.DL240_GREEN_LINT_RUFF_JOB_ID),
+        conclusion="success",
+        status="completed",
+        sync_core_reports_finding=False,
+        source_is_post_fix=True,
+        pr_state="closed",
+        check_deliberate_break_line_23_ok=True,
+    )
+    monkeypatch.setattr(dl240_named_gate, "fetch_dl240_lint_ruff_gate", lambda: cleared_gate)
+    assert clearance.main(["--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["live_acceptance_met"] is True
+    assert payload["maint68_resync_hint"] is None
+
+    assert clearance.main([]) == 0
+    assert "cleared: sync-core classifies Doc-Lineage" in capsys.readouterr().out
+
+    pending_gate = dl240_named_gate.Dl240LintRuffGate(
+        pr_number=dl240_named_gate.DOC_LINEAGE_ORIGINAL_PR,
+        head_sha=dl240_named_gate.PRE_REGENERATION_HEAD_SHA,
+        source_sha=dl240_named_gate.STALE_DL240_SOURCE_SHA,
+        check_run_id=int(dl240_named_gate.DL240_RED_LINT_RUFF_JOB_ID),
+        conclusion="failure",
+        status="completed",
+        sync_core_reports_finding=True,
+        source_is_post_fix=False,
+    )
+    monkeypatch.setattr(dl240_named_gate, "fetch_dl240_lint_ruff_gate", lambda: pending_gate)
+    assert clearance.main([]) == 1
+    err = capsys.readouterr().err
+    assert "pending: sync-core would still report" in err
+    assert dl240_named_gate.DOC_LINEAGE in err
+
+    def _boom() -> dl240_named_gate.Dl240LintRuffGate:
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(dl240_named_gate, "fetch_dl240_lint_ruff_gate", _boom)
+    assert clearance.main([]) == 2
+    assert "dl240-sync-core-clearance:" in capsys.readouterr().err
 
 
 @pytest.mark.slow
