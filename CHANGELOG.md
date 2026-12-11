@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.54.2](https://github.com/stranske/Workflows/compare/v1.54.1...v1.54.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **ci:** enforce pins for format/lint/mypy CI installs ([#5892](https://github.com/stranske/Workflows/issues/5892)) ([#5895](https://github.com/stranske/Workflows/issues/5895)) ([9a8baf3](https://github.com/stranske/Workflows/commit/9a8baf30308d4d2ef7dc836ff34124ca57a84476))
+
 ## [1.54.1](https://github.com/stranske/Workflows/compare/v1.54.0...v1.54.1) (2026-12-10)
 
 
