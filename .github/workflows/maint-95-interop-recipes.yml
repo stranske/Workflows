@@ -1,0 +1,104 @@
+name: Maint 95 Interop Recipes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'recipes/**'
+      - 'scripts/run_recipe.py'
+      - '.github/workflows/maint-95-interop-recipes.yml'
+  pull_request:
+    paths:
+      - 'recipes/**'
+      - 'scripts/run_recipe.py'
+      - '.github/workflows/maint-95-interop-recipes.yml'
+  schedule:
+    - cron: '17 10 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    name: list recipes
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.list.outputs.ids }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: List recipe IDs
+        id: list
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+
+          ids = sorted(
+              path.name.removesuffix(".json")
+              for path in Path("recipes").glob("*.json")
+              if path.is_file()
+          )
+          print(f"ids={json.dumps(ids)}")
+          PY
+
+  recipe:
+    needs: list
+    if: needs.list.outputs.ids != '[]'
+    name: recipe ${{ matrix.recipe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: ${{ fromJSON(needs.list.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.13'
+
+      - name: Run recipe
+        env:
+          RECIPE: ${{ matrix.recipe }}
+        run: python scripts/run_recipe.py "recipes/${RECIPE}.json" --out "recipe-runs/${RECIPE}"
+
+      - name: Summarize recipe run
+        if: always()
+        env:
+          RECIPE: ${{ matrix.recipe }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from pathlib import Path
+
+          record_path = Path("recipe-runs") / os.environ["RECIPE"] / "recipe-run.json"
+          if not record_path.is_file():
+              print("Recipe status: unavailable (`recipe-run.json` was not written).")
+          else:
+              record = json.loads(record_path.read_text(encoding="utf-8"))
+              print(f"Recipe status: **{record['status']}**\n")
+              print("| Step | Commit | Exit code | Duration (seconds) |")
+              print("| --- | --- | --- | --- |")
+              for step in record["steps"]:
+                  values = [step[key] for key in ("id", "commit", "exit_code", "duration_seconds")]
+                  print("| " + " | ".join("—" if value is None else str(value) for value in values) + " |")
+              print("\n`first_failure`:\n\n```json")
+              print(json.dumps(record["first_failure"], indent=2))
+              print("```")
+          PY
+
+      - name: Upload recipe run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: recipe-run-${{ matrix.recipe }}
+          path: recipe-runs/${{ matrix.recipe }}
+          retention-days: 14

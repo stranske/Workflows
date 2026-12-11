@@ -66,6 +66,7 @@ on:
         default: false
 
 permissions:
+  actions: read
   contents: read
   pull-requests: write
   # publish-freshness-tracker maintains one marker-deduplicated issue.
