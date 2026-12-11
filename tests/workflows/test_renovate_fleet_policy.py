@@ -136,7 +136,8 @@ def test_workflows_has_no_private_pr_creation_override() -> None:
 
 def test_fleet_python_runtime_stays_inside_policy() -> None:
     """2026-12-03: the non-major group auto-merged trip-planner#2092 (Python 3.14 -> 3.15, a "minor" update to
-    Renovate), which put trip-planner past every hosted agent runner's Python. The cap follows ci-python-versions.env."""
+    Renovate), which put trip-planner past every hosted agent runner's Python. The cap follows ci-python-versions.env.
+    """
     preset = _preset()
     env = dict(
         line.split("=", 1)
