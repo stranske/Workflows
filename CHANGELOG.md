@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.54.3](https://github.com/stranske/Workflows/compare/v1.54.2...v1.54.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **renovate:** keep the fleet's Python runtime inside the CI policy ([#5889](https://github.com/stranske/Workflows/issues/5889)) ([8ccfe22](https://github.com/stranske/Workflows/commit/8ccfe22117c26e5a119fc275a486c7a4dacbeb4f))
+
 ## [1.54.2](https://github.com/stranske/Workflows/compare/v1.54.1...v1.54.2) (2026-12-11)
 
 
