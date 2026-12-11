@@ -593,14 +593,12 @@ def test_ci_install_refuses_unpinned_format_tools(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (pins / "ci-python-versions.env").write_text("CI_PYTHON_VERSION=3.14\n", encoding="utf-8")
-    script = textwrap.dedent(
-        f"""\
+    script = textwrap.dedent(f"""\
         autofix_env="{tmp_path}/.github/workflows/autofix-versions.env"
         {pin_guard}
         black_spec="black"
         require_exact_pin "black" "$black_spec"
-        """
-    )
+        """)
     result = subprocess.run(
         ["bash", "-eu", "-c", script],
         env={**os.environ, "PATH": os.defpath, "GITHUB_WORKSPACE": str(tmp_path)},
