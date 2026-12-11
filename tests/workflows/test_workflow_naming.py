@@ -317,6 +317,7 @@ EXPECTED_NAMES = {
     "maint-48-docs-drift-audit.yml": "Maint 48 Docs Drift Audit",
     "maint-87-docs-drift-fix-agent.yml": "Maint 87 Docs Drift Fix Agent",
     "maint-94-interop-refresh-pins.yml": "Maint 94 Interop Refresh Pins",
+    "maint-95-interop-recipes.yml": "Maint 95 Interop Recipes",
     "maint-88-verifier-runtime-comparison.yml": "Maint 88 Verifier Runtime Comparison",
     "maint-89-verifier-shadow-report.yml": "Maint 89 Verifier Shadow Report",
     "maint-90-sync-finding-assessment.yml": "Maint 90 Sync Finding Assessment",
