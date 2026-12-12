@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.54.5](https://github.com/stranske/Workflows/compare/v1.54.4...v1.54.5) (2026-12-12)
+
+
+### Bug Fixes
+
+* **cursor:** a failed earlier step no longer blocks a ready Cursor CLI (regression from [#5904](https://github.com/stranske/Workflows/issues/5904)) ([#5909](https://github.com/stranske/Workflows/issues/5909)) ([5c2173f](https://github.com/stranske/Workflows/commit/5c2173fb5cc601664aa6e90440bb7d26d0a6fb6b))
+
 ## [1.54.4](https://github.com/stranske/Workflows/compare/v1.54.3...v1.54.4) (2026-12-12)
 
 
