@@ -524,6 +524,42 @@ def test_recipes_passing_counts_success_jobs_of_last_unattended_run(
     }
 
 
+@pytest.mark.parametrize(
+    ("schedule_created_at", "push_created_at", "expected_event", "expected_passing"),
+    [
+        pytest.param(
+            "2026-12-10T11:00:00Z", "2026-12-10T10:00:00Z", "schedule", 1, id="schedule-newer"
+        ),
+        pytest.param("2026-12-10T10:00:00Z", "2026-12-10T11:00:00Z", "push", 0, id="push-newer"),
+    ],
+)
+def test_recipes_select_newest_unattended_run_across_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    schedule_created_at: str,
+    push_created_at: str,
+    expected_event: str,
+    expected_passing: int,
+) -> None:
+    scheduled = {**_recipe_run(7, "schedule"), "created_at": schedule_created_at}
+    pushed = {**_recipe_run(8, "push", "failure"), "created_at": push_created_at}
+    args = _stub_recipes_api(
+        tmp_path,
+        monkeypatch,
+        stages={"fee-path": "real_documents"},
+        runs=[scheduled, pushed],
+        jobs={7: {"recipe fee-path": "success"}, 8: {"recipe fee-path": "failure"}},
+    )
+
+    assert is_.main(["--json", *args]) == 0
+    recipes = json.loads(capsys.readouterr().out)["recipes"]
+    assert (recipes["run"], recipes["passing"]) == (
+        {"schedule": scheduled, "push": pushed}[expected_event],
+        expected_passing,
+    )
+
+
 def test_unattended_run_behind_newer_manual_runs_is_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
