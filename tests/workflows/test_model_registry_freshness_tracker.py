@@ -376,9 +376,12 @@ def test_fleet_pinned_models_issue_lifecycle(tmp_path: Path, case: str) -> None:
         "missing-source": {"missing_sources": ["app.py"]},
         "unclassified-source": {"unclassified": ["app.py"]},
         "unread-catalog": {"api_catalogs_not_read": ["openai"]},
-        "unchecked-pin": {"unchecked_count": 1},
     }
     alpha.update(incomplete.get(case, {}))
+    if case == "unchecked-pin":
+        # A provider with no catalog here (github-models) is permanent: it never holds an
+        # issue open, or 12 of 13 fleet issues could never close.
+        alpha["unchecked_count"] = 1
     repos = {"stranske/Alpha": alpha}
     marker = "<!-- maint-77:fleet-pinned-models -->"
     issue_body = f"Intro\r\n{marker}\r\nDetails"
@@ -439,6 +442,7 @@ def test_fleet_pinned_models_issue_lifecycle(tmp_path: Path, case: str) -> None:
     calls = calls_file.read_text().splitlines() if calls_file.exists() else []
     expected_calls = {
         "complete": ["list stranske/Alpha", "close stranske/Alpha"],
+        "unchecked-pin": ["list stranske/Alpha", "close stranske/Alpha"],
         "incidental-marker": ["list stranske/Alpha"],
         "incidental-marker-with-stale": ["list stranske/Alpha", "create stranske/Alpha"],
         "stale-update": ["list stranske/Alpha", "edit stranske/Alpha"],

@@ -719,11 +719,14 @@ jobs:
                   body = Path("fleet-issues") / f"{repo.replace('/', '__')}.md"
                   body.read_text(encoding="utf-8")
                   action = "write"
+              # Close only on a complete read: no declaration gap and every API catalog its
+              # pins need read this run. Unchecked pins (providers with no catalog here, such
+              # as github-models) are reported, never judged; nothing this issue asks for can
+              # clear them, so they must not hold it open.
               elif (
                   report["missing_sources"] == []
                   and report["unclassified"] == []
                   and report["api_catalogs_not_read"] == []
-                  and report["unchecked_count"] == 0
               ):
                   action = "close"
               else:
