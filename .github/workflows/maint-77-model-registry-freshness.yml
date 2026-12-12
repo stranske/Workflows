@@ -589,24 +589,48 @@ jobs:
           name: model-catalog-discovery-${{ github.run_id }}
           path: .
 
+      - name: Install PyYAML for the sync manifest
+        run: python3 -m pip install --quiet pyyaml==6.0.4
+
+      - name: Clone fleet repositories
+        # The fleet repositories are public, so a shallow clone needs no token. One that does
+        # not clone is reported by the pin check as not read, never as current.
+        run: |
+          set -uo pipefail
+          mkdir -p fleet
+          python3 -c "import json; print('\n'.join(json.load(open('config/fleet_model_pins.json'))['repos']))" > fleet-repos.txt
+          while read -r repo; do
+            git clone --quiet --depth 1 --single-branch "https://github.com/${repo}.git" "fleet/${repo#*/}" &
+          done < fleet-repos.txt
+          failed=0
+          for job in $(jobs -p); do wait "$job" || failed=$((failed + 1)); done
+          echo "Cloned $(find fleet -mindepth 1 -maxdepth 1 -type d | wc -l) of $(wc -l < fleet-repos.txt) fleet repositories ($failed failed)"
+
       - name: Check pinned models
         id: pins
         run: |
           set -euo pipefail
           python3 tools/check_model_pins.py \
             --catalog-discovery catalog-discovery.json \
+            --fleet-root fleet \
+            --fleet-issue-dir fleet-issues \
             --output pin-check.json \
             --issue-body pin-issue-body.md | tee pin-check.txt
           stale=$(python3 -c "import json; print(json.load(open('pin-check.json'))['stale_count'])")
+          issue_items=$(python3 -c "import json; print(json.load(open('pin-check.json'))['issue_items'])")
           summary=$(python3 -c "import json; print(json.load(open('pin-check.json'))['summary'])")
+          fleet_summary=$(python3 -c "import json; print(json.load(open('pin-check.json'))['fleet']['summary'])")
           not_read=$(python3 -c "import json; print(' '.join(json.load(open('pin-check.json'))['api_catalogs_not_read']))")
           if [ -n "$not_read" ]; then
             # Unknown is not current: API pins of these providers were not checked against
             # what their API still serves.
             echo "::warning::API catalog not read this run for: $not_read (missing key or unreachable API)"
           fi
-          echo "stale=$stale" >> "$GITHUB_OUTPUT"
-          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          {
+            echo "stale=$stale"
+            echo "issue_items=$issue_items"
+            echo "summary=$summary; $fleet_summary"
+          } >> "$GITHUB_OUTPUT"
           {
             echo '### Pinned model freshness'
             echo '```text'
@@ -620,13 +644,15 @@ jobs:
       - name: Open, update, or close pinned-models issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STALE_COUNT: ${{ steps.pins.outputs.stale }}
+          # This repository's stale pins plus the fleet declaration gaps (files that name a
+          # model but are not in config/fleet_model_pins.json): both are work for this issue.
+          ISSUE_ITEMS: ${{ steps.pins.outputs.issue_items }}
           PIN_SUMMARY: ${{ steps.pins.outputs.summary }}
         run: |
           TITLE="Move pinned models to current catalog versions"
           EXISTING=$(gh issue list --search "$TITLE in:title" --state open \
             --json number --jq '.[0].number' 2>/dev/null)
-          if [ "$STALE_COUNT" -gt 0 ]; then
+          if [ "$ISSUE_ITEMS" -gt 0 ]; then
             if [ -n "$EXISTING" ]; then
               gh issue edit "$EXISTING" \
                 --body-file pin-issue-body.md
@@ -643,4 +669,58 @@ jobs:
             echo "::notice::Closed pinned-models issue #$EXISTING ($PIN_SUMMARY)"
           else
             echo "::notice::No stale model pins and no open pinned-models issue ($PIN_SUMMARY)"
+          fi
+
+      - name: Open, update, or close fleet pinned-models issues
+        if: ${{ !cancelled() && steps.pins.outcome == 'success' }}
+        env:
+          # GITHUB_TOKEN reaches this repository only; OWNER_PR_PAT reaches the fleet ones.
+          GH_TOKEN: ${{ secrets.OWNER_PR_PAT }}
+        run: |
+          set +e
+          TITLE="Move pinned models to current catalog versions"
+          MARKER="maint-77:fleet-pinned-models"
+          # Only repositories read this run: a repository not read is unknown, not current, so
+          # its issue is neither opened nor closed.
+          python3 -c "
+          import json
+          fleet = json.load(open('pin-check.json'))['fleet']
+          for repo, rep in fleet['repos'].items():
+              if rep['read']:
+                  print(repo, rep['stale_count'], rep['summary'], sep='\t')
+          " > fleet-actions.tsv
+          failures=0
+          fail() { echo "::warning::$1"; failures=$((failures + 1)); }
+          while IFS=$'\t' read -r repo stale summary; do
+            body="fleet-issues/${repo/\//__}.md"
+            if ! existing=$(gh issue list --repo "$repo" --state open --search "\"$TITLE\" in:title" \
+              --json number,title,body \
+              --jq "[.[] | select(.title == \"$TITLE\" and (.body | contains(\"$MARKER\")))][0].number // empty"); then
+              fail "$repo: could not list issues"
+              continue
+            fi
+            if [ "$stale" -gt 0 ] && [ -n "$existing" ]; then
+              if gh issue edit "$existing" --repo "$repo" --body-file "$body" >/dev/null; then
+                echo "::notice::Updated $repo#$existing ($summary)"
+              else
+                fail "$repo: could not update #$existing"
+              fi
+            elif [ "$stale" -gt 0 ]; then
+              if gh issue create --repo "$repo" --title "$TITLE" --body-file "$body"; then
+                echo "::warning::Opened pinned-models issue in $repo ($summary)"
+              else
+                fail "$repo: could not open the issue"
+              fi
+            elif [ -n "$existing" ]; then
+              if gh issue close "$existing" --repo "$repo" \
+                --comment "Closed automatically by stranske/Workflows Maint 77: \`$summary\`."; then
+                echo "::notice::Closed $repo#$existing ($summary)"
+              else
+                fail "$repo: could not close #$existing"
+              fi
+            fi
+          done < fleet-actions.tsv
+          if [ "$failures" -gt 0 ]; then
+            echo "::error::$failures fleet issue reads or writes failed; see the warnings above"
+            exit 1
           fi

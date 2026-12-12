@@ -184,7 +184,7 @@ def _normalize_heading(text: str) -> str:
 
 
 def _normalize_provider_key(provider: str) -> str:
-    """Normalize provider labels to stable keys (e.g., openai/gpt-5.2 -> openai)."""
+    """Normalize provider labels to stable keys (e.g., openai/gpt-5.2 -> openai)."""  # model-pin: not-a-pin
     cleaned = provider.strip()
     if "/" in cleaned:
         cleaned = cleaned.split("/", 1)[0]

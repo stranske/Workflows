@@ -234,14 +234,27 @@ def test_pinned_models_issue_step_never_adds_automated_or_durable_labels() -> No
     assert "tools/check_model_pins.py" in check_step["run"]
     assert "--catalog-discovery catalog-discovery.json" in check_step["run"]
     assert "--issue-body pin-issue-body.md" in check_step["run"]
+    assert "--fleet-root fleet" in check_step["run"]
 
-    issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
-    script = str(issue_step["run"])
-    assert "Move pinned models to current catalog versions" in script
-    assert "automated" not in script
-    assert "tracker:durable" not in script
-    assert "--label" not in script
-    assert "--add-label" not in script
+    issue_steps = [s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower()]
+    assert [s["name"] for s in issue_steps] == [
+        "Open, update, or close pinned-models issue",
+        "Open, update, or close fleet pinned-models issues",
+    ]
+    for issue_step in issue_steps:
+        # A generated label would hide the issue from the opener (opener-liveness-guard.py).
+        script = str(issue_step["run"])
+        assert "Move pinned models to current catalog versions" in script
+        assert "automated" not in script
+        assert "tracker:durable" not in script
+        assert "--label" not in script
+        assert "--add-label" not in script
+    fleet_step = issue_steps[1]
+    # GITHUB_TOKEN cannot write issues in other repositories; and an issue a person opened
+    # with the same title is never edited or closed, only one carrying Maint 77's marker.
+    assert fleet_step["env"]["GH_TOKEN"] == "${{ secrets.OWNER_PR_PAT }}"
+    assert "maint-77:fleet-pinned-models" in fleet_step["run"]
+    assert "contains(" in fleet_step["run"]
 
 
 @pytest.mark.parametrize(
@@ -262,7 +275,9 @@ def test_pinned_models_issue_lifecycle_create_update_and_close(
 ) -> None:
     """Exercise the pinned-models shell step for create, update, close, and clean no-op paths."""
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
-    issue_step = next(s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower())
+    issue_step = next(
+        s for s in steps if s.get("name") == "Open, update, or close pinned-models issue"
+    )
 
     gh = tmp_path / "gh"
     gh.write_text(
@@ -284,7 +299,8 @@ def test_pinned_models_issue_lifecycle_create_update_and_close(
         "GH_CALLS": str(gh_calls),
         "GH_ARGS": str(gh_args),
         "EXISTING_ISSUE": existing_issue,
-        "STALE_COUNT": str(stale_count),
+        # Stale pins plus fleet declaration gaps; these cases have no gaps.
+        "ISSUE_ITEMS": str(stale_count),
         "PIN_SUMMARY": summary,
     }
     subprocess.run(["bash", "-e", "-c", issue_step["run"]], cwd=tmp_path, env=env, check=True)

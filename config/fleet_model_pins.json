@@ -1,0 +1,146 @@
+{
+  "schema": "workflows-fleet-model-pins/v1",
+  "about": [
+    "Model pins in the fleet repositories' own code, read by tools/check_model_pins.py in Maint 77.",
+    "pin_sources: files whose model ids are choices of model; each is checked against the provider catalogs, and stale pins go on the 'Move pinned models to current catalog versions' issue in that repository.",
+    "not_pin_sources / not_pin_prefixes: files that name models without choosing one (price tables, capability lists, records of past runs), each with its reason.",
+    "Files Workflows overwrites on every sync (.github/sync-manifest.yml) are checked at their source here and are not listed. create_only files (config/llm_slots.json) belong to the consumer after the first sync, so they are listed.",
+    "A file that names a model and is in none of these lists goes on the Workflows issue as a declaration task, so a new pin cannot stay unchecked without a word."
+  ],
+  "repos": {
+    "stranske/Counter_Risk": {
+      "pin_sources": {
+        "config/llm_slots.json": "api",
+        "src/counter_risk/chat/providers/base.py": "api",
+        "src/counter_risk/chat/providers/langchain_runtime.py": "api"
+      },
+      "not_pin_prefixes": {
+        ".agents/": "agent run ledgers: records of past runs"
+      },
+      "not_pin_sources": {}
+    },
+    "stranske/Deliverable-Render": {
+      "pin_sources": {
+        "config/llm_slots.json": "api"
+      },
+      "not_pin_sources": {},
+      "not_pin_prefixes": {}
+    },
+    "stranske/Doc-Lineage": {
+      "pin_sources": {
+        "config/llm_slots.json": "api"
+      },
+      "not_pin_prefixes": {
+        "docs/evidence/": "evidence records of past runs; they name the models those runs used"
+      },
+      "not_pin_sources": {}
+    },
+    "stranske/Fine-Art-Archive": {
+      "pin_sources": {
+        "config/llm_slots.json": "api"
+      },
+      "not_pin_sources": {},
+      "not_pin_prefixes": {}
+    },
+    "stranske/Inv-Man-Intake": {
+      "pin_sources": {},
+      "not_pin_sources": {},
+      "not_pin_prefixes": {}
+    },
+    "stranske/Manager-Database": {
+      "pin_sources": {
+        "llm/config/llm_slots.json": "api",
+        "llm/provider.py": "api"
+      },
+      "not_pin_sources": {
+        "chains/filing_summary.py": "prefixes of models that reject a forced tool choice: a capability list, not a choice of model",
+        "chains/holdings_analysis.py": "prefixes of models that reject a forced tool choice: a capability list, not a choice of model",
+        "llm/client.py": "prefix tests that pick request options per model family, not a choice of model",
+        "llm/cost_tracking.py": "price table keyed by model id; add the new id when a pin moves"
+      },
+      "not_pin_prefixes": {}
+    },
+    "stranske/Manager-Mosaic": {
+      "pin_sources": {
+        "config/llm_slots.json": "api"
+      },
+      "not_pin_sources": {},
+      "not_pin_prefixes": {}
+    },
+    "stranske/Pension-Data": {
+      "pin_sources": {
+        "config/llm_slots.json": "api",
+        "src/pension_data/langchain/foundation.py": "api"
+      },
+      "not_pin_sources": {},
+      "not_pin_prefixes": {}
+    },
+    "stranske/Portable-Alpha-Extension-Model": {
+      "pin_sources": {
+        "config/llm_slots.json": "api",
+        "dashboard/components/comparison_llm.py": "api",
+        "pa_core/llm/provider.py": "api"
+      },
+      "not_pin_prefixes": {
+        "docs/evidence/": "evidence records of past runs; they name the models those runs used"
+      },
+      "not_pin_sources": {}
+    },
+    "stranske/Ready": {
+      "pin_sources": {
+        "config/llm_slots.json": "api"
+      },
+      "not_pin_prefixes": {
+        "research-program/artifacts/": "research-program records (audits, sweeps, readiness evidence) of past runs"
+      },
+      "not_pin_sources": {}
+    },
+    "stranske/Travel-Plan-Permission": {
+      "pin_sources": {
+        "config/llm_slots.json": "api"
+      },
+      "not_pin_sources": {},
+      "not_pin_prefixes": {}
+    },
+    "stranske/Trend_Model_Project": {
+      "pin_sources": {
+        "config/llm_slots.json": "api",
+        "examples/nl/basic_usage.py": "api",
+        "examples/nl_config_demo.py": "api",
+        "src/trend_analysis/llm/providers.py": "api",
+        "src/trend_analysis/llm/replay.py": "api",
+        "streamlit_app/pages/2_Model.py": "api"
+      },
+      "not_pin_sources": {
+        "src/trend/cli.py": "help-text example of the --model flag",
+        "src/trend_analysis/llm/chain.py": "prefixes of models that reject a forced tool choice: a capability list, not a choice of model"
+      },
+      "not_pin_prefixes": {}
+    },
+    "stranske/learning-management-system": {
+      "pin_sources": {
+        "config/llm_slots.json": "api",
+        "src/lms/__main__.py": "api",
+        "src/lms/llm/api.py": "api",
+        "src/lms/llm/config.py": "api"
+      },
+      "not_pin_sources": {
+        "src/lms/llm/providers.py": "price table and capability set keyed by model id; add the new id when a pin moves"
+      },
+      "not_pin_prefixes": {}
+    },
+    "stranske/trip-planner": {
+      "pin_sources": {
+        "config/llm_slots.json": "api",
+        "scripts/generate_segments.py": "api"
+      },
+      "not_pin_sources": {},
+      "not_pin_prefixes": {}
+    }
+  },
+  "not_covered_here": {
+    "stranske/Workflows": "checked by tools/check_model_pins.py's own lists (JSON_PIN_SOURCES, TEXT_PIN_SOURCES, NOT_PIN_SOURCES)",
+    "stranske/Orchestrator": "CLI pathway only (it makes no API calls); its pins are checked by its own codex_family_update.py, adapters.model_health and PROFILE_RETIREMENTS, and its model-table copy by scripts/check_model_tables.py",
+    "stranske/Template": "template repository: its files are Workflows' templates, and the opener never works on it"
+  }
+}
