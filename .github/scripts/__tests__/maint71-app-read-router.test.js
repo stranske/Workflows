@@ -112,7 +112,11 @@ test('an App error is never the answer: the owner client answers instead', async
 test('an App secondary-limit 429 stops App requests for Retry-After seconds', async (t) => {
   const start = Date.parse('2026-12-12T12:00:00Z');
   t.mock.timers.enable({ apis: ['Date'], now: start });
-  const { app, calls, router } = setup();
+  const calls = [];
+  const app = fakeClient('app', calls);
+  const owner = fakeClient('owner', calls);
+  const ownerWithRetry = t.mock.fn((fn) => fn(owner));
+  const router = createAppReadRouter({ ownerWithRetry, appClient: app });
   let retryAfterSeconds = 60;
   let rateLimitedUntil = start + retryAfterSeconds * 1000;
   const rateLimited = (endpoint) => async (params) => {
@@ -134,24 +138,28 @@ test('an App secondary-limit 429 stops App requests for Retry-After seconds', as
 
   assert.equal((await router.withRetry(read)).data.via, 'owner');
   assert.deepEqual(calls, ['app:repos.getCommit', 'owner:repos.getCommit']);
+  const initialFallbacks = ownerWithRetry.mock.callCount();
+  assert.equal(initialFallbacks, 1);
 
   const firstFollowUp = calls.length;
   // The paginator's bookkeeping entry is separate from the REST request.
-  const countRequests = (client) => calls.slice(firstFollowUp).filter((call) =>
-    call.startsWith(`${client}:`) && call !== `${client}:paginate`).length;
+  const countAppRequests = () => calls.slice(firstFollowUp).filter((call) =>
+    call.startsWith('app:') && call !== 'app:paginate').length;
+  // One owner fallback can execute multiple REST calls when it replays a paginated callback.
+  const countOwnerFallbacks = () => ownerWithRetry.mock.callCount() - initialFallbacks;
   for (const elapsed of [0, 0, 1]) {
     t.mock.timers.setTime(start + elapsed);
     assert.equal((await router.withRetry(read)).data.via, 'owner');
   }
-  const earlyAppRequests = countRequests('app');
-  const earlyOwnerFallbacks = countRequests('owner');
+  const earlyAppRequests = countAppRequests();
+  const earlyOwnerFallbacks = countOwnerFallbacks();
   t.diagnostic(`Within 1 ms after the 429: ${earlyAppRequests} App requests, ${earlyOwnerFallbacks} owner PAT fallbacks`);
 
   t.mock.timers.setTime(start + 59_999);
   assert.equal((await inventory()).open[0].via, 'owner');
 
-  const appRequests = countRequests('app');
-  const ownerFallbacks = countRequests('owner');
+  const appRequests = countAppRequests();
+  const ownerFallbacks = countOwnerFallbacks();
   t.diagnostic(`Through 59,999 ms after the 429: ${appRequests} App requests, ${ownerFallbacks} owner PAT fallbacks`);
   assert.equal(appRequests, 0);
   assert.equal(ownerFallbacks, 4);
