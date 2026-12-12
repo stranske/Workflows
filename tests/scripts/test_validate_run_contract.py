@@ -1071,7 +1071,9 @@ def _minimal_identity_map_payload() -> dict:
     }
 
 
-def test_sync_manifest_ships_identity_map_schema_for_default_cli(tmp_path: Path, monkeypatch) -> None:
+def test_sync_manifest_ships_identity_map_schema_for_default_cli(
+    tmp_path: Path, monkeypatch
+) -> None:
     """Consumer sync must bundle identity-map-v1.schema.json for --identity-map without --schema-dir."""
     manifest = yaml.safe_load((ROOT / ".github" / "sync-manifest.yml").read_text(encoding="utf-8"))
     validator_entries = [
@@ -1083,9 +1085,12 @@ def test_sync_manifest_ships_identity_map_schema_for_default_cli(tmp_path: Path,
     requires = set(validator_entries[0].get("requires") or [])
     assert IDENTITY_MAP_SCHEMA in requires
 
-    plan_targets = {entry["target"] for entry in compile_manifest(
-        ROOT / ".github" / "sync-manifest.yml", repo_root=ROOT
-    ).to_plan()["entries"]}
+    plan_targets = {
+        entry["target"]
+        for entry in compile_manifest(
+            ROOT / ".github" / "sync-manifest.yml", repo_root=ROOT
+        ).to_plan()["entries"]
+    }
     assert IDENTITY_MAP_SCHEMA in plan_targets
 
     repo_root = tmp_path / "consumer"
