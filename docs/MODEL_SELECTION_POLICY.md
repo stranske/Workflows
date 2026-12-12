@@ -358,6 +358,20 @@ the Orchestrator checks them against agy's advertised models. A file that names
 a model must be declared in the tool's `JSON_PIN_SOURCES`, `TEXT_PIN_SOURCES`
 or `NOT_PIN_SOURCES`, or `tests/tools/test_check_model_pins.py` fails.
 
+The same run checks the fleet repositories' own code. Maint 77 shallow-clones
+each repository named in `config/fleet_model_pins.json` and reads the pin
+sources declared there (all `api`: the apps call provider APIs). Stale pins in a
+repository go on a "Move pinned models to current catalog versions" issue in
+that repository, opened, rewritten or closed each week with `OWNER_PR_PAT`.
+Files Workflows overwrites on every sync are checked here at their source;
+`create_only` files such as `config/llm_slots.json` belong to the consumer
+after the first sync and are declared per repository. A fleet file that names a
+model without being declared, a declared file that is gone, and a repository
+that could not be cloned go on this repository's issue as declaration tasks:
+unknown is reported, never counted as current. OpenAI ids with no named family
+(`gpt-5.2`, `gpt-4o-mini`) move within their own family (`gpt-5.5`,
+`gpt-5.4-mini`).
+
 A newly observed model becomes a candidate. It never changes a selection until
 the benchmark and human-approval rules are satisfied. This is the mechanism
 that keeps the system current without converting a provider release into an

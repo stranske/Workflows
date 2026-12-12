@@ -36,6 +36,10 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TABLE_PATH = _REPO_ROOT / ".github" / "agents" / "model-table.json"
 DEFAULT_REGISTRY_PATH = _REPO_ROOT / ".github" / "agents" / "registry.yml"
 DEFAULT_MODEL_REGISTRY_PATH = _REPO_ROOT / "config" / "model_registry.json"
+DEFAULT_FLEET_CONFIG_PATH = _REPO_ROOT / "config" / "fleet_model_pins.json"
+DEFAULT_SYNC_MANIFEST_PATH = _REPO_ROOT / ".github" / "sync-manifest.yml"
+PINNED_MODELS_ISSUE_TITLE = "Move pinned models to current catalog versions"
+FLEET_SCHEMA = "workflows-fleet-model-pins/v1"
 
 SCHEMA = "workflows-model-pin-check/v1"
 SUPPORTED_PROVIDERS = frozenset({"openai", "anthropic", "google"})
@@ -50,9 +54,13 @@ AGENT_TO_PROVIDER: dict[str, str] = {
 }
 PATHWAYS = ("cli", "api")
 
-# Exact regex from Orchestrator `src/codex_family_update.py`:
-# Named versions only. Full trailing suffix is the family, so `-healthcare` is distinct.
-OPENAI_MODEL_ID_RE = re.compile(r"gpt-(\d+(?:\.\d+)*)-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)")
+# OpenAI ids: `gpt-<version>[o][-<family>][-<YYYY-MM-DD>]`. The family is the whole named suffix,
+# so `-healthcare` is distinct, and an id with no suffix (gpt-5.2, gpt-4o) is the unnamed family
+# "". Wider than Orchestrator `src/codex_family_update.py`, which reads named CLI versions only:
+# API code pins ids like gpt-4o-mini and gpt-5.2 that the CLI catalog never lists.
+OPENAI_MODEL_ID_RE = re.compile(
+    r"gpt-(\d+(?:\.\d+)*)o?(?:-([a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*))?(?:-(\d{4}-\d{2}-\d{2}))?"
+)
 
 # Anthropic model ids: `claude-<family>-<major>[-<minor>][-YYYYMMDD]`.
 # The trailing 8-digit date suffix is not part of the version.
@@ -65,7 +73,7 @@ GOOGLE_MODEL_ID_RE = re.compile(r"gemini-(\d+(?:\.\d+)*)-([a-z][a-z0-9]*(?:-[a-z
 # Any model id of the three providers inside free text (YAML, Python, JavaScript).
 MODEL_ID_IN_TEXT_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])("
-    r"gpt-\d+(?:\.\d+)*-[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
+    r"gpt-\d+(?:\.\d+)*o?(?:-[a-z][a-z0-9]*)*(?:-\d{4}-\d{2}-\d{2})?"
     r"|claude-[a-z][a-z0-9]*-\d+(?:-\d{1,7})?(?:-\d{8})?"
     r"|gemini-\d+(?:\.\d+)*-[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
     r")(?![A-Za-z0-9_])"
@@ -130,6 +138,7 @@ NOT_PIN_SOURCES: dict[str, str] = {
     "scripts/aggregate_agent_metrics.py": "list of retired verifier ids it refuses",
     "scripts/model_eval/prepare_model_promotion.py": "ids in docstring examples",
     "scripts/model_eval/refresh_model_eval_candidates.py": "ids in docstring examples",
+    "scripts/langchain/pr_verifier.py": "ids in help-text and docstring examples",
     "scripts/model_eval/run_model_eval_api_confirm.py": "an id-prefix guard, not a selection",
     "tools/langchain_client.py": "per-model API quirks keyed on ids, not a selection",
 }
@@ -179,10 +188,10 @@ def parse_model_id(provider: str, model_id: str) -> ParsedModelId | None:
         version = _normalize_version(tuple(int(part) for part in match.group(1).split(".")))
         return ParsedModelId(
             provider="openai",
-            family=match.group(2),
+            family=match.group(2) or "",
             version=version,
-            has_date=False,
-            date=None,
+            has_date=match.group(3) is not None,
+            date=match.group(3),
             model_id=slug,
         )
     if provider == "anthropic":
@@ -605,7 +614,29 @@ def collect_source_pins(root: Path) -> tuple[list[PinnedModel], list[str]]:
     return pins, missing
 
 
-def files_naming_models(root: Path, roots: tuple[str, ...]) -> set[str]:
+SCAN_SUFFIXES = frozenset({".json", ".yml", ".yaml", ".py", ".js", ".toml"})
+SCAN_SKIP_PARTS = frozenset({"tests", "__tests__", "node_modules", "fixtures", "__pycache__"})
+# Fleet repositories also hold TypeScript apps, virtualenvs and build output.
+FLEET_SCAN_SUFFIXES = SCAN_SUFFIXES | {".mjs", ".cjs", ".ts", ".tsx"}
+FLEET_SCAN_SKIP_PARTS = SCAN_SKIP_PARTS | {
+    ".git",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    "site-packages",
+}
+FLEET_SKIP_NAME_SUFFIXES = (".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx")
+
+
+def files_naming_models(
+    root: Path,
+    roots: tuple[str, ...],
+    *,
+    suffixes: frozenset[str] = SCAN_SUFFIXES,
+    skip_parts: frozenset[str] = SCAN_SKIP_PARTS,
+    skip_name_suffixes: tuple[str, ...] = (),
+) -> set[str]:
     """Repo-relative files under `roots` with a model id outside comments (tests excluded)."""
     found: set[str] = set()
     for top in roots:
@@ -617,9 +648,10 @@ def files_naming_models(root: Path, roots: tuple[str, ...]) -> set[str]:
             parts = set(rel.split("/"))
             if (
                 not path.is_file()
-                or path.suffix not in {".json", ".yml", ".yaml", ".py", ".js", ".toml"}
-                or parts & {"tests", "__tests__", "node_modules", "fixtures", "__pycache__"}
+                or path.suffix not in suffixes
+                or parts & skip_parts
                 or path.name.startswith("test_")
+                or (skip_name_suffixes and path.name.endswith(skip_name_suffixes))
             ):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -630,6 +662,163 @@ def files_naming_models(root: Path, roots: tuple[str, ...]) -> set[str]:
             if collect_text_pins(text, rel, "cli"):
                 found.add(rel)
     return found
+
+
+# Sections of .github/sync-manifest.yml that name no file Workflows writes into a consumer.
+_MANIFEST_NON_SYNC_SECTIONS = frozenset({"version", "removals", "excluded"})
+
+
+def manifest_synced_paths(manifest: dict[str, Any], repo: str) -> tuple[set[str], tuple[str, ...]]:
+    """Files and directory prefixes Workflows overwrites in `repo` on every sync.
+
+    Their pins are checked at the source in this repository. A `create_only` entry is the
+    consumer's own after the first sync (Workflows never updates it again), so it is not
+    returned unless `repo` is in the entry's `overwrite_repos`.
+    """
+    files: set[str] = set()
+    prefixes: list[str] = []
+    for section, entries in manifest.items():
+        if section in _MANIFEST_NON_SYNC_SECTIONS or not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            path = str(entry.get("target") or entry.get("source") or "").strip()
+            if not path:
+                continue
+            include = entry.get("include_repos") or []
+            if include and repo not in include:
+                continue
+            skipped = {
+                item.get("repo") if isinstance(item, dict) else item
+                for item in entry.get("skip_repos") or []
+            }
+            if repo in skipped:
+                continue
+            if entry.get("sync_mode") == "create_only" and repo not in (
+                entry.get("overwrite_repos") or []
+            ):
+                continue
+            if entry.get("is_directory"):
+                prefixes.append(path.rstrip("/") + "/")
+            else:
+                files.add(path)
+    return files, tuple(sorted(prefixes))
+
+
+def load_fleet_config(path: Path) -> dict[str, Any]:
+    """Read config/fleet_model_pins.json and check its shape (ValueError on a bad entry)."""
+    config = _load_json_object(path)
+    if config.get("schema") != FLEET_SCHEMA:
+        raise ValueError(f"{path}: schema must be {FLEET_SCHEMA!r}")
+    repos = config.get("repos")
+    if not isinstance(repos, dict) or not repos:
+        raise ValueError(f"{path}: `repos` must be a non-empty object")
+    for repo, entry in repos.items():
+        if "/" not in repo or not isinstance(entry, dict):
+            raise ValueError(f"{path}: {repo!r} must be owner/name with an object entry")
+        for field in ("pin_sources", "not_pin_sources", "not_pin_prefixes"):
+            if not isinstance(entry.get(field, {}), dict):
+                raise ValueError(f"{path}: {repo}.{field} must be an object")
+        for rel, pathway in (entry.get("pin_sources") or {}).items():
+            if pathway not in PATHWAYS:
+                raise ValueError(f"{path}: {repo}.pin_sources[{rel!r}] must be one of {PATHWAYS}")
+        for field in ("not_pin_sources", "not_pin_prefixes"):
+            for rel, reason in (entry.get(field) or {}).items():
+                if not str(reason).strip():
+                    raise ValueError(f"{path}: {repo}.{field}[{rel!r}] needs a reason")
+        overlap = set(entry.get("pin_sources") or {}) & set(entry.get("not_pin_sources") or {})
+        if overlap:
+            raise ValueError(f"{path}: {repo} declares {sorted(overlap)} as pin and not-pin")
+    return config
+
+
+def collect_fleet_pins(
+    repo_dir: Path, pin_sources: dict[str, str]
+) -> tuple[list[PinnedModel], list[str]]:
+    """Pins in one fleet repository's declared sources, plus the declared sources it lacks."""
+    pins: list[PinnedModel] = []
+    missing: list[str] = []
+    for rel, pathway in sorted(pin_sources.items()):
+        path = repo_dir / rel
+        if not path.is_file():
+            missing.append(rel)
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        found: list[PinnedModel] = []
+        if path.suffix == ".json":
+            try:
+                found = collect_json_config_pins(json.loads(text), rel, pathway)
+            except json.JSONDecodeError:
+                found = []
+        pins.extend(found or collect_text_pins(text, rel, pathway))
+    return pins, missing
+
+
+def evaluate_fleet(
+    fleet_root: Path,
+    fleet_config: dict[str, Any],
+    manifest: dict[str, Any],
+    model_registry: dict[str, Any],
+    catalog_discovery: dict[str, Any] | None,
+    *,
+    catalog_source: str = "catalog_baselines",
+) -> dict[str, Any]:
+    """Check each fleet repository's own pins; `fleet_root/<name>` holds a checkout of each.
+
+    Three things put the Workflows issue's declaration tasks in front of an agent here: a repo
+    not read this run, a declared source the repo no longer has, and a file that names a model
+    but is neither declared nor synced from Workflows. Unknown is never counted as current.
+    """
+    repos: dict[str, Any] = {}
+    gaps: list[dict[str, str]] = []
+    for repo, entry in sorted(fleet_config["repos"].items()):
+        repo_dir = fleet_root / repo.split("/", 1)[1]
+        if not repo_dir.is_dir():
+            repos[repo] = {"read": False, "stale_count": 0, "stale": []}
+            gaps.append({"repo": repo, "kind": "not_read", "path": ""})
+            continue
+        pin_sources = entry.get("pin_sources") or {}
+        pins, missing = collect_fleet_pins(repo_dir, pin_sources)
+        synced_files, synced_prefixes = manifest_synced_paths(manifest, repo)
+        declared = set(pin_sources) | set(entry.get("not_pin_sources") or {})
+        skip_prefixes = synced_prefixes + tuple(entry.get("not_pin_prefixes") or {})
+        found = files_naming_models(
+            repo_dir,
+            (".",),
+            suffixes=FLEET_SCAN_SUFFIXES,
+            skip_parts=FLEET_SCAN_SKIP_PARTS,
+            skip_name_suffixes=FLEET_SKIP_NAME_SUFFIXES,
+        )
+        unclassified = sorted(
+            rel
+            for rel in (item.removeprefix("./") for item in found)
+            if rel not in declared and rel not in synced_files and not rel.startswith(skip_prefixes)
+        )
+        report = evaluate_pins(
+            pins, model_registry, catalog_discovery, catalog_source=catalog_source
+        )
+        report.update(read=True, missing_sources=missing, unclassified=unclassified)
+        repos[repo] = report
+        gaps.extend({"repo": repo, "kind": "missing_source", "path": rel} for rel in missing)
+        gaps.extend({"repo": repo, "kind": "unclassified", "path": rel} for rel in unclassified)
+
+    read = [repo for repo, report in repos.items() if report["read"]]
+    stale = sum(int(report["stale_count"]) for report in repos.values())
+    pins_checked = sum(int(report.get("pins_checked") or 0) for report in repos.values())
+    summary = (
+        f"fleet: {stale} stale of {pins_checked} pins in {len(read)} of {len(repos)} repos read; "
+        f"{len(gaps)} declaration gaps"
+    )
+    return {
+        "summary": summary,
+        "stale_count": stale,
+        "pins_checked": pins_checked,
+        "repos_read": read,
+        "repos_not_read": [repo for repo in repos if repo not in read],
+        "declaration_gaps": gaps,
+        "repos": repos,
+    }
 
 
 def load_observed_catalog(
@@ -753,17 +942,38 @@ def fresh_catalogs(catalog_discovery: dict[str, Any] | None) -> dict[str, set[st
     return fresh
 
 
+def _openai_alias_base(model_id: str) -> str | None:
+    """OpenAI id with any recognized snapshot date suffix removed."""
+    parsed = parse_model_id("openai", model_id)
+    if parsed is None:
+        return None
+    slug = model_id.strip()
+    if parsed.date:
+        suffix = f"-{parsed.date}"
+        if slug.endswith(suffix):
+            return slug[: -len(suffix)]
+    return slug
+
+
 def is_listed(provider: str, model_id: str, catalog_ids: set[str]) -> bool:
     """True when the catalog serves this id, directly or (for an undated alias) as a dated snapshot.
 
     A pin to one dated snapshot needs that exact snapshot: another snapshot of the same version
     does not make the pinned one callable.
+
+    OpenAI availability matches exact ids or the same literal alias base after stripping a
+    catalog snapshot date; it does not use the family grouping from `find_newer_same_family`.
     """
     if model_id in catalog_ids:
         return True
     parsed = parse_model_id(provider, model_id)
     if parsed is None or parsed.has_date:
         return False
+    if provider == "openai":
+        pin_base = _openai_alias_base(model_id)
+        if pin_base is None:
+            return False
+        return any(_openai_alias_base(candidate) == pin_base for candidate in catalog_ids)
     for candidate in catalog_ids:
         other = parse_model_id(provider, candidate)
         if other and (other.family, other.version) == (parsed.family, parsed.version):
@@ -882,6 +1092,7 @@ def evaluate_pins(
 def render_issue_body(report: dict[str, Any]) -> str:
     """Render an AGENT_ISSUE_FORMAT markdown issue body for stale pinned models."""
     stale_items: list[dict[str, Any]] = list(report.get("stale") or [])
+    declaration_tasks = render_declaration_tasks(report.get("fleet") or {})
     pins_checked = int(report.get("pins_checked") or 0)
     stale_count = int(report.get("stale_count") or len(stale_items))
     summary = str(
@@ -889,6 +1100,8 @@ def render_issue_body(report: dict[str, Any]) -> str:
     )
 
     touched_files = sorted({str(item["file"]) for item in stale_items})
+    if declaration_tasks:
+        touched_files.append("config/fleet_model_pins.json")
     scope_files = touched_files or [
         ".github/agents/model-table.json",
         ".github/agents/registry.yml",
@@ -971,10 +1184,11 @@ def render_issue_body(report: dict[str, Any]) -> str:
                 lines.append(
                     f"- [ ] Replace retiring model `{model_id}` at {location} ({reason_detail})."
                 )
-    else:
+    elif not declaration_tasks:
         lines.append(
             "- [ ] No stale pins detected; confirm `tools/check_model_pins.py` reports `0 stale`."
         )
+    lines.extend(declaration_tasks)
 
     lines.extend(
         [
@@ -988,6 +1202,14 @@ def render_issue_body(report: dict[str, Any]) -> str:
             (
                 "- [ ] Verify `python3 scripts/check_model_tables.py --skip-orchestrator` "
                 "exits 0 and prints `0 mismatches`."
+            ),
+            *(
+                [
+                    "- [ ] Verify `python3 -m pytest tests/tools/test_check_model_pins.py` passes "
+                    "with the updated `config/fleet_model_pins.json`."
+                ]
+                if declaration_tasks
+                else []
             ),
             "",
             "## Implementation Notes",
@@ -1008,6 +1230,118 @@ def render_issue_body(report: dict[str, Any]) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+FLEET_ISSUE_MARKER = "<!-- maint-77:fleet-pinned-models -->"
+
+
+def _stale_task(item: dict[str, Any]) -> str:
+    location = str(item["location"])
+    model_id = str(item["model_id"])
+    successor = item.get("successor")
+    reason = str(item["reason"])
+    detail = f"reason: `{reason}`"
+    if reason == "retiring" and item.get("retires_at"):
+        detail += f", retires_at: `{item['retires_at']}`"
+    detail += f", {item.get('pathway', 'cli')} pathway"
+    if successor:
+        return f"- [ ] Update `{location}` from `{model_id}` to `{successor}` ({detail})."
+    return (
+        f"- [ ] Replace `{model_id}` at `{location}` with the {item['provider']} model that "
+        f"serves the same role today ({detail})."
+    )
+
+
+def render_fleet_issue_body(repo: str, report: dict[str, Any], entry: dict[str, Any]) -> str:
+    """AGENT_ISSUE_FORMAT body for one fleet repository's stale pins (repo-relative paths)."""
+    stale_items: list[dict[str, Any]] = list(report.get("stale") or [])
+    files = sorted({str(item["file"]) for item in stale_items})
+    old_ids: dict[str, set[str]] = {}
+    for item in stale_items:
+        old_ids.setdefault(str(item["model_id"]), set()).add(str(item["file"]))
+    listing_files = sorted(entry.get("not_pin_sources") or {})
+    lines = [
+        FLEET_ISSUE_MARKER,
+        "## Why",
+        "",
+        (
+            "stranske/Workflows Maint 77 read this repository's own model pins "
+            "(`tools/check_model_pins.py` with `config/fleet_model_pins.json` in stranske/Workflows) "
+            "and found models that are retiring, no longer served by their provider's API, or "
+            f"behind the current catalog version (`{report.get('summary', '')}`). Owner decision "
+            "2026-12-06 (stranske/Workflows#5356): every model moves to its current version."
+        ),
+        "",
+        "## Scope",
+        "",
+        "Update the stale pins in:",
+        *(f"- `{rel}`" for rel in files),
+        "",
+        "## Non-Goals",
+        "",
+        (
+            "- Files stranske/Workflows syncs into this repository on every sync: they are "
+            "checked and updated at their source there."
+        ),
+        "- Changing which provider a feature uses, or its prompts.",
+        "",
+        "## Tasks",
+        "",
+        *(_stale_task(item) for item in stale_items),
+        "",
+        "## Acceptance Criteria",
+        "",
+        *(
+            f"- [ ] Verify `grep -nF '{model_id}' {' '.join(sorted(paths))}` prints no line "
+            "that lacks the marker `model-pin: not-a-pin`."
+            for model_id, paths in sorted(old_ids.items())
+        ),
+        "- [ ] Verify the pull request's `Gate` check passes.",
+        "",
+        "## Implementation Notes",
+        "",
+        (
+            "- A line that names a model without choosing one (a docstring example, a help "
+            "text) may keep the old id if it carries the comment `model-pin: not-a-pin`."
+        ),
+    ]
+    if listing_files:
+        lines.append(
+            "- These files list models without choosing one (price tables, capability lists); "
+            "add the new id where a moved pin needs an entry: "
+            + ", ".join(f"`{rel}`" for rel in listing_files)
+            + "."
+        )
+    lines.append(
+        "- Maint 77 rewrites this issue each week and closes it when this repository reports "
+        "`0 stale`."
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_declaration_tasks(fleet: dict[str, Any]) -> list[str]:
+    """Workflows-issue tasks for fleet files and repos the declaration does not account for."""
+    tasks: list[str] = []
+    for gap in fleet.get("declaration_gaps") or []:
+        repo, kind, rel = gap["repo"], gap["kind"], gap["path"]
+        if kind == "not_read":
+            tasks.append(
+                f"- [ ] {repo} was not read this run: confirm its name in "
+                "`config/fleet_model_pins.json` and that Maint 77 can clone it."
+            )
+        elif kind == "missing_source":
+            tasks.append(
+                f"- [ ] {repo} no longer has declared pin source `{rel}`: update its entry in "
+                "`config/fleet_model_pins.json` to the file that now holds those pins."
+            )
+        else:
+            tasks.append(
+                f"- [ ] {repo} file `{rel}` names a model but is not declared: add it to that "
+                "repository's `pin_sources` or, with a reason, `not_pin_sources` in "
+                "`config/fleet_model_pins.json`."
+            )
+    return tasks
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1062,6 +1396,31 @@ def main(argv: list[str] | None = None) -> int:
         default=_REPO_ROOT,
         help="Repository root for JSON_PIN_SOURCES and TEXT_PIN_SOURCES.",
     )
+    parser.add_argument(
+        "--fleet-root",
+        type=Path,
+        default=None,
+        help="Directory with a checkout of each fleet repository, named by repository name. "
+        "Checks the pins config/fleet_model_pins.json declares there (needs PyYAML).",
+    )
+    parser.add_argument(
+        "--fleet-config",
+        type=Path,
+        default=DEFAULT_FLEET_CONFIG_PATH,
+        help="Path to config/fleet_model_pins.json.",
+    )
+    parser.add_argument(
+        "--sync-manifest",
+        type=Path,
+        default=DEFAULT_SYNC_MANIFEST_PATH,
+        help="Path to .github/sync-manifest.yml (files synced from Workflows are checked here).",
+    )
+    parser.add_argument(
+        "--fleet-issue-dir",
+        type=Path,
+        default=None,
+        help="Write one issue body per fleet repository with stale pins (<owner>__<name>.md).",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -1097,6 +1456,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     report["missing_sources"] = missing_sources
 
+    fleet_config: dict[str, Any] | None = None
+    if args.fleet_root is not None:
+        try:
+            import yaml  # Only fleet mode reads the sync manifest.
+
+            fleet_config = load_fleet_config(args.fleet_config)
+            manifest = yaml.safe_load(args.sync_manifest.read_text(encoding="utf-8")) or {}
+        except (ImportError, OSError, ValueError) as exc:
+            print(f"config error: {exc}", file=sys.stderr)
+            return 2
+        report["fleet"] = evaluate_fleet(
+            args.fleet_root,
+            fleet_config,
+            manifest,
+            model_registry,
+            catalog_discovery,
+            catalog_source=catalog_source,
+        )
+    fleet_report = report.get("fleet") or {}
+    # The Workflows issue carries this repository's stale pins and the fleet declaration gaps.
+    report["issue_items"] = report["stale_count"] + len(fleet_report.get("declaration_gaps") or [])
+
     rendered_json = json.dumps(report, indent=2) + "\n"
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -1105,6 +1486,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.issue_body is not None:
         args.issue_body.parent.mkdir(parents=True, exist_ok=True)
         args.issue_body.write_text(render_issue_body(report), encoding="utf-8")
+
+    if args.fleet_issue_dir is not None and fleet_config is not None:
+        args.fleet_issue_dir.mkdir(parents=True, exist_ok=True)
+        for repo, repo_report in fleet_report["repos"].items():
+            if repo_report.get("stale_count"):
+                body = render_fleet_issue_body(repo, repo_report, fleet_config["repos"][repo])
+                (args.fleet_issue_dir / (repo.replace("/", "__") + ".md")).write_text(
+                    body, encoding="utf-8"
+                )
 
     if args.json:
         print(rendered_json, end="")
@@ -1123,6 +1513,16 @@ def main(argv: list[str] | None = None) -> int:
         for rel in report["missing_sources"]:
             print(f"MISSING declared pin source {rel}: its pins are not checked")
         print(report["summary"])
+        if fleet_report:
+            for repo, repo_report in fleet_report["repos"].items():
+                for item in repo_report.get("stale") or []:
+                    print(
+                        f"FLEET STALE {repo} {item['location']} {item['model_id']} -> "
+                        f"{item.get('successor') or '<none>'} ({item['reason']}, {item['pathway']})"
+                    )
+            for gap in fleet_report["declaration_gaps"]:
+                print(f"FLEET GAP {gap['repo']} {gap['kind']} {gap['path']}".rstrip())
+            print(fleet_report["summary"])
 
     return 0
 

@@ -462,17 +462,27 @@ def test_f_generated_issue_body_passes_agent_issue_format_validator(tmp_path: Pa
 
 
 def test_tool_uses_stdlib_only() -> None:
-    """tools/check_model_pins.py must import only Python standard library modules."""
+    """Without --fleet-root the tool runs on a bare runner: module-level imports are stdlib.
+
+    Fleet mode alone reads .github/sync-manifest.yml, so `yaml` is the one non-stdlib import
+    and it sits inside main(), not at module level (Maint 77 installs PyYAML for that step).
+    """
     source = (REPO_ROOT / "tools" / "check_model_pins.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
-    imports: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imports.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imports.add(node.module.split(".")[0])
-    non_stdlib = imports - sys.stdlib_module_names
-    assert non_stdlib == set(), f"Non-stdlib imports found: {sorted(non_stdlib)}"
+
+    def names(nodes: list[ast.AST]) -> set[str]:
+        found: set[str] = set()
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                found.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                found.add(node.module.split(".")[0])
+        return found
+
+    module_level = names(list(tree.body))
+    everywhere = names(list(ast.walk(tree)))
+    assert module_level - sys.stdlib_module_names == set()
+    assert everywhere - sys.stdlib_module_names == {"yaml"}
 
 
 def _pin(model_id: str, provider: str, pathway: str, path: str = "x") -> Any:
@@ -540,6 +550,26 @@ def test_dated_snapshot_counts_as_listed() -> None:
     assert [item["reason"] for item in report["stale"]] == ["missing_from_catalog"]
 
 
+def test_openai_listing_uses_alias_base_not_family_version() -> None:
+    """gpt-4o must not match gpt-4; undated gpt-4o matches its snapshot; mini still upgrades."""
+    fresh_gpt4_only = _discovery("openai", ["gpt-4"])
+    report = cmp.evaluate_pins(
+        [_pin("gpt-4o", "openai", "api")],
+        {"catalog_baselines": {}, "models": []},
+        fresh_gpt4_only,
+    )
+    assert report["stale_count"] == 1
+    assert report["stale"][0]["reason"] == "missing_from_catalog"
+    assert not cmp.is_listed("openai", "gpt-4o", {"gpt-4"})
+
+    snapshot_catalog = {"gpt-4o-2024-08-06", "gpt-4o-2024-11-20"}
+    assert cmp.is_listed("openai", "gpt-4o", snapshot_catalog)
+    assert not cmp.is_listed("openai", "gpt-4o-2024-08-06", {"gpt-4o-2024-11-20"})
+
+    observed = {"gpt-4o-mini", "gpt-4.1-mini", "gpt-5.4-mini", "gpt-5.2", "gpt-5.5"}
+    assert cmp.find_newer_same_family("openai", "gpt-4o-mini", observed) == "gpt-5.4-mini"
+
+
 def test_gemini_api_ids_follow_their_family() -> None:
     catalog = {"gemini-4-argon", "gemini-4.1-argon", "gemini-5-carbon", "gemini-4-argon-preview"}
     assert cmp.find_newer_same_family("google", "gemini-4-argon", catalog) == "gemini-4.1-argon"
@@ -600,3 +630,258 @@ def test_every_file_naming_a_model_is_a_declared_source() -> None:
     pins, missing = cmp.collect_source_pins(REPO_ROOT)
     assert missing == []
     assert {p.pathway for p in pins} == {"api", "cli"}
+
+
+# --- OpenAI ids without a named family, and the fleet repositories' own pins ------------------
+
+
+def test_openai_ids_without_a_named_family_parse_and_move_within_it() -> None:
+    """API code pins gpt-4o-mini and gpt-5.2, which the named-family grammar could not read."""
+    mini = cmp.parse_model_id("openai", "gpt-4o-mini")
+    assert mini is not None and (mini.family, mini.version) == ("mini", (4,))
+    flagship = cmp.parse_model_id("openai", "gpt-5.2")
+    assert flagship is not None and (flagship.family, flagship.version) == ("", (5, 2))
+    dated = cmp.parse_model_id("openai", "gpt-4.1-mini-2025-04-14")
+    assert dated is not None and (dated.family, dated.has_date) == ("mini", True)
+    named = cmp.parse_model_id("openai", "gpt-6.1-sol-healthcare")
+    assert named is not None and named.family == "sol-healthcare"
+
+    catalog = {"gpt-4o-mini", "gpt-4.1-mini", "gpt-5.4-mini", "gpt-5.2", "gpt-5.5", "gpt-6.2-sol"}
+    assert cmp.find_newer_same_family("openai", "gpt-4o-mini", catalog) == "gpt-5.4-mini"
+    assert cmp.find_newer_same_family("openai", "gpt-5.2", catalog) == "gpt-5.5"
+    assert cmp.find_newer_same_family("openai", "gpt-5.5", catalog) is None
+
+    text = 'MODEL = "gpt-4o-mini"\nOTHER = os.environ.get("X", "gpt-5.2")  # was gpt-4\n'
+    found = [(pin.path, pin.model_id) for pin in cmp.collect_text_pins(text, "a.py", "api")]
+    assert found == [("L1", "gpt-4o-mini"), ("L2", "gpt-5.2")]
+
+
+_MANIFEST = {
+    "version": 1,
+    "workflows": [
+        {"source": ".github/workflows/ci.yml", "sync_mode": "create_only"},
+        {
+            "source": ".github/workflows/pr-00-gate.yml",
+            "sync_mode": "create_only",
+            "overwrite_repos": ["stranske/A"],
+        },
+        {"source": ".github/workflows/autofix.yml", "skip_repos": [{"repo": "stranske/A"}]},
+        {"source": ".github/workflows/lms-only.yml", "include_repos": ["stranske/B"]},
+    ],
+    "scripts": [
+        {"source": "scripts/langchain/a.py"},
+        {"source": "tools/llm/", "is_directory": True},
+        {"source": "templates/x.py", "target": "x/renamed.py"},
+    ],
+    "llm_config": [{"source": "config/llm_slots.json", "sync_mode": "create_only"}],
+    "removals": [{"target": "scripts/old.py"}],
+    "excluded": [{"path": "README.md", "reason": "repo-specific"}],
+}
+
+
+def test_manifest_synced_paths_follow_sync_mode_and_repo_lists() -> None:
+    files, prefixes = cmp.manifest_synced_paths(_MANIFEST, "stranske/A")
+    # create_only belongs to the consumer after the first sync, unless the repo is overwritten.
+    assert "config/llm_slots.json" not in files
+    assert ".github/workflows/ci.yml" not in files
+    assert ".github/workflows/pr-00-gate.yml" in files
+    # skip_repos and include_repos decide whether the repo receives the file at all.
+    assert ".github/workflows/autofix.yml" not in files
+    assert ".github/workflows/lms-only.yml" not in files
+    assert {"scripts/langchain/a.py", "x/renamed.py"} <= files
+    assert "scripts/old.py" not in files and "README.md" not in files
+    assert prefixes == ("tools/llm/",)
+
+    files_b, _ = cmp.manifest_synced_paths(_MANIFEST, "stranske/B")
+    assert ".github/workflows/lms-only.yml" in files_b
+    assert ".github/workflows/autofix.yml" in files_b
+    assert ".github/workflows/pr-00-gate.yml" not in files_b
+
+
+def test_real_manifest_leaves_create_only_slots_to_the_consumer() -> None:
+    manifest = yaml.safe_load((REPO_ROOT / ".github" / "sync-manifest.yml").read_text())
+    files, _ = cmp.manifest_synced_paths(manifest, "stranske/Counter_Risk")
+    assert "config/llm_slots.json" not in files
+    assert "scripts/langchain/pr_verifier.py" in files
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _fleet_fixture(root: Path) -> dict[str, Any]:
+    repo = root / "Alpha"
+    _write(repo / "app" / "llm.py", 'DEFAULT = "gpt-4o-mini"\nCLAUDE = "claude-sonnet-5-5"\n')
+    _write(repo / "app" / "prices.py", 'PRICES = {"gpt-4o-mini": 0.1}\n')
+    _write(repo / "app" / "new_feature.py", 'MODEL = "claude-haiku-4-5"\n')
+    _write(repo / "scripts" / "langchain" / "a.py", 'M = "gpt-4o-mini"\n')  # synced
+    _write(repo / "records" / "run.json", '{"model": "gpt-4o-mini"}\n')
+    _write(repo / "tests" / "test_llm.py", 'M = "gpt-4o-mini"\n')
+    _write(repo / "web" / "chat.test.ts", 'const m = "gpt-4o-mini";\n')
+    return {
+        "schema": cmp.FLEET_SCHEMA,
+        "repos": {
+            "stranske/Alpha": {
+                "pin_sources": {"app/llm.py": "api", "app/gone.py": "api"},
+                "not_pin_sources": {"app/prices.py": "price table"},
+                "not_pin_prefixes": {"records/": "records of past runs"},
+            },
+            "stranske/Beta": {"pin_sources": {"x.py": "api"}},
+        },
+    }
+
+
+_FLEET_REGISTRY: dict[str, Any] = {"catalog_baselines": {}, "models": []}
+_FLEET_DISCOVERY: dict[str, Any] = {
+    "providers": [
+        {"provider": "openai", "status": "current", "model_ids": ["gpt-4o-mini", "gpt-5.4-mini"]},
+        {
+            "provider": "anthropic",
+            "status": "current",
+            "model_ids": ["claude-sonnet-5-5", "claude-haiku-4-5", "claude-haiku-5-5"],
+        },
+    ]
+}
+
+
+def test_fleet_pins_are_checked_and_every_unknown_is_reported(tmp_path: Path) -> None:
+    config = _fleet_fixture(tmp_path)
+    fleet = cmp.evaluate_fleet(tmp_path, config, _MANIFEST, _FLEET_REGISTRY, _FLEET_DISCOVERY)
+
+    alpha = fleet["repos"]["stranske/Alpha"]
+    assert alpha["read"] is True
+    assert [(i["location"], i["successor"]) for i in alpha["stale"]] == [
+        ("app/llm.py:L1", "gpt-5.4-mini")
+    ]
+    assert alpha["pins_checked"] == 2
+    # A declared source that is gone, an undeclared file naming a model, and a repo that was
+    # not cloned are each a declaration gap; synced, test, record and listing files are not.
+    assert fleet["declaration_gaps"] == [
+        {"repo": "stranske/Alpha", "kind": "missing_source", "path": "app/gone.py"},
+        {"repo": "stranske/Alpha", "kind": "unclassified", "path": "app/new_feature.py"},
+        {"repo": "stranske/Beta", "kind": "not_read", "path": ""},
+    ]
+    assert fleet["repos"]["stranske/Beta"]["read"] is False
+    assert fleet["repos_not_read"] == ["stranske/Beta"]
+    assert fleet["summary"] == ("fleet: 1 stale of 2 pins in 1 of 2 repos read; 3 declaration gaps")
+
+
+def test_drained_fleet_prints_zero_and_closes_nothing_it_did_not_read(tmp_path: Path) -> None:
+    """At zero the summary says 0, and an unread repo is never reported as having 0 stale."""
+    repo = tmp_path / "Alpha"
+    _write(repo / "app" / "llm.py", 'DEFAULT = "gpt-5.4-mini"\n')
+    config = {
+        "schema": cmp.FLEET_SCHEMA,
+        "repos": {"stranske/Alpha": {"pin_sources": {"app/llm.py": "api"}}},
+    }
+    fleet = cmp.evaluate_fleet(tmp_path, config, {}, _FLEET_REGISTRY, _FLEET_DISCOVERY)
+    assert fleet["summary"] == "fleet: 0 stale of 1 pins in 1 of 1 repos read; 0 declaration gaps"
+    assert fleet["declaration_gaps"] == []
+    assert fleet["repos"]["stranske/Alpha"]["stale_count"] == 0
+
+
+def test_fleet_config_is_valid_and_names_every_registered_consumer() -> None:
+    config = cmp.load_fleet_config(REPO_ROOT / "config" / "fleet_model_pins.json")
+    spec = importlib.util.spec_from_file_location(
+        "list_registered_consumer_repos",
+        REPO_ROOT / "scripts" / "list_registered_consumer_repos.py",
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    consumers = set(
+        module.extract_repos(
+            REPO_ROOT / ".github" / "workflows" / "maint-68-sync-consumer-repos.yml"
+        )
+    )
+    covered = set(config["repos"]) | set(config["not_covered_here"])
+    assert not set(config["repos"]) & set(config["not_covered_here"])
+    assert consumers, "the consumer registry read no repositories"
+    assert sorted(consumers - covered) == []
+
+
+def test_fleet_config_rejects_entries_that_would_hide_a_pin(tmp_path: Path) -> None:
+    base = {"schema": cmp.FLEET_SCHEMA}
+    bad = [
+        {"repos": {"stranske/A": {"pin_sources": {"a.py": "rest"}}}},
+        {"repos": {"stranske/A": {"not_pin_sources": {"a.py": " "}}}},
+        {
+            "repos": {
+                "stranske/A": {"pin_sources": {"a.py": "api"}, "not_pin_sources": {"a.py": "x"}}
+            }
+        },
+        {"repos": {}},
+    ]
+    for index, payload in enumerate(bad):
+        path = _write_json(tmp_path / f"bad-{index}.json", {**base, **payload})
+        try:
+            cmp.load_fleet_config(path)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted bad fleet config {payload}")
+
+
+def test_fleet_issue_bodies_pass_the_issue_format_validator(tmp_path: Path) -> None:
+    issue_format = _load_issue_format_module()
+    config = _fleet_fixture(tmp_path)
+    fleet = cmp.evaluate_fleet(tmp_path, config, _MANIFEST, _FLEET_REGISTRY, _FLEET_DISCOVERY)
+    body = cmp.render_fleet_issue_body(
+        "stranske/Alpha", fleet["repos"]["stranske/Alpha"], config["repos"]["stranske/Alpha"]
+    )
+    report = issue_format.validate(body)
+    assert report.ok, report
+    assert body.startswith(cmp.FLEET_ISSUE_MARKER)
+    assert "- [ ] Update `app/llm.py:L1` from `gpt-4o-mini` to `gpt-5.4-mini`" in body
+    assert "`app/prices.py`" in body  # listing files the agent may need to extend
+
+    workflows_report = {"stale": [], "stale_count": 0, "pins_checked": 0, "fleet": fleet}
+    workflows_body = cmp.render_issue_body(workflows_report)
+    assert issue_format.validate(workflows_body).ok
+    assert "`app/new_feature.py` names a model but is not declared" in workflows_body
+    assert "stranske/Beta was not read this run" in workflows_body
+
+
+def test_cli_fleet_mode_writes_bodies_and_counts_gaps_as_issue_items(tmp_path: Path) -> None:
+    config = _fleet_fixture(tmp_path / "fleet")
+    config_path = _write_json(tmp_path / "fleet_model_pins.json", config)
+    manifest_path = tmp_path / "sync-manifest.yml"
+    manifest_path.write_text(yaml.safe_dump(_MANIFEST), encoding="utf-8")
+    discovery_path = _write_json(tmp_path / "discovery.json", _FLEET_DISCOVERY)
+    out_json = tmp_path / "report.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "tools" / "check_model_pins.py"),
+            "--catalog-discovery",
+            str(discovery_path),
+            "--table",
+            str(TABLE_FIXTURE),
+            "--registry",
+            str(_minimal_clean_registry(tmp_path / "registry.yml")),
+            "--model-registry",
+            str(_minimal_clean_model_registry(tmp_path / "model_registry.json")),
+            "--root",
+            str(tmp_path / "no-sources"),
+            "--fleet-root",
+            str(tmp_path / "fleet"),
+            "--fleet-config",
+            str(config_path),
+            "--sync-manifest",
+            str(manifest_path),
+            "--fleet-issue-dir",
+            str(tmp_path / "fleet-issues"),
+            "--output",
+            str(out_json),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["issue_items"] == report["stale_count"] + 3
+    assert sorted(p.name for p in (tmp_path / "fleet-issues").iterdir()) == ["stranske__Alpha.md"]
+    assert "FLEET STALE stranske/Alpha app/llm.py:L1 gpt-4o-mini -> gpt-5.4-mini" in proc.stdout
+    assert "FLEET GAP stranske/Beta not_read" in proc.stdout
+    assert "fleet: 1 stale of 2 pins in 1 of 2 repos read; 3 declaration gaps" in proc.stdout
