@@ -566,11 +566,12 @@ jobs:
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.read_app_repos.outputs.names }}
-          # No `checks`: the WORKFLOWS_APP installation does not grant it, and asking for a permission
-          # it lacks fails the whole mint with 422 "The permissions requested are not granted to this
-          # installation" (Maint 71 run 49003536502, 2026-12-12; the same 422 in every consumer's
-          # agents-pr-health mint). checks.* reads fall back to OWNER_PR_PAT in the module.
+          # A permission the installation lacks fails the whole mint with 422 "The permissions
+          # requested are not granted to this installation" (Maint 71 run 49003536502). Checks: read
+          # was granted to WORKFLOWS_APP on 2026-12-12 (first clean mint: Travel-Plan-Permission
+          # agents-pr-health run 49031645063). Commit statuses are not granted.
           permission-actions: read
+          permission-checks: read
           permission-contents: read
           permission-issues: read
           permission-pull-requests: read
