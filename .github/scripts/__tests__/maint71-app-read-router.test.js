@@ -41,7 +41,7 @@ function setup(appOptions = {}) {
   const app = fakeClient('app', calls, appOptions);
   const ownerWithRetry = (fn) => fn(owner);
   const router = createAppReadRouter({ ownerWithRetry, appClient: app });
-  return { app, calls, router };
+  return { app, calls, owner, router };
 }
 
 test('a listed REST read is answered by the App and never touches the owner', async () => {
@@ -187,6 +187,42 @@ test('an App secondary-limit 429 stops App requests for Retry-After seconds', as
     'app:repos.getCommit', 'owner:repos.getCommit', 'owner:repos.getCommit', 'app:repos.getCommit',
   ]);
   assert.deepEqual(router.stats.fallback_reasons, { 429: 2, cooldown: 5 });
+});
+
+test('a 429 on the open PR inventory sends both closed-head lookups to the owner', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const { app, calls, owner, router } = setup();
+  const { list } = app.rest.pulls;
+  t.mock.method(app.rest.pulls, 'list', async (params) => {
+    const { data } = await list(params);
+    if (params.state === 'open') {
+      throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+        status: 429,
+        response: { headers: { 'retry-after': '60' } },
+      });
+    }
+    return { data: [data] };
+  });
+  const ownerList = owner.rest.pulls.list;
+  t.mock.method(owner.rest.pulls, 'list', async (params) => {
+    const response = await ownerList(params);
+    return params.state === 'closed' ? { data: [response.data] } : response;
+  });
+
+  const inventory = await listMaint71PullRequests({
+    owner: 'example', repo: 'consumer', withRetry: router.withRetry, includeClosed: true,
+  });
+
+  assert.deepEqual(calls, [
+    'app:paginate', 'app:pulls.list', 'owner:paginate', 'owner:pulls.list',
+    'owner:pulls.list', 'owner:pulls.list',
+  ]);
+  assert.equal(inventory.open[0].via, 'owner');
+  assert.deepEqual(inventory.closed.map(({ via, params }) => [via, params.head]), [
+    ['owner', 'example:sync/workflows-candidate'],
+    ['owner', 'example:sync/workflows-delivery'],
+  ]);
+  assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 2 });
 });
 
 test('the advertised App cooldown starts when the 429 arrives and covers other repositories', async (t) => {
