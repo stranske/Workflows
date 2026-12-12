@@ -516,44 +516,60 @@ def assess_recipes(cfg: dict[str, Any]) -> dict[str, Any]:
 
     workflow = quote(cfg["workflow"], safe="")
     branch = quote(cfg["branch"], safe="")
-    runs_path = (
-        f"{base}/actions/workflows/{workflow}/runs?branch={branch}&status=completed&per_page=30"
-    )
-    payload = _read_recipe_json(repo, runs_path, if_missing={"workflow_runs": []})
-    runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
-    if not isinstance(runs, list):
-        raise ReaderUnreadable(repo, f"{runs_path} response missing a workflow_runs list")
+    runs_base = f"{base}/actions/workflows/{workflow}/runs?branch={branch}&status=completed"
 
     run = None
-    for candidate in runs:
+    for event in cfg["unattended_events"]:
+        runs_path = f"{runs_base}&event={quote(event, safe='')}&per_page=1"
+        payload = _read_recipe_json(repo, runs_path, if_missing={"workflow_runs": []})
+        runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
+        if not isinstance(runs, list):
+            raise ReaderUnreadable(repo, f"{runs_path} response missing a workflow_runs list")
+        if not runs:
+            continue
+        candidate = runs[0]
         if not isinstance(candidate, dict) or not isinstance(candidate.get("event"), str):
             raise ReaderUnreadable(repo, f"{runs_path} run missing an event")
-        if candidate["event"] in cfg["unattended_events"]:
-            text_fields = ("event", "created_at", "conclusion", "html_url")
-            if type(candidate.get("id")) is not int or not all(
-                isinstance(candidate.get(field), str) for field in text_fields
-            ):
-                raise ReaderUnreadable(repo, f"{runs_path} run missing required metadata")
-            run = {field: candidate[field] for field in ("id", *text_fields)}
-            break
+        text_fields = ("event", "created_at", "conclusion", "html_url")
+        if type(candidate.get("id")) is not int or not all(
+            isinstance(candidate.get(field), str) for field in text_fields
+        ):
+            raise ReaderUnreadable(repo, f"{runs_path} run missing required metadata")
+        candidate_run = {field: candidate[field] for field in ("id", *text_fields)}
+        if run is None or candidate_run["created_at"] >= run["created_at"]:
+            run = candidate_run
 
     conclusions = {}
     if run is not None:
-        jobs_path = f"{base}/actions/runs/{run['id']}/jobs?per_page=100"
-        payload = _read_recipe_json(repo, jobs_path)
-        jobs = payload.get("jobs") if isinstance(payload, dict) else None
-        if not isinstance(jobs, list):
-            raise ReaderUnreadable(repo, f"{jobs_path} response missing a jobs list")
-        for job in jobs:
-            if (
-                not isinstance(job, dict)
-                or not isinstance(job.get("name"), str)
-                or "conclusion" not in job
-                or (job["conclusion"] is not None and not isinstance(job["conclusion"], str))
-            ):
-                raise ReaderUnreadable(repo, f"{jobs_path} job missing a name or conclusion")
-            if job["name"].startswith(cfg["job_prefix"]):
-                conclusions[job["name"]] = job["conclusion"]
+        page = 1
+        jobs_read = 0
+        total_count: int | None = None
+        while True:
+            jobs_path = f"{base}/actions/runs/{run['id']}/jobs?per_page=100&page={page}"
+            payload = _read_recipe_json(repo, jobs_path)
+            jobs = payload.get("jobs") if isinstance(payload, dict) else None
+            if not isinstance(jobs, list):
+                raise ReaderUnreadable(repo, f"{jobs_path} response missing a jobs list")
+            if total_count is None:
+                raw_total = payload.get("total_count") if isinstance(payload, dict) else None
+                if isinstance(raw_total, int):
+                    total_count = raw_total
+            for job in jobs:
+                if (
+                    not isinstance(job, dict)
+                    or not isinstance(job.get("name"), str)
+                    or "conclusion" not in job
+                    or (job["conclusion"] is not None and not isinstance(job["conclusion"], str))
+                ):
+                    raise ReaderUnreadable(repo, f"{jobs_path} job missing a name or conclusion")
+                if job["name"].startswith(cfg["job_prefix"]):
+                    conclusions[job["name"]] = job["conclusion"]
+            jobs_read += len(jobs)
+            if len(jobs) < 100:
+                break
+            if total_count is not None and jobs_read >= total_count:
+                break
+            page += 1
 
     totals = {stage: {"declared": 0, "passing": 0} for stage in COUNTED_STAGES}
     for recipe in recipes:
