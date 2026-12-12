@@ -1,11 +1,23 @@
 #!/usr/bin/env python3
-"""Deterministic freshness and retirement check for pinned OpenAI/Anthropic models.
+"""Deterministic freshness and retirement check for pinned OpenAI, Anthropic and Gemini API models.
 
-Checks pinned model ids across:
-  1. `.github/agents/model-table.json` (Codex/OpenAI and Claude/Anthropic worker pins)
-  2. `.github/agents/registry.yml` (active `execution_profiles` and `subscription_analysis`)
-  3. `config/model_registry.json` (`selections`, plus `models` retirement metadata and
+Every pin carries its pathway: `cli` when a provider CLI runs the model (Codex, Claude Code),
+`api` when it is called on a provider API key. Checks pinned model ids across:
+  1. `.github/agents/model-table.json` (Codex/OpenAI and Claude/Anthropic worker pins, cli)
+  2. `.github/agents/registry.yml` (active `execution_profiles` and `subscription_analysis`, cli)
+  3. `config/model_registry.json` (`selections`, api, plus `models` retirement metadata and
      `catalog_baselines`)
+  4. Every other file that selects a model at run time, declared in `JSON_PIN_SOURCES` and
+     `TEXT_PIN_SOURCES`. A file that names a model and is in neither list nor in
+     `NOT_PIN_SOURCES` fails tests/tools/test_check_model_pins.py, so a new pin cannot sit
+     outside this check (owner decision 2026-12-06 on stranske/Workflows#5356: every model moves
+     to its current version, repo-wide).
+
+A pin is stale when the registry marks its model retiring, when its provider lists a newer
+version of the same family, or (api pins only) when the provider's API catalog read THIS run no
+longer lists it. CLI pins are not judged missing: CLI catalogs differ from API catalogs (the
+Codex subscription catalog, agy's advertised models) and are read by stranske/Orchestrator on
+the machine that runs those CLIs. agy (Gemini CLI) ids are reported as unchecked here.
 
 Pure Python standard library only so Maint 77 can run it without installing packages.
 """
@@ -26,13 +38,17 @@ DEFAULT_REGISTRY_PATH = _REPO_ROOT / ".github" / "agents" / "registry.yml"
 DEFAULT_MODEL_REGISTRY_PATH = _REPO_ROOT / "config" / "model_registry.json"
 
 SCHEMA = "workflows-model-pin-check/v1"
-SUPPORTED_PROVIDERS = frozenset({"openai", "anthropic"})
+SUPPORTED_PROVIDERS = frozenset({"openai", "anthropic", "google"})
 AGENT_TO_PROVIDER: dict[str, str] = {
     "codex": "openai",
     "openai": "openai",
     "claude": "anthropic",
     "anthropic": "anthropic",
+    # Gemini API ids. The table's `gemini` agent is agy, whose ids are not API ids.
+    "google": "google",
+    "gemini-api": "google",
 }
+PATHWAYS = ("cli", "api")
 
 # Exact regex from Orchestrator `src/codex_family_update.py`:
 # Named versions only. Full trailing suffix is the family, so `-healthcare` is distinct.
@@ -41,6 +57,82 @@ OPENAI_MODEL_ID_RE = re.compile(r"gpt-(\d+(?:\.\d+)*)-([a-z][a-z0-9]*(?:-[a-z0-9
 # Anthropic model ids: `claude-<family>-<major>[-<minor>][-YYYYMMDD]`.
 # The trailing 8-digit date suffix is not part of the version.
 ANTHROPIC_MODEL_ID_RE = re.compile(r"claude-([a-z][a-z0-9]*)-(\d+)(?:-(\d{1,7}))?(?:-(\d{8}))?")
+
+# Gemini API ids: `gemini-<version>-<family>` (gemini-4-argon, gemini-3.8-flash). agy ids add an
+# effort rung (gemini-4-argon-high) and are a different id space.
+GOOGLE_MODEL_ID_RE = re.compile(r"gemini-(\d+(?:\.\d+)*)-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)")
+
+# Any model id of the three providers inside free text (YAML, Python, JavaScript).
+MODEL_ID_IN_TEXT_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])("
+    r"gpt-\d+(?:\.\d+)*-[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
+    r"|claude-[a-z][a-z0-9]*-\d+(?:-\d{1,7})?(?:-\d{8})?"
+    r"|gemini-\d+(?:\.\d+)*-[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
+    r")(?![A-Za-z0-9_])"
+)
+# A line that names a model on purpose without pinning it (a version table, a recognition
+# list, a guard keyed on one id) carries this marker and is not read as a pin.
+NOT_A_PIN_MARKER = "model-pin: not-a-pin"
+
+# Where tests/tools/test_check_model_pins.py looks for files that name a model.
+PIN_SCAN_ROOTS = (
+    ".github/workflows",
+    ".github/scripts",
+    ".github/agents",
+    "config",
+    "scripts",
+    "tools",
+    "templates/consumer-repo",
+)
+
+# Files outside the three structured sources that select a model at run time, by pathway.
+JSON_PIN_SOURCES: dict[str, str] = {
+    "config/llm_slots.json": "api",
+    "templates/consumer-repo/config/llm_slots.json": "api",
+    "config/verifier_shadow.json": "api",
+    "config/verify_paired/representative-policy.json": "api",
+    "config/verify_paired/representative-slots.json": "api",
+}
+TEXT_PIN_SOURCES: dict[str, str] = {
+    ".github/workflows/agents-issue-optimizer.yml": "api",
+    "templates/consumer-repo/.github/workflows/agents-issue-optimizer.yml": "api",
+    "scripts/langchain/followup_issue_generator.py": "api",
+    "scripts/langchain/progress_reviewer.py": "api",
+    "scripts/verifier/run_verify_paired.py": "api",
+    ".github/workflows/reusable-agents-verifier.yml": "cli",
+    ".github/workflows/agents-autofix-loop.yml": "cli",
+    "templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml": "cli",
+    ".github/workflows/maint-90-sync-finding-assessment.yml": "cli",
+    ".github/workflows/maint-78-model-evaluation-pilot.yml": "cli",
+    "scripts/repo_review_round2_runner.py": "cli",
+    "scripts/model_eval/run_judge_backend_screen.py": "cli",
+    "scripts/model_eval/run_model_eval_cli_screen.py": "cli",
+    "scripts/model_eval/agy_pilot.py": "cli",
+    "scripts/model_eval/agy_judge_replay.py": "cli",
+}
+# Files that name models without selecting one, each with the reason. Structured sources
+# 1-3 above are listed here too, because they are read by their own collectors.
+NOT_PIN_SOURCES: dict[str, str] = {
+    ".github/agents/model-table.json": "structured source 1",
+    ".github/agents/registry.yml": "structured source 2",
+    "templates/consumer-repo/.github/agents/registry.yml": "byte copy of structured source 2",
+    "config/model_registry.json": "structured source 3 (selections); its models rows are catalog metadata",
+    "templates/consumer-repo/config/model_registry.json": "byte copy of structured source 3",
+    ".github/workflows/reusable-codex-run.yml": "scripts/check_model_tables.py holds it equal to the table",
+    "config/model_eval_candidates.json": "derived evaluation candidates (refresh_model_eval_candidates.py)",
+    "config/model_eval_corpus_staging.json": "recorded verifier identities of past cases",
+    "config/verify_paired/historical-square/PROPOSAL.json": "immutable historical trial",
+    "config/verify_paired/historical-square/slots.json": "immutable historical trial",
+    "config/verify_paired/historical-square/trial-policy.json": "immutable historical trial",
+    "scripts/model_profile_trial_contract.py": "immutable trial profile contract",
+    ".github/scripts/terminal_disposition_coverage.js": "list of retired Codex ids it refuses",
+    "templates/consumer-repo/.github/scripts/terminal_disposition_coverage.js": "list of retired Codex ids it refuses",
+    "scripts/aggregate_agent_metrics.py": "list of retired verifier ids it refuses",
+    "scripts/model_eval/prepare_model_promotion.py": "ids in docstring examples",
+    "scripts/model_eval/refresh_model_eval_candidates.py": "ids in docstring examples",
+    "scripts/model_eval/run_model_eval_api_confirm.py": "an id-prefix guard, not a selection",
+    "tools/langchain_client.py": "per-model API quirks keyed on ids, not a selection",
+}
 
 _YAML_KEY_RE = re.compile(r"^([^:#]+?):(?:\s+(.*))?$")
 
@@ -61,8 +153,9 @@ class PinnedModel:
     path: str
     provider: str
     model_id: str
-    kind: str  # "worker_pin" | "profile_pin" | "selection"
+    kind: str  # "worker_pin" | "profile_pin" | "selection" | "config_pin" | "literal_pin"
     profile: str | None = None
+    pathway: str = "cli"  # "cli": a provider CLI runs it; "api": called on an API key
 
     @property
     def location(self) -> str:
@@ -77,7 +170,7 @@ def _normalize_version(parts: tuple[int, ...]) -> tuple[int, ...]:
 
 
 def parse_model_id(provider: str, model_id: str) -> ParsedModelId | None:
-    """Parse an OpenAI or Anthropic model id into `(family, version)` or return None."""
+    """Parse an OpenAI, Anthropic or Gemini API model id into `(family, version)` or None."""
     slug = model_id.strip()
     if provider == "openai":
         match = OPENAI_MODEL_ID_RE.fullmatch(slug)
@@ -106,6 +199,18 @@ def parse_model_id(provider: str, model_id: str) -> ParsedModelId | None:
             version=_normalize_version(parts),
             has_date=date_str is not None,
             date=date_str,
+            model_id=slug,
+        )
+    if provider == "google":
+        match = GOOGLE_MODEL_ID_RE.fullmatch(slug)
+        if not match:
+            return None
+        return ParsedModelId(
+            provider="google",
+            family=match.group(2),
+            version=_normalize_version(tuple(int(part) for part in match.group(1).split("."))),
+            has_date=False,
+            date=None,
             model_id=slug,
         )
     return None
@@ -226,8 +331,12 @@ def collect_table_pins(table: dict[str, Any], file_label: str) -> list[PinnedMod
         return pins
 
     for agent_name, spec in providers.items():
-        provider = _normalize_provider(str(agent_name))
-        if provider not in SUPPORTED_PROVIDERS or not isinstance(spec, dict):
+        # Every table agent runs a CLI. One without an API-id catalog here (gemini is agy) is
+        # kept as `<agent>-cli` so the report counts it as unchecked rather than dropping it.
+        provider = _normalize_provider(str(agent_name)) or f"{agent_name}-cli"
+        if provider == "google":
+            provider = "gemini-cli"
+        if not isinstance(spec, dict):
             continue
 
         models = spec.get("models")
@@ -389,9 +498,138 @@ def collect_selection_pins(model_registry: dict[str, Any], file_label: str) -> l
                     model_id=model_id.strip(),
                     kind="selection",
                     profile=str(entry.get("profile") or "") or None,
+                    pathway="api",
                 )
             )
     return pins
+
+
+def _provider_of_id(model_id: str, pathway: str) -> str:
+    """The catalog a literal id is checked against; `gemini-cli` (agy) has none here."""
+    if model_id.startswith("gpt-"):
+        return "openai"
+    if model_id.startswith("claude-"):
+        return "anthropic"
+    return "google" if pathway == "api" else "gemini-cli"
+
+
+def collect_json_config_pins(
+    payload: Any, file_label: str, pathway: str, path: str = ""
+) -> list[PinnedModel]:
+    """Every object carrying `provider` and `model`/`model_id`, at any depth.
+
+    Pins of providers this tool has no catalog for (muse-api, cursor-cli) are returned too, with
+    their raw provider, so the report can count them as unchecked instead of dropping them.
+    """
+    pins: list[PinnedModel] = []
+    if isinstance(payload, dict):
+        raw_provider = str(payload.get("provider") or "").strip()
+        for field in ("model", "model_id", "fallback_model"):
+            model_id = payload.get(field)
+            if raw_provider and isinstance(model_id, str) and model_id.strip():
+                provider = _normalize_provider(raw_provider) or raw_provider.lower()
+                pins.append(
+                    PinnedModel(
+                        file=file_label,
+                        path=f"{path}.{field}".lstrip("."),
+                        provider=provider,
+                        model_id=model_id.strip(),
+                        kind="config_pin",
+                        pathway=pathway,
+                    )
+                )
+        for key, value in payload.items():
+            pins.extend(collect_json_config_pins(value, file_label, pathway, f"{path}.{key}"))
+    elif isinstance(payload, list):
+        for idx, value in enumerate(payload):
+            pins.extend(collect_json_config_pins(value, file_label, pathway, f"{path}[{idx}]"))
+    return pins
+
+
+def _code_part(line: str, suffix: str) -> str:
+    """The line without its comment, so prose in comments is not read as a pin."""
+    if suffix in {".js", ".mjs", ".cjs", ".ts"}:
+        stripped = line.lstrip()
+        if stripped.startswith(("//", "*", "/*")):
+            return ""
+        return line.split(" //", 1)[0]
+    return _strip_yaml_comment(line)
+
+
+def collect_text_pins(text: str, file_label: str, pathway: str) -> list[PinnedModel]:
+    """Model ids written in a workflow or script, one pin per id per line."""
+    pins: list[PinnedModel] = []
+    suffix = Path(file_label).suffix
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if NOT_A_PIN_MARKER in line:
+            continue
+        seen: set[str] = set()
+        for match in MODEL_ID_IN_TEXT_RE.finditer(_code_part(line, suffix)):
+            model_id = match.group(1)
+            if model_id in seen:
+                continue
+            seen.add(model_id)
+            pins.append(
+                PinnedModel(
+                    file=file_label,
+                    path=f"L{line_no}",
+                    provider=_provider_of_id(model_id, pathway),
+                    model_id=model_id,
+                    kind="literal_pin",
+                    pathway=pathway,
+                )
+            )
+    return pins
+
+
+def collect_source_pins(root: Path) -> tuple[list[PinnedModel], list[str]]:
+    """Pins from JSON_PIN_SOURCES and TEXT_PIN_SOURCES under `root`, plus missing sources.
+
+    A declared source that no longer exists is returned, not skipped: a renamed file would
+    otherwise take its pins out of the check without a word.
+    """
+    pins: list[PinnedModel] = []
+    missing: list[str] = []
+    for rel, pathway in JSON_PIN_SOURCES.items():
+        path = root / rel
+        if not path.is_file():
+            missing.append(rel)
+            continue
+        pins.extend(collect_json_config_pins(_load_json_object(path), rel, pathway))
+    for rel, pathway in TEXT_PIN_SOURCES.items():
+        path = root / rel
+        if not path.is_file():
+            missing.append(rel)
+            continue
+        pins.extend(collect_text_pins(path.read_text(encoding="utf-8"), rel, pathway))
+    return pins, missing
+
+
+def files_naming_models(root: Path, roots: tuple[str, ...]) -> set[str]:
+    """Repo-relative files under `roots` with a model id outside comments (tests excluded)."""
+    found: set[str] = set()
+    for top in roots:
+        base = root / top
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            rel = path.relative_to(root).as_posix()
+            parts = set(rel.split("/"))
+            if (
+                not path.is_file()
+                or path.suffix not in {".json", ".yml", ".yaml", ".py", ".js", ".toml"}
+                or parts & {"tests", "__tests__", "node_modules", "fixtures", "__pycache__"}
+                or path.name.startswith("test_")
+            ):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if path.suffix == ".json":
+                if MODEL_ID_IN_TEXT_RE.search(text):
+                    found.add(rel)
+                continue
+            if collect_text_pins(text, rel, "cli"):
+                found.add(rel)
+    return found
 
 
 def load_observed_catalog(
@@ -498,6 +736,46 @@ def index_model_rows(model_registry: dict[str, Any]) -> dict[tuple[str, str], di
     return rows
 
 
+def fresh_catalogs(catalog_discovery: dict[str, Any] | None) -> dict[str, set[str]]:
+    """Provider API catalogs read THIS run (discovery entries that carry `model_ids`)."""
+    fresh: dict[str, set[str]] = {}
+    for entry in (catalog_discovery or {}).get("providers") or []:
+        if not isinstance(entry, dict):
+            continue
+        provider = _normalize_provider(str(entry.get("provider") or ""))
+        ids = entry.get("model_ids")
+        if (
+            provider in SUPPORTED_PROVIDERS
+            and isinstance(ids, list)
+            and entry.get("status") in {"current", "drift", "first_observation"}
+        ):
+            fresh[provider] = {str(m).strip() for m in ids if str(m).strip()}
+    return fresh
+
+
+def is_listed(provider: str, model_id: str, catalog_ids: set[str]) -> bool:
+    """True when the catalog serves this id, directly or (for an undated alias) as a dated snapshot.
+
+    A pin to one dated snapshot needs that exact snapshot: another snapshot of the same version
+    does not make the pinned one callable.
+    """
+    if model_id in catalog_ids:
+        return True
+    parsed = parse_model_id(provider, model_id)
+    if parsed is None or parsed.has_date:
+        return False
+    for candidate in catalog_ids:
+        other = parse_model_id(provider, candidate)
+        if other and (other.family, other.version) == (parsed.family, parsed.version):
+            return True
+    return False
+
+
+UNCHECKED_REASONS = {
+    "gemini-cli": "agy id; stranske/Orchestrator checks it against agy's advertised models",
+}
+
+
 def evaluate_pins(
     pins: list[PinnedModel],
     model_registry: dict[str, Any],
@@ -506,12 +784,28 @@ def evaluate_pins(
     catalog_source: str = "catalog_baselines",
 ) -> dict[str, Any]:
     observed = load_observed_catalog(model_registry, catalog_discovery)
+    fresh = fresh_catalogs(catalog_discovery)
     model_rows = index_model_rows(model_registry)
 
     evaluated: list[dict[str, Any]] = []
     stale_items: list[dict[str, Any]] = []
+    unchecked: list[dict[str, Any]] = []
+    not_read: set[str] = set()
 
     for pin in pins:
+        if pin.provider not in SUPPORTED_PROVIDERS:
+            unchecked.append(
+                {
+                    "location": pin.location,
+                    "provider": pin.provider,
+                    "model_id": pin.model_id,
+                    "pathway": pin.pathway,
+                    "reason": UNCHECKED_REASONS.get(
+                        pin.provider, "no catalog check for this provider here"
+                    ),
+                }
+            )
+            continue
         row = model_rows.get((pin.provider, pin.model_id), {})
         retires_at = str(row.get("retires_at") or "").strip()
         upgrade_model = str(row.get("upgrade_model") or "").strip()
@@ -522,6 +816,7 @@ def evaluate_pins(
             "location": pin.location,
             "provider": pin.provider,
             "kind": pin.kind,
+            "pathway": pin.pathway,
             "model_id": pin.model_id,
             "stale": False,
             "reason": None,
@@ -529,37 +824,58 @@ def evaluate_pins(
         }
         if pin.profile:
             record["profile"] = pin.profile
+        newer = find_newer_same_family(
+            pin.provider, pin.model_id, observed.get(pin.provider, set())
+        )
 
         if retires_at:
-            successor = upgrade_model or find_newer_same_family(
-                pin.provider, pin.model_id, observed.get(pin.provider, set())
-            )
             record["stale"] = True
             record["reason"] = "retiring"
             record["retires_at"] = retires_at
-            record["successor"] = successor
+            record["successor"] = upgrade_model or newer
+        elif (
+            pin.pathway == "api"
+            and pin.provider in fresh
+            and not is_listed(pin.provider, pin.model_id, fresh[pin.provider])
+        ):
+            # The API key can no longer call it. CLI pins are never judged here: their catalogs
+            # are not the API catalog.
+            record["stale"] = True
+            record["reason"] = "missing_from_catalog"
+            record["successor"] = upgrade_model or newer
+        elif newer is not None:
+            record["stale"] = True
+            record["reason"] = "newer_version"
+            record["successor"] = newer
+        if pin.pathway == "api" and pin.provider not in fresh:
+            record["catalog"] = "not read this run"
+            not_read.add(pin.provider)
+        if record["stale"]:
             stale_items.append(record)
-        else:
-            newer = find_newer_same_family(
-                pin.provider, pin.model_id, observed.get(pin.provider, set())
-            )
-            if newer is not None:
-                record["stale"] = True
-                record["reason"] = "newer_version"
-                record["successor"] = newer
-                stale_items.append(record)
-
         evaluated.append(record)
 
-    summary = f"pinned models: {len(stale_items)} stale of {len(evaluated)} pins"
+    by_pathway = {
+        pathway: sum(1 for item in evaluated if item["pathway"] == pathway) for pathway in PATHWAYS
+    }
+    summary = (
+        f"pinned models: {len(stale_items)} stale of {len(evaluated)} pins "
+        f"({by_pathway['api']} api, {by_pathway['cli']} cli); {len(unchecked)} unchecked"
+    )
+    if not_read:
+        summary += f"; api catalog not read this run: {', '.join(sorted(not_read))}"
     return {
         "schema": SCHEMA,
         "summary": summary,
         "pins_checked": len(evaluated),
         "stale_count": len(stale_items),
+        "pins_by_pathway": by_pathway,
+        "api_catalogs_read": sorted(fresh),
+        "api_catalogs_not_read": sorted(not_read),
+        "unchecked_count": len(unchecked),
         "catalog_source": catalog_source,
         "pins": evaluated,
         "stale": stale_items,
+        "unchecked": unchecked,
     }
 
 
@@ -577,14 +893,19 @@ def render_issue_body(report: dict[str, Any]) -> str:
         ".github/agents/model-table.json",
         ".github/agents/registry.yml",
         "config/model_registry.json",
+        *JSON_PIN_SOURCES,
+        *TEXT_PIN_SOURCES,
     ]
 
     lines: list[str] = [
         "## Why",
         "",
         (
-            "Maint 77 ran `tools/check_model_pins.py` and detected pinned OpenAI/Anthropic "
-            f"models that are retiring or behind the current catalog version (`{summary}`)."
+            "Maint 77 ran `tools/check_model_pins.py` and detected pinned OpenAI, Anthropic or "
+            "Gemini API models, on CLI and API pathways, that are retiring, no longer served "
+            f"by their provider's API, or behind the current catalog version (`{summary}`). "
+            "Owner decision 2026-12-06 (stranske/Workflows#5356): every model moves to its "
+            "current version, repo-wide."
         ),
         "",
         "## Scope",
@@ -603,7 +924,11 @@ def render_issue_body(report: dict[str, Any]) -> str:
                 "- Auto-selecting verifier judges: `selections` in `config/model_registry.json` "
                 "remain evidence-gated under `docs/MODEL_SELECTION_POLICY.md`."
             ),
-            "- Changing Gemini, Muse, Mistral, or Cursor model ids, or `lifecycle: trial` profiles.",
+            (
+                "- Changing agy (Gemini CLI), Muse, Mistral or Cursor model ids, which have no "
+                "catalog check here (stranske/Orchestrator checks agy ids), `lifecycle: trial` "
+                "profiles, or the files `NOT_PIN_SOURCES` in `tools/check_model_pins.py` names."
+            ),
             "",
             "## Tasks",
             "",
@@ -622,6 +947,7 @@ def render_issue_body(report: dict[str, Any]) -> str:
                 if reason == "retiring" and retires_at
                 else f"reason: `{reason}`"
             )
+            reason_detail += f", {item.get('pathway', 'cli')} pathway"
             if item.get("kind") == "selection":
                 target_phrase = f"`{successor}`" if successor else "a replacement candidate"
                 lines.append(
@@ -633,6 +959,13 @@ def render_issue_body(report: dict[str, Any]) -> str:
                 lines.append(
                     f"- [ ] Update {location} from `{model_id}` to `{successor}` "
                     f"({reason_detail})."
+                )
+            elif reason == "missing_from_catalog":
+                lines.append(
+                    f"- [ ] Replace `{model_id}` at {location}: the {item['provider']} API no "
+                    f"longer lists it ({reason_detail}). Use the model "
+                    "`.github/agents/model-table.json` gives the same role, or the provider's "
+                    "current model of that tier."
                 )
             else:
                 lines.append(
@@ -679,7 +1012,8 @@ def render_issue_body(report: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Check pinned OpenAI/Anthropic model ids against catalog versions and retirements."
+        description="Check pinned OpenAI, Anthropic and Gemini API model ids, on CLI and API "
+        "pathways, against catalog versions and retirements."
     )
     parser.add_argument(
         "--catalog-discovery",
@@ -722,6 +1056,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Write an AGENT_ISSUE_FORMAT markdown issue body to this path.",
     )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=_REPO_ROOT,
+        help="Repository root for JSON_PIN_SOURCES and TEXT_PIN_SOURCES.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -733,6 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.catalog_discovery is not None
             else None
         )
+        source_pins, missing_sources = collect_source_pins(args.root)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
@@ -741,6 +1082,7 @@ def main(argv: list[str] | None = None) -> int:
         collect_table_pins(table, _display_path(args.table))
         + collect_registry_pins(registry, _display_path(args.registry))
         + collect_selection_pins(model_registry, _display_path(args.model_registry))
+        + source_pins
     )
     catalog_source = (
         _display_path(args.catalog_discovery)
@@ -753,6 +1095,7 @@ def main(argv: list[str] | None = None) -> int:
         catalog_discovery,
         catalog_source=catalog_source,
     )
+    report["missing_sources"] = missing_sources
 
     rendered_json = json.dumps(report, indent=2) + "\n"
     if args.output is not None:
@@ -773,7 +1116,12 @@ def main(argv: list[str] | None = None) -> int:
                 reason_text = f"retiring at {item['retires_at']}"
             else:
                 reason_text = str(reason)
-            print(f"STALE {item['location']} {item['model_id']} -> {successor} ({reason_text})")
+            print(
+                f"STALE {item['location']} {item['model_id']} -> {successor} "
+                f"({reason_text}, {item['pathway']})"
+            )
+        for rel in report["missing_sources"]:
+            print(f"MISSING declared pin source {rel}: its pins are not checked")
         print(report["summary"])
 
     return 0
