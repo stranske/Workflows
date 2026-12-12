@@ -211,6 +211,51 @@ function coalesceWrappedChecklist(text) {
   return updated.join('\n');
 }
 
+// Blocks this writer generates. They are output, never source material: a PR whose preamble names
+// itself as the source issue (`<!-- meta:issue:N -->`, N = the PR number) is served back through the
+// issues API with these blocks in it, and parsing them as the issue nested one more copy of the
+// status and context per sync (Orchestrator#1709: 215 context blocks, a 258 KB body, E2BIG in Gate).
+const GENERATED_BLOCK_MARKERS = [
+  'auto-status-summary',
+  'pr-preamble',
+  'Updated WORKFLOW_OUTPUTS.md context',
+];
+
+function stripGeneratedBlocks(body) {
+  let text = String(body || '');
+  for (const marker of GENERATED_BLOCK_MARKERS) {
+    const start = `<!-- ${marker}:start -->`;
+    const end = `<!-- ${marker}:end -->`;
+    for (;;) {
+      const startIndex = text.indexOf(start);
+      if (startIndex === -1) break;
+      // Match the OUTER end marker: same-marker blocks can nest, and the inner end would leave
+      // the outer block's tail behind as source text.
+      let depth = 1;
+      let cursor = startIndex + start.length;
+      let endIndex = -1;
+      while (depth > 0) {
+        const nextStart = text.indexOf(start, cursor);
+        const nextEnd = text.indexOf(end, cursor);
+        if (nextEnd === -1) break;
+        if (nextStart !== -1 && nextStart < nextEnd) {
+          depth += 1;
+          cursor = nextStart + start.length;
+        } else {
+          depth -= 1;
+          cursor = nextEnd + end.length;
+          if (depth === 0) endIndex = nextEnd;
+        }
+      }
+      // An unterminated block runs to the end of the body: drop it rather than parse it.
+      text = endIndex === -1
+        ? text.slice(0, startIndex)
+        : text.slice(0, startIndex) + text.slice(endIndex + end.length);
+    }
+  }
+  return text.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 function extractBlock(body, marker) {
   const start = `<!-- ${marker}:start -->`;
   const end = `<!-- ${marker}:end -->`;
@@ -1666,7 +1711,7 @@ async function run({github: rawGithub, context, core, inputs}) {
     () => github.rest.issues.get({owner, repo, issue_number: issueNumber}),
     {description: `issues.get #${issueNumber}`, core},
   );
-  const issueBody = issueResponse.data.body || '';
+  const issueBody = stripGeneratedBlocks(issueResponse.data.body || '');
 
   try {
     const comments = await github.paginate(github.rest.issues.listComments, {
@@ -1845,6 +1890,7 @@ async function run({github: rawGithub, context, core, inputs}) {
 }
 
 module.exports = {
+  stripGeneratedBlocks,
   run,
   // Export utilities for testing
   normalizeWhitespace,
