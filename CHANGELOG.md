@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.55.0](https://github.com/stranske/Workflows/compare/v1.54.8...v1.55.0) (2026-12-12)
+
+
+### Features
+
+* **model-pins:** check the fleet repositories' own model pins ([#5923](https://github.com/stranske/Workflows/issues/5923)) ([7f4e890](https://github.com/stranske/Workflows/commit/7f4e890c4446b65de02d45224604be0dafc60fdc))
+
 ## [1.54.8](https://github.com/stranske/Workflows/compare/v1.54.7...v1.54.8) (2026-12-12)
 
 
