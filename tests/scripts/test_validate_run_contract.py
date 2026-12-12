@@ -1062,7 +1062,7 @@ def _minimal_identity_map_payload() -> dict:
         "published_at": "2024-06-30T12:00:00Z",
         "entries": [
             {
-                "canonical_id": "manager:test",
+                "canonical_id": "manager:unresolved_test",
                 "aliases": ["Test Manager"],
                 "native_keys": {},
                 "confidence": 1.0,
@@ -1597,3 +1597,47 @@ def test_self_smoke_runs_only_present_invalid_fixtures(tmp_path: Path, capsys, m
     # The self-smoke succeeds only when validation rejects this invalid fixture.
     assert rc == 0
     assert "PASS fixture missing_cost.json: expected reject, got reject" in out
+
+
+@pytest.mark.parametrize(
+    ("published_at", "canonical_id", "registry_ids", "valid"),
+    [
+        ("not-a-timestamp", "manager:crd_123", {"crd": "123"}, False),
+        ("2026-12-12T00:00:00Z", "manager:crd_999", {"crd": "123"}, False),
+        ("2026-12-12T00:00:00Z", "manager:crd_123", {"crd": "123"}, True),
+        (
+            "2026-12-12T00:00:00Z",
+            "manager:cik_0000000123",
+            {"cik": "0000000123", "crd": "456"},
+            True,
+        ),
+        ("2026-12-12T00:00:00Z", "manager:unknown", {}, False),
+        ("2026-12-12T00:00:00Z", "manager:unresolved_example", {}, True),
+    ],
+)
+def test_identity_map_checks_timestamp_and_manager_id(
+    tmp_path: Path, published_at: str, canonical_id: str, registry_ids: dict, valid: bool
+) -> None:
+    path = tmp_path / "identity.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": "identity-map/v1",
+                "entity_type": "manager",
+                "publisher": "stranske/Ready",
+                "published_at": published_at,
+                "entries": [
+                    {
+                        "canonical_id": canonical_id,
+                        "aliases": ["Example"],
+                        "native_keys": {},
+                        "confidence": 1,
+                        "registry_ids": registry_ids,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = vrc.validate_identity_maps(paths=[path], schema_dir=SCHEMA_DIR)
+    assert (len(report.violations) == 0) is valid
