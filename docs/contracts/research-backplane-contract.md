@@ -132,6 +132,30 @@ out-of-range deferral expiry timestamps remain blocking structural errors in eve
 mode. The generated status snapshot records registry data without clock-dependent
 validation findings.
 
+### Reference-run freshness from default-branch runs
+
+A conformant participant's reference run is fresh when either source is within
+`stale_after_hours`:
+
+- the recorded `reference_run_evidence.generated_at`; or
+- the participant's latest green, non-pull-request run of its synced
+  `backplane-conformance.yml` caller on its default branch. The reusable
+  conformance workflow is strict by default, so a green run means the emitted
+  envelope conformed. For an emitting or conformant participant, a missing
+  envelope fails the run.
+
+The synced caller runs on its default branch twice a week (Monday and Thursday,
+05:17 UTC) and on manual dispatch, so a reference stays fresh with no hand edit
+of the registry. Health 78 reads these runs with
+`validate_backplane_registry.py --live-reference-runs`. The JSON report's
+`reference_freshness` names the source per participant: `recorded`, `live-run`
+or `stale`. A lookup that fails is reported as `live lookup unavailable: <reason>`,
+and the finding stays. That is distinct from the measured `no green <branch>
+conformance run found`. Without the flag, as in unit tests and the required
+suite, only the recorded date counts. `reference_run_evidence` still records the
+reviewed proof that made the participant conformant. Refresh it when the
+emitter's output changes, not to keep the date current.
+
 ### Freshness tracker
 
 Warning-only freshness findings are acted on through one tracker issue in
@@ -158,8 +182,8 @@ validation still refreshes the tracker.
   `drainable_count` is the number of stale findings with a named drain action:
   expired `issue_deferred.expires_at` entries (administrative: renew the deferral
   with a reason, link a real issue, or change status) plus stale
-  `reference_run_evidence.generated_at` entries (need a fresh validated reference
-  run). Stale findings of any other shape are listed as unclassified with no
+  `reference_run_evidence.generated_at` entries (need a green default-branch
+  conformance run, or a fresh validated reference run recorded in the registry). Stale findings of any other shape are listed as unclassified with no
   known drain, so `stale_count > drainable_count` signals a tracker gap.
 - **Lifecycle.** `tracker_decision()` returns `create` (stale findings, no
   tracker), `update` (open tracker), `reopen` (closed tracker, stale findings
