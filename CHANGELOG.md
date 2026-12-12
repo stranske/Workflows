@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.54.8](https://github.com/stranske/Workflows/compare/v1.54.7...v1.54.8) (2026-12-12)
+
+
+### Bug Fixes
+
+* **model-pins:** check API pathways and Gemini API pins, not only CLI pins ([#5918](https://github.com/stranske/Workflows/issues/5918)) ([c28dec7](https://github.com/stranske/Workflows/commit/c28dec7bdabd8c47f437678393b772596ac8c6bb))
+* **model-table:** hosted gemini takes the same model ids as local ([#5915](https://github.com/stranske/Workflows/issues/5915)) ([3013278](https://github.com/stranske/Workflows/commit/301327879fa458d749b21ad339fa5954b7f819b5))
+
 ## [1.54.7](https://github.com/stranske/Workflows/compare/v1.54.6...v1.54.7) (2026-12-12)
 
 
