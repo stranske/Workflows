@@ -133,5 +133,8 @@ def test_setup_failure_blocks_agent_only_when_cli_cannot_be_ready(agent: str) ->
     gate = job["steps"][_step_index(job, f"run_{agent}")]["env"]["PREFLIGHT_MISSING"]
     if "!cancelled()" in preflight_if or "always()" in preflight_if:
         assert "setup_failure" not in gate
+        # A failure at or before prompt assembly (install, prompt integrity) skips or fails the prompt
+        # step; the agent must not run on a missing or rejected prompt.
+        assert "steps.prompt.outcome != 'success'" in gate
     else:
         assert "steps.setup_failure.outputs.summary != ''" in gate
