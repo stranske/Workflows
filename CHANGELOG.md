@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.54.7](https://github.com/stranske/Workflows/compare/v1.54.6...v1.54.7) (2026-12-12)
+
+
+### Bug Fixes
+
+* **runners:** Surface merge conflicts finds the base branch on dispatched rounds ([#5914](https://github.com/stranske/Workflows/issues/5914)) ([ba9a1af](https://github.com/stranske/Workflows/commit/ba9a1af6034c180016c8158104dc68390ed6ed19))
+
 ## [1.54.6](https://github.com/stranske/Workflows/compare/v1.54.5...v1.54.6) (2026-12-12)
 
 
