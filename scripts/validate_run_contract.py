@@ -215,6 +215,8 @@ def _required_format_checker(*formats: str) -> FormatChecker:
 
 def _validator_for_schema(schema_dir: Path, name: str) -> Draft202012Validator:
     schema = _load_schema(schema_dir, name)
+    if name == "identity-map-v1.schema.json":
+        return Draft202012Validator(schema, format_checker=_required_format_checker("date-time"))
     if name == "mosaic-core-v1.schema.json":
         # Explicitly request the checker so a missing rfc3339-validator dependency
         # fails instead of silently accepting malformed checked_at timestamps.
@@ -715,16 +717,24 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
 
             if entity_type == "manager":
                 registry_ids = entry.get("registry_ids")
-                if isinstance(registry_ids, dict):
-                    cik = registry_ids.get("cik")
-                    if isinstance(cik, str):
-                        expected = f"manager:cik_{cik}"
-                        if cid != expected:
-                            report.fail(
-                                f"manager entry with registry_ids.cik must use canonical_id "
-                                f"{expected!r}, got {cid!r}",
-                                f"{entry_prefix}canonical_id",
-                            )
+                ids = registry_ids if isinstance(registry_ids, dict) else {}
+                cik, crd = ids.get("cik"), ids.get("crd")
+                if isinstance(cik, str):
+                    expected = f"manager:cik_{cik}"
+                elif isinstance(crd, str):
+                    expected = f"manager:crd_{crd}"
+                else:
+                    expected = None
+                if expected is not None and cid != expected:
+                    report.fail(
+                        f"manager registry IDs require canonical_id {expected!r}, got {cid!r}",
+                        f"{entry_prefix}canonical_id",
+                    )
+                elif expected is None and not key.startswith("unresolved_"):
+                    report.fail(
+                        "manager without CIK or CRD requires an unresolved canonical_id",
+                        f"{entry_prefix}canonical_id",
+                    )
     return report
 
 
