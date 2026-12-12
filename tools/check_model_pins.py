@@ -942,17 +942,38 @@ def fresh_catalogs(catalog_discovery: dict[str, Any] | None) -> dict[str, set[st
     return fresh
 
 
+def _openai_alias_base(model_id: str) -> str | None:
+    """OpenAI id with any recognized snapshot date suffix removed."""
+    parsed = parse_model_id("openai", model_id)
+    if parsed is None:
+        return None
+    slug = model_id.strip()
+    if parsed.date:
+        suffix = f"-{parsed.date}"
+        if slug.endswith(suffix):
+            return slug[: -len(suffix)]
+    return slug
+
+
 def is_listed(provider: str, model_id: str, catalog_ids: set[str]) -> bool:
     """True when the catalog serves this id, directly or (for an undated alias) as a dated snapshot.
 
     A pin to one dated snapshot needs that exact snapshot: another snapshot of the same version
     does not make the pinned one callable.
+
+    OpenAI availability matches exact ids or the same literal alias base after stripping a
+    catalog snapshot date; it does not use the family grouping from `find_newer_same_family`.
     """
     if model_id in catalog_ids:
         return True
     parsed = parse_model_id(provider, model_id)
     if parsed is None or parsed.has_date:
         return False
+    if provider == "openai":
+        pin_base = _openai_alias_base(model_id)
+        if pin_base is None:
+            return False
+        return any(_openai_alias_base(candidate) == pin_base for candidate in catalog_ids)
     for candidate in catalog_ids:
         other = parse_model_id(provider, candidate)
         if other and (other.family, other.version) == (parsed.family, parsed.version):

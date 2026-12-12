@@ -550,6 +550,26 @@ def test_dated_snapshot_counts_as_listed() -> None:
     assert [item["reason"] for item in report["stale"]] == ["missing_from_catalog"]
 
 
+def test_openai_listing_uses_alias_base_not_family_version() -> None:
+    """gpt-4o must not match gpt-4; undated gpt-4o matches its snapshot; mini still upgrades."""
+    fresh_gpt4_only = _discovery("openai", ["gpt-4"])
+    report = cmp.evaluate_pins(
+        [_pin("gpt-4o", "openai", "api")],
+        {"catalog_baselines": {}, "models": []},
+        fresh_gpt4_only,
+    )
+    assert report["stale_count"] == 1
+    assert report["stale"][0]["reason"] == "missing_from_catalog"
+    assert not cmp.is_listed("openai", "gpt-4o", {"gpt-4"})
+
+    snapshot_catalog = {"gpt-4o-2024-08-06", "gpt-4o-2024-11-20"}
+    assert cmp.is_listed("openai", "gpt-4o", snapshot_catalog)
+    assert not cmp.is_listed("openai", "gpt-4o-2024-08-06", {"gpt-4o-2024-11-20"})
+
+    observed = {"gpt-4o-mini", "gpt-4.1-mini", "gpt-5.4-mini", "gpt-5.2", "gpt-5.5"}
+    assert cmp.find_newer_same_family("openai", "gpt-4o-mini", observed) == "gpt-5.4-mini"
+
+
 def test_gemini_api_ids_follow_their_family() -> None:
     catalog = {"gemini-4-argon", "gemini-4.1-argon", "gemini-5-carbon", "gemini-4-argon-preview"}
     assert cmp.find_newer_same_family("google", "gemini-4-argon", catalog) == "gemini-4.1-argon"
