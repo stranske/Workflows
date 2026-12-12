@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.54.4](https://github.com/stranske/Workflows/compare/v1.54.3...v1.54.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* **sync:** ship identity-map schema with validate_run_contract ([#5898](https://github.com/stranske/Workflows/issues/5898)) ([682fd57](https://github.com/stranske/Workflows/commit/682fd57a8d48802909d18523d75d53751f658089))
+
 ## [1.54.3](https://github.com/stranske/Workflows/compare/v1.54.2...v1.54.3) (2026-12-11)
 
 
