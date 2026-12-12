@@ -311,6 +311,7 @@ def test_invoke_codex_rejects_bad_capability_probe(
     expected: str,
 ) -> None:
     monkeypatch.setattr(runner.shutil, "which", lambda _name: "/usr/local/bin/codex")
+
     def probe(cmd, **kwargs):
         if cmd[-1] == "--version":
             return SimpleNamespace(returncode=0, stdout="codex-cli 0.177.1", stderr="")
