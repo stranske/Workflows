@@ -7,6 +7,7 @@ const {
   APP_REST_READS,
   createAppReadRouter,
   formatAppReadStats,
+  listMaint71PullRequests,
 } = require('../consumer_sync/maint71_merge_sync_prs');
 
 function fakeClient(label, calls, { failWith = null } = {}) {
@@ -123,40 +124,43 @@ test('an App secondary-limit 429 stops App requests for Retry-After seconds', as
     return result;
   };
   t.mock.method(app.rest.repos, 'getCommit', rateLimited(app.rest.repos.getCommit));
-  t.mock.method(app.rest.pulls, 'listFiles', rateLimited(app.rest.pulls.listFiles));
+  t.mock.method(app.rest.pulls, 'list', rateLimited(app.rest.pulls.list));
   const read = (client) => client.rest.repos.getCommit({ ref: 'abc' });
-  const list = (client) => client.paginate(client.rest.pulls.listFiles, { pull_number: 1 });
+  const inventory = () => listMaint71PullRequests({
+    owner: 'example', repo: 'consumer', withRetry: router.withRetry,
+  });
 
   assert.equal((await router.withRetry(read)).data.via, 'owner');
   assert.deepEqual(calls, ['app:repos.getCommit', 'owner:repos.getCommit']);
 
   const firstFollowUp = calls.length;
-  const followUpClients = [];
+  // The paginator's bookkeeping entry is separate from the REST request.
+  const countRequests = (client) => calls.slice(firstFollowUp).filter((call) =>
+    call.startsWith(`${client}:`) && call !== `${client}:paginate`).length;
   for (const elapsed of [0, 0, 1]) {
     t.mock.timers.setTime(start + elapsed);
-    followUpClients.push((await router.withRetry(read)).data.via);
+    assert.equal((await router.withRetry(read)).data.via, 'owner');
   }
-  const earlyAppRequests = calls.slice(firstFollowUp).filter((call) => call.startsWith('app:')).length;
-  const earlyOwnerFallbacks = followUpClients.filter((client) => client === 'owner').length;
+  const earlyAppRequests = countRequests('app');
+  const earlyOwnerFallbacks = countRequests('owner');
   t.diagnostic(`Within 1 ms after the 429: ${earlyAppRequests} App requests, ${earlyOwnerFallbacks} owner PAT fallbacks`);
 
   t.mock.timers.setTime(start + 59_999);
-  followUpClients.push((await router.withRetry(list))[0].via);
+  assert.equal((await inventory()).open[0].via, 'owner');
 
-  const followUpCalls = calls.slice(firstFollowUp);
-  // The fake paginate call is bookkeeping. Its endpoint call is the actual REST request.
-  const appRequests = followUpCalls.filter((call) => call.startsWith('app:') && call !== 'app:paginate').length;
-  const ownerFallbacks = followUpClients.filter((client) => client === 'owner').length;
+  const appRequests = countRequests('app');
+  const ownerFallbacks = countRequests('owner');
   t.diagnostic(`Through 59,999 ms after the 429: ${appRequests} App requests, ${ownerFallbacks} owner PAT fallbacks`);
   assert.equal(appRequests, 0);
   assert.equal(ownerFallbacks, 4);
-  assert.deepEqual(followUpCalls, [
+  assert.deepEqual(calls.slice(firstFollowUp), [
     'owner:repos.getCommit', 'owner:repos.getCommit', 'owner:repos.getCommit',
-    'owner:paginate', 'owner:pulls.listFiles',
+    'owner:paginate', 'owner:pulls.list',
   ]);
 
   t.mock.timers.setTime(start + 60_000);
   assert.equal((await router.withRetry(read)).data.via, 'app');
+  assert.equal((await inventory()).open[0].via, 'app');
   assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 4 });
 });
 
