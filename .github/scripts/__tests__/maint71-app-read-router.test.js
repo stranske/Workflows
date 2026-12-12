@@ -245,6 +245,41 @@ test('pagination already in progress starts no more App requests during cooldown
   assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 1 });
 });
 
+test('a 429 on a later App page starts the cooldown and replays the full listing on the owner', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const { app, calls, router } = setup();
+  const { listFiles } = app.rest.pulls;
+  app.rest.pulls.listFiles = Object.assign(async (params) => {
+    const page = await listFiles(params);
+    if (params.page === 2) {
+      throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+        status: 429,
+        response: { headers: { 'retry-after': '60' } },
+      });
+    }
+    return page;
+  }, { endpoint: (params) => ({ ...params, page: 1 }) });
+  t.mock.method(app, 'paginate', async (endpoint, params) => {
+    const firstPage = endpoint.endpoint(params);
+    const first = await endpoint(firstPage);
+    const second = await endpoint({ ...firstPage, page: 2 });
+    return [first.data, second.data];
+  });
+
+  const params = { pull_number: 1 };
+  const files = await router.withRetry((client) => client.paginate(client.rest.pulls.listFiles, params));
+  assert.deepEqual(files, [{ via: 'owner', name: 'pulls.listFiles', params }]);
+
+  t.mock.timers.setTime(59_999);
+  const read = (client) => client.rest.repos.getCommit({ ref: 'abc' });
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  assert.deepEqual(calls, [
+    'app:pulls.listFiles', 'app:pulls.listFiles', 'owner:paginate', 'owner:pulls.listFiles',
+    'owner:repos.getCommit',
+  ]);
+  assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 1 });
+});
+
 test('the owner error still propagates when the owner fails too', async () => {
   const calls = [];
   const app = fakeClient('app', calls, { failWith: { status: 404 } });
