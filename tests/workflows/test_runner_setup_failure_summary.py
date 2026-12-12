@@ -18,7 +18,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
 AGENTS = ("codex", "claude", "cursor", "gemini", "muse")
-# Run steps that use always() and so run after a setup failure; they must fail closed with its cause.
+# Run steps that use always() and so run after a setup failure; they report its cause when they cannot run.
 ALWAYS_RUN = ("claude", "cursor", "gemini", "muse")
 PIP_ERROR = "ERROR: Package 'demo' requires a different Python: 3.14.10 not in '<3.16,>=3.15'"
 
@@ -114,6 +114,24 @@ def test_setup_failure_reaches_final_message_summary(agent: str, tmp_path: Path)
 
     if agent in ALWAYS_RUN:
         run_env = job["steps"][run_index]["env"]
-        assert "steps.setup_failure.outputs.summary != ''" in run_env["PREFLIGHT_MISSING"]
         # The setup cause comes first, ahead of fallbacks that name a step that did not fail.
         assert run_env["PREFLIGHT_ERROR"].startswith("${{ steps.setup_failure.outputs.summary ||")
+
+
+@pytest.mark.parametrize("agent", ALWAYS_RUN, ids=lambda agent: f"reusable-{agent}-run.yml")
+def test_setup_failure_blocks_agent_only_when_cli_cannot_be_ready(agent: str) -> None:
+    """A failed earlier step blocks the agent only when its preflight is skipped by that failure.
+
+    #5904 made every earlier failure block the run step. Cursor's preflight runs after a failure
+    (!cancelled()), so its CLI is ready, and on 2026-12-12 Orchestrator#1717 lost its merge-conflict
+    rounds: "Surface merge conflicts" failed and Cursor, which had resolved the conflict itself before,
+    no longer ran. Where preflight is skipped by an earlier failure, the CLI is never ready, so the run
+    step must fail closed with the setup cause instead of running an uninstalled CLI.
+    """
+    job = _job(agent)
+    preflight_if = str(job["steps"][_step_index(job, "preflight")].get("if", ""))
+    gate = job["steps"][_step_index(job, f"run_{agent}")]["env"]["PREFLIGHT_MISSING"]
+    if "!cancelled()" in preflight_if or "always()" in preflight_if:
+        assert "setup_failure" not in gate
+    else:
+        assert "steps.setup_failure.outputs.summary != ''" in gate

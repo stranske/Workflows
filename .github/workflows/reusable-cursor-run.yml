@@ -1027,8 +1027,10 @@ jobs:
           GH_TOKEN: ''
           GITHUB_TOKEN: ''
           WORKFLOWS_TOKEN: ''
+          # An earlier failed step does not block Cursor when its CLI is ready: preflight runs after it
+          # (!cancelled()), and the merge-conflict prompt resolves what "Surface merge conflicts" could not.
           PREFLIGHT_MISSING: >-
-            ${{ steps.setup_failure.outputs.summary != '' || steps.preflight.outputs.missing == 'true' ||
+            ${{ steps.preflight.outputs.missing == 'true' ||
                 steps.cursor_cli_preflight.outputs.ready != 'true' }}
           PREFLIGHT_ERROR: >-
             ${{ steps.setup_failure.outputs.summary || steps.preflight.outputs.error ||
