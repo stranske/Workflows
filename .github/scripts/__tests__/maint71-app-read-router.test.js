@@ -177,6 +177,42 @@ test('a secondary-limit 403 also pauses App reads and leaves owner-only routing 
   assert.deepEqual(router.stats.fallback_reasons, { 403: 1, cooldown: 1 });
 });
 
+test('pagination already in progress starts no more App requests during cooldown', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-12T12:00:00Z') });
+  const { app, calls, router } = setup();
+  const firstPage = Promise.withResolvers();
+  const nextPage = Promise.withResolvers();
+  t.mock.method(app, 'paginate', async (endpoint, params) => {
+    const first = await endpoint(params);
+    firstPage.resolve();
+    await nextPage.promise;
+    const second = await endpoint(params);
+    return [first.data, second.data];
+  });
+  const { getCommit } = app.rest.repos;
+  t.mock.method(app.rest.repos, 'getCommit', async (params) => {
+    await getCommit(params);
+    throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+      status: 429,
+      response: { headers: { 'retry-after': '60' } },
+    });
+  });
+
+  const listing = router.withRetry((client) =>
+    client.paginate(client.rest.pulls.listFiles, { pull_number: 1 }));
+  await firstPage.promise;
+  await router.withRetry((client) => client.rest.repos.getCommit({ ref: 'abc' }));
+  nextPage.resolve();
+  const files = await listing;
+
+  assert.deepEqual(calls, [
+    'app:pulls.listFiles', 'app:repos.getCommit', 'owner:repos.getCommit',
+    'owner:paginate', 'owner:pulls.listFiles',
+  ]);
+  assert.equal(files[0].via, 'owner');
+  assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 1 });
+});
+
 test('the owner error still propagates when the owner fails too', async () => {
   const calls = [];
   const app = fakeClient('app', calls, { failWith: { status: 404 } });

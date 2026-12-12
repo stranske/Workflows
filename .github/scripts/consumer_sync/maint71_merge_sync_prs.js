@@ -4058,9 +4058,15 @@ function appReadView(appClient, checkCooldown) {
           const key = `${namespace}.${method}`;
           const fn = APP_REST_READS.has(key) ? appClient.rest?.[namespace]?.[method] : undefined;
           if (typeof fn !== 'function') throw ownerOnly(key);
-          checkCooldown();
-          handedOut.add(fn);
-          return fn;
+          // Octokit keeps the endpoint across pages and reads its endpoint metadata.
+          const endpoint = new Proxy(fn, {
+            apply(target, receiver, args) {
+              checkCooldown();
+              return Reflect.apply(target, receiver, args);
+            },
+          });
+          handedOut.add(endpoint);
+          return endpoint;
         },
       });
     },
