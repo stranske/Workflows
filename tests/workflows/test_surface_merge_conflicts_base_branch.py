@@ -81,7 +81,7 @@ def _run_step(agent: str, tmp_path: Path, gh_base: str | None) -> subprocess.Com
     gh = bin_dir / "gh"
     answer = f'echo "{gh_base}"; exit 0' if gh_base else "exit 1"
     gh.write_text(
-        '#!/bin/sh\nif [ "$1 $2 $3" = "api repos/stranske/demo/pulls/17 --jq" ]; then '
+        '#!/bin/sh\nif [ "$*" = "pr view 17 --repo stranske/demo --json baseRefName --jq .baseRefName" ]; then '
         + answer
         + "; fi\nexit 1\n"
     )

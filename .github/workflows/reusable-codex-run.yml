@@ -920,8 +920,8 @@ jobs:
           # Codex pass no base_ref, and actions/checkout creates no origin/HEAD. Ask for the
           # PR's base, then for the remote's default branch.
           if [ -z "$base_branch" ] && [ -n "${PR_NUMBER:-}" ] && [ -n "${GH_TOKEN:-}" ]; then
-            base_branch="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" \
-              --jq '.base.ref' 2>/dev/null || true)"
+            base_branch="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --json baseRefName --jq '.baseRefName' 2>/dev/null || true)"
           fi
           if [ -z "$base_branch" ]; then
             base_branch="$({
