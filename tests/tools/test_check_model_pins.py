@@ -529,6 +529,15 @@ def test_dated_snapshot_counts_as_listed() -> None:
     assert cmp.is_listed("anthropic", "claude-haiku-4-5", catalog)
     assert cmp.is_listed("openai", "gpt-6.1-terra", catalog)
     assert not cmp.is_listed("anthropic", "claude-haiku-5-5", catalog)
+    # A dated pin needs its own snapshot: a different snapshot of the version is not it.
+    assert not cmp.is_listed("anthropic", "claude-haiku-4-5-20250101", catalog)
+    assert cmp.is_listed("anthropic", "claude-haiku-4-5-20251001", catalog)
+    report = cmp.evaluate_pins(
+        [_pin("claude-haiku-4-5-20250101", "anthropic", "api")],
+        {"catalog_baselines": {}, "models": []},
+        _discovery("anthropic", ["claude-haiku-4-5-20251001"]),
+    )
+    assert [item["reason"] for item in report["stale"]] == ["missing_from_catalog"]
 
 
 def test_gemini_api_ids_follow_their_family() -> None:

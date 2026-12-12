@@ -754,11 +754,15 @@ def fresh_catalogs(catalog_discovery: dict[str, Any] | None) -> dict[str, set[st
 
 
 def is_listed(provider: str, model_id: str, catalog_ids: set[str]) -> bool:
-    """True when the catalog serves this id, directly or as a dated snapshot of it."""
+    """True when the catalog serves this id, directly or (for an undated alias) as a dated snapshot.
+
+    A pin to one dated snapshot needs that exact snapshot: another snapshot of the same version
+    does not make the pinned one callable.
+    """
     if model_id in catalog_ids:
         return True
     parsed = parse_model_id(provider, model_id)
-    if parsed is None:
+    if parsed is None or parsed.has_date:
         return False
     for candidate in catalog_ids:
         other = parse_model_id(provider, candidate)
