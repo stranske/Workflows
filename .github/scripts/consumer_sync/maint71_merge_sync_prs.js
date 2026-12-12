@@ -4047,7 +4047,7 @@ function ownerOnly(what) {
 
 // A read-only view of the App client: listed REST reads and pagination over them. Touching
 // anything else throws before a request is made, so no write can ever run with the App token.
-function appReadView(appClient, checkCooldown) {
+function appReadView(appClient, checkCooldown, recordCooldown) {
   const handedOut = new WeakSet();
   const rest = new Proxy({}, {
     get(_, namespace) {
@@ -4060,9 +4060,14 @@ function appReadView(appClient, checkCooldown) {
           if (typeof fn !== 'function') throw ownerOnly(key);
           // Octokit keeps the endpoint across pages and reads its endpoint metadata.
           const endpoint = new Proxy(fn, {
-            apply(target, receiver, args) {
+            async apply(target, receiver, args) {
               checkCooldown();
-              return Reflect.apply(target, receiver, args);
+              try {
+                return await Reflect.apply(target, receiver, args);
+              } catch (error) {
+                recordCooldown(error);
+                throw error;
+              }
             },
           });
           handedOut.add(endpoint);
@@ -4113,9 +4118,17 @@ function createAppReadRouter({ ownerWithRetry, appClient }) {
   const stats = { app: 0, owner_only: 0, fallback: 0, fallback_reasons: {} };
   if (!appClient) return { withRetry: ownerWithRetry, stats: null };
   let cooldownUntil = 0;
-  const view = appReadView(appClient, () => {
+  const checkCooldown = () => {
     if (Date.now() < cooldownUntil) throw APP_READ_COOLDOWN;
-  });
+  };
+  // Record the limit before the calling callback can handle the failed request.
+  const recordCooldown = (error) => {
+    const retryAfterMs = appRetryAfterMs(error);
+    if (retryAfterMs > 0) {
+      cooldownUntil = Math.max(cooldownUntil, Date.now() + retryAfterMs);
+    }
+  };
+  const view = appReadView(appClient, checkCooldown, recordCooldown);
   const withRetry = async (fn, options = {}) => {
     try {
       const value = await fn(view);
@@ -4125,10 +4138,6 @@ function createAppReadRouter({ ownerWithRetry, appClient }) {
       if (error && error[OWNER_ONLY]) {
         stats.owner_only += 1;
       } else {
-        const retryAfterMs = appRetryAfterMs(error);
-        if (retryAfterMs > 0) {
-          cooldownUntil = Math.max(cooldownUntil, Date.now() + retryAfterMs);
-        }
         const reason = error === APP_READ_COOLDOWN
           ? 'cooldown'
           : String(error?.status || error?.response?.status || error?.name || 'error');

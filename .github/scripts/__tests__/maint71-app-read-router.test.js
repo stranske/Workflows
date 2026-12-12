@@ -112,9 +112,8 @@ test('an App secondary-limit 429 stops App requests for Retry-After seconds', as
   const start = Date.parse('2026-12-12T12:00:00Z');
   t.mock.timers.enable({ apis: ['Date'], now: start });
   const { app, calls, router } = setup();
-  const { getCommit } = app.rest.repos;
-  t.mock.method(app.rest.repos, 'getCommit', async (params) => {
-    const result = await getCommit(params);
+  const rateLimited = (endpoint) => async (params) => {
+    const result = await endpoint(params);
     if (Date.now() < start + 60_000) {
       throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
         status: 429,
@@ -122,7 +121,9 @@ test('an App secondary-limit 429 stops App requests for Retry-After seconds', as
       });
     }
     return result;
-  });
+  };
+  t.mock.method(app.rest.repos, 'getCommit', rateLimited(app.rest.repos.getCommit));
+  t.mock.method(app.rest.pulls, 'listFiles', rateLimited(app.rest.pulls.listFiles));
   const read = (client) => client.rest.repos.getCommit({ ref: 'abc' });
   const list = (client) => client.paginate(client.rest.pulls.listFiles, { pull_number: 1 });
 
@@ -175,6 +176,37 @@ test('a secondary-limit 403 also pauses App reads and leaves owner-only routing 
   assert.deepEqual(calls, ['app:pulls.list', 'owner:pulls.list', 'owner:pulls.update', 'owner:pulls.list']);
   assert.equal(router.stats.owner_only, 1);
   assert.deepEqual(router.stats.fallback_reasons, { 403: 1, cooldown: 1 });
+});
+
+test('the cooldown starts before the failing App callback finishes', async (t) => {
+  const { calls, router } = setup({
+    failWith: {
+      message: 'You have exceeded a secondary rate limit.',
+      status: 429,
+      response: { headers: { 'retry-after': '60' } },
+    },
+  });
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const rejected = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const initial = router.withRetry(async (client) => {
+    try {
+      return await client.rest.repos.getCommit({ ref: 'abc' });
+    } catch (error) {
+      rejected.resolve();
+      await resume.promise;
+      throw error;
+    }
+  });
+
+  await rejected.promise;
+  const followUp = await router.withRetry((client) => client.rest.pulls.list({}));
+  resume.resolve();
+
+  assert.equal((await initial).data.via, 'owner');
+  assert.equal(followUp.data.via, 'owner');
+  assert.deepEqual(calls, ['app:repos.getCommit', 'owner:pulls.list', 'owner:repos.getCommit']);
+  assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 1 });
 });
 
 test('pagination already in progress starts no more App requests during cooldown', async (t) => {
