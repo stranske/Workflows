@@ -388,6 +388,30 @@ test('the owner error still propagates when the owner fails too', async () => {
   await assert.rejects(router.withRetry((c) => c.rest.repos.getCommit({})), /owner says no/);
 });
 
+test('a failed owner fallback leaves the App cooldown in effect', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const calls = [];
+  const app = fakeClient('app', calls, {
+    failWith: {
+      message: 'You have exceeded a secondary rate limit.',
+      status: 429,
+      response: { headers: { 'retry-after': '60' } },
+    },
+  });
+  const owner = fakeClient('owner', calls, {
+    failWith: { status: 503, message: 'Owner API unavailable' },
+  });
+  const router = createAppReadRouter({ ownerWithRetry: (fn) => fn(owner), appClient: app });
+  const read = (client) => client.rest.repos.getCommit({ ref: 'abc' });
+
+  await assert.rejects(router.withRetry(read), /Owner API unavailable/);
+  t.mock.timers.setTime(59_999);
+  await assert.rejects(router.withRetry(read), /Owner API unavailable/);
+
+  assert.deepEqual(calls, ['app:repos.getCommit', 'owner:repos.getCommit', 'owner:repos.getCommit']);
+  assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 1 });
+});
+
 test('without an App client the router is the owner withRetry itself', async () => {
   const ownerWithRetry = (fn) => fn('owner');
   const router = createAppReadRouter({ ownerWithRetry, appClient: null });
