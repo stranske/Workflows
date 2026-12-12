@@ -596,15 +596,38 @@ jobs:
         # The fleet repositories are public, so a shallow clone needs no token. One that does
         # not clone is reported by the pin check as not read, never as current.
         run: |
-          set -uo pipefail
-          mkdir -p fleet
+          set -euo pipefail
+          mkdir fleet
+          staging=$(mktemp -d fleet-clones.XXXXXX)
+          trap 'rm -rf -- "$staging"' EXIT
           python3 -c "import json; print('\n'.join(json.load(open('config/fleet_model_pins.json'))['repos']))" > fleet-repos.txt
+          repos=()
+          pids=()
           while read -r repo; do
-            git clone --quiet --depth 1 --single-branch "https://github.com/${repo}.git" "fleet/${repo#*/}" &
+            git clone --quiet --depth 1 --single-branch "https://github.com/${repo}.git" "$staging/${repo#*/}" &
+            pids+=("$!")
+            repos+=("$repo")
           done < fleet-repos.txt
+          cloned=0
           failed=0
-          for job in $(jobs -p); do wait "$job" || failed=$((failed + 1)); done
-          echo "Cloned $(find fleet -mindepth 1 -maxdepth 1 -type d | wc -l) of $(wc -l < fleet-repos.txt) fleet repositories ($failed failed)"
+          publish_failed=0
+          for index in "${!pids[@]}"; do
+            repo=${repos[$index]}
+            if wait "${pids[$index]}"; then
+              if mv "$staging/${repo#*/}" fleet/; then
+                cloned=$((cloned + 1))
+              else
+                echo "::error::$repo: could not publish checkout"
+                publish_failed=$((publish_failed + 1))
+              fi
+            else
+              status=$?
+              echo "::warning::$repo: clone exited $status; checkout will be reported as unread"
+              failed=$((failed + 1))
+            fi
+          done
+          echo "Cloned $cloned of ${#pids[@]} fleet repositories ($failed clone failures, $publish_failed publish failures)"
+          test "$publish_failed" -eq 0
 
       - name: Check pinned models
         id: pins
@@ -677,35 +700,57 @@ jobs:
           # GITHUB_TOKEN reaches this repository only; OWNER_PR_PAT reaches the fleet ones.
           GH_TOKEN: ${{ secrets.OWNER_PR_PAT }}
         run: |
-          set +e
+          set -euo pipefail
           TITLE="Move pinned models to current catalog versions"
-          MARKER="maint-77:fleet-pinned-models"
-          # Only repositories read this run: a repository not read is unknown, not current, so
-          # its issue is neither opened nor closed.
-          python3 -c "
+          MARKER="<!-- maint-77:fleet-pinned-models -->"
+          # Finish preparing every action before making the first GitHub call.
+          if ! python3 - > fleet-actions.tsv <<'PY'
           import json
-          fleet = json.load(open('pin-check.json'))['fleet']
-          for repo, rep in fleet['repos'].items():
-              if rep['read']:
-                  print(repo, rep['stale_count'], rep['summary'], sep='\t')
-          " > fleet-actions.tsv
+          from pathlib import Path
+
+          repos = json.loads(Path("pin-check.json").read_text(encoding="utf-8"))["fleet"]["repos"]
+          for repo, report in repos.items():
+              if report["read"] is not True:
+                  continue
+              stale = report["stale_count"]
+              if type(stale) is not int or stale < 0:
+                  raise ValueError(f"{repo}: invalid stale_count {stale!r}")
+              if stale > 0:
+                  body = Path("fleet-issues") / f"{repo.replace('/', '__')}.md"
+                  body.read_text(encoding="utf-8")
+                  action = "write"
+              elif (
+                  report["missing_sources"] == []
+                  and report["unclassified"] == []
+                  and report["api_catalogs_not_read"] == []
+                  and report["unchecked_count"] == 0
+              ):
+                  action = "close"
+              else:
+                  continue
+              print(repo, action, report["summary"], sep="\t")
+          PY
+          then
+            echo "::error::Could not prepare fleet pinned-models issue actions"
+            exit 1
+          fi
           failures=0
           fail() { echo "::warning::$1"; failures=$((failures + 1)); }
-          while IFS=$'\t' read -r repo stale summary; do
+          while IFS=$'\t' read -r repo action summary; do
             body="fleet-issues/${repo/\//__}.md"
             if ! existing=$(gh issue list --repo "$repo" --state open --search "\"$TITLE\" in:title" \
               --json number,title,body \
-              --jq "[.[] | select(.title == \"$TITLE\" and (.body | contains(\"$MARKER\")))][0].number // empty"); then
+              --jq "[.[] | select(.title == \"$TITLE\" and any(.body | split(\"\n\")[]; rtrimstr(\"\r\") == \"$MARKER\"))][0].number // empty"); then
               fail "$repo: could not list issues"
               continue
             fi
-            if [ "$stale" -gt 0 ] && [ -n "$existing" ]; then
+            if [ "$action" = write ] && [ -n "$existing" ]; then
               if gh issue edit "$existing" --repo "$repo" --body-file "$body" >/dev/null; then
                 echo "::notice::Updated $repo#$existing ($summary)"
               else
                 fail "$repo: could not update #$existing"
               fi
-            elif [ "$stale" -gt 0 ]; then
+            elif [ "$action" = write ]; then
               if gh issue create --repo "$repo" --title "$TITLE" --body-file "$body"; then
                 echo "::warning::Opened pinned-models issue in $repo ($summary)"
               else

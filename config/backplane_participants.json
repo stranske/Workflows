@@ -52,17 +52,17 @@
       "reference_run_evidence": {
         "source_issue": "stranske/Pension-Data#703",
         "producer_pr": "stranske/Pension-Data#704",
-        "verifier_followup_issue": "stranske/Pension-Data#707",
-        "verifier_followup_pr": "stranske/Pension-Data#708",
+        "verifier_followup_issue": "stranske/Pension-Data#1110",
+        "verifier_followup_pr": "stranske/Pension-Data#1111",
         "run_id": "pension-data-one-pdf-reference",
-        "generated_at": "2026-07-17T14:29:00Z",
-        "producer_git_sha": "d0318317e89b1ca721fc01aff007e3e7a5b38640",
-        "emit_reference_run_url": "https://github.com/stranske/Pension-Data/actions/runs/29080121547/job/86320785773",
-        "conformance_run_url": "https://github.com/stranske/Pension-Data/actions/runs/29080121547/job/86320867619",
-        "reference_run_sha256": "e124f4cf2f8c0d6854d1bb66f1b159e0e87e7df495d54e2132381a7a36cc1c2f",
-        "manifest_artifact_sha256": "2ab5d767cee97ae0afc0a9cca82b9aa27c479e3582d1bf9e3da104fd92464005",
-        "conformance_report_sha256": "be2ab37d0d72e1b6b4cb61e4a427107fd2f752ada992a19cebed2cedc164f328",
-        "disposition_comment": "https://github.com/stranske/Pension-Data/issues/703#issuecomment-4933956374"
+        "generated_at": "2026-12-12T15:01:14Z",
+        "producer_git_sha": "0349027d100eb47cfe931db23db4b0e1cddbc84d",
+        "emit_reference_run_url": "https://github.com/stranske/Pension-Data/actions/runs/48988735958/job/150678141911",
+        "conformance_run_url": "https://github.com/stranske/Pension-Data/actions/runs/48988735958/job/150678438630",
+        "reference_run_sha256": "017ef4a765478534a8b2b56512edbb540624decf81047f047d8ec9584f035285",
+        "manifest_artifact_sha256": "0e9b1ecfe8aaad08e0602e69060efbba4b1c27f0419f8d0138ae56bd8c4fef2e",
+        "conformance_report_sha256": "4bdbdfa01232eb42de61eaa912dda9e3b4446e329e2568642207f7f8dc2f899e",
+        "disposition_comment": "https://github.com/stranske/Pension-Data/issues/703#issuecomment-7655384958"
       }
     },
     {
@@ -88,10 +88,10 @@
         "identity_refs"
       ],
       "status": "planned",
-      "rationale": "Near-verbatim blueprint signature run_simulation(config, returns) -> RunResult (api.py:400); content-addressed run_id (bundle.py:75-81); 3/3 artifact_discipline + ci_reference_runs. evidence is out of role (0/3 N/A for a computational engine), so 'evidence_refs' is intentionally NOT required. Needs the single replayable envelope + cost/latency + structured warnings + a funds/managers identity map.",
+      "rationale": "Near-verbatim blueprint signature run_simulation(config, returns) -> RunResult (api.py:400); content-addressed run_id (bundle.py:75-81); 3/3 artifact_discipline + ci_reference_runs. evidence is out of role (0/3 N/A for a computational engine), so 'evidence_refs' is intentionally NOT required. Needs the single replayable envelope + cost/latency + structured warnings + a funds/managers identity map. It already writes its own envelope, trend.run_envelope/1 (src/trend_analysis/export/run_envelope.py, stranske/Trend_Model_Project#5348), which is not run-contract/v1: a run.json/manifest.json projection and a reference run are still needed.",
       "issue_deferred": {
-        "expires_at": "2026-11-18T00:00:00Z",
-        "reason": "Deferred until its producer issue is selected; keep planned and do not fabricate implementation status. This is a finite administrative recheck deadline, not participation, implementation or conformance acceptance."
+        "expires_at": "2027-03-01T00:00:00Z",
+        "reason": "No interop reader consumes this producer: no reader's interop/joins.json names it as upstream (checked 2026-12-12). File the repo-local producer issue (a run-contract/v1 reference run plus interop/producer.json) when a reader path declares a join with this repository as upstream. The date is a finite administrative recheck, not participation, implementation or conformance acceptance."
       },
       "reference_state": "missing"
     },
@@ -107,7 +107,7 @@
         "tool": "counter-risk-run",
         "invocation": "counter-risk run --config ... --as-of-date ... --output-dir ...",
         "console_script": "counter-risk",
-        "install_blocker": "console script not pip-installed today; pandas missing from runtime deps (weekly 'high'). Must be fixed before 'emitting'."
+        "note": "The console script is registered (pyproject.toml [project.scripts] counter-risk) and pandas is a runtime dependency on main (checked 2026-12-12)."
       },
       "artifact_name": "run.json",
       "manifest_name": "manifest.json",
@@ -119,10 +119,10 @@
         "data_quality"
       ],
       "status": "planned",
-      "rationale": "Among the readiest (sum 14/18); schema'd manifest, first-class data_quality (3/3), validated name registry (3/3 identity). Candidate THIRD prototype tool. Must first register the console script + add pandas, then enforce manifest_schema end-to-end and add tool/git/python provenance + top-level schema_version. evidence is 1/3 and partly out of role; not required.",
+      "rationale": "Among the readiest (sum 14/18); schema'd manifest, first-class data_quality (3/3), validated name registry (3/3 identity). Candidate THIRD prototype tool. The console-script and pandas blockers are resolved on main; it still needs to enforce manifest_schema end-to-end and add tool/git/python provenance + top-level schema_version. evidence is 1/3 and partly out of role; not required.",
       "issue_deferred": {
-        "expires_at": "2026-11-18T00:00:00Z",
-        "reason": "Deferred until console-script/runtime dependency blockers are resolved in a repo-local issue. This is a finite administrative recheck deadline, not participation, implementation or conformance acceptance."
+        "expires_at": "2027-03-01T00:00:00Z",
+        "reason": "No interop reader consumes this producer: no reader's interop/joins.json names it as upstream (checked 2026-12-12). File the repo-local producer issue (a run-contract/v1 reference run plus interop/producer.json) when a reader path declares a join with this repository as upstream. The date is a finite administrative recheck, not participation, implementation or conformance acceptance."
       },
       "reference_state": "missing"
     },
@@ -149,35 +149,31 @@
       "status": "planned",
       "rationale": "Near-ready computational tool (5 of 6 standards strong once ev/id discounted as out-of-role for a Monte Carlo engine). Hashed manifest + verifiable bundle + content-addressed idempotency + CI golden runs. Alternate THIRD tool. Needs the unified run.json that finally captures warnings (currently stderr-only) + a cost stub, and the golden gate flipped from ::warning:: to hard-fail. evidence_objects (0/3 N/A) and identity_map (1/3 N/A) are out of role -> NOT required.",
       "issue_deferred": {
-        "expires_at": "2026-11-18T00:00:00Z",
-        "reason": "Deferred until unified run envelope and warning/cost capture are selected as repo-local work. This is a finite administrative recheck deadline, not participation, implementation or conformance acceptance."
+        "expires_at": "2027-03-01T00:00:00Z",
+        "reason": "No interop reader consumes this producer: no reader's interop/joins.json names it as upstream (checked 2026-12-12). File the repo-local producer issue (a run-contract/v1 reference run plus interop/producer.json) when a reader path declares a join with this repository as upstream. The date is a finite administrative recheck, not participation, implementation or conformance acceptance."
       },
       "reference_state": "missing"
     },
     {
       "repo": "stranske/Manager-Database",
       "parent_issue": "stranske/Workflows#2743",
-      "issue": null,
+      "issue": "stranske/Manager-Database#1849",
       "contract_version": "run-contract/v1",
       "tier": 2,
       "role": "producer",
       "tier_role": "identity-source",
       "entry_point": {
         "tool": "diff-holdings",
-        "invocation": "python -m manager_database.diff_holdings (and ETL flows)",
-        "note": "Tool contract is weakest in fleet (1/3 run_contract): diff_holdings returns list[dict], daily_diff_flow returns None. Tool-ification deferred."
+        "invocation": "bash scripts/emit_reference_run.sh <output-dir>",
+        "note": "The reference run writes run.json and manifest.json (run-contract/v1) with identity_refs, and the identity-map/v1 manager maps; the interop self-check grades it at level 1 on main (stranske/Manager-Database#2024)."
       },
       "artifact_name": "run.json",
       "manifest_name": "manifest.json",
       "required_sections": [
         "identity_refs"
       ],
-      "status": "planned",
-      "rationale": "Tier-2: included as the IDENTITY SOURCE (best-in-fleet identity_map 3/3: canonical manager_id + aliases + cik + lei + registry_ids, live EDGAR resolution). NOT a first-class orchestrated tool in the prototype. Its highest-leverage contribution is surfacing canonical manager/provider IDs the other repos join on. Full RunResult envelope + CI-gating its existing eval thresholds are P3+. Therefore only 'identity_refs' is required at first.",
-      "issue_deferred": {
-        "expires_at": "2026-11-18T00:00:00Z",
-        "reason": "Deferred until identity-source surfacing is selected as repo-local work. This is a finite administrative recheck deadline, not participation, implementation or conformance acceptance."
-      },
+      "status": "emitting",
+      "rationale": "Tier-2: included as the IDENTITY SOURCE (best-in-fleet identity_map 3/3: canonical manager_id + aliases + cik + lei + registry_ids, live EDGAR resolution). NOT a first-class orchestrated tool in the prototype. Its highest-leverage contribution is surfacing canonical manager/provider IDs the other repos join on. Full RunResult envelope + CI-gating its existing eval thresholds are P3+. Therefore only 'identity_refs' is required at first. Its manager identity map is read by Pension-Data's identity join on real documents (stranske/Pension-Data#1108). Conformant status waits for durable reference-run evidence.",
       "reference_state": "missing"
     },
     {
@@ -221,8 +217,8 @@
       "status": "candidate",
       "rationale": "CANDIDATE consumer, NOT ACTIVE (status: candidate -> the conformance gate is a no-op for it). Captured architecturally so the cross-over use case is supported: investment-tool evidence objects + canonical identity refs flowing INTO the learning system (e.g. attributing a learning artifact to a source document or a canonical entity). As a CONSUMER it ingests the satellite schemas listed in 'ingests' and is NEVER required to emit a run-contract/v1 run.json. This does NOT make LMS a backplane PRODUCER: LMS remains in the 'excluded' block as a producer (its own EvidenceRecord/MasteryEstimate domain contracts must NOT be conflated with backplane evidence objects). Activating LMS (candidate -> consumer) is a deliberate, reviewable charter decision; P0 only records the architecture.",
       "issue_deferred": {
-        "expires_at": "2026-11-18T00:00:00Z",
-        "reason": "Candidate consumer only; activation needs a separate charter decision before any active issue. This is a finite administrative recheck deadline, not participation, implementation or conformance acceptance."
+        "expires_at": "2027-03-01T00:00:00Z",
+        "reason": "Candidate consumer: no investment tool's evidence or identity output flows into it yet. File the repo-local consumer issue when a reader path names it. The date is a finite administrative recheck, not participation, implementation or conformance acceptance."
       },
       "reference_state": "not-applicable"
     }
@@ -246,5 +242,5 @@
       "reason": "Workflows is the CONTRACT OWNER / harness, not a research tool that emits run envelopes. It hosts the contract, schemas, registry, validator, and conformance workflow; it does not conform to the contract as a participant. Mirrors langsmith-fleet rollout_status 'contract-owner'. (Workflows-as-app is explicitly excluded.)"
     }
   ],
-  "updated_at": "2026-11-04T00:00:00Z"
+  "updated_at": "2026-12-12T00:00:00Z"
 }

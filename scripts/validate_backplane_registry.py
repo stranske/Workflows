@@ -6,12 +6,19 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
+
+try:
+    from scripts import api_client
+except ModuleNotFoundError:  # pragma: no cover - script executed from scripts/
+    import api_client  # type: ignore[no-redef]
 
 ISSUE_REF_RE = re.compile(r"^stranske/[A-Za-z0-9_.-]+#[1-9][0-9]*$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
@@ -25,6 +32,10 @@ STATUSES = {"planned", "emitting", "conformant", "candidate", "none"}
 EMITTED_EVIDENCE_POLICIES = {"manifest-evidence-closure/v1"}
 REFERENCE_STATES = {"missing", "invalid", "stale", "valid", "not-applicable"}
 MAX_STALE_AFTER_HOURS = 24 * 365
+# Live freshness: a conformant producer's latest green run of this caller workflow on
+# its default branch counts as a fresh reference run (strict conformance is the
+# reusable workflow's default, so a green run means the envelope conformed).
+LIVE_RUN_WORKFLOW = "backplane-conformance.yml"
 # A deferral reason records a fact about the repository. An owner hold has its own
 # record, with an active flag and a release, and a copy of it here is not released
 # with it: five reasons said a hold of 2026-10-14 was in force for 47 days after
@@ -143,7 +154,10 @@ def _validate_deferred_issue(entry: dict[str, Any], prefix: str) -> list[Finding
 
 
 def _validate_reference_evidence(
-    entry: dict[str, Any], prefix: str, stale_after_hours: int
+    entry: dict[str, Any],
+    prefix: str,
+    stale_after_hours: int,
+    live_run: dict[str, Any] | None = None,
 ) -> list[Finding]:
     evidence = entry.get("reference_run_evidence")
     if not isinstance(evidence, dict):
@@ -204,17 +218,164 @@ def _validate_reference_evidence(
             Finding(f"{prefix}.reference_run_evidence.generated_at", "must not be in the future")
         )
     elif now - generated_at > timedelta(hours=stale_after_hours):
-        findings.append(
-            Finding(
-                f"{prefix}.reference_run_evidence.generated_at",
-                "reference run is stale",
-                severity=STALE_SEVERITY,
+        live_fresh, live_detail = _live_run_freshness(live_run, now, stale_after_hours)
+        if not live_fresh:
+            findings.append(
+                Finding(
+                    f"{prefix}.reference_run_evidence.generated_at",
+                    f"reference run is stale{live_detail}",
+                    severity=STALE_SEVERITY,
+                )
             )
-        )
     run_id = evidence.get("run_id")
     if not isinstance(run_id, str) or not run_id.strip():
         findings.append(Finding(f"{prefix}.reference_run_evidence.run_id", "must be populated"))
     return findings
+
+
+def _live_run_freshness(
+    live_run: dict[str, Any] | None, now: datetime, stale_after_hours: int
+) -> tuple[bool, str]:
+    """Return (fresh, detail) for a live default-branch conformance run.
+
+    ``live_run`` is None when no live lookup was requested; the detail is then
+    empty so the finding reads exactly as before. A failed lookup is reported as
+    unavailable, never as fresh and never as a measured absence.
+    """
+
+    if live_run is None:
+        return False, ""
+    lookup = live_run.get("lookup")
+    branch = live_run.get("branch") or "default-branch"
+    if lookup == "error":
+        return False, f" (live lookup unavailable: {live_run.get('reason') or 'unknown error'})"
+    if lookup == "none":
+        return False, f" (no green {branch} conformance run found)"
+    if lookup != "ok":
+        return False, f" (live lookup unavailable: unknown lookup state {lookup!r})"
+    completed_at = _parse_aware_datetime(live_run.get("completed_at"))
+    if completed_at is None:
+        return False, " (live lookup unavailable: run has no completion time)"
+    if now - completed_at <= timedelta(hours=stale_after_hours):
+        return True, ""
+    return False, (
+        f" (latest green {branch} conformance run {live_run.get('run_url')} "
+        f"completed {live_run.get('completed_at')}, also older than {stale_after_hours}h)"
+    )
+
+
+def _github_get_json(path: str, token: str | None) -> Any:
+    """GET a GitHub REST path through the shared, retrying API client."""
+
+    return api_client._request_json("GET", f"{api_client.GITHUB_API}{path}", token, None)
+
+
+def fetch_live_reference_runs(
+    registry: dict[str, Any],
+    token: str | None,
+    get_json: Any = _github_get_json,
+) -> dict[str, dict[str, Any]]:
+    """Find each conformant participant's latest green non-PR conformance run.
+
+    Reads the GitHub Actions API for ``LIVE_RUN_WORKFLOW`` on the repository's
+    default branch. Every lookup failure is recorded per repo as ``lookup: error``
+    with its reason, so "cannot read" never looks like "no run".
+    """
+
+    live: dict[str, dict[str, Any]] = {}
+    for entry in registry.get("participants", []):
+        if not isinstance(entry, dict) or entry.get("status") != "conformant":
+            continue
+        repo = entry.get("repo")
+        if not isinstance(repo, str) or not repo.startswith("stranske/"):
+            continue
+        try:
+            branch = get_json(f"/repos/{repo}", token)["default_branch"]
+            data = get_json(
+                f"/repos/{repo}/actions/workflows/{LIVE_RUN_WORKFLOW}/runs"
+                f"?branch={quote(str(branch))}&status=success&exclude_pull_requests=true"
+                "&per_page=20",
+                token,
+            )
+            candidates = data["workflow_runs"]
+        except (
+            RuntimeError,
+            ImportError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            live[repo] = {"lookup": "error", "reason": f"{type(exc).__name__}: {exc}"[:200]}
+            continue
+        runs = [
+            run
+            for run in candidates
+            if isinstance(run, dict)
+            and run.get("event") != "pull_request"
+            and run.get("head_branch") == branch
+            and run.get("conclusion") == "success"
+            and isinstance(run.get("updated_at"), str)
+        ]
+        if not runs:
+            live[repo] = {"lookup": "none", "branch": branch}
+            continue
+        run = max(runs, key=lambda item: item["updated_at"])
+        live[repo] = {
+            "lookup": "ok",
+            "branch": branch,
+            "event": run.get("event"),
+            "run_url": run.get("html_url"),
+            "head_sha": run.get("head_sha"),
+            "completed_at": run["updated_at"],
+        }
+    return live
+
+
+def reference_freshness(
+    registry: dict[str, Any], live_runs: dict[str, dict[str, Any]] | None
+) -> dict[str, dict[str, Any]]:
+    """Say, per conformant participant, which run makes its reference fresh.
+
+    ``source`` is ``recorded`` (the registry's generated_at), ``live-run`` (the
+    latest green default-branch conformance run) or ``stale`` (neither is within
+    the window). ``live`` carries the lookup result, or None when not requested.
+    """
+
+    stale_after_hours = registry.get("stale_after_hours", 168)
+    if isinstance(stale_after_hours, bool) or not isinstance(stale_after_hours, int):
+        stale_after_hours = 168
+    now = datetime.now(UTC)
+    window = timedelta(hours=stale_after_hours)
+    result: dict[str, dict[str, Any]] = {}
+    for entry in registry.get("participants", []):
+        if not isinstance(entry, dict) or entry.get("status") != "conformant":
+            continue
+        repo = entry.get("repo")
+        if not isinstance(repo, str):
+            continue
+        evidence = entry.get("reference_run_evidence") or {}
+        recorded_at = evidence.get("generated_at") if isinstance(evidence, dict) else None
+        recorded = _parse_aware_datetime(recorded_at)
+        live = (live_runs or {}).get(repo) if live_runs is not None else None
+        live_fresh, _ = _live_run_freshness(live, now, stale_after_hours)
+        recorded_fresh = recorded is not None and timedelta(0) <= now - recorded <= window
+        live_at = _parse_aware_datetime(live.get("completed_at")) if live_fresh and live else None
+        if live_at is not None and (not recorded_fresh or recorded is None or live_at > recorded):
+            source, fresh_at = "live-run", live.get("completed_at") if live else None
+        elif recorded_fresh:
+            source, fresh_at = "recorded", recorded_at
+        else:
+            source, fresh_at = "stale", None
+        result[repo] = {
+            "source": source,
+            "fresh_at": fresh_at,
+            "recorded_at": recorded_at,
+            "stale_after_hours": stale_after_hours,
+            "live": live,
+        }
+    return result
 
 
 def _validate_lifecycle_history(entry: dict[str, Any], prefix: str) -> list[Finding]:
@@ -264,7 +425,9 @@ def _validate_lifecycle_history(entry: dict[str, Any], prefix: str) -> list[Find
     return findings
 
 
-def validate_registry(registry: Any) -> list[Finding]:
+def validate_registry(
+    registry: Any, live_runs: dict[str, dict[str, Any]] | None = None
+) -> list[Finding]:
     findings = _walk_strings(registry)
 
     if not isinstance(registry, dict):
@@ -354,7 +517,14 @@ def validate_registry(registry: Any) -> list[Finding]:
                     Finding(f"{prefix}.reference_state", "conformant entries must be valid")
                 )
             findings.extend(_validate_lifecycle_history(entry, prefix))
-            findings.extend(_validate_reference_evidence(entry, prefix, stale_after_hours))
+            live_run = None
+            if live_runs is not None:
+                live_run = live_runs.get(repo) if isinstance(repo, str) else None
+                if live_run is None:
+                    live_run = {"lookup": "error", "reason": "no live lookup for this repo"}
+            findings.extend(
+                _validate_reference_evidence(entry, prefix, stale_after_hours, live_run)
+            )
         elif reference_state == "valid":
             findings.append(
                 Finding(f"{prefix}.reference_state", "valid evidence requires conformant status")
@@ -695,8 +865,11 @@ def render_tracker(
         "",
         f"### Stale reference evidence ({len(counts['references'])})",
         "",
-        "Stale `reference_run_evidence.generated_at`: needs a fresh validated reference run",
-        "recorded with its new evidence. Do not edit the timestamp without a new run.",
+        "Stale `reference_run_evidence.generated_at`: needs a green Backplane Conformance",
+        "run on the producer's default branch (scheduled Monday and Thursday; dispatch it",
+        "to refresh now), or a fresh validated reference run recorded with its new",
+        "evidence. Each finding says what the live lookup saw. Do not edit the timestamp",
+        "without a new run.",
         "",
     ]
     lines += _finding_lines(counts["references"]) or ["- none"]
@@ -796,6 +969,15 @@ def main(argv: list[str] | None = None) -> int:
             "Freshness findings are warnings by default."
         ),
     )
+    parser.add_argument(
+        "--live-reference-runs",
+        action="store_true",
+        help=(
+            "Count each conformant participant's latest green Backplane Conformance run "
+            "on its default branch toward reference freshness (GitHub API; token from "
+            "GH_TOKEN or GITHUB_TOKEN). A failed lookup keeps the stale finding."
+        ),
+    )
     status_mode = parser.add_mutually_exclusive_group()
     status_mode.add_argument(
         "--write-status",
@@ -858,7 +1040,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         sys.stdout.writelines(diff)
         return 1
-    findings = validate_registry(registry)
+    live_runs = None
+    if args.live_reference_runs:
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        live_runs = fetch_live_reference_runs(registry, token)
+    findings = validate_registry(registry, live_runs)
+    freshness = reference_freshness(registry, live_runs)
     blocking = blocking_findings(findings)
     stale = [f for f in findings if f.severity == STALE_SEVERITY]
     fail = bool(blocking) or (args.enforce_freshness and bool(stale))
@@ -873,6 +1060,7 @@ def main(argv: list[str] | None = None) -> int:
             {"path": f.path, "message": f.message, "severity": f.severity} for f in findings
         ],
         "participants": _reference_rows(registry),
+        "reference_freshness": freshness,
     }
 
     # Emit staleness as a GitHub Actions warning annotation on stderr regardless of
@@ -885,6 +1073,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         print(f"blocking_count={report['blocking_count']}, stale_count={report['stale_count']}")
+        for repo, state in freshness.items():
+            live = state.get("live")
+            lookup = "not requested" if live is None else live.get("lookup")
+            print(
+                f"{repo} reference freshness: {state['source']}"
+                f" (fresh_at={state['fresh_at']}, recorded_at={state['recorded_at']},"
+                f" live lookup={lookup})"
+            )
         if blocking:
             print("Backplane registry validation failed:", file=sys.stderr)
             for finding in blocking:

@@ -129,15 +129,20 @@ jobs:
         # Structural defects always fail. Reference-run staleness is warning-only
         # (surfaced as a ::warning:: annotation) unless a manual dispatch opts into
         # enforcement, so an expired freshness window never wedges the fleet.
+        # --live-reference-runs counts each conformant producer's latest green
+        # Backplane Conformance run on its default branch (the synced caller runs
+        # on a schedule) toward freshness, so a fresh reference needs no hand edit
+        # of reference_run_evidence. A failed lookup keeps the finding and says so.
         env:
           ENFORCE_FRESHNESS: ${{ github.event.inputs.enforce_freshness == 'true' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           enforce_flag=""
           if [ "${ENFORCE_FRESHNESS}" = "true" ]; then
             enforce_flag="--enforce-freshness"
           fi
-          python scripts/validate_backplane_registry.py --json ${enforce_flag} \
+          python scripts/validate_backplane_registry.py --json --live-reference-runs ${enforce_flag} \
             | tee artifacts/backplane-contract/registry-status.json
 
       - name: Interop join status (report-only)

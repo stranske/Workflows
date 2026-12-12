@@ -809,6 +809,8 @@ jobs:
           inputs.prompt_file == '.github/codex/prompts/fix_merge_conflicts.md'
         env:
           WORKFLOW_BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.ref || '' }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -817,6 +819,24 @@ jobs:
           base_branch="${GITHUB_BASE_REF:-}"
           if [ -z "$base_branch" ] && [ -n "${WORKFLOW_BASE_REF:-}" ]; then
             base_branch="$WORKFLOW_BASE_REF"
+          fi
+          # A workflow_dispatch round has no GITHUB_BASE_REF, keepalive callers other than
+          # Codex pass no base_ref, and actions/checkout creates no origin/HEAD. A target PR's
+          # own base is the only right answer for it: stop rather than merge another branch.
+          # Without a target PR, use the remote's default branch.
+          if [ -z "$base_branch" ] && [ -n "${PR_NUMBER:-}" ]; then
+            base_branch="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --json baseRefName --jq '.baseRefName' 2>/dev/null || true)"
+            if [ -z "$base_branch" ]; then
+              echo "Error: could not read the base branch of PR #${PR_NUMBER}." >&2
+              exit 1
+            fi
+          fi
+          if [ -z "$base_branch" ]; then
+            base_branch="$({
+              git ls-remote --symref origin HEAD 2>/dev/null |
+                sed -n 's@^ref: refs/heads/\(.*\)[[:space:]]HEAD$@\1@p'
+            } || true)"
           fi
           if [ -z "$base_branch" ]; then
             base_branch="$({
@@ -1041,10 +1061,11 @@ jobs:
           resolver=".workflows-lib/scripts/agent_model_table.py"
           table=".workflows-lib/.github/agents/model-table.json"
           resolved="${RUNNER_TEMP:-/tmp}/model-table-gemini.txt"
-          # The hosted runner is agy, so it takes agy's model ids (the table's "local" surface,
-          # e.g. gemini-4-argon-high); the table's hosted ids are Gemini API ids agy rejects.
+          # The hosted runner is agy, the same CLI as local, so gemini has one id set for both
+          # surfaces (2026-12-12; until then this step asked for the local surface to skip the
+          # table's Gemini API ids, which agy rejects). Every hosted runner asks for "hosted".
           if [ -f "$resolver" ] && [ -f "$table" ] && python3 "$resolver" resolve \
-              --agent gemini --surface local --work-kind "${WORK_KIND:-}" \
+              --agent gemini --surface hosted --work-kind "${WORK_KIND:-}" \
               --mode "${RUN_MODE:-}" --table "$table" > "$resolved"; then
             cat "$resolved" >> "$GITHUB_OUTPUT"
             model="$(sed -n 's/^model=//p' "$resolved")"

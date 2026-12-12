@@ -531,6 +531,47 @@ jobs:
             --scope-base-sha "$EXPECTED_SCOPE_BASE_SHA" \
             --output "$RUNNER_TEMP/campaign-plan-managed-paths.json"
 
+      # Owner-pool relief (2026-12-12): this step's REST reads are answered by the Workflows App
+      # installation, so they stop drawing on OWNER_PR_PAT's core quota, which the owner's local
+      # sessions and lanes share. Writes stay on OWNER_PR_PAT. If minting fails, the token is empty
+      # and every call uses OWNER_PR_PAT exactly as before.
+      # The token is scoped to the repositories this step reads (the registered consumers plus this
+      # repository) and to read permissions only. A read it cannot answer (commit statuses, say)
+      # falls back to OWNER_PR_PAT inside the module.
+      - name: Resolve App read token repositories
+        id: read_app_repos
+        if: >-
+          ${{
+            always() &&
+            steps.repos.outcome == 'success' &&
+            steps.candidate_mode.outcome == 'success'
+          }}
+        env:
+          REGISTERED_REPOS: ${{ steps.repos.outputs.list }}
+          OWNER: ${{ github.repository_owner }}
+          SELF_REPO: ${{ github.event.repository.name }}
+        run: |
+          names=$(printf '%s\n' "${REGISTERED_REPOS//,/$'\n'}" "${OWNER}/${SELF_REPO}" \
+            | sed -n "s#^${OWNER}/##p" | sort -u | paste -sd, -)
+          echo "names=${names}" >> "$GITHUB_OUTPUT"
+          echo "App read token repositories: ${names}"
+
+      - name: Mint Workflows App read token
+        id: read_app_token
+        if: ${{ always() && steps.read_app_repos.outputs.names != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.read_app_repos.outputs.names }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+
       - name: Check and merge sync PRs
         id: merge
         if: >-
@@ -573,11 +614,12 @@ jobs:
           MANUAL_RECONCILIATION_REPOS_INPUT: stranske/Collab-Admin
           SYNC_PR_MERGE_REPORT_JSON: artifacts/sync-pr-merge-report.json
           REGISTERED_REPOS_INPUT: ${{ steps.repos.outputs.list }}
+          MAINT71_APP_READ_TOKEN: ${{ steps.read_app_token.outputs.token }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
             const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");
-            await run({ github, context, core });
+            await run({ github, context, core, getOctokit: typeof getOctokit === 'function' ? getOctokit : undefined });
 
       - name: Refresh behind dev-tool delivery bases through Maint 52
         if: >-
