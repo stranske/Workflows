@@ -557,14 +557,14 @@ def _review_codex_binary(model: str) -> tuple[str | None, str]:
     path_binary = shutil.which("codex")
     candidates = [path_binary] if path_binary else []
     # Older global CLIs can advertise Astra 6.3 but reject it on a subscription.
-    if model == "gpt-6.3-astra" and _BUNDLED_CODEX.is_file():
+    if model == "gpt-6.3-astra" and _BUNDLED_CODEX.is_file():  # model-pin: not-a-pin
         bundled = str(_BUNDLED_CODEX)
         if bundled not in candidates:
             candidates.append(bundled)
     minimum = {
-        "gpt-6-astra": (0, 153, 2),
-        "gpt-6.2-astra": (0, 169, 0),
-        "gpt-6.3-astra": (0, 177, 1),
+        "gpt-6-astra": (0, 153, 2),  # model-pin: not-a-pin
+        "gpt-6.2-astra": (0, 169, 0),  # model-pin: not-a-pin
+        "gpt-6.3-astra": (0, 177, 1),  # model-pin: not-a-pin
     }.get(model)
     error = "codex CLI not on PATH"
     for binary in candidates:

@@ -95,6 +95,10 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_API_STRANSKE: ${{ secrets.CLAUDE_API_STRANSKE }}
+          # Lists the Gemini API models (a free metadata call) so API pins such as the
+          # verifier's Gemini judges are checked against what the API key can still call.
+          VERIFIER_GEMINI_API_KEY: ${{ secrets.VERIFIER_GEMINI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set +e
           python3 tools/discover_model_catalog.py --output catalog-discovery.json --record-baselines
@@ -595,6 +599,12 @@ jobs:
             --issue-body pin-issue-body.md | tee pin-check.txt
           stale=$(python3 -c "import json; print(json.load(open('pin-check.json'))['stale_count'])")
           summary=$(python3 -c "import json; print(json.load(open('pin-check.json'))['summary'])")
+          not_read=$(python3 -c "import json; print(' '.join(json.load(open('pin-check.json'))['api_catalogs_not_read']))")
+          if [ -n "$not_read" ]; then
+            # Unknown is not current: API pins of these providers were not checked against
+            # what their API still serves.
+            echo "::warning::API catalog not read this run for: $not_read (missing key or unreachable API)"
+          fi
           echo "stale=$stale" >> "$GITHUB_OUTPUT"
           echo "summary=$summary" >> "$GITHUB_OUTPUT"
           {

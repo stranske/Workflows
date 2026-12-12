@@ -140,6 +140,9 @@ def test_a_codex_fallback_newer_version_fixture(tmp_path: Path) -> None:
             str(model_reg_path),
             "--output",
             str(out_json),
+            # Fixture run: no repository files beyond the three given above.
+            "--root",
+            str(tmp_path / "no-sources"),
         ],
         capture_output=True,
         text=True,
@@ -222,6 +225,8 @@ def test_b_registry_row_with_retires_at_reports_retiring(tmp_path: Path) -> None
             str(model_reg_path),
             "--output",
             str(out_json),
+            "--root",
+            str(tmp_path / "no-sources"),
         ]
     )
     assert rc == 0
@@ -332,6 +337,9 @@ def test_e_zero_stale_fixture_and_live_repo_files(tmp_path: Path) -> None:
             str(clean_model_reg),
             "--output",
             str(out_json),
+            # Fixture run: no repository files beyond the three given above.
+            "--root",
+            str(tmp_path / "no-sources"),
         ],
         capture_output=True,
         text=True,
@@ -465,3 +473,121 @@ def test_tool_uses_stdlib_only() -> None:
             imports.add(node.module.split(".")[0])
     non_stdlib = imports - sys.stdlib_module_names
     assert non_stdlib == set(), f"Non-stdlib imports found: {sorted(non_stdlib)}"
+
+
+def _pin(model_id: str, provider: str, pathway: str, path: str = "x") -> Any:
+    return cmp.PinnedModel(
+        file="f.json",
+        path=path,
+        provider=provider,
+        model_id=model_id,
+        kind="config_pin",
+        pathway=pathway,
+    )
+
+
+def _discovery(provider: str, ids: list[str], status: str = "current") -> dict[str, Any]:
+    return {"providers": [{"provider": provider, "status": status, "model_ids": ids}]}
+
+
+def test_api_pin_the_provider_no_longer_lists_is_stale() -> None:
+    """An API key cannot call a model its provider stopped listing; a CLI pin is not judged."""
+    registry = {"catalog_baselines": {}, "models": []}
+    pins = [
+        _pin("gemini-4-argon", "google", "api", "api"),
+        _pin("gemini-4-argon", "google", "cli", "cli"),
+        _pin("gemini-4-carbon", "google", "api", "listed"),
+    ]
+    report = cmp.evaluate_pins(pins, registry, _discovery("google", ["gemini-4-carbon"]))
+    stale = {item["path"]: item for item in report["stale"]}
+    assert set(stale) == {"api"}
+    assert stale["api"]["reason"] == "missing_from_catalog"
+    assert stale["api"]["pathway"] == "api"
+    assert report["pins_by_pathway"] == {"cli": 1, "api": 2}
+    assert report["api_catalogs_read"] == ["google"]
+    assert report["api_catalogs_not_read"] == []
+    assert report["summary"] == "pinned models: 1 stale of 3 pins (2 api, 1 cli); 0 unchecked"
+
+
+def test_unread_api_catalog_is_reported_not_passed() -> None:
+    """Unknown is not listed: an api pin whose catalog was not read this run is named as such."""
+    registry = {"catalog_baselines": {}, "models": []}
+    report = cmp.evaluate_pins([_pin("gemini-4-argon", "google", "api")], registry, None)
+    assert report["stale_count"] == 0
+    assert report["pins"][0]["catalog"] == "not read this run"
+    assert report["api_catalogs_not_read"] == ["google"]
+    assert report["summary"].endswith("api catalog not read this run: google")
+    # A skipped provider (lapsed key) is not a read either.
+    skipped = {"providers": [{"provider": "google", "status": "skipped", "reason": "no key"}]}
+    assert cmp.evaluate_pins([_pin("gemini-4-argon", "google", "api")], registry, skipped)[
+        "api_catalogs_not_read"
+    ] == ["google"]
+
+
+def test_dated_snapshot_counts_as_listed() -> None:
+    catalog = {"claude-haiku-4-5-20251001", "gpt-6.1-terra"}
+    assert cmp.is_listed("anthropic", "claude-haiku-4-5", catalog)
+    assert cmp.is_listed("openai", "gpt-6.1-terra", catalog)
+    assert not cmp.is_listed("anthropic", "claude-haiku-5-5", catalog)
+
+
+def test_gemini_api_ids_follow_their_family() -> None:
+    catalog = {"gemini-4-argon", "gemini-4.1-argon", "gemini-5-carbon", "gemini-4-argon-preview"}
+    assert cmp.find_newer_same_family("google", "gemini-4-argon", catalog) == "gemini-4.1-argon"
+    assert cmp.find_newer_same_family("google", "gemini-4-hydrogen", catalog) is None
+
+
+def test_text_pins_skip_comments_and_marked_lines() -> None:
+    text = (
+        "# old default was gpt-5.6-terra\n"
+        'MODEL = "gpt-6.1-terra"  # was gpt-5.6-terra\n'
+        '    "gpt-6-astra": (0, 153, 2),  # model-pin: not-a-pin\n'
+        "  default: gpt-6.1-sol,gpt-6-luna,gpt-6.1-sol\n"
+        "  agy: gemini-4-argon-medium\n"
+    )
+    pins = cmp.collect_text_pins(text, "x.py", "cli")
+    assert [(p.path, p.model_id, p.provider) for p in pins] == [
+        ("L2", "gpt-6.1-terra", "openai"),
+        ("L4", "gpt-6.1-sol", "openai"),
+        ("L4", "gpt-6-luna", "openai"),
+        ("L5", "gemini-4-argon-medium", "gemini-cli"),
+    ]
+    assert cmp.collect_text_pins("x: gemini-4-argon\n", "x.yml", "api")[0].provider == "google"
+
+
+def test_json_config_pins_keep_providers_without_a_catalog() -> None:
+    payload = {
+        "capacity_backup": {"provider": "muse-api", "model": "muse-spark-1.3"},
+        "chain": [{"provider": "gemini-api", "model": "gemini-4-carbon", "why": "gpt-6.1-sol"}],
+    }
+    pins = cmp.collect_json_config_pins(payload, "slots.json", "api")
+    assert [(p.path, p.provider, p.model_id) for p in pins] == [
+        ("capacity_backup.model", "muse-api", "muse-spark-1.3"),
+        ("chain[0].model", "google", "gemini-4-carbon"),
+    ]
+    report = cmp.evaluate_pins(pins, {"catalog_baselines": {}, "models": []})
+    assert report["pins_checked"] == 1
+    assert report["unchecked"][0]["provider"] == "muse-api"
+
+
+def test_every_file_naming_a_model_is_a_declared_source() -> None:
+    """The completeness gate: a new pin cannot sit outside the check.
+
+    On 2026-12-06 the owner asked why the standard process had not moved every model to its
+    current version: it read three files, and the API pins lived elsewhere. Declare a new file
+    in JSON_PIN_SOURCES or TEXT_PIN_SOURCES (with its pathway), or in NOT_PIN_SOURCES with the
+    reason it names a model without selecting one.
+    """
+    found = cmp.files_naming_models(REPO_ROOT, cmp.PIN_SCAN_ROOTS)
+    pin_sources = set(cmp.JSON_PIN_SOURCES) | set(cmp.TEXT_PIN_SOURCES)
+    declared = pin_sources | set(cmp.NOT_PIN_SOURCES)
+    assert not pin_sources & set(cmp.NOT_PIN_SOURCES)
+    assert sorted(found - declared) == []
+    # A declaration that names nothing any more is stale: rename or remove it.
+    assert sorted(declared - found) == []
+    assert set(cmp.JSON_PIN_SOURCES.values()) | set(cmp.TEXT_PIN_SOURCES.values()) <= set(
+        cmp.PATHWAYS
+    )
+    pins, missing = cmp.collect_source_pins(REPO_ROOT)
+    assert missing == []
+    assert {p.pathway for p in pins} == {"api", "cli"}
