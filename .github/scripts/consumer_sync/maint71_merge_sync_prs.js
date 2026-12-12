@@ -4016,7 +4016,121 @@ async function reportSealedPromotionHealth({ withRetry, context, core, expectedC
   return health;
 }
 
-async function run({ github, context, core }) {
+// Owner-pool relief (2026-12-12). The "Check and merge sync PRs" step was measured as the largest
+// spender of the owner's REST core quota, which local sessions and lanes share and which ran out in
+// 14 clock-hours over 14 days. Its REST reads now go to the Workflows App installation when the
+// workflow supplies MAINT71_APP_READ_TOKEN. Everything else stays on the owner-pinned client:
+// writes, GraphQL, raw requests, any method not listed below, and any read the App cannot answer
+// (the whole callback is re-run on the owner client, so an App 404 or 403 is never taken as an answer).
+// Only methods whose response does not depend on who asks are listed: pulls.get (mergeable_state),
+// repos.get (permissions) and users.getAuthenticated (the writer's identity) stay on the owner.
+const APP_REST_READS = new Set([
+  'actions.downloadJobLogsForWorkflowRun', 'actions.getWorkflowRun', 'actions.listJobsForWorkflowRun',
+  'actions.listJobsForWorkflowRunAttempt', 'actions.listWorkflowRuns',
+  'checks.get', 'checks.listAnnotations', 'checks.listForRef',
+  'git.getCommit', 'git.getRef',
+  'issues.get', 'issues.getComment', 'issues.listComments',
+  'pulls.getReview', 'pulls.getReviewComment', 'pulls.list', 'pulls.listCommits', 'pulls.listFiles',
+  'repos.compareCommits', 'repos.compareCommitsWithBasehead', 'repos.getBranch', 'repos.getBranchProtection',
+  'repos.getBranchRules', 'repos.getCombinedStatusForRef', 'repos.getCommit', 'repos.getContent',
+  'repos.getRepoRuleset', 'repos.getRepoRulesets', 'repos.listBranches', 'repos.listCommentsForCommit',
+  'repos.listCommits', 'repos.listPullRequestsAssociatedWithCommit',
+]);
+const OWNER_ONLY = Symbol('maint71-owner-only');
+
+function ownerOnly(what) {
+  const error = new Error(`owner-only: ${what}`);
+  error[OWNER_ONLY] = true;
+  return error;
+}
+
+// A read-only view of the App client: listed REST reads and pagination over them. Touching
+// anything else throws before a request is made, so no write can ever run with the App token.
+function appReadView(appClient) {
+  const handedOut = new WeakSet();
+  const rest = new Proxy({}, {
+    get(_, namespace) {
+      if (typeof namespace === 'symbol') return undefined;
+      return new Proxy({}, {
+        get(__, method) {
+          if (typeof method === 'symbol') return undefined;
+          const key = `${namespace}.${method}`;
+          const fn = APP_REST_READS.has(key) ? appClient.rest?.[namespace]?.[method] : undefined;
+          if (typeof fn !== 'function') throw ownerOnly(key);
+          handedOut.add(fn);
+          return fn;
+        },
+      });
+    },
+  });
+  const paginate = (endpoint, ...args) => {
+    if (typeof endpoint !== 'function' || !handedOut.has(endpoint)) throw ownerOnly('paginate');
+    return appClient.paginate(endpoint, ...args);
+  };
+  return new Proxy({}, {
+    get(_, prop) {
+      if (prop === 'rest') return rest;
+      if (prop === 'paginate') return paginate;
+      if (typeof prop === 'symbol' || prop === 'then') return undefined;
+      throw ownerOnly(String(prop));
+    },
+  });
+}
+
+function createAppReadClient({ github, getOctokit, token }) {
+  if (!String(token || '').trim()) return null;
+  if (typeof getOctokit === 'function') return getOctokit(token);
+  if (github && typeof github.constructor === 'function' && github.constructor !== Object) {
+    return new github.constructor({ auth: token });
+  }
+  return null;
+}
+
+// Same contract as the owner withRetry: (fn, options) where fn receives a client. Without an App
+// client this IS the owner withRetry, so behaviour is unchanged when the token is absent.
+function createAppReadRouter({ ownerWithRetry, appClient }) {
+  const stats = { app: 0, owner_only: 0, fallback: 0, fallback_reasons: {} };
+  if (!appClient) return { withRetry: ownerWithRetry, stats: null };
+  const view = appReadView(appClient);
+  const withRetry = async (fn, options = {}) => {
+    try {
+      const value = await fn(view);
+      stats.app += 1;
+      return value;
+    } catch (error) {
+      if (error && error[OWNER_ONLY]) {
+        stats.owner_only += 1;
+      } else {
+        const reason = String(error?.status || error?.name || 'error');
+        stats.fallback += 1;
+        stats.fallback_reasons[reason] = (stats.fallback_reasons[reason] || 0) + 1;
+      }
+    }
+    return ownerWithRetry(fn, options);
+  };
+  return { withRetry, stats };
+}
+
+function formatAppReadStats(stats) {
+  if (!stats) return 'Owner-pool relief: off (no MAINT71_APP_READ_TOKEN); every call used OWNER_PR_PAT';
+  const reasons = Object.entries(stats.fallback_reasons).map(([k, v]) => `${k}=${v}`).join(', ') || 'none';
+  return `Owner-pool relief: ${stats.app} read callbacks answered by the Workflows App; `
+    + `${stats.owner_only} owner-only callbacks; ${stats.fallback} App fallbacks to OWNER_PR_PAT (${reasons})`;
+}
+
+async function run(args = {}) {
+  const appReadClient = createAppReadClient({
+    github: args.github, getOctokit: args.getOctokit, token: process.env.MAINT71_APP_READ_TOKEN,
+  });
+  const router = { stats: null };
+  try {
+    return await runMergeSyncPrs({ ...args, appReadClient, router });
+  } finally {
+    args.core?.info?.(formatAppReadStats(router.stats));
+  }
+}
+
+async function runMergeSyncPrs({ github, context, core, appReadClient = null, router = {} }) {
   const expectedPlanId = String(process.env.EXPECTED_PLAN_ID_INPUT || '').trim();
   if (expectedPlanId === 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1') {
     throw new Error('retired_lms_pr46_delivery');
@@ -4160,11 +4274,16 @@ async function run({ github, context, core }) {
   // the workflow. Keep retries on that exact client so credential or quota
   // degradation cannot rotate a cross-repository mutation to a token with a
   // smaller repository installation scope.
-  const withRetry = (fn, options = {}) => retryHelpers.withRetry(fn, {
+  const ownerWithRetry = (fn, options = {}) => retryHelpers.withRetry(fn, {
     github,
     core,
     ...options,
   });
+  // REST reads may be answered by the Workflows App (see APP_REST_READS); every mutation still
+  // runs on ownerWithRetry, because the router never lets the App client reach a write.
+  const appReads = createAppReadRouter({ ownerWithRetry, appClient: appReadClient });
+  router.stats = appReads.stats;
+  const withRetry = appReads.withRetry;
   // Review-thread and final exact-head reads can use a separate bot quota.
   // Keep all cross-repository mutations on the owner-pinned withRetry above.
   const reviewReadClient = typeof retryHelpers.createTokenAwareRetry === 'function'
@@ -7531,6 +7650,9 @@ module.exports = {
   parseNoChangeEvidenceDocument,
   parseReviewResolutionProofs,
   run,
+  APP_REST_READS,
+  createAppReadRouter,
+  formatAppReadStats,
   selectReconciliationTargets,
   isResolvableProofThread,
   validateReviewResolutionProof,

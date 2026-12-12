@@ -1,0 +1,129 @@
+'use strict';
+
+// Maint 71 owner-pool relief: REST reads go to the Workflows App, writes never do.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  APP_REST_READS,
+  createAppReadRouter,
+  formatAppReadStats,
+} = require('../consumer_sync/maint71_merge_sync_prs');
+
+function fakeClient(label, calls, { failWith = null } = {}) {
+  const method = (name) => async (params) => {
+    calls.push(`${label}:${name}`);
+    if (failWith) throw Object.assign(new Error(failWith.message || 'fail'), failWith);
+    return { data: { via: label, name, params } };
+  };
+  const rest = {
+    pulls: { get: method('pulls.get'), list: method('pulls.list'), listFiles: method('pulls.listFiles'),
+      update: method('pulls.update'), merge: method('pulls.merge') },
+    repos: { get: method('repos.get'), getCommit: method('repos.getCommit') },
+    issues: { listComments: method('issues.listComments'), createComment: method('issues.createComment') },
+    users: { getAuthenticated: method('users.getAuthenticated') },
+  };
+  return {
+    rest,
+    paginate: async (endpoint, params) => {
+      calls.push(`${label}:paginate`);
+      if (typeof endpoint === 'string') return [{ via: label, route: endpoint }];
+      return [(await endpoint(params)).data];
+    },
+    graphql: async () => { calls.push(`${label}:graphql`); return {}; },
+    request: async () => { calls.push(`${label}:request`); return {}; },
+  };
+}
+
+function setup(appOptions = {}) {
+  const calls = [];
+  const owner = fakeClient('owner', calls);
+  const app = fakeClient('app', calls, appOptions);
+  const ownerWithRetry = (fn) => fn(owner);
+  const router = createAppReadRouter({ ownerWithRetry, appClient: app });
+  return { calls, router };
+}
+
+test('a listed REST read is answered by the App and never touches the owner', async () => {
+  const { calls, router } = setup();
+  const res = await router.withRetry((client) => client.rest.repos.getCommit({ ref: 'abc' }));
+  assert.equal(res.data.via, 'app');
+  assert.deepEqual(calls, ['app:repos.getCommit']);
+  assert.equal(router.stats.app, 1);
+});
+
+test('pagination over a listed read stays on the App', async () => {
+  const { calls, router } = setup();
+  const res = await router.withRetry((client) => client.paginate(client.rest.pulls.listFiles, { pull_number: 1 }));
+  assert.equal(res[0].via, 'app');
+  assert.deepEqual(calls, ['app:paginate', 'app:pulls.listFiles']);
+});
+
+test('a write never runs with the App token: the callback runs on the owner', async () => {
+  const { calls, router } = setup();
+  for (const write of [
+    (c) => c.rest.pulls.update({ pull_number: 1 }),
+    (c) => c.rest.pulls.merge({ pull_number: 1 }),
+    (c) => c.rest.issues.createComment({ body: 'x' }),
+  ]) {
+    const res = await router.withRetry(write);
+    assert.equal(res.data.via, 'owner');
+  }
+  assert.ok(calls.every((call) => call.startsWith('owner:')), calls.join(','));
+  assert.equal(router.stats.owner_only, 3);
+});
+
+test('viewer-dependent reads, GraphQL and raw requests stay on the owner', async () => {
+  const { calls, router } = setup();
+  await router.withRetry((c) => c.rest.pulls.get({ pull_number: 1 }));
+  await router.withRetry((c) => c.rest.repos.get({}));
+  await router.withRetry((c) => c.rest.users.getAuthenticated());
+  await router.withRetry((c) => c.graphql('query { viewer { login } }'));
+  await router.withRetry((c) => c.request('GET /repos/o/r'));
+  assert.deepEqual(calls, ['owner:pulls.get', 'owner:repos.get', 'owner:users.getAuthenticated',
+    'owner:graphql', 'owner:request']);
+  for (const key of ['pulls.get', 'repos.get', 'users.getAuthenticated']) assert.ok(!APP_REST_READS.has(key));
+});
+
+test('a read followed by a write in one callback re-runs wholly on the owner, with no App write', async () => {
+  const { calls, router } = setup();
+  await router.withRetry(async (c) => {
+    await c.rest.issues.listComments({});
+    return c.rest.issues.createComment({ body: 'x' });
+  });
+  assert.deepEqual(calls, ['app:issues.listComments', 'owner:issues.listComments', 'owner:issues.createComment']);
+});
+
+test('paginate over an endpoint the App did not hand out goes to the owner', async () => {
+  const { calls, router } = setup();
+  const res = await router.withRetry((c) => c.paginate('GET /repos/{owner}/{repo}/pulls', {}));
+  assert.equal(res[0].via, 'owner');
+  assert.deepEqual(calls, ['owner:paginate']);
+});
+
+test('an App error is never the answer: the owner client answers instead', async () => {
+  const { calls, router } = setup({ failWith: { status: 404, message: 'Not Found' } });
+  const res = await router.withRetry((c) => c.rest.repos.getCommit({ ref: 'abc' }));
+  assert.equal(res.data.via, 'owner');
+  assert.deepEqual(calls, ['app:repos.getCommit', 'owner:repos.getCommit']);
+  assert.deepEqual(router.stats.fallback_reasons, { 404: 1 });
+});
+
+test('the owner error still propagates when the owner fails too', async () => {
+  const calls = [];
+  const app = fakeClient('app', calls, { failWith: { status: 404 } });
+  const owner = fakeClient('owner', calls, { failWith: { status: 404, message: 'owner says no' } });
+  const router = createAppReadRouter({ ownerWithRetry: (fn) => fn(owner), appClient: app });
+  await assert.rejects(router.withRetry((c) => c.rest.repos.getCommit({})), /owner says no/);
+});
+
+test('without an App client the router is the owner withRetry itself', async () => {
+  const ownerWithRetry = (fn) => fn('owner');
+  const router = createAppReadRouter({ ownerWithRetry, appClient: null });
+  assert.equal(router.withRetry, ownerWithRetry);
+  assert.match(formatAppReadStats(router.stats), /off/);
+});
+
+test('the summary line reports App answers, owner-only callbacks and fallbacks', () => {
+  const line = formatAppReadStats({ app: 5, owner_only: 2, fallback: 1, fallback_reasons: { 403: 1 } });
+  assert.match(line, /5 read callbacks answered by the Workflows App; 2 owner-only callbacks; 1 App fallbacks to OWNER_PR_PAT \(403=1\)/);
+});
