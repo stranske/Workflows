@@ -52,17 +52,17 @@
       "reference_run_evidence": {
         "source_issue": "stranske/Pension-Data#703",
         "producer_pr": "stranske/Pension-Data#704",
-        "verifier_followup_issue": "stranske/Pension-Data#707",
-        "verifier_followup_pr": "stranske/Pension-Data#708",
+        "verifier_followup_issue": "stranske/Pension-Data#1110",
+        "verifier_followup_pr": "stranske/Pension-Data#1111",
         "run_id": "pension-data-one-pdf-reference",
-        "generated_at": "2026-07-17T14:29:00Z",
-        "producer_git_sha": "d0318317e89b1ca721fc01aff007e3e7a5b38640",
-        "emit_reference_run_url": "https://github.com/stranske/Pension-Data/actions/runs/29080121547/job/86320785773",
-        "conformance_run_url": "https://github.com/stranske/Pension-Data/actions/runs/29080121547/job/86320867619",
-        "reference_run_sha256": "e124f4cf2f8c0d6854d1bb66f1b159e0e87e7df495d54e2132381a7a36cc1c2f",
-        "manifest_artifact_sha256": "2ab5d767cee97ae0afc0a9cca82b9aa27c479e3582d1bf9e3da104fd92464005",
-        "conformance_report_sha256": "be2ab37d0d72e1b6b4cb61e4a427107fd2f752ada992a19cebed2cedc164f328",
-        "disposition_comment": "https://github.com/stranske/Pension-Data/issues/703#issuecomment-4933956374"
+        "generated_at": "2026-12-12T15:01:14Z",
+        "producer_git_sha": "0349027d100eb47cfe931db23db4b0e1cddbc84d",
+        "emit_reference_run_url": "https://github.com/stranske/Pension-Data/actions/runs/48988735958/job/150678141911",
+        "conformance_run_url": "https://github.com/stranske/Pension-Data/actions/runs/48988735958/job/150678438630",
+        "reference_run_sha256": "017ef4a765478534a8b2b56512edbb540624decf81047f047d8ec9584f035285",
+        "manifest_artifact_sha256": "0e9b1ecfe8aaad08e0602e69060efbba4b1c27f0419f8d0138ae56bd8c4fef2e",
+        "conformance_report_sha256": "4bdbdfa01232eb42de61eaa912dda9e3b4446e329e2568642207f7f8dc2f899e",
+        "disposition_comment": "https://github.com/stranske/Pension-Data/issues/703#issuecomment-7655384958"
       }
     },
     {

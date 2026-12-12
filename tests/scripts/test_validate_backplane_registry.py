@@ -27,7 +27,17 @@ def fixed_validation_clock(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _registry() -> dict:
-    return json.loads((ROOT / "config" / "backplane_participants.json").read_text())
+    registry = json.loads((ROOT / "config" / "backplane_participants.json").read_text())
+    # Each reference-run refresh moves the live evidence timestamp forward, past the
+    # fixed clock above. Pin it to that clock so a refresh needs no test edit; the
+    # CLI and Health 78 still check the live timestamp against the real clock.
+    for entry in registry.get("participants", []):
+        evidence = entry.get("reference_run_evidence") if isinstance(entry, dict) else None
+        if isinstance(evidence, dict) and isinstance(evidence.get("generated_at"), str):
+            generated_at = vbr._parse_aware_datetime(evidence["generated_at"])
+            if generated_at is not None and generated_at > VALIDATION_TIME:
+                evidence["generated_at"] = VALIDATION_TIME.isoformat()
+    return registry
 
 
 def _pension_conformant_entry(registry: dict) -> dict:
@@ -192,13 +202,19 @@ def test_pension_conformant_entry_has_live_reference_evidence() -> None:
     evidence = entry["reference_run_evidence"]
     assert evidence["source_issue"] == "stranske/Pension-Data#703"
     assert evidence["producer_pr"] == "stranske/Pension-Data#704"
-    assert evidence["verifier_followup_issue"] == "stranske/Pension-Data#707"
-    assert evidence["verifier_followup_pr"] == "stranske/Pension-Data#708"
     assert evidence["run_id"] == "pension-data-one-pdf-reference"
-    assert evidence["reference_run_sha256"] == (
-        "e124f4cf2f8c0d6854d1bb66f1b159e0e87e7df495d54e2132381a7a36cc1c2f"
+    # A refresh replaces the run, hashes and follow-up refs; check their shape, not
+    # the values of one past run.
+    for key in ("verifier_followup_issue", "verifier_followup_pr"):
+        assert evidence[key].startswith("stranske/Pension-Data#")
+    for key in ("reference_run_sha256", "manifest_artifact_sha256", "conformance_report_sha256"):
+        assert vbr.SHA256_RE.fullmatch(evidence[key])
+    for key in ("emit_reference_run_url", "conformance_run_url"):
+        assert evidence[key].startswith("https://github.com/stranske/Pension-Data/actions/runs/")
+        assert vbr.RUN_JOB_URL_RE.fullmatch(evidence[key])
+    assert evidence["disposition_comment"].startswith(
+        "https://github.com/stranske/Pension-Data/issues/703#issuecomment-"
     )
-    assert evidence["conformance_run_url"].endswith("/86320867619")
 
 
 def test_conformant_requires_reference_evidence() -> None:

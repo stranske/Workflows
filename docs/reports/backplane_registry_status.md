@@ -18,9 +18,9 @@ Pension-Data reference evidence:
 
 - Source issue: `stranske/Pension-Data#703`
 - Producer PR: `stranske/Pension-Data#704`
-- Verifier follow-up: `stranske/Pension-Data#707` / `stranske/Pension-Data#708`
+- Verifier follow-up: `stranske/Pension-Data#1110` / `stranske/Pension-Data#1111`
 - Reference run: `pension-data-one-pdf-reference`
-- Emit-reference-run job: `https://github.com/stranske/Pension-Data/actions/runs/29080121547/job/86320785773`
-- Backplane conformance job: `https://github.com/stranske/Pension-Data/actions/runs/29080121547/job/86320867619`
-- Run artifact SHA256: `e124f4cf2f8c0d6854d1bb66f1b159e0e87e7df495d54e2132381a7a36cc1c2f`
-- Manifest artifact SHA256: `2ab5d767cee97ae0afc0a9cca82b9aa27c479e3582d1bf9e3da104fd92464005`
+- Emit-reference-run job: `https://github.com/stranske/Pension-Data/actions/runs/48988735958/job/150678141911`
+- Backplane conformance job: `https://github.com/stranske/Pension-Data/actions/runs/48988735958/job/150678438630`
+- Run artifact SHA256: `017ef4a765478534a8b2b56512edbb540624decf81047f047d8ec9584f035285`
+- Manifest artifact SHA256: `0e9b1ecfe8aaad08e0602e69060efbba4b1c27f0419f8d0138ae56bd8c4fef2e`
