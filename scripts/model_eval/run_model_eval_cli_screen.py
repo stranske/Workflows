@@ -26,7 +26,7 @@ from tools.model_eval_snapshots import screen_cases, verifier_prompt
 
 DEFAULT_CASES = 8
 MAX_MODELS = 4
-DEFAULT_MODELS = "gpt-6.1-sol,gpt-6-luna,gpt-6.1-terra"
+DEFAULT_MODELS = "gpt-6.2-sol,gpt-6-luna,gpt-6.1-terra"
 
 
 @dataclass(frozen=True)
