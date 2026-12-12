@@ -1032,6 +1032,7 @@ scripts:
       - docs/contracts/schemas/document-mirror-v1.schema.json
       - docs/contracts/schemas/output-substrate-v1.schema.json
       - docs/contracts/schemas/render-store-v1.schema.json
+      - docs/contracts/schemas/identity-map-v1.schema.json
 
   - source: scripts/interop_self_check.py
     description: "Report-only Level 0–2 interoperability self-check for producer repositories (reference-run determinism, run-contract envelope, fact-set profiles). Never fails CI; synced for the interop-self-check caller stub."
@@ -1230,6 +1231,11 @@ docs:
     source_tree: root
     target: docs/contracts/identity-map-conventions.md
     description: "Canonical entity-ID conventions for run-contract/v1 identity_refs / evidence entity_ref - participants emit against these"
+
+  - source: docs/contracts/schemas/identity-map-v1.schema.json
+    source_tree: root
+    target: docs/contracts/schemas/identity-map-v1.schema.json
+    description: "JSON Schema (draft 2020-12) for identity-map/v1 publisher snapshots - loaded by validate_run_contract.py --identity-map without an external --schema-dir"
 
   - source: docs/contracts/capability-bundle-v1.md
     source_tree: root
