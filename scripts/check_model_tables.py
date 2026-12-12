@@ -155,6 +155,10 @@ def check_runners(table: dict[str, Any], root: Path, yaml_mod: Any) -> list[str]
         text = (root / rel).read_text(encoding="utf-8")
         if "agent_model_table.py" not in text or f"--agent {agent}" not in text:
             problems.append(f"runner: {rel} does not resolve its model through the shared table")
+        elif f"--agent {agent} --surface hosted" not in text:
+            # 2026-12-12: the gemini runner asked for the LOCAL surface to dodge hosted ids its
+            # CLI rejected, so the table's hosted row was never read and drifted unnoticed.
+            problems.append(f"runner: {rel} does not resolve the table's hosted surface")
     codex = yaml_mod.safe_load((root / HOSTED_RUNNERS["codex"]).read_text(encoding="utf-8"))
     on = codex.get("on", codex.get(True)) or {}
     inputs = on["workflow_call"]["inputs"]

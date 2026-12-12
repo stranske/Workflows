@@ -1041,10 +1041,11 @@ jobs:
           resolver=".workflows-lib/scripts/agent_model_table.py"
           table=".workflows-lib/.github/agents/model-table.json"
           resolved="${RUNNER_TEMP:-/tmp}/model-table-gemini.txt"
-          # The hosted runner is agy, so it takes agy's model ids (the table's "local" surface,
-          # e.g. gemini-4-argon-high); the table's hosted ids are Gemini API ids agy rejects.
+          # The hosted runner is agy, the same CLI as local, so gemini has one id set for both
+          # surfaces (2026-12-12; until then this step asked for the local surface to skip the
+          # table's Gemini API ids, which agy rejects). Every hosted runner asks for "hosted".
           if [ -f "$resolver" ] && [ -f "$table" ] && python3 "$resolver" resolve \
-              --agent gemini --surface local --work-kind "${WORK_KIND:-}" \
+              --agent gemini --surface hosted --work-kind "${WORK_KIND:-}" \
               --mode "${RUN_MODE:-}" --table "$table" > "$resolved"; then
             cat "$resolved" >> "$GITHUB_OUTPUT"
             model="$(sed -n 's/^model=//p' "$resolved")"

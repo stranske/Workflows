@@ -191,10 +191,25 @@ def test_effort_only_where_the_model_takes_it(table: dict) -> None:
 
 
 def test_surface_specific_ids(table: dict) -> None:
-    hosted = amt.resolve(table, "gemini", "hosted", work_kind="implement")["model"]
-    local = amt.resolve(table, "gemini", "local", work_kind="implement")["model"]
-    assert hosted == table["providers"]["gemini"]["surface_models"]["hosted"]["full"]
-    assert local == table["providers"]["gemini"]["models"]["full"]
+    # The mechanism, on a copy: no provider carries a surface override today.
+    surfaced = copy.deepcopy(table)
+    surfaced["providers"]["gemini"]["surface_models"] = {
+        "hosted": {tier: f"hosted-{tier}" for tier in surfaced["tiers"]}
+    }
+    hosted = amt.resolve(surfaced, "gemini", "hosted", work_kind="implement")["model"]
+    local = amt.resolve(surfaced, "gemini", "local", work_kind="implement")["model"]
+    assert hosted == "hosted-full"
+    assert local == surfaced["providers"]["gemini"]["models"]["full"]
+
+
+def test_gemini_runs_one_id_set_on_both_surfaces(table: dict) -> None:
+    """Hosted gemini runs agy, the local CLI (2026-11-11), so both surfaces take agy's ids."""
+    gemini = table["providers"]["gemini"]
+    assert "surface_models" not in gemini and "surface_fallbacks" not in gemini
+    for kind in table["work_kinds"]:
+        hosted = amt.resolve(table, "gemini", "hosted", work_kind=kind)
+        local = amt.resolve(table, "gemini", "local", work_kind=kind)
+        assert {**hosted, "surface": "local"} == local, kind
 
 
 def test_local_only_agents_refuse_hosted(table: dict) -> None:
@@ -212,7 +227,7 @@ def test_every_hosted_runner_reads_the_table() -> None:
     for agent, rel in cmt.HOSTED_RUNNERS.items():
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert ".workflows-lib/scripts/agent_model_table.py" in text, rel
-        assert f"--agent {agent}" in text, rel
+        assert f"--agent {agent} --surface hosted" in text, rel
         assert "Pinned model:" in text, rel
 
 

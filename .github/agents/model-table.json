@@ -1,6 +1,6 @@
 {
   "schema": "agent-model-table/v1",
-  "as_of": "2026-12-11",
+  "as_of": "2026-12-12",
   "purpose": "The ONE agent model table for hosted (GitHub Actions) and local (Orchestrator) agent runs: per provider, a pinned model per tier, a reasoning level per kind of work, the surfaces each agent runs on, and one fallback (tier_fallbacks overrides it for a tier whose model is the fallback). Hosted runners read this file at run time from .workflows-lib (stranske/Workflows@workflows_ref). Orchestrator carries a byte-identical copy as TABLE_JSON in src/model_table.py; scripts/check_model_tables.py fails when the two disagree.",
   "change_rule": "Edit this file and merge it first, then copy it to stranske/Orchestrator in a paired PR with `python3 src/model_table.py --sync <this file>`. Codex execution_profiles in .github/agents/registry.yml must agree with work_kinds below (the drift check counts every disagreement).",
   "tiers": ["cheap", "mid", "full", "frontier"],
@@ -67,21 +67,9 @@
         "full": "gemini-4-neon-high",
         "frontier": "gemini-4-carbon-high"
       },
-      "surface_models": {
-        "hosted": {
-          "cheap": "gemini-4-hydrogen",
-          "mid": "gemini-4-hydrogen",
-          "full": "gemini-4-argon",
-          "frontier": "gemini-4-argon"
-        }
-      },
-      "surface_model_evidence": {
-        "hosted": "Gemini API ids for the models the fleet runs and evaluates (Gemini 4 Hydrogen, Gemini 4 Argon), the same ids config/verifier_shadow.json calls on GEMINI_API_KEY. gemini-4-hydrogen is the model code Google lists for Gemini 4 Hydrogen on aistudio.google.com/docs/models (checked 2026-11-15); it replaced gemini-3.8-flash for cheap/mid on 2026-11-15. The API id carries no effort rung; local agy ids do. Corrected 2026-11-09: the first hosted ids (gemini-3.5-flash, gemini-2.5-pro) were copied from the gemini-cli built-in model list, which lags the fleet.",
-        "local": "Gemini 4 Carbon (announced 2026-10-28, Google's frontier model above Argon) is the local frontier tier from 2026-11-10: agy 1.5.5 advertises gemini-4-carbon-{low,medium,high} and the Orchestrator's agy answered a live call on each. Neon High takes the Antigravity full tier on 2026-11-18 after passing five of six primary local checks, including two reviewed implementation fixtures. Both local and GitHub Actions Antigravity runs use these CLI IDs. Argon High stays selectable explicitly, Neon Extra High is available for deeper work, and Orchestrator (Neon) is opt-in. The separate Gemini API pins remain on Argon for full/frontier. cheap/mid moved from Gemini 3.8 Flash to Gemini 4 Hydrogen (low/high) on 2026-11-15 (owner decision) after a fixture trial on the 11-11 harness: judge replay MAE 1.182 vs 1.705 with 32/32 vs 29/32 usable, testgen 28/28 single and 22/28 batched vs 17/28; agy 1.5.9 still serves Flash, so a revert needs no catalog change."
-      },
+      "model_evidence": "Gemini 4 Carbon (announced 2026-10-28, Google's frontier model above Argon) is the local frontier tier from 2026-11-10: agy 1.5.5 advertises gemini-4-carbon-{low,medium,high} and the Orchestrator's agy answered a live call on each. Neon High takes the Antigravity full tier on 2026-11-18 after passing five of six primary local checks, including two reviewed implementation fixtures. Neon Extra High is available for deeper work, and Orchestrator (Neon) is opt-in. cheap/mid moved from Gemini 3.8 Flash to Gemini 4 Hydrogen (low/high) on 2026-11-15 (owner decision) after a fixture trial on the 11-11 harness: judge replay MAE 1.182 vs 1.705 with 32/32 vs 29/32 usable, testgen 28/28 single and 22/28 batched vs 17/28; agy 1.5.9 still serves Flash, so a revert needs no catalog change. ONE id set for both surfaces (2026-12-12): hosted runs have used agy with the owner's subscription sign-in (GEMINI_OAUTH_CREDS) since 2026-11-11, when Google refused subscription logins from @google/gemini-cli, so the Gemini API ids the hosted surface used to carry (gemini-4-hydrogen, gemini-4-argon) were removed; reusable-gemini-run.yml had been bypassing them with --surface local. Argon (low/medium/high) left agy's catalog after 2026-11-30 and is retired in the Orchestrator (stranske/Orchestrator#1747). The Gemini API ids live on only where the API is called: config/verifier_shadow.json (owner decision 2026-11-11: the API key is for the verify workflows only).",
       "fallback": "gemini-4-hydrogen-high",
-      "surface_fallbacks": {"hosted": "gemini-4-hydrogen"},
-      "effort": {"flag": "", "levels": [], "note": "local agy ids carry the effort rung in the model id; hosted gemini-cli has no effort flag"}
+      "effort": {"flag": "", "levels": [], "note": "agy ids carry the effort rung in the model id, on both surfaces"}
     },
     "cursor": {
       "surfaces": ["hosted", "local"],
