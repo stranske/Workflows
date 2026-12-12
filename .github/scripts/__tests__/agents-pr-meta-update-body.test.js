@@ -2705,6 +2705,15 @@ test('stripGeneratedBlocks removes nested, repeated and unterminated generated b
   assert.equal(stripGeneratedBlocks('## Scope\nNo generated blocks.'), '## Scope\nNo generated blocks.');
 });
 
+test('stripGeneratedBlocks matches the outer end marker of same-marker nesting', () => {
+  const s = '<!-- auto-status-summary:start -->';
+  const e = '<!-- auto-status-summary:end -->';
+  const body = ['## Scope', 'Keep me.', s, 'outer head', s, 'inner', e, 'outer tail', e, '## Tasks', '- [ ] real task'].join('\n');
+  const out = stripGeneratedBlocks(body);
+  assert.equal(out, '## Scope\nKeep me.\n\n## Tasks\n- [ ] real task');
+  assert.doesNotMatch(out, /outer tail|auto-status-summary/);
+});
+
 test('a self-sourced PR body that already holds duplicated context blocks collapses to one', async () => {
   const ctx = (n) => `<!-- Updated WORKFLOW_OUTPUTS.md context:start -->\n## Context for Agent\n\n### Related Issues/PRs\n- [#${n}](https://github.com/octo/demo/issues/${n})\n<!-- Updated WORKFLOW_OUTPUTS.md context:end -->`;
   const pull = {

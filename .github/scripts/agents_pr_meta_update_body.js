@@ -229,7 +229,24 @@ function stripGeneratedBlocks(body) {
     for (;;) {
       const startIndex = text.indexOf(start);
       if (startIndex === -1) break;
-      const endIndex = text.indexOf(end, startIndex + start.length);
+      // Match the OUTER end marker: same-marker blocks can nest, and the inner end would leave
+      // the outer block's tail behind as source text.
+      let depth = 1;
+      let cursor = startIndex + start.length;
+      let endIndex = -1;
+      while (depth > 0) {
+        const nextStart = text.indexOf(start, cursor);
+        const nextEnd = text.indexOf(end, cursor);
+        if (nextEnd === -1) break;
+        if (nextStart !== -1 && nextStart < nextEnd) {
+          depth += 1;
+          cursor = nextStart + start.length;
+        } else {
+          depth -= 1;
+          cursor = nextEnd + end.length;
+          if (depth === 0) endIndex = nextEnd;
+        }
+      }
       // An unterminated block runs to the end of the body: drop it rather than parse it.
       text = endIndex === -1
         ? text.slice(0, startIndex)
