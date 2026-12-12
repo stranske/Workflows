@@ -550,6 +550,44 @@ _HEARTBEAT_INTERVAL = int(os.environ.get("REPO_REVIEW_HEARTBEAT_INTERVAL", "60")
 _STALL_THRESHOLD = int(os.environ.get("REPO_REVIEW_STALL_THRESHOLD", "900"))  # 15 min
 
 
+_BUNDLED_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+
+
+def _review_codex_binary(model: str) -> tuple[str | None, str]:
+    path_binary = shutil.which("codex")
+    candidates = [path_binary] if path_binary else []
+    # Older global CLIs can advertise Astra 6.3 but reject it on a subscription.
+    if model == "gpt-6.3-astra" and _BUNDLED_CODEX.is_file():
+        bundled = str(_BUNDLED_CODEX)
+        if bundled not in candidates:
+            candidates.append(bundled)
+    minimum = {
+        "gpt-6-astra": (0, 153, 2),
+        "gpt-6.2-astra": (0, 169, 0),
+        "gpt-6.3-astra": (0, 177, 1),
+    }.get(model)
+    error = "codex CLI not on PATH"
+    for binary in candidates:
+        if minimum is None:
+            return binary, ""
+        try:
+            probe = subprocess.run(
+                [binary, "--version"], check=False, capture_output=True, text=True, timeout=30
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            error = f"could not verify Codex CLI compatibility with {model}: {exc}"
+            continue
+        match = re.search(r"\bcodex-cli\s+(\d+)\.(\d+)\.(\d+)\b", probe.stdout + probe.stderr)
+        if probe.returncode or match is None:
+            error = f"could not verify Codex CLI compatibility with {model}"
+        elif tuple(map(int, match.groups())) >= minimum:
+            return binary, ""
+        else:
+            floor = ".".join(map(str, minimum))
+            error = f"{model} requires codex-cli >= {floor}; found {match.group(0)}"
+    return None, error
+
+
 def invoke_codex(
     prompt: str,
     *,
@@ -559,9 +597,24 @@ def invoke_codex(
     progress_files: tuple[Path, ...] = (),
     purpose: str = "review",
 ) -> tuple[bool, str]:
-    codex_bin = shutil.which("codex")
+    # Review and issue-body writing share this invoker but need different models.
+    if purpose == "review":
+        model_setting = "REPO_REVIEW_CODEX_MODEL"
+        effort_setting = "REPO_REVIEW_CODEX_REASONING_EFFORT"
+        default_model, default_effort = "gpt-6.3-astra", "high"
+    elif purpose == "body-writer":
+        model_setting = "REPO_REVIEW_BODY_WRITER_CODEX_MODEL"
+        effort_setting = "REPO_REVIEW_BODY_WRITER_CODEX_REASONING_EFFORT"
+        default_model, default_effort = "gpt-6.1-terra", "medium"
+    else:
+        return False, f"unknown repo-review Codex purpose: {purpose}"
+    model = os.environ.get(model_setting, default_model).strip()
+    reasoning_effort = os.environ.get(effort_setting, default_effort).strip()
+    if not model or not reasoning_effort:
+        return False, "repo-review Codex model and reasoning effort must be non-empty"
+    codex_bin, error = _review_codex_binary(model)
     if codex_bin is None:
-        return False, "codex CLI not on PATH"
+        return False, error
     # `--ephemeral` is critical when this runner is itself spawned from inside
     # another `codex exec` (the cron pattern). Without it, the nested codex
     # tries to write session files at `~/.codex/sessions/`, which the outer
@@ -586,43 +639,6 @@ def invoke_codex(
         automation_flag = "--full-auto"
     else:
         return False, "codex exec exposes no supported non-interactive approval flag"
-
-    # Review and issue-body writing share this invoker but need different models.
-    if purpose == "review":
-        model_setting = "REPO_REVIEW_CODEX_MODEL"
-        effort_setting = "REPO_REVIEW_CODEX_REASONING_EFFORT"
-        default_model, default_effort = "gpt-6.2-astra", "high"
-    elif purpose == "body-writer":
-        model_setting = "REPO_REVIEW_BODY_WRITER_CODEX_MODEL"
-        effort_setting = "REPO_REVIEW_BODY_WRITER_CODEX_REASONING_EFFORT"
-        default_model, default_effort = "gpt-6.1-terra", "medium"
-    else:
-        return False, f"unknown repo-review Codex purpose: {purpose}"
-    model = os.environ.get(model_setting, default_model).strip()
-    reasoning_effort = os.environ.get(effort_setting, default_effort).strip()
-    if not model or not reasoning_effort:
-        return False, "repo-review Codex model and reasoning effort must be non-empty"
-    # Astra ids the installed CLI must know; 6.2 shares the hosted runner's 0.169.0 floor.
-    minimum_cli = {"gpt-6-astra": (0, 153, 2), "gpt-6.2-astra": (0, 169, 0)}.get(model)
-    if minimum_cli:
-        try:
-            version_result = subprocess.run(
-                [codex_bin, "--version"],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return False, f"could not verify Codex CLI compatibility with {model}: {exc}"
-        version_text = "\n".join([version_result.stdout, version_result.stderr])
-        version_match = re.search(r"\bcodex-cli\s+(\d+)\.(\d+)\.(\d+)\b", version_text)
-        if version_result.returncode != 0 or version_match is None:
-            return False, f"could not verify Codex CLI compatibility with {model}"
-        version = tuple(int(part) for part in version_match.groups())
-        if version < minimum_cli:
-            floor = ".".join(map(str, minimum_cli))
-            return False, f"{model} requires codex-cli >= {floor}; found {version_match.group(0)}"
 
     cmd = [
         codex_bin,
