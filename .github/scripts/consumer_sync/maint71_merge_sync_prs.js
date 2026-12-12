@@ -4037,6 +4037,7 @@ const APP_REST_READS = new Set([
   'repos.listCommits', 'repos.listPullRequestsAssociatedWithCommit',
 ]);
 const OWNER_ONLY = Symbol('maint71-owner-only');
+const APP_READ_COOLDOWN = Symbol('maint71-app-read-cooldown');
 
 function ownerOnly(what) {
   const error = new Error(`owner-only: ${what}`);
@@ -4046,7 +4047,7 @@ function ownerOnly(what) {
 
 // A read-only view of the App client: listed REST reads and pagination over them. Touching
 // anything else throws before a request is made, so no write can ever run with the App token.
-function appReadView(appClient) {
+function appReadView(appClient, checkCooldown, recordCooldown) {
   const handedOut = new WeakSet();
   const rest = new Proxy({}, {
     get(_, namespace) {
@@ -4057,14 +4058,27 @@ function appReadView(appClient) {
           const key = `${namespace}.${method}`;
           const fn = APP_REST_READS.has(key) ? appClient.rest?.[namespace]?.[method] : undefined;
           if (typeof fn !== 'function') throw ownerOnly(key);
-          handedOut.add(fn);
-          return fn;
+          // Octokit keeps the endpoint across pages and reads its endpoint metadata.
+          const endpoint = new Proxy(fn, {
+            async apply(target, receiver, args) {
+              checkCooldown();
+              try {
+                return await Reflect.apply(target, receiver, args);
+              } catch (error) {
+                recordCooldown(error);
+                throw error;
+              }
+            },
+          });
+          handedOut.add(endpoint);
+          return endpoint;
         },
       });
     },
   });
   const paginate = (endpoint, ...args) => {
     if (typeof endpoint !== 'function' || !handedOut.has(endpoint)) throw ownerOnly('paginate');
+    checkCooldown();
     return appClient.paginate(endpoint, ...args);
   };
   return new Proxy({}, {
@@ -4086,12 +4100,35 @@ function createAppReadClient({ github, getOctokit, token }) {
   return null;
 }
 
+function appRetryAfterMs(error) {
+  const status = error?.status || error?.response?.status;
+  if (status !== 429 && !(status === 403 &&
+      require('../github-api-with-retry').isSecondaryRateLimitError(error))) {
+    return 0;
+  }
+  const headers = error.response?.headers || error.headers || {};
+  const seconds = String(headers['retry-after'] ?? headers['Retry-After'] ?? '').trim();
+  const delay = Number(seconds) * 1000;
+  return /^\d+$/.test(seconds) && Number.isSafeInteger(delay) ? delay : 0;
+}
+
 // Same contract as the owner withRetry: (fn, options) where fn receives a client. Without an App
 // client this IS the owner withRetry, so behaviour is unchanged when the token is absent.
 function createAppReadRouter({ ownerWithRetry, appClient }) {
   const stats = { app: 0, owner_only: 0, fallback: 0, fallback_reasons: {} };
   if (!appClient) return { withRetry: ownerWithRetry, stats: null };
-  const view = appReadView(appClient);
+  let cooldownUntil = 0;
+  const checkCooldown = () => {
+    if (Date.now() < cooldownUntil) throw APP_READ_COOLDOWN;
+  };
+  // Record the limit before the calling callback can handle the failed request.
+  const recordCooldown = (error) => {
+    const retryAfterMs = appRetryAfterMs(error);
+    if (retryAfterMs > 0) {
+      cooldownUntil = Math.max(cooldownUntil, Date.now() + retryAfterMs);
+    }
+  };
+  const view = appReadView(appClient, checkCooldown, recordCooldown);
   const withRetry = async (fn, options = {}) => {
     try {
       const value = await fn(view);
@@ -4101,7 +4138,9 @@ function createAppReadRouter({ ownerWithRetry, appClient }) {
       if (error && error[OWNER_ONLY]) {
         stats.owner_only += 1;
       } else {
-        const reason = String(error?.status || error?.name || 'error');
+        const reason = error === APP_READ_COOLDOWN
+          ? 'cooldown'
+          : String(error?.status || error?.response?.status || error?.name || 'error');
         stats.fallback += 1;
         stats.fallback_reasons[reason] = (stats.fallback_reasons[reason] || 0) + 1;
       }
