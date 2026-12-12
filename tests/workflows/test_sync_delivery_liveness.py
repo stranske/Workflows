@@ -207,7 +207,10 @@ def test_maint71_has_proof_bound_review_resolution_and_exact_evidence_promotion(
     # Mutations run on the owner-pinned client; listed REST reads may be answered by the Workflows
     # App (createAppReadRouter, pinned in maint71-app-read-router.test.js).
     assert "const ownerWithRetry = (fn, options = {}) => retryHelpers.withRetry" in executor
-    assert "MAINT71_APP_READ_TOKEN: ${{ steps.read_app_token.outputs.token }}" in workflow
+    assert "MAINT71_APP_READ_TOKEN: ${{ steps.read_app_token.outputs.token" in workflow
+    # The installation does not grant checks; asking for it fails the whole mint with a 422.
+    mint_steps = workflow.split("Mint Workflows App read token", 1)[1]
+    assert "permission-checks: read" not in mint_steps.split("Check and merge sync PRs", 1)[0]
     assert "sha: pr.head.sha" in executor
     # The bounded Guard-only recovery job also needs the cross-repository owner token.
     assert workflow.count("github-token: ${{ secrets.OWNER_PR_PAT }}") == 6
