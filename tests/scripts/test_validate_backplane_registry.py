@@ -125,7 +125,11 @@ def test_parent_issue_and_inactive_participants_are_explicit() -> None:
     assert registry["parent_issue"] == "stranske/Workflows#2743"
     for entry in registry["participants"]:
         assert entry["parent_issue"] == registry["parent_issue"]
-        if entry["repo"] not in {"stranske/Pension-Data", "stranske/Inv-Man-Intake"}:
+        if entry["repo"] not in {
+            "stranske/Pension-Data",
+            "stranske/Inv-Man-Intake",
+            "stranske/Manager-Database",
+        }:
             assert entry["issue"] is None
             assert entry["issue_deferred"]["reason"]
             assert entry["reference_state"] in {"missing", "not-applicable"}
@@ -456,7 +460,6 @@ def test_cli_invalid_expiry_blocks_alongside_expired_deferral(
         "stranske/Trend_Model_Project",
         "stranske/Counter_Risk",
         "stranske/Portable-Alpha-Extension-Model",
-        "stranske/Manager-Database",
         "stranske/learning-management-system",
     ],
 )
