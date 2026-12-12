@@ -40,7 +40,7 @@ function setup(appOptions = {}) {
   const app = fakeClient('app', calls, appOptions);
   const ownerWithRetry = (fn) => fn(owner);
   const router = createAppReadRouter({ ownerWithRetry, appClient: app });
-  return { calls, router };
+  return { app, calls, router };
 }
 
 test('a listed REST read is answered by the App and never touches the owner', async () => {
@@ -106,6 +106,66 @@ test('an App error is never the answer: the owner client answers instead', async
   assert.equal(res.data.via, 'owner');
   assert.deepEqual(calls, ['app:repos.getCommit', 'owner:repos.getCommit']);
   assert.deepEqual(router.stats.fallback_reasons, { 404: 1 });
+});
+
+test('an App secondary-limit 429 stops App requests for Retry-After seconds', async (t) => {
+  const start = Date.parse('2026-12-12T12:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const { app, calls, router } = setup();
+  const { getCommit } = app.rest.repos;
+  t.mock.method(app.rest.repos, 'getCommit', async (params) => {
+    const result = await getCommit(params);
+    if (Date.now() < start + 60_000) {
+      throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+        status: 429,
+        response: { headers: { 'retry-after': '60' } },
+      });
+    }
+    return result;
+  });
+  const read = (client) => client.rest.repos.getCommit({ ref: 'abc' });
+
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  const firstFollowUp = calls.length;
+  for (const elapsed of [0, 0, 1]) {
+    t.mock.timers.setTime(start + elapsed);
+    assert.equal((await router.withRetry(read)).data.via, 'owner');
+  }
+
+  const followUpCalls = calls.slice(firstFollowUp);
+  const appRequests = followUpCalls.filter((call) => call.startsWith('app:')).length;
+  const ownerFallbacks = followUpCalls.filter((call) => call.startsWith('owner:')).length;
+  t.diagnostic(`Within 1 ms after the 429: ${appRequests} App requests, ${ownerFallbacks} owner PAT fallbacks`);
+  assert.equal(appRequests, 0);
+  assert.equal(ownerFallbacks, 3);
+
+  t.mock.timers.setTime(start + 59_999);
+  const lastCooldownCall = calls.length;
+  const list = (client) => client.paginate(client.rest.pulls.listFiles, { pull_number: 1 });
+  assert.equal((await router.withRetry(list))[0].via, 'owner');
+  assert.deepEqual(calls.slice(lastCooldownCall), ['owner:paginate', 'owner:pulls.listFiles']);
+
+  t.mock.timers.setTime(start + 60_000);
+  assert.equal((await router.withRetry(read)).data.via, 'app');
+  assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 4 });
+});
+
+test('a secondary-limit 403 also pauses App reads and leaves owner-only routing available', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-12T12:00:00Z') });
+  const { calls, router } = setup({
+    failWith: {
+      message: 'You have exceeded a secondary rate limit.',
+      response: { status: 403, headers: { 'Retry-After': '60' } },
+    },
+  });
+  const read = (client) => client.rest.pulls.list({});
+  await router.withRetry(read);
+  await router.withRetry((client) => client.rest.pulls.update({ pull_number: 1 }));
+  await router.withRetry(read);
+
+  assert.deepEqual(calls, ['app:pulls.list', 'owner:pulls.list', 'owner:pulls.update', 'owner:pulls.list']);
+  assert.equal(router.stats.owner_only, 1);
+  assert.deepEqual(router.stats.fallback_reasons, { 403: 1, cooldown: 1 });
 });
 
 test('the owner error still propagates when the owner fails too', async () => {
