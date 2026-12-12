@@ -566,10 +566,29 @@ jobs:
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.read_app_repos.outputs.names }}
+          # No `checks`: the WORKFLOWS_APP installation does not grant it, and asking for a permission
+          # it lacks fails the whole mint with 422 "The permissions requested are not granted to this
+          # installation" (Maint 71 run 49003536502, 2026-12-12; the same 422 in every consumer's
+          # agents-pr-health mint). checks.* reads fall back to OWNER_PR_PAT in the module.
           permission-actions: read
-          permission-checks: read
           permission-contents: read
           permission-issues: read
+          permission-pull-requests: read
+
+      # Not yet seen granted for issues in a run of this installation: if the mint above is refused,
+      # mint without it so the other reads still leave OWNER_PR_PAT (issues reads then fall back).
+      - name: Mint Workflows App read token without issues
+        id: read_app_token_no_issues
+        if: ${{ always() && steps.read_app_repos.outputs.names != '' && steps.read_app_token.outputs.token == '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.read_app_repos.outputs.names }}
+          permission-actions: read
+          permission-contents: read
           permission-pull-requests: read
 
       - name: Check and merge sync PRs
@@ -614,7 +633,7 @@ jobs:
           MANUAL_RECONCILIATION_REPOS_INPUT: stranske/Collab-Admin
           SYNC_PR_MERGE_REPORT_JSON: artifacts/sync-pr-merge-report.json
           REGISTERED_REPOS_INPUT: ${{ steps.repos.outputs.list }}
-          MAINT71_APP_READ_TOKEN: ${{ steps.read_app_token.outputs.token }}
+          MAINT71_APP_READ_TOKEN: ${{ steps.read_app_token.outputs.token || steps.read_app_token_no_issues.outputs.token }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
