@@ -4024,10 +4024,11 @@ async function reportSealedPromotionHealth({ withRetry, context, core, expectedC
 // (the whole callback is re-run on the owner client, so an App 404 or 403 is never taken as an answer).
 // Only methods whose response does not depend on who asks are listed: pulls.get (mergeable_state),
 // repos.get (permissions) and users.getAuthenticated (the writer's identity) stay on the owner.
-// checks.* and commit statuses are not listed: the WORKFLOWS_APP installation does not grant them.
+// Commit statuses are not listed: the WORKFLOWS_APP installation does not grant them.
 const APP_REST_READS = new Set([
   'actions.downloadJobLogsForWorkflowRun', 'actions.getWorkflowRun', 'actions.listJobsForWorkflowRun',
   'actions.listJobsForWorkflowRunAttempt', 'actions.listWorkflowRuns',
+  'checks.get', 'checks.listAnnotations', 'checks.listForRef',
   'git.getCommit', 'git.getRef',
   'issues.get', 'issues.getComment', 'issues.listComments',
   'pulls.getReview', 'pulls.getReviewComment', 'pulls.list', 'pulls.listCommits', 'pulls.listFiles',
