@@ -212,6 +212,12 @@
       "url": "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
     },
     {
+      "source_id": "openai-gpt-6-3-astra-2026-12-11",
+      "provider": "openai",
+      "checked_at": "2026-12-11",
+      "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+    },
+    {
       "source_id": "openai-gpt-6-1-sol-2026-10-30",
       "provider": "openai",
       "checked_at": "2026-10-30",
@@ -319,6 +325,23 @@
         "as_of": "2026-11-18"
       },
       "notes": "Registered for the shared coding worker model table. The rates shown are standard short-context API prices."
+    },
+    {
+      "model_id": "gpt-6.3-astra",
+      "provider": "openai",
+      "api": "responses",
+      "lifecycle": "current",
+      "positioning": "frontier",
+      "source_ids": [
+        "openai-gpt-6-3-astra-2026-12-11"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "input_per_million_tokens": 8.0,
+        "output_per_million_tokens": 40.0,
+        "as_of": "2026-12-11"
+      },
+      "notes": "Qualified on the ChatGPT subscription CLI for medium and high reasoning. Pricing is the standard short-context API rate."
     },
     {
       "model_id": "gpt-6.1-sol",

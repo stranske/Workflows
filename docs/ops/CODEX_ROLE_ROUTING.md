@@ -31,6 +31,13 @@ The output includes the model, reasoning effort and applicable fallback. Use
 table. The [model-table check](../../scripts/check_model_tables.py) compares
 Workflows with the Orchestrator copy.
 
+The `hard` and `hardest` workers use GPT-6.3 Astra with Terra 6.1 as their
+subscription fallback. The round-two repository reviewer uses Astra 6.3 at high
+effort. Its version check can select the installed ChatGPT app CLI when the
+executable on PATH is too old. CLI 0.177.1 served both efforts on the release
+qualification; 0.174.0 refused the model before work started. Astra 6.2 was
+still available for a reviewed rollback on December 11, 2026.
+
 The [root keepalive workflow](../../.github/workflows/agents-keepalive-loop.yml)
 and [consumer Gate follow-ups workflow](../../templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml)
 accept `execution_profile` on manual dispatch. For Codex execution, keepalive

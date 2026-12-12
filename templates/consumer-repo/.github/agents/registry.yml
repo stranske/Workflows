@@ -94,7 +94,7 @@ execution_profiles:
     reasoning_effort: low
   codex-hard:
     agent: codex
-    model: gpt-6.2-astra
+    model: gpt-6.3-astra
     fallback_model: gpt-6.1-terra
     runner: reusable-codex-run
     capacity_pool: codex-standard
@@ -103,7 +103,7 @@ execution_profiles:
     reasoning_effort: medium
   codex-hardest:
     agent: codex
-    model: gpt-6.2-astra
+    model: gpt-6.3-astra
     fallback_model: gpt-6.1-terra
     runner: reusable-codex-run
     capacity_pool: codex-standard

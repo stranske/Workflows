@@ -1,6 +1,6 @@
 {
   "schema": "agent-model-table/v1",
-  "as_of": "2026-12-06",
+  "as_of": "2026-12-11",
   "purpose": "The ONE agent model table for hosted (GitHub Actions) and local (Orchestrator) agent runs: per provider, a pinned model per tier, a reasoning level per kind of work, the surfaces each agent runs on, and one fallback (tier_fallbacks overrides it for a tier whose model is the fallback). Hosted runners read this file at run time from .workflows-lib (stranske/Workflows@workflows_ref). Orchestrator carries a byte-identical copy as TABLE_JSON in src/model_table.py; scripts/check_model_tables.py fails when the two disagree.",
   "change_rule": "Edit this file and merge it first, then copy it to stranske/Orchestrator in a paired PR with `python3 src/model_table.py --sync <this file>`. Codex execution_profiles in .github/agents/registry.yml must agree with work_kinds below (the drift check counts every disagreement).",
   "tiers": ["cheap", "mid", "full", "frontier"],
@@ -35,7 +35,7 @@
         "cheap": "gpt-6-luna",
         "mid": "gpt-6.1-terra",
         "full": "gpt-6.2-sol",
-        "frontier": "gpt-6.2-astra"
+        "frontier": "gpt-6.3-astra"
       },
       "fallback": "gpt-6.1-terra",
       "tier_fallbacks": {"mid": "gpt-6.2-sol"},

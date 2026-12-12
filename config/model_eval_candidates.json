@@ -104,6 +104,11 @@
       "provider": "openai",
       "model_id": "gpt-6.2-sol",
       "role": "candidate"
+    },
+    {
+      "provider": "openai",
+      "model_id": "gpt-6.3-astra",
+      "role": "candidate"
     }
   ]
 }

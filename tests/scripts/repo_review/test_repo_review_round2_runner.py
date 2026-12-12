@@ -23,7 +23,7 @@ def test_invoke_codex_uses_supported_approval_flag(
         lambda cmd, **_kwargs: SimpleNamespace(
             returncode=0,
             stdout=(
-                "codex-cli 0.169.0"
+                "codex-cli 0.177.1"
                 if cmd[-1] == "--version"
                 else "Usage: codex exec [OPTIONS]\n  --approve-for-me"
             ),
@@ -49,8 +49,23 @@ def test_invoke_codex_uses_supported_approval_flag(
     assert ok is True
     assert "--approve-for-me" in captured["cmd"]
     assert "--full-auto" not in captured["cmd"]
-    assert captured["cmd"][captured["cmd"].index("--model") + 1] == "gpt-6.2-astra"
+    assert captured["cmd"][captured["cmd"].index("--model") + 1] == "gpt-6.3-astra"
     assert captured["cmd"][captured["cmd"].index("-c") + 1] == ('model_reasoning_effort="high"')
+
+
+def test_astra_uses_compatible_bundled_cli_when_path_cli_refuses_the_model(tmp_path, monkeypatch):
+    bundled = tmp_path / "codex"
+    bundled.touch()
+    monkeypatch.setattr(runner, "_BUNDLED_CODEX", bundled)
+    monkeypatch.setattr(runner.shutil, "which", lambda _: "/old/codex")
+
+    def version(cmd, **kwargs):
+        number = "0.177.1" if cmd[0] == str(bundled) else "0.174.0"
+        return SimpleNamespace(returncode=0, stdout=f"codex-cli {number}", stderr="")
+
+    monkeypatch.setattr(runner.subprocess, "run", version)
+    assert runner._review_codex_binary("gpt-6.3-astra") == (str(bundled), "")
+    assert runner._review_codex_binary("gpt-6.2-astra") == ("/old/codex", "")
 
 
 def test_invoke_codex_honors_explicit_repo_review_model_override(
@@ -227,7 +242,7 @@ def test_invoke_codex_rejects_astra_with_older_cli(
     )
 
     assert ok is False
-    assert "requires codex-cli >= 0.169.0" in message
+    assert "requires codex-cli >= 0.177.1" in message
 
 
 def test_invoke_codex_falls_back_to_full_auto(
@@ -241,7 +256,7 @@ def test_invoke_codex_falls_back_to_full_auto(
         lambda cmd, **_kwargs: SimpleNamespace(
             returncode=0,
             stdout=(
-                "codex-cli 0.169.0"
+                "codex-cli 0.177.1"
                 if cmd[-1] == "--version"
                 else "Usage: codex exec [OPTIONS]\n  --full-auto"
             ),
@@ -270,6 +285,7 @@ def test_invoke_codex_falls_back_to_full_auto(
 def test_invoke_codex_rejects_missing_binary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(runner, "_BUNDLED_CODEX", tmp_path / "absent")
     monkeypatch.setattr(runner.shutil, "which", lambda _name: None)
     ok, message = runner.invoke_codex(
         "prompt", cwd=tmp_path, log_file=tmp_path / "codex.log", timeout=30
@@ -295,7 +311,13 @@ def test_invoke_codex_rejects_bad_capability_probe(
     expected: str,
 ) -> None:
     monkeypatch.setattr(runner.shutil, "which", lambda _name: "/usr/local/bin/codex")
-    monkeypatch.setattr(runner.subprocess, "run", lambda *_args, **_kwargs: help_result)
+
+    def probe(cmd, **kwargs):
+        if cmd[-1] == "--version":
+            return SimpleNamespace(returncode=0, stdout="codex-cli 0.177.1", stderr="")
+        return help_result
+
+    monkeypatch.setattr(runner.subprocess, "run", probe)
     ok, message = runner.invoke_codex(
         "prompt", cwd=tmp_path, log_file=tmp_path / "codex.log", timeout=30
     )
@@ -1463,7 +1485,7 @@ def test_invoke_codex_reports_heartbeat_failures(
         "run",
         lambda cmd, **_kwargs: SimpleNamespace(
             returncode=0,
-            stdout="codex-cli 0.169.0" if cmd[-1] == "--version" else "--approve-for-me",
+            stdout="codex-cli 0.177.1" if cmd[-1] == "--version" else "--approve-for-me",
             stderr="",
         ),
     )

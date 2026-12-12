@@ -25,9 +25,10 @@ MIN_CODEX_CLI_BY_RUN_MODEL = {
     "gpt-6.1-sol": (0, 160, 0),
     "gpt-6.1-terra": (0, 160, 0),
     "gpt-6.2-sol": (0, 169, 0),
-    # gpt-6.2-astra: the CLI the hosted runner pins (0.169.0), the floor recorded for gpt-6.2-sol from
+    # gpt-6.2-astra: the previous hosted runner pin (0.169.0), the floor recorded for gpt-6.2-sol from
     # the same 2026-11-18 table release; not a measured lower bound.
     "gpt-6.2-astra": (0, 169, 0),
+    "gpt-6.3-astra": (0, 177, 1),
     "gpt-6-astra": (0, 153, 2),
     "gpt-6-luna": (0, 160, 0),
     "gpt-5.6-sol": (0, 153, 2),
@@ -402,7 +403,7 @@ def test_reusable_codex_run_prefers_latest_sol_high_with_non_codex_fallback() ->
 
     assert inputs["codex_model"]["default"] == "gpt-6.2-sol"
     assert inputs["codex_reasoning_effort"]["default"] == "high"
-    assert inputs["codex_cli_version"]["default"] == "0.169.0"
+    assert inputs["codex_cli_version"]["default"] == "0.177.1"
     assert resolve_step.get("id") == "codex_model"
     assert resolve_step["env"]["DEFAULT_CODEX_MODEL"] == "gpt-6.2-sol"
     assert inputs["codex_fallback_models"]["default"] == "gpt-6.1-terra"
