@@ -1960,7 +1960,7 @@ def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> 
         "published_at": "2024-06-30T12:00:00Z",
         "entries": [
             {
-                "canonical_id": "manager:summit_arc_advisors",
+                "canonical_id": "manager:unresolved_summit_arc_advisors",
                 "aliases": ["Summit Arc Advisors LLC"],
                 "native_keys": {"name": "Summit Arc Advisors LLC"},
                 "confidence": 0.9,
