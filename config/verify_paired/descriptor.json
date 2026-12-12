@@ -4,9 +4,9 @@
   "proposal_sha256": "97fce11c3fadac8d6ee0bb51f9c4b5dfc8f6c31e2ca175ef4d9d7d13ad63fa4a",
   "review_sha256": "9ff48779d1fed66eac16d0e76a6caeee8d47359b55dbe613ad9d48df58f3d66c",
   "policy_file": "representative-policy.json",
-  "policy_sha256": "ae9a26f15c5a8f60377a15635a487d38034d8bf9d04da8ee1fdb804b8a0aafa4",
+  "policy_sha256": "3a4246632e191ded6cfc019c31a58cee42d011e4ec44332cb2358ab096515059",
   "slots_file": "representative-slots.json",
-  "slots_sha256": "ecae3e914878e18dcea2ce51438ab7c83c9022096c5a5b9628eeb917fe171268",
+  "slots_sha256": "096ade4c616be835eb04c067e200759450d948211b17787c13b72b13b7629acd",
   "cases": [
     "workflows-3850",
     "workflows-4265-verified"
