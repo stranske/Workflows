@@ -303,7 +303,9 @@ jobs:
     if: ${{ !inputs.skip && inputs.prompt_file != '' }}
     outputs:
       final-message: ${{ steps.run_codex.outputs.final-message }}
-      final-message-summary: ${{ steps.run_codex.outputs.final-message-summary }}
+      final-message-summary: >-
+        ${{ steps.run_codex.outputs.final-message-summary ||
+            steps.setup_failure.outputs.summary }}
       e2e-ping-reply-matched: ${{ steps.run_codex.outputs.e2e-ping-reply-matched }}
       exit-code: ${{ steps.run_codex.outputs.exit-code }}
       # A run that stops before the CLI step (an expired CODEX_AUTH_JSON at "Setup Codex auth") never sets
@@ -534,29 +536,52 @@ jobs:
             requirements*.txt
 
       - name: Install Python dependencies
+        id: install_python
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
+          # A failed install must name its cause in the round summary (stranske/Workflows#5901):
+          # pip's first ERROR: line becomes this step's `error` output, which "Summarize setup
+          # failure" passes on when the agent never runs.
+          install_error=""
+          run_pip() {
+            local err="${RUNNER_TEMP:-/tmp}/install-python-pip.err" status=0
+            python -m pip "$@" 2>"$err" || status=$?
+            cat "$err" >&2
+            if [ "$status" -ne 0 ]; then
+              install_error="$(grep -m1 '^ERROR:' "$err" | cut -c1-300 || true)"
+              install_error="${install_error:-pip $1 exited with status $status}"
+            fi
+            return "$status"
+          }
+          write_install_error() {
+            local rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "error=${install_error:-Install Python dependencies failed with status $rc}" \
+                >> "$GITHUB_OUTPUT"
+            fi
+          }
+          trap write_install_error EXIT
+          run_pip install --upgrade pip
           if [ -f requirements.txt ]; then
-            python -m pip install -r requirements.txt
+            run_pip install -r requirements.txt
           else
             echo "requirements.txt not found; skipping base requirements install."
           fi
 
           if [ -f requirements-dev.txt ]; then
-            python -m pip install -r requirements-dev.txt
+            run_pip install -r requirements-dev.txt
           else
             echo "requirements-dev.txt not found; skipping dev requirements file."
           fi
 
           if [ -f tools/requirements.txt ]; then
-            python -m pip install -r tools/requirements.txt
+            run_pip install -r tools/requirements.txt
           else
             echo "tools/requirements.txt not found; skipping tools requirements."
           fi
 
           if [ -f scripts/requirements.txt ]; then
-            python -m pip install -r scripts/requirements.txt
+            run_pip install -r scripts/requirements.txt
           else
             echo "scripts/requirements.txt not found; skipping scripts requirements."
           fi
@@ -579,7 +604,7 @@ jobs:
           }
 
           if pyproject_declares_distribution || [ -f setup.cfg ] || [ -f setup.py ]; then
-            python -m pip install -e ".[dev]" || python -m pip install -e .
+            run_pip install -e ".[dev]" || run_pip install -e .
           elif [ -f pyproject.toml ]; then
             echo "pyproject.toml present but declares no distribution ([project]/[build-system]/" \
                  "[tool.poetry]) and no setup.py/setup.cfg; skipping editable install."
@@ -1114,6 +1139,20 @@ jobs:
           printf '%s\n' "$commit"
           CODEX_PUBLISHER
           OUT
+
+      - name: Summarize setup failure
+        id: setup_failure
+        # Runs only when a step before the agent run failed. Its summary reaches the keepalive
+        # classifier (final-message-summary) when the CLI never ran, so a broken setup names its
+        # cause. Before stranske/Workflows#5901 codex passed an empty summary and the others named
+        # a step that had not failed (sign-in, CLI/sandbox setup) or ran a CLI that was never installed.
+        if: failure()
+        env:
+          INSTALL_ERROR: ${{ steps.install_python.outputs.error }}
+          PREFLIGHT_DETAIL: ${{ env.CODEX_PREFLIGHT_ERROR }}
+        run: |
+          cause="${INSTALL_ERROR:-${PREFLIGHT_DETAIL:-a setup step failed; see the job log}}"
+          echo "summary=Setup failed before the agent started: ${cause}" >> "$GITHUB_OUTPUT"
 
       - name: Run Codex
         id: run_codex
@@ -2279,7 +2318,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           EXIT_CODE: ${{ steps.run_codex.outputs.exit-code }}
-          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           PREFLIGHT_ERROR: ${{ env.CODEX_PREFLIGHT_ERROR }}
           MODE: ${{ inputs.mode }}
           PR_NUMBER: ${{ inputs.pr_number }}
@@ -2331,7 +2370,7 @@ jobs:
         if: always() && steps.run_codex.outputs.exit-code != '0'
         env:
           EXIT_CODE: ${{ steps.run_codex.outputs.exit-code }}
-          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
           ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
           ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
@@ -2369,7 +2408,7 @@ jobs:
         if: always() && steps.run_codex.outputs.exit-code != '0'
         env:
           EXIT_CODE: ${{ steps.run_codex.outputs.exit-code }}
-          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
           ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
           ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
@@ -2462,7 +2501,7 @@ jobs:
           ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
           ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
           ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
-          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           MODE: ${{ inputs.mode }}
           RUN_URL: >-
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
