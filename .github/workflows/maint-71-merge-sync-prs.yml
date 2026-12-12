@@ -376,6 +376,63 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `campaign=${selector === 'campaign'}\n`);
           NODE
 
+      # The App read token is minted before the FIRST step that runs the Maint 71 script, so the
+      # candidate-mode evidence steps' reads also leave OWNER_PR_PAT (run 49035648201 printed
+      # "Owner-pool relief: off" for the evidence step, which ran before the mint).
+      - name: Resolve App read token repositories
+        id: read_app_repos
+        if: >-
+          ${{
+            always() &&
+            steps.repos.outcome == 'success' &&
+            steps.candidate_mode.outcome == 'success'
+          }}
+        env:
+          REGISTERED_REPOS: ${{ steps.repos.outputs.list }}
+          OWNER: ${{ github.repository_owner }}
+          SELF_REPO: ${{ github.event.repository.name }}
+        run: |
+          names=$(printf '%s\n' "${REGISTERED_REPOS//,/$'\n'}" "${OWNER}/${SELF_REPO}" \
+            | sed -n "s#^${OWNER}/##p" | sort -u | paste -sd, -)
+          echo "names=${names}" >> "$GITHUB_OUTPUT"
+          echo "App read token repositories: ${names}"
+
+      - name: Mint Workflows App read token
+        id: read_app_token
+        if: ${{ always() && steps.read_app_repos.outputs.names != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.read_app_repos.outputs.names }}
+          # A permission the installation lacks fails the whole mint with 422 "The permissions
+          # requested are not granted to this installation" (Maint 71 run 49003536502). Checks: read
+          # was granted to WORKFLOWS_APP on 2026-12-12 (first clean mint: Travel-Plan-Permission
+          # agents-pr-health run 49031645063). Commit statuses are not granted.
+          permission-actions: read
+          permission-checks: read
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+
+      # Not yet seen granted for issues in a run of this installation: if the mint above is refused,
+      # mint without it so the other reads still leave OWNER_PR_PAT (issues reads then fall back).
+      - name: Mint Workflows App read token without issues
+        id: read_app_token_no_issues
+        if: ${{ always() && steps.read_app_repos.outputs.names != '' && steps.read_app_token.outputs.token == '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.read_app_repos.outputs.names }}
+          permission-actions: read
+          permission-contents: read
+          permission-pull-requests: read
+
       - name: Apply proof-bound candidate review resolutions
         id: candidate_review_resolution
         if: >-
@@ -386,6 +443,7 @@ jobs:
           }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          MAINT71_APP_READ_TOKEN: ${{ steps.read_app_token.outputs.token || steps.read_app_token_no_issues.outputs.token }}
           REPOS_INPUT: all
           AUTO_MERGE_INPUT: "false"
           DRY_RUN_INPUT: "true"
@@ -413,13 +471,14 @@ jobs:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
             const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");
-            await run({ github, context, core });
+            await run({ github, context, core, getOctokit: typeof getOctokit === 'function' ? getOctokit : undefined });
 
       - name: Collect and validate canary evidence before merge
         id: candidate_evidence
         if: ${{ always() && steps.candidate_mode.outputs.candidate == 'true' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          MAINT71_APP_READ_TOKEN: ${{ steps.read_app_token.outputs.token || steps.read_app_token_no_issues.outputs.token }}
           REPOS_INPUT: ${{ inputs.repos || github.event.client_payload.repos || 'all' }}
           AUTO_MERGE_INPUT: "false"
           DRY_RUN_INPUT: "true"
@@ -444,7 +503,7 @@ jobs:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
             const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");
-            await run({ github, context, core });
+            await run({ github, context, core, getOctokit: typeof getOctokit === 'function' ? getOctokit : undefined });
 
       - name: Persist pre-merge canary evidence
         id: candidate_artifact
@@ -538,60 +597,6 @@ jobs:
       # The token is scoped to the repositories this step reads (the registered consumers plus this
       # repository) and to read permissions only. A read it cannot answer (commit statuses, say)
       # falls back to OWNER_PR_PAT inside the module.
-      - name: Resolve App read token repositories
-        id: read_app_repos
-        if: >-
-          ${{
-            always() &&
-            steps.repos.outcome == 'success' &&
-            steps.candidate_mode.outcome == 'success'
-          }}
-        env:
-          REGISTERED_REPOS: ${{ steps.repos.outputs.list }}
-          OWNER: ${{ github.repository_owner }}
-          SELF_REPO: ${{ github.event.repository.name }}
-        run: |
-          names=$(printf '%s\n' "${REGISTERED_REPOS//,/$'\n'}" "${OWNER}/${SELF_REPO}" \
-            | sed -n "s#^${OWNER}/##p" | sort -u | paste -sd, -)
-          echo "names=${names}" >> "$GITHUB_OUTPUT"
-          echo "App read token repositories: ${names}"
-
-      - name: Mint Workflows App read token
-        id: read_app_token
-        if: ${{ always() && steps.read_app_repos.outputs.names != '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        continue-on-error: true
-        with:
-          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
-          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ steps.read_app_repos.outputs.names }}
-          # A permission the installation lacks fails the whole mint with 422 "The permissions
-          # requested are not granted to this installation" (Maint 71 run 49003536502). Checks: read
-          # was granted to WORKFLOWS_APP on 2026-12-12 (first clean mint: Travel-Plan-Permission
-          # agents-pr-health run 49031645063). Commit statuses are not granted.
-          permission-actions: read
-          permission-checks: read
-          permission-contents: read
-          permission-issues: read
-          permission-pull-requests: read
-
-      # Not yet seen granted for issues in a run of this installation: if the mint above is refused,
-      # mint without it so the other reads still leave OWNER_PR_PAT (issues reads then fall back).
-      - name: Mint Workflows App read token without issues
-        id: read_app_token_no_issues
-        if: ${{ always() && steps.read_app_repos.outputs.names != '' && steps.read_app_token.outputs.token == '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        continue-on-error: true
-        with:
-          client-id: ${{ secrets.WORKFLOWS_APP_ID }}
-          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ steps.read_app_repos.outputs.names }}
-          permission-actions: read
-          permission-contents: read
-          permission-pull-requests: read
-
       - name: Check and merge sync PRs
         id: merge
         if: >-
@@ -772,6 +777,7 @@ jobs:
           }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          MAINT71_APP_READ_TOKEN: ${{ steps.read_app_token.outputs.token || steps.read_app_token_no_issues.outputs.token }}
           REPOS_INPUT: ${{ inputs.repos || github.event.client_payload.repos || 'all' }}
           AUTO_MERGE_INPUT: "true"
           DRY_RUN_INPUT: "false"
@@ -796,7 +802,7 @@ jobs:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
             const { run } = require("./.github/scripts/consumer_sync/maint71_merge_sync_prs.js");
-            await run({ github, context, core });
+            await run({ github, context, core, getOctokit: typeof getOctokit === 'function' ? getOctokit : undefined });
 
       - name: Measure completed campaign efficiency
         if: >-
