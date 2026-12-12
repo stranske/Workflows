@@ -815,11 +815,16 @@ jobs:
             base_branch="$WORKFLOW_BASE_REF"
           fi
           # A workflow_dispatch round has no GITHUB_BASE_REF, keepalive callers other than
-          # Codex pass no base_ref, and actions/checkout creates no origin/HEAD. Ask for the
-          # PR's base, then for the remote's default branch.
-          if [ -z "$base_branch" ] && [ -n "${PR_NUMBER:-}" ] && [ -n "${GH_TOKEN:-}" ]; then
+          # Codex pass no base_ref, and actions/checkout creates no origin/HEAD. A target PR's
+          # own base is the only right answer for it: stop rather than merge another branch.
+          # Without a target PR, use the remote's default branch.
+          if [ -z "$base_branch" ] && [ -n "${PR_NUMBER:-}" ]; then
             base_branch="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
               --json baseRefName --jq '.baseRefName' 2>/dev/null || true)"
+            if [ -z "$base_branch" ]; then
+              echo "Error: could not read the base branch of PR #${PR_NUMBER}." >&2
+              exit 1
+            fi
           fi
           if [ -z "$base_branch" ]; then
             base_branch="$({
