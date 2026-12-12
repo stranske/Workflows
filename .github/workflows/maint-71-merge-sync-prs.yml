@@ -535,20 +535,42 @@ jobs:
       # installation, so they stop drawing on OWNER_PR_PAT's core quota, which the owner's local
       # sessions and lanes share. Writes stay on OWNER_PR_PAT. If minting fails, the token is empty
       # and every call uses OWNER_PR_PAT exactly as before.
-      - name: Mint Workflows App read token
-        id: read_app_token
+      # The token is scoped to the repositories this step reads (the registered consumers plus this
+      # repository) and to read permissions only. A read it cannot answer (commit statuses, say)
+      # falls back to OWNER_PR_PAT inside the module.
+      - name: Resolve App read token repositories
+        id: read_app_repos
         if: >-
           ${{
             always() &&
             steps.repos.outcome == 'success' &&
             steps.candidate_mode.outcome == 'success'
           }}
+        env:
+          REGISTERED_REPOS: ${{ steps.repos.outputs.list }}
+          OWNER: ${{ github.repository_owner }}
+          SELF_REPO: ${{ github.event.repository.name }}
+        run: |
+          names=$(printf '%s\n' "${REGISTERED_REPOS//,/$'\n'}" "${OWNER}/${SELF_REPO}" \
+            | sed -n "s#^${OWNER}/##p" | sort -u | paste -sd, -)
+          echo "names=${names}" >> "$GITHUB_OUTPUT"
+          echo "App read token repositories: ${names}"
+
+      - name: Mint Workflows App read token
+        id: read_app_token
+        if: ${{ always() && steps.read_app_repos.outputs.names != '' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID }}
           private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.read_app_repos.outputs.names }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
 
       - name: Check and merge sync PRs
         id: merge
