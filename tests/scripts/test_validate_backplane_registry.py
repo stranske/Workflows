@@ -1129,9 +1129,9 @@ _PD = "stranske/Pension-Data"
 
 def _stale_recorded_registry() -> dict:
     registry = copy.deepcopy(_registry())
-    _pension_conformant_entry(registry)["reference_run_evidence"]["generated_at"] = (
-        "2026-01-01T00:00:00Z"
-    )
+    _pension_conformant_entry(registry)["reference_run_evidence"][
+        "generated_at"
+    ] = "2026-01-01T00:00:00Z"
     return registry
 
 
@@ -1186,9 +1186,9 @@ def test_live_lookup_failure_is_unavailable_not_fresh_and_not_absent() -> None:
 
 def test_recorded_evidence_still_counts_without_live_lookup() -> None:
     registry = copy.deepcopy(_registry())
-    _pension_conformant_entry(registry)["reference_run_evidence"]["generated_at"] = (
-        VALIDATION_TIME.isoformat()
-    )
+    _pension_conformant_entry(registry)["reference_run_evidence"][
+        "generated_at"
+    ] = VALIDATION_TIME.isoformat()
 
     assert _reference_stale(vbr.validate_registry(registry)) == []
     freshness = vbr.reference_freshness(registry, None)[_PD]
@@ -1249,7 +1249,13 @@ def test_fetch_live_reference_runs_picks_latest_green_default_branch_run() -> No
 
 
 @pytest.mark.parametrize(
-    "error", [OSError("network down"), ValueError("bad json"), KeyError("default_branch")]
+    "error",
+    [
+        RuntimeError("GitHub API error 403: rate limit"),
+        OSError("network down"),
+        ValueError("bad json"),
+        KeyError("default_branch"),
+    ],
 )
 def test_fetch_live_reference_runs_records_lookup_errors(error: Exception) -> None:
     def failing_get_json(url: str, token: str | None) -> dict:

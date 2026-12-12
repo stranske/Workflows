@@ -9,12 +9,16 @@ import json
 import os
 import re
 import sys
-import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+
+try:
+    from scripts import api_client
+except ModuleNotFoundError:  # pragma: no cover - script executed from scripts/
+    import api_client  # type: ignore[no-redef]
 
 ISSUE_REF_RE = re.compile(r"^stranske/[A-Za-z0-9_.-]+#[1-9][0-9]*$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
@@ -32,7 +36,6 @@ MAX_STALE_AFTER_HOURS = 24 * 365
 # its default branch counts as a fresh reference run (strict conformance is the
 # reusable workflow's default, so a green run means the envelope conformed).
 LIVE_RUN_WORKFLOW = "backplane-conformance.yml"
-GITHUB_API = "https://api.github.com"
 # A deferral reason records a fact about the repository. An owner hold has its own
 # record, with an active flag and a release, and a copy of it here is not released
 # with it: five reasons said a hold of 2026-10-14 was in force for 47 days after
@@ -261,17 +264,10 @@ def _live_run_freshness(
     )
 
 
-def _github_get_json(url: str, token: str | None) -> Any:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "workflows-backplane-registry",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - fixed https host
-        return json.load(response)
+def _github_get_json(path: str, token: str | None) -> Any:
+    """GET a GitHub REST path through the shared, retrying API client."""
+
+    return api_client._request_json("GET", f"{api_client.GITHUB_API}{path}", token, None)
 
 
 def fetch_live_reference_runs(
@@ -294,15 +290,23 @@ def fetch_live_reference_runs(
         if not isinstance(repo, str) or not repo.startswith("stranske/"):
             continue
         try:
-            branch = get_json(f"{GITHUB_API}/repos/{repo}", token)["default_branch"]
+            branch = get_json(f"/repos/{repo}", token)["default_branch"]
             data = get_json(
-                f"{GITHUB_API}/repos/{repo}/actions/workflows/{LIVE_RUN_WORKFLOW}/runs"
+                f"/repos/{repo}/actions/workflows/{LIVE_RUN_WORKFLOW}/runs"
                 f"?branch={quote(str(branch))}&status=success&exclude_pull_requests=true"
                 "&per_page=20",
                 token,
             )
             candidates = data["workflow_runs"]
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (
+            RuntimeError,
+            ImportError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ) as exc:
             live[repo] = {"lookup": "error", "reason": f"{type(exc).__name__}: {exc}"[:200]}
             continue
         runs = [
