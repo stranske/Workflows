@@ -567,8 +567,6 @@ def test_unattended_run_behind_newer_manual_runs_is_found(
                 raise AssertionError("workflow_dispatch runs must not be queried")
             if path == _recipe_runs_path("schedule"):
                 return 200, json.dumps({"workflow_runs": [scheduled]})
-            if path == _recipe_runs_path("push"):
-                return 200, json.dumps({"workflow_runs": []})
             return 200, json.dumps({"workflow_runs": []})
         if path.startswith(f"{RECIPES_PATH}/"):
             assert kwargs["accept"] == "application/vnd.github.raw"
