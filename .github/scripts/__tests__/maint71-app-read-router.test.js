@@ -225,6 +225,41 @@ test('a later in-flight 429 cannot shorten the advertised App cooldown', async (
   assert.deepEqual(router.stats.fallback_reasons, { 429: 2, cooldown: 1 });
 });
 
+test('a later in-flight 429 extends the App cooldown beyond the original deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const { app, calls, router } = setup();
+  const laterResponse = Promise.withResolvers();
+  const { getCommit } = app.rest.repos;
+  t.mock.method(app.rest.repos, 'getCommit', async (params) => {
+    const result = await getCommit(params);
+    if (params.ref === 'later') await laterResponse.promise;
+    if (params.ref === 'first' || params.ref === 'later') {
+      throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+        status: 429,
+        response: { headers: { 'retry-after': '60' } },
+      });
+    }
+    return result;
+  });
+  const read = (ref) => router.withRetry((client) => client.rest.repos.getCommit({ ref }));
+
+  const pending = read('later');
+  assert.equal((await read('first')).data.via, 'owner');
+  t.mock.timers.setTime(1_000);
+  laterResponse.resolve();
+  assert.equal((await pending).data.via, 'owner');
+
+  t.mock.timers.setTime(60_999);
+  assert.equal((await read('follow-up')).data.via, 'owner');
+  t.mock.timers.setTime(61_000);
+  assert.equal((await read('follow-up')).data.via, 'app');
+  assert.deepEqual(calls, [
+    'app:repos.getCommit', 'app:repos.getCommit', 'owner:repos.getCommit',
+    'owner:repos.getCommit', 'owner:repos.getCommit', 'app:repos.getCommit',
+  ]);
+  assert.deepEqual(router.stats.fallback_reasons, { 429: 2, cooldown: 1 });
+});
+
 test('a secondary-limit 403 also pauses App reads and leaves owner-only routing available', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-12T12:00:00Z') });
   const { calls, router } = setup({
