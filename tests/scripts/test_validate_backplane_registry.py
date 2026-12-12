@@ -1136,3 +1136,206 @@ def test_publisher_reopens_oldest_closed_tracker_from_label_listing(
         ["update", 1, "open"],
         ["addLabels", 1, None],
     ]
+
+
+# --- Live reference freshness: a green default-branch conformance run counts ---
+
+_PD = "stranske/Pension-Data"
+
+
+def _stale_recorded_registry() -> dict:
+    registry = copy.deepcopy(_registry())
+    _pension_conformant_entry(registry)["reference_run_evidence"][
+        "generated_at"
+    ] = "2026-01-01T00:00:00Z"
+    return registry
+
+
+def _live_ok(completed_at: str) -> dict:
+    return {
+        "lookup": "ok",
+        "branch": "main",
+        "event": "schedule",
+        "run_url": "https://github.com/stranske/Pension-Data/actions/runs/2",
+        "head_sha": "a" * 40,
+        "completed_at": completed_at,
+    }
+
+
+def _reference_stale(findings: list) -> list:
+    return [f for f in findings if f.path.endswith(vbr.REFERENCE_FINDING_SUFFIX)]
+
+
+def test_live_green_default_branch_run_clears_stale_reference() -> None:
+    registry = _stale_recorded_registry()
+    live = {_PD: _live_ok("2026-09-13T00:00:00Z")}
+
+    assert _reference_stale(vbr.validate_registry(registry)) != []
+    assert _reference_stale(vbr.validate_registry(registry, live)) == []
+    freshness = vbr.reference_freshness(registry, live)[_PD]
+    assert freshness["source"] == "live-run"
+    assert freshness["fresh_at"] == "2026-09-13T00:00:00Z"
+
+
+def test_live_run_older_than_window_keeps_stale_finding_with_its_run() -> None:
+    registry = _stale_recorded_registry()
+    live = {_PD: _live_ok("2026-09-01T00:00:00Z")}
+
+    (finding,) = _reference_stale(vbr.validate_registry(registry, live))
+    assert finding.severity == vbr.STALE_SEVERITY
+    assert finding.message.startswith("reference run is stale (latest green main")
+    assert "also older than 168h" in finding.message
+    assert vbr.reference_freshness(registry, live)[_PD]["source"] == "stale"
+
+
+def test_live_lookup_failure_is_unavailable_not_fresh_and_not_absent() -> None:
+    registry = _stale_recorded_registry()
+    unavailable = {_PD: {"lookup": "error", "reason": "URLError: timed out"}}
+    absent = {_PD: {"lookup": "none", "branch": "main"}}
+
+    (failed,) = _reference_stale(vbr.validate_registry(registry, unavailable))
+    (measured,) = _reference_stale(vbr.validate_registry(registry, absent))
+    assert failed.message == "reference run is stale (live lookup unavailable: URLError: timed out)"
+    assert measured.message == "reference run is stale (no green main conformance run found)"
+    assert failed.message != measured.message
+
+
+def test_recorded_evidence_still_counts_without_live_lookup() -> None:
+    registry = copy.deepcopy(_registry())
+    _pension_conformant_entry(registry)["reference_run_evidence"][
+        "generated_at"
+    ] = VALIDATION_TIME.isoformat()
+
+    assert _reference_stale(vbr.validate_registry(registry)) == []
+    freshness = vbr.reference_freshness(registry, None)[_PD]
+    assert freshness["source"] == "recorded"
+    assert freshness["live"] is None
+
+
+def test_fetch_live_reference_runs_picks_latest_green_default_branch_run() -> None:
+    registry = copy.deepcopy(_registry())
+    calls: list[str] = []
+
+    def fake_get_json(url: str, token: str | None) -> dict:
+        calls.append(url)
+        assert token == "t0ken"
+        if url.endswith(f"/repos/{_PD}"):
+            return {"default_branch": "main"}
+        return {
+            "workflow_runs": [
+                {  # newest, but a pull-request run: excluded
+                    "event": "pull_request",
+                    "head_branch": "main",
+                    "conclusion": "success",
+                    "updated_at": "2026-09-13T12:00:00Z",
+                    "html_url": "https://github.com/stranske/Pension-Data/actions/runs/9",
+                },
+                {  # another branch: excluded
+                    "event": "push",
+                    "head_branch": "feature",
+                    "conclusion": "success",
+                    "updated_at": "2026-09-13T11:00:00Z",
+                    "html_url": "https://github.com/stranske/Pension-Data/actions/runs/8",
+                },
+                {
+                    "event": "schedule",
+                    "head_branch": "main",
+                    "conclusion": "success",
+                    "updated_at": "2026-09-13T05:20:00Z",
+                    "html_url": "https://github.com/stranske/Pension-Data/actions/runs/7",
+                    "head_sha": "b" * 40,
+                },
+                {
+                    "event": "workflow_dispatch",
+                    "head_branch": "main",
+                    "conclusion": "success",
+                    "updated_at": "2026-09-10T05:20:00Z",
+                    "html_url": "https://github.com/stranske/Pension-Data/actions/runs/6",
+                },
+            ]
+        }
+
+    live = vbr.fetch_live_reference_runs(registry, "t0ken", get_json=fake_get_json)
+
+    assert set(live) == {_PD}
+    assert live[_PD]["lookup"] == "ok"
+    assert live[_PD]["run_url"].endswith("/runs/7")
+    assert live[_PD]["completed_at"] == "2026-09-13T05:20:00Z"
+    assert any("backplane-conformance.yml/runs?branch=main&status=success" in u for u in calls)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("GitHub API error 403: rate limit"),
+        OSError("network down"),
+        ValueError("bad json"),
+        KeyError("default_branch"),
+    ],
+)
+def test_fetch_live_reference_runs_records_lookup_errors(error: Exception) -> None:
+    def failing_get_json(url: str, token: str | None) -> dict:
+        raise error
+
+    live = vbr.fetch_live_reference_runs(copy.deepcopy(_registry()), None, failing_get_json)
+
+    assert live[_PD]["lookup"] == "error"
+    assert type(error).__name__ in live[_PD]["reason"]
+
+
+def test_fetch_live_reference_runs_with_no_matching_run_is_a_measured_none() -> None:
+    def get_json(url: str, token: str | None) -> dict:
+        if url.endswith(f"/repos/{_PD}"):
+            return {"default_branch": "main"}
+        return {"workflow_runs": []}
+
+    live = vbr.fetch_live_reference_runs(copy.deepcopy(_registry()), None, get_json)
+
+    assert live[_PD] == {"lookup": "none", "branch": "main"}
+
+
+def test_cli_live_reference_runs_prints_fully_drained_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The drained output must be reachable: stale_count 0 with the live run named.
+    registry = _stale_recorded_registry()
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+    seen_tokens: list[str | None] = []
+
+    def fake_fetch(reg: dict, token: str | None) -> dict:
+        seen_tokens.append(token)
+        return {_PD: _live_ok("2026-09-13T05:20:00Z")}
+
+    monkeypatch.setattr(vbr, "fetch_live_reference_runs", fake_fetch)
+    monkeypatch.setenv("GH_TOKEN", "from-env")
+
+    exit_code = vbr.main(
+        ["--live-reference-runs", "--enforce-freshness", "--json", str(registry_path)]
+    )
+
+    report = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert seen_tokens == ["from-env"]
+    assert report["stale_count"] == 0
+    assert report["findings"] == []
+    assert report["reference_freshness"][_PD]["source"] == "live-run"
+    assert vbr.tracker_report_problem(report) is None
+    assert vbr.tracker_decision(report, {"state": "open"}) == "close"
+
+
+def test_cli_without_live_flag_does_not_call_the_api(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps(_stale_recorded_registry()), encoding="utf-8")
+
+    def forbidden(*args: object, **kwargs: object) -> dict:
+        raise AssertionError("live lookup must be opt-in")
+
+    monkeypatch.setattr(vbr, "fetch_live_reference_runs", forbidden)
+
+    assert vbr.main(["--json", str(registry_path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["stale_count"] == 1
+    assert report["reference_freshness"][_PD]["live"] is None

@@ -20,6 +20,14 @@ on:
       - 'scripts/**'
       - 'docs/contracts/**'
       - 'config/backplane_participants.json'
+  # Default-branch runs keep a conformant producer's reference run fresh: Workflows
+  # Health 78 counts the latest green non-PR run here toward the registry's
+  # stale_after_hours window (168h), so the evidence needs no hand refresh. Twice a
+  # week, so one failed run does not lapse the window. Repos with no emitter skip
+  # the editable install, and the gate skips them as non-participants (opt-in).
+  schedule:
+    - cron: '17 5 * * 1,4'
+  workflow_dispatch:
 
 jobs:
   emit-reference-run:
@@ -48,7 +56,11 @@ jobs:
           sys.exit(0 if "project" in data or "build-system" in data else 1)
           '
           }
-          if pyproject_declares_distribution || [ -f setup.py ] || [ -f setup.cfg ]; then
+          event="${GITHUB_EVENT_NAME:-}"
+          if { [ "${event}" = schedule ] || [ "${event}" = workflow_dispatch ]; } \
+            && [ ! -x ./scripts/emit_reference_run.sh ]; then
+            echo "Scheduled/manual run with no emitter; skipping editable install."
+          elif pyproject_declares_distribution || [ -f setup.py ] || [ -f setup.cfg ]; then
             python -m pip install -e .
           else
             echo "No project/build metadata; skipping editable install (opt-in stub not yet tuned)."
