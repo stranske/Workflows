@@ -16,6 +16,12 @@
       "why": "Production OpenAI judge 2026-10-29..30, replaced by gpt-6.1-sol after the corpus trials (accurate but the thinnest reviewer). Kept for corpus comparisons."
     },
     {
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "replaces_provider": "openai",
+      "why": "Newer version of the production gpt-6.1-sol (Maint 77 newer_version, stranske/Workflows#5931). The registry selection moves only after a corpus trial and owner decision (docs/MODEL_SELECTION_POLICY.md)."
+    },
+    {
       "provider": "anthropic",
       "model": "claude-haiku-5-5",
       "replaces_provider": "anthropic",
