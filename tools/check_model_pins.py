@@ -1006,7 +1006,9 @@ def evaluate_pins(
     fresh = fresh_catalogs(catalog_discovery)
     model_rows = index_model_rows(model_registry)
     selected = {
-        (pin.provider, pin.model_id) for pin in collect_selection_pins(model_registry, "selections")
+        (pin.provider, pin.model_id)
+        for pin in collect_selection_pins(model_registry, "selections")
+        if pin.profile == "verifier-balanced" and pin.provider == "openai"
     }
 
     evaluated: list[dict[str, Any]] = []

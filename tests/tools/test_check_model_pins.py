@@ -602,7 +602,10 @@ def test_screen_list_incumbent_follows_the_selection_not_its_own_task() -> None:
             "openai": {"model_ids": ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.1-terra"]}
         },
         "models": [],
-        "selections": [{"provider": "openai", "model_id": "gpt-6.1-sol"}],
+        "selections": [
+            {"profile": "verifier-balanced", "provider": "openai", "model_id": "gpt-6.1-sol"},
+            {"profile": "other-profile", "provider": "openai", "model_id": "gpt-5.6-terra"},
+        ],
     }
     text = 'DEFAULT_MODELS = "gpt-6.1-sol,gpt-6.2-sol,gpt-5.6-terra"\n'
     pins = cmp.collect_selection_pins(registry, "config/model_registry.json")
@@ -611,6 +614,7 @@ def test_screen_list_incumbent_follows_the_selection_not_its_own_task() -> None:
     report = cmp.evaluate_pins(pins, registry)
     stale = sorted((item["file"], item["model_id"]) for item in report["stale"])
     assert stale == [
+        ("config/model_registry.json", "gpt-5.6-terra"),
         ("config/model_registry.json", "gpt-6.1-sol"),
         (screen, "gpt-5.6-terra"),
         ("scripts/other.py", "gpt-5.6-terra"),
@@ -620,7 +624,7 @@ def test_screen_list_incumbent_follows_the_selection_not_its_own_task() -> None:
         p for p in report["pins"] if p["file"] == screen and p["model_id"] == "gpt-6.1-sol"
     )
     assert follower["follows_selection"] is True and follower["stale"] is False
-    assert report["pins_checked"] == 7
+    assert report["pins_checked"] == 8
 
 
 def test_json_config_pins_keep_providers_without_a_catalog() -> None:
