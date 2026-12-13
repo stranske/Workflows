@@ -22,7 +22,7 @@ a model: zero-error Wilson bounds on a corpus this size approve only a perfect j
 reports the approval path as `owner_trial` and lists the corpus shortfalls as information, not
 blockers, and `scripts/model_eval/prepare_model_promotion.py` prepares rollbacks on a gate breach but no
 promotions. A verifier selection changes when the owner decides after a corpus trial
-(`docs/ops/VERIFIER_SHADOW.md`, "Trialling a new candidate"), as gpt-6.1-sol did on 2026-10-30.
+(`docs/ops/VERIFIER_SHADOW.md`, "Trialling a new candidate"), as gpt-6.1-sol did on 2026-10-30 and gpt-6.2-sol on 2026-12-13.
 The `approval_stage` fields still drive corpus generation (controlled mutations, stable-merge PASS
 cases). Set `status` to `active` to restore automatic approval.
 

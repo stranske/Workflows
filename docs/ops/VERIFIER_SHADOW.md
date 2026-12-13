@@ -6,7 +6,8 @@ least 7 days against the production comparison, not by clearing a benchmark. Bac
 
 
 > **Status 2026-10-30 (owner decisions):** the daily shadow is **off** (`enabled: false`) and the
-> production OpenAI judge is **gpt-6.1-sol**. Candidates are now trialled on demand on the labelled
+> production OpenAI judge is **gpt-6.2-sol** (since 2026-12-13, after the corpus trial in maint-89 run
+> 49055134880; gpt-6.1-sol before). Candidates are now trialled on demand on the labelled
 > corpus (see "Trialling a new candidate" below), rated in a Claude Code session instead of a paid
 > API adjudicator. The rest of this document describes the daily mechanism, kept for re-enabling.
 
@@ -225,7 +226,7 @@ MEETS among many is not proof of superiority, and the day-21 cap applies to each
 
 ## Candidate choice and external candidates
 
-Only the newest model of each line is shadowed (gpt-6.1-sol, not gpt-6-sol or gpt-5.6; claude-opus-5-5,
+Only the newest model of each line is shadowed (gpt-6.2-sol, not gpt-6.1-sol, gpt-6-sol or gpt-5.6; claude-opus-5-5,
 not opus-5; no Anthropic model older than the production claude-sonnet-5-5; gpt-6-luna stays because no
 6.1 luna exists).
 
