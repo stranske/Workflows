@@ -385,6 +385,7 @@ jobs:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
             const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { evaluateMergeGate } = require('./.github/scripts/merge-state-gate.js');
             const { withRetry } = await createTokenAwareRetry({
               github,
               core,
@@ -393,51 +394,28 @@ jobs:
               capabilities: ['pulls:read'],
             });
             const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
-            const number = Number(process.env.PR_NUMBER);
-            const query = `
-              query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
-                repository(owner: $owner, name: $repo) {
-                  pullRequest(number: $number) {
-                    headRefOid
-                    mergeStateStatus
-                    reviewThreads(first: 100, after: $cursor) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes { isResolved isOutdated }
-                    }
-                  }
-                }
-              }
-            `;
-            let cursor = null;
-            let activeThreads = 0;
-            let headRefOid = null;
-            let mergeStateStatus = null;
-            do {
-              const data = await withRetry((client) => client.graphql(query, {
-                owner,
-                repo,
-                number,
-                cursor,
-              }));
-              const pr = data.repository.pullRequest;
-              headRefOid = pr.headRefOid;
-              mergeStateStatus = pr.mergeStateStatus;
-              const reviewThreads = pr.reviewThreads;
-              activeThreads += reviewThreads.nodes.filter(
-                (thread) => !thread.isResolved && !thread.isOutdated,
-              ).length;
-              cursor = reviewThreads.pageInfo.hasNextPage ? reviewThreads.pageInfo.endCursor : null;
-            } while (cursor);
-            if (activeThreads !== 0) {
-              core.notice(`${activeThreads} active review thread(s) remain; auto-merge remains disabled.`);
+            // Shared with Maint 79; why UNSTABLE can pass: .github/scripts/merge-state-gate.js.
+            const verdict = await evaluateMergeGate({
+              graphql: (query, vars) => withRetry((client) => client.graphql(query, vars)),
+              listCheckRuns: (ref) => withRetry((client) => client.paginate(
+                client.rest.checks.listForRef,
+                { owner, repo, ref, filter: 'all', per_page: 100 },
+              )),
+              listStatuses: (ref) => withRetry(
+                (client) => client.rest.repos.getCombinedStatusForRef({ owner, repo, ref, per_page: 100 }),
+              ).then((response) => response.data.statuses),
+              owner,
+              repo,
+              number: Number(process.env.PR_NUMBER),
+              initialHead: process.env.INITIAL_HEAD,
+            });
+            if (!verdict.passed) {
+              core.notice(`Baseline PR gate re-read: ${verdict.reason}; auto-merge remains disabled.`);
               return;
             }
-            if (headRefOid !== process.env.INITIAL_HEAD || mergeStateStatus !== 'CLEAN') {
-              core.notice('Baseline PR changed or is not clean after gate re-read; auto-merge remains disabled.');
-              return;
-            }
+            core.info(`Baseline PR gate re-read passed: ${verdict.reason}`);
             core.setOutput('review_window_passed', 'true');
-            core.setOutput('validated_head', headRefOid);
+            core.setOutput('validated_head', verdict.head);
 
       - name: Enable auto-merge
         if: steps.review_gate.outputs.review_window_passed == 'true'
