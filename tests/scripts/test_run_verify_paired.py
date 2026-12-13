@@ -110,7 +110,7 @@ def native(monkeypatch, enabled):
                     "id": "resp_offline",
                     "object": "response",
                     "created_at": 0,
-                    "model": "gpt-5.6-terra",
+                    "model": "gpt-6.1-terra",
                     "status": "completed",
                     "output": [
                         {
@@ -653,7 +653,7 @@ def test_real_sdk_http_transport_bounded_and_no_redirect_fallback(
                     "id": "resp_offline",
                     "object": "response",
                     "created_at": 0,
-                    "model": "gpt-5.6-terra",
+                    "model": "gpt-6.1-terra",
                     "status": "completed",
                     "output": [
                         {
@@ -793,7 +793,7 @@ def test_real_representative_packets_actual_native_payloads(enabled, native, mon
         if kind != "generation":
             continue
         assert payload.get("max_output_tokens", payload.get("max_tokens")) == 128000
-        assert payload["model"] == ("gpt-5.6-terra" if provider == "openai" else "claude-opus-5-5")
+        assert payload["model"] == ("gpt-6.1-terra" if provider == "openai" else "claude-opus-5-5")
         assert "effort" not in payload and "output_config" not in payload
         text = payload["input"] if provider == "openai" else payload["messages"]
         # The full frozen prompt is present in the actual SDK request, not a legacy truncation.

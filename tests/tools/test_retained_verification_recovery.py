@@ -47,6 +47,28 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+@pytest.fixture(autouse=True)
+def capture_time_registry(tmp_path_factory, monkeypatch):
+    """Classify the #4509 capture against the verifier pair that produced it.
+
+    A retained compare capture without model overrides is checked against the
+    configured pair, so a later registry selection change would make it
+    uncertain. Use the current registry with each selection set to the
+    capture's own model; subprocesses inherit the setting.
+    """
+    root = Path(__file__).resolve().parents[2]
+    capture = root / ".github/scripts/__tests__/fixtures/verifier-4509-capture.zip"
+    with zipfile.ZipFile(capture) as archive:
+        results = json.loads(archive.read("comparison.json"))["results"]
+    captured = {row["provider_used"]: row["model"] for row in results}
+    registry = json.loads((root / "config/model_registry.json").read_text(encoding="utf-8"))
+    for selection in registry["selections"]:
+        selection["model_id"] = captured.get(selection["provider"], selection["model_id"])
+    path = tmp_path_factory.mktemp("registry") / "model_registry.json"
+    path.write_text(json.dumps(registry), encoding="utf-8")
+    monkeypatch.setenv("LANGCHAIN_MODEL_REGISTRY_CONFIG", str(path))
+
+
 def exact_4509_admitted_case(directory, monkeypatch):
     """Collector output is a test input here, never live origin authority."""
     fixtures = Path(__file__).resolve().parents[2] / ".github/scripts/__tests__/fixtures"

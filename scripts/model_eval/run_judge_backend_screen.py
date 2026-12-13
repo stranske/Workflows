@@ -410,7 +410,7 @@ class CodexCliJudge:
     evidence_class = "exploratory-cli"
     api_key_calls = False
 
-    def __init__(self, *, model: str = "gpt-5.6-terra", codex: str = "codex") -> None:
+    def __init__(self, *, model: str = "gpt-6.1-terra", codex: str = "codex") -> None:
         self.model, self.codex = model, codex
         self.name = model
 
@@ -1214,7 +1214,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--muse-effort", default="medium")
     parser.add_argument("--cursor-model")
     parser.add_argument("--claude-model")
-    parser.add_argument("--codex-model", default="gpt-5.6-terra")
+    parser.add_argument("--codex-model", default="gpt-6.1-terra")
     parser.add_argument("--agy-model", default="gemini-4-argon-medium")
     parser.add_argument("--muse-api-model", default=MUSE_API_DEFAULT_MODEL)
     parser.add_argument("--muse-api-base-url", default=MUSE_API_DEFAULT_BASE_URL)

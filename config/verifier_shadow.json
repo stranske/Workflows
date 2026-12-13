@@ -16,6 +16,12 @@
       "why": "Production OpenAI judge 2026-10-29..30, replaced by gpt-6.1-sol after the corpus trials (accurate but the thinnest reviewer). Kept for corpus comparisons."
     },
     {
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "replaces_provider": "openai",
+      "why": "Production OpenAI judge since 2026-12-13 (replaced gpt-6.1-sol after corpus trial run 49055134880, stranske/Workflows#5931). Skipped as a candidate on runs where it is a production judge; kept so a later selection change leaves it comparable."
+    },
+    {
       "provider": "anthropic",
       "model": "claude-haiku-5-5",
       "replaces_provider": "anthropic",
@@ -105,7 +111,7 @@
   },
   "owner_time": "One read of the day-7 report (about 2 minutes) before any promotion; nothing blocks while the shadow runs.",
   "note_on_many_candidates": "Every candidate is graded on the same runs against the same production judges' work. Judging several candidates raises the chance that one meets the criteria by luck, so promotion picks among those that MEET by cost and does not treat a single MEETS as proof of superiority.",
-  "note_on_candidate_choice": "Only the newest model of each line is shadowed: gpt-6.1-sol rather than gpt-6-sol or gpt-5.6 (gpt-5.6-terra retires 2026-12-23 and was removed 2026-12-06), claude-opus-5-5 rather than opus-5, and no Anthropic model older than the production claude-sonnet-5-5. gpt-6-luna stays because no 6.1 luna exists. External candidates (runner: external) are judged by tools/verifier_shadow_external.py in the daily report job.",
+  "note_on_candidate_choice": "Only the newest model of each line is shadowed: gpt-6.2-sol rather than gpt-6.1-sol, gpt-6-sol or gpt-5.6 (gpt-5.6-terra retires 2026-12-23 and was removed 2026-12-06), claude-opus-5-5 rather than opus-5, and no Anthropic model older than the production claude-sonnet-5-5. gpt-6-luna stays because no 6.1 luna exists. External candidates (runner: external) are judged by tools/verifier_shadow_external.py in the daily report job.",
   "accepted_pipelines": {
     "all": "compare-slot/v3"
   },
