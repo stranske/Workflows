@@ -7,6 +7,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 
 MIN_CODEX_CLI_BY_MODEL = {
+    # gpt-6.3-astra: CLI 0.177.1 served it on the 2026-12-11 release qualification; 0.174.0 refused
+    # it before work started (docs/ops/CODEX_ROLE_ROUTING.md).
+    "gpt-6.3-astra": (0, 177, 1),
     # gpt-6.1-terra and gpt-6.2-astra: the CLI the hosted runner pins (0.169.0), the floor recorded
     # for gpt-6.2-sol from the same 2026-11-18 table release; not a measured lower bound.
     "gpt-6.2-astra": (0, 169, 0),
@@ -75,9 +78,9 @@ def test_reusable_verifier_uploads_terminal_disposition_artifact() -> None:
     cli_pin = _extract_codex_cli_pin()
     assert cli_pin == (
         0,
-        174,
-        0,
-    ), f"Verifier Codex CLI pin must be 0.174.0, got {'.'.join(map(str, cli_pin))}"
+        177,
+        1,
+    ), f"Verifier Codex CLI pin must be 0.177.1, got {'.'.join(map(str, cli_pin))}"
     expected_cli = "@openai/codex@" + ".".join(map(str, cli_pin))
     assert install_step["env"]["CODEX_CLI_PACKAGE"] == expected_cli
     assert (
@@ -108,7 +111,7 @@ def test_reusable_verifier_uploads_terminal_disposition_artifact() -> None:
     )
     sparse = str((checkout_step.get("with") or {}).get("sparse-checkout", ""))
     assert ".github/actions/verifier-codex-cli" in sparse
-    assert resolve_step["env"]["DEFAULT_CODEX_MODEL"] == "gpt-6.2-astra"
+    assert resolve_step["env"]["DEFAULT_CODEX_MODEL"] == "gpt-6.3-astra"
     assert resolve_step["env"]["FALLBACK_CODEX_MODELS"] == "gpt-6.1-terra"
     assert resolve_step["env"]["VERIFIER_MODE"] == "${{ inputs.mode }}"
     assert "fallback-unsupported-chatgpt-codex-model" in resolve_step["run"]
