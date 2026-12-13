@@ -52,7 +52,8 @@ async function readPullRequest({ graphql, owner, repo, number }) {
   return { headRefOid, mergeStateStatus, activeThreads };
 }
 
-// Check runs (REST `checks.listForRef`, one entry per run) and commit statuses (REST combined
+// Check runs (REST `checks.listForRef` with filter 'all', so a re-run's earlier attempts are kept; one
+// entry per run) and commit statuses (REST combined
 // status, already the latest per context) -> what is pending, failing, or a cancelled duplicate.
 function classifyChecks(checkRuns, statuses) {
   const pending = [];
@@ -68,7 +69,8 @@ function classifyChecks(checkRuns, statuses) {
     runs.sort((a, b) => a.id - b.id);
     const name = runs[0].name;
     const latest = runs[runs.length - 1];
-    if (latest.status !== 'completed') {
+    // Any unfinished run of the check is work still open on this head, whatever came after it.
+    if (runs.some((run) => run.status !== 'completed')) {
       pending.push(name);
       continue;
     }
@@ -79,8 +81,6 @@ function classifyChecks(checkRuns, statuses) {
     const effective = [...runs].reverse().find((run) => run.conclusion !== 'cancelled');
     if (!effective) {
       failing.push(`${name} (every run cancelled)`);
-    } else if (effective.status !== 'completed') {
-      pending.push(name);
     } else if (PASSING_CONCLUSIONS.has(effective.conclusion)) {
       const cancelled = runs.filter((run) => run.id > effective.id).length;
       cancelledDuplicates.push({ name, cancelled });

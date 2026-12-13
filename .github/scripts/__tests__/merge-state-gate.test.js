@@ -114,6 +114,18 @@ test('a cancelled duplicate of a run still in progress is pending, not passing',
   assert.deepEqual(checks.pending, ['guard']);
 });
 
+test('an earlier run still in progress stays pending though a later one passed (review #5936)', () => {
+  const runs = [run(1, 'guard', null, 'in_progress'), run(2, 'guard', 'success'), run(3, 'guard', 'cancelled')];
+  const checks = classifyChecks(runs, []);
+  assert.deepEqual([checks.pending, checks.cancelledDuplicates], [['guard'], []]);
+  assert.equal(decide({ headRefOid: 'h', mergeStateStatus: 'UNSTABLE', activeThreads: 0 }, 'h', checks).passed, false);
+});
+
+test('a passing attempt re-run and cancelled is excused once filter=all returns both attempts', () => {
+  const checks = classifyChecks([run(10, 'guard', 'success'), run(11, 'guard', 'cancelled')], []);
+  assert.deepEqual(checks.cancelledDuplicates, [{ name: 'guard', cancelled: 1 }]);
+});
+
 test('a failing latest run stops the gate even beside cancelled duplicates', async () => {
   const runs = [run(1, 'guard', 'success'), run(2, 'guard', 'cancelled'), run(3, 'lint', 'failure')];
   const fake = fakeGithub({ head: 'h', state: 'UNSTABLE', checkRuns: runs });

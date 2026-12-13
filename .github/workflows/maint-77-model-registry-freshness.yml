@@ -399,7 +399,7 @@ jobs:
               graphql: (query, vars) => withRetry((client) => client.graphql(query, vars)),
               listCheckRuns: (ref) => withRetry((client) => client.paginate(
                 client.rest.checks.listForRef,
-                { owner, repo, ref, per_page: 100 },
+                { owner, repo, ref, filter: 'all', per_page: 100 },
               )),
               listStatuses: (ref) => withRetry(
                 (client) => client.rest.repos.getCombinedStatusForRef({ owner, repo, ref, per_page: 100 }),
