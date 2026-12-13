@@ -1,0 +1,1123 @@
+{
+  "source": "stranske/Workflows#5778 check runs and commit statuses on head 0af169f43e98cf8bd3e60575f5ab4af898b0956a, read 2026-12-13",
+  "head": "0af169f43e98cf8bd3e60575f5ab4af898b0956a",
+  "check_runs": [
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420603276,
+      "name": "validate",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420603599,
+      "name": "Validate sync manifest completeness",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420603609,
+      "name": "Parse and lint workflows",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420603615,
+      "name": "classify changed paths",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420603647,
+      "name": "freshness",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420603880,
+      "name": "Upsert PR body sections",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420603960,
+      "name": "YAML syntax + script imports",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420603994,
+      "name": "classify changed paths",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420604003,
+      "name": "classify changed paths",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420604450,
+      "name": "guard",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420604834,
+      "name": "classify changed paths",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420605210,
+      "name": "resolve Gate PR context",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420605274,
+      "name": "Regenerate requirements.lock",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420605350,
+      "name": "comment_event_context",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420605379,
+      "name": "gate_no_pr_summary",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420605479,
+      "name": "Resume keepalive after Gate",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420605535,
+      "name": "gate_event_context",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420605617,
+      "name": "Detect keepalive round comments",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420606214,
+      "name": "Gate tracker replay receipt",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420606332,
+      "name": "Dispatch keepalive orchestrator",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420606427,
+      "name": "verifier settlement failed-upload trace",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420606744,
+      "name": "publish-lock",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420606912,
+      "name": "Stage 4 optional token-export controls",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420606965,
+      "name": "Stage 4 standalone Autofix fixture",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420607002,
+      "name": "Stage 4 managed fallback report",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420607254,
+      "name": "Resolve PR",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "cancelled",
+      "id": 146420608062,
+      "name": "guard",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420608167,
+      "name": "Resolve Context",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420609007,
+      "name": "create-new-pr",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420609072,
+      "name": "create-issue",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420609108,
+      "name": "collect-correction",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420609588,
+      "name": "verify native routing-label wakeup (read-only)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420610368,
+      "name": "check",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420610927,
+      "name": "Evaluate keepalive loop",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420611195,
+      "name": "Resolve Context",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420611238,
+      "name": "Resolve PR",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420611444,
+      "name": "verifier",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420611553,
+      "name": "guard",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420611566,
+      "name": "Prepare acceptance commands or required merge CI gate",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420611587,
+      "name": "Apply verified source issue closure rule",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420611663,
+      "name": "Keepalive next task (Muse)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420611664,
+      "name": "Review agent progress alignment",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420611716,
+      "name": "Verify secrets and mark agent running",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420611766,
+      "name": "Keepalive next task (Gemini)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420611963,
+      "name": "Keepalive next task (Codex)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420612125,
+      "name": "Keepalive next task (Claude)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420612146,
+      "name": "Keepalive next task (Cursor)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420612307,
+      "name": "Finish keepalive round",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420612789,
+      "name": "verify native routing-label wakeup (read-only)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420613596,
+      "name": "create-issue",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420613811,
+      "name": "check",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420614644,
+      "name": "create-new-pr",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420614684,
+      "name": "Prepare acceptance commands or required merge CI gate",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420615319,
+      "name": "Evaluate keepalive loop",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420616150,
+      "name": "Review agent progress alignment",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420616748,
+      "name": "Keepalive next task (Claude)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420616766,
+      "name": "Verify secrets and mark agent running",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420616809,
+      "name": "Keepalive next task (Gemini)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420616868,
+      "name": "Keepalive next task (Codex)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420616879,
+      "name": "Finish keepalive round",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420617358,
+      "name": "Keepalive next task (Cursor)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420617618,
+      "name": "Keepalive next task (Muse)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420638615,
+      "name": "label",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420645392,
+      "name": "verify native routing-label wakeup (read-only)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420651308,
+      "name": "collect-correction",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420652004,
+      "name": "detect changed files",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420652008,
+      "name": "generated delivery seal",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420655476,
+      "name": "verifier",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420657603,
+      "name": "Record autofix dispatch completion",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420657659,
+      "name": "Run isolated acceptance gates",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420657782,
+      "name": "autofix",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420660376,
+      "name": "Run isolated acceptance gates",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420670245,
+      "name": "Semgrep",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420671089,
+      "name": "Apply verified source issue closure rule",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420674957,
+      "name": "pinned-models",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420675050,
+      "name": "tracking-issue",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420675756,
+      "name": "dispatch-evaluation-pilot",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420675830,
+      "name": "record-baselines",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420681997,
+      "name": "enforce",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420683052,
+      "name": "stranske-pdf-extract package tests",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420683076,
+      "name": "Lint, Format & YAML Validation",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420683084,
+      "name": "JavaScript Tests",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420683101,
+      "name": "slow compatibility (3.13)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420683111,
+      "name": "slow compatibility (3.14)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420685125,
+      "name": "canonical Python suite",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420685367,
+      "name": "Check preceding default Python coverage",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420685762,
+      "name": "operator guide tests (Python 3.13)",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "coderabbitai"
+      },
+      "conclusion": "success",
+      "id": 146420686585,
+      "name": "CodeRabbit",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420687855,
+      "name": "CodeQL",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420695713,
+      "name": "Handle bot comments",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420696537,
+      "name": "Cleanup",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420698641,
+      "name": "autofix",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420698863,
+      "name": "Record autofix dispatch completion",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420715844,
+      "name": "Cleanup",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420715977,
+      "name": "Handle bot comments",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420746269,
+      "name": "issue consistency",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420746348,
+      "name": "privilege environment gate",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420795323,
+      "name": "github scripts tests",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420795339,
+      "name": "docs guard",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420795397,
+      "name": "test-quality",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420795413,
+      "name": "ledger validation",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420795423,
+      "name": "stranske-pdf-extract package tests",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420795498,
+      "name": "python ci grammar / Validate inputs",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420795504,
+      "name": "python ci / Validate inputs",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420797545,
+      "name": "app-baseline-kit package tests",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420797624,
+      "name": "docker smoke",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420842842,
+      "name": "python ci grammar / select reusable CI scope",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420844527,
+      "name": "python ci grammar / typecheck-mypy",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420844990,
+      "name": "python ci grammar / lint-ruff",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146420845217,
+      "name": "python ci grammar / lint-format",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420854829,
+      "name": "python ci / lint-ruff",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420854843,
+      "name": "python ci / lint-format",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420854899,
+      "name": "python ci / typecheck-mypy",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420854908,
+      "name": "python ci / select reusable CI scope",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420876704,
+      "name": "python ci grammar / python 3.14",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420876726,
+      "name": "python ci grammar / python 3.13",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420936253,
+      "name": "python ci / python 3.14",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146420936270,
+      "name": "python ci / python 3.13",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146421118766,
+      "name": "Python Tests",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "skipped",
+      "id": 146421127636,
+      "name": "acceptance-criteria label",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146422190387,
+      "name": "python ci grammar / logs summary",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146424478351,
+      "name": "python ci / logs summary",
+      "status": "completed"
+    },
+    {
+      "app": {
+        "slug": "github-actions"
+      },
+      "conclusion": "success",
+      "id": 146424547535,
+      "name": "summary",
+      "status": "completed"
+    }
+  ],
+  "statuses": [
+    {
+      "context": "Health 45 Agents Guard / guard",
+      "state": "success"
+    },
+    {
+      "context": "Gate / gate",
+      "state": "success"
+    }
+  ]
+}
