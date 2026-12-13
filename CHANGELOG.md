@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.55.1](https://github.com/stranske/Workflows/compare/v1.55.0...v1.55.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **maint-77, maint-79:** a cancelled duplicate guard run no longer latches bot-PR auto-merge ([#5936](https://github.com/stranske/Workflows/issues/5936)) ([25e43d9](https://github.com/stranske/Workflows/commit/25e43d998eea88b7d9cf16bead421ddbf240d5c7))
+
 ## [1.55.0](https://github.com/stranske/Workflows/compare/v1.54.8...v1.55.0) (2026-12-12)
 
 
