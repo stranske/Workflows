@@ -7,9 +7,10 @@ const path = require('node:path');
 const { classifyChecks, decide, evaluateMergeGate } = require('../merge-state-gate');
 
 const FIXTURES = path.join(__dirname, 'fixtures', 'merge-state-gate');
-// Real check runs and statuses, read from GitHub on 2026-12-13. #5930 (Maint 77's baseline PR of
-// 2026-12-12) got guard success then 4 cancelled duplicates and stayed UNSTABLE; #5778 got a guard
-// success last and merged.
+// Real check runs and statuses, read from GitHub on 2026-12-13 before any re-run. #5930 (Maint 77's
+// baseline PR of 2026-12-12): its only `pull_request` guard run was a cancelled duplicate, and guard
+// passed under `pull_request_target`; it stayed UNSTABLE. #5778 had a passing `pull_request` guard
+// run and merged.
 const PR_5930 = require(path.join(FIXTURES, 'pr-5930.json'));
 const PR_5778 = require(path.join(FIXTURES, 'pr-5778.json'));
 

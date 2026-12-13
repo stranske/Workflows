@@ -4,15 +4,18 @@
 // Maint 79 (verifier corpus) share it, so the two gates cannot drift apart.
 //
 // Why it reads the checks (2026-12-12, stranske/Workflows#5930): the gate demanded
-// `mergeStateStatus == CLEAN` and nothing else. Agents Guard starts once per PR event; its job
-// concurrency (one group per head SHA, cancel-in-progress: false) cancels the waiting duplicates.
-// GitHub rates a check by its LATEST run of that name, so when the last-created duplicate is a
-// cancelled one, the PR reads UNSTABLE for good, though `guard` itself passed on that very head.
-// #5930 got 1 success then 4 cancelled duplicates and was left unmerged; #5778 (2026-12-07) got a
-// success last and merged. Nothing re-runs the guard, so the old gate could not clear: a latch
-// decided by run-creation order. Now an UNSTABLE state passes only when every check that is not
-// passing is a cancelled duplicate of a run of the same check that passed on the same head, and
-// nothing is pending or failing. Every stop names what held it.
+// `mergeStateStatus == CLEAN` and nothing else. Agents Guard starts once per PR event, under both
+// `pull_request` and `pull_request_target`; its job concurrency (one group per head SHA,
+// cancel-in-progress: false) cancels the waiting duplicates. GitHub rates each check by its latest
+// run per check name AND triggering event (measured on #5930: re-running the cancelled
+// pull_request_target duplicate left it UNSTABLE; re-running the cancelled pull_request one made it
+// CLEAN, with two cancelled pull_request_target duplicates still present). #5930's only
+// `pull_request` guard run was a cancelled duplicate, while `guard` passed on that very head under
+// `pull_request_target`, so the PR read UNSTABLE for good. #5778 (2026-12-07) had a passing
+// `pull_request` guard run and merged. Nothing re-runs the guard, so the old gate could not clear: a
+// latch decided by which duplicate the concurrency group happened to cancel. Now an UNSTABLE state
+// passes only when every check that is not passing is a cancelled duplicate of a run of the same
+// check that passed on the same head, and nothing is pending or failing. Every stop names what held it.
 
 const PASSING_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
 

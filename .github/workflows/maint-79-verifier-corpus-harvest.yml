@@ -133,6 +133,14 @@ jobs:
 
           echo "initial_head=$initial_head" >> "$GITHUB_OUTPUT"
           echo "checks_passed=true" >> "$GITHUB_OUTPUT"
+      - name: Setup API client
+        if: steps.review_window.outputs.checks_passed == 'true'
+        uses: ./.github/actions/setup-api-client
+        with:
+          github_token: ${{ github.token }}
+          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
+          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
+
       - name: Re-read exact head and active review threads
         if: steps.review_window.outputs.checks_passed == 'true'
         id: review_gate
