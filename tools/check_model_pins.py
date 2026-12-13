@@ -118,6 +118,15 @@ TEXT_PIN_SOURCES: dict[str, str] = {
     "scripts/model_eval/agy_pilot.py": "cli",
     "scripts/model_eval/agy_judge_replay.py": "cli",
 }
+# Paired-screen model lists that must name the registry incumbent (run_screen rejects a list
+# without it). There the incumbent's id follows `selections` and is not stale on its own: the
+# evidence-gated selection pin carries that staleness. Other ids on those lines are still checked.
+SELECTION_FOLLOWER_SOURCES = frozenset(
+    {
+        ".github/workflows/maint-78-model-evaluation-pilot.yml",
+        "scripts/model_eval/run_model_eval_cli_screen.py",
+    }
+)
 # Files that name models without selecting one, each with the reason. Structured sources
 # 1-3 above are listed here too, because they are read by their own collectors.
 NOT_PIN_SOURCES: dict[str, str] = {
@@ -996,6 +1005,9 @@ def evaluate_pins(
     observed = load_observed_catalog(model_registry, catalog_discovery)
     fresh = fresh_catalogs(catalog_discovery)
     model_rows = index_model_rows(model_registry)
+    selected = {
+        (pin.provider, pin.model_id) for pin in collect_selection_pins(model_registry, "selections")
+    }
 
     evaluated: list[dict[str, Any]] = []
     stale_items: list[dict[str, Any]] = []
@@ -1034,6 +1046,10 @@ def evaluate_pins(
         }
         if pin.profile:
             record["profile"] = pin.profile
+        if pin.file in SELECTION_FOLLOWER_SOURCES and (pin.provider, pin.model_id) in selected:
+            record["follows_selection"] = True
+            evaluated.append(record)
+            continue
         newer = find_newer_same_family(
             pin.provider, pin.model_id, observed.get(pin.provider, set())
         )

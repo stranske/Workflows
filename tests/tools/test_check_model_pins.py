@@ -594,6 +594,35 @@ def test_text_pins_skip_comments_and_marked_lines() -> None:
     assert cmp.collect_text_pins("x: gemini-4-argon\n", "x.yml", "api")[0].provider == "google"
 
 
+def test_screen_list_incumbent_follows_the_selection_not_its_own_task() -> None:
+    """A paired-screen list must name the incumbent; only the selection pin reports it stale."""
+    screen = "scripts/model_eval/run_model_eval_cli_screen.py"
+    registry = {
+        "catalog_baselines": {
+            "openai": {"model_ids": ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.1-terra"]}
+        },
+        "models": [],
+        "selections": [{"provider": "openai", "model_id": "gpt-6.1-sol"}],
+    }
+    text = 'DEFAULT_MODELS = "gpt-6.1-sol,gpt-6.2-sol,gpt-5.6-terra"\n'
+    pins = cmp.collect_selection_pins(registry, "config/model_registry.json")
+    pins += cmp.collect_text_pins(text, screen, "cli")
+    pins += cmp.collect_text_pins(text, "scripts/other.py", "cli")
+    report = cmp.evaluate_pins(pins, registry)
+    stale = sorted((item["file"], item["model_id"]) for item in report["stale"])
+    assert stale == [
+        ("config/model_registry.json", "gpt-6.1-sol"),
+        (screen, "gpt-5.6-terra"),
+        ("scripts/other.py", "gpt-5.6-terra"),
+        ("scripts/other.py", "gpt-6.1-sol"),
+    ]
+    follower = next(
+        p for p in report["pins"] if p["file"] == screen and p["model_id"] == "gpt-6.1-sol"
+    )
+    assert follower["follows_selection"] is True and follower["stale"] is False
+    assert report["pins_checked"] == 7
+
+
 def test_json_config_pins_keep_providers_without_a_catalog() -> None:
     payload = {
         "capacity_backup": {"provider": "muse-api", "model": "muse-spark-1.3"},

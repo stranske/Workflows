@@ -354,7 +354,10 @@ or, for an `api` pin only, when the provider's API catalog read in that run no
 longer lists it. Stale pins become the "Move pinned models to current catalog
 versions" issue (owner decision 2026-12-06 on #5356: every model moves to its
 current version, repo-wide). agy (Gemini CLI) ids are reported as unchecked:
-the Orchestrator checks them against agy's advertised models. A file that names
+the Orchestrator checks them against agy's advertised models. Paired-screen
+model lists (`SELECTION_FOLLOWER_SOURCES`) must name the registry incumbent, so
+there the incumbent follows its selection: only the evidence-gated selection
+pin reports it stale, and the other ids on those lines are still checked. A file that names
 a model must be declared in the tool's `JSON_PIN_SOURCES`, `TEXT_PIN_SOURCES`
 or `NOT_PIN_SOURCES`, or `tests/tools/test_check_model_pins.py` fails.
 
