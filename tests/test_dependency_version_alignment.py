@@ -185,7 +185,11 @@ def _quoted_package_version(text: str, package: str) -> str:
     return match.group(1)
 
 
-def test_reported_wasm_install_aligns_to_development_pytest_pin() -> None:
+@pytest.mark.parametrize(
+    "xdist_update",
+    [pytest.param(None, id="canonical-pins"), pytest.param("3.9.0", id="pr-5940-xdist-update")],
+)
+def test_reported_wasm_install_aligns_to_development_pytest_pin(xdist_update: str | None) -> None:
     """The reported WASM install must be rewritten to the pyproject dev pin.
 
     Maint 68 does not generate pages-wasm-demo.yml. This renders the install
@@ -198,6 +202,8 @@ def test_reported_wasm_install_aligns_to_development_pytest_pin() -> None:
     assert len(pytest_pins) == 1
     development_version = next(iter(pytest_pins[0].specifier)).version
     pins = parse_env_file(root / ".github/workflows/autofix-versions.env")
+    if xdist_update is not None:
+        pins["PYTEST_XDIST_VERSION"] = xdist_update
 
     assert _quoted_package_version(_REPORTED_WASM_INSTALL, "pytest") != development_version
 
