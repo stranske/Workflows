@@ -201,8 +201,18 @@ def test_reported_wasm_install_aligns_to_development_pytest_pin() -> None:
 
     assert _quoted_package_version(_REPORTED_WASM_INSTALL, "pytest") != development_version
 
+    # The reported xdist pin is fixed; the canonical one moves with dev-tool
+    # updates. Longer names are aligned first, so an xdist change leads.
+    reported_xdist = _quoted_package_version(_REPORTED_WASM_INSTALL, "pytest-xdist")
+    expected_changes = []
+    if reported_xdist != pins["PYTEST_XDIST_VERSION"]:
+        expected_changes.append(
+            f"pytest-xdist: =={reported_xdist} -> =={pins['PYTEST_XDIST_VERSION']}"
+        )
+    expected_changes.append(f"pytest: ==9.1.1 -> =={development_version}")
+
     aligned, changes = align_quoted_tool_pins(_REPORTED_WASM_INSTALL, pins)
-    assert changes == [f"pytest: ==9.1.1 -> =={development_version}"]
+    assert changes == expected_changes
     assert _quoted_package_version(aligned, "pytest") == development_version
     assert _quoted_package_version(aligned, "pytest") == pins["PYTEST_VERSION"]
     assert _quoted_package_version(aligned, "pytest-xdist") == pins["PYTEST_XDIST_VERSION"]
