@@ -171,6 +171,15 @@ def test_progress_review_uses_subscription_without_langchain_install():
     assert lock["packages"][""]["dependencies"]["@openai/codex"] == pin
     assert lock["packages"]["node_modules/@openai/codex"]["version"] == pin
     assert lock["packages"]["node_modules/@openai/codex"]["integrity"]
+    # The platform binaries are what actually runs; a half-synced lock must not pass.
+    platforms = lock["packages"]["node_modules/@openai/codex"]["optionalDependencies"]
+    assert "@openai/codex-linux-x64" in platforms
+    for name, spec in platforms.items():
+        suffix = name.removeprefix("@openai/codex-")
+        assert spec == f"npm:@openai/codex@{pin}-{suffix}", name
+        entry = lock["packages"][f"node_modules/{name}"]
+        assert entry["version"] == f"{pin}-{suffix}", name
+        assert entry["integrity"], name
 
 
 @pytest.mark.parametrize("agent", (*RUNNERS, "progress-review"))
