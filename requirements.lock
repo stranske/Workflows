@@ -282,7 +282,7 @@ pytest==9.2.0
     #   pytest-xdist
 pytest-cov==7.1.0
     # via workflows (pyproject.toml)
-pytest-xdist==3.8.0
+pytest-xdist==3.9.0
     # via workflows (pyproject.toml)
 python-dateutil==2.9.0.post0
     # via pandas
@@ -326,7 +326,7 @@ rpds-py==2026.6.3
     # via
     #   jsonschema
     #   referencing
-ruff==0.17.6
+ruff==0.17.7
     # via workflows (pyproject.toml)
 six==1.17.0
     # via
