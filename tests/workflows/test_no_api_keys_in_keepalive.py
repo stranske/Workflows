@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -162,8 +163,13 @@ def test_progress_review_uses_subscription_without_langchain_install():
         'export PATH="$PWD/.github/actions/maint78-codex-cli/node_modules/.bin:$PATH"'
         in step["run"]
     )
-    lock = json.loads((ROOT / ".github/actions/maint78-codex-cli/package-lock.json").read_text())
-    assert lock["packages"]["node_modules/@openai/codex"]["version"] == "0.174.0"
+    cli_dir = ROOT / ".github/actions/maint78-codex-cli"
+    # Validate against the configured pin so synced non-major bumps don't break this test.
+    pin = json.loads((cli_dir / "package.json").read_text())["dependencies"]["@openai/codex"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pin), f"@openai/codex must be an exact pin: {pin}"
+    lock = json.loads((cli_dir / "package-lock.json").read_text())
+    assert lock["packages"][""]["dependencies"]["@openai/codex"] == pin
+    assert lock["packages"]["node_modules/@openai/codex"]["version"] == pin
     assert lock["packages"]["node_modules/@openai/codex"]["integrity"]
 
 
