@@ -2,25 +2,26 @@
   "stranske/Counter_Risk": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 4.45,
       "name": "Python CI / python 3.13",
       "url": "https://github.com/stranske/Counter_Risk/actions/runs/49043764728/job/150856284542"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 2.2916666666666665,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 2.283333333333333,
     "p50_series": {
       "2026-12-10": 2.35,
       "2026-12-11": 2.35,
       "2026-12-12": 2.466666666666667,
       "2026-12-13": 2.3,
       "2026-12-14": 2.2916666666666665,
-      "2026-12-15": 2.2916666666666665
+      "2026-12-15": 2.2916666666666665,
+      "2026-12-16": 2.283333333333333
     },
-    "p90": 2.6166666666666667,
-    "sample_count": 26,
+    "p90": 2.4633333333333334,
+    "sample_count": 23,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -28,25 +29,26 @@
   "stranske/Deliverable-Render": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
-      "minutes": 1.0833333333333333,
-      "name": "python ci / python 3.13",
-      "url": "https://github.com/stranske/Deliverable-Render/actions/runs/48264461502/job/148166800187"
+      "minutes": 0.9833333333333333,
+      "name": "python ci / python 3.14",
+      "url": "https://github.com/stranske/Deliverable-Render/actions/runs/48329740809/job/148395240743"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 0.7333333333333334,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 0.6583333333333333,
     "p50_series": {
       "2026-12-10": 0.8,
       "2026-12-11": 0.7916666666666667,
       "2026-12-12": 0.7916666666666667,
       "2026-12-13": 0.7583333333333333,
       "2026-12-14": 0.75,
-      "2026-12-15": 0.7333333333333334
+      "2026-12-15": 0.7333333333333334,
+      "2026-12-16": 0.6583333333333333
     },
-    "p90": 0.9516666666666667,
-    "sample_count": 40,
+    "p90": 0.8816666666666667,
+    "sample_count": 32,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -54,25 +56,26 @@
   "stranske/Doc-Lineage": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 1.8333333333333333,
       "name": "python ci / python 3.13",
       "url": "https://github.com/stranske/Doc-Lineage/actions/runs/48356333969/job/148491096288"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 1.3666666666666667,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 1.3166666666666667,
     "p50_series": {
       "2026-12-10": 1.3833333333333333,
       "2026-12-11": 1.3333333333333335,
       "2026-12-12": 1.3666666666666667,
       "2026-12-13": 1.3666666666666667,
       "2026-12-14": 1.3666666666666667,
-      "2026-12-15": 1.3666666666666667
+      "2026-12-15": 1.3666666666666667,
+      "2026-12-16": 1.3166666666666667
     },
-    "p90": 1.6483333333333332,
-    "sample_count": 62,
+    "p90": 1.6733333333333336,
+    "sample_count": 49,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -80,25 +83,26 @@
   "stranske/Fine-Art-Archive": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 3.5166666666666666,
       "name": "Python CI / python 3.13",
       "url": "https://github.com/stranske/Fine-Art-Archive/actions/runs/49031727025/job/150817292158"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 2.95,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 2.8833333333333337,
     "p50_series": {
       "2026-12-10": 3.1,
       "2026-12-11": 3.1,
       "2026-12-12": 2.95,
       "2026-12-13": 2.966666666666667,
       "2026-12-14": 2.966666666666667,
-      "2026-12-15": 2.95
+      "2026-12-15": 2.95,
+      "2026-12-16": 2.8833333333333337
     },
-    "p90": 3.3266666666666667,
-    "sample_count": 17,
+    "p90": 3.285,
+    "sample_count": 14,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -106,14 +110,14 @@
   "stranske/Inv-Man-Intake": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 4.816666666666666,
       "name": "Python CI / python 3.14",
       "url": "https://github.com/stranske/Inv-Man-Intake/actions/runs/48523738802/job/149073308905"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
+    "measured_at": "2026-12-16T11:38:47+00:00",
     "p50": 2.5166666666666666,
     "p50_series": {
       "2026-12-10": 1.9416666666666667,
@@ -121,10 +125,11 @@
       "2026-12-12": 2.466666666666667,
       "2026-12-13": 2.5166666666666666,
       "2026-12-14": 2.525,
-      "2026-12-15": 2.5166666666666666
+      "2026-12-15": 2.5166666666666666,
+      "2026-12-16": 2.5166666666666666
     },
-    "p90": 3.095,
-    "sample_count": 34,
+    "p90": 3.106666666666667,
+    "sample_count": 29,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -132,25 +137,26 @@
   "stranske/Manager-Database": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
-      "minutes": 4.666666666666667,
-      "name": "Python CI / python 3.13",
-      "url": "https://github.com/stranske/Manager-Database/actions/runs/48251031066/job/148123007979"
+      "minutes": 4.2,
+      "name": "Python CI / python 3.14",
+      "url": "https://github.com/stranske/Manager-Database/actions/runs/48647090108/job/149512446964"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 3.1333333333333333,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 3.0,
     "p50_series": {
       "2026-12-10": 3.8666666666666667,
       "2026-12-11": 3.85,
       "2026-12-12": 3.7,
       "2026-12-13": 3.1916666666666664,
       "2026-12-14": 3.1666666666666665,
-      "2026-12-15": 3.1333333333333333
+      "2026-12-15": 3.1333333333333333,
+      "2026-12-16": 3.0
     },
-    "p90": 4.1433333333333335,
-    "sample_count": 33,
+    "p90": 3.8566666666666674,
+    "sample_count": 27,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -158,25 +164,26 @@
   "stranske/Manager-Mosaic": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 2.1666666666666665,
       "name": "python ci / python 3.14",
       "url": "https://github.com/stranske/Manager-Mosaic/actions/runs/48357233161/job/148494880914"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 1.3416666666666668,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 1.2666666666666666,
     "p50_series": {
       "2026-12-10": 1.1166666666666667,
       "2026-12-11": 1.15,
       "2026-12-12": 1.275,
       "2026-12-13": 1.3666666666666667,
       "2026-12-14": 1.3583333333333334,
-      "2026-12-15": 1.3416666666666668
+      "2026-12-15": 1.3416666666666668,
+      "2026-12-16": 1.2666666666666666
     },
-    "p90": 1.646666666666667,
-    "sample_count": 64,
+    "p90": 1.6666666666666667,
+    "sample_count": 44,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -184,25 +191,26 @@
   "stranske/Orchestrator": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 5.333333333333333,
       "name": "orchestrator node tests",
       "url": "https://github.com/stranske/Orchestrator/actions/runs/48606992263/job/149371345313"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 3.55,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 3.566666666666667,
     "p50_series": {
       "2026-12-10": 3.533333333333333,
       "2026-12-11": 3.5833333333333335,
       "2026-12-12": 3.5833333333333335,
       "2026-12-13": 3.55,
       "2026-12-14": 3.566666666666667,
-      "2026-12-15": 3.55
+      "2026-12-15": 3.55,
+      "2026-12-16": 3.566666666666667
     },
     "p90": 4.25,
-    "sample_count": 846,
+    "sample_count": 766,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -210,14 +218,14 @@
   "stranske/Pension-Data": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
-      "minutes": 2.2,
+      "minutes": 1.9833333333333334,
       "name": "Python CI / python 3.14",
-      "url": "https://github.com/stranske/Pension-Data/actions/runs/48255353919/job/148139334633"
+      "url": "https://github.com/stranske/Pension-Data/actions/runs/48461684071/job/148863560491"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
+    "measured_at": "2026-12-16T11:38:47+00:00",
     "p50": 1.1833333333333333,
     "p50_series": {
       "2026-12-10": 1.8833333333333333,
@@ -225,10 +233,11 @@
       "2026-12-12": 1.2333333333333334,
       "2026-12-13": 1.2083333333333333,
       "2026-12-14": 1.1916666666666667,
-      "2026-12-15": 1.1833333333333333
+      "2026-12-15": 1.1833333333333333,
+      "2026-12-16": 1.1833333333333333
     },
-    "p90": 1.541666666666667,
-    "sample_count": 32,
+    "p90": 1.4916666666666667,
+    "sample_count": 28,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -236,25 +245,26 @@
   "stranske/Portable-Alpha-Extension-Model": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
-      "minutes": 3.85,
+      "minutes": 3.6333333333333333,
       "name": "Python CI / python 3.14",
-      "url": "https://github.com/stranske/Portable-Alpha-Extension-Model/actions/runs/48139181164/job/147736410092"
+      "url": "https://github.com/stranske/Portable-Alpha-Extension-Model/actions/runs/49167731715/job/151251264853"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 2.933333333333333,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 2.8333333333333335,
     "p50_series": {
       "2026-12-10": 2.9833333333333334,
       "2026-12-11": 2.9833333333333334,
       "2026-12-12": 3.0166666666666666,
       "2026-12-13": 2.8666666666666667,
       "2026-12-14": 2.933333333333333,
-      "2026-12-15": 2.933333333333333
+      "2026-12-15": 2.933333333333333,
+      "2026-12-16": 2.8333333333333335
     },
-    "p90": 3.37,
-    "sample_count": 75,
+    "p90": 3.35,
+    "sample_count": 61,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -262,7 +272,7 @@
   "stranske/Ready": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "filed_under_24h": true,
     "filing_latency_hours": 0.12666666666666668,
     "first_over_target_at": "2026-11-27T11:38:25+00:00",
@@ -270,22 +280,23 @@
     "issue_numbers": [],
     "issue_updated_on": "2026-11-27",
     "longest_job": {
-      "minutes": 9.316666666666666,
+      "minutes": 9.266666666666667,
       "name": "Python CI / python 3.14",
-      "url": "https://github.com/stranske/Ready/actions/runs/48232965352/job/148061322670"
+      "url": "https://github.com/stranske/Ready/actions/runs/49071384628/job/150946943955"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 4.983333333333333,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 4.933333333333334,
     "p50_series": {
       "2026-12-10": 4.983333333333333,
       "2026-12-11": 4.983333333333333,
       "2026-12-12": 4.983333333333333,
       "2026-12-13": 4.983333333333333,
       "2026-12-14": 4.983333333333333,
-      "2026-12-15": 4.983333333333333
+      "2026-12-15": 4.983333333333333,
+      "2026-12-16": 4.933333333333334
     },
-    "p90": 8.638333333333334,
-    "sample_count": 44,
+    "p90": 8.026666666666667,
+    "sample_count": 29,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -293,25 +304,26 @@
   "stranske/Template": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 0.95,
       "name": "python ci / python 3.14",
       "url": "https://github.com/stranske/Template/actions/runs/49071383761/job/150946444026"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 0.75,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 0.7666666666666667,
     "p50_series": {
       "2026-12-10": 0.6916666666666667,
       "2026-12-11": 0.7333333333333333,
       "2026-12-12": 0.75,
       "2026-12-13": 0.75,
       "2026-12-14": 0.7666666666666667,
-      "2026-12-15": 0.75
+      "2026-12-15": 0.75,
+      "2026-12-16": 0.7666666666666667
     },
-    "p90": 0.8433333333333334,
-    "sample_count": 12,
+    "p90": 0.8166666666666667,
+    "sample_count": 9,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -319,14 +331,14 @@
   "stranske/Travel-Plan-Permission": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 7.75,
       "name": "Python CI / python 3.14",
       "url": "https://github.com/stranske/Travel-Plan-Permission/actions/runs/49048988622/job/150873664903"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
+    "measured_at": "2026-12-16T11:38:47+00:00",
     "p50": 3.4,
     "p50_series": {
       "2026-12-10": 3.2666666666666666,
@@ -334,10 +346,11 @@
       "2026-12-12": 3.2333333333333334,
       "2026-12-13": 3.45,
       "2026-12-14": 3.4166666666666665,
-      "2026-12-15": 3.4
+      "2026-12-15": 3.4,
+      "2026-12-16": 3.4
     },
-    "p90": 4.086666666666666,
-    "sample_count": 29,
+    "p90": 4.093333333333333,
+    "sample_count": 25,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -345,40 +358,32 @@
   "stranske/Trend_Model_Project": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 6.583333333333333,
       "name": "Python CI / python 3.14",
       "url": "https://github.com/stranske/Trend_Model_Project/actions/runs/49037397792/job/150835833177"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 4.6416666666666675,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 4.725,
     "p50_series": {
       "2026-12-10": 4.475,
       "2026-12-11": 4.475,
       "2026-12-12": 3.6333333333333333,
       "2026-12-13": 4.266666666666667,
       "2026-12-14": 4.266666666666667,
-      "2026-12-15": 4.6416666666666675
+      "2026-12-15": 4.6416666666666675,
+      "2026-12-16": 4.725
     },
-    "p90": 6.116666666666666,
-    "sample_count": 56,
+    "p90": 6.091666666666667,
+    "sample_count": 44,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
   },
   "stranske/Workflows": {
     "daily_observations": {
-      "2026-11-16": {
-        "date": "2026-11-16",
-        "measured_at": "2026-11-16T11:42:59+00:00",
-        "p50_minutes": 7.166666666666667,
-        "run_attempt": 1,
-        "run_id": 43860134945,
-        "source_run_url": "https://github.com/stranske/Workflows/actions/runs/43860134945",
-        "window_start": "2026-11-09T11:42:59+00:00"
-      },
       "2026-11-17": {
         "date": "2026-11-17",
         "measured_at": "2026-11-17T11:38:36+00:00",
@@ -612,18 +617,27 @@
         "run_id": 49531610587,
         "source_run_url": "https://github.com/stranske/Workflows/actions/runs/49531610587",
         "window_start": "2026-12-08T11:40:32+00:00"
+      },
+      "2026-12-16": {
+        "date": "2026-12-16",
+        "measured_at": "2026-12-16T11:38:47+00:00",
+        "p50_minutes": 8.5,
+        "run_attempt": 1,
+        "run_id": 49787781794,
+        "source_run_url": "https://github.com/stranske/Workflows/actions/runs/49787781794",
+        "window_start": "2026-12-09T11:38:47+00:00"
       }
     },
     "distance": 0,
-    "drainable_in": 2,
+    "drainable_in": 1,
     "gate_wall_clock": {
-      "eligible_count": 305,
-      "matched_rerun_count": 4,
-      "over_10_minutes_count": 192,
-      "over_10_minutes_share": 0.6295081967213115,
-      "p50": 10.583333333333334,
-      "p90": 12.466666666666669,
-      "sample_count": 305
+      "eligible_count": 246,
+      "matched_rerun_count": 3,
+      "over_10_minutes_count": 156,
+      "over_10_minutes_share": 0.6341463414634146,
+      "p50": 10.641666666666666,
+      "p90": 12.366666666666667,
+      "sample_count": 246
     },
     "issue_numbers": [],
     "longest_job": {
@@ -631,18 +645,19 @@
       "name": "python ci / python 3.14",
       "url": "https://github.com/stranske/Workflows/actions/runs/48431169814/job/148758220105"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 8.466666666666667,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 8.5,
     "p50_series": {
       "2026-12-10": null,
       "2026-12-11": 8.55,
       "2026-12-12": 8.533333333333333,
       "2026-12-13": 8.516666666666667,
       "2026-12-14": 8.466666666666667,
-      "2026-12-15": 8.466666666666667
+      "2026-12-15": 8.466666666666667,
+      "2026-12-16": 8.5
     },
-    "p90": 9.75,
-    "sample_count": 305,
+    "p90": 9.791666666666668,
+    "sample_count": 246,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -650,25 +665,26 @@
   "stranske/learning-management-system": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
-      "minutes": 8.85,
-      "name": "Python CI / python 3.13",
-      "url": "https://github.com/stranske/learning-management-system/actions/runs/48229873704/job/148051251563"
+      "minutes": 5.666666666666667,
+      "name": "Python CI / python 3.14",
+      "url": "https://github.com/stranske/learning-management-system/actions/runs/49075968093/job/150960346074"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 4.8,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 4.766666666666667,
     "p50_series": {
       "2026-12-10": 4.6,
       "2026-12-11": 4.8,
       "2026-12-12": 4.8,
       "2026-12-13": 4.8,
       "2026-12-14": 4.775,
-      "2026-12-15": 4.8
+      "2026-12-15": 4.8,
+      "2026-12-16": 4.766666666666667
     },
-    "p90": 5.609999999999999,
-    "sample_count": 45,
+    "p90": 5.475,
+    "sample_count": 36,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -676,25 +692,26 @@
   "stranske/trip-planner": {
     "daily_observations": {},
     "distance": 0,
-    "drainable_in": 1,
+    "drainable_in": 0,
     "issue_numbers": [],
     "longest_job": {
       "minutes": 12.45,
       "name": "Python CI / python 3.14",
       "url": "https://github.com/stranske/trip-planner/actions/runs/49069635552/job/150941037212"
     },
-    "measured_at": "2026-12-15T11:40:32+00:00",
-    "p50": 5.35,
+    "measured_at": "2026-12-16T11:38:47+00:00",
+    "p50": 5.3,
     "p50_series": {
       "2026-12-10": 5.616666666666666,
       "2026-12-11": 5.616666666666666,
       "2026-12-12": 5.616666666666666,
       "2026-12-13": 5.558333333333334,
       "2026-12-14": 5.4,
-      "2026-12-15": 5.35
+      "2026-12-15": 5.35,
+      "2026-12-16": 5.3
     },
-    "p90": 6.316666666666666,
-    "sample_count": 69,
+    "p90": 6.31,
+    "sample_count": 63,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
