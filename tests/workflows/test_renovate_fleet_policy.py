@@ -1,4 +1,5 @@
 import json
+from fnmatch import fnmatch
 from pathlib import Path
 
 PRESET_PATH = Path(__file__).resolve().parents[2] / "renovate-presets" / "fleet.json"
@@ -125,10 +126,18 @@ def test_workflows_dependency_updates_preserve_reviewed_runtime_and_packets() ->
         enabled=False,
     )
     assert set(verifier_freeze) <= {"description", "matchFileNames", "enabled"}
+    verifier_files = (
+        ".github/actions/verifier-codex-cli/package.json",
+        ".github/actions/verifier-codex-cli/package-lock.json",
+    )
     verifier_idx = config["packageRules"].index(verifier_freeze)
     for later_rule in config["packageRules"][verifier_idx + 1 :]:
-        matched_files = later_rule.get("matchFileNames", [])
-        if any(".github/actions/verifier-codex-cli" in str(pattern) for pattern in matched_files):
+        matched_files = later_rule.get("matchFileNames")
+        if matched_files is None:
+            assert later_rule.get("enabled") is not True
+        elif any(
+            fnmatch(path, str(pattern)) for pattern in matched_files for path in verifier_files
+        ):
             assert later_rule.get("enabled") is False
     runtime = _rule(
         config,
@@ -136,6 +145,36 @@ def test_workflows_dependency_updates_preserve_reviewed_runtime_and_packets() ->
         matchPackageNames=["actions/python-versions", "python"],
     )
     assert runtime["allowedVersions"] == "<3.15"
+
+
+def test_verifier_codex_cli_freeze_matches_qualified_pin() -> None:
+    config = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))
+    verifier_root = REPO_ROOT / ".github" / "actions" / "verifier-codex-cli"
+    package = json.loads((verifier_root / "package.json").read_text(encoding="utf-8"))
+    lockfile = json.loads((verifier_root / "package-lock.json").read_text(encoding="utf-8"))
+
+    declared = package["dependencies"]["@openai/codex"]
+    locked_root = lockfile["packages"][""]["dependencies"]["@openai/codex"]
+    locked_pkg = lockfile["packages"]["node_modules/@openai/codex"]["version"]
+    assert declared == locked_root == locked_pkg == "0.177.1"
+
+    verifier_freeze = _rule(
+        config,
+        matchFileNames=[".github/actions/verifier-codex-cli/**"],
+        enabled=False,
+    )
+    patterns = verifier_freeze["matchFileNames"]
+    for rel_path in (
+        ".github/actions/verifier-codex-cli/package.json",
+        ".github/actions/verifier-codex-cli/package-lock.json",
+    ):
+        assert any(fnmatch(rel_path, pattern) for pattern in patterns)
+        assert any(fnmatch(rel_path, pattern) for pattern in config["ignorePaths"])
+
+    description = verifier_freeze.get("description", "")
+    assert f"@openai/codex {declared}" in description
+    assert "gpt-6.3-astra" in description
+    assert "tests/workflows/test_verifier_terminal_disposition.py" in description
 
 
 def test_workflows_has_no_private_pr_creation_override() -> None:
