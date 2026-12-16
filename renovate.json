@@ -29,6 +29,13 @@
       "enabled": false
     },
     {
+      "description": "Freeze the reusable verifier Codex CLI runtime: @openai/codex 0.177.1 is the CLI qualified for gpt-6.3-astra in tests/workflows/test_verifier_terminal_disposition.py (and pinned in .github/workflows/reusable-agents-verifier.yml) and must change only with that qualification.",
+      "matchFileNames": [
+        ".github/actions/verifier-codex-cli/**"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Keep Python on the reviewed 3.14 runtime until a coordinated shared-policy migration. Renovate's github-actions manager maps actions/setup-python's python-version input to packageName actions/python-versions (depName python).",
       "matchManagers": [
         "github-actions"
@@ -49,6 +56,7 @@
   ],
   "ignorePaths": [
     "config/verify_paired/**",
-    ".github/actions/trial-codex-cli/**"
+    ".github/actions/trial-codex-cli/**",
+    ".github/actions/verifier-codex-cli/**"
   ]
 }
