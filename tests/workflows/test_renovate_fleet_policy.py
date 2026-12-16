@@ -112,12 +112,24 @@ def test_workflows_dependency_updates_preserve_reviewed_runtime_and_packets() ->
     config = json.loads((REPO_ROOT / "renovate.json").read_text())
     assert "config/verify_paired/**" in config["ignorePaths"]
     assert ".github/actions/trial-codex-cli/**" in config["ignorePaths"]
+    assert ".github/actions/verifier-codex-cli/**" in config["ignorePaths"]
     trial_freeze = _rule(
         config,
         matchFileNames=[".github/actions/trial-codex-cli/**"],
         enabled=False,
     )
     assert set(trial_freeze) <= {"description", "matchFileNames", "enabled"}
+    verifier_freeze = _rule(
+        config,
+        matchFileNames=[".github/actions/verifier-codex-cli/**"],
+        enabled=False,
+    )
+    assert set(verifier_freeze) <= {"description", "matchFileNames", "enabled"}
+    verifier_idx = config["packageRules"].index(verifier_freeze)
+    for later_rule in config["packageRules"][verifier_idx + 1 :]:
+        matched_files = later_rule.get("matchFileNames", [])
+        if any(".github/actions/verifier-codex-cli" in str(pattern) for pattern in matched_files):
+            assert later_rule.get("enabled") is False
     runtime = _rule(
         config,
         matchManagers=["github-actions"],
