@@ -33,7 +33,7 @@ app = []
 dev = [
     "pre-commit==4.7.0",
     "black==26.12.0",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "isort==9.0.2",
     "docformatter==1.7.8",
     "mypy==2.4.1",
@@ -42,7 +42,7 @@ dev = [
     "anyio>=4.15.1",  # pytest 9.2 plugin startup with warnings treated as errors.
     "pytest-cov==7.1.0",
     "coverage==7.18.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "httpx==0.29.0",  # Native SDK MockTransport regression tests.
     "openai==2.54.0",  # Direct native SDK imports in inert Verify transport tests.
     "anthropic==0.125.0",
