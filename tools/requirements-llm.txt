@@ -7,10 +7,10 @@
 # - Use strict X.Y.Z pins for direct workflow dependencies.
 # - Do not pin `langchain-core` directly here; let the selected `langchain`
 #   release resolve a mutually compatible core version.
-langchain==1.5.2
+langchain==1.6.0
 langchain-community==0.4.2
-langchain-openai==1.8.7
-langchain-anthropic==1.9.0
+langchain-openai==1.8.9
+langchain-anthropic==1.9.1
 faiss-cpu==1.16.1
 pydantic==2.14.4
 requests==2.34.2
