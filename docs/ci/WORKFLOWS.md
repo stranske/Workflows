@@ -102,6 +102,12 @@ acceptance-criteria label job contribute to test quality. Check the individual
 GitHub scripts, PDF package, issue consistency, and ledger jobs for their
 separate results.
 
+The Workflows Gate and create-only consumer Gate template omit REST `_links`
+from resolved PR metadata. The deliberate-break step reads the body from that
+snapshot at runtime and passes it to the checker through standard input. The
+failure tracker skips runner `GATE_PR_JSON` environment lines when selecting a
+stack token.
+
 | Job ID | Display name | Purpose | Selection | Artifacts / outputs |
 | --- | --- | --- | --- | --- |
 | `resolve-pr` | resolve Gate PR context | Binds PR identity and head, then reads the current title, body, and labels. | Every run. A numbered dispatch must target the open, current, same-repository PR head. | `pull_request` JSON, or `null` for a dispatch without a PR. |
