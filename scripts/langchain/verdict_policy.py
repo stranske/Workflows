@@ -258,7 +258,22 @@ def evaluate_summary(
     return evaluate_verdict_policy(verdicts, policy=policy)
 
 
-_HEADLINE_VERDICT_RE = re.compile(r"Verdict:\s*\*?\*?(\w+)\*?\*?", re.IGNORECASE)
+_HEADLINE_VERDICT_RE = re.compile(
+    r"(?:\*\*)?Verdict:\s*(?:\*\*)?\s*([A-Za-z]+)",
+    re.IGNORECASE,
+)
+_CI_FAILURE_HARD_GATE_MARKER = "CI failure hard gate"
+
+
+def _headline_verdict(summary: str) -> tuple[str, str] | None:
+    match = _HEADLINE_VERDICT_RE.search(summary)
+    if not match:
+        return None
+    headline = match.group(1)
+    verdict_kind = _classify_verdict(headline)
+    if verdict_kind == "unknown":
+        return None
+    return headline, verdict_kind
 
 
 def evaluate_summary_for_followup(
@@ -268,19 +283,28 @@ def evaluate_summary_for_followup(
 ) -> VerdictPolicyResult:
     """Resolve follow-up policy from provider rows or a headline verifier verdict."""
     result = evaluate_summary(summary, policy=policy)
+    headline = _headline_verdict(summary)
+    if _CI_FAILURE_HARD_GATE_MARKER in summary:
+        if headline is not None and headline[1] in {"concerns", "fail"}:
+            return replace(
+                result,
+                verdict=headline[0],
+                verdict_kind=headline[1],
+            )
+        if result.verdict_kind == "pass":
+            return replace(
+                result,
+                verdict="CONCERNS",
+                verdict_kind="concerns",
+            )
     if result.verdict_kind != "unknown":
         return result
-    match = _HEADLINE_VERDICT_RE.search(summary)
-    if not match:
-        return result
-    headline = match.group(1)
-    verdict_kind = _classify_verdict(headline)
-    if verdict_kind == "unknown":
+    if headline is None:
         return result
     return replace(
         result,
-        verdict=headline,
-        verdict_kind=verdict_kind,
+        verdict=headline[0],
+        verdict_kind=headline[1],
     )
 
 

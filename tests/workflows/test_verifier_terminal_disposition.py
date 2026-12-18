@@ -256,6 +256,8 @@ def _nested_pytest_cmd(*extra: str) -> list[str]:
         "addopts=",
         "-p",
         "no:unraisableexception",
+        "-p",
+        "no:asyncio",
         *extra,
     ]
 
@@ -750,11 +752,24 @@ def _eval_github_if(condition: str, outputs: dict[str, str]) -> bool:
     "latest,terminal,verdict,followup_eligible",
     [
         ("Verdict: PASS", True, "PASS", False),
+        ("**Verdict:** PASS", True, "PASS", False),
         ("Evidence still collecting", False, "", False),
         ("Schema repair pending; see older run", False, "", False),
         ("Verdict: FAIL", True, "FAIL", True),
+        ("**Verdict:** FAIL", True, "FAIL", True),
         ("Verdict: CONCERNS", True, "CONCERNS", True),
+        ("**Verdict:** CONCERNS", True, "CONCERNS", True),
         ("Verdict: FAIL\n\n---\n\n## LLM Evaluation Report\nExample only", True, "FAIL", True),
+        (
+            "> **CI failure hard gate:** floored to CONCERNS.\n\n"
+            "| Provider | Model | Verdict | Confidence |\n"
+            "| --- | --- | --- | --- |\n"
+            "| openai | gpt-5.2 | PASS | 90% |\n"
+            "| anthropic | claude | PASS | 88% |",
+            True,
+            "PASS",
+            True,
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -883,6 +898,67 @@ def test_followup_paths_select_latest_report_before_gate_and_creation(
         assert not any(label.startswith("agents:auto-pilot") for label in labels)
 
 
+_CHAIN_DEPTH_GUARD = "steps.chain-check.outputs.exceeded != 'true'"
+_DEPTH_BLOCKED_HANDLERS = [
+    (".github/workflows/agents-verify-to-new-pr.yml", "create-new-pr"),
+    ("templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml", "create-new-pr"),
+]
+_DEPTH_REPLAY_NESTED_TARGET = (
+    "followup_paths_block_when_chain_depth_exceeded "
+    "and templates/consumer-repo and create-new-pr"
+)
+_GENERATE_DEPTH_GUARD = (
+    "      - name: Generate follow-up issue\n"
+    "        id: generate\n"
+    "        if: >-\n"
+    "          steps.check-merged.outputs.merged == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.terminal == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.followup_eligible == 'true' &&\n"
+    "          steps.chain-check.outputs.exceeded != 'true' &&\n"
+)
+_GENERATE_WITHOUT_DEPTH_GUARD = (
+    "      - name: Generate follow-up issue\n"
+    "        id: generate\n"
+    "        if: >-\n"
+    "          steps.check-merged.outputs.merged == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.terminal == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.followup_eligible == 'true' &&\n"
+)
+
+
+@pytest.mark.parametrize("workflow_path,job_id", _DEPTH_BLOCKED_HANDLERS)
+@_needs_node
+def test_followup_paths_block_when_chain_depth_exceeded(
+    workflow_path: str,
+    job_id: str,
+) -> None:
+    by_name = _workflow_job_steps(workflow_path, job_id)
+    gate_outputs = {
+        "check-merged.merged": "true",
+        "terminal-artifact.terminal": "true",
+        "terminal-artifact.followup_eligible": "true",
+        "terminal-artifact.verdict": "FAIL",
+        "chain-check.exceeded": "true",
+        "extract-verdict.needs_human": "false",
+        "generate.outcome": "success",
+    }
+    generate = by_name["Generate follow-up issue"]
+    assert _CHAIN_DEPTH_GUARD in generate["if"]
+    assert _eval_github_if(generate["if"], gate_outputs) is False
+    fallback = by_name.get("Fallback to simple extraction")
+    if fallback is not None:
+        gate_outputs["generate.outcome"] = "failure"
+        assert _CHAIN_DEPTH_GUARD in fallback["if"]
+        assert _eval_github_if(fallback["if"], gate_outputs) is False
+    create = by_name.get("Create follow-up issue") or by_name["Create issue"]
+    assert _CHAIN_DEPTH_GUARD in create["if"]
+    assert _eval_github_if(create["if"], gate_outputs) is False
+    comment_step = by_name.get("Comment on original PR")
+    if comment_step is not None:
+        assert _CHAIN_DEPTH_GUARD in comment_step["if"]
+        assert _eval_github_if(comment_step["if"], gate_outputs) is False
+
+
 @_needs_node
 def test_deliberate_break_followup_eligibility_guard_restored(tmp_path: Path) -> None:
     """Removing the eligibility guard must resurrect PASS follow-up creation."""
@@ -925,6 +1001,57 @@ def test_deliberate_break_followup_eligibility_guard_restored(tmp_path: Path) ->
             str(Path(__file__).resolve()),
             "-k",
             _PASS_REPLAY_NESTED_TARGET,
+            "--basetemp",
+            str(tmp_path / "restored"),
+        ),
+        cwd=ROOT,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert restored_run.returncode == 0, restored_run.stdout + restored_run.stderr
+
+
+@_needs_node
+def test_deliberate_break_followup_chain_depth_guard_restored(tmp_path: Path) -> None:
+    """Removing the depth guard must resurrect follow-up creation when depth is exceeded."""
+    managed = ROOT / "templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml"
+    original_text = managed.read_text(encoding="utf-8")
+    original_bytes = managed.read_bytes()
+    assert _GENERATE_DEPTH_GUARD in original_text
+    broken = original_text.replace(_GENERATE_DEPTH_GUARD, _GENERATE_WITHOUT_DEPTH_GUARD, 1)
+    assert broken != original_text
+
+    child_env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
+    with tempfile.TemporaryDirectory(prefix="verifier-followup-depth-break-") as tmp:
+        broken_path = Path(tmp) / "agents-verify-to-new-pr.yml"
+        broken_path.write_text(broken, encoding="utf-8")
+        broken_run = subprocess.run(
+            _nested_pytest_cmd(
+                str(Path(__file__).resolve()),
+                "-k",
+                _DEPTH_REPLAY_NESTED_TARGET,
+                "--basetemp",
+                str(tmp_path / "broken"),
+            ),
+            cwd=ROOT,
+            env={
+                **child_env,
+                "VERIFIER_FOLLOWUP_WORKFLOW_UNDER_TEST": str(broken_path),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert broken_run.returncode != 0, broken_run.stdout + broken_run.stderr
+
+    assert managed.read_bytes() == original_bytes
+    restored_run = subprocess.run(
+        _nested_pytest_cmd(
+            str(Path(__file__).resolve()),
+            "-k",
+            _DEPTH_REPLAY_NESTED_TARGET,
             "--basetemp",
             str(tmp_path / "restored"),
         ),
