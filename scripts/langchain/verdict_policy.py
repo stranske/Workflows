@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -257,9 +258,46 @@ def evaluate_summary(
     return evaluate_verdict_policy(verdicts, policy=policy)
 
 
+_HEADLINE_VERDICT_RE = re.compile(r"Verdict:\s*\*?\*?(\w+)\*?\*?", re.IGNORECASE)
+
+
+def evaluate_summary_for_followup(
+    summary: str,
+    *,
+    policy: str = "worst",
+) -> VerdictPolicyResult:
+    """Resolve follow-up policy from provider rows or a headline verifier verdict."""
+    result = evaluate_summary(summary, policy=policy)
+    if result.verdict_kind != "unknown":
+        return result
+    match = _HEADLINE_VERDICT_RE.search(summary)
+    if not match:
+        return result
+    headline = match.group(1)
+    verdict_kind = _classify_verdict(headline)
+    if verdict_kind == "unknown":
+        return result
+    return replace(
+        result,
+        verdict=headline,
+        verdict_kind=verdict_kind,
+    )
+
+
 def select_verdict(verdicts: Iterable[ProviderVerdict], policy: str = "worst") -> str:
     """Resolve a verdict using either worst-case or majority policy."""
     return evaluate_verdict_policy(verdicts, policy=policy).verdict
+
+
+def actionable_followup_eligible(result: VerdictPolicyResult) -> bool:
+    """Whether a settled verifier policy warrants automated follow-up creation.
+
+    Independent of terminal artifact completeness: callers combine this with
+    ``is_terminal_artifact`` and existing depth, escalation, and duplicate guards.
+    """
+    if result.needs_human:
+        return False
+    return result.verdict_kind in {"concerns", "fail"}
 
 
 def _read_summary(path: str) -> str:

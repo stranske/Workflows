@@ -23,6 +23,7 @@ class VerdictGithubOutputs(TypedDict):
     verdict: str
     needs_human: str
     needs_human_reason: str
+    followup_eligible: str
     policy: str
     verdict_kind: str
     selected_provider: str
@@ -38,6 +39,7 @@ def _build_github_outputs(result: verdict_policy.VerdictPolicyResult) -> Verdict
         "verdict": result.verdict,
         "needs_human": str(result.needs_human).lower(),
         "needs_human_reason": result.needs_human_reason,
+        "followup_eligible": str(verdict_policy.actionable_followup_eligible(result)).lower(),
         "policy": result.policy,
         "verdict_kind": result.verdict_kind,
         "selected_provider": result.selected_provider or "",

@@ -238,6 +238,10 @@ jobs:
           from pathlib import Path
           import os
 
+          from scripts.langchain.verdict_policy import (
+              actionable_followup_eligible,
+              evaluate_summary_for_followup,
+          )
           from scripts.langchain.verifier_config import (
               artifact_from_verification_text,
               is_terminal_artifact,
@@ -255,20 +259,28 @@ jobs:
           artifact = artifact_from_verification_text(raw)
           terminal = is_terminal_artifact(artifact)
           verdict = str(artifact.get("verdict") or "")
+          policy = evaluate_summary_for_followup(selected)
+          followup_eligible = actionable_followup_eligible(policy)
           reason = (
               "terminal verifier output"
               if terminal
               else "verifier output is partial or missing a terminal verdict"
           )
+          if terminal and not followup_eligible:
+              reason = (
+                  "terminal verifier pass or policy hold; no actionable follow-up"
+              )
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
               handle.write(f"terminal={str(terminal).lower()}\n")
               handle.write(f"verdict={verdict}\n")
               handle.write(f"reason={reason}\n")
+              handle.write(f"followup_eligible={str(followup_eligible).lower()}\n")
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
               handle.write("## Terminal verifier artifact gate\n\n")
               handle.write(f"- Terminal: `{str(terminal).lower()}`\n")
+              handle.write(f"- Follow-up eligible: `{str(followup_eligible).lower()}`\n")
               if verdict:
                   handle.write(f"- Verdict: `{verdict}`\n")
               handle.write(f"- Reason: {reason}\n")
@@ -278,7 +290,8 @@ jobs:
         id: generate
         if: >-
           steps.check-merged.outputs.merged == 'true' &&
-          steps.terminal-artifact.outputs.terminal == 'true'
+          steps.terminal-artifact.outputs.terminal == 'true' &&
+          steps.terminal-artifact.outputs.followup_eligible == 'true'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           CLAUDE_API_STRANSKE: ${{ secrets.CLAUDE_API_STRANSKE }}
@@ -312,7 +325,8 @@ jobs:
         if: >-
           steps.generate.outcome == 'failure' &&
           steps.check-merged.outputs.merged == 'true' &&
-          steps.terminal-artifact.outputs.terminal == 'true'
+          steps.terminal-artifact.outputs.terminal == 'true' &&
+          steps.terminal-artifact.outputs.followup_eligible == 'true'
         uses: actions/github-script@v9
         with:
           github-token: ${{ steps.select-token.outputs.token }}
@@ -397,7 +411,8 @@ jobs:
         id: create-issue
         if: >-
           steps.check-merged.outputs.merged == 'true' &&
-          steps.terminal-artifact.outputs.terminal == 'true'
+          steps.terminal-artifact.outputs.terminal == 'true' &&
+          steps.terminal-artifact.outputs.followup_eligible == 'true'
         uses: actions/github-script@v9
         env:
           ISSUE_TITLE: >-
@@ -451,7 +466,8 @@ jobs:
         id: comment-on-pr
         if: >-
           steps.check-merged.outputs.merged == 'true' &&
-          steps.terminal-artifact.outputs.terminal == 'true'
+          steps.terminal-artifact.outputs.terminal == 'true' &&
+          steps.terminal-artifact.outputs.followup_eligible == 'true'
         uses: actions/github-script@v9
         env:
           ISSUE_NUMBER: ${{ steps.create-issue.outputs.issue_number }}
