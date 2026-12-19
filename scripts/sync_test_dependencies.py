@@ -18,6 +18,13 @@ import tomllib
 from pathlib import Path
 from typing import Any, cast
 
+_OSERROR_UNICODE_DECODE_ERRORS = (OSError, UnicodeDecodeError)
+_OSERROR_UNICODE_ERRORS = (OSError, UnicodeError)
+_OSERROR_TOML_ERRORS = (OSError, tomllib.TOMLDecodeError)
+_SYNTAX_UNICODE_ERRORS = (SyntaxError, UnicodeDecodeError)
+_CONFIG_READ_ERRORS = (configparser.Error, OSError, UnicodeDecodeError)
+
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_PATH = REPO_ROOT / "src"
 LOCAL_MODULES_FILE = REPO_ROOT / ".project_modules.txt"
@@ -260,7 +267,7 @@ def _tests_dir_on_pytest_toml_pythonpath(config_file: Path) -> bool:
     try:
         with config_file.open("rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError):
+    except _OSERROR_TOML_ERRORS:
         return False
 
     if not isinstance(data, dict):
@@ -277,7 +284,7 @@ def _tests_dir_on_pyproject_pythonpath(config_file: Path) -> bool | None:
     try:
         with config_file.open("rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError):
+    except _OSERROR_TOML_ERRORS:
         return None
 
     if not isinstance(data, dict):
@@ -301,7 +308,7 @@ def _tests_dir_on_ini_pythonpath(config_file: Path, section_names: tuple[str, ..
     config = configparser.ConfigParser(interpolation=None)
     try:
         read_files = config.read(config_file, encoding="utf-8")
-    except (configparser.Error, OSError, UnicodeDecodeError):
+    except _CONFIG_READ_ERRORS:
         return False
     if not read_files:
         return False
@@ -357,7 +364,7 @@ def _read_local_modules() -> set[str]:
     modules: set[str] = set()
     try:
         content = LOCAL_MODULES_FILE.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+    except _OSERROR_UNICODE_DECODE_ERRORS as exc:
         print(
             f"Warning: could not read {LOCAL_MODULES_FILE}: {exc}",
             file=sys.stderr,
@@ -433,7 +440,7 @@ def extract_imports_from_file(file_path: Path) -> set[str]:
     try:
         with open(file_path, encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename=str(file_path))
-    except (SyntaxError, UnicodeDecodeError):
+    except _SYNTAX_UNICODE_ERRORS:
         return set()
 
     imports = set()
@@ -479,9 +486,11 @@ def _locked_nonpackage_dependencies() -> tuple[set[str], dict[str, list[str]]]:
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.version import InvalidVersion, Version
 
+    requirement_parse_errors = (InvalidRequirement, InvalidVersion, ValueError)
+
     try:
         lines = lock.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError) as exc:
+    except _OSERROR_UNICODE_ERRORS as exc:
         raise LockDeclarationError(f"{lock}: cannot read canonical lock") from exc
     declared: set[str] = set()
     pins: list[str] = []
@@ -502,7 +511,7 @@ def _locked_nonpackage_dependencies() -> tuple[set[str], dict[str, list[str]]]:
             ):
                 raise ValueError("expected one unconditional exact pin")
             Version(specs[0].version)
-        except (InvalidRequirement, InvalidVersion, ValueError) as exc:
+        except requirement_parse_errors as exc:
             raise LockDeclarationError(
                 f"{lock}:{number}: unsupported declaration; expected name==version "
                 "without includes, URLs, options, extras or markers"

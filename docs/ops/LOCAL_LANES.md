@@ -38,8 +38,12 @@ Three deterministic Python lanes run across the supported fleet, started by one 
   Cap: at most 8 opener-owned PRs not yet in the closer's hands. A cheap judge decides start / park / done
   (rewriting a body that fails AGENT_ISSUE_FORMAT); the router chooses the agent and the mode, local first
   while fewer than 3 local agents are busy, otherwise hosted keepalive via the `agent:*` label. In invite-mode
-  repos it opens the bootstrap PR itself. It watches each start (one retry with another agent, then park) and
-  offers a few issues a day to the experiment producer.
+  repos it opens the bootstrap PR itself. It watches each start. Only a start in which the agent ran counts toward
+  the two-agent park (owner rule 2026-12-04): a local start the provider refused or that died at launch (read from
+  the dispatcher's done marker and rate-limit incident ledger) and a hosted start with no PR after 2 h are restarted
+  at once with another agent, uncounted; an issue no agent can start is postponed and offered again every round,
+  never parked for that. An attempt that ran gets one retry with another agent, then a park that names what each
+  agent did. It offers a few issues a day to the experiment producer.
 - **Local loop** (`local_loop.py`) — drives a local start's PR (`agents:local-loop`) round by round on CI
   results, rotates the agent after two unproductive rounds, and hands the PR to hosted keepalive if it stalls.
 - **Closer** (`closer-core`) — drives agent PRs through merge → verify → close (and, since 2026-11-16, PRs a

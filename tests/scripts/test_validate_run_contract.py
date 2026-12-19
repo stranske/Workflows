@@ -13,7 +13,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 from scripts import validate_run_contract as vrc
+from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
@@ -1049,6 +1051,71 @@ def test_self_smoke_exercises_bundled_schemas_and_fixtures(capsys) -> None:
     assert "PASS fixture valid_run.json: expected conform" in output
 
 
+IDENTITY_MAP_SCHEMA = "docs/contracts/schemas/identity-map-v1.schema.json"
+
+
+def _minimal_identity_map_payload() -> dict:
+    return {
+        "schema_version": "identity-map/v1",
+        "entity_type": "manager",
+        "publisher": "stranske/Workflows",
+        "published_at": "2024-06-30T12:00:00Z",
+        "entries": [
+            {
+                "canonical_id": "manager:unresolved_test",
+                "aliases": ["Test Manager"],
+                "native_keys": {},
+                "confidence": 1.0,
+            }
+        ],
+    }
+
+
+def test_sync_manifest_ships_identity_map_schema_for_default_cli(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Consumer sync must bundle identity-map-v1.schema.json for --identity-map without --schema-dir."""
+    manifest = yaml.safe_load((ROOT / ".github" / "sync-manifest.yml").read_text(encoding="utf-8"))
+    validator_entries = [
+        entry
+        for entry in manifest.get("scripts") or []
+        if entry.get("source") == "scripts/validate_run_contract.py"
+    ]
+    assert len(validator_entries) == 1
+    requires = set(validator_entries[0].get("requires") or [])
+    assert IDENTITY_MAP_SCHEMA in requires
+
+    plan_targets = {
+        entry["target"]
+        for entry in compile_manifest(
+            ROOT / ".github" / "sync-manifest.yml", repo_root=ROOT
+        ).to_plan()["entries"]
+    }
+    assert IDENTITY_MAP_SCHEMA in plan_targets
+
+    repo_root = tmp_path / "consumer"
+    scripts_dir = repo_root / "scripts"
+    schema_dir = repo_root / "docs" / "contracts" / "schemas"
+    schema_dir.mkdir(parents=True)
+    scripts_dir.mkdir(parents=True)
+    (scripts_dir / "validate_run_contract.py").write_text(
+        (ROOT / "scripts" / "validate_run_contract.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    map_path = repo_root / "identity_map.json"
+    map_path.write_text(json.dumps(_minimal_identity_map_payload()), encoding="utf-8")
+    monkeypatch.setattr(vrc, "__file__", str(scripts_dir / "validate_run_contract.py"))
+
+    with pytest.raises(FileNotFoundError, match="identity-map-v1.schema.json"):
+        vrc.main(["--identity-map", str(map_path)])
+
+    (schema_dir / "identity-map-v1.schema.json").write_text(
+        (ROOT / IDENTITY_MAP_SCHEMA).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    assert vrc.main(["--identity-map", str(map_path)]) == 0
+
+
 def test_main_rejects_ambiguous_or_missing_envelope_arguments() -> None:
     with pytest.raises(SystemExit, match="2"):
         vrc.main(["--evidence-objects", "one.json", "--tracked-variables", "two.json"])
@@ -1530,3 +1597,47 @@ def test_self_smoke_runs_only_present_invalid_fixtures(tmp_path: Path, capsys, m
     # The self-smoke succeeds only when validation rejects this invalid fixture.
     assert rc == 0
     assert "PASS fixture missing_cost.json: expected reject, got reject" in out
+
+
+@pytest.mark.parametrize(
+    ("published_at", "canonical_id", "registry_ids", "valid"),
+    [
+        ("not-a-timestamp", "manager:crd_123", {"crd": "123"}, False),
+        ("2026-12-12T00:00:00Z", "manager:crd_999", {"crd": "123"}, False),
+        ("2026-12-12T00:00:00Z", "manager:crd_123", {"crd": "123"}, True),
+        (
+            "2026-12-12T00:00:00Z",
+            "manager:cik_0000000123",
+            {"cik": "0000000123", "crd": "456"},
+            True,
+        ),
+        ("2026-12-12T00:00:00Z", "manager:unknown", {}, False),
+        ("2026-12-12T00:00:00Z", "manager:unresolved_example", {}, True),
+    ],
+)
+def test_identity_map_checks_timestamp_and_manager_id(
+    tmp_path: Path, published_at: str, canonical_id: str, registry_ids: dict, valid: bool
+) -> None:
+    path = tmp_path / "identity.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": "identity-map/v1",
+                "entity_type": "manager",
+                "publisher": "stranske/Ready",
+                "published_at": published_at,
+                "entries": [
+                    {
+                        "canonical_id": canonical_id,
+                        "aliases": ["Example"],
+                        "native_keys": {},
+                        "confidence": 1,
+                        "registry_ids": registry_ids,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = vrc.validate_identity_maps(paths=[path], schema_dir=SCHEMA_DIR)
+    assert (len(report.violations) == 0) is valid

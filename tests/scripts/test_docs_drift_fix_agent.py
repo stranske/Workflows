@@ -592,7 +592,10 @@ def test_cli_drift_fixture_exit_one_and_writes_outputs(tmp_path: Path, capsys) -
     assert (out_dir / "docs-drift-01-pr-plan.md").is_file()
 
 
-def test_cli_apply_creates_one_issue_per_batch(tmp_path: Path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("priority", [None, "priority:normal"])
+def test_cli_apply_creates_one_issue_per_batch(
+    tmp_path: Path, monkeypatch, capsys, priority: str | None
+) -> None:
     root = _repo(
         tmp_path / "repo",
         workflows=("a.yml", "b.yml"),
@@ -626,6 +629,7 @@ def test_cli_apply_creates_one_issue_per_batch(tmp_path: Path, monkeypatch, caps
             "--max-per-batch",
             "1",
             "--apply",
+            *(["--priority-label", priority] if priority else []),
         ]
     )
 
@@ -634,6 +638,10 @@ def test_cli_apply_creates_one_issue_per_batch(tmp_path: Path, monkeypatch, caps
     issue_calls = [call for call in calls if call[:3] == ["gh", "issue", "create"]]
     assert len(issue_calls) == 2
     assert all("<!-- docs-drift-finding:" in call[call.index("--body") + 1] for call in issue_calls)
+    expected_labels = ["documentation", *([priority] if priority else [])]
+    for call in issue_calls:
+        labels = [call[i + 1] for i, arg in enumerate(call) if arg == "--label"]
+        assert labels == expected_labels, labels
 
 
 def test_finding_marker_is_stable_across_mutable_batch_text() -> None:
@@ -718,10 +726,12 @@ def test_apply_issues_excludes_findings_already_covered_by_open_issue(monkeypatc
 
     monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
 
-    result = fix_agent.apply_issues(plan)
+    result = fix_agent.apply_issues(plan, priority_label="priority:normal")
 
     assert result[0]["disposition"] == "created"
     create_call = next(call for call in calls if call[:3] == ["gh", "issue", "create"])
+    labels = [create_call[i + 1] for i, arg in enumerate(create_call) if arg == "--label"]
+    assert labels == ["documentation", "priority:normal"], labels
     body = create_call[create_call.index("--body") + 1]
     assert "scripts/new.py" in body
     assert uncovered_marker in body
@@ -1415,3 +1425,181 @@ def test_main_validation_and_json_output(tmp_path: Path, monkeypatch, capsys) ->
         == 0
     )
     assert '"finding_count": 0' in capsys.readouterr().out
+
+
+def _git(root: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            "HOME": str(root),
+            "PATH": __import__("os").environ["PATH"],
+        },
+    )
+
+
+def _history_repo(root: Path) -> Path:
+    """A repo whose guide cites one removed file and one file that never existed."""
+    _write(root / "scripts/gone.py", "x = 1\n")
+    _write(root / "scripts/kept.py", "x = 1\n")
+    _write(
+        root / "docs/guides/GUIDE.md",
+        "Run `scripts/gone.py`, then `scripts/never.py`, then `scripts/kept.py`.\n",
+    )
+    _write(root / "docs/archive/OLD.md", "Historic: `scripts/ancient.py`.\n")
+    _write(root / "docs/evidence/issue-1/README.md", "Snapshot: `scripts/ancient.py`.\n")
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "init")
+    (root / "scripts/gone.py").unlink()
+    _git(root, "commit", "-q", "-am", "remove gone.py")
+    return root
+
+
+def test_all_docs_scans_docs_tree_and_skips_archives(tmp_path: Path) -> None:
+    root = _history_repo(tmp_path)
+    docs = fix_agent.all_markdown_docs(root, repo="stranske/example")
+    assert "docs/guides/GUIDE.md" in docs
+    assert not [doc for doc in docs if "archive" in doc or "evidence" in doc]
+
+
+def test_apply_issues_all_docs_scopes_verification_to_uncovered_batch_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _history_repo(tmp_path)
+    unrelated_doc = "docs/other/UNRELATED.md"
+    _write(root / unrelated_doc, "A living document with no drift.\n")
+    plan = fix_agent.build_plan(
+        repo_root=root, repo="stranske/example", all_docs=True, require_history=True
+    )
+    assert unrelated_doc in plan["docs"]
+    [batch] = plan["batches"]
+    assert unrelated_doc not in batch["issue_body"]
+    calls: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+        def __init__(self, stdout: str) -> None:
+            self.stdout = stdout
+
+    def fake_run(args, **kwargs):  # noqa: ANN001
+        call = list(args)
+        calls.append(call)
+        if call[:3] == ["gh", "issue", "list"]:
+            return Result("[]")
+        return Result("https://github.com/stranske/example/issues/1\n")
+
+    monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
+
+    fix_agent.apply_issues(plan)
+
+    create_call = next(call for call in calls if call[:3] == ["gh", "issue", "create"])
+    body = create_call[create_call.index("--body") + 1]
+    assert "--docs docs/guides/GUIDE.md" in body
+    assert unrelated_doc not in body
+
+
+def test_require_history_keeps_removed_targets_and_drops_never_existing(tmp_path: Path) -> None:
+    root = _history_repo(tmp_path)
+    plan = fix_agent.build_plan(
+        repo_root=root, repo="stranske/example", all_docs=True, require_history=True
+    )
+    targets = sorted(finding["target"] for finding in plan["findings"])
+    assert targets == ["scripts/gone.py"], targets
+    assert plan["history_filtered_count"] == 1
+    assert [row["target"] for row in plan["history_filtered"]] == ["scripts/never.py"]
+    assert plan["scope"] == "all-docs"
+    # Per-batch commands name only the batch's own docs, not every scanned doc.
+    [batch] = plan["batches"]
+    assert "--docs docs/guides/GUIDE.md" in batch["issue_body"]
+    assert "docs/archive" not in batch["issue_body"]
+
+
+def test_without_require_history_every_dangling_reference_is_kept(tmp_path: Path) -> None:
+    root = _history_repo(tmp_path)
+    plan = fix_agent.build_plan(repo_root=root, repo="stranske/example", all_docs=True)
+    targets = sorted(finding["target"] for finding in plan["findings"])
+    assert targets == ["scripts/gone.py", "scripts/never.py"], targets
+    assert plan["history_filtered_count"] == 0
+
+
+def test_require_history_refuses_a_shallow_clone(tmp_path: Path) -> None:
+    origin = _history_repo(tmp_path / "origin")
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{origin}", str(shallow))
+    with pytest.raises(RuntimeError, match="shallow clone"):
+        fix_agent.build_plan(
+            repo_root=shallow, repo="stranske/example", all_docs=True, require_history=True
+        )
+    # The CLI turns that into exit 2, which the workflow treats as a failed run, never as zero.
+    assert (
+        fix_agent.main(
+            [
+                "--repo-root",
+                str(shallow),
+                "--repo",
+                "stranske/example",
+                "--all-docs",
+                "--require-history",
+            ]
+        )
+        == 2
+    )
+
+
+def test_main_all_docs_apply_preserves_batch_scoped_issue_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _history_repo(tmp_path)
+    unrelated_doc = "docs/other/UNRELATED.md"
+    _write(root / unrelated_doc, "A living document with no drift.\n")
+    calls: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+        def __init__(self, stdout: str) -> None:
+            self.stdout = stdout
+
+    real_run = fix_agent.subprocess.run
+
+    def fake_run(args, **kwargs):  # noqa: ANN001
+        call = list(args)
+        if call[:1] != ["gh"]:
+            return real_run(args, **kwargs)
+        calls.append(call)
+        if call[:3] == ["gh", "issue", "list"]:
+            return Result("[]")
+        return Result("https://github.com/stranske/example/issues/1\n")
+
+    monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
+
+    assert (
+        fix_agent.main(
+            [
+                "--repo-root",
+                str(root),
+                "--repo",
+                "stranske/example",
+                "--all-docs",
+                "--require-history",
+                "--apply",
+            ]
+        )
+        == 0
+    )
+    create_call = next(call for call in calls if call[:3] == ["gh", "issue", "create"])
+    body = create_call[create_call.index("--body") + 1]
+    assert "--docs docs/guides/GUIDE.md" in body
+    assert unrelated_doc not in body

@@ -18,6 +18,10 @@ from typing import Any
 
 import yaml
 
+_OSERROR_RUNTIME_ERRORS = (OSError, RuntimeError)
+_OSERROR_VALUE_ERRORS = (OSError, ValueError)
+
+
 MODE_ENV = "WORKFLOWS_ANALYSIS_CLI"
 REGISTRY = Path(__file__).resolve().parents[1] / ".github/agents/registry.yml"
 
@@ -59,12 +63,12 @@ def _has_subscription_auth(agent: str) -> bool:
                 Path(config_dir).expanduser().resolve() if config_dir else Path.home() / ".claude"
             )
             return (home / ".credentials.json").is_file()
-        except (OSError, RuntimeError):
+        except _OSERROR_RUNTIME_ERRORS:
             return False
     home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
     try:
         auth = json.loads((home / "auth.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except _OSERROR_VALUE_ERRORS:
         return False
     return auth.get("auth_mode") == "chatgpt" and bool(
         (auth.get("tokens") or {}).get("access_token")

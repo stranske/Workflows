@@ -449,6 +449,332 @@ def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, cap
         assert mod.main(["--fact-set", str(bad_step_path)]) == 1
         assert capsys.readouterr().err
 
+    missing_value = _valid_payload()
+    missing_value["facts"] = [
+        {
+            **_make_fact(
+                variable_id="var:missing",
+                step=0,
+                value=None,
+                as_reported_value=1.75,
+                step_label="Commitment Period",
+            ),
+            "status": "not_disclosed",
+            "as_reported_value": None,
+        }
+    ]
+    del missing_value["facts"][0]["step"]
+    del missing_value["facts"][0]["step_label"]
+    missing_value_path = _write("missing_value.json", missing_value)
+    assert mod.main(["--fact-set", str(missing_value_path)]) == 0
+    capsys.readouterr()
+
+    null_bad_unit = _valid_payload()
+    null_bad_unit["facts"] = [
+        {
+            **_make_fact(
+                variable_id="var:missing-bad-unit",
+                step=0,
+                value=None,
+                as_reported_value=None,
+                step_label="Commitment Period",
+            ),
+            "status": "not_disclosed",
+            "unit": "percent_per_year",
+        }
+    ]
+    del null_bad_unit["facts"][0]["step"]
+    del null_bad_unit["facts"][0]["step_label"]
+    null_bad_unit_path = _write("null_bad_unit.json", null_bad_unit)
+    assert mod.main(["--fact-set", str(null_bad_unit_path)]) == 1
+    assert "canonical_unit" in capsys.readouterr().err
+
+    numeric_null_reported = _valid_payload()
+    numeric_null_reported["facts"][0]["as_reported_value"] = None
+    numeric_null_reported_path = _write("numeric_null_reported.json", numeric_null_reported)
+    assert mod.main(["--fact-set", str(numeric_null_reported_path)]) == 0
+    capsys.readouterr()
+
+    null_omitted_reported = _valid_payload()
+    null_omitted_reported["facts"] = [
+        {
+            **_make_fact(
+                variable_id="var:missing-omitted",
+                step=0,
+                value=None,
+                as_reported_value=None,
+                step_label="Commitment Period",
+            ),
+            "status": "unknown",
+        }
+    ]
+    del null_omitted_reported["facts"][0]["step"]
+    del null_omitted_reported["facts"][0]["step_label"]
+    del null_omitted_reported["facts"][0]["as_reported_value"]
+    null_omitted_reported_path = _write("null_omitted_reported.json", null_omitted_reported)
+    assert mod.main(["--fact-set", str(null_omitted_reported_path)]) == 0
+    capsys.readouterr()
+
+    null_without_status = _valid_payload()
+    null_without_status["facts"][0]["value"] = None
+    null_without_status_path = _write("null_without_status.json", null_without_status)
+    assert mod.main(["--fact-set", str(null_without_status_path)]) == 1
+    assert "status" in capsys.readouterr().err
+
+    null_with_reported = _valid_payload()
+    null_with_reported["facts"][0]["value"] = None
+    null_with_reported["facts"][0]["status"] = "unknown"
+    null_with_reported_path = _write("null_with_reported.json", null_with_reported)
+    assert mod.main(["--fact-set", str(null_with_reported_path)]) == 1
+    assert "as_reported_value" in capsys.readouterr().err
+
+
+def _period_return_fact_set_helpers(tmp_path: Path):
+    """Shared builders for perf.period_return --fact-set tests."""
+    mod = _import_validator()
+    dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
+    doc_hash = "b" * 64
+    document_id = f"document:{doc_hash}"
+
+    def _make_return_fact(*, variable_id: str, period_end: str, row: int) -> dict:
+        return {
+            "schema_version": "tracked-variable/v1",
+            "variable_id": variable_id,
+            "ontology_key": "perf.period_return",
+            "entity_ref": "fund:summit_arc_special_situations",
+            "document_id": document_id,
+            "period_end": period_end,
+            "frequency": "M",
+            "return_basis": "net",
+            "currency": "USD",
+            "value": 0.0123,
+            "unit": "ratio_per_period",
+            "as_reported_value": 1.23,
+            "as_reported_unit": "percent_per_period",
+            "text_basis": "native",
+            "provenance": {
+                "document": {"source_id": doc_hash, "locator": {"sheet": "returns", "row": row}},
+                "mirror": {},
+            },
+            "evidence": {
+                "schema_version": "evidence-object/v1",
+                "evidence_id": f"ev:{variable_id}",
+                "fact_ref": variable_id,
+                "source_id": doc_hash,
+                "method": "parser",
+                "excerpt": "1.23%",
+                "locator": {"sheet": "returns", "row": row},
+            },
+        }
+
+    def _valid_returns_payload() -> dict:
+        return {
+            "schema_version": "fact-set/v1",
+            "producer": "stranske/Inv-Man-Intake",
+            "dictionary_version": "1",
+            "facts": [
+                _make_return_fact(variable_id="var:ret-jan", period_end="2024-01-31", row=2),
+                _make_return_fact(variable_id="var:ret-feb", period_end="2024-02-29", row=3),
+            ],
+        }
+
+    def _write(name: str, payload: object) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def _report_for(path: Path):
+        return mod.validate_fact_sets(
+            paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+        )
+
+    return mod, dictionary_path, _make_return_fact, _valid_returns_payload, _write, _report_for
+
+
+def test_fact_set_accepts_monthly_return_facts(tmp_path: Path, capsys) -> None:
+    mod, dictionary_path, _, _valid_returns_payload, _write, _report_for = (
+        _period_return_fact_set_helpers(tmp_path)
+    )
+    valid_path = _write("monthly_returns.json", _valid_returns_payload())
+    report = _report_for(valid_path)
+    assert report.conformant, [v.message for v in report.violations]
+    assert (
+        mod.main(
+            [
+                "--fact-set",
+                str(valid_path),
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--dictionary",
+                str(dictionary_path),
+            ]
+        )
+        == 0
+    )
+    assert "fact-set/v1: 1 file(s) conform to schema" in capsys.readouterr().out
+
+
+def test_fact_set_rejects_bad_period_return_facts(tmp_path: Path) -> None:
+    mod, dictionary_path, _make_return_fact, _valid_returns_payload, _write, _report_for = (
+        _period_return_fact_set_helpers(tmp_path)
+    )
+
+    def _semantic_violations(report):
+        return [
+            v for v in report.violations if not v.message.startswith("fact-set schema validation")
+        ]
+
+    def _assert_one_failure(mutator) -> None:
+        payload = _valid_returns_payload()
+        mutator(payload)
+        path = _write("bad_return.json", payload)
+        report = _report_for(path)
+        assert not report.conformant
+        semantic = _semantic_violations(report)
+        assert len(semantic) == 1, [v.message for v in report.violations]
+
+    _assert_one_failure(lambda p: p["facts"][0].pop("period_end", None))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("period_end", "2024-02-30"))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("frequency", "X"))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("return_basis", "total"))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("return_basis", []))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("currency", "usd"))
+    _assert_one_failure(lambda p: p["facts"][0].__setitem__("unit", "percent_per_period"))
+    _assert_one_failure(
+        lambda p: p["facts"].append(
+            {**_make_return_fact(variable_id="var:ret-dup", period_end="2024-01-31", row=4)}
+        )
+    )
+    _assert_one_failure(lambda p: p["facts"][0]["evidence"]["locator"].pop("row"))
+
+    missing_row_payload = _valid_returns_payload()
+    missing_row_payload["facts"][0]["evidence"]["locator"] = {"sheet": "returns"}
+    missing_row_path = _write("missing_row.json", missing_row_payload)
+    missing_row_report = _report_for(missing_row_path)
+    assert not missing_row_report.conformant
+    assert len(_semantic_violations(missing_row_report)) == 1
+    assert mod.main(["--fact-set", str(missing_row_path)]) == 1
+
+
+def test_fee_facts_still_require_as_of_and_page(tmp_path: Path, capsys) -> None:
+    mod = _import_validator()
+    dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
+    doc_hash = "c" * 64
+    document_id = f"document:{doc_hash}"
+
+    fee_fact = {
+        "schema_version": "tracked-variable/v1",
+        "variable_id": "var:fee",
+        "ontology_key": "fees.management_fee_rate",
+        "entity_ref": "fund:summit_arc_special_situations",
+        "document_id": document_id,
+        "as_of": "2024-06-30",
+        "value": 0.0175,
+        "unit": "ratio_per_year",
+        "as_reported_value": 1.75,
+        "as_reported_unit": "percent_per_year",
+        "text_basis": "native",
+        "provenance": {
+            "document": {"source_id": doc_hash, "locator": {"page": 0}},
+            "mirror": {},
+        },
+        "evidence": {
+            "schema_version": "evidence-object/v1",
+            "evidence_id": "ev:fee",
+            "fact_ref": "var:fee",
+            "source_id": doc_hash,
+            "method": "parser",
+            "excerpt": "1.75%",
+            "locator": {"page": 0},
+        },
+    }
+    valid_path = tmp_path / "fee_valid.json"
+    valid_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "fact-set/v1",
+                "producer": "stranske/Doc-Lineage",
+                "dictionary_version": "1",
+                "facts": [fee_fact],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        mod.main(
+            [
+                "--fact-set",
+                str(valid_path),
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--dictionary",
+                str(dictionary_path),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    missing_as_of = json.loads(valid_path.read_text())
+    del missing_as_of["facts"][0]["as_of"]
+    missing_path = tmp_path / "fee_missing_as_of.json"
+    missing_path.write_text(json.dumps(missing_as_of), encoding="utf-8")
+    assert mod.main(["--fact-set", str(missing_path)]) == 1
+    err = capsys.readouterr().err
+    assert "as_of must be a valid ISO calendar date (YYYY-MM-DD)" in err
+
+    sheet_locator = json.loads(valid_path.read_text())
+    sheet_locator["facts"][0]["evidence"]["locator"] = {"sheet": "returns", "row": 1}
+    sheet_path = tmp_path / "fee_sheet_locator.json"
+    sheet_path.write_text(json.dumps(sheet_locator), encoding="utf-8")
+    assert mod.main(["--fact-set", str(sheet_path)]) == 1
+    sheet_err = capsys.readouterr().err
+    assert "fact-set evidence requires a zero-based locator.page" in sheet_err
+
+
+_PERIOD_VALUE_KIND_LINE = '            is_period_value = term_kind == "period_value"\n'
+
+
+def test_deliberate_break_period_value_branch_required(tmp_path: Path) -> None:
+    """Acceptance: period_value facts must not fall back to the as_of-only rule."""
+    source = VALIDATOR.read_text(encoding="utf-8")
+    assert _PERIOD_VALUE_KIND_LINE in source
+    broken_path = tmp_path / "validate_run_contract_broken.py"
+    broken_path.write_text(
+        source.replace(_PERIOD_VALUE_KIND_LINE, "            is_period_value = False\n"),
+        encoding="utf-8",
+    )
+    module_name = "validate_run_contract_broken"
+    spec = importlib.util.spec_from_file_location(module_name, broken_path)
+    assert spec is not None and spec.loader is not None
+    broken = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = broken
+    spec.loader.exec_module(broken)
+
+    _, dictionary_path, _, valid_returns_payload, _write, _ = _period_return_fact_set_helpers(
+        tmp_path
+    )
+    path = _write("broken_monthly_returns.json", valid_returns_payload())
+    report = broken.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert not report.conformant
+    messages = [v.message for v in report.violations]
+    assert messages.count("as_of must be a valid ISO calendar date (YYYY-MM-DD)") == 2
+    assert (
+        broken.main(
+            [
+                "--fact-set",
+                str(path),
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--dictionary",
+                str(dictionary_path),
+            ]
+        )
+        == 1
+    )
+
 
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in --schema-dir."""
@@ -1533,6 +1859,117 @@ def test_document_identity_cross_checks_reject_conflicting_or_noncanonical_value
         "evidence:/document_ref/doc_key",
     ]
     assert not report.conformant
+
+
+def test_identity_map_validator_enforces_contract(tmp_path: Path, capsys) -> None:
+    mod = _import_validator()
+
+    def _entry(
+        canonical_id: str,
+        *,
+        aliases: list[str] | None = None,
+        resolved: bool | None = None,
+        registry_ids: dict | None = None,
+    ) -> dict:
+        row: dict = {
+            "canonical_id": canonical_id,
+            "aliases": aliases or ["alias"],
+            "native_keys": {},
+            "confidence": 1.0,
+        }
+        if resolved is not None:
+            row["resolved"] = resolved
+        if registry_ids is not None:
+            row["registry_ids"] = registry_ids
+        return row
+
+    def _valid_payload() -> dict:
+        return {
+            "schema_version": "identity-map/v1",
+            "entity_type": "manager",
+            "publisher": "stranske/Manager-Database",
+            "published_at": "2024-06-30T12:00:00Z",
+            "entries": [
+                _entry(
+                    "manager:cik_0001067983",
+                    registry_ids={"cik": "0001067983"},
+                ),
+                _entry(
+                    "manager:crd_105958",
+                    registry_ids={"crd": "105958"},
+                ),
+                _entry(
+                    "manager:unresolved_summit_arc_advisors",
+                    resolved=False,
+                ),
+            ],
+        }
+
+    def _write(name: str, payload: object) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    valid_path = _write("valid_identity_map.json", _valid_payload())
+    report = mod.validate_identity_maps(paths=[valid_path], schema_dir=SCHEMA_DIR)
+    assert report.conformant, [v.message for v in report.violations]
+    assert mod.main(["--identity-map", str(valid_path), "--schema-dir", str(SCHEMA_DIR)]) == 0
+
+    wrong_type = _valid_payload()
+    wrong_type["entries"][0]["canonical_id"] = "fund:summit_arc"
+    assert mod.main(["--identity-map", str(_write("wrong_type.json", wrong_type))]) == 1
+
+    duplicate = _valid_payload()
+    duplicate["entries"][1]["canonical_id"] = duplicate["entries"][0]["canonical_id"]
+    assert mod.main(["--identity-map", str(_write("duplicate.json", duplicate))]) == 1
+
+    resolved_on_cik = _valid_payload()
+    resolved_on_cik["entries"][0]["resolved"] = False
+    assert mod.main(["--identity-map", str(_write("resolved_cik.json", resolved_on_cik))]) == 1
+
+    bad_cik = _valid_payload()
+    bad_cik["entries"][0]["registry_ids"] = {"cik": "0009999999"}
+    assert mod.main(["--identity-map", str(_write("bad_cik.json", bad_cik))]) == 1
+
+    empty_aliases = _valid_payload()
+    empty_aliases["entries"][0]["aliases"] = []
+    assert mod.main(["--identity-map", str(_write("empty_aliases.json", empty_aliases))]) == 1
+
+    bad_confidence = _valid_payload()
+    bad_confidence["entries"][0]["confidence"] = 1.5
+    assert mod.main(["--identity-map", str(_write("bad_confidence.json", bad_confidence))]) == 1
+
+    bare_array_path = _write("bare_array.json", [])
+    bare_report = mod.validate_identity_maps(paths=[bare_array_path], schema_dir=SCHEMA_DIR)
+    assert not bare_report.conformant
+    assert any("identity-map/v1" in v.message for v in bare_report.violations)
+    assert mod.main(["--identity-map", str(bare_array_path)]) == 1
+    assert "identity-map/v1" in capsys.readouterr().err
+
+    space_id = _valid_payload()
+    space_id["entries"][0]["canonical_id"] = "manager:summit arc"
+    assert mod.main(["--identity-map", str(_write("space_id.json", space_id))]) == 1
+
+
+def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> None:
+    mod = _import_validator()
+    payload = {
+        "schema_version": "identity-map/v1",
+        "entity_type": "manager",
+        "publisher": "stranske/Pension-Data",
+        "published_at": "2024-06-30T12:00:00Z",
+        "entries": [
+            {
+                "canonical_id": "manager:unresolved_summit_arc_advisors",
+                "aliases": ["Summit Arc Advisors LLC"],
+                "native_keys": {"name": "Summit Arc Advisors LLC"},
+                "confidence": 0.9,
+            }
+        ],
+    }
+    path = tmp_path / "pension_style_map.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert mod.main(["--identity-map", str(path), "--schema-dir", str(SCHEMA_DIR)]) == 0
 
 
 def test_standalone_validators_and_evidence_paths_fail_closed_on_unreadable_inputs(

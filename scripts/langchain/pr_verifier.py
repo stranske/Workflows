@@ -20,6 +20,7 @@ import math
 import os
 import re
 import sys
+import urllib.error
 from time import monotonic
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -64,6 +65,16 @@ from tools.verifier_capture_obligation_manifest import parse_context_source_cove
 from tools.verifier_semantic_acceptance import canonical_digest
 from tools.verifier_semantic_execution import MAX_NATIVE_SECONDS, execute_semantic_matrix
 from tools.verifier_semantic_rules import prepare_residual_all_input, prepare_reviewed_execution
+
+_KEY_INDEX_TYPE_ERRORS = (KeyError, IndexError, TypeError)
+_OSERROR_VALUE_TYPE_ERRORS = (OSError, ValueError, TypeError)
+_OSERROR_VALUE_ERRORS = (OSError, ValueError)
+_TYPE_VALUE_ERRORS = (TypeError, ValueError)
+_UNICODE_JSON_VALUE_ERRORS = (UnicodeDecodeError, json.JSONDecodeError, ValueError)
+_VALUE_ATTRIBUTE_TYPE_ERRORS = (ValueError, AttributeError, TypeError)
+_VALUE_TYPE_ERRORS = (ValueError, TypeError)
+_URLLTIMEOSERVALU_ERRORS = (urllib.error.URLError, TimeoutError, OSError, ValueError)
+
 
 # The shared client builder returns the ClientInfo ``provider_label`` for the
 # verifier (the historical ``_get_llm_client`` returned that field). Bound under
@@ -491,7 +502,7 @@ def _get_chain_depth() -> int:
     raw = os.environ.get("CHAIN_DEPTH", "0")
     try:
         return max(0, int(raw))
-    except (ValueError, TypeError):
+    except _VALUE_TYPE_ERRORS:
         return 0
 
 
@@ -637,7 +648,7 @@ def _budget_from_env(name: str, default: int) -> int:
     raw = os.environ.get(name, "")
     try:
         value = int(raw)
-    except (TypeError, ValueError):
+    except _TYPE_VALUE_ERRORS:
         return default
     return value if value > 0 else default
 
@@ -902,7 +913,7 @@ def _summary_destination_paths(summary: str) -> list[str]:
         if encoded_path:
             try:
                 destination = json.loads(encoded_path.group(1))
-            except (ValueError, TypeError) as error:
+            except _VALUE_TYPE_ERRORS as error:
                 raise ValueError("Malformed encoded summary destination") from error
             if isinstance(destination, str) and destination:
                 paths.append(destination)
@@ -6249,7 +6260,7 @@ def _acceptance_discovery_coverage(
         if discovery.get("status") == "truncated":
             return "truncated"
         return "unavailable"
-    except (ValueError, AttributeError, TypeError):
+    except _VALUE_ATTRIBUTE_TYPE_ERRORS:
         return "unavailable"
 
 
@@ -6431,7 +6442,7 @@ def build_prompt_inputs(
             )
             if lossless:
                 diff_budget += sum(map(len, asset_views.values()))
-        except (OSError, ValueError, TypeError) as exc:
+        except _OSERROR_VALUE_TYPE_ERRORS as exc:
             reasons.append(f"Gzip evidence capture invalid: {exc}")
         diff_block, code, files, included, total = _build_code_block(
             code_source, diff_budget, asset_views=asset_views
@@ -6677,7 +6688,7 @@ def _evaluate_chunked(
         asset_views = review_assets(
             parse_context_source_coverage(context) or {}, source.encode("utf-8"), context=context
         )
-    except (OSError, ValueError, TypeError):
+    except _OSERROR_VALUE_TYPE_ERRORS:
         asset_views = {}  # The shared prompt admission reports the precise integrity gap.
     binary_paths = {
         path
@@ -8195,7 +8206,7 @@ def _parse_llm_response(
     # never sent to a provider for a default repair generation.
     try:
         payload = _parse_semantic_evaluation_payload(content_text)
-    except (ValueError, TypeError) as exc:
+    except _VALUE_TYPE_ERRORS as exc:
         error = f"Failed to parse JSON response: {type(exc).__name__}"
         return EvaluationResult(
             verdict="CONCERNS",
@@ -8431,7 +8442,7 @@ def _semantic_capture(context: str, diff: str | None) -> dict[str, Any]:
             name: hashlib.sha256(value).hexdigest()
             for name, value in _semantic_raw_inputs(context, diff).items()
         }
-    except (OSError, ValueError) as exc:
+    except _OSERROR_VALUE_ERRORS as exc:
         gaps.append(f"artifact_raw_capture:{exc}")
     governing = hashlib.sha256(context.encode()).hexdigest()
     capture_id = canonical_digest({"head": head, "governing": governing, "raw_inputs": raw_inputs})
@@ -8709,7 +8720,7 @@ def _evaluate_pr_multiple_semantic(
         }
     try:
         envelope["signature"] = _semantic_envelope_signature(envelope)
-    except (OSError, ValueError) as exc:
+    except _OSERROR_VALUE_ERRORS as exc:
         # An unsigned JSON object cannot establish native acceptance in another
         # process. Preserve a real FAIL, but withhold unauthenticated PASS.
         if admission["verdict"] == "PASS":
@@ -8785,11 +8796,11 @@ class CapacityBackupClient:
         except urllib.error.HTTPError as exc:
             exc.close()  # it holds the response body; an unclosed one leaks a file handle
             raise RuntimeError(f"capacity backup HTTP {exc.code}") from None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        except _URLLTIMEOSERVALU_ERRORS as exc:
             raise RuntimeError(f"capacity backup unavailable: {type(exc).__name__}") from None
         try:
             return SimpleNamespace(content=str(data["choices"][0]["message"]["content"] or ""))
-        except (KeyError, IndexError, TypeError):
+        except _KEY_INDEX_TYPE_ERRORS:
             raise RuntimeError("capacity backup returned an unexpected body") from None
 
 
@@ -9155,7 +9166,7 @@ def expanded_comparison_verdict(
                 signature, _semantic_envelope_signature(unsigned)
             ):
                 return "CONCERNS"
-        except (OSError, ValueError):
+        except _OSERROR_VALUE_ERRORS:
             return "CONCERNS"
         admission = envelope.get("admission")
         if not isinstance(admission, dict) or admission.get("verdict") not in {
@@ -9569,7 +9580,7 @@ def main() -> None:
                 diff_path=Path(args.diff_file) if args.diff_file else None,
                 diff_text=diff,
             )
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        except _UNICODE_JSON_VALUE_ERRORS as exc:
             failure = _capture_validation_failure_result(exc)
             if args.compare:
                 report = format_comparison_report([failure])

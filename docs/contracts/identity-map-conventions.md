@@ -129,6 +129,32 @@ Advisors" vs "…LLC" fragment).
   ID resolves forward. Backplane consumers treat a forwarded ID as equal to its
   target.
 
+## identity-map/v1 file
+
+Producers that publish a full alias snapshot (for example Manager-Database or
+Pension-Data) write a JSON document validated against
+`docs/contracts/schemas/identity-map-v1.schema.json`. Required top-level fields:
+
+- `schema_version`: must be `identity-map/v1`.
+- `entity_type`: one of `manager`, `fund`, `pension`, `provider`, `person`,
+  `strategy` (all entries in the file share this type).
+- `publisher`: owning repo (`org/repo` pattern).
+- `published_at`: ISO 8601 date-time when the snapshot was emitted.
+- `entries`: non-empty array of maps, each with required `canonical_id`,
+  `aliases`, `native_keys`, and `confidence` (0–1). Optional `resolved`,
+  `supersedes_ids`, and `registry_ids` (`cik`, `crd`, `sec_file_number`, `lei`).
+
+**Manager canonical ID order** (when constructing or validating IDs):
+
+1. `manager:cik_<10-digit CIK>` when a CIK exists and matches `registry_ids.cik`.
+2. Else `manager:crd_<digits>` when a CRD exists.
+3. Else `manager:unresolved_<key>` for name-anchored rows (`resolved: false` when
+   the `resolved` field is present).
+
+Name-anchored keys (`<key>` above) are produced by
+`scripts/interop_identity.py` (`normalize_name`), not ad hoc string cleanup in
+each repo.
+
 ## What participants emit
 
 - In `run-contract/v1` `identity_refs`: the canonical IDs of entities the run

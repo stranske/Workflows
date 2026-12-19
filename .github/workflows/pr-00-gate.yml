@@ -434,7 +434,7 @@ jobs:
           else
             echo "python_tests=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: ${{ steps.script_tests.outputs.node_tests == 'true' }}
         with:
           node-version: '24'
@@ -734,6 +734,11 @@ jobs:
           python scripts/check_gate_diff_quality.py
           --base "refs/remotes/upstream/${GATE_BASE_REF}"
           --head HEAD
+      - name: Check Gate detect-job output baseline
+        run: >-
+          python scripts/gate_detect_output_diff.py
+          --candidate .github/workflows/pr-00-gate.yml
+          --baseline tests/fixtures/pr-00-gate-known-green-host-detect.yml
       - name: Check deliberate-break acceptance criterion
         id: deliberate_break
         run: >-
@@ -977,7 +982,7 @@ jobs:
 
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - name: Install GitHub API dependencies

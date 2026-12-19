@@ -28,12 +28,14 @@ def test_request_json_uses_http_only_client(monkeypatch):
 
 def test_github_models_is_retired():
     """GitHub Models was retired on 2026-10-31: no provider, no URL, no baseline."""
-    assert discovery.PROVIDERS == ("openai", "anthropic")
+    assert discovery.PROVIDERS == ("openai", "anthropic", "google")
     assert not any("github" in url for url in discovery.CATALOG_URLS)
     with pytest.raises(ValueError):
         discovery._request_json("https://models.github.ai/catalog/models", {})
     registry = json.loads(discovery.DEFAULT_REGISTRY_PATH.read_text(encoding="utf-8"))
-    assert set(registry["catalog_baselines"]) == set(discovery.PROVIDERS)
+    # google's baseline is recorded by its first Maint 77 read (first_observation).
+    assert set(discovery.REVIEW_PROVIDERS) <= set(registry["catalog_baselines"])
+    assert set(registry["catalog_baselines"]) <= set(discovery.PROVIDERS)
 
 
 def test_catalog_cli_reports_without_promoting(monkeypatch, tmp_path, capsys):
@@ -154,7 +156,11 @@ def test_recorded_baseline_reports_only_later_additions(monkeypatch):
     """Round-3 M2: nothing wrote catalog_baselines, so every week re-reported the same
     additions (8 models since 2026-09-30, commented on the tracker weekly)."""
     registry = _registry()
-    catalogs = {"openai": ["gpt-a", "gpt-b"], "anthropic": ["claude-a", "claude-b"]}
+    catalogs = {
+        "openai": ["gpt-a", "gpt-b"],
+        "anthropic": ["claude-a", "claude-b"],
+        "google": ["gemini-a"],
+    }
     monkeypatch.setattr(
         discovery,
         "fetch_provider",
@@ -170,9 +176,14 @@ def test_recorded_baseline_reports_only_later_additions(monkeypatch):
         "model_ids": ["gpt-a", "gpt-b"],
     }
 
+    # google had no baseline: its first read was recorded, not reported as additions.
+    assert first["providers"][2]["status"] == "first_observation"
+    assert first["providers"][2]["added_candidates"] == []
+    assert registry["catalog_baselines"]["google"]["model_ids"] == ["gemini-a"]
+
     second = discovery.build_report(registry, list(discovery.PROVIDERS))
     assert second["drift"] is False
-    assert [item["status"] for item in second["providers"]] == ["current", "current"]
+    assert [item["status"] for item in second["providers"]] == ["current"] * 3
 
     catalogs["openai"].append("gpt-c")
     third = discovery.build_report(registry, list(discovery.PROVIDERS))
@@ -208,7 +219,7 @@ def test_quiet_week_writes_nothing_until_the_review_is_due_soon():
 def test_record_baselines_cli_writes_the_registry(monkeypatch, tmp_path):
     path = tmp_path / "registry.json"
     path.write_text(json.dumps(_registry(), indent=2) + "\n", encoding="utf-8")
-    catalogs = {"openai": ["gpt-a", "gpt-new"], "anthropic": ["claude-a"]}
+    catalogs = {"openai": ["gpt-a", "gpt-new"], "anthropic": ["claude-a"], "google": ["gemini-a"]}
     monkeypatch.setattr(
         discovery,
         "fetch_provider",
@@ -251,3 +262,50 @@ def test_recorded_cutoff_precedes_the_fetch(monkeypatch, tmp_path):
     written = json.loads(path.read_text(encoding="utf-8"))
     for provider in discovery.PROVIDERS:
         assert written["catalog_baselines"][provider]["checked_at"] == "2026-11-30T05:20:00Z"
+
+
+def test_google_catalog_is_read_with_a_header_key_and_pages(monkeypatch):
+    pages = {
+        discovery.GOOGLE_CATALOG_URL: {
+            "models": [{"name": "models/gemini-4-argon"}],
+            "nextPageToken": "a b",
+        },
+        discovery.GOOGLE_CATALOG_URL
+        + "&pageToken=a%20b": {"models": [{"name": "models/gemini-4-carbon"}]},
+    }
+    calls = []
+
+    def fake(url, headers):
+        calls.append((url, headers))
+        return pages[url]
+
+    monkeypatch.delenv("VERIFIER_GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(discovery, "_request_json", fake)
+    models, error = discovery.fetch_provider("google")
+    assert error is None
+    assert [m.model_id for m in models] == ["gemini-4-argon", "gemini-4-carbon"]
+    assert all("test-key" not in url for url, _ in calls)
+    assert calls[0][1] == {"x-goog-api-key": "test-key"}
+
+
+def test_google_page_token_url_is_the_only_extra_url_allowed(monkeypatch):
+    with pytest.raises(ValueError):
+        discovery._request_json("https://generativelanguage.googleapis.com/v1beta/models", {})
+    monkeypatch.delenv("VERIFIER_GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert discovery.fetch_provider("google") == (
+        None,
+        "VERIFIER_GEMINI_API_KEY/GEMINI_API_KEY unavailable",
+    )
+
+
+def test_unread_gemini_catalog_does_not_hold_the_selection_review():
+    registry = _registry()
+    discovery.record_observation(
+        registry,
+        _observed(openai=["gpt-a"], anthropic=["claude-a"]),
+        list(discovery.PROVIDERS),
+        NOW,
+    )
+    assert registry["review_by"] == "2026-12-30"

@@ -39,6 +39,15 @@ def assert_bundled_backup_never_invoked(calls) -> None:
     assert invoked == [], "bundled backup must never be invoked"
 
 
+@pytest.fixture(autouse=True)
+def _isolate_cursor_backup_from_runner_env(monkeypatch, request):
+    """Keepalive CI runners expose CURSOR_API_KEY and cursor-agent; do not widen the pool."""
+    if "chain_keys" in request.fixturenames:
+        return
+    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
+    monkeypatch.setattr(pv.CursorCliBackupClient, "available", lambda self: False)
+
+
 @pytest.fixture
 def backup_on(monkeypatch):
     monkeypatch.setenv("MUSE_API_KEY", "test-key-not-real")

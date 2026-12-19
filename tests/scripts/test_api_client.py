@@ -294,11 +294,19 @@ def test_fetch_issues_validates_shape_and_encodes_labels(
 def test_fetch_issue_comments_validates_shape_and_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake = install_fake_requests(monkeypatch, FakeResponse(payload=[{"body": "hi"}]))
+    fake = install_fake_requests(
+        monkeypatch,
+        FakeResponse(payload=[{"body": "hi"}]),
+        FakeResponse(payload=[{"body": "p5"}]),
+    )
 
     assert api_client.fetch_issue_comments("owner/repo", 7, "tok") == [{"body": "hi"}]
     assert (
         fake.calls[0][1] == "https://api.github.com/repos/owner/repo/issues/7/comments?per_page=100"
+    )
+    assert api_client.fetch_issue_comments("owner/repo", 7, "tok", per_page=5) == [{"body": "p5"}]
+    assert (
+        fake.calls[1][1] == "https://api.github.com/repos/owner/repo/issues/7/comments?per_page=5"
     )
 
     install_fake_requests(monkeypatch, FakeResponse(payload={"not": "a list"}))
@@ -339,6 +347,65 @@ def test_fetch_oauth_scopes_handles_headers_and_failures(
 
     install_fake_requests(monkeypatch, FakeRequestException("connection reset"))
     assert api_client.fetch_oauth_scopes("tok", retry_attempts=1) is None
+
+
+def test_fetch_actions_job_log_requests_job_logs_url_and_returns_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = FakeResponse(status_code=200, text="ERROR: backplane\n", payload={"ignored": True})
+    fake = install_fake_requests(monkeypatch, response)
+
+    log_text = api_client.fetch_actions_job_log(
+        "owner",
+        "repo",
+        4242,
+        "tok",
+        retry_attempts=4,
+        retry_backoff=0.25,
+    )
+
+    assert log_text == "ERROR: backplane\n"
+    assert response.json_calls == 0
+    method, url, kwargs = fake.calls[0]
+    assert method == "GET"
+    assert url == "https://api.github.com/repos/owner/repo/actions/jobs/4242/logs"
+    assert kwargs["headers"]["Authorization"] == "Bearer tok"
+    assert len(fake.calls) == 1
+
+
+def test_fetch_actions_job_log_forwards_retry_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured_kwargs: list[dict[str, Any]] = []
+    original_request_response = api_client._request_response
+
+    def recording_request_response(*args: Any, **kwargs: Any) -> Any:
+        captured_kwargs.append(
+            {key: kwargs[key] for key in ("max_attempts", "backoff") if key in kwargs}
+        )
+        return original_request_response(*args, **kwargs)
+
+    monkeypatch.setattr(api_client, "_request_response", recording_request_response)
+    fake = install_fake_requests(
+        monkeypatch,
+        FakeResponse(status_code=503, payload={"message": "try later"}),
+        FakeResponse(status_code=503, payload={"message": "try later"}),
+        FakeResponse(status_code=200, text="step log\n"),
+    )
+    delays: list[float] = []
+    monkeypatch.setattr(api_client.time, "sleep", delays.append)
+
+    log_text = api_client.fetch_actions_job_log(
+        "owner",
+        "repo",
+        99,
+        "tok",
+        retry_attempts=3,
+        retry_backoff=0.5,
+    )
+
+    assert log_text == "step log\n"
+    assert len(fake.calls) == 3
+    assert delays == [0.5, 1.0]
+    assert captured_kwargs == [{"max_attempts": 3, "backoff": 0.5}]
 
 
 def test_client_handles_zero_backoff_default_parser_and_non_mapping_scope_headers(

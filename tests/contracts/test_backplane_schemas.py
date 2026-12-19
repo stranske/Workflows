@@ -21,6 +21,8 @@ SCHEMAS = {
     "mosaic-core-v1.schema.json": "mosaic-core/v1",
     "document-mirror-v1.schema.json": "document-mirror/v1",
     "output-substrate-v1.schema.json": "output-substrate/v1",
+    "render-store-v1.schema.json": "render-store/v1",
+    "identity-map-v1.schema.json": "identity-map/v1",
 }
 
 
@@ -82,6 +84,39 @@ def test_identity_ref_pattern_is_canonical() -> None:
     schema = _load("run-contract-v1.schema.json")
     pat = schema["properties"]["identity_refs"]["items"]["pattern"]
     assert pat == r"^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$"
+
+
+def test_interop_readers_includes_trend_model_project() -> None:
+    repo_root = SCHEMA_DIR.parent.parent.parent
+    readers_path = repo_root / "config" / "interop_readers.json"
+    data = json.loads(readers_path.read_text())
+    assert "stranske/Trend_Model_Project" in data["readers"]
+    assert data["readers"][:2] == ["stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
+
+
+def test_dictionary_perf_period_return_term() -> None:
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    data = json.loads(dictionary_path.read_text())
+    assert data["version"] == "1"
+    assert "fees.management_fee_rate" in data["terms"]
+    assert data["terms"]["perf.period_return"] == {
+        "definition": (
+            "Total return of an entity over one period as a decimal fraction "
+            "(0.0123 means 1.23% for that period); not annualised."
+        ),
+        "value_type": "number",
+        "canonical_unit": "ratio_per_period",
+        "sign": "any",
+        "entity_types": ["fund"],
+        "kind": "period_value",
+        "stepped": False,
+        "frequencies": ["M", "Q"],
+        "aliases": {
+            "Inv-Man-Intake": "performance.monthly",
+            "Trend_Model_Project": "returns frame column",
+        },
+        "added_for_join": "Inv-Man-Intake to Trend_Model_Project (returns path)",
+    }
 
 
 def test_manifest_path_rejects_traversal() -> None:
@@ -249,12 +284,66 @@ def test_tracked_variable_typed_fields_validate() -> None:
         list(err.absolute_path) == ["value"] and err.validator == "type" for err in value_errors
     )
 
+    null_value = {**typed, "value": None, "as_reported_value": None, "status": "not_disclosed"}
+    assert not list(validator.iter_errors(null_value))
+
+    null_omitted_reported = {**typed, "value": None, "status": "not_disclosed"}
+    del null_omitted_reported["as_reported_value"]
+    assert not list(validator.iter_errors(null_omitted_reported))
+
+    for bad_status in (None, "reported"):
+        null_bad_status = {
+            **typed,
+            "value": None,
+            "as_reported_value": None,
+        }
+        if bad_status is None:
+            null_bad_status.pop("status", None)
+        else:
+            null_bad_status["status"] = bad_status
+        assert list(validator.iter_errors(null_bad_status))
+
+    null_numeric_reported = {
+        **typed,
+        "value": None,
+        "status": "not_disclosed",
+        "as_reported_value": 1.75,
+    }
+    assert list(validator.iter_errors(null_numeric_reported))
+
     bad_basis = {**typed, "text_basis": "scanned"}
     basis_errors = list(validator.iter_errors(bad_basis))
     assert any(
         list(err.absolute_path) == ["text_basis"] and err.validator == "enum"
         for err in basis_errors
     )
+
+    period_typed = {
+        **base,
+        "value": 0.0123,
+        "unit": "ratio_per_period",
+        "as_reported_value": 1.23,
+        "as_reported_unit": "percent_per_period",
+        "period_end": "2024-01-31",
+        "frequency": "M",
+        "return_basis": "net",
+        "currency": "USD",
+        "text_basis": "native",
+    }
+    assert not list(validator.iter_errors(period_typed))
+
+    for field, bad_value, validator_name in (
+        ("period_end", "2024/01/31", "pattern"),
+        ("frequency", "X", "enum"),
+        ("return_basis", "total", "enum"),
+        ("currency", "usd", "pattern"),
+    ):
+        bad_period = {**period_typed, field: bad_value}
+        period_errors = list(validator.iter_errors(bad_period))
+        assert any(
+            list(err.absolute_path) == [field] and err.validator == validator_name
+            for err in period_errors
+        ), f"expected {field}={bad_value!r} to fail {validator_name}"
 
 
 def _mosaic_fixture(kind: str) -> dict:

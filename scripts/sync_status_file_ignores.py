@@ -36,6 +36,10 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
+_OSERROR_UNICODE_JSON_ERRORS = (OSError, UnicodeDecodeError, json.JSONDecodeError)
+_BASE64_VALUE_ERRORS = (binascii.Error, ValueError)
+
+
 # Canonical status file patterns that should be ignored
 # These are the minimum patterns needed to prevent merge conflicts
 FALLBACK_PATTERNS: list[str] = [
@@ -215,7 +219,7 @@ def package_declares_vendored_node_modules(repo_root: Path) -> bool:
     package_path = Path(repo_root) / ".github/scripts/package.json"
     try:
         payload = json.loads(package_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except _OSERROR_UNICODE_JSON_ERRORS:
         return False
     return _package_payload_declares_vendored_node_modules(payload)
 
@@ -532,7 +536,7 @@ def decode_repo_file(encoded: str, repo: str, path: str) -> str | None:
     sanitized = "".join(encoded.split())
     try:
         decoded_bytes = base64.b64decode(sanitized, validate=True)
-    except (binascii.Error, ValueError) as exc:
+    except _BASE64_VALUE_ERRORS as exc:
         print(f"Error decoding {path} from {repo}: {exc}", file=sys.stderr)
         return None
     try:

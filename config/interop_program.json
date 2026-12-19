@@ -1,0 +1,25 @@
+{
+  "schema_version": "interop-program/v1",
+  "producers": [
+    "stranske/Pension-Data",
+    "stranske/Inv-Man-Intake",
+    "stranske/Manager-Database",
+    "stranske/Doc-Lineage",
+    "stranske/Trend_Model_Project",
+    "stranske/Portable-Alpha-Extension-Model",
+    "stranske/Counter_Risk"
+  ],
+  "stage2_joins": [
+    {
+      "name": "returns",
+      "reader": "stranske/Trend_Model_Project",
+      "upstream": "stranske/Inv-Man-Intake"
+    },
+    {
+      "name": "identity",
+      "reader": "stranske/Pension-Data",
+      "upstream": "stranske/Manager-Database"
+    }
+  ],
+  "stage3_real_document_joins": 3
+}

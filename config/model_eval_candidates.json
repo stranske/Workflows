@@ -22,6 +22,11 @@
     },
     {
       "provider": "anthropic",
+      "model_id": "claude-haiku-5-5",
+      "role": "candidate"
+    },
+    {
+      "provider": "anthropic",
       "model_id": "claude-opus-4-6",
       "role": "candidate"
     },
@@ -47,7 +52,7 @@
     },
     {
       "provider": "openai",
-      "model_id": "gpt-6.1-sol",
+      "model_id": "gpt-6.2-sol",
       "role": "incumbent"
     },
     {
@@ -87,6 +92,11 @@
     },
     {
       "provider": "openai",
+      "model_id": "gpt-6.1-sol",
+      "role": "candidate"
+    },
+    {
+      "provider": "openai",
       "model_id": "gpt-6.1-terra",
       "role": "candidate"
     },
@@ -97,7 +107,7 @@
     },
     {
       "provider": "openai",
-      "model_id": "gpt-6.2-sol",
+      "model_id": "gpt-6.3-astra",
       "role": "candidate"
     }
   ]

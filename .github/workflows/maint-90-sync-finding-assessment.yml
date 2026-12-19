@@ -88,7 +88,7 @@ jobs:
           path: case/workflows
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.MAINT90_NODE_VERSION }}
           package-manager-cache: false
@@ -126,7 +126,7 @@ jobs:
           (cd case && "$CODEX_CLI" exec \
             --sandbox read-only \
             --skip-git-repo-check \
-            --model gpt-6.1-sol \
+            --model gpt-6.2-sol \
             -c 'model_reasoning_effort="medium"' \
             --output-last-message ../out/codex-output.md \
             - < ../out/prompt.txt > ../out/codex-stdout.log 2> ../out/codex-stderr.log)
@@ -199,18 +199,19 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.MAINT90_NODE_VERSION }}
           package-manager-cache: false
       - name: Create the unprivileged test users
-        # The runner prepares both trees with trusted git as the runner user,
-        # then hands each copy to its own user (fixed, reverted), which runs
-        # installs and tests only. Neither user can write the other's tree or
-        # report, the trees' sources, or out/regression.json.
+        # The runner prepares the trees with trusted git as the runner user,
+        # then hands each copy to its own user (fixed, reverted, and fixpoint
+        # when a conflicting revert falls back to the fix's parent content),
+        # which runs installs and tests only. No user can write another's tree
+        # or report, the trees' sources, or out/regression.json.
         run: |
           set -euo pipefail
-          for tree in fixed reverted; do
+          for tree in fixed reverted fixpoint; do
             sudo useradd --create-home --shell /bin/bash "maint90-${tree}"
             sudo chmod 755 "/home/maint90-${tree}"
           done
@@ -231,6 +232,7 @@ jobs:
         run: |
           sudo pkill -KILL -u maint90-fixed || true
           sudo pkill -KILL -u maint90-reverted || true
+          sudo pkill -KILL -u maint90-fixpoint || true
       - name: Upload regression
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

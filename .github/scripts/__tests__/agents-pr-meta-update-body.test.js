@@ -44,6 +44,7 @@ const {
   extractIssueRefsFromText,
   extractContextSectionWithPython,
   upsertBlock,
+  stripGeneratedBlocks,
   run,
 } = require('../agents_pr_meta_update_body.js');
 
@@ -2627,3 +2628,121 @@ async function assertIssueSyncPreservesIntent(sync, overrides = {}, closing = fa
   }
   return bodies;
 }
+
+// Orchestrator#1709 (2026-12-12): a PR whose preamble names ITSELF as the source issue
+// (`<!-- meta:issue:N -->` with N = the PR number) made the writer read its own status block back
+// as the issue: Scope, Tasks and "Context for Agent" came from the previous run's output, so each
+// sync nested one more context block (215 copies, a 258 KB body, and the Gate's node step failed
+// with E2BIG). Generated blocks are never source material.
+test('a PR that is its own source issue keeps one context block across repeated syncs', async () => {
+  const pull = {
+    number: 55, state: 'open', title: 'Self-sourced PR',
+    body: [
+      '## Why',
+      'A local change described in its own PR.',
+      '',
+      '## Scope',
+      'Only the transport.',
+      '',
+      '## Context for Agent',
+      '- See #12 for the earlier attempt.',
+      '',
+      '<!-- pr-preamble:start -->',
+      '<!-- meta:issue:55 -->',
+      'Closes #55',
+      '<!-- pr-preamble:end -->',
+    ].join('\n'),
+    head: { sha: 'abc123', ref: 'feature/self' }, base: { ref: 'main' }, labels: [],
+  };
+  const failures = [];
+  const github = {
+    paginate: async () => [],
+    graphql: async () => ({ repository: { ref: { branchProtectionRule: null } } }),
+    rest: {
+      pulls: {
+        get: async () => ({ data: { ...pull } }),
+        update: async ({ body }) => { pull.body = body; },
+      },
+      issues: {
+        // GitHub serves a PR through the issues API: the "issue" IS the current PR body.
+        get: async () => ({ data: { body: pull.body, labels: [] } }),
+        listComments: async () => ({ data: [] }),
+      },
+      actions: {
+        listWorkflowRunsForRepo: async () => ({ data: { workflow_runs: [] } }),
+        listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+      },
+    },
+  };
+  const core = { info() {}, debug() {}, warning() {}, error() {}, setFailed(message) { failures.push(message); } };
+  const args = { github, core, inputs: {}, context: { repo: { owner: 'octo', repo: 'demo' }, eventName: 'pull_request', payload: { pull_request: { number: 55, head: { sha: 'abc123' } } } } };
+  const lengths = [];
+  for (let i = 0; i < 5; i += 1) {
+    await run(args);
+    lengths.push(pull.body.length);
+  }
+  assert.deepEqual(failures, []);
+  const blocks = pull.body.split('<!-- Updated WORKFLOW_OUTPUTS.md context:start -->').length - 1;
+  assert.equal(blocks, 1, `context blocks after 5 syncs: ${blocks}`);
+  assert.equal(new Set(lengths.slice(1)).size, 1, `body length must settle after one sync: ${lengths}`);
+  assert.equal((pull.body.match(/<!-- auto-status-summary:start -->/g) || []).length, 1);
+  assert.match(pull.body, /Only the transport\./);
+});
+
+test('stripGeneratedBlocks removes nested, repeated and unterminated generated blocks', () => {
+  const ctx = (n) => `<!-- Updated WORKFLOW_OUTPUTS.md context:start -->\n## Context for Agent\n- ref ${n}\n<!-- Updated WORKFLOW_OUTPUTS.md context:end -->`;
+  const body = [
+    '## Scope', 'Keep me.', '',
+    '<!-- auto-status-summary:start -->', '#### Scope', 'old', ctx(1), ctx(2), '<!-- auto-status-summary:end -->',
+    ctx(3), '',
+    '<!-- pr-preamble:start -->', 'Closes #55', '<!-- pr-preamble:end -->',
+    '## Tasks', '- [ ] real task', '',
+    '<!-- auto-status-summary:start -->', 'unterminated tail',
+  ].join('\n');
+  const out = stripGeneratedBlocks(body);
+  assert.equal(out, '## Scope\nKeep me.\n\n## Tasks\n- [ ] real task');
+  assert.equal(stripGeneratedBlocks(out), out, 'idempotent');
+  assert.equal(stripGeneratedBlocks('## Scope\nNo generated blocks.'), '## Scope\nNo generated blocks.');
+});
+
+test('stripGeneratedBlocks matches the outer end marker of same-marker nesting', () => {
+  const s = '<!-- auto-status-summary:start -->';
+  const e = '<!-- auto-status-summary:end -->';
+  const body = ['## Scope', 'Keep me.', s, 'outer head', s, 'inner', e, 'outer tail', e, '## Tasks', '- [ ] real task'].join('\n');
+  const out = stripGeneratedBlocks(body);
+  assert.equal(out, '## Scope\nKeep me.\n\n## Tasks\n- [ ] real task');
+  assert.doesNotMatch(out, /outer tail|auto-status-summary/);
+});
+
+test('a self-sourced PR body that already holds duplicated context blocks collapses to one', async () => {
+  const ctx = (n) => `<!-- Updated WORKFLOW_OUTPUTS.md context:start -->\n## Context for Agent\n\n### Related Issues/PRs\n- [#${n}](https://github.com/octo/demo/issues/${n})\n<!-- Updated WORKFLOW_OUTPUTS.md context:end -->`;
+  const pull = {
+    number: 56, state: 'open', title: 'Already duplicated',
+    body: [
+      '## Scope', 'Only the transport.', '',
+      '<!-- pr-preamble:start -->', '<!-- meta:issue:56 -->', 'Closes #56', '<!-- pr-preamble:end -->', '',
+      '<!-- auto-status-summary:start -->', '## Automated Status Summary', '#### Scope', 'Only the transport.', '',
+      ...Array.from({ length: 12 }, (_, i) => ctx(i + 1)),
+      '<!-- auto-status-summary:end -->',
+    ].join('\n'),
+    head: { sha: 'abc123', ref: 'feature/dup' }, base: { ref: 'main' }, labels: [],
+  };
+  const github = {
+    paginate: async () => [],
+    graphql: async () => ({ repository: { ref: { branchProtectionRule: null } } }),
+    rest: {
+      pulls: { get: async () => ({ data: { ...pull } }), update: async ({ body }) => { pull.body = body; } },
+      issues: { get: async () => ({ data: { body: pull.body, labels: [] } }), listComments: async () => ({ data: [] }) },
+      actions: {
+        listWorkflowRunsForRepo: async () => ({ data: { workflow_runs: [] } }),
+        listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+      },
+    },
+  };
+  const failures = [];
+  const core = { info() {}, debug() {}, warning() {}, error() {}, setFailed(message) { failures.push(message); } };
+  await run({ github, core, inputs: {}, context: { repo: { owner: 'octo', repo: 'demo' }, eventName: 'pull_request', payload: { pull_request: { number: 56, head: { sha: 'abc123' } } } } });
+  assert.deepEqual(failures, []);
+  assert.ok(pull.body.split('<!-- Updated WORKFLOW_OUTPUTS.md context:start -->').length - 1 <= 1);
+  assert.doesNotMatch(pull.body, /\[#12\]/);
+});

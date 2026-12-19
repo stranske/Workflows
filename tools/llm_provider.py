@@ -29,6 +29,10 @@ import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+_TYPE_VALUE_ERRORS = (TypeError, ValueError)
+_JSON_VALUE_ERRORS = (json.JSONDecodeError, ValueError)
+
+
 logger = logging.getLogger(__name__)
 
 # GitHub Models API endpoint (OpenAI-compatible).
@@ -295,7 +299,7 @@ class LLMProvider(ABC):
         """Return True if analyze_completion accepts a quality_context parameter."""
         try:
             parameters = inspect.signature(self.analyze_completion).parameters
-        except (TypeError, ValueError):
+        except _TYPE_VALUE_ERRORS:
             return False
         return "quality_context" in parameters or any(
             param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values()
@@ -316,7 +320,7 @@ def _supports_quality_context(provider: LLMProvider) -> bool:
         return bool(supports)
     try:
         parameters = inspect.signature(provider.analyze_completion).parameters
-    except (TypeError, ValueError):
+    except _TYPE_VALUE_ERRORS:
         return False
     return "quality_context" in parameters or any(
         param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values()
@@ -577,7 +581,7 @@ Be conservative - if unsure, don't mark as completed."""
                 confidence_adjusted=adjusted_confidence != raw_confidence,
                 quality_warnings=warnings if warnings else None,
             )
-        except (json.JSONDecodeError, ValueError) as e:
+        except _JSON_VALUE_ERRORS as e:
             logger.warning(f"Failed to parse LLM response: {e}")
             # Return empty analysis on parse failure
             return CompletionAnalysis(

@@ -19,6 +19,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+_IMPORT_OSERROR_RUNTIME_SYNTAX_ERRORS = (ImportError, OSError, RuntimeError, SyntaxError)
+
+
 try:
     from scripts.langchain._llm_client import get_llm_client as _get_llm_client
     from scripts.langchain.checklist_utils import is_placeholder_checklist_text
@@ -397,7 +400,7 @@ def _format_issue_fallback(issue_body: str) -> str:
     acceptance_text = join_or_placeholder(acceptance_lines, "- [ ] _Not provided._")
     try:
         validator = _issue_format_validator()
-    except (ImportError, OSError, RuntimeError, SyntaxError):
+    except _IMPORT_OSERROR_RUNTIME_SYNTAX_ERRORS:
         # Consumer checkouts can be mid-sync or missing the canonical validator.
         # Keep the pre-validator fallback usable instead of failing the formatter.
         validator = None
@@ -459,7 +462,7 @@ def _formatted_output_valid(text: str) -> bool:
         workspace = os.environ.get("GITHUB_WORKSPACE", "").strip()
         repo_root = Path(workspace).resolve() if workspace else Path.cwd().resolve()
         return bool(_issue_format_validator().validate(visible_text, repo_root=repo_root).ok)
-    except (ImportError, OSError, RuntimeError, SyntaxError):
+    except _IMPORT_OSERROR_RUNTIME_SYNTAX_ERRORS:
         # Preserve the former heading-only behavior until the copy-synced
         # validator becomes available again.
         return all(section in visible_text for section in ("## Tasks", "## Acceptance Criteria"))
@@ -698,7 +701,7 @@ def _rewrite_until_valid(formatted: str, client: Any) -> Any:
     """Run the fleet validator's rewrite loop with ``client``; None if unavailable."""
     try:
         validator = _issue_format_validator()
-    except (ImportError, OSError, RuntimeError, SyntaxError):
+    except _IMPORT_OSERROR_RUNTIME_SYNTAX_ERRORS:
         return None
     workspace = os.environ.get("GITHUB_WORKSPACE", "").strip()
     repo_root = Path(workspace).resolve() if workspace else Path.cwd().resolve()

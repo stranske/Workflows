@@ -24,6 +24,15 @@ from typing import Any, Literal, Protocol, TypeGuard
 
 from scripts.state_fingerprint import GitHubApi, _github_context
 
+_KEY_TYPE_ERRORS = (KeyError, TypeError)
+_OSERROR_SUBPROCESS_ERRORS = (OSError, subprocess.TimeoutExpired)
+_TYPE_VALUE_ERRORS = (TypeError, ValueError)
+_VALUE_ATTRIBUTE_ERRORS = (ValueError, AttributeError)
+_VALUE_RECURSION_ERRORS = (ValueError, RecursionError)
+_VALUE_TYPE_ERRORS = (ValueError, TypeError)
+_RECORD_DECODE_ERRORS = (binascii.Error, UnicodeDecodeError, ValueError, json.JSONDecodeError)
+
+
 MARKER_VERSION = "v1"
 MARKER_PREFIX = "runner-dispatch"
 COMPLETION_MARKER_PREFIX = "runner-completion"
@@ -998,7 +1007,7 @@ def _extract_record(
     for candidate in candidates:
         try:
             payload = json.loads(_decode_record_candidate(candidate))
-        except (binascii.Error, UnicodeDecodeError, ValueError, json.JSONDecodeError):
+        except _RECORD_DECODE_ERRORS:
             continue
         if isinstance(payload, dict) and payload.get("provider") == provider:
             return payload
@@ -1094,7 +1103,7 @@ class PrCommentRunnerStorage:
                 connection = response["data"]["repository"]["pullRequest"]["comments"]
                 nodes = connection["nodes"]
                 page_info = connection["pageInfo"]
-            except (KeyError, TypeError) as exc:
+            except _KEY_TYPE_ERRORS as exc:
                 raise RuntimeError(f"Missing runner comments for PR {pr_number}") from exc
             if not isinstance(nodes, list) or not isinstance(page_info, dict):
                 raise RuntimeError(f"Invalid runner comments for PR {pr_number}")
@@ -1465,7 +1474,7 @@ def _unproductive_completion_count(prior: dict[str, Any] | None) -> int:
         return 0
     try:
         return int(prior.get("unproductive_completions") or 0)
-    except (TypeError, ValueError):
+    except _TYPE_VALUE_ERRORS:
         return 0
 
 
@@ -1495,7 +1504,7 @@ def _continuation_completion_count(prior: dict[str, Any] | None) -> int:
         return max(
             0, int(prior.get("continuation_completions", _unproductive_completion_count(prior)))
         )
-    except (TypeError, ValueError):
+    except _TYPE_VALUE_ERRORS:
         return _unproductive_completion_count(prior)
 
 
@@ -1932,7 +1941,7 @@ def _authority_challenge_command(
             check=False,
             env=environment,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except _OSERROR_SUBPROCESS_ERRORS as exc:
         print(
             f"warning: authority challenge helper unavailable: {type(exc).__name__}",
             file=sys.stderr,
@@ -1944,7 +1953,7 @@ def _authority_challenge_command(
     try:
         payload = json.loads(result.stdout)
         return payload if isinstance(payload, dict) else None
-    except (ValueError, AttributeError):
+    except _VALUE_ATTRIBUTE_ERRORS:
         print("warning: authority challenge helper emitted invalid JSON", file=sys.stderr)
         return None
 
@@ -1975,7 +1984,7 @@ def _storage_failure_message(exc: Exception) -> str | None:
         return None
     try:
         payload = json.loads(text[start:])
-    except (ValueError, RecursionError):
+    except _VALUE_RECURSION_ERRORS:
         # Malformed API diagnostics must not interrupt the fail-closed path.
         return None
     message = payload.get("message") if isinstance(payload, dict) else None
@@ -2405,7 +2414,7 @@ def _cmd_record_completion(args: argparse.Namespace) -> int:
         message = "Autofix completion measurement is incomplete; retain reservation."
         try:
             metrics = json.loads(os.environ["METRICS_JSON"])
-        except (ValueError, TypeError):
+        except _VALUE_TYPE_ERRORS:
             raise ValueError(message) from None
         if (
             not isinstance(metrics, dict)

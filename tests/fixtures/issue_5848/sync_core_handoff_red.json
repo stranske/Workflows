@@ -1,0 +1,4 @@
+{
+  "title": "shipment-caused: `Python CI / python 3.15` on sync PR stranske/trip-planner#2098",
+  "body": "<!-- sync-core/v1 handoff -->\nSync PR stranske/trip-planner#2098: FAILED tests/test_backplane_conformance_python.py::test_emit_reference_run_python_satisfies_requires_python - AssertionError: emit-reference-run Python (3, 14) violates requires-python '>=3.15,<3.16'\nEvidence: https://github.com/stranske/trip-planner/actions/runs/48326697255/job/148385222734\n"
+}

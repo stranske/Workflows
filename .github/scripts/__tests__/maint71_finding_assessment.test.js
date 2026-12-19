@@ -345,6 +345,19 @@ const PASSING_REGRESSION = { test_paths: ['tests/test_post_ci_summary.py'],
     tests: { passed: 0, failed: 1, errors: 0, skipped: 0 } },
   negative_failed_tests: ['tests/test_post_ci_summary.py::test_footer'], finished_at: '2026-11-26T17:38:00Z' };
 
+test('a parent-content negative control counts only beside a clean fix-point run (Workflows#5803 review)', () => {
+  const fallback = structuredClone(PASSING_REGRESSION);
+  fallback.without_fix.method = 'restore-fix-parent';
+  // Without the bracket's other side the failure may come from later edits the fallback dropped.
+  assert.equal(A.regressionEstablished(fallback), false);
+  fallback.fix_point = { exit_code: 1, tests: { passed: 0, failed: 1, errors: 0, skipped: 0 } };
+  assert.equal(A.regressionEstablished(fallback), false);
+  fallback.fix_point = { exit_code: 0, tests: { passed: 1, failed: 0, errors: 0, skipped: 0 } };
+  assert.equal(A.regressionEstablished(fallback), true);
+  // A plain revert needs no fix point.
+  assert.equal(A.regressionEstablished(PASSING_REGRESSION), true);
+});
+
 test('replay: #6250 with a verified Workflows source fix publishes the verification and dispatches Maint 71', async () => {
   const { outcomes, calls } = await replay({
     fix: { kind: 'source', sha: SOURCE_FIX },
@@ -412,6 +425,84 @@ test('replay: a FAIL verdict hands the finding to its owner once and is not re-a
   assert.equal(again.matrix.length, 0);
   assert.match(h.notices[0], /handed to owner 1/);
   assert.equal(item.candidate.thread_id, THREAD);
+});
+
+test('the assessment asks for a test the fix commit alone makes pass (PAEM#2569, harness 3)', async () => {
+  // Harness 2's run on PAEM#2569 named test_fact_set_validator_enforces_contract_and_dictionary,
+  // whose current version needs later validator changes: it failed at the fix point and the
+  // finding was handed off. The prompt now states the bracket the runner applies.
+  const { github } = mockGithub();
+  const h = harness();
+  const found = await discover({ github, context: h.context, core: h.core, now: AFTER_WINDOW,
+    env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' } });
+  const { prompt } = found.matrix[0];
+  assert.match(prompt, /the files the fix changed to their content at the fix commit/);
+  assert.match(prompt, /the named test files stay at head on both sides/);
+  // Workflows#5804 review: the assessment runs `codex exec --sandbox read-only`, so the check is
+  // one it can make by reading (git diff), never a run that needs a written fix-commit tree.
+  assert.match(prompt, /sandbox is read-only, so check this by reading, not by running/);
+  assert.match(prompt, /git diff <fix> HEAD -- <path>/);
+  assert.doesNotMatch(prompt, /run it with the fix commit/);
+  // The prompt change is a new harness, so findings the previous one handed off are assessed again.
+  assert.equal(A.ASSESSMENT_HARNESS, 3);
+});
+
+test('an attempt made by an older assessment harness does not end retries on that head (PAEM#2569)', async () => {
+  // The exact marker harness 1 posted twice for Portable-Alpha-Extension-Model#2569
+  // (no harness field): its regression could not install the test extra and
+  // could not revert a fix that later commits had edited.
+  const legacy = { schema: 'maint71-finding-assessment-attempt/v1', repository: REPO, pr: 6250,
+    head_sha: HEAD, thread_id: THREAD, verdict: 'PASS', reason: 'regression_failed_with_fix' };
+  const oldAttempt = { id: 7001, created_at: '2026-11-26T17:39:00Z', user: { login: 'stranske' },
+    html_url: 'https://github.com/stranske/Workflows/issues/1836#issuecomment-7001',
+    body: `Maint 90 could not verify it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson(legacy)} -->` };
+  const sweep = async (comments) => {
+    const { github } = mockGithub({ comments });
+    const h = harness();
+    const result = await discover({ github, context: h.context, core: h.core, now: AFTER_WINDOW,
+      env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' } });
+    return { result, notice: h.notices[0] };
+  };
+  const reopened = await sweep([oldAttempt]);
+  assert.equal(reopened.result.matrix.length, 1);
+  assert.match(reopened.notice, /handed to owner 0/);
+  // The same attempt from the current harness still ends retries on that head.
+  const current = { ...legacy, harness: A.ASSESSMENT_HARNESS };
+  const held = await sweep([{ ...oldAttempt,
+    body: `Maint 90 could not verify it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson(current)} -->` }]);
+  assert.equal(held.result.matrix.length, 0);
+  assert.match(held.notice, /handed to owner 1/);
+});
+
+test('an older harness hand-off is reassessed, not redispatched on its old verification (Workflows#5803 review)', async () => {
+  const first = await replay({ fix: { kind: 'source', sha: SOURCE_FIX },
+    validation: { repository: 'workflows', command: 'node --test a.test.js' }, regression: PASSING_REGRESSION });
+  const [verification, dispatch9000] = first.calls.comments;
+  const url = verification.html_url;
+  // Harness 1 spent both Maint 71 runs on this verification and handed the finding off.
+  const legacy = { schema: 'maint71-finding-assessment-attempt/v1', repository: REPO, pr: 6250,
+    head_sha: HEAD, thread_id: THREAD, verdict: 'PASS', reason: 'maint71_did_not_resolve' };
+  const handOff = { id: 7100, created_at: '2026-11-26T17:55:00Z', user: { login: 'stranske' },
+    html_url: 'https://github.com/stranske/Workflows/issues/1836#issuecomment-7100',
+    body: `Maint 71 did not resolve it.\n<!-- maint71-finding-assessment-attempt:v1 ${A.markerJson(legacy)} -->` };
+  const spent = [verification, dispatch9000, maint71Receipt(url, 9000), maint71Receipt(url, 9001), handOff];
+  const sweep = async (comments) => {
+    const { github } = mockGithub({ comments });
+    const h = harness();
+    return discover({ github, context: h.context, core: h.core, now: AFTER_WINDOW,
+      env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' } });
+  };
+  // The verification is still inside its TTL, but it predates the hand-off: assess afresh.
+  const reopened = await sweep(spent);
+  assert.equal(reopened.matrix.length, 1);
+  assert.equal(reopened.redispatch.length, 0);
+  // A verification this harness posts after the hand-off is redispatched as usual.
+  const newer = { ...verification, id: 7200, created_at: '2026-11-26T18:05:00Z',
+    html_url: 'https://github.com/stranske/Workflows/issues/1836#issuecomment-7200' };
+  const followed = await sweep([...spent, newer]);
+  assert.equal(followed.matrix.length, 0);
+  assert.equal(followed.redispatch.length, 1);
+  assert.equal(followed.redispatch[0].comment_url, newer.html_url);
 });
 
 test('replay: a negative control that passes without the fix is not evidence', async () => {
@@ -539,4 +630,43 @@ test('a read failure on one finding skips the whole PR and discards its planned 
   assert.equal(skipped.counts.unreadable_prs, 1);
   assert.match(h.notices.find((line) => line.includes('whole PR skipped')), /6250: durable issue unreadable \(502\)/);
   assert.match(h.notices.find((line) => line.startsWith('Maint 90 findings')), /held 2, drainable now 0.*unreadable this run 1/);
+});
+
+test('maint90 counts an unresolved finding with no targeted request', async () => {
+  const unrequestedMock = mockGithub();
+  unrequestedMock.github.graphql = async () => ({
+    repository: {
+      pullRequest: {
+        headRefOid: HEAD, headRefName: 'sync/workflows-delivery', body: PR_BODY,
+        reviewThreads: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [{
+            id: THREAD, isResolved: false, isOutdated: true,
+            comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [structuredClone(timeline[0])] },
+          }],
+        },
+      },
+    },
+  });
+  const h1 = harness();
+  const one = await discover({
+    github: unrequestedMock.github, context: h1.context, core: h1.core, now: AFTER_WINDOW,
+    env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' },
+  });
+  assert.equal(one.counts.unrequested_unresolved_findings, 1);
+  assert.equal(one.matrix.length, 0);
+  const summaryOne = h1.notices.find((line) => line.startsWith('Maint 90 findings'));
+  assert.match(summaryOne, /findings held 1, drainable now 0/);
+  assert.match(summaryOne, /unrequested_unresolved_findings 1 \/ drainable 0/);
+
+  // Zero case must render explicitly, not be skipped.
+  const requestedMock = mockGithub();
+  const h0 = harness();
+  const zero = await discover({
+    github: requestedMock.github, context: h0.context, core: h0.core, now: AFTER_WINDOW,
+    env: { REGISTERED_REPOS: REPO, TRUSTED_SYNC_ACTORS: 'stranske' },
+  });
+  assert.equal(zero.counts.unrequested_unresolved_findings, 0);
+  const summaryZero = h0.notices.find((line) => line.startsWith('Maint 90 findings'));
+  assert.match(summaryZero, /unrequested_unresolved_findings 0 \/ drainable 0/);
 });

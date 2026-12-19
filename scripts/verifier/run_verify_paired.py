@@ -274,11 +274,11 @@ def load_packet() -> tuple[dict, dict]:
         or policy["models"]
         not in (
             [
-                {"provider": "openai", "model": "gpt-5.6-terra"},
+                {"provider": "openai", "model": "gpt-6.1-terra"},
                 {"provider": "anthropic", "model": "claude-sonnet-5-5"},
             ],
             [
-                {"provider": "openai", "model": "gpt-5.6-terra"},
+                {"provider": "openai", "model": "gpt-6.1-terra"},
                 {"provider": "anthropic", "model": "claude-opus-5-5"},
             ],
         )

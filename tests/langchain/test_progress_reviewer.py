@@ -7,9 +7,9 @@ import sys
 from scripts.langchain import progress_reviewer
 
 
-def test_progress_reviewer_default_model_is_high_quality_mini():
-    assert progress_reviewer.review_progress_with_llm.__defaults__ == ("gpt-5.4-mini",)
-    assert progress_reviewer.review_progress.__defaults__ == (True, "gpt-5.4-mini")
+def test_progress_reviewer_default_model_is_current_luna():
+    assert progress_reviewer.review_progress_with_llm.__defaults__ == ("gpt-6-luna",)
+    assert progress_reviewer.review_progress.__defaults__ == (True, "gpt-6-luna")
 
 
 def test_build_review_payload_includes_review_fields():

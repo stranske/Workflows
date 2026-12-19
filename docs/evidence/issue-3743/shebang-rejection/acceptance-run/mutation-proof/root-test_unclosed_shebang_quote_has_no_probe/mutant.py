@@ -19,6 +19,15 @@ from importlib import import_module, metadata
 from io import BytesIO
 from pathlib import Path
 
+_OSERROR_UNICODE_INDEX_ERRORS = (OSError, UnicodeError, IndexError)
+_SUBPROCESS_IMPORT_OS_ERRORS = (
+    subprocess.TimeoutExpired,
+    subprocess.CalledProcessError,
+    ImportError,
+    OSError,
+)
+
+
 VERDICT_PASS = "PASS"
 VERDICT_HOLLOW = "FAIL_HOLLOW"
 VERDICT_BROKEN = "FAIL_BROKEN"
@@ -26,6 +35,10 @@ VERDICT_SKIPPED = "SKIPPED"
 
 MARKER_RE = re.compile(
     r"(?:<!--\s*)?deliberate-break:\s*(?P<body>.*?)(?:\s*-->)?$",
+    re.IGNORECASE,
+)
+MARKER_KEY_ASSIGNMENT_RE = re.compile(
+    r"(?:^|\s)(?:test-id|test-file|break-file|revert-file|command|test|file)\s*=",
     re.IGNORECASE,
 )
 SECTION_HEADER_RE = re.compile(r"^#{2,6}\s+(.+?)\s*$", re.MULTILINE)
@@ -98,7 +111,15 @@ def _acceptance_criteria(markdown: str) -> str:
 
 def _parse_key_values(text: str) -> dict[str, str]:
     values: dict[str, str] = {}
-    for token in shlex.split(text):
+    try:
+        tokens = shlex.split(text)
+    except ValueError as exc:
+        if MARKER_KEY_ASSIGNMENT_RE.search(text.replace("_", "-")):
+            raise ValueError(
+                f"deliberate-break marker has unbalanced quote ({exc}); line: {text!r}"
+            ) from exc
+        return {}
+    for token in tokens:
         if "=" not in token:
             continue
         key, value = token.split("=", 1)
@@ -648,7 +669,7 @@ def _python_shebang_launcher(
     """Return a verified Python shebang launcher, preserving interpreter flags."""
     try:
         shebang = executable.read_text(encoding="utf-8").splitlines()[0]
-    except (OSError, UnicodeError, IndexError):
+    except _OSERROR_UNICODE_INDEX_ERRORS:
         return None
     if not shebang.startswith("#!"):
         return None
@@ -778,7 +799,7 @@ def _run_with_runtime_deps(
 
     try:
         _ensure_pytest_runtime_deps()
-    except (subprocess.TimeoutExpired, subprocess.CalledProcessError, ImportError, OSError) as exc:
+    except _SUBPROCESS_IMPORT_OS_ERRORS as exc:
         raise RuntimeDependencyError(exc) from exc
     try:
         probe_succeeded = _pyyaml_probe_succeeds(command, cwd)

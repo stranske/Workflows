@@ -48,6 +48,17 @@
       "automergeType": "pr"
     },
     {
+      "description": "Python runtime stays inside the fleet policy (ci-python-versions.env: 3.14 first, 3.13 backup). Renovate counts 3.14 -> 3.15 as a minor update, so the non-major group auto-merged trip-planner#2092 (2026-12-03), which moved trip-planner past every hosted agent runner's Python",
+      "matchPackageNames": ["python", "actions/python-versions"],
+      "allowedVersions": "<3.15"
+    },
+    {
+      "description": "trip-planner runs Python 3.15 in production (owner decision 2026-12-10): 3.15.x patches stay allowed there, 3.16 does not",
+      "matchRepositories": ["stranske/trip-planner"],
+      "matchPackageNames": ["python", "actions/python-versions"],
+      "allowedVersions": "<3.16"
+    },
+    {
       "description": "Trusted GitHub Actions digest, pin, minor, and patch updates: group + automerge on green",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["digest", "pin", "minor", "patch"],

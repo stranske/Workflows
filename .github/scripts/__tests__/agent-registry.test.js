@@ -240,7 +240,7 @@ test('resolveExecutionProfile returns registry-backed codex model contract', () 
   assert.equal(profile.agent, 'codex');
   assert.equal(profile.model, 'gpt-6.2-sol');
   assert.equal(profile.reasoning_effort, 'high');
-  assert.equal(profile.fallback_model, 'gpt-5.6-terra');
+  assert.equal(profile.fallback_model, 'gpt-6.1-terra');
   assert.equal(profile.runner, 'reusable-codex-run');
 });
 
@@ -250,8 +250,8 @@ test('active role profiles resolve model and effort without changing trial arms'
     'codex-routine': ['gpt-6.1-terra', 'medium'],
     'codex-fast': ['gpt-6.1-terra', 'medium'],
     'codex-extract': ['gpt-6-luna', 'low'],
-    'codex-hard': ['gpt-6.2-astra', 'medium'],
-    'codex-hardest': ['gpt-6.2-astra', 'high'],
+    'codex-hard': ['gpt-6.3-astra', 'medium'],
+    'codex-hardest': ['gpt-6.3-astra', 'high'],
   };
   for (const [id, [model, reasoningEffort]] of Object.entries(roles)) {
     const profile = resolveExecutionProfile(id, { registryPath: REGISTRY_PATH });

@@ -17,6 +17,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+_FILE_JSON_ERRORS = (FileNotFoundError, json.JSONDecodeError)
+_OVERFLOW_VALUE_ERRORS = (OverflowError, ValueError)
+_RUNTIME_SUBPROCESS_ERRORS = (RuntimeError, subprocess.CalledProcessError)
+
+
 DEFAULT_TREND_PATH = Path("coverage-trend.json")
 DEFAULT_COVERAGE_PATH = Path("coverage.json")
 DEFAULT_BASELINE_PATH = Path("config/coverage-baseline.json")
@@ -59,7 +64,7 @@ def _load_json(path: Path) -> dict[str, Any]:
     """Load JSON from a file, returning empty dict on error."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+    except _FILE_JSON_ERRORS:
         return {}
     return payload if isinstance(payload, dict) else {}
 
@@ -98,7 +103,7 @@ def _parse_finite_float(value: Any) -> float | None:
     elif isinstance(value, str):
         try:
             parsed = float(value)
-        except (OverflowError, ValueError):
+        except _OVERFLOW_VALUE_ERRORS:
             return None
     else:
         return None
@@ -121,7 +126,7 @@ def _to_int(value: Any, default: int = 0) -> int:
             if not math.isfinite(parsed):
                 return default
             return int(parsed)
-        except (OverflowError, ValueError):
+        except _OVERFLOW_VALUE_ERRORS:
             return default
     return default
 
@@ -774,7 +779,7 @@ def main(args: list[str] | None = None) -> int:
                 body=body,
                 labels=issue_labels,
             )
-        except (RuntimeError, subprocess.CalledProcessError) as exc:
+        except _RUNTIME_SUBPROCESS_ERRORS as exc:
             print(f"Failed to create or update coverage issue: {exc}", file=sys.stderr)
             return 1
     else:
@@ -818,7 +823,7 @@ def main(args: list[str] | None = None) -> int:
                 ),
                 labels=issue_labels,
             )
-        except (RuntimeError, subprocess.CalledProcessError) as exc:
+        except _RUNTIME_SUBPROCESS_ERRORS as exc:
             print(f"Failed to close recovered coverage issue: {exc}", file=sys.stderr)
             return 1
 

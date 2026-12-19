@@ -7,6 +7,13 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 
 MIN_CODEX_CLI_BY_MODEL = {
+    # gpt-6.3-astra: CLI 0.177.1 served it on the 2026-12-11 release qualification; 0.174.0 refused
+    # it before work started (docs/ops/CODEX_ROLE_ROUTING.md).
+    "gpt-6.3-astra": (0, 177, 1),
+    # gpt-6.1-terra and gpt-6.2-astra: the CLI the hosted runner pins (0.169.0), the floor recorded
+    # for gpt-6.2-sol from the same 2026-11-18 table release; not a measured lower bound.
+    "gpt-6.2-astra": (0, 169, 0),
+    "gpt-6.1-terra": (0, 169, 0),
     "gpt-6-astra": (0, 153, 2),
     "gpt-5.6-terra": (0, 144, 1),
     "gpt-5.5": (0, 125, 0),
@@ -68,7 +75,9 @@ def test_reusable_verifier_uploads_terminal_disposition_artifact() -> None:
         "steps.context.outputs.should_run == 'true' && inputs.mode != 'evaluate' && inputs.evidence_profile != 'expanded'"
         in resolve_step["if"]
     )
-    assert install_step["env"]["CODEX_CLI_PACKAGE"] == "@openai/codex@0.172.0"
+    cli_pin = _extract_codex_cli_pin()
+    expected_cli = "@openai/codex@" + ".".join(map(str, cli_pin))
+    assert install_step["env"]["CODEX_CLI_PACKAGE"] == expected_cli
     assert (
         'npm ci --prefix "$codex_cli_prefix" --ignore-scripts' in install_step["run"]
         or "npm ci --prefix .workflows-lib/.github/actions/verifier-codex-cli --ignore-scripts"
@@ -97,8 +106,8 @@ def test_reusable_verifier_uploads_terminal_disposition_artifact() -> None:
     )
     sparse = str((checkout_step.get("with") or {}).get("sparse-checkout", ""))
     assert ".github/actions/verifier-codex-cli" in sparse
-    assert resolve_step["env"]["DEFAULT_CODEX_MODEL"] == "gpt-6-astra"
-    assert resolve_step["env"]["FALLBACK_CODEX_MODELS"] == "gpt-5.5"
+    assert resolve_step["env"]["DEFAULT_CODEX_MODEL"] == "gpt-6.3-astra"
+    assert resolve_step["env"]["FALLBACK_CODEX_MODELS"] == "gpt-6.1-terra"
     assert resolve_step["env"]["VERIFIER_MODE"] == "${{ inputs.mode }}"
     assert "fallback-unsupported-chatgpt-codex-model" in resolve_step["run"]
     assert "*-codex*" in resolve_step["run"]
@@ -247,6 +256,8 @@ def _nested_pytest_cmd(*extra: str) -> list[str]:
         "addopts=",
         "-p",
         "no:unraisableexception",
+        "-p",
+        "no:asyncio",
         *extra,
     ]
 
@@ -678,22 +689,87 @@ def test_deliberate_break_children_do_not_publish_acceptance_traces(
     assert not list(trace_dir.iterdir()), "Child mutation traces polluted acceptance evidence"
 
 
-@pytest.mark.parametrize(
-    "workflow_path",
-    [
-        ".github/workflows/agents-verify-to-new-pr.yml",
-        ".github/workflows/agents-verify-to-issue-v2.yml",
-        "templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml",
-    ],
+FOLLOWUP_HANDLERS = [
+    (".github/workflows/agents-verify-to-new-pr.yml", "create-new-pr"),
+    (".github/workflows/agents-verify-to-issue-v2.yml", "create-issue"),
+    ("templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml", "create-new-pr"),
+    (
+        "templates/consumer-repo/.github/workflows/agents-80-pr-event-hub.yml",
+        "verify_to_issue",
+    ),
+]
+
+_FOLLOWUP_ELIGIBILITY_GUARD = "steps.terminal-artifact.outputs.followup_eligible == 'true'"
+_PASS_REPLAY_NESTED_TARGET = (
+    "followup_paths_select_latest_report_before_gate_and_creation "
+    "and templates/consumer-repo and create-new-pr and PASS-True-PASS-False"
 )
+
+
+def _resolve_followup_workflow_path(workflow_path: str) -> Path:
+    override = os.environ.get("VERIFIER_FOLLOWUP_WORKFLOW_UNDER_TEST", "").strip()
+    if (
+        override
+        and workflow_path == "templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml"
+    ):
+        return Path(override)
+    return ROOT / workflow_path
+
+
+def _workflow_job_steps(workflow_path: str, job_id: str) -> dict:
+    workflow = _load_yaml(_resolve_followup_workflow_path(workflow_path))
+    steps = workflow["jobs"][job_id]["steps"]
+    return {step.get("name"): step for step in steps}
+
+
+def _substitute_step_outputs(condition: str, outputs: dict[str, str]) -> str:
+    substituted = re.sub(
+        r"steps\.([\w-]+)\.outputs\.([\w_]+)",
+        lambda match: json.dumps(outputs.get(f"{match.group(1)}.{match.group(2)}", "")),
+        condition,
+    )
+    substituted = re.sub(
+        r"steps\.([\w-]+)\.outcome",
+        lambda match: json.dumps(outputs.get(f"{match.group(1)}.outcome", "success")),
+        substituted,
+    )
+    return substituted
+
+
+def _eval_github_if(condition: str, outputs: dict[str, str]) -> bool:
+    expression = _substitute_step_outputs(condition, outputs)
+    expression = (
+        expression.replace("&&", " and ")
+        .replace("||", " or ")
+        .replace("!=", " != ")
+        .replace("==", " == ")
+    )
+    return bool(eval(expression, {"__builtins__": {}}, {}))
+
+
+@pytest.mark.parametrize("workflow_path,job_id", FOLLOWUP_HANDLERS)
 @pytest.mark.parametrize(
-    "latest,terminal,verdict",
+    "latest,terminal,verdict,followup_eligible",
     [
-        ("Verdict: PASS", True, "PASS"),
-        ("Evidence still collecting", False, ""),
-        ("Schema repair pending; see older run", False, ""),
-        ("Verdict: FAIL", True, "FAIL"),
-        ("Verdict: FAIL\n\n---\n\n## LLM Evaluation Report\nExample only", True, "FAIL"),
+        ("Verdict: PASS", True, "PASS", False),
+        ("**Verdict:** PASS", True, "PASS", False),
+        ("Evidence still collecting", False, "", False),
+        ("Schema repair pending; see older run", False, "", False),
+        ("Verdict: FAIL", True, "FAIL", True),
+        ("**Verdict:** FAIL", True, "FAIL", True),
+        ("Verdict: CONCERNS", True, "CONCERNS", True),
+        ("**Verdict:** CONCERNS", True, "CONCERNS", True),
+        ("Verdict: FAIL\n\n---\n\n## LLM Evaluation Report\nExample only", True, "FAIL", True),
+        (
+            "> **CI failure hard gate:** floored to CONCERNS.\n\n"
+            "| Provider | Model | Verdict | Confidence |\n"
+            "| --- | --- | --- | --- |\n"
+            "| openai | gpt-5.2 | PASS | 90% |\n"
+            "| anthropic | claude | PASS | 88% |",
+            True,
+            "PASS",
+            True,
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -702,13 +778,18 @@ def test_deliberate_break_children_do_not_publish_acceptance_traces(
 )
 @_needs_node
 def test_followup_paths_select_latest_report_before_gate_and_creation(
-    tmp_path: Path, workflow_path: str, latest: str, terminal: bool, verdict: str, heading: str
+    tmp_path: Path,
+    workflow_path: str,
+    job_id: str,
+    latest: str,
+    terminal: bool,
+    verdict: str,
+    followup_eligible: bool,
+    heading: str,
 ) -> None:
     import sys
 
-    workflow = _load_yaml(ROOT / workflow_path)
-    steps = next(job["steps"] for job in workflow["jobs"].values() if "steps" in job)
-    by_name = {step.get("name"): step for step in steps}
+    by_name = _workflow_job_steps(workflow_path, job_id)
     current = heading + "\n" + latest
     # More than one API page: the incomplete current report must not fall off page one.
     comments = [{"body": "## PR Verification Report\nVerdict: FAIL"}]
@@ -725,7 +806,6 @@ def test_followup_paths_select_latest_report_before_gate_and_creation(
       const github = {rest:{issues:{listComments:'comments'}},
         paginate:async(method)=>method==='comments'?comments:[]};
     """
-    # The authored collector must paginate, rather than read only the first 100.
     collect += (
         "(async()=>{"
         + by_name["Collect verification and original issue data"]["with"]["script"]
@@ -757,6 +837,7 @@ def test_followup_paths_select_latest_report_before_gate_and_creation(
     result = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert result["terminal"] == str(terminal).lower()
     assert result["verdict"] == verdict
+    assert result["followup_eligible"] == str(followup_eligible).lower()
     assert (tmp_path / "verification_data.txt").read_text() == current
     generate = by_name["Generate follow-up issue"]
     assert "--verification-comment verification_data.txt" in generate["run"]
@@ -765,13 +846,23 @@ def test_followup_paths_select_latest_report_before_gate_and_creation(
             "--summary-path verification_data.txt"
             in by_name["Extract verdict via verdict_policy"]["run"]
         )
-    create = by_name["Create follow-up issue"]
-    values = {"check-merged.merged": "true", "terminal-artifact.terminal": result["terminal"]}
-    condition = re.sub(
-        r"steps\.([\w-]+)\.outputs\.([\w_]+)",
-        lambda match: json.dumps(values.get(match[1] + "." + match[2], "")),
-        create["if"],
-    )
+
+    gate_outputs = {
+        "check-merged.merged": "true",
+        "terminal-artifact.terminal": result["terminal"],
+        "terminal-artifact.followup_eligible": result["followup_eligible"],
+        "terminal-artifact.verdict": result["verdict"],
+        "chain-check.exceeded": "false",
+        "extract-verdict.needs_human": "false",
+        "generate.outcome": "success",
+    }
+    assert _eval_github_if(generate["if"], gate_outputs) is followup_eligible
+    fallback = by_name.get("Fallback to simple extraction")
+    if fallback is not None:
+        gate_outputs["generate.outcome"] = "failure"
+        assert _eval_github_if(fallback["if"], gate_outputs) is followup_eligible
+
+    create = by_name.get("Create follow-up issue") or by_name["Create issue"]
     create_script = common + """
       let mutations=0, labelsSeen=[];
       const github={rest:{issues:{listForRepo:'issues',create:async(args)=>{
@@ -780,13 +871,12 @@ def test_followup_paths_select_latest_report_before_gate_and_creation(
     """
     create_script += (
         "(async()=>{if("
-        + condition
+        + _substitute_step_outputs(create["if"], gate_outputs)
         + "){await(async()=>{"
         + create["with"]["script"]
         + "})();}console.log(mutations);console.log(JSON.stringify(labelsSeen));})()"
         + ".catch(e=>{console.error(e);process.exit(1)});"
     )
-    # The workflow checks Workflows' scripts out into the workspace; mirror that here.
     if not (tmp_path / ".github").exists():
         (tmp_path / ".github").symlink_to(ROOT / ".github")
     created = subprocess.run(
@@ -797,13 +887,181 @@ def test_followup_paths_select_latest_report_before_gate_and_creation(
         capture_output=True,
         text=True,
     )
-    count, labels_json = created.stdout.strip().splitlines()
-    assert int(count) == int(terminal)
-    if terminal and workflow_path.endswith("agents-verify-to-issue-v2.yml"):
-        # Follow-ups are routed to an agent through intake, never to retired Auto-Pilot labels.
+    count_line, labels_json = created.stdout.strip().splitlines()
+    assert int(count_line) == int(followup_eligible)
+    comment_step = by_name.get("Comment on original PR")
+    if comment_step is not None:
+        assert _eval_github_if(comment_step["if"], gate_outputs) is followup_eligible
+    if followup_eligible and workflow_path.endswith("agents-verify-to-issue-v2.yml"):
         labels = json.loads(labels_json)
         assert labels[0] == "follow-up" and labels[-1] == "agents:optimize"
         assert not any(label.startswith("agents:auto-pilot") for label in labels)
+
+
+_CHAIN_DEPTH_GUARD = "steps.chain-check.outputs.exceeded != 'true'"
+_DEPTH_BLOCKED_HANDLERS = [
+    (".github/workflows/agents-verify-to-new-pr.yml", "create-new-pr"),
+    ("templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml", "create-new-pr"),
+]
+_DEPTH_REPLAY_NESTED_TARGET = (
+    "followup_paths_block_when_chain_depth_exceeded "
+    "and templates/consumer-repo and create-new-pr"
+)
+_GENERATE_DEPTH_GUARD = (
+    "      - name: Generate follow-up issue\n"
+    "        id: generate\n"
+    "        if: >-\n"
+    "          steps.check-merged.outputs.merged == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.terminal == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.followup_eligible == 'true' &&\n"
+    "          steps.chain-check.outputs.exceeded != 'true' &&\n"
+)
+_GENERATE_WITHOUT_DEPTH_GUARD = (
+    "      - name: Generate follow-up issue\n"
+    "        id: generate\n"
+    "        if: >-\n"
+    "          steps.check-merged.outputs.merged == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.terminal == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.followup_eligible == 'true' &&\n"
+)
+
+
+@pytest.mark.parametrize("workflow_path,job_id", _DEPTH_BLOCKED_HANDLERS)
+@_needs_node
+def test_followup_paths_block_when_chain_depth_exceeded(
+    workflow_path: str,
+    job_id: str,
+) -> None:
+    by_name = _workflow_job_steps(workflow_path, job_id)
+    gate_outputs = {
+        "check-merged.merged": "true",
+        "terminal-artifact.terminal": "true",
+        "terminal-artifact.followup_eligible": "true",
+        "terminal-artifact.verdict": "FAIL",
+        "chain-check.exceeded": "true",
+        "extract-verdict.needs_human": "false",
+        "generate.outcome": "success",
+    }
+    generate = by_name["Generate follow-up issue"]
+    assert _CHAIN_DEPTH_GUARD in generate["if"]
+    assert _eval_github_if(generate["if"], gate_outputs) is False
+    fallback = by_name.get("Fallback to simple extraction")
+    if fallback is not None:
+        gate_outputs["generate.outcome"] = "failure"
+        assert _CHAIN_DEPTH_GUARD in fallback["if"]
+        assert _eval_github_if(fallback["if"], gate_outputs) is False
+    create = by_name.get("Create follow-up issue") or by_name["Create issue"]
+    assert _CHAIN_DEPTH_GUARD in create["if"]
+    assert _eval_github_if(create["if"], gate_outputs) is False
+    comment_step = by_name.get("Comment on original PR")
+    if comment_step is not None:
+        assert _CHAIN_DEPTH_GUARD in comment_step["if"]
+        assert _eval_github_if(comment_step["if"], gate_outputs) is False
+
+
+@_needs_node
+def test_deliberate_break_followup_eligibility_guard_restored(tmp_path: Path) -> None:
+    """Removing the eligibility guard must resurrect PASS follow-up creation."""
+    managed = ROOT / "templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml"
+    original_text = managed.read_text(encoding="utf-8")
+    original_bytes = managed.read_bytes()
+    assert _FOLLOWUP_ELIGIBILITY_GUARD in original_text
+    broken = original_text.replace(
+        "          steps.terminal-artifact.outputs.followup_eligible == 'true' &&\n",
+        "",
+    )
+    assert broken != original_text
+
+    child_env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
+    with tempfile.TemporaryDirectory(prefix="verifier-followup-eligibility-break-") as tmp:
+        broken_path = Path(tmp) / "agents-verify-to-new-pr.yml"
+        broken_path.write_text(broken, encoding="utf-8")
+        broken_run = subprocess.run(
+            _nested_pytest_cmd(
+                str(Path(__file__).resolve()),
+                "-k",
+                _PASS_REPLAY_NESTED_TARGET,
+                "--basetemp",
+                str(tmp_path / "broken"),
+            ),
+            cwd=ROOT,
+            env={
+                **child_env,
+                "VERIFIER_FOLLOWUP_WORKFLOW_UNDER_TEST": str(broken_path),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert broken_run.returncode != 0, broken_run.stdout + broken_run.stderr
+
+    assert managed.read_bytes() == original_bytes
+    restored_run = subprocess.run(
+        _nested_pytest_cmd(
+            str(Path(__file__).resolve()),
+            "-k",
+            _PASS_REPLAY_NESTED_TARGET,
+            "--basetemp",
+            str(tmp_path / "restored"),
+        ),
+        cwd=ROOT,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert restored_run.returncode == 0, restored_run.stdout + restored_run.stderr
+
+
+@_needs_node
+def test_deliberate_break_followup_chain_depth_guard_restored(tmp_path: Path) -> None:
+    """Removing the depth guard must resurrect follow-up creation when depth is exceeded."""
+    managed = ROOT / "templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml"
+    original_text = managed.read_text(encoding="utf-8")
+    original_bytes = managed.read_bytes()
+    assert _GENERATE_DEPTH_GUARD in original_text
+    broken = original_text.replace(_GENERATE_DEPTH_GUARD, _GENERATE_WITHOUT_DEPTH_GUARD, 1)
+    assert broken != original_text
+
+    child_env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
+    with tempfile.TemporaryDirectory(prefix="verifier-followup-depth-break-") as tmp:
+        broken_path = Path(tmp) / "agents-verify-to-new-pr.yml"
+        broken_path.write_text(broken, encoding="utf-8")
+        broken_run = subprocess.run(
+            _nested_pytest_cmd(
+                str(Path(__file__).resolve()),
+                "-k",
+                _DEPTH_REPLAY_NESTED_TARGET,
+                "--basetemp",
+                str(tmp_path / "broken"),
+            ),
+            cwd=ROOT,
+            env={
+                **child_env,
+                "VERIFIER_FOLLOWUP_WORKFLOW_UNDER_TEST": str(broken_path),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert broken_run.returncode != 0, broken_run.stdout + broken_run.stderr
+
+    assert managed.read_bytes() == original_bytes
+    restored_run = subprocess.run(
+        _nested_pytest_cmd(
+            str(Path(__file__).resolve()),
+            "-k",
+            _DEPTH_REPLAY_NESTED_TARGET,
+            "--basetemp",
+            str(tmp_path / "restored"),
+        ),
+        cwd=ROOT,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert restored_run.returncode == 0, restored_run.stdout + restored_run.stderr
 
 
 @pytest.mark.parametrize(

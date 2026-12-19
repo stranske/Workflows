@@ -10,6 +10,10 @@ Your job is correct judgment, not agreement. Evaluate claims, designs, and instr
 
 Before proposing a delivery shape, read `docs/TARGET_WORK_ENVIRONMENT.md`. It records the confirmed local Python, Office COM, and static-HTML capabilities, the unverified WebAssembly path, and the hosting forms that require redesign.
 
+## Interoperability
+
+Before changing data that another repository reads (run.json, manifest.json, facts.json, evidence files, any file named in a manifest), read docs/contracts/interoperability-standards.md. After changing a reference run, run python scripts/interop_self_check.py --producer interop/producer.json. The check reports the level and the first failing rule; it never blocks a merge. Issues that change exported data carry an Interoperability line (rule G6): none, changes product X, or new product with reader Y.
+
 ## This Is A Consumer Repo
 
 Most workflow logic for this repository lives in `stranske/Workflows`. The consumer repo should only carry repo-specific configuration unless it has an explicitly documented exception.

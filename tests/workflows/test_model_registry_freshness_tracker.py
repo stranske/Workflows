@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -214,3 +215,248 @@ def test_baseline_waits_for_the_announcement_from_the_same_observation() -> None
     reports = next(s for s in steps if s.get("id") == "reports")
     assert "discover_model_catalog.py" not in reports["run"]
     assert "env" not in reports  # no provider keys: it does not fetch
+
+
+def test_pinned_models_issue_step_never_adds_automated_or_durable_labels() -> None:
+    """The pinned-models issue must stay opener-eligible: no automated or tracker:durable labels."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job = workflow["jobs"]["pinned-models"]
+    assert job["needs"] == "freshness" or job["needs"] == ["freshness"]
+    condition = " ".join(str(job["if"]).split())
+    assert "schedule" in condition
+    assert "workflow_dispatch" in condition
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
+
+    steps = job["steps"]
+    download = next(s for s in steps if s.get("name") == "Download catalog discovery")
+    assert download["with"]["name"] == "model-catalog-discovery-${{ github.run_id }}"
+
+    check_step = next(s for s in steps if s.get("id") == "pins")
+    assert "tools/check_model_pins.py" in check_step["run"]
+    assert "--catalog-discovery catalog-discovery.json" in check_step["run"]
+    assert "--issue-body pin-issue-body.md" in check_step["run"]
+    assert "--fleet-root fleet" in check_step["run"]
+
+    issue_steps = [s for s in steps if "pinned-models issue" in str(s.get("name", "")).lower()]
+    assert [s["name"] for s in issue_steps] == [
+        "Open, update, or close pinned-models issue",
+        "Open, update, or close fleet pinned-models issues",
+    ]
+    for issue_step in issue_steps:
+        # A generated label would hide the issue from the opener (opener-liveness-guard.py).
+        script = str(issue_step["run"])
+        assert "Move pinned models to current catalog versions" in script
+        assert "automated" not in script
+        assert "tracker:durable" not in script
+        assert "--label" not in script
+        assert "--add-label" not in script
+    fleet_step = issue_steps[1]
+    # GITHUB_TOKEN cannot write issues in other repositories; and an issue a person opened
+    # with the same title is never edited or closed, only one carrying Maint 77's marker.
+    assert fleet_step["env"]["GH_TOKEN"] == "${{ secrets.OWNER_PR_PAT }}"
+    assert "maint-77:fleet-pinned-models" in fleet_step["run"]
+
+
+@pytest.mark.parametrize(
+    ("stale_count", "existing_issue", "expected_subcommands"),
+    [
+        (2, "", ["issue list", "issue create"]),
+        (2, "5800", ["issue list", "issue edit"]),
+        (0, "5800", ["issue list", "issue close"]),
+        (0, "", ["issue list"]),
+    ],
+    ids=["create-when-stale", "update-when-stale", "close-when-zero-stale", "noop-when-clean"],
+)
+def test_pinned_models_issue_lifecycle_create_update_and_close(
+    tmp_path: Path,
+    stale_count: int,
+    existing_issue: str,
+    expected_subcommands: list[str],
+) -> None:
+    """Exercise the pinned-models shell step for create, update, close, and clean no-op paths."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    issue_step = next(
+        s for s in steps if s.get("name") == "Open, update, or close pinned-models issue"
+    )
+
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'printf "%s %s\\n" "$1" "$2" >> "$GH_CALLS"\n'
+        'printf "%s\\n" "$*" >> "$GH_ARGS"\n'
+        'if [ "$2" = list ] && [ -n "$EXISTING_ISSUE" ]; then printf "%s\\n" "$EXISTING_ISSUE"; fi\n',
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    (tmp_path / "pin-issue-body.md").write_text("## Tasks\n- [ ] Update pin\n", encoding="utf-8")
+
+    gh_calls = tmp_path / "gh.calls"
+    gh_args = tmp_path / "gh.args"
+    summary = f"pinned models: {stale_count} stale of 31 pins"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "GH_CALLS": str(gh_calls),
+        "GH_ARGS": str(gh_args),
+        "EXISTING_ISSUE": existing_issue,
+        # Stale pins plus fleet declaration gaps; these cases have no gaps.
+        "ISSUE_ITEMS": str(stale_count),
+        "PIN_SUMMARY": summary,
+    }
+    subprocess.run(["bash", "-e", "-c", issue_step["run"]], cwd=tmp_path, env=env, check=True)
+
+    made = gh_calls.read_text(encoding="utf-8").splitlines()
+    raw_args = gh_args.read_text(encoding="utf-8")
+    assert made == expected_subcommands
+    assert "automated" not in raw_args
+    assert "tracker:durable" not in raw_args
+    if stale_count == 0 and existing_issue:
+        assert "pinned models: 0 stale of 31 pins" in raw_args
+
+
+def test_fleet_clone_only_exposes_successful_checkouts(tmp_path: Path) -> None:
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["pinned-models"]["steps"]
+    script = next(s["run"] for s in steps if s["name"] == "Clone fleet repositories")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "fleet_model_pins.json").write_text(
+        json.dumps({"repos": {"stranske/Alpha": {}, "stranske/Beta": {}}})
+    )
+    git = tmp_path / "git"
+    git.write_text(
+        "#!/bin/bash\n" 'mkdir -p "${@: -1}"\n' 'case "${@: -1}" in */Alpha) exit 17 ;; esac\n'
+    )
+    git.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert [entry.name for entry in (tmp_path / "fleet").iterdir()] == ["Beta"]
+    assert "stranske/Alpha: clone exited 17" in result.stdout
+    assert (
+        "Cloned 1 of 2 fleet repositories (1 clone failures, 0 publish failures)" in result.stdout
+    )
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="evaluate the GitHub CLI issue filter")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unread-checkout",
+        "missing-source",
+        "unclassified-source",
+        "unread-catalog",
+        "unchecked-pin",
+        "complete",
+        "incidental-marker",
+        "extraction-failure",
+        "missing-body",
+        "github-failure",
+        "stale-update",
+        "incidental-marker-with-stale",
+    ],
+)
+def test_fleet_pinned_models_issue_lifecycle(tmp_path: Path, case: str) -> None:
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["pinned-models"]["steps"]
+    script = next(s["run"] for s in steps if s["name"].endswith("fleet pinned-models issues"))
+    alpha = {
+        "read": True,
+        "stale_count": 0,
+        "summary": "pinned models: 0 stale of 1 pins",
+        "missing_sources": [],
+        "unclassified": [],
+        "api_catalogs_not_read": [],
+        "unchecked_count": 0,
+    }
+    incomplete = {
+        "unread-checkout": {"read": False},
+        "missing-source": {"missing_sources": ["app.py"]},
+        "unclassified-source": {"unclassified": ["app.py"]},
+        "unread-catalog": {"api_catalogs_not_read": ["openai"]},
+    }
+    alpha.update(incomplete.get(case, {}))
+    if case == "unchecked-pin":
+        # A provider with no catalog here (github-models) is permanent: it never holds an
+        # issue open, or 12 of 13 fleet issues could never close.
+        alpha["unchecked_count"] = 1
+    repos = {"stranske/Alpha": alpha}
+    marker = "<!-- maint-77:fleet-pinned-models -->"
+    issue_body = f"Intro\r\n{marker}\r\nDetails"
+    if case.startswith("incidental-marker"):
+        issue_body = f"Notes about {marker}\nmaint-77:fleet-pinned-models"
+    if case in {"github-failure", "stale-update", "incidental-marker-with-stale", "missing-body"}:
+        alpha.update(stale_count=1, missing_sources=["other.py"])
+        if case != "missing-body":
+            (tmp_path / "fleet-issues").mkdir()
+            (tmp_path / "fleet-issues" / "stranske__Alpha.md").write_text(f"{marker}\n")
+    if case == "github-failure":
+        repos["stranske/Beta"] = {**alpha, "stale_count": 0, "missing_sources": []}
+    if case == "extraction-failure":
+        # A valid first row may already have been written when the next row fails.
+        repos["stranske/Beta"] = {"read": True}
+    (tmp_path / "pin-check.json").write_text(json.dumps({"fleet": {"repos": repos}}))
+    (tmp_path / "issues.json").write_text(
+        json.dumps(
+            [
+                {
+                    "number": 42,
+                    "title": "Move pinned models to current catalog versions",
+                    "body": issue_body,
+                }
+            ]
+        )
+    )
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/bash\n"
+        "command=$2\n"
+        "shift 2\n"
+        'while [ "$#" -gt 0 ]; do\n'
+        '  case "$1" in\n'
+        "    --repo) repo=$2; shift ;;\n"
+        "    --jq) filter=$2; shift ;;\n"
+        "  esac\n"
+        "  shift\n"
+        "done\n"
+        'printf "%s %s\\n" "$command" "$repo" >> gh.calls\n'
+        'if [ "$command" = edit ] && [ "$FAIL_EDIT" = yes ]; then exit 1; fi\n'
+        'if [ "$command" = list ]; then exec jq -r "$filter" issues.json; fi\n'
+    )
+    gh.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "FAIL_EDIT": "yes" if case == "github-failure" else "no",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    calls_file = tmp_path / "gh.calls"
+    calls = calls_file.read_text().splitlines() if calls_file.exists() else []
+    expected_calls = {
+        "complete": ["list stranske/Alpha", "close stranske/Alpha"],
+        "unchecked-pin": ["list stranske/Alpha", "close stranske/Alpha"],
+        "incidental-marker": ["list stranske/Alpha"],
+        "incidental-marker-with-stale": ["list stranske/Alpha", "create stranske/Alpha"],
+        "stale-update": ["list stranske/Alpha", "edit stranske/Alpha"],
+        "github-failure": [
+            "list stranske/Alpha",
+            "edit stranske/Alpha",
+            "list stranske/Beta",
+            "close stranske/Beta",
+        ],
+    }
+    assert calls == expected_calls.get(case, []), result
+    assert result.returncode == int(
+        case in {"extraction-failure", "github-failure", "missing-body"}
+    )
+    if case == "github-failure":
+        assert "stranske/Alpha: could not update #42" in result.stdout
+        assert "::error::1 fleet issue reads or writes failed" in result.stdout

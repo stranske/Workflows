@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stranske/Workflows/docs/contracts/schemas/render-store-v1.schema.json",
+  "title": "Render store v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema_version", "fund", "periods", "entries", "themes", "documents", "gaps"],
+  "properties": {
+    "schema_version": {"const": "render-store/v1"},
+    "fund": {"type": "object"},
+    "periods": {"type": "array", "items": {"$ref": "#/$defs/Period"}},
+    "entries": {"type": "array", "items": {"$ref": "#/$defs/Entry"}},
+    "themes": {"type": "array", "items": {"$ref": "#/$defs/Theme"}},
+    "documents": {"type": "array", "items": {"$ref": "#/$defs/Document"}},
+    "gaps": {"type": "array", "items": {"type": "object"}}
+  },
+  "$defs": {
+    "NonEmpty": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "Period": {"type": "object", "required": ["id"], "properties": {"id": {"$ref": "#/$defs/NonEmpty"}}},
+    "Theme": {"type": "object", "required": ["id"], "properties": {"id": {"$ref": "#/$defs/NonEmpty"}, "periods": {"type": "array", "items": {"$ref": "#/$defs/NonEmpty"}}}},
+    "Document": {"type": "object", "anyOf": [{"required": ["stable_id"], "properties": {"stable_id": {"$ref": "#/$defs/NonEmpty"}}}, {"required": ["name"], "properties": {"name": {"$ref": "#/$defs/NonEmpty"}}}]},
+    "Entry": {"type": "object", "required": ["id"], "properties": {
+      "id": {"$ref": "#/$defs/NonEmpty"},
+      "name": {"type": "string"},
+      "thesis": {"type": "string"},
+      "first": {"type": ["string", "null"]},
+      "last": {"type": ["string", "null"]},
+      "mentions": {"type": "array", "items": {"$ref": "#/$defs/Mention"}},
+      "pub": {"type": "object", "properties": {"src": {"$ref": "#/$defs/Pointer"}}}
+    }},
+    "Mention": {"type": "object", "required": ["q"], "properties": {
+      "q": {"$ref": "#/$defs/NonEmpty"},
+      "entry_id": {"$ref": "#/$defs/NonEmpty"},
+      "text": {"type": "string"},
+      "src": {"$ref": "#/$defs/Pointer"},
+      "value": {"type": "number"},
+      "unit": {"$ref": "#/$defs/NonEmpty"},
+      "producer": {"$ref": "#/$defs/NonEmpty"},
+      "step": {"type": "integer", "minimum": 0}
+    }},
+    "Pointer": {"if": {"required": ["schema_version"], "properties": {"schema_version": {"const": "evidence-object/v1"}}},
+      "then": {"$ref": "evidence-object-v1.schema.json"},
+      "else": {"$ref": "#/$defs/LegacyPointer"}},
+    "LegacyPointer": {"type": "object", "required": ["method"],
+      "allOf": [
+        {"anyOf": [{"required": ["source_id"]}, {"required": ["stable_id"]}]},
+        {"anyOf": [{"required": ["excerpt"]}, {"required": ["quote"]}]}
+      ],
+      "properties": {
+        "source_id": {"$ref": "#/$defs/NonEmpty"},
+        "stable_id": {"$ref": "#/$defs/NonEmpty"},
+        "excerpt": {"type": ["string", "null"]},
+        "quote": {"type": ["string", "null"]},
+        "page": {"type": "integer", "minimum": 1},
+        "locator": {"type": "object", "properties": {"page": {"type": "integer", "minimum": 1}}}
+      }},
+    "DocumentPaths": {"type": "object", "minProperties": 1,
+      "additionalProperties": {"type": "string", "minLength": 1, "not": {"pattern": "^(/|\\\\|[A-Za-z]:)|(^|[/\\\\])\\.\\.([/\\\\]|$)"}}}
+  }
+}

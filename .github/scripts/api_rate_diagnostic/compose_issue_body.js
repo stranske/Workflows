@@ -37,6 +37,17 @@ function composeHighUsageUpdateBody({ now = formatIssueTimestamp(), runUrl } = {
   ].join('\n');
 }
 
+function composeHighUsageRecoveredBody({ now = formatIssueTimestamp(), runUrl } = {}) {
+  return [
+    '✅ **Recovered:** API utilization is back under 85% on every measured token.',
+    '',
+    `**Checked at:** ${now}`,
+    `**Workflow Run:** ${runUrl}`,
+    '',
+    'Health 75 closes this alert; it opens a new one if utilization rises above 85% again.',
+  ].join('\n');
+}
+
 function composeRepeatedFailureIssueBody({ now = formatIssueTimestamp(), runUrl } = {}) {
   return [
     '## Repeated workflow failures detected',
@@ -60,6 +71,7 @@ function composeRepeatedFailureUpdateBody({ runUrl } = {}) {
 }
 
 module.exports = {
+  composeHighUsageRecoveredBody,
   composeHighUsageIssueBody,
   composeHighUsageUpdateBody,
   composeRepeatedFailureIssueBody,

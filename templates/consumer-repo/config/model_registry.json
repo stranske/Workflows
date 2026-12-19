@@ -1,15 +1,14 @@
 {
   "schema_version": "2.0.0",
   "as_of": "2026-07-10",
-  "review_by": "2026-12-30",
+  "review_by": "2027-01-11",
   "purpose": "Auditable model facts and auxiliary judge/evaluator selections. Coding-worker execution profiles remain in .github/agents/registry.yml::execution_profiles.",
   "selection_policy": "config/model_selection_policy.json",
   "catalog_baselines": {
     "openai": {
-      "checked_at": "2026-11-30T05:26:48Z",
+      "checked_at": "2026-12-12T21:39:43Z",
       "model_ids": [
         "chat-latest",
-        "chatgpt-image-latest",
         "gpt-4.1",
         "gpt-4.1-2025-04-14",
         "gpt-4.1-mini",
@@ -27,14 +26,6 @@
         "gpt-4o-mini-tts-2025-12-15",
         "gpt-4o-transcribe",
         "gpt-4o-transcribe-diarize",
-        "gpt-5",
-        "gpt-5-2025-08-07",
-        "gpt-5-mini",
-        "gpt-5-mini-2025-08-07",
-        "gpt-5-nano",
-        "gpt-5-nano-2025-08-07",
-        "gpt-5-pro",
-        "gpt-5-pro-2025-10-06",
         "gpt-5-search-api",
         "gpt-5-search-api-2025-10-14",
         "gpt-5.1",
@@ -62,21 +53,23 @@
         "gpt-6-astra",
         "gpt-6-astra-healthcare",
         "gpt-6-luna",
+        "gpt-6-luna-healthcare",
         "gpt-6-sol",
         "gpt-6.1-sol",
         "gpt-6.1-sol-healthcare",
         "gpt-6.1-terra",
+        "gpt-6.1-terra-healthcare",
         "gpt-6.2-astra",
         "gpt-6.2-astra-healthcare",
         "gpt-6.2-sol",
         "gpt-6.2-sol-healthcare",
+        "gpt-6.3-astra",
+        "gpt-6.3-astra-healthcare",
         "gpt-audio",
         "gpt-audio-1.5",
         "gpt-audio-2025-08-28",
         "gpt-audio-mini",
         "gpt-audio-mini-2025-12-15",
-        "gpt-image-1-mini",
-        "gpt-image-1.5",
         "gpt-image-2",
         "gpt-image-2-2026-04-21",
         "gpt-image-2.5-flare",
@@ -99,10 +92,6 @@
         "gpt-realtime-translate",
         "gpt-realtime-whisper",
         "gpt-transcribe",
-        "o3",
-        "o3-2025-04-16",
-        "o3-pro",
-        "o3-pro-2025-06-10",
         "omni-moderation-2024-09-26",
         "omni-moderation-latest",
         "text-embedding-3-large",
@@ -116,7 +105,7 @@
       ]
     },
     "anthropic": {
-      "checked_at": "2026-11-30T05:26:48Z",
+      "checked_at": "2026-12-07T05:26:40Z",
       "model_ids": [
         "claude-fable-5",
         "claude-fable-5-1",
@@ -129,10 +118,84 @@
         "claude-opus-4-8",
         "claude-opus-5",
         "claude-opus-5-5",
-        "claude-sonnet-4-5-20250929",
         "claude-sonnet-4-6",
         "claude-sonnet-5",
         "claude-sonnet-5-5"
+      ]
+    },
+    "google": {
+      "checked_at": "2026-12-12T21:39:43Z",
+      "model_ids": [
+        "antigravity-preview-05-2026",
+        "antigravity-preview-09-2026",
+        "antigravity-preview-latest",
+        "aqa",
+        "deep-research-max-preview-04-2026",
+        "deep-research-preview-04-2026",
+        "gemini-2.5-computer-use-preview-10-2025",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-image",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash-native-audio-latest",
+        "gemini-2.5-flash-native-audio-preview-09-2025",
+        "gemini-2.5-flash-native-audio-preview-12-2025",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-2.5-pro",
+        "gemini-2.5-pro-preview-tts",
+        "gemini-3-flash-preview",
+        "gemini-3-pro-image",
+        "gemini-3-pro-image-preview",
+        "gemini-3.1-flash-image",
+        "gemini-3.1-flash-image-preview",
+        "gemini-3.1-flash-lite",
+        "gemini-3.1-flash-lite-image",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3.1-flash-live-preview",
+        "gemini-3.1-flash-tts-preview",
+        "gemini-3.1-pro-preview",
+        "gemini-3.1-pro-preview-customtools",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-live-translate-preview",
+        "gemini-3.5-transcribe",
+        "gemini-3.5-transcribe-live",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-live",
+        "gemini-3.8-live-extended-thinking",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-live",
+        "gemini-4-live-translate",
+        "gemini-4-neon",
+        "gemini-decision-1",
+        "gemini-embedding-001",
+        "gemini-embedding-2",
+        "gemini-embedding-2-preview",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-nano-banana-2.1",
+        "gemini-nano-banana-3",
+        "gemini-omni-1.1-flash",
+        "gemini-omni-1.2-flash",
+        "gemini-omni-flash-preview",
+        "gemini-pro-latest",
+        "gemini-robotics-er-2-preview",
+        "gemini-robotics-er-2-streaming-preview",
+        "gemini-transcribe-1",
+        "gemini-transcribe-live-1",
+        "gemma-4-26b-a4b-it",
+        "gemma-4-31b-it",
+        "genie-4",
+        "lyria-3-clip-preview",
+        "lyria-3-pro-preview",
+        "lyria-3.5",
+        "lyria-realtime-exp",
+        "nano-banana-pro-preview"
       ]
     }
   },
@@ -216,6 +279,12 @@
       "url": "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
     },
     {
+      "source_id": "openai-gpt-6-3-astra-2026-12-11",
+      "provider": "openai",
+      "checked_at": "2026-12-11",
+      "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+    },
+    {
       "source_id": "openai-gpt-6-1-sol-2026-10-30",
       "provider": "openai",
       "checked_at": "2026-10-30",
@@ -244,6 +313,24 @@
       "provider": "anthropic",
       "checked_at": "2026-09-30",
       "url": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "source_id": "anthropic-pricing-2026-11-03",
+      "provider": "anthropic",
+      "checked_at": "2026-11-03",
+      "url": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "source_id": "anthropic-catalog-discovery-2026-11-30",
+      "provider": "anthropic",
+      "checked_at": "2026-11-30",
+      "url": "https://api.anthropic.com/v1/models?limit=1000"
+    },
+    {
+      "source_id": "openai-gpt-6-2-sol-2026-12-13",
+      "provider": "openai",
+      "checked_at": "2026-12-13",
+      "url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
     }
   ],
   "models": [
@@ -280,12 +367,27 @@
     },
     {
       "model_id": "gpt-6.2-sol",
+      "native_capacity": {
+        "transport": "openai-responses",
+        "api_root": "https://api.openai.com/v1",
+        "count_endpoint": "https://api.openai.com/v1/responses/input_tokens",
+        "input_limit_source": "documented",
+        "max_input_tokens": 922000,
+        "max_context_tokens": 1050000,
+        "max_output_tokens": 128000,
+        "provenance": "openai-exact-model-docs:2026-12-13",
+        "as_of": "2026-12-13",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+        ]
+      },
       "provider": "openai",
       "api": "responses",
       "lifecycle": "current",
       "positioning": "balanced",
       "source_ids": [
-        "openai-gpt-6-2-sol-2026-11-18"
+        "openai-gpt-6-2-sol-2026-11-18",
+        "openai-gpt-6-2-sol-2026-12-13"
       ],
       "pricing": {
         "currency": "USD",
@@ -293,7 +395,7 @@
         "output_per_million_tokens": 10.0,
         "as_of": "2026-11-18"
       },
-      "notes": "Registered for the shared coding worker model table. The rates shown are standard short-context API prices."
+      "notes": "Limits from the exact model page (2026-12-13): 1,050,000 context, 922,000 input, 128,000 output; Responses and Chat Completions supported; $2/$10 per million tokens (input and cache rates double above 272K input tokens). Verifier evidence: the 2026-12-13 corpus trial (docs/ops/VERIFIER_SHADOW.md). Also listed in the shared coding worker model table."
     },
     {
       "model_id": "gpt-6.2-astra",
@@ -311,6 +413,23 @@
         "as_of": "2026-11-18"
       },
       "notes": "Registered for the shared coding worker model table. The rates shown are standard short-context API prices."
+    },
+    {
+      "model_id": "gpt-6.3-astra",
+      "provider": "openai",
+      "api": "responses",
+      "lifecycle": "current",
+      "positioning": "frontier",
+      "source_ids": [
+        "openai-gpt-6-3-astra-2026-12-11"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "input_per_million_tokens": 8.0,
+        "output_per_million_tokens": 40.0,
+        "as_of": "2026-12-11"
+      },
+      "notes": "Qualified on the ChatGPT subscription CLI for medium and high reasoning. Pricing is the standard short-context API rate."
     },
     {
       "model_id": "gpt-6.1-sol",
@@ -415,7 +534,10 @@
         "input_per_million_tokens": 4.0,
         "output_per_million_tokens": 20.0,
         "as_of": "2026-09-04"
-      }
+      },
+      "notes": "Codex subscription catalog (~/.codex/models_cache.json, read 2026-12-06): retires 2026-12-23T20:00:00Z, upgrade.model gpt-6.2-sol. lifecycle stays current (callable until that time, so historical trial policies still validate); no active pin may name it (owner instruction 2026-12-06, stranske/Workflows#5356).",
+      "retires_at": "2026-12-23T20:00:00Z",
+      "upgrade_model": "gpt-6.2-sol"
     },
     {
       "model_id": "gpt-5.6-terra",
@@ -447,7 +569,10 @@
         "input_per_million_tokens": 2.0,
         "output_per_million_tokens": 12.0,
         "as_of": "2026-09-04"
-      }
+      },
+      "notes": "Codex subscription catalog (~/.codex/models_cache.json, read 2026-12-06): retires 2026-12-23T20:00:00Z, upgrade.model gpt-6.1-terra. lifecycle stays current (callable until that time, so historical trial policies still validate); no active pin may name it (owner instruction 2026-12-06, stranske/Workflows#5356).",
+      "retires_at": "2026-12-23T20:00:00Z",
+      "upgrade_model": "gpt-6.1-terra"
     },
     {
       "model_id": "gpt-5.6-luna",
@@ -614,6 +739,24 @@
       }
     },
     {
+      "model_id": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "api": "chat",
+      "lifecycle": "current",
+      "positioning": "efficient",
+      "source_ids": [
+        "anthropic-catalog-discovery-2026-11-30",
+        "anthropic-pricing-2026-11-03"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "input_per_million_tokens": 0.1,
+        "output_per_million_tokens": 0.5,
+        "as_of": "2026-11-03",
+        "notes": "Prompts up to 100K tokens; $0.50/$2.50 per million tokens beyond. 1M context, 128K max output."
+      }
+    },
+    {
       "model_id": "claude-haiku-4-5-20251001",
       "provider": "anthropic",
       "api": "chat",
@@ -705,15 +848,15 @@
     {
       "profile": "verifier-balanced",
       "provider": "openai",
-      "model_id": "gpt-6.1-sol",
+      "model_id": "gpt-6.2-sol",
       "status": "provisional",
-      "decided_at": "2026-10-30",
-      "review_by": "2026-11-29",
+      "decided_at": "2026-12-13",
+      "review_by": "2027-01-12",
       "evidence_ids": [
-        "verifier-corpus-trial-2026-10-30",
-        "model-docs-2026-10-30"
+        "verifier-corpus-trial-2026-12-13",
+        "model-docs-2026-12-13"
       ],
-      "rationale": "Owner decision 2026-10-30 from the verifier corpus trials: on the same 18 recorded production inputs gpt-6.1-sol covered more of each PR's tasks and criteria than gpt-6.1-terra in all three runs (0.63-0.80 vs 0.54) with no inaccurate evaluation, while gpt-6.1-terra stayed the thinnest reviewer even at reasoning effort high. Trial evidence on recorded inputs (16 of 18 cases from Workflows), not production use; the revert is the selection_history entry below."
+      "rationale": "Owner direction 2026-12-06 (stranske/Workflows#5931): move to the current version of the line after a verifier corpus trial. On the same 18 recorded production inputs, gpt-6.2-sol matched gpt-6.1-sol against the independent labels (1 of 7 known defects passed, 11 of 11 good cases passed, 1 UNVERIFIABLE_INPUT) and covered more of each PR's tasks and criteria (0.62 vs 0.56) at the same price. Its two inaccurate evaluations both called FAIL where CONCERNS was supported, on controlled defects (gpt-6.1-sol had one such case); none was a false PASS. Trial evidence on recorded inputs, not production use; the revert is the selection_history entry."
     },
     {
       "profile": "verifier-balanced",
@@ -849,6 +992,22 @@
       "superseded_at": "2026-10-31",
       "superseded_by": "retired",
       "supersede_reason": "Owner decision 2026-10-31: GitHub Models is no longer used as a fallback. This retirement does not configure a replacement backup. Consumers without a capacity_backup block in config/llm_slots.json have no configured backup, even when a provider API key is set; that file is create-only and is not updated by registry sync. A verifier capacity backup must be explicitly configured and validated in the consumer before it can be relied on. LangChain tools fall back only between OpenAI and Anthropic."
+    },
+    {
+      "profile": "verifier-balanced",
+      "provider": "openai",
+      "model_id": "gpt-6.1-sol",
+      "status": "provisional",
+      "decided_at": "2026-10-30",
+      "review_by": "2026-11-29",
+      "evidence_ids": [
+        "verifier-corpus-trial-2026-10-30",
+        "model-docs-2026-10-30"
+      ],
+      "rationale": "Owner decision 2026-10-30 from the verifier corpus trials: on the same 18 recorded production inputs gpt-6.1-sol covered more of each PR's tasks and criteria than gpt-6.1-terra in all three runs (0.63-0.80 vs 0.54) with no inaccurate evaluation, while gpt-6.1-terra stayed the thinnest reviewer even at reasoning effort high. Trial evidence on recorded inputs (16 of 18 cases from Workflows), not production use; the revert is the selection_history entry below.",
+      "superseded_at": "2026-12-13",
+      "superseded_by": "gpt-6.2-sol",
+      "supersede_reason": "Owner direction 2026-12-06 (stranske/Workflows#5931, Maint 77 newer_version): every model moves to its current version once the verifier corpus trial supports it. On the 2026-12-13 trial gpt-6.2-sol met every criterion against this selection."
     }
   ],
   "evidence": [
@@ -922,6 +1081,24 @@
       "status": "trial",
       "source_ids": [],
       "notes": "Pair verdicts on the 18 judgeable recorded production inputs (11 PASS, 7 NON_PASS labels), maint-89 corpus runs 40879377530, 40888952900, 41000317230 and 41111958779, scored against the independent labels with no adjudicator. gpt-6.1-sol with claude-sonnet-5-5: 1 of 7 defects passed and 11 of 11 good cases passed in all four runs. gpt-6.1-sol with claude-opus-5-5: identical in all three runs that included it. The one defect both pairs pass (Fine-Art-Archive#755, missing proof) was passed by every judge that answered; claude-haiku-4-5's CONCERNS there was a JSON parse failure, not a finding. Trial evidence on recorded inputs, not production use."
+    },
+    {
+      "evidence_id": "model-docs-2026-12-13",
+      "kind": "provider-catalog-review",
+      "measured_at": "2026-12-13",
+      "status": "catalog-only",
+      "source_ids": [
+        "openai-gpt-6-2-sol-2026-12-13"
+      ],
+      "notes": "The exact gpt-6.2-sol model page lists Responses and Chat Completions support, 1,050,000 context, 922,000 input and 128,000 output tokens, and $2/$10 per million tokens. Availability, limits and pricing only."
+    },
+    {
+      "evidence_id": "verifier-corpus-trial-2026-12-13",
+      "kind": "verifier-corpus-trial",
+      "measured_at": "2026-12-13",
+      "status": "trial",
+      "source_ids": [],
+      "notes": "maint-89 corpus run 49055134880 (corpus_candidates openai:gpt-6.2-sol, corpus_adjudicator session): the production pair and gpt-6.2-sol on the same 18 judgeable recorded production inputs (16 Workflows, 2 Fine-Art-Archive; 11 PASS, 7 NON_PASS labels), rated by blind claude-opus-5-5 session adjudicators (18 applied, 0 rejected). Report status MEETS: inaccurate 0.111 (production pair 0.083), coverage 0.621 (0.599), usefulness 3.61 (3.61). Per judge: gpt-6.2-sol 16 accurate, 2 inaccurate (FAIL where CONCERNS was supported); gpt-6.1-sol 16 accurate, 1 partly inaccurate, 1 inaccurate; coverage 0.62 vs 0.56. Trial evidence on recorded inputs, not production use."
     }
   ]
 }

@@ -10,6 +10,8 @@ from scripts.langchain.verdict_policy import (
     ProviderVerdict,
     _coerce_confidence,
     _normalize_confidence,
+    actionable_followup_eligible,
+    evaluate_summary_for_followup,
     evaluate_verdict_policy,
     extract_provider_verdicts,
     select_verdict,
@@ -155,6 +157,28 @@ def test_needs_human_true_above_threshold():
     assert result.needs_human is True
     assert result.split_verdict is True
     assert "high-confidence" in result.needs_human_reason
+
+
+def test_evaluate_summary_for_followup_accepts_bold_headline_verdict():
+    summary = "## LLM Evaluation Report\n\n**Verdict:** FAIL\n"
+    result = evaluate_summary_for_followup(summary)
+    assert result.verdict_kind == "fail"
+    assert actionable_followup_eligible(result)
+
+
+def test_evaluate_summary_for_followup_honors_ci_failure_hard_gate_over_provider_pass():
+    summary = """## Provider Comparison Report
+
+> **CI failure hard gate:** CI concluded `failure` on the merge commit.
+
+| Provider | Model | Verdict | Confidence |
+| --- | --- | --- | --- |
+| openai | gpt-5.2 | PASS | 90% |
+| anthropic | claude | PASS | 88% |
+"""
+    result = evaluate_summary_for_followup(summary)
+    assert result.verdict_kind == "concerns"
+    assert actionable_followup_eligible(result)
 
 
 def test_moderate_confidence_concerns_do_not_block():

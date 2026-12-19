@@ -55,6 +55,9 @@ const TRANSIENT_PATTERNS = [
   // reached ... Resets in 7m59s") clear on their own; they are capacity, not a broken run.
   'quota reached',
   'quota exceeded',
+  // Muse: "API error 429 ...: Subscription quota exhausted. Your usage window resets at ... (rate_limit_error)"
+  'quota exhausted',
+  'rate_limit_error',
   'resource_exhausted',
 ];
 

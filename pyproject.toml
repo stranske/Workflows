@@ -32,8 +32,8 @@ Issues = "https://github.com/stranske/Workflows/issues"
 app = []
 dev = [
     "pre-commit==4.7.0",
-    "black==26.10.1",
-    "ruff==0.17.6",
+    "black==26.12.0",
+    "ruff==0.17.7",
     "isort==9.0.2",
     "docformatter==1.7.8",
     "mypy==2.4.1",
@@ -42,7 +42,7 @@ dev = [
     "anyio>=4.15.1",  # pytest 9.2 plugin startup with warnings treated as errors.
     "pytest-cov==7.1.0",
     "coverage==7.18.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "httpx==0.29.0",  # Native SDK MockTransport regression tests.
     "openai==2.54.0",  # Direct native SDK imports in inert Verify transport tests.
     "anthropic==0.125.0",
@@ -68,11 +68,11 @@ dev = [
 # Install with: pip install -e ".[langchain]"
 # Renovate maintains these dependency ranges.
 langchain = [
-    "langchain>=1.5.2,<1.6",
-    "langchain-core>=1.8.4,<1.9",
+    "langchain>=1.6,<1.7",
+    "langchain-core>=1.9,<1.10",
     "langchain-community>=0.4.2,<0.5",
     "langchain-openai>=1.8.5,<1.9",
-    "langchain-anthropic>=1.7.12,<1.8",
+    "langchain-anthropic>=1.9,<1.10",
     "faiss-cpu>=1.14.2,<2.0",  # Vector store for dedup workflow
 ]
 

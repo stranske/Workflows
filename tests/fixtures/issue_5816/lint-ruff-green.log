@@ -1,0 +1,4 @@
+2026-12-09T12:04:18.1234567Z ##[group]Run set -euo pipefail
+2026-12-09T12:04:18.1235000Z [36;1mruff check --output-format github --extend-exclude .workflows-lib .[0m
+2026-12-09T12:04:18.1236000Z ##[endgroup]
+2026-12-09T12:04:19.9876543Z All checks passed!

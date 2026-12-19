@@ -1,19 +1,17 @@
-import re
+import ast
+import shutil
 import threading
 from pathlib import Path
 
+import yaml
+
 
 def _top_level_concurrency(source: str) -> tuple[str, str]:
-    match = re.search(
-        r"^concurrency:\n"
-        r"  group: (?P<group>[^\n]+)\n"
-        r"  cancel-in-progress: (?P<cancel>[^\n]+)$",
-        source,
-        flags=re.MULTILINE,
-    )
-    assert match, "workflow must declare the stable-PR writer concurrency contract"
-    assert "queue:" not in source, "workflow must use supported concurrency syntax"
-    return match.group("group"), match.group("cancel")
+    workflow = yaml.load(source, Loader=yaml.BaseLoader)
+    concurrency = workflow.get("concurrency", {})
+    assert "group" in concurrency, "workflow must declare the stable-PR writer concurrency contract"
+    assert concurrency["queue"] == "max", "an arriving writer must preserve pending deliveries"
+    return concurrency["group"], concurrency["cancel-in-progress"]
 
 
 def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch_window():
@@ -22,8 +20,12 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
     maint68_group, maint68_cancel = _top_level_concurrency(maint68)
     maint71_group, maint71_cancel = _top_level_concurrency(maint71)
 
-    expected_group = "consumer-sync-stable-pr-writers-${{ github.repository }}"
-    assert maint68_group == expected_group
+    maint68_writer_group = "consumer-sync-stable-pr-writers-${{ github.repository }}"
+    assert maint68_group == (
+        "${{ (inputs.no_impact_preview || inputs.native_scope_run_id) && "
+        "format('consumer-sync-receipt-{0}', github.run_id) || "
+        "format('consumer-sync-stable-pr-writers-{0}', github.repository) }}"
+    )
     # Maint 71 keeps every writer run in the shared group; only the request-only
     # reassessment event (no body/head write) is routed to its own group so the next
     # Maint 82 dispatch cannot silently replace a queued request (2026-11-06).
@@ -70,7 +72,7 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
     def maint68_writer() -> None:
         assert final_read.wait(timeout=2)
         maint68_attempting.set()
-        with group_lock(maint68_group):
+        with group_lock(maint68_writer_group):
             maint68_mutated.set()
 
     lifecycle = threading.Thread(target=maint71_writer)
@@ -87,13 +89,49 @@ def test_maint68_and_maint71_serialize_stable_pr_writers_across_final_read_patch
     assert maint68_mutated.is_set()
 
 
+def test_maint68_receipt_preview_never_enters_delivery_jobs():
+    source = Path(".github/workflows/maint-68-sync-consumer-repos.yml").read_text()
+    workflow = yaml.load(source, Loader=yaml.BaseLoader)
+    jobs = workflow["jobs"]
+    title = workflow["run-name"]
+    assert title.startswith(
+        "${{ inputs.no_impact_preview && 'Maint 68 verified no-impact preview' || "
+    )
+    assert (
+        "format('Maint 68 {0} {1}', inputs.phase || 'canary', inputs.delivery_scope || 'auto')"
+        in title
+    )
+    assert title.count("${{ !inputs.no_impact_preview && !inputs.native_scope_run_id && ") == 5
+    assert "(!inputs.no_impact_preview && !inputs.native_scope_run_id && format('source=" in title
+    receipt = jobs["verify-scope-receipt"]
+    assert "github.event_name == 'workflow_dispatch'" in receipt["if"]
+    assert "inputs.native_scope_run_id != ''" in receipt["if"]
+    assert "github.event.repository.default_branch" in receipt["if"]
+    assert receipt["permissions"] == {"actions": "read", "contents": "read"}
+    assert "secrets." not in str(receipt)
+    for action in (step["uses"] for step in receipt["steps"] if "uses" in step):
+        pin = action.partition("@")[2]
+        assert len(pin) == 40 and set(pin) <= set("0123456789abcdef"), action
+    assert "env: {}" in receipt["steps"][1]["with"]["script"]
+    assert "readNoImpactPreview" in receipt["steps"][1]["with"]["script"]
+    assert "qualifySourceDelta" in receipt["steps"][1]["with"]["script"]
+    assert workflow["permissions"] == {"contents": "read"}
+    assert jobs["prepare"]["steps"][0]["if"] == "inputs.no_impact_preview"
+    for name, job in jobs.items():
+        if name != "prepare":
+            assert "!inputs.no_impact_preview" in job["if"], name
+    for name, job in jobs.items():
+        if name != "verify-scope-receipt":
+            assert "inputs.native_scope_run_id == ''" in job["if"], name
+
+
 def test_stable_writer_concurrency_documents_pending_replacement_and_replay():
     maintenance_guide = Path("docs/ops/CONSUMER_REPO_MAINTENANCE.md").read_text()
     topology_guide = Path("docs/ci/WORKFLOWS.md").read_text()
     maint82 = Path(".github/workflows/maint-82-sync-dependency-campaign.yml").read_text()
 
-    assert "at most one pending run" in maintenance_guide
-    assert "mutual exclusion, not a lossless" in maintenance_guide
+    assert "`queue: max` to retain pending deliveries" in maintenance_guide
+    assert "`queue: max`" in topology_guide
     assert "rerun" in maintenance_guide
     assert "the original normal selector with the same immutable inputs" in maintenance_guide
     assert "persisted transient handoffs" in maintenance_guide
@@ -166,7 +204,15 @@ def test_maint71_has_proof_bound_review_resolution_and_exact_evidence_promotion(
     assert "retryHelpers.withRetry(fn" in executor
     assert "createTokenAwareRetry" in executor
     assert "const withReviewReadRetry" in executor
-    assert "const withRetry = (fn, options = {}) => retryHelpers.withRetry" in executor
+    # Mutations run on the owner-pinned client; listed REST reads may be answered by the Workflows
+    # App (createAppReadRouter, pinned in maint71-app-read-router.test.js).
+    assert "const ownerWithRetry = (fn, options = {}) => retryHelpers.withRetry" in executor
+    assert "MAINT71_APP_READ_TOKEN: ${{ steps.read_app_token.outputs.token" in workflow
+    # Only permissions the installation grants: one it lacks fails the whole mint with a 422.
+    mint_steps = workflow.split("Mint Workflows App read token", 1)[1]
+    mint_steps = mint_steps.split("Check and merge sync PRs", 1)[0]
+    assert "permission-checks: read" in mint_steps
+    assert "permission-statuses" not in mint_steps
     assert "sha: pr.head.sha" in executor
     # The bounded Guard-only recovery job also needs the cross-repository owner token.
     assert workflow.count("github-token: ${{ secrets.OWNER_PR_PAT }}") == 6
@@ -203,6 +249,59 @@ def test_maint71_reviewer_reassessment_is_trusted_request_only_dispatch():
     )
     assert "workflow-sync candidate and delivery" in guide
     assert "A reviewer request is not itself thread acceptance" in guide
+
+
+def test_maint71_serializes_automatic_and_dispatched_reassessment_writes():
+    parsed = yaml.load(
+        Path(".github/workflows/maint-71-merge-sync-prs.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    merge_concurrency = parsed["jobs"]["merge_sync_prs"]["concurrency"]
+    reassess_concurrency = parsed["jobs"]["review_reassessment"]["concurrency"]
+    expected_group = "maint71-review-reassessment-${{ github.repository }}"
+    assert merge_concurrency == {
+        "group": expected_group,
+        "cancel-in-progress": "false",
+        "queue": "max",
+    }
+    assert reassess_concurrency == {
+        "group": expected_group,
+        "cancel-in-progress": "false",
+        "queue": "max",
+    }
+
+    locks: dict[str, threading.Lock] = {}
+    entered_merge = threading.Event()
+    release_merge = threading.Event()
+    dispatch_waiting = threading.Event()
+    dispatch_entered = threading.Event()
+
+    def group_lock(group: str) -> threading.Lock:
+        return locks.setdefault(group, threading.Lock())
+
+    def merge_pass() -> None:
+        with group_lock(merge_concurrency["group"]):
+            entered_merge.set()
+            assert release_merge.wait(timeout=2)
+
+    def dispatched_reassessment() -> None:
+        assert entered_merge.wait(timeout=2)
+        dispatch_waiting.set()
+        with group_lock(reassess_concurrency["group"]):
+            dispatch_entered.set()
+
+    t1 = threading.Thread(target=merge_pass)
+    t2 = threading.Thread(target=dispatched_reassessment)
+    t1.start()
+    t2.start()
+    assert dispatch_waiting.wait(timeout=2)
+    assert not dispatch_entered.wait(timeout=0.05)
+    release_merge.set()
+    t1.join(timeout=2)
+    t2.join(timeout=2)
+    assert not t1.is_alive()
+    assert not t2.is_alive()
+    assert dispatch_entered.is_set()
 
 
 def test_sync_lifecycle_chains_and_has_event_plus_timer_fallbacks():
@@ -285,3 +384,41 @@ def test_maint71_provisions_the_shared_manifest_renderer_runtime():
     assert workflow.index("name: Setup delivery renderer Python") < workflow.index(
         "name: Check and merge sync PRs"
     )
+
+
+def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
+    workflow = yaml.load(
+        Path(".github/workflows/maint-68-sync-consumer-repos.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    step = next(step for step in workflow["jobs"]["sync"]["steps"] if step.get("id") == "sync")
+    script = step["run"].split("\n", 1)[1].rsplit("\nSYNC_SCRIPT", 1)[0]
+    names = {"comparable_lines", "files_differ", "sync_file"}
+    functions = [
+        node
+        for node in ast.parse(script).body
+        if isinstance(node, ast.FunctionDef) and node.name in names
+    ]
+    assert {node.name for node in functions} == names
+    namespace = {
+        "Path": Path,
+        "shutil": shutil,
+        "current_repo": "stranske/learning-management-system",
+        "manifest_skip_reason": lambda *_: None,
+        "force": False,
+        "dry_run": False,
+        "changes": [],
+    }
+    exec(compile(ast.Module(body=functions, type_ignores=[]), "maint68-sync", "exec"), namespace)
+    source, receiver = tmp_path / "source.yml", tmp_path / "receiver.yml"
+    source.write_bytes(b"agents: {}\n")
+    source.chmod(0o755)
+    receiver.write_bytes(source.read_bytes())
+    receiver.chmod(0o644)
+
+    assert namespace["sync_file"](source, receiver, "Registry") is False
+    assert receiver.stat().st_mode & 0o777 == 0o644
+    source.write_bytes(b"agents: {updated: true}\n")
+    assert namespace["sync_file"](source, receiver, "Registry") is True
+    assert receiver.read_bytes() == source.read_bytes()
+    assert receiver.stat().st_mode & 0o777 == 0o755

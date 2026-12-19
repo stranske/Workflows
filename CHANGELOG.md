@@ -6,6 +6,212 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.55.3](https://github.com/stranske/Workflows/compare/v1.55.2...v1.55.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **deps:** update non-major updates ([#5944](https://github.com/stranske/Workflows/issues/5944)) ([7fa7fae](https://github.com/stranske/Workflows/commit/7fa7fae36f83e5399096ffd6238db7e65bcc23dc))
+
+## [1.55.2](https://github.com/stranske/Workflows/compare/v1.55.1...v1.55.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **verifier:** align Codex CLI pin to 0.177.4 ([#5954](https://github.com/stranske/Workflows/issues/5954)) ([e546586](https://github.com/stranske/Workflows/commit/e546586abeb3e8c045b2095ffdda87489925806d))
+
+## [1.55.1](https://github.com/stranske/Workflows/compare/v1.55.0...v1.55.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **maint-77, maint-79:** a cancelled duplicate guard run no longer latches bot-PR auto-merge ([#5936](https://github.com/stranske/Workflows/issues/5936)) ([25e43d9](https://github.com/stranske/Workflows/commit/25e43d998eea88b7d9cf16bead421ddbf240d5c7))
+
+## [1.55.0](https://github.com/stranske/Workflows/compare/v1.54.8...v1.55.0) (2026-12-12)
+
+
+### Features
+
+* **model-pins:** check the fleet repositories' own model pins ([#5923](https://github.com/stranske/Workflows/issues/5923)) ([7f4e890](https://github.com/stranske/Workflows/commit/7f4e890c4446b65de02d45224604be0dafc60fdc))
+
+## [1.54.8](https://github.com/stranske/Workflows/compare/v1.54.7...v1.54.8) (2026-12-12)
+
+
+### Bug Fixes
+
+* **model-pins:** check API pathways and Gemini API pins, not only CLI pins ([#5918](https://github.com/stranske/Workflows/issues/5918)) ([c28dec7](https://github.com/stranske/Workflows/commit/c28dec7bdabd8c47f437678393b772596ac8c6bb))
+* **model-table:** hosted gemini takes the same model ids as local ([#5915](https://github.com/stranske/Workflows/issues/5915)) ([3013278](https://github.com/stranske/Workflows/commit/301327879fa458d749b21ad339fa5954b7f819b5))
+
+## [1.54.7](https://github.com/stranske/Workflows/compare/v1.54.6...v1.54.7) (2026-12-12)
+
+
+### Bug Fixes
+
+* **runners:** Surface merge conflicts finds the base branch on dispatched rounds ([#5914](https://github.com/stranske/Workflows/issues/5914)) ([ba9a1af](https://github.com/stranske/Workflows/commit/ba9a1af6034c180016c8158104dc68390ed6ed19))
+
+## [1.54.6](https://github.com/stranske/Workflows/compare/v1.54.5...v1.54.6) (2026-12-12)
+
+
+### Bug Fixes
+
+* enforce identity map manager and timestamp rules ([#5912](https://github.com/stranske/Workflows/issues/5912)) ([1f0fc46](https://github.com/stranske/Workflows/commit/1f0fc46eb38d545b6d8935e8134a26fade82e430))
+
+## [1.54.5](https://github.com/stranske/Workflows/compare/v1.54.4...v1.54.5) (2026-12-12)
+
+
+### Bug Fixes
+
+* **cursor:** a failed earlier step no longer blocks a ready Cursor CLI (regression from [#5904](https://github.com/stranske/Workflows/issues/5904)) ([#5909](https://github.com/stranske/Workflows/issues/5909)) ([5c2173f](https://github.com/stranske/Workflows/commit/5c2173fb5cc601664aa6e90440bb7d26d0a6fb6b))
+
+## [1.54.4](https://github.com/stranske/Workflows/compare/v1.54.3...v1.54.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* **sync:** ship identity-map schema with validate_run_contract ([#5898](https://github.com/stranske/Workflows/issues/5898)) ([682fd57](https://github.com/stranske/Workflows/commit/682fd57a8d48802909d18523d75d53751f658089))
+
+## [1.54.3](https://github.com/stranske/Workflows/compare/v1.54.2...v1.54.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **renovate:** keep the fleet's Python runtime inside the CI policy ([#5889](https://github.com/stranske/Workflows/issues/5889)) ([8ccfe22](https://github.com/stranske/Workflows/commit/8ccfe22117c26e5a119fc275a486c7a4dacbeb4f))
+
+## [1.54.2](https://github.com/stranske/Workflows/compare/v1.54.1...v1.54.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **ci:** enforce pins for format/lint/mypy CI installs ([#5892](https://github.com/stranske/Workflows/issues/5892)) ([#5895](https://github.com/stranske/Workflows/issues/5895)) ([9a8baf3](https://github.com/stranske/Workflows/commit/9a8baf30308d4d2ef7dc836ff34124ca57a84476))
+
+## [1.54.1](https://github.com/stranske/Workflows/compare/v1.54.0...v1.54.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **keepalive:** classify a spent Muse window as rate_limited ([#5886](https://github.com/stranske/Workflows/issues/5886)) ([eff7192](https://github.com/stranske/Workflows/commit/eff7192684a6f76334439979c6a420241c5d22db))
+
+## [1.54.0](https://github.com/stranske/Workflows/compare/v1.53.1...v1.54.0) (2026-12-10)
+
+
+### Features
+
+* collect trip-planner[#2098](https://github.com/stranske/Workflows/issues/2098) post-merge evidence for [#5859](https://github.com/stranske/Workflows/issues/5859) ([#5877](https://github.com/stranske/Workflows/issues/5877)) ([58456ba](https://github.com/stranske/Workflows/commit/58456ba2c17e81ae1d18a8a0e086fc72dfaedb72))
+
+## [1.53.1](https://github.com/stranske/Workflows/compare/v1.53.0...v1.53.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* finish identity normalization and reader registry checks ([#5880](https://github.com/stranske/Workflows/issues/5880)) ([701f221](https://github.com/stranske/Workflows/commit/701f221cf1075d009d8da407c614ec35f764b7eb))
+
+## [1.53.0](https://github.com/stranske/Workflows/compare/v1.52.37...v1.53.0) (2026-12-10)
+
+
+### Features
+
+* deliver experiment tick-1796852555-stranske-workflows-5852 ([#5860](https://github.com/stranske/Workflows/issues/5860)) ([bafaf0c](https://github.com/stranske/Workflows/commit/bafaf0cbc04b12681df370929408eed19d27407a))
+
+## [1.52.37](https://github.com/stranske/Workflows/compare/v1.52.36...v1.52.37) (2026-12-09)
+
+
+### Bug Fixes
+
+* **sync:** skip overwriting trip-planner Python pins on generated delivery ([#5850](https://github.com/stranske/Workflows/issues/5850)) ([08dda16](https://github.com/stranske/Workflows/commit/08dda16088d7ccb13e8f6be627efa8cb314d84d2))
+
+## [1.52.36](https://github.com/stranske/Workflows/compare/v1.52.35...v1.52.36) (2026-12-09)
+
+
+### Bug Fixes
+
+* **sync:** consumer lint-ruff N816/N806 on Deliverable-Render shipment paths ([#5820](https://github.com/stranske/Workflows/issues/5820)) ([85042b0](https://github.com/stranske/Workflows/commit/85042b0ebbcf6b7d9ab7f9c1987525f50ff05a74))
+
+## [1.52.35](https://github.com/stranske/Workflows/compare/v1.52.34...v1.52.35) (2026-12-09)
+
+
+### Bug Fixes
+
+* **docs-drift:** scope apply_issues verification to batch docs under --all-docs ([#5835](https://github.com/stranske/Workflows/issues/5835)) ([1d5bbd8](https://github.com/stranske/Workflows/commit/1d5bbd84dfeb20332969b05f9c843bbeeb849faa))
+
+## [1.52.34](https://github.com/stranske/Workflows/compare/v1.52.33...v1.52.34) (2026-12-09)
+
+
+### Bug Fixes
+
+* **sync:** resolve Ruff N816/N806 naming errors in synced Python sources ([#5814](https://github.com/stranske/Workflows/issues/5814)) ([#5819](https://github.com/stranske/Workflows/issues/5819)) ([ee72a0d](https://github.com/stranske/Workflows/commit/ee72a0d91d318786dce3908f104766a2f7928ccc))
+
+## [1.52.33](https://github.com/stranske/Workflows/compare/v1.52.32...v1.52.33) (2026-12-08)
+
+
+### Bug Fixes
+
+* **pr-46:** read Gate run metadata with the job token ([#5799](https://github.com/stranske/Workflows/issues/5799)) ([820c60b](https://github.com/stranske/Workflows/commit/820c60b0484655109eb8aa9390f5d51fc90d25ed))
+
+## [1.52.32](https://github.com/stranske/Workflows/compare/v1.52.31...v1.52.32) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** update non-major updates ([#5795](https://github.com/stranske/Workflows/issues/5795)) ([8bd74b7](https://github.com/stranske/Workflows/commit/8bd74b7222f044b030735a512a36a00f69163a1d))
+* **tests:** sync faiss-cpu guard with requirements.txt ([#5796](https://github.com/stranske/Workflows/issues/5796)) ([#5797](https://github.com/stranske/Workflows/issues/5797)) ([902e153](https://github.com/stranske/Workflows/commit/902e153b3a438ae1afa521aabf641fd88fca7952))
+
+## [1.52.31](https://github.com/stranske/Workflows/compare/v1.52.30...v1.52.31) (2026-12-07)
+
+
+### Bug Fixes
+
+* **tests:** weekly metrics Setup Node SHA pin survives dep bumps ([#5792](https://github.com/stranske/Workflows/issues/5792)) ([e8a8178](https://github.com/stranske/Workflows/commit/e8a81786289ad060c6cf06a2307f85b38a77f106))
+
+## [1.52.30](https://github.com/stranske/Workflows/compare/v1.52.29...v1.52.30) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** update non-major updates ([#5783](https://github.com/stranske/Workflows/issues/5783)) ([9f72be9](https://github.com/stranske/Workflows/commit/9f72be95dfd41890a9c3029e0b3fe7697eb0a4b4))
+
+## [1.52.29](https://github.com/stranske/Workflows/compare/v1.52.28...v1.52.29) (2026-12-06)
+
+
+### Bug Fixes
+
+* **pr-meta:** Refs preamble for goal-drift issues ([#5771](https://github.com/stranske/Workflows/issues/5771)) ([366c4c0](https://github.com/stranske/Workflows/commit/366c4c046665143c8f9b548e38a986ce367973be))
+
+## [1.52.28](https://github.com/stranske/Workflows/compare/v1.52.27...v1.52.28) (2026-12-05)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#5714](https://github.com/stranske/Workflows/issues/5714) (closer repair) ([#5728](https://github.com/stranske/Workflows/issues/5728)) ([f4df233](https://github.com/stranske/Workflows/commit/f4df23356abbdd067e6a6f716509af2222e0524c))
+* finish stranske/Workflows[#5734](https://github.com/stranske/Workflows/issues/5734) (closer repair) ([#5737](https://github.com/stranske/Workflows/issues/5737)) ([95ea93d](https://github.com/stranske/Workflows/commit/95ea93dce6a27231e1e11a0f05be8822681cf8a2))
+* **setup-api-client:** install declared minimatch from lock when absent ([#5733](https://github.com/stranske/Workflows/issues/5733)) ([34f86fb](https://github.com/stranske/Workflows/commit/34f86fb6fdc2423bec37ef5be7aafc9ae9062477))
+* **sync:** clear trip-planner Black shipment failures ([#5743](https://github.com/stranske/Workflows/issues/5743)) ([#5744](https://github.com/stranske/Workflows/issues/5744)) ([47a8a89](https://github.com/stranske/Workflows/commit/47a8a89659695a0281f9beca207001ec532da4ee))
+
+## [1.52.27](https://github.com/stranske/Workflows/compare/v1.52.26...v1.52.27) (2026-12-04)
+
+
+### Bug Fixes
+
+* **gate:** keep gate_summary multi-except 3.13-safe for consumer black ([#5717](https://github.com/stranske/Workflows/issues/5717)) ([095ad61](https://github.com/stranske/Workflows/commit/095ad61dc78f66fe4aedddfdadf3378e8a992354)), closes [#5716](https://github.com/stranske/Workflows/issues/5716)
+
+## [1.52.26](https://github.com/stranske/Workflows/compare/v1.52.25...v1.52.26) (2026-12-04)
+
+
+### Bug Fixes
+
+* **sync:** format gate_summary for consumer Python 3.15 black ([#5714](https://github.com/stranske/Workflows/issues/5714)) ([#5715](https://github.com/stranske/Workflows/issues/5715)) ([fc93068](https://github.com/stranske/Workflows/commit/fc93068189f97ce4134b08ca5cb0bc74e6fbe4a3))
+
+## [1.52.25](https://github.com/stranske/Workflows/compare/v1.52.24...v1.52.25) (2026-12-03)
+
+
+### Bug Fixes
+
+* **backplane:** registry no longer states a released owner hold ([#5633](https://github.com/stranske/Workflows/issues/5633)) ([f569a84](https://github.com/stranske/Workflows/commit/f569a847029fc0e6466b3407d096b6fc7c7ec879))
+* **deps:** fix Renovate Python 3.15 cap and align verified action pins ([#5613](https://github.com/stranske/Workflows/issues/5613)) ([#5615](https://github.com/stranske/Workflows/issues/5615)) ([11ecbd8](https://github.com/stranske/Workflows/commit/11ecbd8fc4891c511e0e8ad3a8aec8900da69410))
+* **deps:** update non-major updates ([#5612](https://github.com/stranske/Workflows/issues/5612)) ([743e672](https://github.com/stranske/Workflows/commit/743e67235488406331d225786ca593cb5d0e69fc))
+* finish stranske/Workflows[#5665](https://github.com/stranske/Workflows/issues/5665) (closer repair) ([#5694](https://github.com/stranske/Workflows/issues/5694)) ([60d8cb3](https://github.com/stranske/Workflows/commit/60d8cb340d16fd8a9b0449b5b09304083128fd6d))
+* **keepalive:** verification step skips agents the router has shed ([#5632](https://github.com/stranske/Workflows/issues/5632)) ([c794121](https://github.com/stranske/Workflows/commit/c7941210073e6d3959c1ae069d602eea64337dc7))
+* **templates:** scope consumer workflow write permissions to jobs ([#5557](https://github.com/stranske/Workflows/issues/5557)) ([#5625](https://github.com/stranske/Workflows/issues/5625)) ([679833b](https://github.com/stranske/Workflows/commit/679833b81752b4142d22effc6064ac7af0f7ca4c))
+
 ## [1.52.24](https://github.com/stranske/Workflows/compare/v1.52.23...v1.52.24) (2026-11-29)
 
 

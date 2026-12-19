@@ -1,0 +1,42 @@
+{
+  "schema_version": "fact-set/v1",
+  "producer": "stranske/Interop-Fixture",
+  "dictionary_version": "1",
+  "facts": [
+    {
+      "schema_version": "tracked-variable/v1",
+      "variable_id": "var:step0",
+      "ontology_key": "fees.not_in_dictionary",
+      "entity_ref": "fund:summit_arc_special_situations",
+      "document_id": "document:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "as_of": "2024-06-30",
+      "value": 0.0175,
+      "unit": "ratio_per_year",
+      "as_reported_value": 1.75,
+      "as_reported_unit": "percent_per_year",
+      "step": 0,
+      "step_label": "Commitment Period",
+      "text_basis": "native",
+      "provenance": {
+        "document": {
+          "source_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "locator": {
+            "page": 2
+          }
+        },
+        "mirror": {}
+      },
+      "evidence": {
+        "schema_version": "evidence-object/v1",
+        "evidence_id": "ev:step0",
+        "fact_ref": "var:step0",
+        "source_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "method": "parser",
+        "excerpt": "1.75%",
+        "locator": {
+          "page": 2
+        }
+      }
+    }
+  ]
+}

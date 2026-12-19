@@ -7,6 +7,46 @@ The earlier dated headings link to their original sections on GitHub. For offlin
 
 ## Current structure review
 
+### Completed repository structure review
+
+All **198 original workflows**, **5,554 original files** and **487 original folders**, including the root, meet the recorded acceptance criteria. The separate 28-check delivery list closes with 27 production observations and one replay-verified dependency-lock correction. The signed LMS installation published Health 45 status 60625461524 on unchanged head `6c83a1d2249c` after the operator removed the trial routing label from LMS #891. The closer’s automatic routing and Keepalive labels stayed in place. [Signed LMS delivery](https://github.com/stranske/learning-management-system/pull/896) · [Native Event Hub](https://github.com/stranske/learning-management-system/actions/runs/47251766807) · [Health 45 publisher](https://github.com/stranske/learning-management-system/actions/runs/47251795957/job/144769197467)
+
+All three starting routes in the repository map lead to their current operational destinations. The grouped index retains the original workflow identities and lists later additions separately. [Grouped workflow decisions](workflow-decisions.md)
+
+### December 3 · LMS Health 45 template ownership
+
+**197/198 original workflows meet acceptance.** Workflows #5701 isolated LMS Guard ownership after the manifest owner merged. The effective files were identical across all 16 receivers, and its two primary Gate jobs finished in 436 and 457 seconds. The older Guard remains in the shared override for the 15 peers. [Ownership change](https://github.com/stranske/Workflows/pull/5701) · [Gate](https://github.com/stranske/Workflows/actions/runs/47209435985)
+
+The first LMS payload missed a routing-label change when the matching commit was more than 100 timeline entries back. The revised template finds that commit and rejects a label change between its two reads. The new source range changes one installed file in LMS. Its required registry already matches, and there are zero removals. Acceptance remains open until managed delivery and a native LMS Guard status on the unchanged PR head. The source Guard already published status 60582247141. [Receiver payload](https://github.com/stranske/Workflows/pull/5702) · [Source writer](https://github.com/stranske/Workflows/actions/runs/47160600933/job/144468606530)
+
+The successor register covers all 550 live paths at 6f6680b8. Maint 94 added two workflow paths and a regression suite. Its current source uses an unsupported GitHub CLI flag when publishing a reader refresh PR. The existing repair includes the CLI correction and requires reconciliation with main. [Maint 94 source](https://github.com/stranske/Workflows/pull/5686) · [Existing repair](https://github.com/stranske/Workflows/pull/5697)
+
+### December 3 · LMS PR 46 verified on its default branch
+
+Stage 1A reached **197/198**. The managed writer signed one PR 46 workflow change. Its campaign sealed LMS #894, checked all 15 unaffected peers and merged it at 56b4eeba. Travel's default moved before staging, and Ready's moved before commit. Travel's normal Gate qualified its new default. The campaign refused the stale Ready record and independently validated all 15 current observations on the successful attempt. The existing three guide PRs kept their heads and leases. The two primary source Gate jobs took 329 and 453 seconds. [Source repair](https://github.com/stranske/Workflows/pull/5698) · [Travel Gate](https://github.com/stranske/Travel-Plan-Permission/actions/runs/47189614969) · [Signed LMS PR](https://github.com/stranske/learning-management-system/pull/894) · [Managed merge](https://github.com/stranske/Workflows/actions/runs/47192676623)
+
+The installed workflow returned two native provenance verdicts from ordinary Gate completions. It passed the single Renovate commit on #885 at 452597a0 and rejected the unclassified commit on #889 at 8cb8a856. A separate stale-head request stopped in the resolver before evaluation. Both verdicts name the installed merge and trusted validator revision 2f6e2232. [Bot-only pass](https://github.com/stranske/learning-management-system/actions/runs/47193150198/job/144563940265) · [Mixed-author rejection](https://github.com/stranske/learning-management-system/actions/runs/47193105829/job/144563787496) · [Stale-head refusal](https://github.com/stranske/learning-management-system/actions/runs/47192941087)
+
+LMS Health 45 is the remaining workflow acceptance. On the manifest owner's latest integration tree d0562bbd the first prepared change alters zero managed bytes, and the second changes only the LMS Guard across 16 receivers. The receiving writer retains its existing permissions. The five open folder decisions depend on that remaining receiving outcome. The original 28 delivery checks stand at 27 production and one replay-qualified. [Manifest owner](https://github.com/stranske/Workflows/pull/5686)
+
+### December 3 · Health 45 published on Workflows
+
+The trusted default-branch Guard published status 60582247141 on tracker PR #5695 after a real routing-label change. The head stayed at 0b106a722. The job recorded the policy fingerprint, originating Keepalive run and status ID, and GitHub returned the same result on the PR commit. The installed Guard used its existing publication permissions. [Publication job](https://github.com/stranske/Workflows/actions/runs/47160600933/job/144468606530) · [Originating Keepalive run](https://github.com/stranske/Workflows/actions/runs/47160395436)
+
+Both Workflows source entries now pass. The two outstanding entries are the LMS Health 45 Guard and LMS PR 46 dependency provenance workflow. The review has accepted 196 of 198 workflows, all 5,554 original files and 482 of 487 folders. The remaining five directories are the receiving-template workflow tree and its ancestors, including the repository root.
+
+### December 3 · Hosted Stage 4 qualification
+
+All 5,554 original files now have a placement decision and acceptance evidence. A default-branch Selftest exercised standalone Autofix on a misformatted fixture, checked the optional operator inputs both omitted and supplied with inert values, and uploaded a fallback-generated report when the fixture had no resident emitter. The downloaded report identified the expected PR and file, and its digest matched GitHub’s artifact record. These are hosted synthetic checks. Ordinary adopter demand for these three exact paths remains unobserved. [Run and jobs](https://github.com/stranske/Workflows/actions/runs/47157452527) · [Report artifact](https://github.com/stranske/Workflows/actions/runs/47157452527/artifacts/15752525411)
+
+Four folders reached acceptance with those checks. The standalone composites keep their public action directories and the portable emitter stays with the receiving template scripts. At this point the review had accepted 480 of 487 original folders and 195 of 198 workflow entries.
+
+### December 3 · PR 46 source verification
+
+Workflows PR 46 again delivers an exact-head dependency provenance verdict. The installed Gate-completion route rejected three human commits on Renovate PR #5618. An operator dispatch reproduced the result, and a dispatch naming the previous head stopped before the validator ran. Receiving delivery is open. [Automatic evaluation](https://github.com/stranske/Workflows/actions/runs/47119531117/job/144299634096) · [Stale-head control](https://github.com/stranske/Workflows/actions/runs/47119766194)
+
+A later Gate completion on ordinary PR #5667 encountered a superseded head. Its required Gate passed and the provenance worker skipped. The PR 46 resolver reported a failure for the obsolete notification. That false alarm is tracked separately from the dependency verdict. [Required Gate](https://github.com/stranske/Workflows/actions/runs/47118570596) · [Resolver](https://github.com/stranske/Workflows/actions/runs/47120370045)
+
 ### December 3 UTC · Public PR event policy
 
 GitHub refused all 64 observed `pull_request_target` runs in the scoped window from 23:38 to 00:45 UTC across five active repositories. Three Renovate PRs qualified for PR 46, and two supported label changes qualified for Health 45. In each case the expected evaluation did not run on the original event. The keep decisions stand. Functional acceptance is reopened for the source and receiver template of both workflows. The grouped decisions specify what a reviewer must see to close each row. [Dependency contract run](https://github.com/stranske/learning-management-system/actions/runs/47001723881) · [Guard run](https://github.com/stranske/Workflows/actions/runs/47005722251) · [GitHub event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
@@ -770,15 +810,15 @@ Counts use the November 19 inventory. A completed decision has evidence for keep
 
 | Stage | Completed files | Completed folders | Completed workflows |
 |---|---:|---:|---:|
-| 1A · Workflow purpose and efficiency | — | — | 194/198 completed · 0 drainable now · 4 blocked · 4 pending checks have a recorded structural decision |
+| 1A · Workflow purpose and efficiency | — | — | 198/198 completed · 0 drainable now · 0 blocked · 0 pending checks have a recorded structural decision |
 | 1B · Root files | 27/27 | — | — |
 | 2 · Evidence and archives | 2,901/2,901 | 220/220 | — |
 | 3 · Scripts, tools and packages | 752/752 | 43/43 | — |
-| 4 · Workflow source trees, templates, tests and configuration | 1,537/1,540 | 167/177 | — |
-| 5 · Other documentation, instructions, configuration and final sweep | 334/334 | 46/47 | — |
-| **Total** | **5,551/5,554** | **476/487** | **194/198** |
+| 4 · Workflow source trees, templates, tests and configuration | 1,540/1,540 | 177/177 | — |
+| 5 · Other documentation, instructions, configuration and final sweep | 334/334 | 47/47 | — |
+| **Total** | **5,554/5,554** | **487/487** | **198/198** |
 
-**Directory organization.** 953 completed file decisions fall under 2 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
+**Directory organization.** 0 completed file decisions fall under 0 top-level directories whose placement is still open. A file can have verified behavior while its parent and neighboring directories still need a common placement rule. The count includes historical evidence, which can share a placement and recovery decision by group.
 
 Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a folder and the remaining documentation. A folder closes after its descendants have decisions. Final reconciliation also covers changes since the inventory and a fresh run of all three agent routes.
 
@@ -786,14 +826,23 @@ Stage 3 includes `.github/scripts`. Stage 5 includes the repository root as a fo
 |---|---:|
 | [Keep in current role](workflow-decisions.md#keep) | 122 |
 | [Verified removals and consolidations of workflow definitions](workflow-decisions.md#retire) | 28 |
-| [Other verified decisions](workflow-decisions.md#verified) | 44 |
-| [Awaiting verification](workflow-decisions.md#waiting) | 4 |
+| [Other verified decisions](workflow-decisions.md#verified) | 48 |
+| [Awaiting verification](workflow-decisions.md#waiting) | 0 |
 | [In review](workflow-decisions.md#review) | 0 |
 | [Proposed changes](workflow-decisions.md#proposed) | 0 |
 
 Completed changes include retiring four archived definitions and moving Health 43’s failure-signature check into Gate and Selftest. Other verified decisions cover retained workflows, corrections and efficiency changes.
 
 [Read all 198 workflow decisions, their outputs and outstanding checks](workflow-decisions.md).
+
+## December 3 receiving verification
+
+Workflows PR 46 is accepted. The ordinary Gate selected the exact Renovate head on #5618 and the validator rejected its three human-authored commits. [Native verdict](https://github.com/stranske/Workflows/actions/runs/47119531117/job/144299634096)
+
+The LMS-only template reached Workflows main in #5685. Maint 68 compiled its one-file plan, then skipped every sync job. The canaries still hold earlier guide deliveries and the guard found no applicable canary baseline for the LMS-only file. The receiving default still has the previous workflow. [Compiled plan](https://github.com/stranske/Workflows/actions/runs/47135140568/artifacts/15739488847) · [Delivery result](https://github.com/stranske/Workflows/actions/runs/47135140568/job/144355102598) · [Open canary finding](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2569#discussion_r4778936543)
+
+Health 45 evaluated the three current routing labels on Workflows #5630, with the same PR head before and after. The trusted job returned success and its publisher skipped. The source entry requires a published status after a genuine routing-label change. The receiving entry requires the same result from an installed receiver. [Source evaluation](https://github.com/stranske/Workflows/actions/runs/47122620117/job/144310366000) · [Stale-input control](https://github.com/stranske/Workflows/actions/runs/47122915745)
+
 
 ## Hosted orchestration migration
 

@@ -55,7 +55,7 @@ on:
       codex_cli_version:
         description: 'Pinned @openai/codex CLI version to install.'
         required: false
-        default: '0.169.0'
+        default: '0.177.1'
         type: string
       codex_model:
         description: 'Codex model ID to pass to codex exec.'
@@ -70,7 +70,7 @@ on:
       codex_fallback_models:
         description: 'Space-separated fallback Codex model IDs for the selected profile.'
         required: false
-        default: 'gpt-5.6-terra'
+        default: 'gpt-6.1-terra'
         type: string
       work_kind:
         description: >-
@@ -303,7 +303,9 @@ jobs:
     if: ${{ !inputs.skip && inputs.prompt_file != '' }}
     outputs:
       final-message: ${{ steps.run_codex.outputs.final-message }}
-      final-message-summary: ${{ steps.run_codex.outputs.final-message-summary }}
+      final-message-summary: >-
+        ${{ steps.run_codex.outputs.final-message-summary ||
+            steps.setup_failure.outputs.summary }}
       e2e-ping-reply-matched: ${{ steps.run_codex.outputs.e2e-ping-reply-matched }}
       exit-code: ${{ steps.run_codex.outputs.exit-code }}
       # A run that stops before the CLI step (an expired CODEX_AUTH_JSON at "Setup Codex auth") never sets
@@ -348,7 +350,7 @@ jobs:
       session-event-count: ${{ steps.analyze_session.outputs.event-count }}
       session-todo-count: ${{ steps.analyze_session.outputs.todo-count }}
     env:
-      CODEX_CLI_VERSION: ${{ inputs.codex_cli_version || '0.169.0' }}
+      CODEX_CLI_VERSION: ${{ inputs.codex_cli_version || '0.177.1' }}
     steps:
       # Shared agent-agnostic setup (auth-token selection / Node.js / API client /
       # Workflows scripts checkout) lives in
@@ -534,29 +536,52 @@ jobs:
             requirements*.txt
 
       - name: Install Python dependencies
+        id: install_python
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
+          # A failed install must name its cause in the round summary (stranske/Workflows#5901):
+          # pip's first ERROR: line becomes this step's `error` output, which "Summarize setup
+          # failure" passes on when the agent never runs.
+          install_error=""
+          run_pip() {
+            local err="${RUNNER_TEMP:-/tmp}/install-python-pip.err" status=0
+            python -m pip "$@" 2>"$err" || status=$?
+            cat "$err" >&2
+            if [ "$status" -ne 0 ]; then
+              install_error="$(grep -m1 '^ERROR:' "$err" | cut -c1-300 || true)"
+              install_error="${install_error:-pip $1 exited with status $status}"
+            fi
+            return "$status"
+          }
+          write_install_error() {
+            local rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "error=${install_error:-Install Python dependencies failed with status $rc}" \
+                >> "$GITHUB_OUTPUT"
+            fi
+          }
+          trap write_install_error EXIT
+          run_pip install --upgrade pip
           if [ -f requirements.txt ]; then
-            python -m pip install -r requirements.txt
+            run_pip install -r requirements.txt
           else
             echo "requirements.txt not found; skipping base requirements install."
           fi
 
           if [ -f requirements-dev.txt ]; then
-            python -m pip install -r requirements-dev.txt
+            run_pip install -r requirements-dev.txt
           else
             echo "requirements-dev.txt not found; skipping dev requirements file."
           fi
 
           if [ -f tools/requirements.txt ]; then
-            python -m pip install -r tools/requirements.txt
+            run_pip install -r tools/requirements.txt
           else
             echo "tools/requirements.txt not found; skipping tools requirements."
           fi
 
           if [ -f scripts/requirements.txt ]; then
-            python -m pip install -r scripts/requirements.txt
+            run_pip install -r scripts/requirements.txt
           else
             echo "scripts/requirements.txt not found; skipping scripts requirements."
           fi
@@ -579,7 +604,7 @@ jobs:
           }
 
           if pyproject_declares_distribution || [ -f setup.cfg ] || [ -f setup.py ]; then
-            python -m pip install -e ".[dev]" || python -m pip install -e .
+            run_pip install -e ".[dev]" || run_pip install -e .
           elif [ -f pyproject.toml ]; then
             echo "pyproject.toml present but declares no distribution ([project]/[build-system]/" \
                  "[tool.poetry]) and no setup.py/setup.cfg; skipping editable install."
@@ -688,7 +713,7 @@ jobs:
         if: steps.codex_cli_cache.outputs.cache-hit != 'true'
         env:
           NPM_CONFIG_PREFIX: ${{ runner.temp }}/agent-cli/codex
-          CODEX_CLI_VERSION: ${{ inputs.codex_cli_version || '0.169.0' }}
+          CODEX_CLI_VERSION: ${{ inputs.codex_cli_version || '0.177.1' }}
         run: |
           set -euo pipefail
           echo "Installing Codex CLI..."
@@ -872,6 +897,8 @@ jobs:
         if: inputs.prompt_file == '.github/codex/prompts/fix_merge_conflicts.md'
         env:
           WORKFLOW_BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.ref || '' }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -882,10 +909,31 @@ jobs:
           # Determine the base branch to merge from:
           # 1. Use GITHUB_BASE_REF if set (PR workflows).
           # 2. Use WORKFLOW_BASE_REF from the workflow_call context if provided.
-          # 3. Derive the default branch from origin/HEAD.
+          # 3. Ask the API for the target PR's base (dispatched rounds have neither of the above);
+          #    with a target PR, stop if that fails.
+          # 4. With no target PR, ask the remote for its default branch (no origin/HEAD after checkout).
+          # 5. Derive the default branch from origin/HEAD.
           base_branch="${GITHUB_BASE_REF:-}"
           if [ -z "$base_branch" ] && [ -n "${WORKFLOW_BASE_REF:-}" ]; then
             base_branch="$WORKFLOW_BASE_REF"
+          fi
+          # A workflow_dispatch round has no GITHUB_BASE_REF, keepalive callers other than
+          # Codex pass no base_ref, and actions/checkout creates no origin/HEAD. A target PR's
+          # own base is the only right answer for it: stop rather than merge another branch.
+          # Without a target PR, use the remote's default branch.
+          if [ -z "$base_branch" ] && [ -n "${PR_NUMBER:-}" ]; then
+            base_branch="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --json baseRefName --jq '.baseRefName' 2>/dev/null || true)"
+            if [ -z "$base_branch" ]; then
+              echo "Error: could not read the base branch of PR #${PR_NUMBER}." >&2
+              exit 1
+            fi
+          fi
+          if [ -z "$base_branch" ]; then
+            base_branch="$({
+              git ls-remote --symref origin HEAD 2>/dev/null |
+                sed -n 's@^ref: refs/heads/\(.*\)[[:space:]]HEAD$@\1@p'
+            } || true)"
           fi
           if [ -z "$base_branch" ]; then
             base_branch="$({
@@ -1114,6 +1162,20 @@ jobs:
           printf '%s\n' "$commit"
           CODEX_PUBLISHER
           OUT
+
+      - name: Summarize setup failure
+        id: setup_failure
+        # Runs only when a step before the agent run failed. Its summary reaches the keepalive
+        # classifier (final-message-summary) when the CLI never ran, so a broken setup names its
+        # cause. Before stranske/Workflows#5901 codex passed an empty summary and the others named
+        # a step that had not failed (sign-in, CLI/sandbox setup) or ran a CLI that was never installed.
+        if: failure()
+        env:
+          INSTALL_ERROR: ${{ steps.install_python.outputs.error }}
+          PREFLIGHT_DETAIL: ${{ env.CODEX_PREFLIGHT_ERROR }}
+        run: |
+          cause="${INSTALL_ERROR:-${PREFLIGHT_DETAIL:-a setup step failed; see the job log}}"
+          echo "summary=Setup failed before the agent started: ${cause}" >> "$GITHUB_OUTPUT"
 
       - name: Run Codex
         id: run_codex
@@ -1386,11 +1448,99 @@ jobs:
             esac
           done
           echo "requested-model=$requested_model" >> "$GITHUB_OUTPUT"
+
+          # A model fallback reruns the same prompt in the same checkout, so it may start only on
+          # evidence that the model was refused before the agent did anything. model_fallback_verdict
+          # prints "allowed" only when all three hold, and otherwise the reason it refused:
+          #   1. the attempt's session matches the unavailable-model pattern;
+          #   2. the session holds no agent-work item (session_shows_no_agent_work), so the match came
+          #      from Codex's own error lines, not from text the agent read or printed;
+          #   3. the checkout is as the attempt found it (workspace_snapshot), a backstop for work the
+          #      session does not record.
+          unavailable_model_re="model.*(not supported|not available|unsupported|unavailable)"
+          unavailable_model_re+="|not compatible"
+
+          # HEAD plus every tracked and untracked file git does not ignore, except the runner's own
+          # codex-output*/codex-session* files. "unmeasured" is never treated as unchanged.
+          workspace_snapshot() {
+            local index head tree
+            index="${RUNNER_TEMP:-/tmp}/codex-attempt-index"
+            rm -f "$index"
+            cp "$(git rev-parse --git-path index 2>/dev/null)" "$index" 2>/dev/null || true
+            head="$(git rev-parse HEAD 2>/dev/null)" || head=""
+            tree="$(
+              GIT_INDEX_FILE="$index" git add -A -- . ':(exclude)codex-output*' \
+                ':(exclude)codex-session*' >/dev/null 2>&1 &&
+                GIT_INDEX_FILE="$index" git write-tree 2>/dev/null
+            )" || tree=""
+            rm -f "$index"
+            if [ -n "$head" ] && [ -n "$tree" ]; then
+              printf '%s:%s' "$head" "$tree"
+            else
+              printf 'unmeasured'
+            fi
+          }
+
+          # Agent work reaches the session as item.* events: reasoning, messages, commands, file
+          # changes, tool calls. A model refused at its first request leaves none of them, only Codex's
+          # own error lines (an "error" item is not work). Succeeds only when the session was read and
+          # shows no work; an unreadable session or a failed check counts as work.
+          session_shows_no_agent_work() {
+            local status=0
+            python3 -I - "$1" <<'PY' || status=$?
+          import json
+          import sys
+
+          try:
+              handle = open(sys.argv[1], encoding="utf-8", errors="replace")
+          except OSError:
+              sys.exit(0)
+          with handle:
+              for line in handle:
+                  try:
+                      event = json.loads(line)
+                  except ValueError:
+                      continue
+                  if not isinstance(event, dict) or not str(event.get("type", "")).startswith("item."):
+                      continue
+                  item = event.get("item") if isinstance(event.get("item"), dict) else {}
+                  if (event.get("item_type") or item.get("type")) != "error":
+                      sys.exit(0)
+          sys.exit(10)
+          PY
+            [ "$status" -eq 10 ]
+          }
+
+          # Usage: model_fallback_verdict <session> <snapshot before the attempt> [<earlier session>...]
+          # <session> is the attempt's last run, whose failure is being judged; an earlier session is a
+          # run of the same attempt that a retry overwrote (the sandbox network retry). Work recorded in
+          # any of them stops the fallback.
+          model_fallback_verdict() {
+            local session="$1" before="$2" run worked=no
+            shift 2
+            for run in "$session" "$@"; do
+              if ! session_shows_no_agent_work "$run"; then
+                worked=yes
+              fi
+            done
+            if ! grep -Eiq "$unavailable_model_re" "$session" 2>/dev/null; then
+              echo "no-refusal"
+            elif [ "$worked" = "yes" ]; then
+              echo "agent work had already started"
+            elif [ "$before" = "unmeasured" ] || [ "$(workspace_snapshot)" != "$before" ]; then
+              echo "the checkout changed or could not be compared"
+            else
+              echo "allowed"
+            fi
+          }
+
           attempt=0
           for codex_model in "${codex_models[@]}"; do
             attempt=$((attempt + 1))
             attempt_session="${SESSION_JSONL%.jsonl}-attempt-${attempt}.jsonl"
             rm -f "$OUTPUT_FILE" "$attempt_session"
+            attempt_workspace="$(workspace_snapshot)"
+            attempt_earlier_sessions=()
             echo "Running Codex with model '${codex_model}' (${attempt}/${model_count})..."
             cmd=(
               codex exec
@@ -1417,17 +1567,33 @@ jobs:
             # makes bwrap share the host network namespace instead of unsharing it, so the
             # loopback setup that fails is never attempted. Filesystem confinement — the part
             # that actually matters on an ephemeral runner — is unchanged.
+            #
+            # The retry reruns the prompt, which is safe because under a sandbox that never started every
+            # shell command died before it ran. Work items are no signal here: a real startup failure
+            # always records the commands the agent tried (#3438). What could repeat is an edit made
+            # outside the sandbox, so the retry also needs the checkout as the run found it; a checkout
+            # that changed or could not be compared gets no retry, and the run then fails below.
             if grep -Eq "$SANDBOX_STARTUP_FAILURE_RE" "$attempt_session" 2>/dev/null &&
               [ "${SANDBOX_NETWORK_FALLBACK_USED:-no}" = "no" ] &&
               [ "$SANDBOX" = "workspace-write" ]; then
-              echo "::warning::codex sandbox failed to start (bwrap); retrying with " \
-                "sandbox network access enabled."
-              SANDBOX_NETWORK_FALLBACK_USED="yes"
-              rm -f "$OUTPUT_FILE"
-              cmd+=(--config "sandbox_workspace_write.network_access=true")
-              CODEX_EXIT=0
-              "${cmd[@]}" "$prompt_content" > "$attempt_session" 2>&1 || CODEX_EXIT=$?
-              cat "$attempt_session" >> "$SESSION_JSONL"
+              if [ "$attempt_workspace" = "unmeasured" ] ||
+                [ "$(workspace_snapshot)" != "$attempt_workspace" ]; then
+                echo "::warning::codex sandbox failed to start (bwrap), but the run changed the " \
+                  "checkout or it could not be compared; not retrying the prompt."
+              else
+                echo "::warning::codex sandbox failed to start (bwrap); retrying with " \
+                  "sandbox network access enabled."
+                SANDBOX_NETWORK_FALLBACK_USED="yes"
+                # The retry overwrites this attempt's session. Keep the first run's copy so the model
+                # fallback decision still sees any work it recorded before the bwrap line.
+                cp "$attempt_session" "${attempt_session%.jsonl}-before-sandbox-retry.jsonl"
+                attempt_earlier_sessions+=("${attempt_session%.jsonl}-before-sandbox-retry.jsonl")
+                rm -f "$OUTPUT_FILE"
+                cmd+=(--config "sandbox_workspace_write.network_access=true")
+                CODEX_EXIT=0
+                "${cmd[@]}" "$prompt_content" > "$attempt_session" 2>&1 || CODEX_EXIT=$?
+                cat "$attempt_session" >> "$SESSION_JSONL"
+              fi
             fi
 
             # Never report a sandbox that never started as a successful run. Reporting success
@@ -1450,14 +1616,22 @@ jobs:
               break
             fi
 
-            unavailable_model_re="model.*(not supported|not available|unsupported|unavailable)"
-            unavailable_model_re+="|not compatible"
-            if [ "$attempt" -lt "$model_count" ] &&
-              grep -Eiq "$unavailable_model_re" "$attempt_session"; then
-              echo "::warning::Codex model '${codex_model}' was unavailable; "\
-                "trying the next run model."
-              selected_reason="runtime-fallback-model-unavailable"
-              continue
+            if [ "$attempt" -lt "$model_count" ]; then
+              fallback_verdict="$(
+                model_fallback_verdict "$attempt_session" "$attempt_workspace" \
+                  ${attempt_earlier_sessions[@]+"${attempt_earlier_sessions[@]}"}
+              )" ||
+                fallback_verdict="the fallback check failed"
+              if [ "$fallback_verdict" = "allowed" ]; then
+                echo "::warning::Codex model '${codex_model}' was refused before any agent work; "\
+                  "trying the next run model."
+                selected_reason="runtime-fallback-model-unavailable"
+                continue
+              fi
+              if [ "$fallback_verdict" != "no-refusal" ]; then
+                echo "::warning::Codex output for '${codex_model}' mentions an unavailable model, "\
+                  "but ${fallback_verdict}; not rerunning the prompt on the next model."
+              fi
             fi
 
             break
@@ -2167,7 +2341,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           EXIT_CODE: ${{ steps.run_codex.outputs.exit-code }}
-          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           PREFLIGHT_ERROR: ${{ env.CODEX_PREFLIGHT_ERROR }}
           MODE: ${{ inputs.mode }}
           PR_NUMBER: ${{ inputs.pr_number }}
@@ -2219,7 +2393,7 @@ jobs:
         if: always() && steps.run_codex.outputs.exit-code != '0'
         env:
           EXIT_CODE: ${{ steps.run_codex.outputs.exit-code }}
-          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
           ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
           ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
@@ -2257,7 +2431,7 @@ jobs:
         if: always() && steps.run_codex.outputs.exit-code != '0'
         env:
           EXIT_CODE: ${{ steps.run_codex.outputs.exit-code }}
-          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
           ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
           ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
@@ -2350,7 +2524,7 @@ jobs:
           ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
           ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
           ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
-          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_codex.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           MODE: ${{ inputs.mode }}
           RUN_URL: >-
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -2485,7 +2659,7 @@ jobs:
           ref: ${{ inputs.workflows_ref || github.ref }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
 
@@ -2497,13 +2671,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/agent-cli/codex
-          key: ${{ runner.os }}-${{ runner.arch }}-node24-codex-cli-0.169.0
+          key: ${{ runner.os }}-${{ runner.arch }}-node24-codex-cli-0.177.1
 
       - name: Install Codex CLI
         if: steps.pinned_codex_cli_cache.outputs.cache-hit != 'true'
         env:
           NPM_CONFIG_PREFIX: ${{ runner.temp }}/agent-cli/codex
-          CODEX_CLI_VERSION: '0.169.0'
+          CODEX_CLI_VERSION: '0.177.1'
         run: | # zizmor: ignore[adhoc-packages]
           set -euo pipefail
           echo "Installing Codex CLI..."

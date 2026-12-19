@@ -8,6 +8,8 @@ Renovate starts opening PRs that the next Maint 68 sync silently reverts.
 from __future__ import annotations
 
 import json
+import subprocess
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -18,11 +20,11 @@ from scripts.generate_consumer_renovate_ownership import (
     build_preset,
     is_overwrite_managed,
     main,
-    match_pattern,
+    managed_paths_by_repo,
     render,
 )
 from scripts.list_registered_consumer_repos import extract_repos
-from scripts.sync_manifest_compiler import compile_manifest
+from scripts.sync_manifest_compiler import DirectorySourceInventory, compile_manifest
 
 ROOT = Path(__file__).parents[2]
 MANIFEST = ROOT / ".github" / "sync-manifest.yml"
@@ -64,8 +66,9 @@ def registered_consumers() -> list[str]:
 
 
 def expected_managed(repo: str) -> set[str]:
-    entries = compile_manifest(MANIFEST, repo_root=ROOT).all_entries()
-    return {match_pattern(e) for e in entries if is_overwrite_managed(e, repo)}
+    directories = DirectorySourceInventory(ROOT)
+    entries = compile_manifest(MANIFEST, repo_root=ROOT, directories=directories).all_entries()
+    return set(managed_paths_by_repo(entries, [repo], directories)[repo])
 
 
 def write_manifest(tmp_path: Path, manifest: dict) -> Path:
@@ -349,3 +352,45 @@ def test_owner_excluded_target_has_no_generated_ownership_route(repo):
     preset = build_preset(manifest=MANIFEST, sync_workflow=SYNC_WORKFLOW, repo_root=ROOT)
     assert disabled_paths(preset, repo) == set()
     assert disabled_paths(preset, "stranske/Ready")
+
+
+def test_overlapping_directory_owns_only_tracked_leaves(tmp_path, repos):
+    target = ".github/workflows/pr-46.yml"
+    sibling = ".github/workflows/local-workflow.yml"
+    manifest = write_manifest(
+        tmp_path,
+        {
+            "version": 1,
+            "workflows": [
+                {
+                    "source": target,
+                    "description": "legacy receiver",
+                    "skip_repos": [repos[1]],
+                }
+            ],
+            "scripts": [
+                {
+                    "source": "scripts/overlay",
+                    "target": ".github/workflows",
+                    "description": "receiver overlay",
+                    "include_repos": [repos[1]],
+                    "is_directory": True,
+                }
+            ],
+        },
+    )
+    overlay = tmp_path / "scripts" / "overlay"
+    (overlay / "index.js").rename(overlay / "pr-46.yml")
+    (overlay / "local-workflow.yml").write_text("# untracked fixture\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "scripts/overlay/pr-46.yml"], cwd=tmp_path, check=True)
+
+    preset = build_preset(
+        manifest=manifest,
+        sync_workflow=write_sync_workflow(tmp_path, repos),
+        repo_root=tmp_path,
+    )
+    for repo in repos:
+        patterns = disabled_paths(preset, repo)
+        assert not any(fnmatchcase(sibling, pattern) for pattern in patterns)
+        assert patterns == {target}

@@ -66,10 +66,11 @@ JSON array:
 
 Alongside legacy `value_text` and `value_structured`, `tracked-variable/v1`
 defines optional typed fields. Inside `fact-set/v1`, `--fact-set` requires
-`value`, `unit`, and `as_of`, requires `step` on every fact in a stepped
-`(entity_ref, ontology_key, document_id)` group (single-step statements may
-omit `step`), and leaves `as_reported_value`, `as_reported_unit`, `step_label`,
-and `text_basis` optional:
+`value` and `unit`, requires `as_of` on point-in-time terms and the period
+fields below on `period_value` terms, requires `step` on every fact in a
+stepped `(entity_ref, ontology_key, document_id)` group (single-step statements
+may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
+`step_label`, and `text_basis` optional:
 
 | Field | Type / Format | Meaning |
 | --- | --- | --- |
@@ -77,10 +78,24 @@ and `text_basis` optional:
 | `unit` | `string` (non-empty) | Must equal the term's `canonical_unit` in [`terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json) (e.g. `"ratio_per_year"`). Validators check the unit label and do **not** guess or rescale magnitudes. |
 | `as_reported_value` | `number` | Numeric value as printed in the source document (e.g. `1.75`). |
 | `as_reported_unit` | `string` (non-empty) | Unit label as printed in the source document (e.g. `"percent_per_year"`). |
-| `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date (calendar-checked; invalid dates such as `"2024-02-30"` fail). |
+| `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date for point-in-time terms (calendar-checked; invalid dates such as `"2024-02-30"` fail). |
+| `period_end` | `string` (`YYYY-MM-DD`) | Period end date for `period_value` terms (same calendar checks as `as_of`). |
+| `frequency` | `D` \| `W` \| `M` \| `Q` \| `A` | Cadence for a `period_value` fact (must be listed on the term when the dictionary restricts frequencies). |
+| `return_basis` | `net` \| `gross` | Required on per-period return terms (`canonical_unit` `ratio_per_period`). |
+| `currency` | `string` (`^[A-Z]{3}$`) | ISO 4217 currency for per-period returns. |
 | `step` | `integer` (`>= 0`) | Zero-based tier index (`0, 1, 2, ...`) for stepped terms; omit for single-step statements. |
 | `step_label` | `string` (non-empty) | Human-readable tier label (e.g. `"Commitment Period"`, `"thereafter"`). |
 | `text_basis` | `"native" \| "ocr" \| "mixed"` | Source text extraction basis. |
+
+**Period values (interop rule A5).** Compare `period_value` facts only on matching
+`period_end` and `frequency` (not by greatest `as_of`). Example `perf.period_return`
+fact: `value` `0.0123`, `unit` `ratio_per_period`, `as_reported_value` `1.23`,
+`as_reported_unit` `percent_per_period`, `period_end` `2024-01-31`, `frequency` `M`,
+`return_basis` `net`, `currency` `USD` (omit `as_of`).
+
+**Spreadsheet evidence locator.** Besides zero-based `locator.page`, `--fact-set`
+accepts `locator.sheet` (non-empty string) with `locator.row` (one-based integer
+as shown in the workbook).
 
 ### One-Fact-Per-Step Rule
 
@@ -102,8 +117,9 @@ Every record in a `fact-set/v1` file must carry:
 - `document_id`: content-hash document ID matching `^document:[a-f0-9]{64}$`.
 - One embedded `evidence` object (`evidence-object/v1`) per fact with
   `evidence.fact_ref == variable_id`, `evidence.source_id == <64 hex>` (the
-  64-character lowercase SHA-256 hex digest from `document_id`), and zero-based
-  `locator.page`.
+  64-character lowercase SHA-256 hex digest from `document_id`), and either
+  zero-based `locator.page` or spreadsheet `locator.sheet` plus one-based
+  `locator.row`.
 - `provenance.mirror` may be `{}` when the producer does not maintain a local
   mirror.
 
@@ -112,7 +128,10 @@ Every record in a `fact-set/v1` file must carry:
 When readers compare outputs across producers for one entity and term:
 
 1. Group facts by `(entity_ref, ontology_key)`.
-2. For each producer, select its latest statement (greatest `as_of`).
+2. For point-in-time terms (those that require `as_of`), for each producer select
+   its latest statement (greatest `as_of`). Do not use greatest `as_of` for
+   `period_value` terms; compare those only when `period_end` and `frequency`
+   match (rule A5).
 3. Order the selected statement's facts by `step` (or the single unstepped fact)
    and compare the ordered step-value lists (for example `[0.0175, 0.0125]` vs
    `[0.0125]`).

@@ -13,6 +13,9 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
+_OSERROR_SUBPROCESS_TIMEOUT_ERRORS = (OSError, subprocess.TimeoutExpired)
+
+
 DriftRecord = dict[str, str]
 
 DEFAULT_DOCS = ("docs/ci/WORKFLOWS.md",)
@@ -171,7 +174,7 @@ def _is_ignored_repo_path(root: Path, token: str) -> bool:
             stderr=subprocess.DEVNULL,
             timeout=5,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except _OSERROR_SUBPROCESS_TIMEOUT_ERRORS:
         return False
     return result.returncode == 0
 

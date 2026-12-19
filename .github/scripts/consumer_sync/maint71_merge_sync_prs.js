@@ -27,6 +27,73 @@ const { reconcileLegacyCanaryHistory, coveredByCurrentBaseline,
 const { SEAL_PRECONDITION_REASONS } = require('../sync_pr_lease_contract');
 const { parseBooleanInput } = require('./sync_pr_merge_contract');
 const ACTIVE_SYNC_STATES = ['queued', 'in_progress', 'waiting', 'pending', 'requested'];
+const LMS_GUARD_PLAN_ID = 'sha256:b7cb0896ec1aaedf1b58a9258e8ac9dfcd327c3e16211864bbc8bf6868c9cbf4';
+const LMS_GUARD_RECEIVER = 'stranske/learning-management-system';
+const LMS_GUARD_PATH = '.github/workflows/agents-guard.yml';
+
+function matchesLmsGuardShipment(binding, shipment) {
+  return ['plan_id', 'plan_scope', 'scope_base_sha', 'source_commit']
+    .every(key => binding?.[key] === shipment[key]);
+}
+
+function shipmentReconciliation(context, binding, selector, cleanupBranches) {
+  if (binding.plan_id === 'sha256:856033459e0c2b6136d7438721e8a489707de3fe35fd2ef6ea528e76403cb104') {
+    throw new Error('LMS Guard shipment completed in signed LMS #895');
+  }
+  if (binding.plan_id !== LMS_GUARD_PLAN_ID) return null;
+  const shipment = require('./lms_guard_shipment');
+  if (!matchesLmsGuardShipment(binding, shipment.SHIPMENT) || !['candidate', 'campaign'].includes(selector)
+    || cleanupBranches || context.eventName !== 'workflow_dispatch' || context.ref !== 'refs/heads/main'
+    || `${context.repo?.owner}/${context.repo?.repo}` !== 'stranske/Workflows'
+    || context.payload?.repository?.default_branch !== 'main'
+    || process.env.GITHUB_WORKFLOW_REF !== 'stranske/Workflows/.github/workflows/maint-71-merge-sync-prs.yml@refs/heads/main') {
+    throw new Error('lms_guard_shipment_scope_refused');
+  }
+  return shipment;
+}
+
+function shipmentReportRows(rows, candidate) {
+  return rows.map(({ repo: repository, plan_id, source_commit, head_sha }) => {
+    const [owner, repo] = repository.split('/');
+    return { owner, repo, plan_id, source_commit, observed_head_sha: head_sha,
+      ...(candidate ? { head_sha, status: 'evidence_recovered', branch: 'sync/workflows-candidate',
+        delivery_disposition: 'no-change-canary-confirmed', active_review_thread_count: 0 }
+        : { status: 'campaign_no_change_verified' }) };
+  });
+}
+
+async function assertLmsGuardDelivery({ withRetry, owner, repo, pr, commit, metadata, canaryEvidence, shipment }) {
+  const { parsePromotionEvidenceFromCommitMessage, validateSourceDeltaEvidenceBinding } =
+    require('./sync_pr_merge_contract');
+  const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
+  const record = parseDeliveryRecord(pr.body || '');
+  const sourceBinding = validateSourceDeltaEvidenceBinding({
+    metadata: shipment, deliveryRecord: record, commitMessage: commit?.message,
+  });
+  const promotion = parsePromotionEvidenceFromCommitMessage(commit?.message);
+  const expected = buildCanaryPromotionEvidence(canaryEvidence.results, shipment.canaries);
+  const actual = buildCanaryPromotionEvidence(promotion?.results || [], shipment.canaries);
+  const { isDeepStrictEqual } = require('node:util');
+  if (pr.head?.repo?.full_name !== shipment.receiver
+    || pr.base?.repo?.full_name !== shipment.receiver || pr.base.ref !== 'main'
+    || pr.base.sha !== shipment.receiver_base || pr.head.ref !== 'sync/workflows-delivery'
+    || commit?.sha !== pr.head.sha || commit.parents?.length !== 1
+    || commit.parents[0].sha !== shipment.receiver_base
+    || commit.verification?.verified !== true || commit.verification.reason !== 'valid'
+    || !sourceBinding.ok || !matchesLmsGuardShipment(metadata, shipment)
+    || metadata?.sync_phase !== 'promote' || !expected.ok || !actual.ok
+    || promotion?.schema !== expected.evidence.schema || promotion.version !== 1
+    || !isDeepStrictEqual(actual.evidence.results, expected.evidence.results)
+    || pr.changed_files !== 1) {
+    throw new Error('lms_guard_shipment_signed_delivery_mismatch');
+  }
+  const files = await withRetry(client => client.paginate(client.rest.pulls.listFiles,
+    { owner, repo, pull_number: pr.number, per_page: 100 }));
+  if (files?.length !== 1 || files[0].filename !== LMS_GUARD_PATH
+    || files[0].status !== 'modified' || files[0].sha !== shipment.receiver_blob) {
+    throw new Error('lms_guard_shipment_receiver_blob_mismatch');
+  }
+}
 
 async function recoverCancelledAgentsGuard(args) {
   return require('./maint71_agents_guard_recovery').recoverCancelledAgentsGuard({
@@ -268,9 +335,13 @@ function refreshReceiptDiagnostic(run, receipt = {}, reason = receipt.reason) {
     scope_base_sha: receipt.scope_base_sha, workflow_blob_sha: receipt.proof?.workflow_blob_sha })) {
     if (typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)) result[key] = value;
   }
+  if (result.state === 'not_started' && receipt.proof?.no_impact_canary_projection) {
+    result.no_impact_canary_projection = receipt.proof.no_impact_canary_projection;
+  }
   const operations = ['actions.getWorkflowRunAttempt', 'actions.listJobsForWorkflowRunAttempt',
     'actions.listWorkflowRunArtifacts', 'actions.getArtifact', 'actions.downloadArtifact',
-    'actions.getWorkflowRun', 'repos.getContent.workflow', 'repos.getContent.report'];
+    'actions.getWorkflowRun', 'repos.getContent.workflow', 'repos.getContent.report',
+    'repos.getContent.canaries'];
   if (operations.includes(receipt.proof?.last_read)) result.last_read = receipt.proof.last_read;
   if (Number.isSafeInteger(receipt.proof?.http_status) && receipt.proof.http_status >= 100
     && receipt.proof.http_status <= 599) result.http_status = receipt.proof.http_status;
@@ -1242,7 +1313,10 @@ async function routeCanaryReviewUpstream({ canary, manifestEntries, withRetry, c
       }
       if (latest || commits.length < 100) break;
     }
-    if (!commit) throw new Error(`canary_upstream_source_missing:${source.sourcePath}`);
+    if (!commit) {
+      if (source.isDirectory) continue;
+      throw new Error(`canary_upstream_source_missing:${source.sourcePath}`);
+    }
     const marker = `<!-- maint71-canary-upstream:${canary.owner}/${canary.repo}:${thread.id} -->`;
     const comments = await withRetry((client) => client.paginate(
       latest ? client.rest.issues.listComments : client.rest.repos.listCommentsForCommit,
@@ -2171,16 +2245,164 @@ function hasSubsequentExactHeadReviewerAnswer(thread, request, profiles, request
       || /^\s*(?:\*\*)?REJECT\b/i.test(String(item?.body || ''))));
 }
 
-async function requireOutdatedReassessmentEvidence({ request, current, owner, repo, withRetry }) {
+function isSafeDeliveredTargetPath(targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath || targetPath.startsWith('/') || targetPath.endsWith('/')) {
+    return false;
+  }
+  if (targetPath.includes('\\') || targetPath.includes('\0')) return false;
+  return targetPath.split('/').every((part) => Boolean(part) && part !== '.' && part !== '..');
+}
+
+function loadDefaultManifestSourceEntries() {
+  const fs = require('fs');
+  const path = require('path');
+  const { parseManifestSyncedSourceEntries } = require('./sync_pr_merge_contract.js');
+  try {
+    const manifestPath = path.join(__dirname, '..', '..', 'sync-manifest.yml');
+    return parseManifestSyncedSourceEntries(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (_) {
+    return new Map();
+  }
+}
+
+async function compareWorkflowsSourceCommits({ withRetry, base, head }) {
+  const source = { owner: 'stranske', repo: 'Workflows' };
+  const { data } = await withRetry((client) => (
+    typeof client.rest.repos.compareCommitsWithBasehead === 'function'
+      ? client.rest.repos.compareCommitsWithBasehead({ ...source, basehead: `${base}...${head}` })
+      : client.rest.repos.compareCommits({ ...source, base, head })
+  ));
+  return data;
+}
+
+async function isWorkflowsCommitAtOrBefore({ withRetry, commitSha, sourceCommit }) {
+  if (!/^[0-9a-f]{40}$/.test(commitSha || '') || !/^[0-9a-f]{40}$/.test(sourceCommit || '')) {
+    return false;
+  }
+  if (commitSha === sourceCommit) return true;
+  let comparison;
+  try {
+    comparison = await compareWorkflowsSourceCommits({ withRetry, base: commitSha, head: sourceCommit });
+  } catch (error) {
+    if ((error?.status || error?.response?.status) === 404) return false;
+    throw error;
+  }
+  return ['ahead', 'identical'].includes(String(comparison?.status || ''))
+    && !(Number(comparison?.behind_by) > 0);
+}
+
+async function readContentBlobSha({ withRetry, owner, repo, path: filePath, ref, allowNotFound = false }) {
+  try {
+    const { data } = await withRetry((client) => client.rest.repos.getContent({
+      owner, repo, path: filePath, ref,
+    }));
+    return data?.type === 'file' && data.path === filePath && /^[0-9a-f]{40}$/.test(data.sha) ? data.sha : null;
+  } catch (error) {
+    if (allowNotFound && (error?.status || error?.response?.status) === 404) return null;
+    throw error;
+  }
+}
+
+async function resolveOutdatedSourceTemplate({ targetPath, sourceCommit, withRetry, manifestEntries }) {
+  if (!isSafeDeliveredTargetPath(targetPath)) return null;
+  const source = { owner: 'stranske', repo: 'Workflows' };
+  const templatePath = `templates/consumer-repo/${targetPath}`;
+  const templateBlob = await readContentBlobSha({
+    withRetry, ...source, path: templatePath, ref: sourceCommit, allowNotFound: true,
+  });
+  if (templateBlob) return { sourcePath: templatePath, blobSha: templateBlob };
+  // Root-owned manifest entries (including root-owned files like docs/contracts/*
+  // and root-owned directories like .github/actions/agent-run-base/ and scripts/runner_lib/)
+  // have no templates/consumer-repo/ copy; fall back only to a manifest-declared source.
+  const { resolveManifestSyncedSource } = require('./sync_pr_merge_contract.js');
+  const entries = manifestEntries || loadDefaultManifestSourceEntries();
+  const manifestSource = resolveManifestSyncedSource(targetPath, entries);
+  if (!manifestSource || manifestSource.sourcePath === templatePath) return null;
+  const rootBlob = await readContentBlobSha({
+    withRetry, ...source, path: manifestSource.sourcePath, ref: sourceCommit, allowNotFound: true,
+  });
+  return rootBlob ? { sourcePath: manifestSource.sourcePath, blobSha: rootBlob } : null;
+}
+
+function findBoundReassessmentRequest(comments, marker, trustedWriters) {
+  let found = null;
+  for (const comment of comments || []) {
+    if (trustedWriters.has(comment?.author?.login)
+      && String(comment?.body || '').includes(marker)) {
+      if (found) throw new Error('Duplicate bound reviewer reassessment requests exist');
+      found = {
+        id: comment.fullDatabaseId ?? comment.id,
+        created_at: comment.createdAt || comment.updatedAt || '',
+        html_url: comment.url || '',
+        user: comment.author,
+      };
+    }
+  }
+  return found;
+}
+
+async function findSourceFixPrForOutdatedThread({ targetPath, sourceCommit, withRetry, manifestEntries }) {
+  const resolvedSource = await resolveOutdatedSourceTemplate({
+    targetPath, sourceCommit, withRetry, manifestEntries,
+  });
+  if (!resolvedSource) return null;
+  const { sourcePath } = resolvedSource;
+  const source = { owner: 'stranske', repo: 'Workflows' };
+  const checkedPrNumbers = new Set();
+  for (let page = 1; page <= 5; page += 1) {
+    const { data: commits } = await withRetry((client) => client.rest.repos.listCommits({
+      ...source, sha: sourceCommit, path: sourcePath, per_page: 100, page,
+    }));
+    if (!Array.isArray(commits) || commits.length === 0) break;
+    for (const entry of commits) {
+      if (!/^[0-9a-f]{40}$/.test(entry?.sha || '')) continue;
+      const prs = await withRetry((client) => client.paginate(
+        client.rest.repos.listPullRequestsAssociatedWithCommit,
+        { ...source, commit_sha: entry.sha, per_page: 100 },
+      ));
+      const candidates = (Array.isArray(prs) ? prs : [])
+        .filter((pr) => pr?.state === 'closed' && Boolean(pr.merged_at)
+          && pr.base?.ref === 'main'
+          && pr.base?.repo?.full_name === 'stranske/Workflows'
+          && Number.isSafeInteger(pr.number) && pr.number > 0
+          && !checkedPrNumbers.has(pr.number)
+          && /^[0-9a-f]{40}$/.test(pr.merge_commit_sha || ''))
+        .sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at));
+      for (const candidate of candidates) {
+        checkedPrNumbers.add(candidate.number);
+        if (!await isWorkflowsCommitAtOrBefore({
+          withRetry, commitSha: candidate.merge_commit_sha, sourceCommit,
+        })) continue;
+        const files = await withRetry((client) => client.paginate(client.rest.pulls.listFiles, {
+          ...source, pull_number: candidate.number, per_page: 100,
+        }));
+        if (Array.isArray(files) && files.some((file) =>
+          file.filename === sourcePath && ['added', 'modified'].includes(file.status))) {
+          return { sourcePath, sourceFixPr: candidate.number };
+        }
+      }
+    }
+    if (commits.length < 100) break;
+  }
+  return null;
+}
+
+async function requireOutdatedReassessmentEvidence({ request, current, owner, repo, withRetry, manifestEntries }) {
   const branch = current.pr.base?.ref;
   if (!branch) throw new Error('Outdated reassessment requires a known consumer base branch');
   const targetPath = current.thread.path;
   const originalCommit = current.thread.comments.nodes[0].originalCommit?.oid;
-  if (!/^\.github\/workflows\/[a-z0-9][a-z0-9-]*\.ya?ml$/i.test(targetPath || '')
+  if (!isSafeDeliveredTargetPath(targetPath)
     || !/^[0-9a-f]{40}$/.test(originalCommit || '') || originalCommit === request.head_sha) {
-    throw new Error('Outdated reassessment requires a mapped workflow finding and original commit');
+    throw new Error('Outdated reassessment requires a mapped delivered finding and original commit');
   }
-  const sourcePath = `templates/consumer-repo/${targetPath}`;
+  const resolvedSource = await resolveOutdatedSourceTemplate({
+    targetPath, sourceCommit: request.source_commit, withRetry, manifestEntries,
+  });
+  if (!resolvedSource) {
+    throw new Error('Outdated reassessment requires an existing Workflows template at source commit');
+  }
+  const { sourcePath } = resolvedSource;
   const source = { owner: 'stranske', repo: 'Workflows' };
   const { data: sourcePr } = await withRetry((client) => client.rest.pulls.get({
     ...source, pull_number: request.source_fix_pr,
@@ -2188,7 +2410,9 @@ async function requireOutdatedReassessmentEvidence({ request, current, owner, re
   if (sourcePr?.number !== request.source_fix_pr || sourcePr?.merged !== true
     || sourcePr?.state !== 'closed' || sourcePr.base?.ref !== 'main'
     || sourcePr.base?.repo?.full_name !== 'stranske/Workflows'
-    || sourcePr.merge_commit_sha !== request.source_commit) {
+    || !await isWorkflowsCommitAtOrBefore({
+      withRetry, commitSha: sourcePr.merge_commit_sha, sourceCommit: request.source_commit,
+    })) {
     throw new Error('Outdated reassessment requires the exact merged Workflows source PR');
   }
   const files = await withRetry((client) => client.paginate(client.rest.pulls.listFiles, {
@@ -2218,26 +2442,15 @@ async function requireOutdatedReassessmentEvidence({ request, current, owner, re
   }
 }
 
-// A separate workflow job calls this function only for an explicit trusted
-// repository_dispatch. It never enters the ordinary resolution/merge/cleanup run.
-async function runReviewReassessment({
-  context, withRetry, rawRequest, registeredRepos = [], policyPath,
+async function executeReviewReassessment({
+  request, withRetry, profiles, manifestEntries,
 }) {
-  const fs = require('fs');
   const { generatedDeliveryLane, isStableSyncBranchName, isTrustedGeneratedDeliveryPr,
     reviewerProfileForLogin } = require('./sync_pr_merge_contract.js');
   const { parseDeliveryRecord } = require('../sync_pr_lease_contract.js');
-  const request = parseReviewReassessmentRequest(rawRequest);
-  if (context.eventName !== 'repository_dispatch'
-    || context.payload?.action !== 'maint71-review-reassessment'
-    || context.ref !== 'refs/heads/main'
-    || !['stranske', 'stranske-automation-bot'].includes(context.actor)
-    || !registeredRepos.includes(request.repository)
-    || ['stranske/Collab-Admin', 'stranske/Collab-Deliverables'].includes(request.repository)) {
+  if (['stranske/Collab-Admin', 'stranske/Collab-Deliverables'].includes(request.repository)) {
     throw new Error('Reviewer reassessment requires a trusted main-branch dispatch and registered repo');
   }
-  const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
-  const profiles = normalizeReviewPolicy(policy).reviewers;
   const profile = profiles.find((item) => item.id === request.originating_reviewer);
   const dispositionOnly = request.request_stage === 'disposition';
   const retryFailed = request.request_stage === 'retry';
@@ -2323,7 +2536,7 @@ async function runReviewReassessment({
   // GitHub's APIs are non-transactional, so an ambiguous POST is never retried.
   let current = await readBoundState();
   if (outdated) {
-    await requireOutdatedReassessmentEvidence({ request, current, owner, repo, withRetry });
+    await requireOutdatedReassessmentEvidence({ request, current, owner, repo, withRetry, manifestEntries });
     const evidence = current;
     current = await readBoundState();
     const original = evidence.thread.comments.nodes[0];
@@ -2333,15 +2546,7 @@ async function runReviewReassessment({
       throw new Error('Outdated review finding identity changed');
     }
   }
-  let found = null;
-  for (const comment of current.thread.comments.nodes) {
-    if (trustedWriters.has(comment?.author?.login)
-      && String(comment?.body || '').includes(marker)) {
-      if (found) throw new Error('Duplicate bound reviewer reassessment requests exist');
-      found = { id: comment.fullDatabaseId, created_at: comment.createdAt,
-        html_url: comment.url, user: comment.author };
-    }
-  }
+  const found = findBoundReassessmentRequest(current.thread.comments.nodes, marker, trustedWriters);
   let comment = found;
   if (!comment) {
     if (retryFailed) {
@@ -2635,6 +2840,124 @@ async function runReviewReassessment({
       task_id: task.id, task_url: task.html_url, task_requested_at: task.created_at,
     } : taskSuppressed ? { task_status: `${taskKind}_task_suppressed_reviewer_answered` } : {}),
   };
+}
+
+// A separate workflow job calls this function only for an explicit trusted
+// repository_dispatch. It never enters the ordinary resolution/merge/cleanup run.
+async function runReviewReassessment({
+  context, withRetry, rawRequest, registeredRepos = [], policyPath,
+}) {
+  const fs = require('fs');
+  const request = parseReviewReassessmentRequest(rawRequest);
+  if (context.eventName !== 'repository_dispatch'
+    || context.payload?.action !== 'maint71-review-reassessment'
+    || context.ref !== 'refs/heads/main'
+    || !['stranske', 'stranske-automation-bot'].includes(context.actor)
+    || !registeredRepos.includes(request.repository)
+    || ['stranske/Collab-Admin', 'stranske/Collab-Deliverables'].includes(request.repository)) {
+    throw new Error('Reviewer reassessment requires a trusted main-branch dispatch and registered repo');
+  }
+  const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+  const profiles = normalizeReviewPolicy(policy).reviewers;
+  return executeReviewReassessment({ request, withRetry, profiles });
+}
+
+async function triggerOutdatedReassessments({
+  owner, repo, pr, deliveryRecord, connection, reviewerProfiles,
+  manifestEntries, withRetry, core,
+}) {
+  const repository = `${owner}/${repo}`;
+  if (!deliveryRecord || !pr?.head?.sha
+    || ['stranske/Collab-Admin', 'stranske/Collab-Deliverables'].includes(repository)
+    || !hasCompleteReviewThreadEvidence(connection)) {
+    return [];
+  }
+  const { createHash } = require('node:crypto');
+  const { reviewerProfileForLogin } = require('./sync_pr_merge_contract.js');
+  const trustedWriters = new Set(['stranske', 'stranske-automation-bot']);
+  const outcomes = [];
+  for (const thread of connection.nodes) {
+    if (thread.isResolved !== false || thread.isOutdated !== true) continue;
+    if (thread.comments?.pageInfo?.hasNextPage !== false
+      || !Array.isArray(thread.comments?.nodes)
+      || thread.comments.nodes.length === 0) continue;
+    const origin = thread.comments.nodes[0];
+    const reviewerId = reviewerProfileForLogin(origin?.author?.login, reviewerProfiles);
+    const profile = reviewerProfiles.find((item) => item.id === reviewerId);
+    if (!profile || !/^@[A-Za-z0-9-]+(?:\s+[A-Za-z0-9-]+)*$/.test(String(profile.reassessment_comment || '').trim())) {
+      continue;
+    }
+    const baseRequest = {
+      schema: REASSESSMENT_SCHEMA,
+      repository,
+      pr: pr.number,
+      head_sha: pr.head.sha,
+      thread_id: thread.id,
+      plan_id: deliveryRecord.plan_id,
+      generation: deliveryRecord.generation,
+      source_commit: deliveryRecord.source_commit,
+      originating_reviewer: profile.id,
+    };
+    const marker = reviewReassessmentMarker({ ...baseRequest, request_stage: 'outdated-reassessment' });
+    try {
+      const existing = findBoundReassessmentRequest(thread.comments.nodes, marker, trustedWriters);
+      if (existing) {
+        console.log(`Outdated reassessment already bound for ${repository}#${pr.number} ${thread.id}: ${existing.html_url || existing.id}`);
+        outcomes.push({
+          ...baseRequest,
+          request_stage: 'outdated-reassessment',
+          status: 'review_blocked_reassessment_reused',
+          request_id: existing.id,
+          request_url: existing.html_url,
+          requested_at: existing.created_at,
+          writer: existing.user?.login || '',
+        });
+        continue;
+      }
+      const derived = await findSourceFixPrForOutdatedThread({
+        targetPath: thread.path,
+        sourceCommit: deliveryRecord.source_commit,
+        withRetry,
+        manifestEntries,
+      });
+      if (!derived) {
+        console.log(`Outdated reassessment skipped for ${repository}#${pr.number} ${thread.id}: no merged Workflows source PR for ${thread.path}`);
+        outcomes.push({
+          thread_id: thread.id,
+          path: thread.path,
+          status: 'skipped',
+          reason: 'no_workflows_source_fix_pr',
+        });
+        continue;
+      }
+      const findingSha256 = createHash('sha256').update(String(origin.body || '')).digest('hex');
+      const request = parseReviewReassessmentRequest(JSON.stringify({
+        ...baseRequest,
+        request_stage: 'outdated-reassessment',
+        source_fix_pr: derived.sourceFixPr,
+        finding_sha256: findingSha256,
+      }));
+      const evidence = await executeReviewReassessment({
+        request,
+        withRetry,
+        profiles: reviewerProfiles,
+        manifestEntries,
+      });
+      console.log(`Outdated reassessment ${evidence.status} for ${repository}#${pr.number} ${thread.id}: ${evidence.request_url}`);
+      outcomes.push(evidence);
+    } catch (error) {
+      rethrowPrimaryRateLimit(error);
+      const message = error instanceof Error ? error.message : String(error);
+      core?.warning?.(`Outdated reassessment skipped for ${repository}#${pr.number} ${thread.id}: ${message}`);
+      outcomes.push({
+        thread_id: thread.id,
+        path: thread.path,
+        status: 'skipped',
+        reason: message,
+      });
+    }
+  }
+  return outcomes;
 }
 
 function parseReviewResolutionProofs(raw = '') {
@@ -3382,11 +3705,12 @@ async function listPromotionRuns({ withRetry, context, created }) {
   }
 }
 
-function promotionRunMatches(run, binding, defaultBranch = 'main') {
+function promotionRunMatches(run, binding, defaultBranch = 'main', repository = '') {
+  const target = String(run.display_title || '').match(/\brepos=(\S+)/)?.[1] || '';
   return run.event === 'workflow_dispatch'
     && run.head_branch === defaultBranch
     && String(run.display_title || '').startsWith('Maint 68 promote ')
-    && !/\brepos=/.test(String(run.display_title))
+    && target === repository
     && String(run.display_title).trim().endsWith(` ${binding.plan_id} ${binding.source_commit}`);
 }
 
@@ -3504,9 +3828,20 @@ async function dispatchCanaryPromotion({
     report: normalizedReport, evidence: built.evidence, expectedCanaries,
   });
   const errors = [...built.errors, ...decision.errors];
+  const binding = built.evidence.results[0];
+  const scoped = binding?.plan_id === LMS_GUARD_PLAN_ID;
   const promotionInputs = { phase: 'promote', delivery_scope: 'auto',
     canary_evidence_json: JSON.stringify(built.evidence), dry_run: 'false', force: 'false',
     cleanup_branches: String(report.inputs?.cleanup_branches !== false) };
+  if (scoped) {
+    const { SHIPMENT } = shipmentReconciliation(
+      context, binding, report.inputs?.sync_hash, report.inputs?.cleanup_branches !== false,
+    );
+    if (built.evidence.results.some(row => !matchesLmsGuardShipment(row, SHIPMENT)
+      || row.evidence_source !== 'no-change-canary')) errors.push('lms_guard_shipment_promotion_evidence_mismatch');
+    promotionInputs.repos = SHIPMENT.receiver;
+    promotionInputs.expected_plan_id = SHIPMENT.plan_id;
+  }
   if (Buffer.byteLength(JSON.stringify(promotionInputs), 'utf8') > 60000) {
     errors.push('promotion_inputs_too_large');
   }
@@ -3540,7 +3875,6 @@ async function dispatchCanaryPromotion({
     return { status, plan_id: decision.plan_id, errors };
   };
   if (errors.length) return record('held', errors.join(', '));
-  const binding = built.evidence.results[0];
   const branch = context.payload.repository?.default_branch || 'main';
   const { data: source } = await withRetry((client) => client.rest.repos.getCommit({
     owner: context.repo.owner, repo: context.repo.repo, ref: binding.source_commit,
@@ -3549,9 +3883,9 @@ async function dispatchCanaryPromotion({
   if (!Number.isFinite(Date.parse(created))) throw new Error('promotion_source_date_unknown');
   const runs = await listPromotionRuns({ withRetry, context, created });
   const successful = runs.find((run) => run.status === 'completed' && run.conclusion === 'success'
-    && promotionRunMatches(run, binding, branch));
+    && promotionRunMatches(run, binding, branch, promotionInputs.repos));
   if (successful) return record('already-promoted', successful.html_url || `run ${successful.id}`);
-  const planRuns = runs.filter((run) => promotionRunMatches(run, binding, branch));
+  const planRuns = runs.filter((run) => promotionRunMatches(run, binding, branch, promotionInputs.repos));
   const active = planRuns.find((run) =>
     ['queued', 'in_progress', 'waiting', 'pending', 'requested'].includes(run.status)
   );
@@ -3682,7 +4016,165 @@ async function reportSealedPromotionHealth({ withRetry, context, core, expectedC
   return health;
 }
 
-async function run({ github, context, core }) {
+// Owner-pool relief (2026-12-12). The "Check and merge sync PRs" step was measured as the largest
+// spender of the owner's REST core quota, which local sessions and lanes share and which ran out in
+// 14 clock-hours over 14 days. Its REST reads now go to the Workflows App installation when the
+// workflow supplies MAINT71_APP_READ_TOKEN. Everything else stays on the owner-pinned client:
+// writes, GraphQL, raw requests, any method not listed below, and any read the App cannot answer
+// (the whole callback is re-run on the owner client, so an App 404 or 403 is never taken as an answer).
+// Only methods whose response does not depend on who asks are listed: pulls.get (mergeable_state),
+// repos.get (permissions) and users.getAuthenticated (the writer's identity) stay on the owner.
+// Commit statuses are not listed: the WORKFLOWS_APP installation does not grant them.
+const APP_REST_READS = new Set([
+  'actions.downloadJobLogsForWorkflowRun', 'actions.getWorkflowRun', 'actions.listJobsForWorkflowRun',
+  'actions.listJobsForWorkflowRunAttempt', 'actions.listWorkflowRuns',
+  'checks.get', 'checks.listAnnotations', 'checks.listForRef',
+  'git.getCommit', 'git.getRef',
+  'issues.get', 'issues.getComment', 'issues.listComments',
+  'pulls.getReview', 'pulls.getReviewComment', 'pulls.list', 'pulls.listCommits', 'pulls.listFiles',
+  'repos.compareCommits', 'repos.compareCommitsWithBasehead', 'repos.getBranch', 'repos.getBranchProtection',
+  'repos.getBranchRules', 'repos.getCommit', 'repos.getContent',
+  'repos.getRepoRuleset', 'repos.getRepoRulesets', 'repos.listBranches', 'repos.listCommentsForCommit',
+  'repos.listCommits', 'repos.listPullRequestsAssociatedWithCommit',
+]);
+const OWNER_ONLY = Symbol('maint71-owner-only');
+const APP_READ_COOLDOWN = Symbol('maint71-app-read-cooldown');
+
+function ownerOnly(what) {
+  const error = new Error(`owner-only: ${what}`);
+  error[OWNER_ONLY] = true;
+  return error;
+}
+
+// A read-only view of the App client: listed REST reads and pagination over them. Touching
+// anything else throws before a request is made, so no write can ever run with the App token.
+function appReadView(appClient, checkCooldown, recordCooldown) {
+  const handedOut = new WeakSet();
+  const rest = new Proxy({}, {
+    get(_, namespace) {
+      if (typeof namespace === 'symbol') return undefined;
+      return new Proxy({}, {
+        get(__, method) {
+          if (typeof method === 'symbol') return undefined;
+          const key = `${namespace}.${method}`;
+          const fn = APP_REST_READS.has(key) ? appClient.rest?.[namespace]?.[method] : undefined;
+          if (typeof fn !== 'function') throw ownerOnly(key);
+          // Octokit keeps the endpoint across pages and reads its endpoint metadata.
+          const endpoint = new Proxy(fn, {
+            async apply(target, receiver, args) {
+              checkCooldown();
+              try {
+                return await Reflect.apply(target, receiver, args);
+              } catch (error) {
+                recordCooldown(error);
+                throw error;
+              }
+            },
+          });
+          handedOut.add(endpoint);
+          return endpoint;
+        },
+      });
+    },
+  });
+  const paginate = (endpoint, ...args) => {
+    if (typeof endpoint !== 'function' || !handedOut.has(endpoint)) throw ownerOnly('paginate');
+    checkCooldown();
+    return appClient.paginate(endpoint, ...args);
+  };
+  return new Proxy({}, {
+    get(_, prop) {
+      if (prop === 'rest') return rest;
+      if (prop === 'paginate') return paginate;
+      if (typeof prop === 'symbol' || prop === 'then') return undefined;
+      throw ownerOnly(String(prop));
+    },
+  });
+}
+
+function createAppReadClient({ github, getOctokit, token }) {
+  if (!String(token || '').trim()) return null;
+  if (typeof getOctokit === 'function') return getOctokit(token);
+  if (github && typeof github.constructor === 'function' && github.constructor !== Object) {
+    return new github.constructor({ auth: token });
+  }
+  return null;
+}
+
+function appRetryAfterMs(error) {
+  const status = error?.status || error?.response?.status;
+  if (status !== 429 && !(status === 403 &&
+      require('../github-api-with-retry').isSecondaryRateLimitError(error))) {
+    return 0;
+  }
+  const headers = error.response?.headers || error.headers || {};
+  const seconds = String(headers['retry-after'] ?? headers['Retry-After'] ?? '').trim();
+  const delay = Number(seconds) * 1000;
+  return /^\d+$/.test(seconds) && Number.isSafeInteger(delay) ? delay : 0;
+}
+
+// Same contract as the owner withRetry: (fn, options) where fn receives a client. Without an App
+// client this IS the owner withRetry, so behaviour is unchanged when the token is absent.
+function createAppReadRouter({ ownerWithRetry, appClient }) {
+  const stats = { app: 0, owner_only: 0, fallback: 0, fallback_reasons: {} };
+  if (!appClient) return { withRetry: ownerWithRetry, stats: null };
+  let cooldownUntil = 0;
+  const checkCooldown = () => {
+    if (Date.now() < cooldownUntil) throw APP_READ_COOLDOWN;
+  };
+  // Record the limit before the calling callback can handle the failed request.
+  const recordCooldown = (error) => {
+    const retryAfterMs = appRetryAfterMs(error);
+    if (retryAfterMs > 0) {
+      cooldownUntil = Math.max(cooldownUntil, Date.now() + retryAfterMs);
+    }
+  };
+  const view = appReadView(appClient, checkCooldown, recordCooldown);
+  const withRetry = async (fn, options = {}) => {
+    try {
+      const value = await fn(view);
+      stats.app += 1;
+      return value;
+    } catch (error) {
+      if (error && error[OWNER_ONLY]) {
+        stats.owner_only += 1;
+      } else {
+        const reason = error === APP_READ_COOLDOWN
+          ? 'cooldown'
+          : String(error?.status || error?.response?.status || error?.name || 'error');
+        stats.fallback += 1;
+        stats.fallback_reasons[reason] = (stats.fallback_reasons[reason] || 0) + 1;
+      }
+    }
+    return ownerWithRetry(fn, options);
+  };
+  return { withRetry, stats };
+}
+
+function formatAppReadStats(stats) {
+  if (!stats) return 'Owner-pool relief: off (no MAINT71_APP_READ_TOKEN); every call used OWNER_PR_PAT';
+  const reasons = Object.entries(stats.fallback_reasons).map(([k, v]) => `${k}=${v}`).join(', ') || 'none';
+  return `Owner-pool relief: ${stats.app} read callbacks answered by the Workflows App; `
+    + `${stats.owner_only} owner-only callbacks; ${stats.fallback} App fallbacks to OWNER_PR_PAT (${reasons})`;
+}
+
+async function run(args = {}) {
+  const appReadClient = createAppReadClient({
+    github: args.github, getOctokit: args.getOctokit, token: process.env.MAINT71_APP_READ_TOKEN,
+  });
+  const router = { stats: null };
+  try {
+    return await runMergeSyncPrs({ ...args, appReadClient, router });
+  } finally {
+    args.core?.info?.(formatAppReadStats(router.stats));
+  }
+}
+
+async function runMergeSyncPrs({ github, context, core, appReadClient = null, router = {} }) {
+  const expectedPlanId = String(process.env.EXPECTED_PLAN_ID_INPUT || '').trim();
+  if (expectedPlanId === 'sha256:85d52756110e5b601217807165f26daad2dcf0f8f9d50a6df6c84e184882a2f1') {
+    throw new Error('retired_lms_pr46_delivery');
+  }
   const defaultOwner = context.repo.owner;
   const fs = require('fs');
   const path = require('path');
@@ -3822,11 +4314,16 @@ async function run({ github, context, core }) {
   // the workflow. Keep retries on that exact client so credential or quota
   // degradation cannot rotate a cross-repository mutation to a token with a
   // smaller repository installation scope.
-  const withRetry = (fn, options = {}) => retryHelpers.withRetry(fn, {
+  const ownerWithRetry = (fn, options = {}) => retryHelpers.withRetry(fn, {
     github,
     core,
     ...options,
   });
+  // REST reads may be answered by the Workflows App (see APP_REST_READS); every mutation still
+  // runs on ownerWithRetry, because the router never lets the App client reach a write.
+  const appReads = createAppReadRouter({ ownerWithRetry, appClient: appReadClient });
+  router.stats = appReads.stats;
+  const withRetry = appReads.withRetry;
   // Review-thread and final exact-head reads can use a separate bot quota.
   // Keep all cross-repository mutations on the owner-pinned withRetry above.
   const reviewReadClient = typeof retryHelpers.createTokenAwareRetry === 'function'
@@ -4291,7 +4788,6 @@ async function run({ github, context, core }) {
       (context.payload.client_payload && context.payload.client_payload.sync_hash) ||
     '',
   );
-  const expectedPlanId = String(process.env.EXPECTED_PLAN_ID_INPUT || '').trim();
   const expectedPlanScope = String(process.env.EXPECTED_PLAN_SCOPE_INPUT || '').trim() || 'full';
   const expectedScopeBaseSha = String(
     process.env.EXPECTED_SCOPE_BASE_SHA_INPUT || '',
@@ -4307,6 +4803,10 @@ async function run({ github, context, core }) {
       'Candidate/campaign reconciliation requires an exact expected plan and source commit',
     );
   }
+  const shipmentBinding = { plan_id: expectedPlanId, plan_scope: expectedPlanScope,
+    scope_base_sha: expectedScopeBaseSha, source_commit: expectedSourceCommit };
+  const shipment = shipmentReconciliation(context, shipmentBinding, requestedSyncHash, cleanupBranches);
+  const scopedShipment = Boolean(shipment);
   const trustedSyncActors = String(process.env.TRUSTED_SYNC_ACTORS || '')
     .split(',')
     .map((actor) => actor.trim())
@@ -4384,7 +4884,7 @@ async function run({ github, context, core }) {
     process.env.CANARY_BASELINE_EVIDENCE_JSON || '',
   ).trim();
   const baselineEvidenceByRepo = parseNoChangeEvidenceDocument(
-    requestedSyncHash === 'candidate' ? rawBaselineEvidence : '',
+    requestedSyncHash === 'candidate' && !scopedShipment ? rawBaselineEvidence : '',
     {
       lane: 'candidate',
       requestedSyncHash,
@@ -4421,7 +4921,7 @@ async function run({ github, context, core }) {
     }
   })();
   const campaignNoChangeEvidenceByRepo = parseNoChangeEvidenceDocument(
-    requestedSyncHash === 'campaign' ? rawCampaignNoChangeEvidence : '',
+    requestedSyncHash === 'campaign' && !scopedShipment ? rawCampaignNoChangeEvidence : '',
     {
       lane: 'campaign',
       requestedSyncHash,
@@ -4451,6 +4951,38 @@ async function run({ github, context, core }) {
     manuallyReconcilableRepos,
   });
   
+  const shipmentPeers = registeredRepos.filter(repo => repo !== LMS_GUARD_RECEIVER);
+  const shipmentCandidate = requestedSyncHash === 'candidate';
+  if (scopedShipment && !shipmentCandidate
+    && (new Set(targetRepos).size !== registeredRepos.length
+      || !registeredRepos.every(repo => targetRepos.includes(repo)))) {
+    throw new Error('lms_guard_shipment_campaign_roster_mismatch');
+  }
+  const qualifiedShipment = scopedShipment ? await shipment.qualifyShipment({
+    github, core, context, registry: registeredRepos, canaries: expectedCanaryRepos,
+    binding: shipmentBinding, campaign: !shipmentCandidate,
+  }) : null;
+  const qualifiedShipmentRows = qualifiedShipment
+    ? shipmentCandidate ? qualifiedShipment.canaryEvidence.results : qualifiedShipment.peerEvidence.results
+    : [];
+  if (scopedShipment) {
+    const expected = shipmentCandidate ? expectedCanaryRepos : shipmentPeers;
+    if (qualifiedShipmentRows.length !== expected.length || !expected.every(repo =>
+      qualifiedShipmentRows.some(row => row.repo === repo && matchesLmsGuardShipment(row, shipment.SHIPMENT)))) {
+      throw new Error('lms_guard_shipment_peer_evidence_mismatch');
+    }
+    if (!shipmentCandidate && !prepareOnly && autoMerge && !dryRun) {
+      const authorization = campaignCommitAuthorization;
+      if (!hasCampaignCommitAuthorization(authorization) || authorization.plan_id !== expectedPlanId
+        || authorization.source_commit !== expectedSourceCommit || authorization.rows.length !== registeredRepos.length
+        || !shipmentPeers.every(repo => authorization.rows.some(row => row.repository === repo && row.no_change === true))) {
+        throw new Error('lms_guard_shipment_campaign_authorization_mismatch');
+      }
+    }
+  }
+  // Read-only no-change evidence is settled before handling any mutating PR lane.
+  const repositoriesToReconcile = scopedShipment
+    ? targetRepos.filter(repo => repo === LMS_GUARD_RECEIVER) : targetRepos;
   console.log(`Registered consumer repos: ${registeredRepos.join(', ')}`);
   console.log(`Processing repos: ${targetRepos.join(', ')}`);
   console.log(`Auto-merge: ${autoMerge}, Dry run: ${dryRun}`);
@@ -4471,8 +5003,8 @@ async function run({ github, context, core }) {
     console.log(`Expected plan identity: ${expectedPlanId} @ ${expectedSourceCommit}`);
   }
   
-  const results = [];
-  const canaryEvidence = [];
+  const results = shipmentReportRows(qualifiedShipmentRows, shipmentCandidate);
+  const canaryEvidence = shipmentCandidate ? [...qualifiedShipmentRows] : [];
   const devToolCandidates = [];
   const stableCanaries = [];
   
@@ -4527,7 +5059,9 @@ async function run({ github, context, core }) {
                     pageInfo { hasNextPage }
                     nodes {
                       id
+                      fullDatabaseId
                       body
+                      createdAt
                       updatedAt
                       path
                       url
@@ -4808,7 +5342,9 @@ async function run({ github, context, core }) {
                   pageInfo { hasNextPage }
                   nodes {
                     id
+                    fullDatabaseId
                     body
+                    createdAt
                     updatedAt
                     url
                     path
@@ -4859,6 +5395,12 @@ async function run({ github, context, core }) {
     }
     if (requireSealedDelivery) {
       const freshRecord = parseDeliveryRecord(freshPr?.body || '');
+      if (scopedShipment && (freshRecord?.plan_id !== shipment.SHIPMENT.plan_id
+        || freshRecord?.source_commit !== shipment.SHIPMENT.source_commit
+        || freshRecord?.generation !== parseDeliveryRecord(pr.body || '')?.generation)) {
+        return { ok: false, reason: 'lms_guard_shipment_delivery_binding_changed',
+          activeReviewThreads: -1, freshHeadSha: freshPr.headRefOid };
+      }
       const sealEligibility = freshRecord
         ? mergeEligibility(freshRecord, {
             now: new Date().toISOString(),
@@ -4930,7 +5472,8 @@ async function run({ github, context, core }) {
       const conversationGate = await repositoryConversationGate({ connection: reviewThreads,
         owner, repo, branch: pr.base.ref, read: withRetry });
       if (!conversationGate.ok) return { ok: false, reason: 'merge_blocked_repository_policy',
-        conversationGate, activeReviewThreads, freshHeadSha: freshPr.headRefOid };
+        conversationGate, reviewThreadConnection: reviewThreads, freshRecord,
+        activeReviewThreads, freshHeadSha: freshPr.headRefOid };
     }
     // A rerun can turn Gate red without changing the head after the earlier
     // delivery classification. Recheck required contexts at the final merge
@@ -4954,6 +5497,13 @@ async function run({ github, context, core }) {
         };
       }
     }
+    if (scopedShipment) {
+      const { data: base } = await withRetry(client => client.rest.git.getRef({ owner, repo, ref: 'heads/main' }));
+      if (base?.object?.sha !== shipment.SHIPMENT.receiver_base) {
+        return { ok: false, reason: 'lms_guard_shipment_receiver_base_changed',
+          activeReviewThreads, freshHeadSha: freshPr.headRefOid };
+      }
+    }
     return {
       ok: true,
       reason: 'exact_head_review_clear',
@@ -4965,8 +5515,8 @@ async function run({ github, context, core }) {
     };
   }
   
-  for (let repoIndex = 0; repoIndex < targetRepos.length; repoIndex += 1) {
-    const repoEntry = targetRepos[repoIndex];
+  for (let repoIndex = 0; repoIndex < repositoriesToReconcile.length; repoIndex += 1) {
+    const repoEntry = repositoriesToReconcile[repoIndex];
     const [entryOwner, entryRepo] = repoEntry.includes('/')
       ? repoEntry.split('/')
       : [defaultOwner, repoEntry];
@@ -4999,6 +5549,55 @@ async function run({ github, context, core }) {
       const syncPRs = prs.filter((pr) => isTrustedGeneratedDeliveryPr(pr, trustedSyncActors));
       const closedPRs = pullRequests.closed;
   
+      if (qualifiedShipment?.installedHead) {
+        // The installed projection can only produce a read-only completion receipt.
+        const branch = syncBranchForHash('delivery');
+        const auth = campaignAuthorizationRowForRepository(campaignCommitAuthorization, repository);
+        const identity = { branch, planId: expectedPlanId, sourceCommit: expectedSourceCommit };
+        if (auth) Object.assign(identity, { prNumber: auth.pr, headSha: auth.head_sha });
+        const matches = closedPRs.filter(pr => selectLatestMergedSyncPr([pr], trustedSyncActors, identity));
+        if (matches.length !== 1 || (!prepareOnly && !auth) || prs.some(pr => pr.head?.ref === branch)) {
+          throw new Error('lms_guard_shipment_recovery_owner_unverified');
+        }
+        const { data: pr } = await withRetry(client => client.rest.pulls.get({
+          owner, repo, pull_number: matches[0].number,
+        }));
+        const seal = parseDeliveryRecord(pr.body || '');
+        if (!pr.merged || pr.state !== 'closed' || !pr.merged_at
+          || !selectLatestMergedSyncPr([pr], trustedSyncActors, identity)
+          || pr.number !== matches[0].number || pr.head.sha !== matches[0].head.sha
+          || seal?.delivery_state !== 'sealed' || seal.sealed_head_sha !== pr.head.sha
+          || seal.head_observed_sha !== pr.head.sha || !seal.generation
+          || (auth && (auth.no_change || auth.delivery_generation !== seal.generation))) {
+          throw new Error('lms_guard_shipment_recovery_seal_mismatch');
+        }
+        const readCommit = async commit_sha => (await withRetry(client => client.rest.git.getCommit({
+          owner, repo, commit_sha,
+        }))).data;
+        const [commit, merged] = await Promise.all([readCommit(pr.head.sha), readCommit(pr.merge_commit_sha)]);
+        await assertLmsGuardDelivery({ withRetry, owner, repo, pr, commit, metadata: syncMetadata(pr),
+          canaryEvidence: qualifiedShipment.canaryEvidence, shipment: shipment.SHIPMENT });
+        if (!commit.tree?.sha || seal.desired_tree_hash !== commit.tree.sha
+          || merged.sha !== pr.merge_commit_sha || merged.tree?.sha !== commit.tree.sha) {
+          throw new Error('lms_guard_shipment_recovery_merge_tree_mismatch');
+        }
+        const current = qualifiedShipment.installedHead;
+        if (merged.sha !== current) {
+          const { data: compare } = await withRetry(client => client.rest.repos.compareCommitsWithBasehead({
+            owner, repo, basehead: merged.sha + '...' + current, per_page: 1,
+          }));
+          if (compare.status !== 'ahead' || compare.behind_by !== 0 || compare.merge_base_commit?.sha !== merged.sha) {
+            throw new Error('lms_guard_shipment_recovery_merge_unreachable');
+          }
+        }
+        const { data: ref } = await withRetry(client => client.rest.git.getRef({ owner, repo, ref: 'heads/main' }));
+        if (ref.object?.sha !== current) throw new Error('lms_guard_shipment_recovery_default_moved');
+        results.push({ owner, repo, pr: pr.number, branch, head_sha: pr.head.sha, delivery_generation: seal.generation,
+          plan_id: expectedPlanId, source_commit: expectedSourceCommit, status: 'merged',
+          evidence_source: prepareOnly ? 'campaign-prepare-recovery' : 'campaign-commit-recovery' });
+        continue;
+      }
+
       if (cleanupBranches && !skipObsoleteBranchCleanup) {
         try {
           const branches = await withRetry((client) => client.paginate(
@@ -5062,6 +5661,10 @@ async function run({ github, context, core }) {
       }
 
       let candidatePRs = generatedPrsForSyncSelector(syncPRs, selectedSyncHash);
+      if (scopedShipment) {
+        candidatePRs = candidatePRs.filter(pr => pr.head?.ref === syncBranchForHash('delivery'));
+        if (candidatePRs.length > 1) throw new Error('lms_guard_shipment_receiver_ownership_ambiguous');
+      }
       let recoveredMergedCandidate = false;
       const hasOpenCandidate = syncPRs.some(
         (pr) => pr?.head?.ref === syncBranchForHash('candidate'),
@@ -5294,7 +5897,7 @@ async function run({ github, context, core }) {
             trustedSyncActors,
             recoveryIdentity,
           );
-          if (mergedCampaign) {
+          if (mergedCampaign && !scopedShipment) {
             const mergedDelivery = parseDeliveryRecord(mergedCampaign.body || '');
             const deliveryGeneration = authRow?.delivery_generation
               || mergedDelivery?.generation
@@ -5377,6 +5980,7 @@ async function run({ github, context, core }) {
       }
   
       if (selection.foreignPlan) {
+        if (scopedShipment) throw new Error('lms_guard_shipment_receiver_owned_by_another_plan');
         const owningMetadata = syncMetadata(selection.active);
         console.log(`Leaving PR #${selection.active.number} untouched: it belongs to another plan`);
         results.push({
@@ -5404,6 +6008,21 @@ async function run({ github, context, core }) {
           commit_sha: selection.active.head.sha,
         }),
       );
+      // The general sweep can merge stable deliveries. Preserve this plan for its fleet
+      // campaign using the already-read signed commit, independently of mutable PR text.
+      if (!scopedShipment && repository === LMS_GUARD_RECEIVER
+        && selection.active.head.ref === syncBranchForHash('delivery')
+        && String(selectedHeadCommit?.message || '').split(/\r?\n/).includes(`Consumer-sync plan ID: ${LMS_GUARD_PLAN_ID}`)
+        && selectedHeadCommit.verification?.verified === true && selectedHeadCommit.verification.reason === 'valid') {
+        const { SHIPMENT } = require('./lms_guard_shipment');
+        if (validateSourceDeltaEvidenceBinding({ metadata: SHIPMENT, deliveryRecord: SHIPMENT,
+          commitMessage: selectedHeadCommit.message }).ok) {
+          results.push({ owner, repo, status: 'delivery_contract_blocked',
+            delivery_reason: 'lms_guard_shipment_requires_bound_campaign',
+            next_command: 'rerun-active-sync-hash-campaign' });
+          continue;
+        }
+      }
       selection = selectMergeEligibleSyncPr(candidatePRs, {
         syncHash: selectedSyncHash,
         now: new Date().toISOString(),
@@ -5602,6 +6221,10 @@ async function run({ github, context, core }) {
         continue;
       }
       const metadata = syncMetadata(pr);
+      if (qualifiedShipment) {
+        await assertLmsGuardDelivery({ withRetry, owner, repo, pr, commit: selectedHeadCommit, metadata,
+          canaryEvidence: qualifiedShipment.canaryEvidence, shipment: shipment.SHIPMENT });
+      }
       if (
         ['candidate', 'campaign'].includes(requestedSyncHash)
         && !recoveredMergedCandidate
@@ -5841,8 +6464,16 @@ async function run({ github, context, core }) {
           console.log(`Conversation preflight: blocking=${conversationGate.reason} `
             + `drainable=${conversationGate.next_command} unresolved=${conversationGate.unresolved_count ?? 'unknown'} `
             + `outdated=${conversationGate.unresolved_outdated_count ?? 'unknown'}`);
+          const outdatedReassessments = conversationGate.reason === 'merge_blocked_repository_policy'
+            && conversationGate.required === true && !dryRun
+            ? await triggerOutdatedReassessments({
+              owner, repo, pr, deliveryRecord, connection: reviewThreadDetails.connection,
+              reviewerProfiles, manifestEntries, withRetry, core,
+            })
+            : [];
           results.push({ ...deliveryContext, ...conversationGate, review_state: 'blocked',
-            status: 'merge_blocked_repository_policy' });
+            status: 'merge_blocked_repository_policy',
+            ...(outdatedReassessments.length ? { outdated_reassessments: outdatedReassessments } : {}) });
           continue;
         }
       }
@@ -6410,6 +7041,11 @@ async function run({ github, context, core }) {
         requiredContexts,
         willMerge: mergeIntended,
       })) {
+        if (scopedShipment) {
+          results.push({ ...deliveryContext, status: 'delivery_contract_blocked',
+            delivery_reason: 'lms_guard_shipment_receiver_base_changed' });
+          continue;
+        }
         try {
           if (stableDelivery) {
             await restageStableDelivery({
@@ -6536,9 +7172,18 @@ async function run({ github, context, core }) {
             review_window_eligible_at: finalGate.reviewWindow?.eligible_at || '',
           });
         } else if (finalGate.reason === 'merge_blocked_repository_policy') {
+          const outdatedReassessments = finalGate.conversationGate?.reason === 'merge_blocked_repository_policy'
+            && finalGate.conversationGate?.required === true && !dryRun
+            ? await triggerOutdatedReassessments({
+              owner, repo, pr, deliveryRecord: finalGate.freshRecord || deliveryRecord,
+              connection: finalGate.reviewThreadConnection,
+              reviewerProfiles, manifestEntries, withRetry, core,
+            })
+            : [];
           results.push({ ...deliveryContext, ...finalGate.conversationGate,
             conversation_resolution: finalGate.conversationGate,
-            review_state: 'blocked', status: 'merge_blocked_repository_policy' });
+            review_state: 'blocked', status: 'merge_blocked_repository_policy',
+            ...(outdatedReassessments.length ? { outdated_reassessments: outdatedReassessments } : {}) });
         } else if (finalGate.reason === 'review_blocked') {
           const reviewBlock = classifyReviewBlockedDisposition({
             activeReviewThreadCount: finalGate.activeReviewThreads,
@@ -6814,7 +7459,7 @@ async function run({ github, context, core }) {
       // exhausted for the remainder of the run. Stop instead of calling every
       // remaining repo with a token that is already known to fail.
       if (isPrimaryRateLimitExhausted(e)) {
-        const deferredRepos = targetRepos.slice(repoIndex + 1);
+        const deferredRepos = repositoriesToReconcile.slice(repoIndex + 1);
         for (const deferredEntry of deferredRepos) {
           const [deferredOwner, deferredRepo] = deferredEntry.includes('/')
             ? deferredEntry.split('/')
@@ -7040,10 +7685,14 @@ module.exports = {
   readConsumerDeclaredContexts,
   reviewReassessmentMarker,
   runReviewReassessment,
+  triggerOutdatedReassessments,
   reviewRequestMarker,
   parseNoChangeEvidenceDocument,
   parseReviewResolutionProofs,
   run,
+  APP_REST_READS,
+  createAppReadRouter,
+  formatAppReadStats,
   selectReconciliationTargets,
   isResolvableProofThread,
   validateReviewResolutionProof,

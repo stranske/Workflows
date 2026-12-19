@@ -61,6 +61,7 @@ test('classifyError treats subscription quota windows as transient, not unknown'
   const messages = [
     'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 7m59s."}',
     'error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6m25s.',
+    'agent loop failed: model failed: API error 429 [request_id=910f617a-9310-48c3-a32c-e6d15574a6d8]: Subscription quota exhausted. Your usage window resets at 2026-12-14T00:00:00Z. (rate_limit_error)',
   ];
   for (const message of messages) {
     assert.equal(classifyError({ message }).category, ERROR_CATEGORIES.transient);

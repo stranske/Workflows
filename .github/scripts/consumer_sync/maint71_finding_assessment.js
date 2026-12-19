@@ -19,6 +19,17 @@ const VERIFICATION_SCHEMA = 'workflows-sync-finding-verification/v1';
 const ATTEMPT_MARKER = 'maint71-finding-assessment-attempt:v1';
 const VERIFICATION_RE = /<!-- maint71-finding-verification:v1 ([\s\S]*?) -->/g;
 const ATTEMPT_RE = /<!-- maint71-finding-assessment-attempt:v1 ([\s\S]*?) -->/g;
+// Version of the assessment-and-regression harness. An attempt ends retries for
+// its finding and head only when this harness made it: a hand-off caused by an
+// older harness's defect is not a verdict on the finding. Bump it when the
+// regression runner (maint90_run_regression.py) or the assessment changes what
+// evidence it can produce; each handed-off finding is then assessed once more.
+// 2: test extras installed, conflicting reverts fall back to the fix's parent
+// content (PAEM#2569 was handed off twice by harness 1, Dec 2026).
+// 3: the prompt asks for a test that the fix commit alone makes pass (the
+// fix-point bracket); 2 of PAEM#2569's 3 assessments named a test whose current
+// version also needs later changes, which the bracket rightly rejects.
+const ASSESSMENT_HARNESS = 3;
 const DISPATCH_MARKER = 'maint90-maint71-dispatch:v1';
 const DISPATCH_RE = /<!-- maint90-maint71-dispatch:v1 ([\s\S]*?) -->/g;
 // Exit code every allowlisted runner uses for "tests ran and failed" (pytest,
@@ -133,10 +144,15 @@ function selectAssessableFindings({ repository, pr, state, record, policy, profi
   return { selected, skipped };
 }
 
-/** Prior producer output for this exact finding and head, from durable-issue comments. */
+/**
+ * Prior producer output for this exact finding and head, from durable-issue comments.
+ * `attempts` are this harness's hand-offs (they end retries); `legacyAttempts` are
+ * older harnesses' hand-offs, which reopen the finding for one fresh assessment.
+ */
 function priorProducerRecords(comments, candidate, trusted) {
   const verifications = [];
   const attempts = [];
+  const legacyAttempts = [];
   const dispatches = [];
   const proofReceipts = [];
   for (const comment of comments || []) {
@@ -149,7 +165,7 @@ function priorProducerRecords(comments, candidate, trusted) {
     const attempt = singleMarker(comment.body, ATTEMPT_RE);
     if (attempt?.thread_id === candidate.thread_id && attempt.head_sha === candidate.head_sha
       && attempt.repository === candidate.repository && attempt.pr === candidate.pr) {
-      attempts.push({ comment, attempt });
+      (attempt.harness === ASSESSMENT_HARNESS ? attempts : legacyAttempts).push({ comment, attempt });
     }
     const dispatch = singleMarker(comment.body, DISPATCH_RE);
     if (dispatch?.thread_id === candidate.thread_id && dispatch.head_sha === candidate.head_sha
@@ -162,7 +178,7 @@ function priorProducerRecords(comments, candidate, trusted) {
       proofReceipts.push({ comment, receipt });
     }
   }
-  return { verifications, attempts, dispatches, proofReceipts };
+  return { verifications, attempts, legacyAttempts, dispatches, proofReceipts };
 }
 
 function buildAssessmentPrompt(candidate, { baseRef, receiverPulls = [] } = {}) {
@@ -189,6 +205,14 @@ function buildAssessmentPrompt(candidate, { baseRef, receiverPulls = [] } = {}) 
     'that passes with the fix and fails without it. The runner executes the command without a shell, so',
     'it must start with `python -m pytest`, `pytest`, `node --test` or `npm test --`, and use only paths,',
     'test ids and flags. It runs from the root of the repository you name.',
+    'The runner checks the test as a bracket. When reverting the fix conflicts with later commits, it sets',
+    'the files the fix changed to their content at the fix commit (the test must pass there) and at the',
+    "fix's parent (the test must fail there); the named test files stay at head on both sides, and so does",
+    'everything else. A test whose current version relies on later changes to those files is rejected.',
+    'Your sandbox is read-only, so check this by reading, not by running: compare each file the fix changed',
+    'at the fix commit with head (git diff <fix> HEAD -- <path>) and name a test whose assertions do not',
+    'depend on what changed after the fix. When several tests qualify, name the one that checks the finding',
+    'most directly.',
     'For Node test names, use a distinctive plain substring, e.g. --test-name-pattern=deferred.',
     'The command parser rejects quotes, spaces inside arguments and wildcards such as *.',
     '',
@@ -260,7 +284,17 @@ function regressionEstablished(regression) {
     && regression.without_fix.test_present === true
     && regression.without_fix.exit_code === TEST_FAILED_EXIT
     && cleanCount(reverted?.failed) && reverted.errors === 0
-    && Array.isArray(regression.negative_failed_tests) && regression.negative_failed_tests.length > 0;
+    && Array.isArray(regression.negative_failed_tests) && regression.negative_failed_tests.length > 0
+    && fixPointHolds(regression);
+}
+
+// A reverted tree built from the fix's parent content also lost later edits to those files. It is evidence
+// only beside a fix-point run (same files at the fix commit) that passed cleanly: the two differ by the fix.
+function fixPointHolds(regression) {
+  if (regression?.without_fix?.method !== 'restore-fix-parent') return true;
+  const point = regression.fix_point?.tests;
+  return regression.fix_point?.exit_code === 0
+    && cleanCount(point?.passed) && point.passed > 0 && point.failed === 0 && point.errors === 0;
 }
 
 function evidenceForFix(candidate, fix, receiverFix) {
@@ -328,12 +362,13 @@ function renderAttemptComment(candidate, { verdict, reason, rationale, runUrl })
   const attempt = {
     schema: 'maint71-finding-assessment-attempt/v1', repository: candidate.repository, pr: candidate.pr,
     head_sha: candidate.head_sha, thread_id: candidate.thread_id, verdict, reason,
+    harness: ASSESSMENT_HARNESS,
   };
   return [
     `Maint 90 could not verify ${candidate.repository}#${candidate.pr} thread \`${candidate.thread_id}\` on head \`${candidate.head_sha}\` (${reason}).`,
     '',
     rationale ? `Verifier: ${String(rationale).slice(0, 1500)}` : '',
-    'The thread stays open for its owner. Maint 90 does not retry this finding on this head; a new head gets a fresh assessment.',
+    'The thread stays open for its owner. Maint 90 does not retry this finding on this head; a new head or a new assessment harness gets a fresh assessment.',
     runUrl ? `Run: ${runUrl}` : '',
     '',
     `<!-- ${ATTEMPT_MARKER} ${markerJson(attempt)} -->`,
@@ -429,7 +464,7 @@ function simulatedVerificationArgs({ candidate, record, proof, state, recordBind
 }
 
 module.exports = {
-  ATTEMPT_MARKER, DISPATCH_MARKER, COMMAND_RE, TEST_FAILED_EXIT, VERIFICATION_TTL_MS, markerJson,
+  ATTEMPT_MARKER, ASSESSMENT_HARNESS, DISPATCH_MARKER, COMMAND_RE, TEST_FAILED_EXIT, VERIFICATION_TTL_MS, markerJson,
   renderDispatchReceipt, dispatchBudget,
   consumerSyncMarker, laneForSyncPhase, findingKey, selectAssessableFindings, priorProducerRecords,
   buildAssessmentPrompt, parseAssessment, commandArgv, regressionEstablished, buildVerificationRecord,

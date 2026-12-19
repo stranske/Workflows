@@ -106,6 +106,40 @@ function hasHighUsageAlert(summaryInput) {
   });
 }
 
+// The secret flags the alert job passes for each pool, mirroring the collect job's step conditions: a pool
+// is measured there exactly when its flag is 'true'. GITHUB_TOKEN is always measured.
+const POOL_CONFIGURED_ENV = {
+  owner_pr_pat: 'OWNER_PR_PAT_CONFIGURED',
+  service_bot_pat: 'SERVICE_BOT_PAT_CONFIGURED',
+  workflows_app: 'WORKFLOWS_APP_CONFIGURED',
+  keepalive_app: 'KEEPALIVE_APP_CONFIGURED',
+  gh_app: 'GH_APP_CONFIGURED',
+};
+
+function configuredAlertPools(env = process.env) {
+  return ALERT_TOKEN_PATHS.map(([tokenKey]) => tokenKey)
+    .filter((tokenKey) => tokenKey === 'github_token' || env[POOL_CONFIGURED_ENV[tokenKey]] === 'true');
+}
+
+function poolMeasured(summary, tokenKey) {
+  const token = getToken(summary, tokenKey);
+  return Boolean(token.source) && [token.core?.pct, token.graphql?.pct].some(
+    (value) => value !== undefined && value !== null && /[0-9]/.test(String(value)),
+  );
+}
+
+// Configured pools this run did not measure (an app token that failed to mint reads as {}).
+function unmeasuredAlertPools(summaryInput, configured = configuredAlertPools()) {
+  const summary = parseSummary(summaryInput);
+  return configured.filter((tokenKey) => !poolMeasured(summary, tokenKey));
+}
+
+// Only a run that measured EVERY configured pool may close the high-usage alert: a failed collection reads as
+// 0%, and a pool whose token failed to mint may be the one that raised the alert (Workflows#5801 review).
+function usageMeasured(summaryInput, configured = configuredAlertPools()) {
+  return configured.length > 0 && unmeasuredAlertPools(summaryInput, configured).length === 0;
+}
+
 function criticalCoreWarnings(summaryInput) {
   const summary = parseSummary(summaryInput);
   return CURRENT_TOKEN_PATHS.flatMap(([tokenKey]) => {
@@ -129,9 +163,16 @@ function appendOutput(name, value, outputPath = process.env.GITHUB_OUTPUT) {
 function runAlertCheckStep({
   summaryJson = process.env.SUMMARY_JSON,
   outputPath = process.env.GITHUB_OUTPUT,
+  configured = configuredAlertPools(),
 } = {}) {
   const alertNeeded = hasHighUsageAlert(summaryJson) ? 'true' : 'false';
   appendOutput('alert_needed', alertNeeded, outputPath);
+  const measured = usageMeasured(summaryJson, configured);
+  appendOutput('usage_measured', measured ? 'true' : 'false', outputPath);
+  if (alertNeeded === 'false' && !measured) {
+    const missing = unmeasuredAlertPools(summaryJson, configured);
+    console.log(`High-usage alert stays open: configured pools not measured this run: ${missing.join(', ') || 'none configured'}`);
+  }
   return alertNeeded;
 }
 
@@ -145,9 +186,12 @@ module.exports = {
   ALERT_TOKEN_PATHS,
   CURRENT_TOKEN_PATHS,
   classifyPct,
+  configuredAlertPools,
   criticalCoreWarnings,
   currentUtilizationWarnings,
   hasHighUsageAlert,
+  unmeasuredAlertPools,
+  usageMeasured,
   parsePct,
   pctText,
   parseSummary,

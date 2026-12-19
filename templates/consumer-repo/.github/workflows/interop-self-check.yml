@@ -1,0 +1,94 @@
+name: Interop self-check
+
+# Synced caller stub for report-only Level 0–2 interoperability grading.
+# Runs only when interop/producer.json exists; never fails the merge.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 7 * * 1'
+  workflow_dispatch:
+
+jobs:
+  interop-self-check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: declare
+        run: |
+          if [ -f interop/producer.json ]; then
+            echo "declared=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "declared=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: steps.declare.outputs.declared == 'true'
+        id: python
+        continue-on-error: true
+        with:
+          python-version: '3.14'
+      - if: steps.python.outcome == 'success'
+        id: install
+        continue-on-error: true
+        run: |
+          pyproject_declares_distribution() {
+            [ -f pyproject.toml ] || return 1
+            python -c '
+          import pathlib
+          import sys
+          import tomllib
+
+          data = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          sys.exit(0 if "project" in data or "build-system" in data else 1)
+          '
+          }
+          if pyproject_declares_distribution || [ -f setup.py ] || [ -f setup.cfg ]; then
+            python -m pip install -e .
+          else
+            echo "No project/build metadata; skipping editable install (interop stub not yet tuned)."
+          fi
+          python -m pip install jsonschema rfc3339-validator rfc3986-validator
+      - if: steps.install.outcome == 'success'
+        id: grade
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python scripts/interop_self_check.py \
+            --producer interop/producer.json \
+            --status-file "$RUNNER_TEMP/interop-status.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: >-
+          steps.grade.outcome == 'success' && (
+          github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          )
+        id: status-api
+        continue-on-error: true
+        # Pinned actionlint lacks $/ support. Checkout binds the local action to github.sha.
+        uses: ./.github/actions/setup-api-client # zizmor: ignore[self-repository]
+        with:
+          github_token: ${{ github.token }}
+          skip_deps: 'true'
+      - if: steps.status-api.outcome == 'success'
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const status = fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'interop-status.txt'), 'utf8').trim();
+            const { withRetry } = require('./.github/scripts/github-api-with-retry.js');
+            await withRetry(() => github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: context.sha,
+              state: 'success',
+              context: 'interop/self-check',
+              description: status
+            }));

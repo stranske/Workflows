@@ -40,23 +40,11 @@
       "allowedVersions": "<3.15"
     },
     {
-      "description": "Vendored minimatch uses file:node_modules paths; skip weekly lockFileMaintenance on this lock, allow the preinstall alias hook when Renovate touches it, and normalize resolved metadata afterward.",
-      "matchFileNames": [
-        ".github/scripts/package-lock.json"
-      ],
-      "lockFileMaintenance": {
-        "enabled": false
-      },
-      "ignoreScripts": false,
-      "postUpgradeTasks": {
-        "commands": [
-          "node .github/scripts/ensure-vendored-npm-lock.js --normalize-only"
-        ],
-        "fileFilters": [
-          ".github/scripts/package-lock.json"
-        ],
-        "executionMode": "update"
-      }
+      "description": "Keep periodic lock maintenance away from the vendored scripts lock, whose minimatch dependency is checked in under node_modules.",
+      "matchManagers": ["npm"],
+      "matchFileNames": [".github/scripts/package-lock.json"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "enabled": false
     }
   ],
   "ignorePaths": [

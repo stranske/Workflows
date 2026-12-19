@@ -132,3 +132,36 @@ def test_workflows_has_no_private_pr_creation_override() -> None:
     rules = workflows_config.get("packageRules", [])
     assert all("prCreation" not in rule for rule in rules)
     assert "prCreation" not in workflows_config
+
+
+def test_fleet_python_runtime_stays_inside_policy() -> None:
+    """2026-12-03: the non-major group auto-merged trip-planner#2092 (Python 3.14 -> 3.15, a "minor" update to
+    Renovate), which put trip-planner past every hosted agent runner's Python. The cap follows ci-python-versions.env.
+    """
+    preset = _preset()
+    env = dict(
+        line.split("=", 1)
+        for line in (REPO_ROOT / ".github/workflows/ci-python-versions.env")
+        .read_text()
+        .splitlines()
+        if line and not line.startswith("#")
+    )
+    allowed = sorted(
+        env["CI_PYTHON_VERSIONS"].split(","), key=lambda v: tuple(map(int, v.split(".")))
+    )
+    major, minor = map(int, allowed[-1].split("."))
+    cap = _rule(
+        preset,
+        matchPackageNames=["python", "actions/python-versions"],
+        allowedVersions=f"<{major}.{minor + 1}",
+    )
+    assert "matchRepositories" not in cap
+    names = [rule.get("groupName") for rule in preset["packageRules"]]
+    assert preset["packageRules"].index(cap) > names.index("non-major updates")
+    trip = _rule(
+        preset,
+        matchRepositories=["stranske/trip-planner"],
+        matchPackageNames=["python", "actions/python-versions"],
+    )
+    assert trip["allowedVersions"] == "<3.16"
+    assert preset["packageRules"].index(trip) > preset["packageRules"].index(cap)

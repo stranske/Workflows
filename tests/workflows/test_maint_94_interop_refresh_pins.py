@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / "templates/consumer-repo/.github/workflows/maint-94-interop-refresh-pins.yml"
+SYNC_MANIFEST = ROOT / ".github/sync-manifest.yml"
+
+SHA_DOC = "deadbeef00000000000000000000000000000001"
+SHA_INV = "deadbeef00000000000000000000000000000002"
+SHA_MOSAIC = "deadbeef00000000000000000000000000000003"
+
+PINS_SHAPE_PINS = {
+    "pins": [
+        {"name": "doc-lineage", "repo": "stranske/Doc-Lineage", "commit": "a" * 40},
+        {"name": "inv-man-intake", "repo": "stranske/Inv-Man-Intake", "commit": "b" * 40},
+    ]
+}
+
+PINS_SHAPE_PRODUCERS = {
+    "importer": {"repo": "stranske/Manager-Mosaic", "commit": "c" * 40},
+    "producers": [
+        {"name": "doc-lineage", "repo": "stranske/Doc-Lineage", "commit": "a" * 40},
+        {"name": "inv-man-intake", "repo": "stranske/Inv-Man-Intake", "commit": "b" * 40},
+    ],
+}
+
+
+def _workflow_steps() -> list[dict]:
+    document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return document["jobs"]["interop-refresh-pins"]["steps"]
+
+
+def _step_run(step_name: str) -> str:
+    for step in _workflow_steps():
+        if step.get("name") == step_name:
+            return str(step["run"])
+    raise AssertionError(f"missing step {step_name!r}")
+
+
+def _write_git_stub(bin_dir: Path) -> None:
+    git = bin_dir / "git"
+    git.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${{1:-}}" == "ls-remote" ]]; then
+  url="${{2:-}}"
+  case "$url" in
+    *Doc-Lineage*) echo "{SHA_DOC} refs/heads/main" ;;
+    *Inv-Man-Intake*) echo "{SHA_INV} refs/heads/main" ;;
+    *Manager-Mosaic*) echo "{SHA_MOSAIC} refs/heads/main" ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+command -v /usr/bin/git >/dev/null && exec /usr/bin/git "$@"
+command -v /opt/homebrew/bin/git >/dev/null && exec /opt/homebrew/bin/git "$@"
+exit 127
+""",
+        encoding="utf-8",
+    )
+    git.chmod(git.stat().st_mode | stat.S_IEXEC)
+
+
+def _write_refresh_stub(scripts_dir: Path, *, exit_code: int) -> None:
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    refresh = scripts_dir / "refresh_upstream_fixtures.py"
+    refresh.write_text(
+        f"""#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+record = Path("recorded_refresh.jsonl")
+record.open("a", encoding="utf-8").write(json.dumps(sys.argv[1:]) + "\\n")
+raise SystemExit({exit_code})
+""",
+        encoding="utf-8",
+    )
+    refresh.chmod(refresh.stat().st_mode | stat.S_IEXEC)
+
+
+def _write_fake_gh(bin_dir: Path) -> Path:
+    log = bin_dir / "gh-calls.txt"
+
+    def record_call() -> None:
+        log.write_text(
+            log.read_text(encoding="utf-8") + " ".join(os.sys.argv) + "\n", encoding="utf-8"
+        )
+
+    gh = bin_dir / "gh"
+    gh.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+log="{log}"
+printf '%s\\n' "$@" >>"$log"
+if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "create" ]]; then
+  exit 0
+fi
+if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "edit" ]]; then
+  exit 0
+fi
+if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "list" ]]; then
+  echo "[]"
+  exit 0
+fi
+if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "merge" ]]; then
+  exit 0
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    log.write_text("", encoding="utf-8")
+    return log
+
+
+def _run_step(
+    tmp_path: Path,
+    step_name: str,
+    *,
+    pins: dict | None = None,
+    env: dict[str, str] | None = None,
+    refresh_exit: int = 0,
+    setup: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    bin_dir = tmp_path / "bin"
+    summary = tmp_path / "summary.md"
+    outputs = tmp_path / "outputs.txt"
+    if setup:
+        bin_dir.mkdir(exist_ok=True)
+        _write_git_stub(bin_dir)
+        _write_fake_gh(bin_dir)
+
+        fixtures = tmp_path / "tests/fixtures/upstream"
+        fixtures.mkdir(parents=True, exist_ok=True)
+        if pins is not None:
+            (fixtures / "PINS.json").write_text(json.dumps(pins, indent=2) + "\n", encoding="utf-8")
+        _write_refresh_stub(tmp_path / "scripts", exit_code=refresh_exit)
+
+        if not summary.is_file():
+            summary.write_text("", encoding="utf-8")
+        if not outputs.is_file():
+            outputs.write_text("", encoding="utf-8")
+    elif pins is not None:
+        fixtures = tmp_path / "tests/fixtures/upstream"
+        (fixtures / "PINS.json").write_text(json.dumps(pins, indent=2) + "\n", encoding="utf-8")
+        _write_refresh_stub(tmp_path / "scripts", exit_code=refresh_exit)
+
+    run_env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "GITHUB_OUTPUT": str(outputs),
+        "GITHUB_REPOSITORY": "stranske/Example-Reader",
+    }
+    if env:
+        run_env.update(env)
+
+    if step_name == "find pins":
+        script = _step_run("find pins")
+    elif step_name == "refresh":
+        script = _step_run("refresh")
+    elif step_name == "result":
+        script = _step_run("result")
+    else:
+        raise AssertionError(step_name)
+
+    return subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env=run_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def _recorded_refresh_runs(tmp_path: Path) -> list[list[str]]:
+    record = tmp_path / "recorded_refresh.jsonl"
+    if not record.is_file():
+        return []
+    return [
+        json.loads(line) for line in record.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pins", "expected"),
+    [
+        (
+            PINS_SHAPE_PINS,
+            [
+                ["--name", "doc-lineage", "--commit", SHA_DOC],
+                ["--name", "inv-man-intake", "--commit", SHA_INV],
+            ],
+        ),
+        (
+            PINS_SHAPE_PRODUCERS,
+            [
+                [
+                    "--commit",
+                    f"importer={SHA_MOSAIC}",
+                    "--commit",
+                    f"doc-lineage={SHA_DOC}",
+                    "--commit",
+                    f"inv-man-intake={SHA_INV}",
+                ]
+            ],
+        ),
+    ],
+)
+def test_refresh_workflow_passes_main_shas_from_pins(
+    tmp_path: Path, pins: dict, expected: list[list[str]]
+) -> None:
+    find = _run_step(tmp_path, "find pins", pins=pins)
+    assert find.returncode == 0, find.stderr
+    assert (tmp_path / "interop-pin-plan.json").is_file()
+
+    refresh = _run_step(tmp_path, "refresh", pins=pins, setup=False)
+    assert refresh.returncode == 0, refresh.stderr
+    assert _recorded_refresh_runs(tmp_path) == expected
+
+
+@pytest.mark.parametrize(
+    ("refresh_exit", "expect_summary"),
+    [
+        (0, "unchanged:"),
+        (1, "could not run:"),
+    ],
+    ids=["unchanged_no_pr", "refresh_failure_no_pr"],
+)
+def test_three_outcomes_print_differently(
+    tmp_path: Path, refresh_exit: int, expect_summary: str
+) -> None:
+    if refresh_exit == 0:
+        subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True
+        )
+        subprocess.run(["git", "config", "user.name", "test"], cwd=tmp_path, check=True)
+        subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "seed", "--allow-empty"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    find = _run_step(tmp_path, "find pins", pins=PINS_SHAPE_PINS)
+    assert find.returncode == 0, find.stderr
+    if refresh_exit == 0:
+        subprocess.run(
+            ["git", "add", "tests/fixtures/upstream", "scripts"], cwd=tmp_path, check=True
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "seed reader fixtures"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    refresh = _run_step(
+        tmp_path, "refresh", pins=PINS_SHAPE_PINS, refresh_exit=refresh_exit, setup=False
+    )
+    if refresh_exit == 0:
+        assert refresh.returncode == 0, refresh.stderr
+        result = _run_step(
+            tmp_path,
+            "result",
+            env={"GH_TOKEN": "fake-app-token", "REFRESH_BRANCH": "maint-94/interop-refresh-pins"},
+            setup=False,
+        )
+        assert result.returncode == 0, result.stderr
+    else:
+        assert refresh.returncode != 0
+
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert expect_summary in summary
+    gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
+    assert "pr\ncreate" not in gh_log
+
+
+def test_workflow_merge_binds_publication_not_commit_author() -> None:
+    merge_run = _step_run("merge a green refresh")
+    assert "authors[0].login" not in merge_run
+    assert "maint-94-publication:v1" in merge_run
+    result_run = _step_run("result")
+    assert "maint-94-publication:v1" in result_run
+    assert "PUBLISHED_SHA" in result_run
+
+
+def test_workflow_recovers_draft_refresh_prs_before_handoff() -> None:
+    result_run = _step_run("result")
+    assert 'target_pr="$existing"' in result_run
+    assert 'gh pr edit "$existing" --body-file "$body_file" --ready' in result_run
+    assert (
+        'gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file" --ready'
+        in result_run
+    )
+    merge_run = _step_run("merge a green refresh")
+    assert 'gh pr view "$PR_NUMBER" --json isDraft' in merge_run
+    assert 'gh pr ready "$PR_NUMBER"' in merge_run
+
+
+def test_workflow_is_pinned_and_limited_to_readers() -> None:
+    external_uses = [
+        step["uses"]
+        for step in _workflow_steps()
+        if "uses" in step and not str(step["uses"]).startswith("./")
+    ]
+    assert external_uses
+    assert all(re.fullmatch(r".+@[0-9a-f]{40}", reference) for reference in external_uses)
+
+    result_step = next(step for step in _workflow_steps() if step.get("name") == "result")
+    assert result_step["env"]["GH_TOKEN"] == "${{ steps.app_writer.outputs.token }}"
+    assert "github.token" not in result_step["env"]["GH_TOKEN"]
+
+    manifest = yaml.safe_load(SYNC_MANIFEST.read_text(encoding="utf-8"))
+    entry = next(
+        row
+        for row in manifest["workflows"]
+        if row.get("source") == ".github/workflows/maint-94-interop-refresh-pins.yml"
+    )
+    assert set(entry["include_repos"]) == {"stranske/Deliverable-Render", "stranske/Manager-Mosaic"}

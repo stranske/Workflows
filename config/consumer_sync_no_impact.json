@@ -1,0 +1,4 @@
+{
+  "schema": "workflows.consumer-sync-no-impact-receivers/v1",
+  "receivers": ["stranske/learning-management-system"]
+}

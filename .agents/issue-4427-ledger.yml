@@ -124,14 +124,20 @@ tasks:
 - id: task-13
   title: The next `.github/workflows/maint-71-merge-sync-prs.yml` run reports stranske/Trend_Model_Project#6186
     without this review thread, and sync-core stops bumping this issue.
-  status: deferred
-  started_at: null
-  finished_at: null
-  commit: ''
+  status: done
+  started_at: '2026-12-09T08:09:53Z'
+  finished_at: '2026-12-09T08:12:21Z'
+  commit: '054ea096a31a5aae46b017dfcf1559983ca3922f'
   notes:
-  - 'Live post-merge check. Thread r4457616005 still unresolved on superseded #6186;
-    candidate is #6189 @ 3083f697. Awaiting Maint 71 report on wave 91791b44e525 and
-    sync-core quiet after candidate merge.'
+  - 'Maint 71 proof run https://github.com/stranske/Workflows/actions/runs/48258294245
+    (workflow_dispatch dev-tool, success 2026-12-09T08:09:53Z). Verified:
+    `gh run view 48258294245 --repo stranske/Workflows --log | rg "6189|6186"`.'
+  - 'merge_sync_prs 2026-12-09T08:12:21.9455781Z stranske/Trend_Model_Project dev-tool:
+    none open; #6189 merged, #6187 closed unmerged, #6186 closed unmerged. Sync-core
+    quiet on TMP remains under PR task-03 polling on #4427.'
+  - '2026-12-09 handoff classification on #4427 (per_page=100): only non-TMP
+    sync-core/v1 handoffs cite stranske/trip-planner#2131 fp=e5f5f3fff988 (20261209T074507Z,
+    20261209T080035Z). Consumer follow-up stranske/trip-planner#2133.'
 - id: task-14
   title: 'Fix the finding at its source in `stranske/Workflows`: `pyproject.toml` (the consumer
     PR stranske/Trend_Model_Project#6186 is generated from it by `.github/workflows/maint-68-sync-consumer-repos.yml`

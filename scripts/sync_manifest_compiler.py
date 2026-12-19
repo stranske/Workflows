@@ -165,7 +165,7 @@ class DirectorySourceInventory:
         self.root = root.resolve()
         self.tracked: list[bytes] | None = None
 
-    def files(self, path: Path) -> list[Path]:
+    def files(self, path: Path, *, tracked_only: bool = False) -> list[Path]:
         if (self.root / ".git").exists():
             if self.tracked is None:
                 try:
@@ -185,8 +185,10 @@ class DirectorySourceInventory:
                 if not name.startswith(raw_prefix):
                     break
                 children.append(path / os.fsdecode(name[len(raw_prefix) :]))
-            if children:
+            if children or tracked_only:
                 return sorted(child for child in children if child.is_file())
+        if tracked_only:
+            raise ManifestCompileError(["tracked directory sources require a Git checkout"])
         return sorted(child for child in path.rglob("*") if child.is_file())
 
 

@@ -1,0 +1,78 @@
+{
+  "schema": "agent-model-table/v1",
+  "as_of": "2026-11-23",
+  "tiers": ["cheap", "mid", "full", "frontier"],
+  "providers": {
+    "codex": {
+      "surfaces": ["hosted", "local"],
+      "role": "primary",
+      "models": {
+        "cheap": "gpt-6-luna",
+        "mid": "gpt-6.1-terra",
+        "full": "gpt-6.2-sol",
+        "frontier": "gpt-6.2-astra"
+      },
+      "fallback": "gpt-5.6-terra"
+    },
+    "claude": {
+      "surfaces": ["hosted", "local"],
+      "role": "primary",
+      "models": {
+        "cheap": "claude-haiku-5-5",
+        "mid": "claude-sonnet-5-5",
+        "full": "claude-opus-5-5",
+        "frontier": "claude-opus-5-5"
+      },
+      "fallback": "claude-sonnet-5-5",
+      "effort": {
+        "flag": "--effort",
+        "levels": ["low", "medium", "high", "xhigh", "max"],
+        "models": ["claude-sonnet-5-5", "claude-opus-5-5"]
+      }
+    },
+    "gemini": {
+      "surfaces": ["hosted", "local"],
+      "role": "primary",
+      "models": {
+        "cheap": "gemini-4-hydrogen-low",
+        "mid": "gemini-4-hydrogen-high",
+        "full": "gemini-4-neon-high",
+        "frontier": "gemini-4-carbon-high"
+      },
+      "fallback": "gemini-4-hydrogen-high"
+    },
+    "cursor": {
+      "surfaces": ["hosted", "local"],
+      "role": "primary",
+      "models": {
+        "cheap": "composer-2.5",
+        "mid": "composer-2.5",
+        "full": "composer-2.5",
+        "frontier": "composer-2.5"
+      },
+      "fallback": "composer-2.5"
+    },
+    "muse": {
+      "surfaces": ["hosted", "local"],
+      "role": "backup",
+      "models": {
+        "cheap": "muse-wonder-1.0",
+        "mid": "muse-wonder-1.0",
+        "full": "muse-wonder-1.0",
+        "frontier": "muse-wonder-1.0"
+      },
+      "fallback": "muse-wonder-1.0"
+    },
+    "vibe": {
+      "surfaces": ["local"],
+      "role": "primary",
+      "models": {
+        "cheap": "mistral-medium-3.5",
+        "mid": "mistral-medium-3.5",
+        "full": "mistral-medium-3.5",
+        "frontier": "mistral-medium-3.5"
+      },
+      "fallback": "mistral-medium-3.5"
+    }
+  }
+}

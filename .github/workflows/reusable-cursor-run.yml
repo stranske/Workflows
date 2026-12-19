@@ -234,7 +234,9 @@ jobs:
     if: ${{ !inputs.skip }}
     outputs:
       final-message: ${{ steps.run_cursor.outputs.final-message }}
-      final-message-summary: ${{ steps.run_cursor.outputs.final-message-summary }}
+      final-message-summary: >-
+        ${{ steps.run_cursor.outputs.final-message-summary ||
+            steps.setup_failure.outputs.summary }}
       exit-code: ${{ steps.run_cursor.outputs.exit-code }}
       requested-model: ${{ steps.run_cursor.outputs.requested-model }}
       changes-made: ${{ steps.commit.outputs.changes-made }}
@@ -325,7 +327,7 @@ jobs:
           token: ${{ steps.auth_token.outputs.checkout_token }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
 
@@ -478,29 +480,52 @@ jobs:
             requirements*.txt
 
       - name: Install Python dependencies
+        id: install_python
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
+          # A failed install must name its cause in the round summary (stranske/Workflows#5901):
+          # pip's first ERROR: line becomes this step's `error` output, which "Summarize setup
+          # failure" passes on when the agent never runs.
+          install_error=""
+          run_pip() {
+            local err="${RUNNER_TEMP:-/tmp}/install-python-pip.err" status=0
+            python -m pip "$@" 2>"$err" || status=$?
+            cat "$err" >&2
+            if [ "$status" -ne 0 ]; then
+              install_error="$(grep -m1 '^ERROR:' "$err" | cut -c1-300 || true)"
+              install_error="${install_error:-pip $1 exited with status $status}"
+            fi
+            return "$status"
+          }
+          write_install_error() {
+            local rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "error=${install_error:-Install Python dependencies failed with status $rc}" \
+                >> "$GITHUB_OUTPUT"
+            fi
+          }
+          trap write_install_error EXIT
+          run_pip install --upgrade pip
           if [ -f requirements.txt ]; then
-            python -m pip install -r requirements.txt
+            run_pip install -r requirements.txt
           else
             echo "requirements.txt not found; skipping base requirements install."
           fi
 
           if [ -f requirements-dev.txt ]; then
-            python -m pip install -r requirements-dev.txt
+            run_pip install -r requirements-dev.txt
           else
             echo "requirements-dev.txt not found; skipping dev requirements file."
           fi
 
           if [ -f tools/requirements.txt ]; then
-            python -m pip install -r tools/requirements.txt
+            run_pip install -r tools/requirements.txt
           else
             echo "tools/requirements.txt not found; skipping tools requirements."
           fi
 
           if [ -f scripts/requirements.txt ]; then
-            python -m pip install -r scripts/requirements.txt
+            run_pip install -r scripts/requirements.txt
           else
             echo "scripts/requirements.txt not found; skipping scripts requirements."
           fi
@@ -523,7 +548,7 @@ jobs:
           }
 
           if pyproject_declares_distribution || [ -f setup.cfg ] || [ -f setup.py ]; then
-            python -m pip install -e ".[dev]" || python -m pip install -e .
+            run_pip install -e ".[dev]" || run_pip install -e .
           elif [ -f pyproject.toml ]; then
             echo "pyproject.toml present but declares no distribution ([project]/[build-system]/" \
                  "[tool.poetry]) and no setup.py/setup.cfg; skipping editable install."
@@ -784,6 +809,8 @@ jobs:
           inputs.prompt_file == '.github/codex/prompts/fix_merge_conflicts.md'
         env:
           WORKFLOW_BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.ref || '' }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -792,6 +819,24 @@ jobs:
           base_branch="${GITHUB_BASE_REF:-}"
           if [ -z "$base_branch" ] && [ -n "${WORKFLOW_BASE_REF:-}" ]; then
             base_branch="$WORKFLOW_BASE_REF"
+          fi
+          # A workflow_dispatch round has no GITHUB_BASE_REF, keepalive callers other than
+          # Codex pass no base_ref, and actions/checkout creates no origin/HEAD. A target PR's
+          # own base is the only right answer for it: stop rather than merge another branch.
+          # Without a target PR, use the remote's default branch.
+          if [ -z "$base_branch" ] && [ -n "${PR_NUMBER:-}" ]; then
+            base_branch="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --json baseRefName --jq '.baseRefName' 2>/dev/null || true)"
+            if [ -z "$base_branch" ]; then
+              echo "Error: could not read the base branch of PR #${PR_NUMBER}." >&2
+              exit 1
+            fi
+          fi
+          if [ -z "$base_branch" ]; then
+            base_branch="$({
+              git ls-remote --symref origin HEAD 2>/dev/null |
+                sed -n 's@^ref: refs/heads/\(.*\)[[:space:]]HEAD$@\1@p'
+            } || true)"
           fi
           if [ -z "$base_branch" ]; then
             base_branch="$({
@@ -978,6 +1023,20 @@ jobs:
           done
           echo "Persisted checkout credentials removed; blocking=none drainable=explicit_token_push"
 
+      - name: Summarize setup failure
+        id: setup_failure
+        # Runs only when a step before the agent run failed. Its summary reaches the keepalive
+        # classifier (final-message-summary) when the CLI never ran, so a broken setup names its
+        # cause. Before stranske/Workflows#5901 codex passed an empty summary and the others named
+        # a step that had not failed (sign-in, CLI/sandbox setup) or ran a CLI that was never installed.
+        if: failure()
+        env:
+          INSTALL_ERROR: ${{ steps.install_python.outputs.error }}
+          PREFLIGHT_DETAIL: ${{ steps.preflight.outputs.error || steps.cursor_cli_preflight.outputs.error }}
+        run: |
+          cause="${INSTALL_ERROR:-${PREFLIGHT_DETAIL:-a setup step failed; see the job log}}"
+          echo "summary=Setup failed before the agent started: ${cause}" >> "$GITHUB_OUTPUT"
+
       - name: Run Cursor
         id: run_cursor
         if: >-
@@ -988,9 +1047,17 @@ jobs:
           GH_TOKEN: ''
           GITHUB_TOKEN: ''
           WORKFLOWS_TOKEN: ''
-          PREFLIGHT_MISSING: ${{ steps.preflight.outputs.missing == 'true' || steps.cursor_cli_preflight.outputs.ready != 'true' }}
+          # An earlier failed step does not block Cursor when its CLI is ready: preflight runs after it
+          # (!cancelled()), and the merge-conflict prompt resolves what "Surface merge conflicts" could not.
+          # A failure at or before "Assemble prompt" (install, prompt integrity) still blocks: there is no
+          # validated prompt to run, and the setup cause must reach the summary.
+          PREFLIGHT_MISSING: >-
+            ${{ steps.prompt.outcome != 'success' ||
+                steps.preflight.outputs.missing == 'true' ||
+                steps.cursor_cli_preflight.outputs.ready != 'true' }}
           PREFLIGHT_ERROR: >-
-            ${{ steps.preflight.outputs.error || steps.cursor_cli_preflight.outputs.error || 'Cursor CLI preflight failed: setup did not complete' }}
+            ${{ steps.setup_failure.outputs.summary || steps.preflight.outputs.error ||
+                steps.cursor_cli_preflight.outputs.error || 'Cursor CLI preflight failed: setup did not complete' }}
           PROMPT_FILE: ${{ steps.prompt.outputs.file || '' }}
           EXTRA_ARGS_RAW: ${{ inputs.cursor_cli_args }}
           PR_NUMBER: ${{ inputs.pr_number }}
@@ -1815,7 +1882,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           EXIT_CODE: ${{ steps.run_cursor.outputs.exit-code }}
-          OUTPUT_SUMMARY: ${{ steps.run_cursor.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_cursor.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           PREFLIGHT_ERROR: ${{ steps.preflight.outputs.error || steps.cursor_cli_preflight.outputs.error || '' }}
           MODE: ${{ inputs.mode }}
           PR_NUMBER: ${{ inputs.pr_number }}
@@ -1875,7 +1942,7 @@ jobs:
         if: always() && steps.run_cursor.outputs.exit-code != '0'
         env:
           EXIT_CODE: ${{ steps.run_cursor.outputs.exit-code }}
-          OUTPUT_SUMMARY: ${{ steps.run_cursor.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_cursor.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
           ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
           ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
@@ -1913,7 +1980,7 @@ jobs:
         if: always() && steps.run_cursor.outputs.exit-code != '0'
         env:
           EXIT_CODE: ${{ steps.run_cursor.outputs.exit-code }}
-          OUTPUT_SUMMARY: ${{ steps.run_cursor.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_cursor.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
           ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
           ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
@@ -1979,7 +2046,7 @@ jobs:
           ERROR_CATEGORY: ${{ steps.classify_failure.outputs.error_category }}
           ERROR_TYPE: ${{ steps.classify_failure.outputs.error_type }}
           ERROR_RECOVERY: ${{ steps.classify_failure.outputs.error_recovery }}
-          OUTPUT_SUMMARY: ${{ steps.run_cursor.outputs.final-message-summary }}
+          OUTPUT_SUMMARY: ${{ steps.run_cursor.outputs.final-message-summary || steps.setup_failure.outputs.summary }}
           MODE: ${{ inputs.mode }}
           RUN_URL: >-
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

@@ -198,7 +198,42 @@ def test_issue2_selftest_ci_runs_all_workflow_tests() -> None:
         assert filename in run
     assert "-m 'slow and not quarantine' -n 4 --dist=loadgroup" in run
     assert workflow["jobs"]["test-python"]["name"] == "Python Tests"
-    assert workflow["jobs"]["test-python"]["if"] == "${{ always() }}"
+
+
+@pytest.mark.parametrize(
+    "event,qualification,summary_runs",
+    [
+        ("push", False, True),
+        ("pull_request", False, True),
+        ("workflow_dispatch", False, True),
+        ("workflow_dispatch", True, False),
+        ("push", True, True),
+        ("pull_request", True, True),
+    ],
+)
+def test_selftest_python_summary_skips_only_qualification_dispatch(
+    event, qualification, summary_runs
+):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/selftest-ci.yml").read_text())
+    triggers = workflow.get("on") or workflow[True]
+    dispatch_input = triggers["workflow_dispatch"]["inputs"]["stage4_qualification"]
+    assert dispatch_input["type"] == "boolean"
+    assert dispatch_input["default"] is False
+
+    condition = workflow["jobs"]["test-python"]["if"]
+    # Summary must still run after a failed dependency on ordinary events.
+    assert "always()" in condition
+    expression = condition.removeprefix("${{").removesuffix("}}")
+    expression = (
+        expression.replace("always()", "True")
+        .replace("github.event_name != 'workflow_dispatch'", repr(event != "workflow_dispatch"))
+        .replace("!inputs.stage4_qualification", repr(not qualification))
+        .replace("&&", " and ")
+        .replace("||", " or ")
+        .strip()
+    )
+    assert re.fullmatch(r"(?:True|False|and|or|[()\s])+", expression)
+    assert eval(expression, {"__builtins__": {}}) is summary_runs  # noqa: S307
 
 
 @pytest.mark.parametrize(
@@ -208,6 +243,8 @@ def test_issue2_selftest_ci_runs_all_workflow_tests() -> None:
         ("push", "false", "success", "success", "success", True),
         ("pull_request", "true", "skipped", "skipped", "success", True),
         ("workflow_dispatch", "true", "success", "success", "success", True),
+        ("workflow_dispatch", "false", "skipped", "success", "success", False),
+        ("workflow_dispatch", "true", "success", "failure", "success", False),
         ("push", "false", "failure", "success", "success", False),
         ("pull_request", "false", "skipped", "cancelled", "success", False),
         ("pull_request", "true", "skipped", "skipped", "failure", False),

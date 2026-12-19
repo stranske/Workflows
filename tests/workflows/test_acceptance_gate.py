@@ -200,7 +200,12 @@ def test_stop_condition_refuses_failing_gate():
             ".github/scripts/__tests__/keepalive-loop.test.js",
         ],
         cwd=repo,
-        env={**os.environ, "PYTHON": sys.executable},
+        env={
+            **os.environ,
+            "PYTHON": sys.executable,
+            # Force route-weights load failure so verification is not deferred by live holds.
+            "ROUTE_WEIGHTS_URL": "http://127.0.0.1:1/unavailable-route-weights.json",
+        },
         capture_output=True,
         text=True,
         check=False,

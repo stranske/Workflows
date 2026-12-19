@@ -131,6 +131,13 @@ test('exact #4509 native origin feeds Python admission and preserves later evalu
   GITHUB_REPOSITORY:'stranske/Workflows', GITHUB_RUN_ID:String(w.args.currentRun),
   GITHUB_RUN_ATTEMPT:'1', VERIFICATION_RECOVERY:JSON.stringify(w.args.selector)};
  for (const name of ['VERIFIER_MODEL','VERIFIER_MODEL2','LANGCHAIN_MODEL','LANGCHAIN_SLOT_CONFIG','GITHUB_OUTPUT']) delete env[name];
+ // Classify the capture against the verifier pair that produced it, not a later registry selection.
+ const captured = new Map(JSON.parse(w.members.get('comparison.json')).results.map(r => [r.provider_used, r.model]));
+ const registry = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../config/model_registry.json'), 'utf8'));
+ for (const selection of registry.selections) selection.model_id = captured.get(selection.provider) ?? selection.model_id;
+ const registryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-'));
+ env.LANGCHAIN_MODEL_REGISTRY_CONFIG = path.join(registryDir, 'model_registry.json');
+ fs.writeFileSync(env.LANGCHAIN_MODEL_REGISTRY_CONFIG, JSON.stringify(registry));
  const revalidate = () => new Promise((resolve, reject) => {
   const child = spawn('python3', ['-m','tools.verifier_event_recovery','--revalidate-retained'], {cwd:dir, env});
   let stdout = '', stderr = '';

@@ -249,10 +249,46 @@ def test_backplane_editable_install_requires_real_project_metadata(
     assert any(call == "-m pip install -e ." for call in calls) is expects_editable
 
 
+def _faiss_cpu_pin(path: Path) -> str:
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("faiss-cpu=="):
+            return line
+    raise AssertionError(f"faiss-cpu pin missing in {path}")
+
+
+def _assert_faiss_cpu_pins_match(source: Path, canonical: Path) -> None:
+    assert _faiss_cpu_pin(canonical) == _faiss_cpu_pin(source)
+
+
 def test_canonical_llm_requirements_include_faiss_runtime() -> None:
-    for path in (REPO_ROOT / "tools" / "requirements-llm.txt",):
-        requirements = path.read_text(encoding="utf-8").splitlines()
-        assert "faiss-cpu==1.16.0" in requirements
+    _assert_faiss_cpu_pins_match(
+        REPO_ROOT / "requirements.txt",
+        REPO_ROOT / "tools" / "requirements-llm.txt",
+    )
+
+
+def test_faiss_cpu_pin_mismatch_fails(tmp_path: Path) -> None:
+    """Dependency bumps must not leave tools/requirements-llm.txt behind requirements.txt."""
+    source = tmp_path / "requirements.txt"
+    canonical = tmp_path / "requirements-llm.txt"
+    source.write_text("faiss-cpu==1.16.1\n", encoding="utf-8")
+    canonical.write_text("faiss-cpu==1.16.0\n", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        _assert_faiss_cpu_pins_match(source, canonical)
+
+
+@pytest.mark.parametrize("version", ["1.16.0", "1.16.1"])
+def test_faiss_cpu_pin_tracks_source_requirements(tmp_path: Path, version: str) -> None:
+    """Non-major bumps must stay aligned without hardcoding a version in the guard."""
+    pin = f"faiss-cpu=={version}"
+    source = tmp_path / "requirements.txt"
+    canonical = tmp_path / "requirements-llm.txt"
+    source.write_text(f"requests==2.34.2\n{pin}\n", encoding="utf-8")
+    canonical.write_text(
+        f"# LLM workflow dependency pins (used by the agent workflows)\n{pin}\n",
+        encoding="utf-8",
+    )
+    _assert_faiss_cpu_pins_match(source, canonical)
 
 
 @pytest.mark.parametrize("workflow", ROOT_SPARSE_LANGCHAIN_WORKFLOWS)

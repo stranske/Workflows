@@ -21,6 +21,12 @@ from typing import Any
 
 from tools.verifier_artifact_capture import load_artifact_capture
 
+_OSERROR_VALUE_TYPE_ERRORS = (OSError, ValueError, TypeError)
+_OSERROR_VALUE_ERRORS = (OSError, ValueError)
+_OSERROR_SUBPROCESS_ERRORS = (OSError, subprocess.TimeoutExpired)
+_VALUE_TYPE_ERRORS = (ValueError, TypeError)
+
+
 SCHEMA = "workflows-verifier-capture-obligation-manifest/v1"
 _COVERAGE_BLOCK_RE = re.compile(
     r"^## Context source coverage[ \t]*\n(?:(?!^## |^```)[^\n]*\n)*"
@@ -85,7 +91,7 @@ def parse_context_source_coverage(context_text: str) -> dict[str, Any] | None:
         return None
     try:
         payload = json.loads(matches[0].group(1), object_pairs_hook=_unique_object)
-    except (ValueError, TypeError):
+    except _VALUE_TYPE_ERRORS:
         return None
     return payload if isinstance(payload, dict) else None
 
@@ -269,7 +275,7 @@ def _full_patch_file_records(raw: bytes) -> list[dict[str, Any]] | None:
             check=False,
             timeout=5,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except _OSERROR_SUBPROCESS_ERRORS:
         return None
     if syntax.returncode != 0:
         return None
@@ -534,7 +540,7 @@ def build_capture_obligation_manifest(
             _, recovered_artifacts = load_artifact_capture(
                 coverage, Path(os.environ["VERIFIER_EVIDENCE_CAPTURE_DIR"])
             )
-        except (OSError, ValueError) as exc:
+        except _OSERROR_VALUE_ERRORS as exc:
             gaps.append(f"artifact_raw_capture:{exc}")
 
     asset_views = {}
@@ -543,7 +549,7 @@ def build_capture_obligation_manifest(
             from tools.verifier_gzip_assets import review_assets
 
             asset_views = review_assets(coverage, full_diff_bytes, context=context_text)
-        except (OSError, ValueError, TypeError) as exc:
+        except _OSERROR_VALUE_TYPE_ERRORS as exc:
             gaps.append(f"gzip_asset_capture:{exc}")
     if not coverage:
         gaps.append("context_source_coverage_missing_or_malformed")
@@ -828,7 +834,7 @@ def record_capture_obligations(
             artifact_inputs, _ = load_artifact_capture(
                 parse_context_source_coverage(captured_text) or {}, Path(capture_dir)
             )
-        except (OSError, ValueError) as exc:
+        except _OSERROR_VALUE_ERRORS as exc:
             gap = f"artifact_raw_capture:{exc}"
             if gap not in manifest["gaps"]:
                 manifest["gaps"].append(gap)
@@ -847,7 +853,7 @@ def record_capture_obligations(
                     context=captured_text,
                 )
             )
-        except (OSError, ValueError, TypeError) as exc:
+        except _OSERROR_VALUE_TYPE_ERRORS as exc:
             manifest["gaps"].append(f"gzip_asset_capture:{exc}")
             manifest["sufficient"] = False
     byte_inventory = build_capture_byte_inventory(raw_inputs)

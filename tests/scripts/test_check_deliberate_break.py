@@ -145,9 +145,27 @@ def test_prose_deliberate_break_colon_is_not_incomplete_marker() -> None:
     )
 
 
+def test_prose_marker_line_with_unbalanced_quote_is_skipped() -> None:
+    """Prose after deliberate-break: with an apostrophe must not abort parsing."""
+    assert (
+        parse_deliberate_break_spec(
+            "## Acceptance Criteria\n"
+            "- [ ] Deliberate-break: mention" + chr(39) + "s the test requirement\n"
+        )
+        is None
+    )
+
+
 def test_incomplete_key_value_marker_still_raises() -> None:
     with pytest.raises(ValueError, match="requires test, test-file, and break-file"):
         parse_deliberate_break_spec("<!-- deliberate-break: test=tests/test_app.py::test_value -->")
+
+
+def test_key_value_marker_with_unbalanced_quote_raises_named_error() -> None:
+    with pytest.raises(ValueError, match="unbalanced"):
+        parse_deliberate_break_spec(
+            "<!-- deliberate-break: test=tests/test_app.py::test_value " 'test-file="unclosed -->'
+        )
 
 
 def test_issue_acceptance_wording_is_supported() -> None:

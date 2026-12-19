@@ -7,6 +7,16 @@ name: Agents Guard Fork Status Publisher
     workflows:
       - Health 45 Agents Guard
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Open pull request number for default-branch Guard evaluation'
+        required: true
+        type: string
+      expected_head_sha:
+        description: 'Expected 40-character PR head commit SHA (fail closed if superseded)'
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -15,6 +25,7 @@ permissions:
 jobs:
   classify:
     name: classify canonical Agents Guard run
+    if: ${{ github.event_name == 'workflow_run' }}
     permissions:
       actions: read
     runs-on: ubuntu-latest
@@ -131,3 +142,92 @@ jobs:
           script: |
             const { publishGuardForkStatus } = require('./.github/scripts/agents-guard-fork-status-publication.js');
             await publishGuardForkStatus({ github, context, core });
+
+  evaluate_readonly:
+    name: evaluate PR Guard policy (read-only)
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.event.repository.default_branch != '' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          github.workflow_ref == format('{0}/.github/workflows/agents-guard-fork-status.yml@{1}', github.repository, github.ref) &&
+          github.workflow_sha == github.sha }}
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.evaluate.outputs.pr_number }}
+      head_sha: ${{ steps.evaluate.outputs.head_sha }}
+      blocked: ${{ steps.evaluate.outputs.blocked }}
+    steps:
+      - name: Verify default-branch workflow provenance
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const defaultBranch = String(context.payload.repository?.default_branch || '').trim();
+            const expectedRef = defaultBranch ? `refs/heads/${defaultBranch}` : '';
+            const expectedWorkflowRef =
+              `${context.repo.owner}/${context.repo.repo}/.github/workflows/agents-guard-fork-status.yml@${expectedRef}`;
+            if (context.eventName !== 'workflow_dispatch' ||
+                !expectedRef || context.ref !== expectedRef ||
+                process.env.GITHUB_WORKFLOW_REF !== expectedWorkflowRef ||
+                !/^[0-9a-f]{40}$/.test(context.sha || '') ||
+                process.env.GITHUB_WORKFLOW_SHA !== context.sha) {
+              core.setFailed('Manual Guard evaluation requires the default-branch workflow at the dispatch SHA.');
+            }
+
+      - name: Checkout trusted default-branch evaluator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/agents-guard.js
+            .github/scripts/agents-guard-readonly-eval.js
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
+          sparse-checkout-cone-mode: false
+
+      - name: Evaluate PR against authoritative GitHub records
+        id: evaluate
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const { evaluatePullRequestFromGitHub } = require('./.github/scripts/agents-guard-readonly-eval.js');
+            const result = await evaluatePullRequestFromGitHub({
+              github,
+              core,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              prNumber: process.env.PR_NUMBER,
+              expectedHeadSha: process.env.EXPECTED_HEAD_SHA,
+              actor: context.actor,
+              requireActor: true,
+              expectedDefaultBranch: context.payload.repository.default_branch,
+              requireDefaultBase: true,
+            });
+            core.setOutput('pr_number', String(result.attribution.prNumber));
+            core.setOutput('head_sha', result.attribution.headSha);
+            core.setOutput('blocked', result.blocked ? 'true' : 'false');
+            core.info('AGENTS_GUARD_READONLY_EVALUATION=' + JSON.stringify({
+              schema: 'agents-guard-readonly-evaluation/v1',
+              read_only: result.readOnly,
+              workflow_ref: process.env.GITHUB_WORKFLOW_REF,
+              workflow_sha: process.env.GITHUB_WORKFLOW_SHA,
+              attribution: result.attribution,
+              eligible: result.eligible,
+              blocked: result.blocked,
+              state: result.state,
+              description: result.description,
+              summary: result.evaluation.summary,
+              failure_reasons: result.evaluation.failureReasons,
+            }));
+            if (result.blocked) {
+              core.setFailed(result.evaluation.summary);
+            }

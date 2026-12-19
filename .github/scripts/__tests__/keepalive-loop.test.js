@@ -191,6 +191,48 @@ const prBodyFixture = fs.readFileSync(path.join(fixturesDir, 'pr-body.md'), 'utf
 
 const { buildGithubStub, buildContext, buildCore } = require('./fixtures/keepalive-loop-test-context.js');
 
+/** Keep verification routing offline: live route-weights exports can shed codex and defer tests. */
+let routeWeightsTestIsolation = null;
+
+test.beforeEach(() => {
+  routeWeightsTestIsolation = {
+    fetch: global.fetch,
+    HAS_CODEX_AUTH: process.env.HAS_CODEX_AUTH,
+    HAS_CLAUDE_OAUTH: process.env.HAS_CLAUDE_OAUTH,
+    ROUTE_WEIGHTS_URL: process.env.ROUTE_WEIGHTS_URL,
+  };
+  const baseFetch = routeWeightsTestIsolation.fetch;
+  global.fetch = async (...args) => {
+    const target = args[0];
+    const url = String(
+      (typeof target === 'string' ? target : target?.url) || '',
+    );
+    if (url.includes('route-weights') || url.includes('Orchestrator/exports/route-weights')) {
+      throw new Error('route weights fetch isolated for keepalive-loop regression');
+    }
+    return baseFetch(...args);
+  };
+  process.env.HAS_CODEX_AUTH = 'true';
+  process.env.HAS_CLAUDE_OAUTH = 'true';
+  process.env.ROUTE_WEIGHTS_URL = 'http://127.0.0.1:9/route-weights-unreachable.json';
+});
+
+test.afterEach(() => {
+  if (!routeWeightsTestIsolation) {
+    return;
+  }
+  global.fetch = routeWeightsTestIsolation.fetch;
+  for (const key of ['HAS_CODEX_AUTH', 'HAS_CLAUDE_OAUTH', 'ROUTE_WEIGHTS_URL']) {
+    const value = routeWeightsTestIsolation[key];
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+  routeWeightsTestIsolation = null;
+});
+
 test.after(() => {
   const metricsPath = path.join(process.cwd(), 'keepalive-metrics.ndjson');
   try {
@@ -7311,6 +7353,89 @@ test('updateKeepaliveLoopSummary prints policy_version when exploration delegati
   assert.match(body, /\| Policy version \| exploration-2026-10-06 \|/);
 });
 
+for (const { name, inputs, expectedHistoryLength } of [
+  {
+    name: 'updateKeepaliveLoopSummary leaves effectiveness_history unchanged when the agent run was cancelled',
+    inputs: { action: 'run', runResult: 'cancelled' },
+    expectedHistoryLength: 1,
+  },
+  {
+    name: 'updateKeepaliveLoopSummary still records a no-progress round for an ordinary run failure without start metadata',
+    inputs: { action: 'run', runResult: 'failure' },
+    expectedHistoryLength: 2,
+  },
+  ...['run', 'fix', 'conflict'].map((action) => ({
+    name: `updateKeepaliveLoopSummary leaves effectiveness_history unchanged for a ${action} preflight failure with explicit false start`,
+    inputs: {
+      action,
+      runResult: 'failure',
+      agent_execution_started: false,
+      agent_summary: 'Missing token ACTIONS_BOT_PAT for GitHub API repository dispatch.',
+    },
+    expectedHistoryLength: 1,
+  })),
+  ...['fix', 'conflict'].map((action) => ({
+    name: `updateKeepaliveLoopSummary leaves effectiveness_history unchanged for a transient ${action} failure without start metadata`,
+    inputs: {
+      action,
+      runResult: 'failure',
+      agent_exit_code: '1',
+      agent_summary: 'Request timed out after 30s while running the agent.',
+    },
+    expectedHistoryLength: 1,
+  })),
+  {
+    name: 'updateKeepaliveLoopSummary records a no-progress round for an ordinary fix failure with explicit true start',
+    inputs: { action: 'fix', runResult: 'failure', agent_execution_started: true, agent_exit_code: '1' },
+    expectedHistoryLength: 2,
+  },
+]) {
+  test(name, async () => {
+    const previousEntry = {
+      iteration: 1, agent: 'gemini', commits: 1, tasks: 1, gate: 'pass', files_changed: 1,
+    };
+    const previousBody = formatStateComment({
+      trace: 'trace-effectiveness',
+      iteration: 1,
+      current_agent: 'gemini',
+      effectiveness_history: [previousEntry],
+      tasks: { total: 3, unchecked: 2 },
+    });
+    const github = buildGithubStub({ comments: [{ id: 102, body: previousBody }] });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(3840),
+      core: buildCore(),
+      inputs: {
+        prNumber: 3840,
+        gateConclusion: 'failure',
+        tasksTotal: 3,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        maxIterations: 10,
+        failureThreshold: 3,
+        agent_type: 'gemini',
+        agent_routing_mode: 'auto',
+        trace: 'trace-effectiveness',
+        ...inputs,
+      },
+    });
+
+    const comment = github.actions.find((entry) => entry.body && parseStateComment(entry.body));
+    assert.ok(comment, 'the updated summary must contain durable state');
+    const { effectiveness_history: history } = parseStateComment(comment.body).data;
+    assert.equal(history.length, expectedHistoryLength);
+    assert.deepEqual(history[0], previousEntry);
+    if (expectedHistoryLength === 2) {
+      assert.equal(history[1].commits, 0);
+      assert.equal(history[1].tasks, 0);
+      assert.equal(history[1].files_changed, 0);
+      assert.equal(history[1].gate, 'fail');
+    }
+  });
+}
+
 test('updateKeepaliveLoopSummary replaces exploration policy versions and clears them on ranking rounds', async () => {
   const oldVersion = 'exploration-2026-10-06';
   const newVersion = 'exploration-2026-10-13';
@@ -7635,6 +7760,9 @@ test('classifyCompletion covers provider quota, HTTP 429, failure and clean succ
   assert.equal(classifyCompletion('Implemented quota reporting', 0, true), 'progressed');
   assert.equal(classifyCompletion('Documented rate limit behavior', 0), 'progressed');
   assert.equal(classifyCompletion('rate limits exceeded', 1), 'rate_limited');
+  // Muse's spent subscription window (Trend_Model_Project#6304, 2026-12-10), as the runner now summarises it.
+  assert.equal(classifyCompletion('agent loop failed: model failed: API error 429 [request_id=910f617a-9310-48c3-a32c-e6d15574a6d8]: Subscription quota exhausted. Your usage window resets at 2026-12-14T00:00:00Z. (rate_limit_error)', 1), 'rate_limited');
+  assert.equal(classifyCompletion('Subscription quota exhausted.', 1), 'rate_limited');
   assert.equal(classifyCompletion('usage limits exceeded', 1), 'rate_limited');
   assert.equal(classifyCompletion('quota exceeded', 1, true), 'progressed');
 });

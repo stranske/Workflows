@@ -22,7 +22,7 @@ a model: zero-error Wilson bounds on a corpus this size approve only a perfect j
 reports the approval path as `owner_trial` and lists the corpus shortfalls as information, not
 blockers, and `scripts/model_eval/prepare_model_promotion.py` prepares rollbacks on a gate breach but no
 promotions. A verifier selection changes when the owner decides after a corpus trial
-(`docs/ops/VERIFIER_SHADOW.md`, "Trialling a new candidate"), as gpt-6.1-sol did on 2026-10-30.
+(`docs/ops/VERIFIER_SHADOW.md`, "Trialling a new candidate"), as gpt-6.1-sol did on 2026-10-30 and gpt-6.2-sol on 2026-12-13.
 The `approval_stage` fields still drive corpus generation (controlled mutations, stable-merge PASS
 cases). Set `status` to `active` to restore automatic approval.
 
@@ -323,8 +323,11 @@ Run:
 python tools/discover_model_catalog.py --output model-catalog-discovery.json
 ```
 
-OpenAI and Anthropic discovery is enabled when their API keys are available
-(GitHub Models discovery was retired with that provider on 2026-10-31). The
+OpenAI, Anthropic and Google (Gemini API) discovery is enabled when their API
+keys are available (GitHub Models discovery was retired with that provider on
+2026-10-31). Google reads `VERIFIER_GEMINI_API_KEY`, else `GEMINI_API_KEY`; a
+provider read for the first time is recorded as its baseline
+(`first_observation`), not reported as a list of new models. The
 weekly maint-77 workflow rewrites its tracking issue's body with the diff and
 comments only when a provider added a model since the recorded baseline (or on
 a structural finding).
@@ -332,12 +335,45 @@ a structural finding).
 Scheduled and manual maint-77 runs then record what they observed into
 `catalog_baselines` (`--record-baselines`) through an auto-merging PR on the
 `model-catalog-baselines/auto` branch, the same merge path as maint-79. Each
-addition is therefore reported once. When every provider catalog was read, the
+addition is therefore reported once. When the OpenAI and Anthropic catalogs
+were read (the selections' providers, `REVIEW_PROVIDERS`), the
 same PR renews the registry-wide `review_by` by 30 days, once fewer than 14
 remain: that date covers the catalog review, which the run has just done. A
 catalog that could not be read is not renewed, so the date lapses and the
-finding appears. Selection `review_by` dates are owner decisions and are never
+finding appears. An unread Gemini catalog does not hold the selection review;
+the pin check names it instead (below). Selection `review_by` dates are owner decisions and are never
 renewed automatically.
+
+Maint 77 then runs `tools/check_model_pins.py` on every pinned model, on both
+pathways: `cli` pins (the model table and agent registry, run by the Codex and
+Claude CLIs) and `api` pins (verifier selections, verifier shadow candidates,
+LLM slots and their backup chain, the paired-verify policy, LangChain scripts),
+plus model defaults in workflows and evaluation tools. A pin is stale when its
+model is retiring, when its provider lists a newer version of the same family,
+or, for an `api` pin only, when the provider's API catalog read in that run no
+longer lists it. Stale pins become the "Move pinned models to current catalog
+versions" issue (owner decision 2026-12-06 on #5356: every model moves to its
+current version, repo-wide). agy (Gemini CLI) ids are reported as unchecked:
+the Orchestrator checks them against agy's advertised models. Paired-screen
+model lists (`SELECTION_FOLLOWER_SOURCES`) must name the registry incumbent, so
+there the incumbent follows its selection: only the evidence-gated selection
+pin reports it stale, and the other ids on those lines are still checked. A file that names
+a model must be declared in the tool's `JSON_PIN_SOURCES`, `TEXT_PIN_SOURCES`
+or `NOT_PIN_SOURCES`, or `tests/tools/test_check_model_pins.py` fails.
+
+The same run checks the fleet repositories' own code. Maint 77 shallow-clones
+each repository named in `config/fleet_model_pins.json` and reads the pin
+sources declared there (all `api`: the apps call provider APIs). Stale pins in a
+repository go on a "Move pinned models to current catalog versions" issue in
+that repository, opened, rewritten or closed each week with `OWNER_PR_PAT`.
+Files Workflows overwrites on every sync are checked here at their source;
+`create_only` files such as `config/llm_slots.json` belong to the consumer
+after the first sync and are declared per repository. A fleet file that names a
+model without being declared, a declared file that is gone, and a repository
+that could not be cloned go on this repository's issue as declaration tasks:
+unknown is reported, never counted as current. OpenAI ids with no named family
+(`gpt-5.2`, `gpt-4o-mini`) move within their own family (`gpt-5.5`,
+`gpt-5.4-mini`).
 
 A newly observed model becomes a candidate. It never changes a selection until
 the benchmark and human-approval rules are satisfied. This is the mechanism
