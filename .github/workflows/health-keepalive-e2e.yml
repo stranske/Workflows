@@ -243,6 +243,7 @@ jobs:
       skip: false
       max_runtime_minutes: 5
       sandbox: read-only
+      workflows_ref: e2e-failover-evidence/5793
     secrets:
       CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
       WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID }}
