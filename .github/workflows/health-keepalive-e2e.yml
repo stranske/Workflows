@@ -239,6 +239,7 @@ jobs:
     uses: ./.github/workflows/reusable-codex-run.yml
     with:
       prompt_file: .github/codex/prompts/e2e-ping.md
+      workflows_ref: orch/issue-5793
       mode: e2e-test
       skip: false
       max_runtime_minutes: 5

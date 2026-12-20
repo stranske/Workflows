@@ -34,7 +34,7 @@
       "models": {
         "cheap": "gpt-6-luna",
         "mid": "gpt-6.1-terra",
-        "full": "gpt-6.2-sol",
+        "full": "gpt-bogus-0",
         "frontier": "gpt-6.3-astra"
       },
       "fallback": "gpt-6.1-terra",
