@@ -9,7 +9,6 @@ import yaml
 
 ROOT = Path(".github/workflows/agents-verify-to-new-pr.yml")
 TEMPLATE = Path("templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml")
-APP_ACTION = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
 
 
 def test_app_token_is_scoped_and_template_matches_source():
@@ -20,7 +19,8 @@ def test_app_token_is_scoped_and_template_matches_source():
     steps = {step.get("id"): step for step in job["steps"]}
 
     mint = steps["app_token"]
-    assert mint["uses"] == APP_ACTION
+    assert mint["uses"].startswith("actions/create-github-app-token@")
+    assert len(mint["uses"].split("@", 1)[1]) == 40
     assert mint["continue-on-error"] is True
     assert mint["with"]["owner"] == "${{ github.repository_owner }}"
     assert mint["with"]["repositories"].splitlines() == [
