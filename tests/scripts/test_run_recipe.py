@@ -1,4 +1,4 @@
-"""Tests for scripts/run_recipe.py and recipes/fee-path.json."""
+"""Tests for scripts/run_recipe.py and shipped recipes."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from scripts import run_recipe
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNNER = REPO_ROOT / "scripts" / "run_recipe.py"
 FEE_PATH_RECIPE = REPO_ROOT / "recipes" / "fee-path.json"
+RETURNS_PATH_RECIPE = REPO_ROOT / "recipes" / "returns-path.json"
 
 
 def _write_json(path: Path, payload: Any) -> Path:
@@ -26,8 +27,9 @@ def _write_json(path: Path, payload: Any) -> Path:
 
 
 def _make_step_repo(root: Path, module_name: str, code: str) -> Path:
-    root.mkdir(parents=True, exist_ok=True)
-    (root / f"{module_name}.py").write_text(code, encoding="utf-8")
+    module_path = root.joinpath(*module_name.split(".")).with_suffix(".py")
+    module_path.parent.mkdir(parents=True, exist_ok=True)
+    module_path.write_text(code, encoding="utf-8")
     return root
 
 
@@ -406,6 +408,176 @@ def test_fee_path_recipe_is_valid_and_ordered() -> None:
         "7b1a46c2df6ab3663296d3d5a8603f24418d80a037697328db5e927040b54cc3.pdf#page=4"
         in contains_values
     )
+
+
+def test_returns_path_recipe_is_valid_and_ordered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = run_recipe.load_recipe(RETURNS_PATH_RECIPE)
+
+    assert recipe["schema_version"] == "recipe/v1"
+    assert recipe["id"] == "returns-path"
+    assert recipe["stage"] == "real_documents"
+    assert recipe["title"] == (
+        "TSP C Fund: 12 monthly returns read from public FRTIB reviews, "
+        "annual return and volatility in Trend"
+    )
+
+    assert [(s["repo"], s["module"]) for s in recipe["steps"]] == [
+        ("stranske/Inv-Man-Intake", "inv_man_intake.cli.ingest"),
+        ("stranske/Trend_Model_Project", "trend_analysis.io.fact_set_metrics"),
+    ]
+    intake, trend = recipe["steps"]
+    assert intake["id"] == "inv-man-intake"
+    assert trend["id"] == "trend"
+    assert intake["ref"] == trend["ref"] == "main"
+    assert intake["extras"] == ["extraction-doc-lineage"]
+    assert trend["extras"] == []
+
+    inputs = intake["inputs"]
+    assert len(inputs) == 13
+    fixture_dir = "tests/fixtures/real_documents/frtib_c_fund"
+    bundle = f"{fixture_dir}/bundle.json"
+    months = [f"2025-{month:02}" for month in range(5, 13)]
+    months += [f"2026-{month:02}" for month in range(1, 5)]
+    assert inputs == [
+        bundle,
+        *(f"{fixture_dir}/frtib-ipr-{month}.pdf" for month in months),
+    ]
+    assert intake["args"] == [bundle, "--out", "{out}"]
+    assert trend["args"] == ["{step:inv-man-intake}/facts.json", "--out", "{out}"]
+    assert trend["inputs"] == []
+
+    for step in recipe["steps"]:
+        for arg in step["args"]:
+            assert not arg.endswith(".sh"), f"shell script argument forbidden: {arg}"
+
+    assert recipe["expect"] == [
+        {
+            "step": "inv-man-intake",
+            "file": "facts.json",
+            "contains": '"value": 0.1049',
+        },
+        {
+            "step": "trend",
+            "file": "metrics.json",
+            "contains": "fund:tsp_c_fund",
+        },
+        {
+            "step": "trend",
+            "stdout_contains": (
+                "fund:tsp_c_fund periods=12 frequency=M "
+                "annual_return=0.3102503394 volatility=0.1341427293"
+            ),
+        },
+    ]
+
+    def reject_subprocess(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("--check must validate the returns recipe without launching a subprocess")
+
+    with monkeypatch.context() as offline_check:
+        offline_check.setattr(subprocess, "Popen", reject_subprocess)
+        assert run_recipe.main(["--check", str(RETURNS_PATH_RECIPE)]) == 0
+
+    recipe["steps"].reverse()
+    reversed_recipe_path = _write_json(tmp_path / RETURNS_PATH_RECIPE.name, recipe)
+    proc = _invoke_cli("--check", str(reversed_recipe_path))
+    assert proc.returncode == 2, proc.stderr
+    assert "placeholder '{step:inv-man-intake}' must reference an earlier step" in proc.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.parametrize("break_expectation", [False, True], ids=["unchanged", "wrong-return"])
+def test_returns_path_recipe_real_run(tmp_path: Path, break_expectation: bool) -> None:
+    _assert_returns_path_run(tmp_path, break_expectation)
+
+
+@pytest.mark.parametrize("break_expectation", [False, True], ids=["unchanged", "wrong-return"])
+def test_returns_path_recipe_with_local_steps(tmp_path: Path, break_expectation: bool) -> None:
+    intake_repo = _make_step_repo(
+        tmp_path / "intake",
+        "inv_man_intake.cli.ingest",
+        """
+import sys
+from pathlib import Path
+
+bundle, out_flag, out = sys.argv[1:]
+assert out_flag == "--out"
+(Path(out) / "facts.json").write_text(Path(bundle).read_text(encoding="utf-8"), encoding="utf-8")
+""",
+    )
+    trend_repo = _make_step_repo(
+        tmp_path / "trend",
+        "trend_analysis.io.fact_set_metrics",
+        """
+import json
+import sys
+from pathlib import Path
+
+facts, out_flag, out = sys.argv[1:]
+assert out_flag == "--out"
+fact = json.loads(Path(facts).read_text(encoding="utf-8"))
+fund = fact["fund"]
+(Path(out) / "metrics.json").write_text(json.dumps({"fund": fund}), encoding="utf-8")
+print(f"{fund} periods=12 frequency=M annual_return=0.3102503394 volatility=0.1341427293")
+""",
+    )
+    intake, _ = run_recipe.load_recipe(RETURNS_PATH_RECIPE)["steps"]
+    bundle, *reviews = intake["inputs"]
+    _write_json(intake_repo / bundle, {"fund": "fund:tsp_c_fund", "value": 0.1049})
+    for review in reviews:
+        (intake_repo / review).write_text("stub review\n", encoding="utf-8")
+
+    _assert_returns_path_run(
+        tmp_path,
+        break_expectation,
+        "--checkout",
+        f"stranske/Inv-Man-Intake={intake_repo}",
+        "--checkout",
+        f"stranske/Trend_Model_Project={trend_repo}",
+        "--python",
+        f"stranske/Inv-Man-Intake={sys.executable}",
+        "--python",
+        f"stranske/Trend_Model_Project={sys.executable}",
+    )
+
+
+def _assert_returns_path_run(tmp_path: Path, break_expectation: bool, *overrides: str) -> None:
+    recipe_path = RETURNS_PATH_RECIPE
+    if break_expectation:
+        recipe = run_recipe.load_recipe(recipe_path)
+        stdout_expectation = next(entry for entry in recipe["expect"] if "stdout_contains" in entry)
+        stdout_expectation["stdout_contains"] = stdout_expectation["stdout_contains"].replace(
+            "annual_return=0.3102503394", "annual_return=0.3102503395"
+        )
+        recipe_path = _write_json(tmp_path / recipe_path.name, recipe)
+
+    out_dir = tmp_path / "run-out"
+    out_dir.mkdir()
+    proc = _invoke_cli(str(recipe_path), "--out", str(out_dir), *overrides)
+    record_path = out_dir / "recipe-run.json"
+    assert record_path.is_file(), proc.stderr
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    failure = record["first_failure"]
+
+    if break_expectation:
+        assert proc.returncode == 1, failure
+        assert record["status"] == "failed", record
+        assert failure is not None
+        assert (failure["step"], failure["at"]) == ("trend", "expect"), failure
+        assert "annual_return=0.3102503395" in failure["detail"], failure
+        assert [entry["ok"] for entry in record["expect"]] == [True, True, False]
+    else:
+        assert proc.returncode == 0, failure
+        assert record["status"] == "passed", record
+        assert failure is None
+        assert [entry["ok"] for entry in record["expect"]] == [True, True, True]
+
+    assert [(step["id"], step["status"], step["exit_code"]) for step in record["steps"]] == [
+        ("inv-man-intake", "passed", 0),
+        ("trend", "passed", 0),
+    ]
 
 
 def test_non_empty_out_dir_exits_two_without_running(tmp_path: Path) -> None:
