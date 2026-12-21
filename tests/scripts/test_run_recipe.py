@@ -437,10 +437,10 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
     bundle = f"{fixture_dir}/bundle.json"
     months = [f"2025-{month:02}" for month in range(5, 13)]
     months += [f"2026-{month:02}" for month in range(1, 5)]
-    assert set(inputs) == {
+    assert inputs == [
         bundle,
         *(f"{fixture_dir}/frtib-ipr-{month}.pdf" for month in months),
-    }
+    ]
     assert intake["args"] == [bundle, "--out", "{out}"]
     assert trend["args"] == ["{step:inv-man-intake}/facts.json", "--out", "{out}"]
     assert trend["inputs"] == []
