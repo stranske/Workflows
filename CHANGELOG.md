@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.55.6](https://github.com/stranske/Workflows/compare/v1.55.5...v1.55.6) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ci:** align guards with Renovate create-github-app-token pin ([#5989](https://github.com/stranske/Workflows/issues/5989)) ([#5990](https://github.com/stranske/Workflows/issues/5990)) ([49eea6e](https://github.com/stranske/Workflows/commit/49eea6ecc6addd7b4eda97255976010027597eb6))
+
 ## [1.55.5](https://github.com/stranske/Workflows/compare/v1.55.4...v1.55.5) (2026-12-21)
 
 
