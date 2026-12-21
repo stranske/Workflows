@@ -1,25 +1,33 @@
 """Exercise the standalone cosmetic repair's authored steps."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 import yaml
 
 CHECKOUT = Path(__file__).resolve().parents[2]
+ROTATED_PUBLISHER_SHA = "a1" * 20
 
 
 def _git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True)
 
 
-def _steps(template):
+def _steps(template, *, publisher_ref=None):
     workflow = yaml.safe_load(
         (CHECKOUT / "templates" / f"{template}.yml").read_text(encoding="utf-8")
     )
     (job,) = workflow["jobs"].values()
-    return {step["name"]: step for step in job["steps"]}
+    steps = {step["name"]: step for step in job["steps"]}
+    if publisher_ref is not None:
+        publish = steps["Create pull request"]
+        action = publish["uses"].partition("@")[0]
+        publish["uses"] = f"{action}@{publisher_ref}"
+    return steps
 
 
 def _commit(repo, message):
@@ -63,50 +71,50 @@ def _capture_body(repo, steps, tmp_path):
     render = steps["Write pull request body"]
     publish = steps["Create pull request"]
     assert render["if"] == publish["if"]
-    assert (
-        publish["uses"]
-        == "peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1"
-    )
+    action, _, ref = publish["uses"].partition("@")
+    expected_action = "peter-evans/create-pull-request"
+    assert action == expected_action, f"Publisher must use {expected_action}, got {action!r}"
+    assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{action} must use a full commit SHA, got {ref!r}"
     assert "body" not in publish["with"]
-    body_path = publish["with"]["body-path"].replace("${{ runner.temp }}", str(tmp_path))
-    _shell(repo, render, RUNNER_TEMP=str(tmp_path))
-    return Path(body_path).read_text(encoding="utf-8")
+    # Repeated captures must each produce a body, including after a pin rotation.
+    with TemporaryDirectory(dir=tmp_path) as runner_temp:
+        body_path = publish["with"]["body-path"].replace("${{ runner.temp }}", runner_temp)
+        _shell(repo, render, RUNNER_TEMP=runner_temp)
+        return Path(body_path).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
-    ("template", "filename", "before", "after", "expected"),
+    "publisher_ref",
     [
-        (
-            "cosmetic-repair",
-            "odd ``` name\nEOF.py",
-            "x=1\n",
-            "x = 1\n",
-            '    "odd ``` name\\nEOF.py"',
-        ),
+        pytest.param(None, id="cosmetic-odd-name"),
+        pytest.param(ROTATED_PUBLISHER_SHA, id="cosmetic-odd-name-rotated-sha"),
     ],
-    ids=["cosmetic-odd-name"],
 )
-def test_standalone_pr_body_reads_real_changes(
-    tmp_path, template, filename, before, after, expected
-):
-    repo, artifact = _fixture(tmp_path, filename, before)
-    steps = _steps(template)
+def test_standalone_pr_body_reads_real_changes(tmp_path, publisher_ref):
+    repo, artifact = _fixture(tmp_path, "odd ``` name\nEOF.py", "x=1\n")
+    steps = _steps("cosmetic-repair", publisher_ref=publisher_ref)
     output = tmp_path / "step-output"
     _shell(repo, steps["Check for changes"], GITHUB_OUTPUT=str(output))
     assert output.read_text() == "changed=false\n"
     # Exercise the renderer's fallback independently of its clean-run gate.
     assert "    See diff for details" in _capture_body(repo, steps, tmp_path)
-    artifact.write_text(after, encoding="utf-8")
+    artifact.write_text("x = 1\n", encoding="utf-8")
     output.write_text("")
     _shell(repo, steps["Check for changes"], GITHUB_OUTPUT=str(output))
     assert output.read_text() == "changed=true\n"
     body = _capture_body(repo, steps, tmp_path)
-    assert expected in body
+    assert '    "odd ``` name\\nEOF.py"' in body
     assert "See diff for details" not in body
 
 
-@pytest.mark.parametrize("template", ["cosmetic-repair"])
-def test_standalone_pr_body_bounds_large_detail(tmp_path, template):
+@pytest.mark.parametrize(
+    "publisher_ref",
+    [
+        pytest.param(None, id="cosmetic-repair"),
+        pytest.param(ROTATED_PUBLISHER_SHA, id="cosmetic-repair-rotated-sha"),
+    ],
+)
+def test_standalone_pr_body_bounds_large_detail(tmp_path, publisher_ref):
     repo, _ = _fixture(tmp_path, "initial.py", "x = 1\n")
     for index in range(110):
         path = repo / f"fixture-{index:03}.py"
@@ -116,11 +124,45 @@ def test_standalone_pr_body_bounds_large_detail(tmp_path, template):
     _commit(repo, "many paths")
     for path in repo.glob("fixture-*.py"):
         path.write_text("x = 2\n")
-    body = _capture_body(repo, _steps(template), tmp_path)
+    steps = _steps("cosmetic-repair", publisher_ref=publisher_ref)
+    body = _capture_body(repo, steps, tmp_path)
     assert "fixture-000.py" in body
     assert "fixture-109.py" not in body
     assert body.count("Details truncated. See the pull request diff.") == 1
     assert len(body.encode()) < 12500
+
+
+@pytest.mark.parametrize(
+    ("ref", "valid_pin"),
+    [
+        pytest.param(ROTATED_PUBLISHER_SHA, True, id="rotated-sha"),
+        pytest.param("v8.1.3", False, id="tag"),
+        pytest.param("a1" * 4, False, id="short-sha"),
+        pytest.param("a1" * 20 + "a", False, id="overlong-sha"),
+        pytest.param("a1" * 19 + "ag", False, id="non-hex-sha"),
+    ],
+)
+def test_cosmetic_repair_body_with_publisher_ref(tmp_path, ref, valid_pin):
+    repo, artifact = _fixture(tmp_path, "changed.py", "x=1\n")
+    artifact.write_text("x = 1\n", encoding="utf-8")
+    original_body = _capture_body(repo, _steps("cosmetic-repair"), tmp_path)
+    steps = _steps("cosmetic-repair", publisher_ref=ref)
+
+    if valid_pin:
+        assert "    changed.py" in original_body
+        assert _capture_body(repo, steps, tmp_path) == original_body
+    else:
+        with pytest.raises(AssertionError, match="must use a full commit SHA"):
+            _capture_body(repo, steps, tmp_path)
+
+
+def test_cosmetic_repair_body_rejects_wrong_publisher(tmp_path):
+    repo, _ = _fixture(tmp_path, "initial.py", "x = 1\n")
+    steps = _steps("cosmetic-repair")
+    steps["Create pull request"]["uses"] = f"actions/checkout@{ROTATED_PUBLISHER_SHA}"
+
+    with pytest.raises(AssertionError, match="Publisher must use peter-evans/create-pull-request"):
+        _capture_body(repo, steps, tmp_path)
 
 
 @pytest.mark.parametrize(
