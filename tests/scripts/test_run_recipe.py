@@ -27,8 +27,9 @@ def _write_json(path: Path, payload: Any) -> Path:
 
 
 def _make_step_repo(root: Path, module_name: str, code: str) -> Path:
-    root.mkdir(parents=True, exist_ok=True)
-    (root / f"{module_name}.py").write_text(code, encoding="utf-8")
+    module_path = root.joinpath(*module_name.split(".")).with_suffix(".py")
+    module_path.parent.mkdir(parents=True, exist_ok=True)
+    module_path.write_text(code, encoding="utf-8")
     return root
 
 
@@ -483,6 +484,60 @@ def test_returns_path_recipe_is_valid_and_ordered(tmp_path: Path) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("break_expectation", [False, True], ids=["unchanged", "wrong-return"])
 def test_returns_path_recipe_real_run(tmp_path: Path, break_expectation: bool) -> None:
+    _assert_returns_path_run(tmp_path, break_expectation)
+
+
+@pytest.mark.parametrize("break_expectation", [False, True], ids=["unchanged", "wrong-return"])
+def test_returns_path_recipe_with_local_steps(tmp_path: Path, break_expectation: bool) -> None:
+    intake_repo = _make_step_repo(
+        tmp_path / "intake",
+        "inv_man_intake.cli.ingest",
+        """
+import sys
+from pathlib import Path
+
+bundle, out_flag, out = sys.argv[1:]
+assert out_flag == "--out"
+(Path(out) / "facts.json").write_text(Path(bundle).read_text(encoding="utf-8"), encoding="utf-8")
+""",
+    )
+    trend_repo = _make_step_repo(
+        tmp_path / "trend",
+        "trend_analysis.io.fact_set_metrics",
+        """
+import json
+import sys
+from pathlib import Path
+
+facts, out_flag, out = sys.argv[1:]
+assert out_flag == "--out"
+fact = json.loads(Path(facts).read_text(encoding="utf-8"))
+fund = fact["fund"]
+(Path(out) / "metrics.json").write_text(json.dumps({"fund": fund}), encoding="utf-8")
+print(f"{fund} periods=12 frequency=M annual_return=0.3102503394 volatility=0.1341427293")
+""",
+    )
+    intake, _ = run_recipe.load_recipe(RETURNS_PATH_RECIPE)["steps"]
+    bundle, *reviews = intake["inputs"]
+    _write_json(intake_repo / bundle, {"fund": "fund:tsp_c_fund", "value": 0.1049})
+    for review in reviews:
+        (intake_repo / review).write_text("stub review\n", encoding="utf-8")
+
+    _assert_returns_path_run(
+        tmp_path,
+        break_expectation,
+        "--checkout",
+        f"stranske/Inv-Man-Intake={intake_repo}",
+        "--checkout",
+        f"stranske/Trend_Model_Project={trend_repo}",
+        "--python",
+        f"stranske/Inv-Man-Intake={sys.executable}",
+        "--python",
+        f"stranske/Trend_Model_Project={sys.executable}",
+    )
+
+
+def _assert_returns_path_run(tmp_path: Path, break_expectation: bool, *overrides: str) -> None:
     recipe_path = RETURNS_PATH_RECIPE
     if break_expectation:
         recipe = run_recipe.load_recipe(recipe_path)
@@ -494,7 +549,7 @@ def test_returns_path_recipe_real_run(tmp_path: Path, break_expectation: bool) -
 
     out_dir = tmp_path / "run-out"
     out_dir.mkdir()
-    proc = _invoke_cli(str(recipe_path), "--out", str(out_dir))
+    proc = _invoke_cli(str(recipe_path), "--out", str(out_dir), *overrides)
     record_path = out_dir / "recipe-run.json"
     assert record_path.is_file(), proc.stderr
     record = json.loads(record_path.read_text(encoding="utf-8"))
