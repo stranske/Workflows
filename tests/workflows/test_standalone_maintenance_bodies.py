@@ -129,18 +129,22 @@ def test_standalone_pr_body_bounds_large_detail(tmp_path, template):
         pytest.param("a1" * 20, True, id="rotated-sha"),
         pytest.param("v8.1.3", False, id="tag"),
         pytest.param("a1" * 4, False, id="short-sha"),
+        pytest.param("a1" * 20 + "a", False, id="overlong-sha"),
+        pytest.param("a1" * 19 + "ag", False, id="non-hex-sha"),
     ],
 )
 def test_cosmetic_repair_body_with_publisher_ref(tmp_path, ref, valid_pin):
     repo, artifact = _fixture(tmp_path, "changed.py", "x=1\n")
     artifact.write_text("x = 1\n", encoding="utf-8")
     steps = _steps("cosmetic-repair")
+    original_body = _capture_body(repo, steps, tmp_path)
     publish = steps["Create pull request"]
     action, _, _ = publish["uses"].partition("@")
     publish["uses"] = f"{action}@{ref}"
 
     if valid_pin:
-        assert "    changed.py" in _capture_body(repo, steps, tmp_path)
+        assert "    changed.py" in original_body
+        assert _capture_body(repo, steps, tmp_path) == original_body
     else:
         with pytest.raises(AssertionError, match="must use a full commit SHA"):
             _capture_body(repo, steps, tmp_path)
