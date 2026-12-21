@@ -420,7 +420,15 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
         ("stranske/Inv-Man-Intake", "inv_man_intake.cli.ingest"),
         ("stranske/Trend_Model_Project", "trend_analysis.io.fact_set_metrics"),
     ]
-    assert len(recipe["steps"][0]["inputs"]) == 13
+    inputs = recipe["steps"][0]["inputs"]
+    assert len(inputs) == 13
+    fixture_dir = "tests/fixtures/real_documents/frtib_c_fund"
+    months = [f"2025-{month:02}" for month in range(5, 13)]
+    months += [f"2026-{month:02}" for month in range(1, 5)]
+    assert set(inputs) == {
+        f"{fixture_dir}/bundle.json",
+        *(f"{fixture_dir}/frtib-ipr-{month}.pdf" for month in months),
+    }
     assert recipe["steps"][1]["args"] == ["{step:inv-man-intake}/facts.json", "--out", "{out}"]
 
     for step in recipe["steps"]:
