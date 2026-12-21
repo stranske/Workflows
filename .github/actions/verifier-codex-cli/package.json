@@ -4,6 +4,6 @@
   "version": "1.0.0",
   "description": "Locked Codex CLI runtime for the reusable verifier.",
   "dependencies": {
-    "@openai/codex": "0.177.4"
+    "@openai/codex": "0.179.0"
   }
 }

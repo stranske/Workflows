@@ -126,6 +126,16 @@ def test_workflows_dependency_updates_preserve_reviewed_runtime_and_packets() ->
     assert runtime["allowedVersions"] == "<3.15"
 
 
+def test_workflows_renovate_excludes_the_verifier_codex_cli() -> None:
+    config = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))
+    verifier_path = ".github/actions/verifier-codex-cli/**"
+
+    assert verifier_path in config["ignorePaths"]
+    verifier_rule = _rule(config, matchManagers=["npm"], matchFileNames=[verifier_path])
+    assert verifier_rule["enabled"] is False
+    assert set(verifier_rule) <= {"description", "matchManagers", "matchFileNames", "enabled"}
+
+
 def test_workflows_has_no_private_pr_creation_override() -> None:
     """The fleet preset is the one writer of prCreation; Workflows used to override it alone."""
     workflows_config = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))
