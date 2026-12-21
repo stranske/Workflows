@@ -1,12 +1,12 @@
 {
   "schema_version": "2.0.0",
   "as_of": "2026-07-10",
-  "review_by": "2027-01-11",
+  "review_by": "2027-01-20",
   "purpose": "Auditable model facts and auxiliary judge/evaluator selections. Coding-worker execution profiles remain in .github/agents/registry.yml::execution_profiles.",
   "selection_policy": "config/model_selection_policy.json",
   "catalog_baselines": {
     "openai": {
-      "checked_at": "2026-12-12T21:39:43Z",
+      "checked_at": "2026-12-21T05:25:48Z",
       "model_ids": [
         "chat-latest",
         "gpt-4.1",
@@ -80,6 +80,7 @@
         "gpt-image-2.6-sunburst",
         "gpt-live-1",
         "gpt-live-1.1",
+        "gpt-live-1.2",
         "gpt-live-transcribe",
         "gpt-realtime",
         "gpt-realtime-1.5",
@@ -124,7 +125,7 @@
       ]
     },
     "google": {
-      "checked_at": "2026-12-12T21:39:43Z",
+      "checked_at": "2026-12-21T05:25:48Z",
       "model_ids": [
         "antigravity-preview-05-2026",
         "antigravity-preview-09-2026",
@@ -168,16 +169,21 @@
         "gemini-3.8-live-extended-thinking",
         "gemini-4-argon",
         "gemini-4-carbon",
+        "gemini-4-helium",
         "gemini-4-hydrogen",
         "gemini-4-live",
         "gemini-4-live-translate",
         "gemini-4-neon",
         "gemini-decision-1",
+        "gemini-decision-2",
         "gemini-embedding-001",
         "gemini-embedding-2",
         "gemini-embedding-2-preview",
         "gemini-flash-latest",
         "gemini-flash-lite-latest",
+        "gemini-helium",
+        "gemini-live-1",
+        "gemini-live-duplex-1",
         "gemini-nano-banana-2.1",
         "gemini-nano-banana-3",
         "gemini-omni-1.1-flash",
@@ -194,7 +200,7 @@
         "lyria-3-clip-preview",
         "lyria-3-pro-preview",
         "lyria-3.5",
-        "lyria-realtime-exp",
+        "lyria-4",
         "nano-banana-pro-preview"
       ]
     }
