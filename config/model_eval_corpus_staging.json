@@ -565,6 +565,756 @@
       "category": "clean-pass",
       "provenance": "harvested",
       "harvested_at": "2026-11-30"
+    },
+    {
+      "case_id": "stranske/travel-plan-permission#1759@f55995c1496d575b3c9be106ee970488bd246557:44961792509:1",
+      "repo": "stranske/Travel-Plan-Permission",
+      "pr": 1759,
+      "head_sha": "f55995c1496d575b3c9be106ee970488bd246557",
+      "merge_sha": "9168a30e12ade66c4e6379b6138f1c3c315025cd",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "9168a30e12ade66c4e6379b6138f1c3c315025cd",
+        "head_sha": "f55995c1496d575b3c9be106ee970488bd246557",
+        "pr": "1759",
+        "predecessor_event_id": "04dcc210c308c6e3857e193ff1dc1e51a66ff3203a8b95e3ad97bc867d327f3a",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Travel-Plan-Permission",
+        "result_admission": {
+          "execution_receipt_sha256": "1afe44de600e7c007abb32a05690692faeaf5528aecd9ddff90d7215f6e0951f",
+          "mode": "compare",
+          "payload_sha256": "f36c4c6bc1bafdf12942a910591bea84251a1cd958cfeeb753f1a2395bd6150d",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44961792509",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "9168a30e12ade66c4e6379b6138f1c3c315025cd",
+          "event_id": "97d67a10c6ca46ce63896c21d3f938dfa84dacbaaad3fd167a3d2b928c3955c5",
+          "head_sha": "f55995c1496d575b3c9be106ee970488bd246557",
+          "material_sha256": "0504f198fbf7277f031a1bbdb02be3a6436a4180607fe6c48ca911112ecbff06",
+          "pr": "1759",
+          "repo": "stranske/travel-plan-permission",
+          "request_sha256": "2552657c11782f12adf05fd6e83be04bb996d517302acaf7eecfe1f202afd07a",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Travel-Plan-Permission/pull/1759#issuecomment-7070896517"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/trend_model_project#6241@4dbd8acf81070a3706cae114214c7d595146b498:44957173255:1",
+      "repo": "stranske/Trend_Model_Project",
+      "pr": 6241,
+      "head_sha": "4dbd8acf81070a3706cae114214c7d595146b498",
+      "merge_sha": "c4fa399b90e09c6ddb4b0d2e302fbe3bd35878b1",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "c4fa399b90e09c6ddb4b0d2e302fbe3bd35878b1",
+        "head_sha": "4dbd8acf81070a3706cae114214c7d595146b498",
+        "pr": "6241",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Trend_Model_Project",
+        "result_admission": {
+          "execution_receipt_sha256": "556421018266b73af30ba70d4f115ef8ba7b782b3550a561ec9b74384b5969b8",
+          "mode": "compare",
+          "payload_sha256": "1f59ca97123ee37ae61f17e0452772040e13f6892cc31374d33c2daaaed3aabe",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44957173255",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "c4fa399b90e09c6ddb4b0d2e302fbe3bd35878b1",
+          "event_id": "148cb4683d8e435f995a093be5fb81bf0244716d3eb63b850e705911ca941a2f",
+          "head_sha": "4dbd8acf81070a3706cae114214c7d595146b498",
+          "material_sha256": "cd9c610406de08e2d9340d6012d7bfc02a8c670a4b9bf39a94d656f7e7548a7e",
+          "pr": "6241",
+          "repo": "stranske/trend_model_project",
+          "request_sha256": "75f7e806fa2af21760f638515745b7b61448d3a6da32343e632098e688981f25",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Trend_Model_Project/pull/6241#issuecomment-7070266476"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/trend_model_project#6240@78008fb2a31b40e172ea5b2c45cd7ea1c7905beb:44940174759:1",
+      "repo": "stranske/Trend_Model_Project",
+      "pr": 6240,
+      "head_sha": "78008fb2a31b40e172ea5b2c45cd7ea1c7905beb",
+      "merge_sha": "34382876187eec412470301eb2bc3974be062c35",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "34382876187eec412470301eb2bc3974be062c35",
+        "head_sha": "78008fb2a31b40e172ea5b2c45cd7ea1c7905beb",
+        "pr": "6240",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Trend_Model_Project",
+        "result_admission": {
+          "execution_receipt_sha256": "fd715242a7974b1a0214c0ee26f922b93969d34f6e5dbc6f513a03b4fb29a6b3",
+          "mode": "compare",
+          "payload_sha256": "3ed602b91d7a40c85c5546378b4de601c941cc8628d98e0e95bc228367b4c7b2",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44940174759",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "34382876187eec412470301eb2bc3974be062c35",
+          "event_id": "a99b99c600b12d6911cddfa4e9ac6d3f2dc836116e576bb1ba043e0ad9a83018",
+          "head_sha": "78008fb2a31b40e172ea5b2c45cd7ea1c7905beb",
+          "material_sha256": "922f584f382866fdd1342459b2376a894d8f851484c2fdd6711f323661a531ae",
+          "pr": "6240",
+          "repo": "stranske/trend_model_project",
+          "request_sha256": "c6bb5fb9b31bd466ac3281f1626f7260e94b93055bb73685842c5c12dbcac89b",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Trend_Model_Project/pull/6240#issuecomment-7067946264"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/portable-alpha-extension-model#2530@2c64e9cf5cb0944293c35089375c07ddc78a6aae:44959556044:1",
+      "repo": "stranske/Portable-Alpha-Extension-Model",
+      "pr": 2530,
+      "head_sha": "2c64e9cf5cb0944293c35089375c07ddc78a6aae",
+      "merge_sha": "c47159a64b1e5c7264893dacd8c4c30181a60793",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "c47159a64b1e5c7264893dacd8c4c30181a60793",
+        "head_sha": "2c64e9cf5cb0944293c35089375c07ddc78a6aae",
+        "pr": "2530",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Portable-Alpha-Extension-Model",
+        "result_admission": {
+          "execution_receipt_sha256": "7c87bfd7361c8f3d7869b44bbe801597e2e64dae6d338fa883b5080e28490220",
+          "mode": "compare",
+          "payload_sha256": "4ea75f638a58940a00968b344413ea093d622f1915b22347d7a5bfdbfd8a468c",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44959556044",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "c47159a64b1e5c7264893dacd8c4c30181a60793",
+          "event_id": "7d7a53803f26786e144b8d7ba03741f394e437755beaa3c3224afb62f9abcd3f",
+          "head_sha": "2c64e9cf5cb0944293c35089375c07ddc78a6aae",
+          "material_sha256": "20048feb484e91a2ab5fbd1c1d9495d0c22b883e3becb49552343a4fef26e61e",
+          "pr": "2530",
+          "repo": "stranske/portable-alpha-extension-model",
+          "request_sha256": "56770ad147a461363f4b6fe89f8993d843388c27549115355d39a2e62c155b2c",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2530#issuecomment-7070597633"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/portable-alpha-extension-model#2529@99d1c2292741c210a71452c02c5e053940f25658:44953403411:1",
+      "repo": "stranske/Portable-Alpha-Extension-Model",
+      "pr": 2529,
+      "head_sha": "99d1c2292741c210a71452c02c5e053940f25658",
+      "merge_sha": "4a5eeb4a46bf8050d795a5417b2049a8a5787ebf",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "4a5eeb4a46bf8050d795a5417b2049a8a5787ebf",
+        "head_sha": "99d1c2292741c210a71452c02c5e053940f25658",
+        "pr": "2529",
+        "predecessor_event_id": "50c529ce77a4265cae1e56daa324d0d9c5a15173267e0febc0dd2b229893aae4",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Portable-Alpha-Extension-Model",
+        "result_admission": {
+          "execution_receipt_sha256": "bb2efcbf057015764734861e9190a9cdac63d6fe74bccfe71bf3106a8c032189",
+          "mode": "compare",
+          "payload_sha256": "aece9885dfd988d2ed026ec7512891052276581e40e7679172c965258cc8b487",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44953403411",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "4a5eeb4a46bf8050d795a5417b2049a8a5787ebf",
+          "event_id": "a2c4a0b3ead1196c9cc6dfd3ab7bd1a31550b0d2a2ba0ff0f286f028cb8230f5",
+          "head_sha": "99d1c2292741c210a71452c02c5e053940f25658",
+          "material_sha256": "3361dbe0fecf6f82abc1f39e5607c1b4ae7549bb90e069ec822018dc340744da",
+          "pr": "2529",
+          "repo": "stranske/portable-alpha-extension-model",
+          "request_sha256": "21e18dd5c462c537923f34ed995743f7d3131e8afd97ea3573b4f2598d5987f6",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2529#issuecomment-7069754458"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/portable-alpha-extension-model#2528@af8978333ed658ed70db6d08ae68c83a0ce88e6d:44951939204:1",
+      "repo": "stranske/Portable-Alpha-Extension-Model",
+      "pr": 2528,
+      "head_sha": "af8978333ed658ed70db6d08ae68c83a0ce88e6d",
+      "merge_sha": "942247af01abf4b38c48d109e85b50bf22b81b67",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "942247af01abf4b38c48d109e85b50bf22b81b67",
+        "head_sha": "af8978333ed658ed70db6d08ae68c83a0ce88e6d",
+        "pr": "2528",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Portable-Alpha-Extension-Model",
+        "result_admission": {
+          "execution_receipt_sha256": "bce073fb0bfbea352a20ec0b65b2df02ca98ddd3707eaf0f602828c864edafcd",
+          "mode": "compare",
+          "payload_sha256": "36b49f48004ef5a135d0c178fe0a7c8be69aaf5c236543bfe5a633c1e0363c73",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44951939204",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "942247af01abf4b38c48d109e85b50bf22b81b67",
+          "event_id": "51be5a8da44cdff4b2d14426d76adbdaf55c7a196b95b458968dd7149ccb244f",
+          "head_sha": "af8978333ed658ed70db6d08ae68c83a0ce88e6d",
+          "material_sha256": "7da4ed5f115827fad785451be1a155ceea5462b824910be3a95fb495b9640f02",
+          "pr": "2528",
+          "repo": "stranske/portable-alpha-extension-model",
+          "request_sha256": "8e2568836f9f09f1f859d3fc8b1d25d867f411943e108b81c4987c018d74d1f1",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2528#issuecomment-7069555532"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/manager-database#1944@ea0100b932292a86738baf265c23ad9991a334f5:44946864091:1",
+      "repo": "stranske/Manager-Database",
+      "pr": 1944,
+      "head_sha": "ea0100b932292a86738baf265c23ad9991a334f5",
+      "merge_sha": "b722a9b53f81bdfa12c9d70a5ebd64416b03ea6e",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "b722a9b53f81bdfa12c9d70a5ebd64416b03ea6e",
+        "head_sha": "ea0100b932292a86738baf265c23ad9991a334f5",
+        "pr": "1944",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Manager-Database",
+        "result_admission": {
+          "execution_receipt_sha256": "e8ff66b1e2fcc06c044cec4dd9466756053d51b03070440737b26b2118a0a26a",
+          "mode": "compare",
+          "payload_sha256": "e4dcc99e5ff929f11310509684f06eee27d6b4bbd15c0e0671c0e76c1acefb66",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44946864091",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "b722a9b53f81bdfa12c9d70a5ebd64416b03ea6e",
+          "event_id": "e0c2fb08f133ea3c4a7898252274cca1d1439e37312c7e27987aefa222638369",
+          "head_sha": "ea0100b932292a86738baf265c23ad9991a334f5",
+          "material_sha256": "0c9c9c6c4721a420e2e8f90e2648d94b2118a528e8836e70805ce125aa11cf63",
+          "pr": "1944",
+          "repo": "stranske/manager-database",
+          "request_sha256": "3058aa5adf9636753fb14e010b7088e3a91ceb4d22b555d4cd1778e6080c7342",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Manager-Database/pull/1944#issuecomment-7068860397"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/manager-database#1943@53eef139bc2b5481c3ab3fc0f48ed63cafb563bb:44945597475:1",
+      "repo": "stranske/Manager-Database",
+      "pr": 1943,
+      "head_sha": "53eef139bc2b5481c3ab3fc0f48ed63cafb563bb",
+      "merge_sha": "d9b1b4ddb1b98597eb1acd32d0c67452c08623a2",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "d9b1b4ddb1b98597eb1acd32d0c67452c08623a2",
+        "head_sha": "53eef139bc2b5481c3ab3fc0f48ed63cafb563bb",
+        "pr": "1943",
+        "predecessor_event_id": "c50e6b5bcde5a9f2a87254fe787e0513d4f0ec53110d0f3b1e58cef0b332da0b",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Manager-Database",
+        "result_admission": {
+          "execution_receipt_sha256": "97c980ec34babf7bc13e2b75230a9d9e41d300abe447266121f8dac6fe0bb58f",
+          "mode": "compare",
+          "payload_sha256": "28396b438328eb724c7cbd9a38e9851c38b05ef3e41a9e0c3debaa5e5c8e6b25",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44945597475",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "d9b1b4ddb1b98597eb1acd32d0c67452c08623a2",
+          "event_id": "68258c6b8c5a501c42fa18fbd4572bff1a51d8b2a6808998bf41cab861da0353",
+          "head_sha": "53eef139bc2b5481c3ab3fc0f48ed63cafb563bb",
+          "material_sha256": "4a5361354354ad2830de39a02156a7f362d7cc719ca8635a9479a78f13687158",
+          "pr": "1943",
+          "repo": "stranske/manager-database",
+          "request_sha256": "f6317ba0dd42efa59678f468d5abfd89ed8ef946d31e666a3b0ad37161e3d4fd",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Manager-Database/pull/1943#issuecomment-7068689384"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/manager-database#1942@775a59789b771a653f9a736c917418198809f060:44976555314:1",
+      "repo": "stranske/Manager-Database",
+      "pr": 1942,
+      "head_sha": "775a59789b771a653f9a736c917418198809f060",
+      "merge_sha": "a0d929f4039be2d572208c63cc16eb022a427678",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "evaluate",
+          "model": "",
+          "model2": "",
+          "provider": "anthropic"
+        },
+        "ci_failed": false,
+        "evaluated_sha": "a0d929f4039be2d572208c63cc16eb022a427678",
+        "head_sha": "775a59789b771a653f9a736c917418198809f060",
+        "pr": "1942",
+        "provider_verdicts": [
+          "PASS"
+        ],
+        "repo": "stranske/Manager-Database",
+        "result_admission": {
+          "execution_receipt_sha256": "0c94aecb3bb1ae1ceba1b019c43470a6c8af54efe482583a7e1a15c9c982c51c",
+          "mode": "evaluate",
+          "payload_sha256": "34ca0fb9fb3c6d5e15a016ad244172a92da60eca143019982acd5d0c8cc8f4af",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44976555314",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "a0d929f4039be2d572208c63cc16eb022a427678",
+          "event_id": "c956985ff7055effe8cad25010d4677dbec621189bfd5546d51ea97b9aeb282b",
+          "head_sha": "775a59789b771a653f9a736c917418198809f060",
+          "material_sha256": "089fd24bdc7a3bcb9330d82491095168fbabb0ba4da3ba206daba273a82094b4",
+          "pr": "1942",
+          "repo": "stranske/manager-database",
+          "request_sha256": "2014f987f7ffb5ded173a00b7fc2f771e81e0f4778dfce3db9b372d88367c31d",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Manager-Database/pull/1942#issuecomment-7072987722"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/inv-man-intake#1099@145f93e5df1231ef623e1a4e0bb9cac35df43816:44956200863:1",
+      "repo": "stranske/Inv-Man-Intake",
+      "pr": 1099,
+      "head_sha": "145f93e5df1231ef623e1a4e0bb9cac35df43816",
+      "merge_sha": "a6d7a15992d45b7e8f3e7e1457bf19d93f139681",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "a6d7a15992d45b7e8f3e7e1457bf19d93f139681",
+        "head_sha": "145f93e5df1231ef623e1a4e0bb9cac35df43816",
+        "pr": "1099",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Inv-Man-Intake",
+        "result_admission": {
+          "execution_receipt_sha256": "9e5f09fcb1fe95305f7976913fb53eafe3e9cce230514c99fc8014b4823828eb",
+          "mode": "compare",
+          "payload_sha256": "d8102a0b445b5e197f2fa6b0b62b418ce6bfad522b1d64152273dc75556c9c88",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44956200863",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "a6d7a15992d45b7e8f3e7e1457bf19d93f139681",
+          "event_id": "2aced603d9d1de8dc157065d48ba68b0f640a9c0361c38420486e004cff10c5c",
+          "head_sha": "145f93e5df1231ef623e1a4e0bb9cac35df43816",
+          "material_sha256": "4c4ae4c2e1ad0f7a0ddc192a904188e57979cd57ea35f8eba28111f7ef302dbe",
+          "pr": "1099",
+          "repo": "stranske/inv-man-intake",
+          "request_sha256": "d4175b24cbdffe63bd8da06a94b8123aca95ddff191cd79eae1a4cb784fd3dd0",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Inv-Man-Intake/pull/1099#issuecomment-7070134741"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/inv-man-intake#1098@649c0cb4b3136d87da231644eb0811041b48b3d9:44948187518:1",
+      "repo": "stranske/Inv-Man-Intake",
+      "pr": 1098,
+      "head_sha": "649c0cb4b3136d87da231644eb0811041b48b3d9",
+      "merge_sha": "f407a967df6ac6659c24934ad68270ff187602b6",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "f407a967df6ac6659c24934ad68270ff187602b6",
+        "head_sha": "649c0cb4b3136d87da231644eb0811041b48b3d9",
+        "pr": "1098",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Inv-Man-Intake",
+        "result_admission": {
+          "execution_receipt_sha256": "60b477f120a2e3e5227ec3ce642808b6d7c66a146cc0b685718af61ec473ae4d",
+          "mode": "compare",
+          "payload_sha256": "6d779f8d5b8002e9853e787282fb493c19013bafd2de7fc3509fc9ba0fee818c",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44948187518",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "f407a967df6ac6659c24934ad68270ff187602b6",
+          "event_id": "14585cd8868365cd76f17c3d0d8d60dd4e302b539b6c2d90454a2c49a0922edc",
+          "head_sha": "649c0cb4b3136d87da231644eb0811041b48b3d9",
+          "material_sha256": "9321abc303446e08e98f3d3d9f8c055f34de47bce9c23485c9695ea8982b1e14",
+          "pr": "1098",
+          "repo": "stranske/inv-man-intake",
+          "request_sha256": "8fb9a799517359153e58b9f6d0403edab2356ca86a909e905c3631dad7a645e3",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Inv-Man-Intake/pull/1098#issuecomment-7069055418"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/trip-planner#2057@f9c80d7bbf88d89e39c272d33d67090fd0d2b67f:44946379660:1",
+      "repo": "stranske/trip-planner",
+      "pr": 2057,
+      "head_sha": "f9c80d7bbf88d89e39c272d33d67090fd0d2b67f",
+      "merge_sha": "fcd99e5bb32a85ea94baaafd2339ec91d88f130e",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "fcd99e5bb32a85ea94baaafd2339ec91d88f130e",
+        "head_sha": "f9c80d7bbf88d89e39c272d33d67090fd0d2b67f",
+        "pr": "2057",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/trip-planner",
+        "result_admission": {
+          "execution_receipt_sha256": "3e5e576010b0a33ad4f2f61e0b2323466ece8cbef600d3a7c4865fbff898fed2",
+          "mode": "compare",
+          "payload_sha256": "dc3735d9a499b177603a6288bfa50763a3e789850a42d49d5e5cd759457bb7d7",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44946379660",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "fcd99e5bb32a85ea94baaafd2339ec91d88f130e",
+          "event_id": "f008c59f1fb7bcaa067ee4c40f85044b8674840e1d8a92f8d2f54f8f23b48af6",
+          "head_sha": "f9c80d7bbf88d89e39c272d33d67090fd0d2b67f",
+          "material_sha256": "01bf527ac1e3e19a19133f10dce2365c6e68a34def65fd28e9866a56492a2579",
+          "pr": "2057",
+          "repo": "stranske/trip-planner",
+          "request_sha256": "71a57ab9f80b0bb04d339aa046d6ee31b20640155de423e5bf64568ca4f05b09",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/trip-planner/pull/2057#issuecomment-7068841034"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/trip-planner#2056@7ce58367518d395eb7698f821957df3fe281edfa:44976551365:1",
+      "repo": "stranske/trip-planner",
+      "pr": 2056,
+      "head_sha": "7ce58367518d395eb7698f821957df3fe281edfa",
+      "merge_sha": "c444b7f17d2c70c1623df2ad85b432610113a673",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "evaluate",
+          "model": "",
+          "model2": "",
+          "provider": "anthropic"
+        },
+        "ci_failed": false,
+        "evaluated_sha": "c444b7f17d2c70c1623df2ad85b432610113a673",
+        "head_sha": "7ce58367518d395eb7698f821957df3fe281edfa",
+        "pr": "2056",
+        "provider_verdicts": [
+          "PASS"
+        ],
+        "repo": "stranske/trip-planner",
+        "result_admission": {
+          "execution_receipt_sha256": "9477123fdb33643f9b6fd97305ddc5b8bd0acb44d025678a2d9e0b6716fb11a4",
+          "mode": "evaluate",
+          "payload_sha256": "9ccad6f0b26fd6d0d40080997bde7212f338dbe55df6c7de674b2ce6ec7d55af",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44976551365",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "c444b7f17d2c70c1623df2ad85b432610113a673",
+          "event_id": "3264f8c343777985f65da1355ad33a1c8b93f4f360e2dd0b30ee5476f24ae9f9",
+          "head_sha": "7ce58367518d395eb7698f821957df3fe281edfa",
+          "material_sha256": "457e3ccfdaa959746f43d0c99389d115fee6d4e8bdeab248b539c2d5ff6df548",
+          "pr": "2056",
+          "repo": "stranske/trip-planner",
+          "request_sha256": "10cbf2395e772a9a8760a6c92aae12f8c18bed1cdafeac18e76e2ae1e0fef755",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/trip-planner/pull/2056#issuecomment-7072985603"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/trip-planner#2055@ca5d1a38700df06fa43e2ade0216d2d9304927d5:44936867851:1",
+      "repo": "stranske/trip-planner",
+      "pr": 2055,
+      "head_sha": "ca5d1a38700df06fa43e2ade0216d2d9304927d5",
+      "merge_sha": "d2ae8923e7a4291f11697bb1b64acc5e73720726",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "d2ae8923e7a4291f11697bb1b64acc5e73720726",
+        "head_sha": "ca5d1a38700df06fa43e2ade0216d2d9304927d5",
+        "pr": "2055",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/trip-planner",
+        "result_admission": {
+          "execution_receipt_sha256": "ad87ec0b42b131a8a211e51cc7e8a9a2289d3f4aa24060d4aa6204dfce18ff3a",
+          "mode": "compare",
+          "payload_sha256": "a1568e9f05f516b334bb4cb50dfba241e3ce1e898a5285052376ac79cd4171a8",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44936867851",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "d2ae8923e7a4291f11697bb1b64acc5e73720726",
+          "event_id": "4810a050b832042433aa3cb5eee2b4533cccb32f23304431b3f97985b1102748",
+          "head_sha": "ca5d1a38700df06fa43e2ade0216d2d9304927d5",
+          "material_sha256": "89aa978f5e81db891095c47e22ad5bc4663d035762c9dbc9dfc4922ba911ed16",
+          "pr": "2055",
+          "repo": "stranske/trip-planner",
+          "request_sha256": "89581050478de3cfe544c9f19978efd5e4d7fd0f05cc7b8bda44acb9692a6964",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/trip-planner/pull/2055#issuecomment-7067518335"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/learning-management-system#854@99e7dfbd6b6efcd4aae3387a490aff370830b964:44976084967:1",
+      "repo": "stranske/learning-management-system",
+      "pr": 854,
+      "head_sha": "99e7dfbd6b6efcd4aae3387a490aff370830b964",
+      "merge_sha": "045315643798359ba4d36d9c20a4b5922b177ae1",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "evaluate",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "045315643798359ba4d36d9c20a4b5922b177ae1",
+        "head_sha": "99e7dfbd6b6efcd4aae3387a490aff370830b964",
+        "pr": "854",
+        "provider_verdicts": [
+          "PASS"
+        ],
+        "repo": "stranske/learning-management-system",
+        "result_admission": {
+          "execution_receipt_sha256": "1664e0ff048fe21e11e11ab19a247c4c8d987e1efd56475f711a49adb257c391",
+          "mode": "evaluate",
+          "payload_sha256": "d8fa33927306c8925ebd9850d244bb6178c6b8ce1f1d44facec5d460263cdd00",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "44976084967",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "045315643798359ba4d36d9c20a4b5922b177ae1",
+          "event_id": "821df9f36c314428d455d3a723e94bbd1bda39ffc039bf6d29269bb5098f0625",
+          "head_sha": "99e7dfbd6b6efcd4aae3387a490aff370830b964",
+          "material_sha256": "b0fa47bbdbd180862be042801a53a545a79f038155db7db37ed552d2f1a6e962",
+          "pr": "854",
+          "repo": "stranske/learning-management-system",
+          "request_sha256": "7deb7238aadd28b9e08753852e5eaa899f50efc8a7df5c063b3de928e01ea562",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/learning-management-system/pull/854#issuecomment-7072919637"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-21"
     }
   ]
 }
