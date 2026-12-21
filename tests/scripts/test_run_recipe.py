@@ -420,16 +420,26 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
         ("stranske/Inv-Man-Intake", "inv_man_intake.cli.ingest"),
         ("stranske/Trend_Model_Project", "trend_analysis.io.fact_set_metrics"),
     ]
-    inputs = recipe["steps"][0]["inputs"]
+    intake, trend = recipe["steps"]
+    assert intake["id"] == "inv-man-intake"
+    assert trend["id"] == "trend"
+    assert intake["ref"] == trend["ref"] == "main"
+    assert intake["extras"] == ["extraction-doc-lineage"]
+    assert trend["extras"] == []
+
+    inputs = intake["inputs"]
     assert len(inputs) == 13
     fixture_dir = "tests/fixtures/real_documents/frtib_c_fund"
+    bundle = f"{fixture_dir}/bundle.json"
     months = [f"2025-{month:02}" for month in range(5, 13)]
     months += [f"2026-{month:02}" for month in range(1, 5)]
     assert set(inputs) == {
-        f"{fixture_dir}/bundle.json",
+        bundle,
         *(f"{fixture_dir}/frtib-ipr-{month}.pdf" for month in months),
     }
-    assert recipe["steps"][1]["args"] == ["{step:inv-man-intake}/facts.json", "--out", "{out}"]
+    assert intake["args"] == [bundle, "--out", "{out}"]
+    assert trend["args"] == ["{step:inv-man-intake}/facts.json", "--out", "{out}"]
+    assert trend["inputs"] == []
 
     for step in recipe["steps"]:
         for arg in step["args"]:
