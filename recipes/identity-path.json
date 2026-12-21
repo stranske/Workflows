@@ -1,0 +1,58 @@
+{
+  "schema_version": "recipe/v1",
+  "id": "identity-path",
+  "title": "Oklahoma Firefighters 2024 report: managers resolved through the SEC adviser identity map",
+  "stage": "real_documents",
+  "steps": [
+    {
+      "id": "manager-database",
+      "repo": "stranske/Manager-Database",
+      "ref": "main",
+      "extras": [],
+      "module": "scripts.emit_reference_run",
+      "args": [
+        "--real-documents",
+        "{out}"
+      ],
+      "inputs": [
+        "tests/fixtures/public_corpus/sec_advisers/okfprs_2024_managers.json"
+      ]
+    },
+    {
+      "id": "pension-data",
+      "repo": "stranske/Pension-Data",
+      "ref": "main",
+      "extras": [],
+      "module": "pension_data.interop.resolve_report",
+      "args": [
+        "--identity-map",
+        "{step:manager-database}/real_documents/identity-map-manager.json",
+        "--pdf",
+        "tests/fixtures/public_corpus/okfprs/2024-Combined-ACFR-OKFF.pdf",
+        "--page-index",
+        "84",
+        "--out",
+        "{out}"
+      ],
+      "inputs": [
+        "tests/fixtures/public_corpus/okfprs/2024-Combined-ACFR-OKFF.pdf"
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "step": "manager-database",
+      "file": "real_documents/identity-map-manager.json",
+      "contains": "manager:cik_0001061186"
+    },
+    {
+      "step": "pension-data",
+      "stdout_contains": "resolved 4 of 62 (page_index 84)"
+    },
+    {
+      "step": "pension-data",
+      "file": "resolutions.json",
+      "contains": "manager:cik_0000003520"
+    }
+  ]
+}
