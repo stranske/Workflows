@@ -552,7 +552,7 @@ def _build_computed_run_dir(
 
 
 def test_computed_fact_traced_to_its_input_file_passes_level_2(tmp_path: Path) -> None:
-    run_dir, _input_file, expected_pages = _build_computed_run_dir(tmp_path)
+    run_dir, input_file, expected_pages = _build_computed_run_dir(tmp_path)
     status_file = tmp_path / "status.txt"
     result = _run(
         str(run_dir),
@@ -571,6 +571,28 @@ def test_computed_fact_traced_to_its_input_file_passes_level_2(tmp_path: Path) -
     assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {
         "level": "2",
         "next": "none",
+    }
+
+    # Confirm Level 2 actually traces the computed fact to its input file
+    # rather than passing vacuously when page_index and locator.page are absent.
+    input_file.unlink()
+    missing_result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--status-file",
+        str(status_file),
+        "--json",
+    )
+    assert missing_result.returncode == 0, missing_result.stderr
+    missing_report = json.loads(missing_result.stdout)
+    assert missing_report["level"] == "1"
+    assert missing_report["next"].startswith("A17")
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {
+        "level": "1",
+        "next": "A17",
     }
 
 
