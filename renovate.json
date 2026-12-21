@@ -45,10 +45,17 @@
       "matchFileNames": [".github/scripts/package-lock.json"],
       "matchUpdateTypes": ["lockFileMaintenance"],
       "enabled": false
+    },
+    {
+      "description": "Update the verifier Codex CLI package and lock together with CODEX_CLI_PACKAGE in reusable-agents-verifier.yml.",
+      "matchManagers": ["npm"],
+      "matchFileNames": [".github/actions/verifier-codex-cli/**"],
+      "enabled": false
     }
   ],
   "ignorePaths": [
     "config/verify_paired/**",
-    ".github/actions/trial-codex-cli/**"
+    ".github/actions/trial-codex-cli/**",
+    ".github/actions/verifier-codex-cli/**"
   ]
 }
