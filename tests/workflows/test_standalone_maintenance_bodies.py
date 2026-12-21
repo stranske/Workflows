@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 import yaml
@@ -68,9 +69,11 @@ def _capture_body(repo, steps, tmp_path):
     assert action == "peter-evans/create-pull-request"
     assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{action} must use a full commit SHA, got {ref!r}"
     assert "body" not in publish["with"]
-    body_path = publish["with"]["body-path"].replace("${{ runner.temp }}", str(tmp_path))
-    _shell(repo, render, RUNNER_TEMP=str(tmp_path))
-    return Path(body_path).read_text(encoding="utf-8")
+    # Repeated captures must each produce a body, including after a pin rotation.
+    with TemporaryDirectory(dir=tmp_path) as runner_temp:
+        body_path = publish["with"]["body-path"].replace("${{ runner.temp }}", runner_temp)
+        _shell(repo, render, RUNNER_TEMP=runner_temp)
+        return Path(body_path).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
