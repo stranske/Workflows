@@ -500,9 +500,17 @@ def test_returns_path_recipe_real_run(tmp_path: Path, break_expectation: bool) -
         assert failure is not None
         assert (failure["step"], failure["at"]) == ("trend", "expect"), failure
         assert "annual_return=0.3102503395" in failure["detail"], failure
+        assert [entry["ok"] for entry in record["expect"]] == [True, True, False]
     else:
         assert proc.returncode == 0, failure
         assert record["status"] == "passed", record
+        assert failure is None
+        assert [entry["ok"] for entry in record["expect"]] == [True, True, True]
+
+    assert [(step["id"], step["status"], step["exit_code"]) for step in record["steps"]] == [
+        ("inv-man-intake", "passed", 0),
+        ("trend", "passed", 0),
+    ]
 
 
 def test_non_empty_out_dir_exits_two_without_running(tmp_path: Path) -> None:
