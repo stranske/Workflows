@@ -95,6 +95,7 @@ UNSAFE_RAW_FIELDS = (
 
 ENTITY_REF_RE = re.compile(r"^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$")
 DOCUMENT_ID_RE = re.compile(r"^document:([a-f0-9]{64})$")
+VAR_ID_RE = re.compile(r"^var:\S+$")
 ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 PERIOD_FREQUENCIES_DEFAULT = ("D", "W", "M", "Q", "A")
@@ -159,14 +160,35 @@ def _validate_fact_set_evidence_locator(
     pointer_prefix: str,
     *,
     is_period_value: bool,
+    is_window_value: bool = False,
 ) -> None:
     if not isinstance(evidence, dict):
-        report.fail(
-            "fact-set evidence requires a zero-based locator.page",
-            f"{pointer_prefix}locator/page",
-        )
+        if is_window_value:
+            report.fail(
+                "window_value fact-set evidence requires locator.fact_refs",
+                f"{pointer_prefix}locator/fact_refs",
+            )
+        else:
+            report.fail(
+                "fact-set evidence requires a zero-based locator.page",
+                f"{pointer_prefix}locator/page",
+            )
         return
     locator = evidence.get("locator")
+    if is_window_value:
+        fact_refs = locator.get("fact_refs") if isinstance(locator, dict) else None
+        if (
+            not isinstance(fact_refs, list)
+            or not fact_refs
+            or not all(isinstance(ref, str) and VAR_ID_RE.fullmatch(ref) for ref in fact_refs)
+            or len(set(fact_refs)) != len(fact_refs)
+        ):
+            report.fail(
+                "window_value fact-set evidence requires non-empty locator.fact_refs "
+                "of distinct 'var:' identifiers",
+                f"{pointer_prefix}locator/fact_refs",
+            )
+        return
     if isinstance(locator, dict) and "page" in locator:
         return
     if is_period_value and isinstance(locator, dict):
@@ -478,6 +500,7 @@ def validate_fact_sets(
 
             term_kind = term.get("kind") if isinstance(term, dict) else None
             is_period_value = term_kind == "period_value"
+            is_window_value = term_kind == "window_value"
 
             if is_period_value:
                 period_end = fact.get("period_end")
@@ -512,6 +535,55 @@ def validate_fact_sets(
                             "currency must match ^[A-Z]{3}$",
                             f"{fact_prefix}currency",
                         )
+            elif is_window_value:
+                window_start = fact.get("window_start")
+                window_end = fact.get("window_end")
+                start_ok = _validate_iso_calendar_date_field(
+                    report,
+                    window_start,
+                    "window_start",
+                    f"{fact_prefix}window_start",
+                )
+                end_ok = _validate_iso_calendar_date_field(
+                    report,
+                    window_end,
+                    "window_end",
+                    f"{fact_prefix}window_end",
+                )
+                if (
+                    start_ok
+                    and end_ok
+                    and isinstance(window_start, str)
+                    and isinstance(window_end, str)
+                    and date.fromisoformat(window_start) > date.fromisoformat(window_end)
+                ):
+                    report.fail(
+                        f"window_start {window_start!r} must not be after "
+                        f"window_end {window_end!r}",
+                        f"{fact_prefix}window_start",
+                    )
+                if "as_of" in fact:
+                    report.fail(
+                        "window_value facts must not include as_of",
+                        f"{fact_prefix}as_of",
+                    )
+                if "period_end" in fact:
+                    report.fail(
+                        "window_value facts must not include period_end",
+                        f"{fact_prefix}period_end",
+                    )
+                term_freqs = term.get("frequencies") if isinstance(term, dict) else None
+                allowed_freqs = (
+                    frozenset(f for f in term_freqs if isinstance(f, str))
+                    if isinstance(term_freqs, list)
+                    else frozenset()
+                )
+                frequency = fact.get("frequency")
+                if not isinstance(frequency, str) or frequency not in allowed_freqs:
+                    report.fail(
+                        f"frequency {frequency!r} must be one of {sorted(allowed_freqs)}",
+                        f"{fact_prefix}frequency",
+                    )
             else:
                 _validate_iso_calendar_date_field(
                     report,
@@ -556,11 +628,18 @@ def validate_fact_sets(
 
             evidence = fact.get("evidence")
             if isinstance(evidence, dict):
+                if is_window_value and evidence.get("method") != "computed":
+                    report.fail(
+                        f"window_value fact evidence.method must be 'computed', "
+                        f"got {evidence.get('method')!r}",
+                        f"{fact_prefix}evidence/method",
+                    )
                 _validate_fact_set_evidence_locator(
                     report,
                     evidence,
                     f"{fact_prefix}evidence/",
                     is_period_value=is_period_value,
+                    is_window_value=is_window_value,
                 )
                 if (
                     isinstance(variable_id, str)

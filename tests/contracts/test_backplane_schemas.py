@@ -119,6 +119,51 @@ def test_dictionary_perf_period_return_term() -> None:
     }
 
 
+def test_dictionary_window_value_terms() -> None:
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    data = json.loads(dictionary_path.read_text())
+    assert data["version"] == "1"
+    assert len(data["terms"]) == 5
+
+    common = {
+        "value_type": "number",
+        "entity_types": ["fund"],
+        "kind": "window_value",
+        "stepped": False,
+        "frequencies": ["M", "Q"],
+        "aliases": {"Trend_Model_Project": "trend_analysis.io.fact_set_metrics"},
+        "added_for_join": "Trend_Model_Project to Deliverable-Render (metrics path)",
+    }
+    expected = {
+        "perf.annual_return": {
+            "definition": (
+                "(product of (1 + r))^(P/N) - 1 over the N periodic returns r "
+                "of the window, P periods per year"
+            ),
+            "canonical_unit": "ratio_per_year",
+            "sign": "any",
+            **common,
+        },
+        "perf.annual_volatility": {
+            "definition": "sample standard deviation of r (divisor N - 1) times the square root of P",
+            "canonical_unit": "ratio_per_year",
+            "sign": "non_negative",
+            **common,
+        },
+        "perf.max_drawdown": {
+            "definition": (
+                "largest fall from a running peak of wealth, as a positive fraction; "
+                "wealth starts at 1 before the first return"
+            ),
+            "canonical_unit": "ratio",
+            "sign": "non_negative",
+            **common,
+        },
+    }
+    for term_key, expected_entry in expected.items():
+        assert data["terms"][term_key] == expected_entry
+
+
 def test_manifest_path_rejects_traversal() -> None:
     schema = _load("artifact-manifest-v1.schema.json")
     item = schema["properties"]["artifacts"]["items"]
