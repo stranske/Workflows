@@ -385,6 +385,12 @@ test('updateFailureTracker opens issue when cooldown passes', async () => {
   assert.equal(createdIssue.repo, 'demo');
 });
 
+function closingPRs(nodes) {
+  return { repository: { issue: {
+    closedByPullRequestsReferences: { nodes, pageInfo: { hasNextPage: false } },
+  } } };
+}
+
 test('resolveFailureIssuesForRecoveredPR closes matching issues', async () => {
   const core = createCore();
   const now = new Date().toISOString();
@@ -392,6 +398,7 @@ test('resolveFailureIssuesForRecoveredPR closes matching issues', async () => {
   let updated = 0;
   let commented = 0;
   const github = {
+    graphql: async () => closingPRs([]),
     rest: {
       search: {
         issuesAndPullRequests: async () => ({ data: { items: [{ number: 7 }] } }),
@@ -416,6 +423,7 @@ test('autoHealFailureIssues closes stale entries and writes summary', async () =
   let closed = 0;
   const staleTime = new Date(Date.now() - 48 * 3600_000).toISOString();
   const github = {
+    graphql: async () => closingPRs([]),
     rest: {
       search: {
         issuesAndPullRequests: async () => ({ data: { items: [{ number: 11 }] } }),
@@ -556,7 +564,12 @@ function trackerReplayHarness() {
       { id: 3, name: 'optional', status: 'completed', conclusion: 'skipped' }],
     newerRuns: [],
   };
-  const github = { rest: {
+  const graphql = async (_query, { number }) => {
+    assert.ok(issues.some(issue => issue.number === number));
+    if (state.linkReadFailed) throw new Error('link lookup failed');
+    return closingPRs(state.closingPRs || []);
+  };
+  const github = { graphql, rest: {
     actions: {
       getWorkflowRun: async () => ({ data: structuredClone(state.latestRun || run) }),
       listWorkflowRuns: async () => ({ data: { workflow_runs: [run, ...state.newerRuns] } }),
@@ -682,6 +695,34 @@ test('authored Gate tracker replays upstream failure, recurrence, duplicate and 
   });
 });
 
+for (const linkReadFailed of [false, true]) {
+  test(`authored Gate tracker preserves unfinished repair scope (link unavailable: ${linkReadFailed})`, async () => {
+    await inTrackerReplay(async h => {
+      await h.replay();
+      const [issue] = h.issues;
+      issue.body = issue.body.replace(/^Last seen: .+$/m, 'Last seen: 2024-01-01T00:00:00Z');
+      h.state.closingPRs = [{ state: 'OPEN', repository: { nameWithOwner: 'octo/demo' } }];
+      h.state.linkReadFailed = linkReadFailed;
+      h.run.id = 103;
+      h.run.conclusion = 'success';
+      h.state.jobs[1].conclusion = 'success';
+      await h.replay();
+      assert.equal(issue.state, 'open', 'a green Gate cannot close an unfinished repair issue');
+      assert.equal(readTrackerSnapshot().issues.length, 1);
+      assert.equal(h.comments.length, 0);
+      assert.doesNotMatch(issue.body, /<!-- tracked-pr: 5 -->/);
+      h.run.id = 104;
+      await h.replay();
+      assert.equal(issue.state, 'open', 'inactivity cannot close an unfinished repair issue');
+      h.state.closingPRs = [];
+      h.state.linkReadFailed = false;
+      h.run.id = 105;
+      await h.replay();
+      assert.equal(issue.state, 'closed', 'inactivity can drain after the closing link clears');
+    });
+  });
+}
+
 for (const [name, mutate] of [
   ['fork identity', h => { h.run.head_repository.id = 11; }],
   ['missing identity', h => { delete h.context.payload.repository; }],
@@ -785,7 +826,7 @@ for (const state of ['closed', 'open', 'unavailable']) {
       const issue = h.issues[0];
       const stale = new Date(Date.now() - 48 * 3600_000).toISOString();
       issue.body = issue.body.replace(/^Last seen: .+$/m, `Last seen: ${stale}`);
-      const github = { rest: {
+      const github = { graphql: async () => closingPRs([]), rest: {
         search: { issuesAndPullRequests: async () => ({ data: { items: [issue] } }) },
         pulls: { get: async () => {
           if (state === 'unavailable') throw new Error('unavailable');
