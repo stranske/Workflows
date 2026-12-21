@@ -11,7 +11,7 @@ import sys
 import tempfile
 from contextlib import nullcontext
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +43,10 @@ RULE_A1 = "A1 Each fact ontology_key must be admitted in the shared term diction
 RULE_A12 = (
     "A12 Each expected page_index must match the fact evidence.locator.page "
     "for the same ontology_key, step, and entity_ref when given."
+)
+RULE_A17 = (
+    "A17 A computed fact must cite, by fact_refs, facts in the input file "
+    "whose SHA-256 is its document_id."
 )
 RULE_L1_ENVELOPE = (
     "L1 run.json and manifest.json must conform to run-contract/v1 via validate_envelope."
@@ -235,6 +239,55 @@ def _find_fact(
     return None
 
 
+def _matches_computed_from(
+    run_dir: Path,
+    computed_from: str,
+    fact: dict[str, Any],
+) -> bool:
+    rel_path = PurePosixPath(computed_from)
+    input_path = run_dir.joinpath(*rel_path.parts)
+    try:
+        resolved_run_dir = run_dir.resolve(strict=True)
+        resolved_input = input_path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    if not resolved_input.is_relative_to(resolved_run_dir) or not input_path.is_file():
+        return False
+
+    try:
+        input_payload = _load_json(input_path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if (
+        not isinstance(input_payload, dict)
+        or input_payload.get("schema_version") != "fact-set/v1"
+        or not isinstance(input_payload.get("facts"), list)
+    ):
+        return False
+
+    input_var_ids = {
+        item["variable_id"]
+        for item in input_payload["facts"]
+        if isinstance(item, dict)
+        and isinstance(item.get("variable_id"), str)
+        and item["variable_id"]
+    }
+
+    evidence = fact.get("evidence")
+    if not isinstance(evidence, dict) or evidence.get("method") != "computed":
+        return False
+
+    expected_document_id = f"document:{_sha256_file(input_path)}"
+    if fact.get("document_id") != expected_document_id:
+        return False
+
+    locator = evidence.get("locator")
+    fact_refs = locator.get("fact_refs") if isinstance(locator, dict) else None
+    if not isinstance(fact_refs, list) or not fact_refs:
+        return False
+    return all(isinstance(ref, str) and ref in input_var_ids for ref in fact_refs)
+
+
 def _check_level2(
     run_dir: Path,
     *,
@@ -302,6 +355,8 @@ def _check_level2(
     entries = expected_payload.get("facts")
     if not isinstance(entries, list):
         return LevelResult(2, name, "fail", "expected-pages facts must be a list")
+    if not entries:
+        return LevelResult(2, name, "fail", "expected-pages must name at least one fact")
 
     # Validate each entry before matching - reject malformed entries
     validated_entries: list[dict[str, Any]] = []
@@ -318,6 +373,48 @@ def _check_level2(
                 "fail",
                 f"expected-pages entry ontology_key must be a string, got {type(ontology_key).__name__ if ontology_key is not None else 'null'}",
             )
+        has_page_index = "page_index" in entry
+        has_computed_from = "computed_from" in entry
+        if has_page_index == has_computed_from:
+            return LevelResult(
+                2,
+                name,
+                "fail",
+                "expected-pages entry must specify exactly one of page_index or computed_from",
+            )
+        if has_page_index:
+            page_index = entry["page_index"]
+            if isinstance(page_index, bool) or not isinstance(page_index, int):
+                return LevelResult(
+                    2,
+                    name,
+                    "fail",
+                    "expected-pages entry page_index must be an integer",
+                )
+        else:
+            computed_from = entry["computed_from"]
+            if not isinstance(computed_from, str) or not computed_from or "\\" in computed_from:
+                return LevelResult(
+                    2,
+                    name,
+                    "fail",
+                    "expected-pages entry computed_from must be a relative path inside the run folder",
+                )
+            rel_path = PurePosixPath(computed_from)
+            native_path = Path(computed_from)
+            if (
+                rel_path.is_absolute()
+                or native_path.is_absolute()
+                or ".." in rel_path.parts
+                or ".." in native_path.parts
+                or not rel_path.parts
+            ):
+                return LevelResult(
+                    2,
+                    name,
+                    "fail",
+                    f"expected-pages entry computed_from must be a relative path inside the run folder: {computed_from!r}",
+                )
         validated_entries.append(entry)
 
     # Collect all facts from all tracked_variables artifacts
@@ -334,7 +431,6 @@ def _check_level2(
         ontology_key = entry.get("ontology_key")
         step = entry.get("step") if "step" in entry else None
         entity_ref = entry.get("entity_ref") if "entity_ref" in entry else None
-        page_index = entry.get("page_index")
         if not isinstance(ontology_key, str):
             return LevelResult(
                 2,
@@ -355,11 +451,19 @@ def _check_level2(
                 "fail",
                 f"expected-pages entry not found for ontology_key={ontology_key!r}",
             )
-        evidence = fact.get("evidence")
-        locator = evidence.get("locator") if isinstance(evidence, dict) else None
-        page = locator.get("page") if isinstance(locator, dict) else None
-        if page != page_index:
-            return LevelResult(2, name, "fail", RULE_A12)
+        if "computed_from" in entry:
+            computed_from = entry["computed_from"]
+            if not isinstance(computed_from, str) or not _matches_computed_from(
+                run_dir, computed_from, fact
+            ):
+                return LevelResult(2, name, "fail", RULE_A17)
+        else:
+            page_index = entry.get("page_index")
+            evidence = fact.get("evidence")
+            locator = evidence.get("locator") if isinstance(evidence, dict) else None
+            page = locator.get("page") if isinstance(locator, dict) else None
+            if page != page_index:
+                return LevelResult(2, name, "fail", RULE_A12)
 
     return LevelResult(2, name, "pass", "fact-sets and expected pages conform")
 
@@ -397,6 +501,8 @@ def _next_rule(levels: tuple[LevelResult, LevelResult, LevelResult], overall: Le
                 return RULE_A1
             if RULE_A12 in l2.reason:
                 return RULE_A12
+            if RULE_A17 in l2.reason:
+                return RULE_A17
             return l2.reason
         return RULE_A12
     return "none"
@@ -607,7 +713,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.status_file is not None:
             rule_token = report.next_rule.split()[0]
-            if report.overall == "1" and rule_token not in {"A1", "A12"}:
+            if report.overall == "1" and rule_token not in {"A1", "A12", "A17"}:
                 # Use stable tokens for prerequisites and other unnumbered diagnostics.
                 if report.next_rule.startswith("expected-pages entry not found"):
                     rule_token = "expected-fact"
