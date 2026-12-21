@@ -64,7 +64,9 @@ def _capture_body(repo, steps, tmp_path):
     render = steps["Write pull request body"]
     publish = steps["Create pull request"]
     assert render["if"] == publish["if"]
-    assert re.fullmatch(r"peter-evans/create-pull-request@[0-9a-f]{40}", publish["uses"])
+    action, _, ref = publish["uses"].partition("@")
+    assert action == "peter-evans/create-pull-request"
+    assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{action} must use a full commit SHA, got {ref!r}"
     assert "body" not in publish["with"]
     body_path = publish["with"]["body-path"].replace("${{ runner.temp }}", str(tmp_path))
     _shell(repo, render, RUNNER_TEMP=str(tmp_path))
