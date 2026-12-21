@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.55.4](https://github.com/stranske/Workflows/compare/v1.55.3...v1.55.4) (2026-12-21)
+
+
+### Bug Fixes
+
+* **deps:** update non-major updates ([#5974](https://github.com/stranske/Workflows/issues/5974)) ([1bf3a6b](https://github.com/stranske/Workflows/commit/1bf3a6b5d37d6bf66b358e9d5ee31481da146ba5))
+* **verifier:** keep the Codex CLI pin in lockstep ([#5976](https://github.com/stranske/Workflows/issues/5976)) ([f4a0400](https://github.com/stranske/Workflows/commit/f4a0400a2d7a91d58f19879b56639c985d40721e))
+
 ## [1.55.3](https://github.com/stranske/Workflows/compare/v1.55.2...v1.55.3) (2026-12-17)
 
 
