@@ -131,7 +131,7 @@ jsonschema==4.26.0
     # via workflows (pyproject.toml)
 jsonschema-specifications==2025.9.1
     # via jsonschema
-langchain==1.6.0
+langchain==1.7.0
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -145,7 +145,7 @@ langchain-community==0.4.2
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
-langchain-core==1.9.4
+langchain-core==1.9.5
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -159,7 +159,7 @@ langchain-core==1.9.4
     #   langgraph-checkpoint
     #   langgraph-prebuilt
     #   langgraph-sdk
-langchain-openai==1.8.9
+langchain-openai==1.8.11
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)
@@ -291,7 +291,7 @@ python-dotenv==1.2.4
     # via pydantic-settings
 pytokens==0.4.1
     # via black
-pyyaml==6.0.4
+pyyaml==6.0.5
     # via
     #   -r requirements.txt
     #   workflows (pyproject.toml)

@@ -7,16 +7,16 @@
 # single owner so the now-enabled Renovate pip-compile manager can always
 # recompile the lock.
 requests==2.34.2
-pyyaml==6.0.4
+pyyaml==6.0.5
 pydantic==2.14.4
 numpy==2.5.5
 pandas==3.1.2
 tomlkit==0.15.3
 
 # LangChain integration
-langchain==1.6.0
-langchain-core==1.9.4
+langchain==1.7.0
+langchain-core==1.9.5
 langchain-community==0.4.2
-langchain-openai==1.8.9
+langchain-openai==1.8.11
 langchain-anthropic==1.9.1
 faiss-cpu==1.16.1
