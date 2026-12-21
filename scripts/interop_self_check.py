@@ -241,7 +241,13 @@ def _find_fact(
 
 def _resolve_computed_from(run_dir: Path, raw_path: Any) -> Path | None:
     """Resolve a computed_from relative path inside run_dir, rejecting escapes."""
-    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path or "\\" in raw_path:
+    if (
+        not isinstance(raw_path, str)
+        or not raw_path
+        or raw_path.endswith("/")
+        or "\x00" in raw_path
+        or "\\" in raw_path
+    ):
         return None
     posix_path = PurePosixPath(raw_path)
     win_path = PureWindowsPath(raw_path)
