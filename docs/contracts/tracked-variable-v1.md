@@ -66,8 +66,9 @@ JSON array:
 
 Alongside legacy `value_text` and `value_structured`, `tracked-variable/v1`
 defines optional typed fields. Inside `fact-set/v1`, `--fact-set` requires
-`value` and `unit`, requires `as_of` on point-in-time terms and the period
-fields below on `period_value` terms, requires `step` on every fact in a
+`value` and `unit`, requires `as_of` on point-in-time terms, the period
+fields below on `period_value` terms, and the window fields below on
+`window_value` terms, requires `step` on every fact in a
 stepped `(entity_ref, ontology_key, document_id)` group (single-step statements
 may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 `step_label`, and `text_basis` optional:
@@ -78,9 +79,11 @@ may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 | `unit` | `string` (non-empty) | Must equal the term's `canonical_unit` in [`terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json) (e.g. `"ratio_per_year"`). Validators check the unit label and do **not** guess or rescale magnitudes. |
 | `as_reported_value` | `number` | Numeric value as printed in the source document (e.g. `1.75`). |
 | `as_reported_unit` | `string` (non-empty) | Unit label as printed in the source document (e.g. `"percent_per_year"`). |
-| `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date for point-in-time terms (calendar-checked; invalid dates such as `"2024-02-30"` fail). |
-| `period_end` | `string` (`YYYY-MM-DD`) | Period end date for `period_value` terms (same calendar checks as `as_of`). |
-| `frequency` | `D` \| `W` \| `M` \| `Q` \| `A` | Cadence for a `period_value` fact (must be listed on the term when the dictionary restricts frequencies). |
+| `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date for point-in-time terms (calendar-checked; invalid dates such as `"2024-02-30"` fail). Refused on `window_value` facts. |
+| `period_end` | `string` (`YYYY-MM-DD`) | Period end date for `period_value` terms (same calendar checks as `as_of`). Refused on `window_value` facts. |
+| `window_start` | `string` (`YYYY-MM-DD`) | Start date of the return window for `window_value` terms (calendar-checked; must not be after `window_end`). |
+| `window_end` | `string` (`YYYY-MM-DD`) | End date of the return window for `window_value` terms (calendar-checked; must not be before `window_start`). |
+| `frequency` | `D` \| `W` \| `M` \| `Q` \| `A` | Cadence for a `period_value` or `window_value` fact (must be listed on the term when the dictionary restricts frequencies). |
 | `return_basis` | `net` \| `gross` | Required on per-period return terms (`canonical_unit` `ratio_per_period`). |
 | `currency` | `string` (`^[A-Z]{3}$`) | ISO 4217 currency for per-period returns. |
 | `step` | `integer` (`>= 0`) | Zero-based tier index (`0, 1, 2, ...`) for stepped terms; omit for single-step statements. |
@@ -93,9 +96,77 @@ fact: `value` `0.0123`, `unit` `ratio_per_period`, `as_reported_value` `1.23`,
 `as_reported_unit` `percent_per_period`, `period_end` `2024-01-31`, `frequency` `M`,
 `return_basis` `net`, `currency` `USD` (omit `as_of`).
 
-**Spreadsheet evidence locator.** Besides zero-based `locator.page`, `--fact-set`
-accepts `locator.sheet` (non-empty string) with `locator.row` (one-based integer
-as shown in the workbook).
+#### Computed window values
+
+Facts for `window_value` terms (such as `perf.annual_return`,
+`perf.annual_volatility`, and `perf.max_drawdown`) report a metric computed
+over a window of periodic input facts rather than extracted from a single page:
+
+- `window_start` and `window_end` are required calendar-checked `YYYY-MM-DD`
+  dates with `window_start <= window_end`.
+- `frequency` is required and must be one of the cadences listed on the
+  dictionary term (`M` or `Q`).
+- `as_of` and `period_end` are refused on `window_value` facts and must be
+  omitted.
+- `document_id` stays `document:<64 hex>`, carrying the SHA-256 of the input
+  fact file the value was computed from (`evidence.source_id` matches that
+  64-character hex digest and `evidence.fact_ref` matches `variable_id`).
+- `evidence.method` must be `"computed"`, and `evidence.locator.fact_refs`
+  (a non-empty list of distinct `var:` identifiers naming the input facts) is
+  required in place of `locator.page`.
+
+Example `perf.annual_return` fact:
+
+```json
+{
+  "schema_version": "tracked-variable/v1",
+  "variable_id": "var:ann-ret-2025-05-2026-04",
+  "ontology_key": "perf.annual_return",
+  "entity_ref": "fund:summit_arc_special_situations",
+  "document_id": "document:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "window_start": "2025-05-31",
+  "window_end": "2026-04-30",
+  "frequency": "M",
+  "value": 0.0842,
+  "unit": "ratio_per_year",
+  "provenance": {
+    "document": {
+      "source_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "mirror": {}
+  },
+  "evidence": {
+    "schema_version": "evidence-object/v1",
+    "evidence_id": "ev:var:ann-ret-2025-05-2026-04",
+    "fact_ref": "var:ann-ret-2025-05-2026-04",
+    "source_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "method": "computed",
+    "excerpt": null,
+    "locator": {
+      "fact_refs": [
+        "var:ret-2025-05",
+        "var:ret-2025-06",
+        "var:ret-2025-07",
+        "var:ret-2025-08",
+        "var:ret-2025-09",
+        "var:ret-2025-10",
+        "var:ret-2025-11",
+        "var:ret-2025-12",
+        "var:ret-2026-01",
+        "var:ret-2026-02",
+        "var:ret-2026-03",
+        "var:ret-2026-04"
+      ]
+    }
+  }
+}
+```
+
+#### Spreadsheet evidence locator
+
+Besides zero-based `locator.page`, `--fact-set` accepts `locator.sheet`
+(non-empty string) with `locator.row` (one-based integer as shown in the
+workbook) on `period_value` facts.
 
 ### One-Fact-Per-Step Rule
 
@@ -118,8 +189,9 @@ Every record in a `fact-set/v1` file must carry:
 - One embedded `evidence` object (`evidence-object/v1`) per fact with
   `evidence.fact_ref == variable_id`, `evidence.source_id == <64 hex>` (the
   64-character lowercase SHA-256 hex digest from `document_id`), and either
-  zero-based `locator.page` or spreadsheet `locator.sheet` plus one-based
-  `locator.row`.
+  zero-based `locator.page`, spreadsheet `locator.sheet` plus one-based
+  `locator.row` (for `period_value` facts), or `locator.fact_refs` with
+  `evidence.method == "computed"` (for `window_value` facts).
 - `provenance.mirror` may be `{}` when the producer does not maintain a local
   mirror.
 

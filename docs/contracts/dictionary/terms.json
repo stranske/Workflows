@@ -37,6 +37,63 @@
         "Trend_Model_Project": "returns frame column"
       },
       "added_for_join": "Inv-Man-Intake to Trend_Model_Project (returns path)"
+    },
+    "perf.annual_return": {
+      "definition": "(product of (1 + r))^(P/N) - 1 over the N periodic returns r of the window, P periods per year",
+      "value_type": "number",
+      "canonical_unit": "ratio_per_year",
+      "sign": "any",
+      "entity_types": [
+        "fund"
+      ],
+      "kind": "window_value",
+      "stepped": false,
+      "frequencies": [
+        "M",
+        "Q"
+      ],
+      "aliases": {
+        "Trend_Model_Project": "trend_analysis.io.fact_set_metrics"
+      },
+      "added_for_join": "Trend_Model_Project to Deliverable-Render (metrics path)"
+    },
+    "perf.annual_volatility": {
+      "definition": "sample standard deviation of r (divisor N - 1) times the square root of P",
+      "value_type": "number",
+      "canonical_unit": "ratio_per_year",
+      "sign": "non_negative",
+      "entity_types": [
+        "fund"
+      ],
+      "kind": "window_value",
+      "stepped": false,
+      "frequencies": [
+        "M",
+        "Q"
+      ],
+      "aliases": {
+        "Trend_Model_Project": "trend_analysis.io.fact_set_metrics"
+      },
+      "added_for_join": "Trend_Model_Project to Deliverable-Render (metrics path)"
+    },
+    "perf.max_drawdown": {
+      "definition": "largest fall from a running peak of wealth, as a positive fraction; wealth starts at 1 before the first return",
+      "value_type": "number",
+      "canonical_unit": "ratio",
+      "sign": "non_negative",
+      "entity_types": [
+        "fund"
+      ],
+      "kind": "window_value",
+      "stepped": false,
+      "frequencies": [
+        "M",
+        "Q"
+      ],
+      "aliases": {
+        "Trend_Model_Project": "trend_analysis.io.fact_set_metrics"
+      },
+      "added_for_join": "Trend_Model_Project to Deliverable-Render (metrics path)"
     }
   }
 }

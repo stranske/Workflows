@@ -215,6 +215,9 @@ filterwarnings = [
     # pytest plugin; with "error" above, plugin loading aborts before any test runs. Bound to that
     # plugin module; inert on anyio>=4.15.1.
     "ignore:_pytest[.]python[.]CallSpec2 has been renamed to CallSpec:pytest.PytestRemovedIn10Warning:anyio[.]pytest_plugin$",
+    # The optional plugin bundled with the shared Anaconda runtime warns before
+    # collection when no async fixture loop scope is set.
+    'ignore:The configuration option "asyncio_default_fixture_loop_scope" is unset[.]:pytest.PytestDeprecationWarning:pytest_asyncio[.]plugin$',
 ]
 
 [tool.coverage.run]

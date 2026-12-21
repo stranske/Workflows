@@ -776,6 +776,220 @@ def test_deliberate_break_period_value_branch_required(tmp_path: Path) -> None:
     )
 
 
+def _window_value_fact_set_helpers(tmp_path: Path):
+    """Shared builders for computed window_value --fact-set tests."""
+    mod = _import_validator()
+    dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
+    doc_hash = "d" * 64
+    document_id = f"document:{doc_hash}"
+
+    def _make_window_fact(
+        *,
+        variable_id: str = "var:ann-ret-2025-05-2026-04",
+        ontology_key: str = "perf.annual_return",
+        unit: str = "ratio_per_year",
+        value: float = 0.0842,
+        window_start: str = "2025-05-31",
+        window_end: str = "2026-04-30",
+        frequency: str = "M",
+        fact_refs: list[str] | None = None,
+    ) -> dict:
+        refs = ["var:ret-2025-05", "var:ret-2026-04"] if fact_refs is None else fact_refs
+        return {
+            "schema_version": "tracked-variable/v1",
+            "variable_id": variable_id,
+            "ontology_key": ontology_key,
+            "entity_ref": "fund:summit_arc_special_situations",
+            "document_id": document_id,
+            "window_start": window_start,
+            "window_end": window_end,
+            "frequency": frequency,
+            "value": value,
+            "unit": unit,
+            "provenance": {
+                "document": {"source_id": doc_hash},
+                "mirror": {},
+            },
+            "evidence": {
+                "schema_version": "evidence-object/v1",
+                "evidence_id": f"ev:{variable_id}",
+                "fact_ref": variable_id,
+                "source_id": doc_hash,
+                "method": "computed",
+                "excerpt": None,
+                "locator": {"fact_refs": refs},
+            },
+        }
+
+    def _valid_window_payload(*facts: dict) -> dict:
+        return {
+            "schema_version": "fact-set/v1",
+            "producer": "stranske/Trend_Model_Project",
+            "dictionary_version": "1",
+            "facts": list(facts) if facts else [_make_window_fact()],
+        }
+
+    def _write(name: str, payload: object) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def _report_for(path: Path):
+        return mod.validate_fact_sets(
+            paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+        )
+
+    return mod, dictionary_path, _make_window_fact, _valid_window_payload, _write, _report_for
+
+
+def test_fact_set_accepts_computed_window_value(tmp_path: Path, capsys) -> None:
+    mod, dictionary_path, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            variable_id="var:ann-ret-2025-05-2026-04",
+            ontology_key="perf.annual_return",
+            unit="ratio_per_year",
+            value=0.0842,
+            window_start="2025-05-31",
+            window_end="2026-04-30",
+            frequency="M",
+            fact_refs=["var:ret-2025-05", "var:ret-2026-04"],
+        )
+    )
+    assert "page" not in payload["facts"][0]["evidence"]["locator"]
+    valid_path = _write("computed_window_value.json", payload)
+    report = _report_for(valid_path)
+    assert report.conformant, [v.message for v in report.violations]
+    assert (
+        mod.main(
+            [
+                "--fact-set",
+                str(valid_path),
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--dictionary",
+                str(dictionary_path),
+            ]
+        )
+        == 0
+    )
+    assert "fact-set/v1: 1 file(s) conform to schema" in capsys.readouterr().out
+
+
+def test_fact_set_refuses_window_value_without_fact_refs(tmp_path: Path) -> None:
+    mod, _, _, _valid_window_payload, _write, _report_for = _window_value_fact_set_helpers(tmp_path)
+
+    for label, locator in (
+        ("missing_key", {}),
+        ("empty_list", {"fact_refs": []}),
+        ("page_only", {"page": 0}),
+        ("duplicate_refs", {"fact_refs": ["var:ret-1", "var:ret-1"]}),
+        ("non_var_prefix", {"fact_refs": ["var:ret-1", "ret-2"]}),
+        ("bare_var_prefix", {"fact_refs": ["var:"]}),
+        ("non_string_ref", {"fact_refs": [123]}),
+    ):
+        payload = _valid_window_payload()
+        payload["facts"][0]["evidence"]["locator"] = locator
+        path = _write(f"window_bad_refs_{label}.json", payload)
+        report = _report_for(path)
+        assert not report.conformant, label
+        assert any("fact_refs" in v.message for v in report.violations), (
+            label,
+            [v.message for v in report.violations],
+        )
+        assert mod.main(["--fact-set", str(path)]) == 1, label
+
+    missing_locator = _valid_window_payload()
+    del missing_locator["facts"][0]["evidence"]["locator"]
+    missing_locator_path = _write("window_missing_locator.json", missing_locator)
+    missing_locator_report = _report_for(missing_locator_path)
+    assert not missing_locator_report.conformant
+    assert any("fact_refs" in v.message for v in missing_locator_report.violations)
+
+
+def test_fact_set_refuses_window_value_with_period_end(tmp_path: Path) -> None:
+    mod, _, _, _valid_window_payload, _write, _report_for = _window_value_fact_set_helpers(tmp_path)
+    payload = _valid_window_payload()
+    payload["facts"][0]["period_end"] = "2026-04-30"
+    path = _write("window_with_period_end.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert any("period_end" in v.message for v in report.violations)
+    assert mod.main(["--fact-set", str(path)]) == 1
+
+
+def test_fact_set_validates_other_window_value_rules(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+
+    # All three admitted window_value terms validate with their canonical units,
+    # including quarterly frequency and equal window_start == window_end.
+    all_three = _valid_window_payload(
+        _make_window_fact(
+            variable_id="var:ann-ret",
+            ontology_key="perf.annual_return",
+            unit="ratio_per_year",
+            value=-0.025,
+            window_start="2026-03-31",
+            window_end="2026-03-31",
+            frequency="Q",
+        ),
+        _make_window_fact(
+            variable_id="var:ann-vol",
+            ontology_key="perf.annual_volatility",
+            unit="ratio_per_year",
+            value=0.145,
+        ),
+        _make_window_fact(
+            variable_id="var:max-dd",
+            ontology_key="perf.max_drawdown",
+            unit="ratio",
+            value=0.061,
+        ),
+    )
+    all_three_report = _report_for(_write("window_all_three.json", all_three))
+    assert all_three_report.conformant, [v.message for v in all_three_report.violations]
+
+    cases = [
+        ("with_as_of", lambda p: p["facts"][0].__setitem__("as_of", "2026-04-30"), "as_of"),
+        (
+            "start_after_end",
+            lambda p: p["facts"][0].__setitem__("window_start", "2026-05-01"),
+            "window_start",
+        ),
+        (
+            "invalid_start_date",
+            lambda p: p["facts"][0].__setitem__("window_start", "2025-02-30"),
+            "window_start",
+        ),
+        (
+            "invalid_end_date",
+            lambda p: p["facts"][0].__setitem__("window_end", "2026-02-29"),
+            "window_end",
+        ),
+        ("missing_start", lambda p: p["facts"][0].pop("window_start"), "window_start"),
+        ("missing_end", lambda p: p["facts"][0].pop("window_end"), "window_end"),
+        ("bad_frequency", lambda p: p["facts"][0].__setitem__("frequency", "D"), "frequency"),
+        (
+            "non_computed_method",
+            lambda p: p["facts"][0]["evidence"].__setitem__("method", "parser"),
+            "computed",
+        ),
+    ]
+    for label, mutator, expected_token in cases:
+        payload = _valid_window_payload()
+        mutator(payload)
+        report = _report_for(_write(f"window_{label}.json", payload))
+        assert not report.conformant, label
+        assert any(expected_token in v.message for v in report.violations), (
+            label,
+            [v.message for v in report.violations],
+        )
+
+
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in --schema-dir."""
     mod = _import_validator()
