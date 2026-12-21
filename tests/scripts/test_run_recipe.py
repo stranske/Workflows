@@ -449,23 +449,25 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
         for arg in step["args"]:
             assert not arg.endswith(".sh"), f"shell script argument forbidden: {arg}"
 
-    assert {
-        "step": "inv-man-intake",
-        "file": "facts.json",
-        "contains": '"value": 0.1049',
-    } in recipe["expect"]
-    assert {
-        "step": "trend",
-        "file": "metrics.json",
-        "contains": "fund:tsp_c_fund",
-    } in recipe["expect"]
-    assert {
-        "step": "trend",
-        "stdout_contains": (
-            "fund:tsp_c_fund periods=12 frequency=M "
-            "annual_return=0.3102503394 volatility=0.1341427293"
-        ),
-    } in recipe["expect"]
+    assert recipe["expect"] == [
+        {
+            "step": "inv-man-intake",
+            "file": "facts.json",
+            "contains": '"value": 0.1049',
+        },
+        {
+            "step": "trend",
+            "file": "metrics.json",
+            "contains": "fund:tsp_c_fund",
+        },
+        {
+            "step": "trend",
+            "stdout_contains": (
+                "fund:tsp_c_fund periods=12 frequency=M "
+                "annual_return=0.3102503394 volatility=0.1341427293"
+            ),
+        },
+    ]
 
     proc = _invoke_cli("--check", str(RETURNS_PATH_RECIPE))
     assert proc.returncode == 0, proc.stderr
