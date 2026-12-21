@@ -72,7 +72,8 @@ def _capture_body(repo, steps, tmp_path):
     publish = steps["Create pull request"]
     assert render["if"] == publish["if"]
     action, _, ref = publish["uses"].partition("@")
-    assert action == "peter-evans/create-pull-request"
+    expected_action = "peter-evans/create-pull-request"
+    assert action == expected_action, f"Publisher must use {expected_action}, got {action!r}"
     assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{action} must use a full commit SHA, got {ref!r}"
     assert "body" not in publish["with"]
     # Repeated captures must each produce a body, including after a pin rotation.
@@ -153,6 +154,15 @@ def test_cosmetic_repair_body_with_publisher_ref(tmp_path, ref, valid_pin):
     else:
         with pytest.raises(AssertionError, match="must use a full commit SHA"):
             _capture_body(repo, steps, tmp_path)
+
+
+def test_cosmetic_repair_body_rejects_wrong_publisher(tmp_path):
+    repo, _ = _fixture(tmp_path, "initial.py", "x = 1\n")
+    steps = _steps("cosmetic-repair")
+    steps["Create pull request"]["uses"] = f"actions/checkout@{ROTATED_PUBLISHER_SHA}"
+
+    with pytest.raises(AssertionError, match="Publisher must use peter-evans/create-pull-request"):
+        _capture_body(repo, steps, tmp_path)
 
 
 @pytest.mark.parametrize(
