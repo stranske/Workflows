@@ -945,21 +945,16 @@ async function resolveFailureIssuesForRecoveredPR({ github: rawGithub, context, 
   const nowIso = new Date().toISOString();
   for (const item of items) {
     const issue_number = item.number;
-    const issue = await github.rest.issues.get({ owner, repo, issue_number });
-    let body = issue.data.body || '';
-    const remainingTags = (body.match(/<!-- tracked-pr: \d+ -->/g) || []).filter(value => value !== tag);
-    if (remainingTags.length) {
-      await github.rest.issues.update({ owner, repo, issue_number, body: body.replaceAll(tag, '') });
-      core.info(`PR #${pr} recovered; issue #${issue_number} still tracks other PRs.`);
-      continue;
-    }
-    if (!await canAutoCloseFailureIssue(github, { owner, repo, issue_number }, core)) {
-      // Record recovery of this tracked PR independently of repair delivery.
-      // A later healthy Gate can drain the alert even if the tracked PR stays open.
-      const recovered = body.replaceAll(tag, '');
-      if (recovered !== body) {
-        await github.rest.issues.update({ owner, repo, issue_number, body: recovered });
-      }
+    const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+    const currentBody = issue.body || '';
+    // Search can still report an issue after recovery removes its tag.
+    if (issue.state !== 'open' || !currentBody.includes(tag)) continue;
+
+    let body = currentBody.replaceAll(tag, '');
+    const tracksOtherPRs = /<!-- tracked-pr: \d+ -->/.test(body);
+    if (tracksOtherPRs || !await canAutoCloseFailureIssue(github, { owner, repo, issue_number }, core)) {
+      await github.rest.issues.update({ owner, repo, issue_number, body });
+      if (tracksOtherPRs) core.info(`PR #${pr} recovered; issue #${issue_number} still tracks other PRs.`);
       continue;
     }
     body = body

@@ -404,7 +404,10 @@ test('resolveFailureIssuesForRecoveredPR closes matching issues', async () => {
         issuesAndPullRequests: async () => ({ data: { items: [{ number: 7 }] } }),
       },
       issues: {
-        get: async () => ({ data: { body: 'Occurrences: 1\nLast seen: 2024-01-01T00:00:00Z', html_url: 'issue-url', number: 7 } }),
+        get: async () => ({ data: {
+          state: 'open', body: 'Occurrences: 1\nLast seen: 2024-01-01T00:00:00Z\n<!-- tracked-pr: 5 -->',
+          html_url: 'issue-url', number: 7,
+        } }),
         createComment: async () => { commented += 1; },
         update: async () => { updated += 1; },
       },
@@ -678,6 +681,7 @@ test('authored Gate tracker replays upstream failure, recurrence, duplicate and 
     h.state.jobs[1].conclusion = 'success';
     await h.replay();
     assert.equal(h.issues[0].state, 'closed');
+    assert.doesNotMatch(h.issues[0].body, /<!-- tracked-pr: 5 -->/);
     const recovered = readTrackerSnapshot();
     assert.equal(recovered.monitored_run.id, 103);
     assert.deepEqual(recovered.issues, []);
@@ -696,11 +700,10 @@ test('authored Gate tracker replays upstream failure, recurrence, duplicate and 
 });
 
 for (const linkReadFailed of [false, true]) {
-  test(`authored Gate tracker preserves unfinished repair scope (link unavailable: ${linkReadFailed})`, async () => {
+  test(`authored Gate tracker replays unfinished repair scope (link unavailable: ${linkReadFailed})`, async () => {
     await inTrackerReplay(async h => {
       await h.replay();
       const [issue] = h.issues;
-      issue.body = issue.body.replace(/^Last seen: .+$/m, 'Last seen: 2024-01-01T00:00:00Z');
       h.state.closingPRs = [{ state: 'OPEN', repository: { nameWithOwner: 'octo/demo' } }];
       h.state.linkReadFailed = linkReadFailed;
       h.run.id = 103;
@@ -711,6 +714,8 @@ for (const linkReadFailed of [false, true]) {
       assert.equal(readTrackerSnapshot().issues.length, 1);
       assert.equal(h.comments.length, 0);
       assert.doesNotMatch(issue.body, /<!-- tracked-pr: 5 -->/);
+
+      issue.body = issue.body.replace(/^Last seen: .+$/m, 'Last seen: 2024-01-01T00:00:00Z');
       h.run.id = 104;
       await h.replay();
       assert.equal(issue.state, 'open', 'inactivity cannot close an unfinished repair issue');
@@ -719,9 +724,33 @@ for (const linkReadFailed of [false, true]) {
       h.run.id = 105;
       await h.replay();
       assert.equal(issue.state, 'closed', 'inactivity can drain after the closing link clears');
+      assert.deepEqual(readTrackerSnapshot().issues, []);
+      assert.equal(h.comments.length, 1);
+      assert.match(h.comments[0].body, /^Auto-heal:/);
     });
   });
 }
+
+test('authored Gate tracker replays recovery when search still returns a retired PR tag', async () => {
+  await inTrackerReplay(async h => {
+    await h.replay();
+    const [issue] = h.issues;
+    h.state.linkReadFailed = true;
+    h.run.id = 103;
+    h.run.conclusion = 'success';
+    h.state.jobs[1].conclusion = 'success';
+    await h.replay();
+    assert.equal(issue.state, 'open');
+    assert.doesNotMatch(issue.body, /<!-- tracked-pr: 5 -->/);
+
+    h.state.searchItems = [{ number: issue.number }];
+    h.state.linkReadFailed = false;
+    h.run.id = 104;
+    await h.replay();
+    assert.equal(issue.state, 'open', 'a stale search hit cannot bypass the inactivity window');
+    assert.equal(h.comments.length, 0);
+  });
+});
 
 for (const [name, mutate] of [
   ['fork identity', h => { h.run.head_repository.id = 11; }],
