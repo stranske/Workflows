@@ -116,16 +116,34 @@ def test_standalone_pr_body_bounds_large_detail(tmp_path, template):
     _commit(repo, "many paths")
     for path in repo.glob("fixture-*.py"):
         path.write_text("x = 2\n")
-    steps = _steps(template)
-    body = _capture_body(repo, steps, tmp_path)
+    body = _capture_body(repo, _steps(template), tmp_path)
     assert "fixture-000.py" in body
     assert "fixture-109.py" not in body
     assert body.count("Details truncated. See the pull request diff.") == 1
     assert len(body.encode()) < 12500
 
-    # A dependency update can rotate the publisher pin without changing the body.
-    steps["Create pull request"]["uses"] = f"peter-evans/create-pull-request@{'f' * 40}"
-    assert _capture_body(repo, steps, tmp_path) == body
+
+@pytest.mark.parametrize(
+    ("ref", "valid_pin"),
+    [
+        pytest.param("a1" * 20, True, id="rotated-sha"),
+        pytest.param("v8.1.3", False, id="tag"),
+        pytest.param("a1" * 4, False, id="short-sha"),
+    ],
+)
+def test_cosmetic_repair_body_with_publisher_ref(tmp_path, ref, valid_pin):
+    repo, artifact = _fixture(tmp_path, "changed.py", "x=1\n")
+    artifact.write_text("x = 1\n", encoding="utf-8")
+    steps = _steps("cosmetic-repair")
+    publish = steps["Create pull request"]
+    action, _, _ = publish["uses"].partition("@")
+    publish["uses"] = f"{action}@{ref}"
+
+    if valid_pin:
+        assert "    changed.py" in _capture_body(repo, steps, tmp_path)
+    else:
+        with pytest.raises(AssertionError, match="must use a full commit SHA"):
+            _capture_body(repo, steps, tmp_path)
 
 
 @pytest.mark.parametrize(
