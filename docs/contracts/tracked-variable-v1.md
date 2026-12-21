@@ -145,6 +145,16 @@ Example `perf.annual_return` fact:
     "locator": {
       "fact_refs": [
         "var:ret-2025-05",
+        "var:ret-2025-06",
+        "var:ret-2025-07",
+        "var:ret-2025-08",
+        "var:ret-2025-09",
+        "var:ret-2025-10",
+        "var:ret-2025-11",
+        "var:ret-2025-12",
+        "var:ret-2026-01",
+        "var:ret-2026-02",
+        "var:ret-2026-03",
         "var:ret-2026-04"
       ]
     }
