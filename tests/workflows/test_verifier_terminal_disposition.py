@@ -34,8 +34,13 @@ def _extract_codex_cli_pin() -> tuple[int, int, int]:
     package_root = ROOT / ".github/actions/verifier-codex-cli"
     package = json.loads((package_root / "package.json").read_text(encoding="utf-8"))
     lockfile = json.loads((package_root / "package-lock.json").read_text(encoding="utf-8"))
+    locked_packages = lockfile["packages"]
     declared = package["dependencies"]["@openai/codex"]
-    locked = lockfile["packages"]["node_modules/@openai/codex"]["version"]
+    root_pin = locked_packages[""]["dependencies"]["@openai/codex"]
+    assert (
+        root_pin == declared
+    ), "The lockfile root dependency must match the Codex CLI version in package.json"
+    locked = locked_packages["node_modules/@openai/codex"]["version"]
     assert (
         declared == locked
     ), "package.json and package-lock.json must agree on the Codex CLI version"
