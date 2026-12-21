@@ -1,4 +1,4 @@
-"""Tests for scripts/run_recipe.py and recipes/fee-path.json."""
+"""Tests for scripts/run_recipe.py and shipped recipes."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from scripts import run_recipe
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNNER = REPO_ROOT / "scripts" / "run_recipe.py"
 FEE_PATH_RECIPE = REPO_ROOT / "recipes" / "fee-path.json"
+RETURNS_PATH_RECIPE = REPO_ROOT / "recipes" / "returns-path.json"
 
 
 def _write_json(path: Path, payload: Any) -> Path:
@@ -405,6 +406,29 @@ def test_fee_path_recipe_is_valid_and_ordered() -> None:
     assert (
         "7b1a46c2df6ab3663296d3d5a8603f24418d80a037697328db5e927040b54cc3.pdf#page=4"
         in contains_values
+    )
+
+
+def test_returns_path_recipe_is_valid_and_ordered() -> None:
+    recipe = run_recipe.load_recipe(RETURNS_PATH_RECIPE)
+
+    assert recipe["schema_version"] == "recipe/v1"
+    assert recipe["id"] == "returns-path"
+    assert recipe["stage"] == "real_documents"
+
+    assert [(s["repo"], s["module"]) for s in recipe["steps"]] == [
+        ("stranske/Inv-Man-Intake", "inv_man_intake.cli.ingest"),
+        ("stranske/Trend_Model_Project", "trend_analysis.io.fact_set_metrics"),
+    ]
+    assert len(recipe["steps"][0]["inputs"]) == 13
+
+    for step in recipe["steps"]:
+        for arg in step["args"]:
+            assert not arg.endswith(".sh"), f"shell script argument forbidden: {arg}"
+
+    assert any(
+        "annual_return=0.3102503394" in entry.get("stdout_contains", "")
+        for entry in recipe["expect"]
     )
 
 

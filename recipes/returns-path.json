@@ -1,0 +1,66 @@
+{
+  "schema_version": "recipe/v1",
+  "id": "returns-path",
+  "title": "TSP C Fund: 12 monthly returns read from public FRTIB reviews, annual return and volatility in Trend",
+  "stage": "real_documents",
+  "steps": [
+    {
+      "id": "inv-man-intake",
+      "repo": "stranske/Inv-Man-Intake",
+      "ref": "main",
+      "extras": [
+        "extraction-doc-lineage"
+      ],
+      "module": "inv_man_intake.cli.ingest",
+      "args": [
+        "tests/fixtures/real_documents/frtib_c_fund/bundle.json",
+        "--out",
+        "{out}"
+      ],
+      "inputs": [
+        "tests/fixtures/real_documents/frtib_c_fund/bundle.json",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2025-05.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2025-06.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2025-07.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2025-08.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2025-09.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2025-10.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2025-11.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2025-12.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2026-01.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2026-02.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2026-03.pdf",
+        "tests/fixtures/real_documents/frtib_c_fund/frtib-ipr-2026-04.pdf"
+      ]
+    },
+    {
+      "id": "trend",
+      "repo": "stranske/Trend_Model_Project",
+      "ref": "main",
+      "extras": [],
+      "module": "trend_analysis.io.fact_set_metrics",
+      "args": [
+        "{step:inv-man-intake}/facts.json",
+        "--out",
+        "{out}"
+      ],
+      "inputs": []
+    }
+  ],
+  "expect": [
+    {
+      "step": "inv-man-intake",
+      "file": "facts.json",
+      "contains": "\"value\": 0.1049"
+    },
+    {
+      "step": "trend",
+      "file": "metrics.json",
+      "contains": "fund:tsp_c_fund"
+    },
+    {
+      "step": "trend",
+      "stdout_contains": "fund:tsp_c_fund periods=12 frequency=M annual_return=0.3102503394 volatility=0.1341427293"
+    }
+  ]
+}
