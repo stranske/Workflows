@@ -436,6 +436,16 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
             assert not arg.endswith(".sh"), f"shell script argument forbidden: {arg}"
 
     assert {
+        "step": "inv-man-intake",
+        "file": "facts.json",
+        "contains": '"value": 0.1049',
+    } in recipe["expect"]
+    assert {
+        "step": "trend",
+        "file": "metrics.json",
+        "contains": "fund:tsp_c_fund",
+    } in recipe["expect"]
+    assert {
         "step": "trend",
         "stdout_contains": (
             "fund:tsp_c_fund periods=12 frequency=M "
