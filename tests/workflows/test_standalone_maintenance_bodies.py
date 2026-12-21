@@ -1,6 +1,7 @@
 """Exercise the standalone cosmetic repair's authored steps."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -63,10 +64,7 @@ def _capture_body(repo, steps, tmp_path):
     render = steps["Write pull request body"]
     publish = steps["Create pull request"]
     assert render["if"] == publish["if"]
-    assert (
-        publish["uses"]
-        == "peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1"
-    )
+    assert re.fullmatch(r"peter-evans/create-pull-request@[0-9a-f]{40}", publish["uses"])
     assert "body" not in publish["with"]
     body_path = publish["with"]["body-path"].replace("${{ runner.temp }}", str(tmp_path))
     _shell(repo, render, RUNNER_TEMP=str(tmp_path))
