@@ -473,6 +473,38 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
     assert proc.returncode == 0, proc.stderr
 
 
+@pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.parametrize("break_expectation", [False, True], ids=["unchanged", "wrong-return"])
+def test_returns_path_recipe_real_run(tmp_path: Path, break_expectation: bool) -> None:
+    recipe_path = RETURNS_PATH_RECIPE
+    if break_expectation:
+        recipe = run_recipe.load_recipe(recipe_path)
+        stdout_expectation = next(entry for entry in recipe["expect"] if "stdout_contains" in entry)
+        stdout_expectation["stdout_contains"] = stdout_expectation["stdout_contains"].replace(
+            "annual_return=0.3102503394", "annual_return=0.3102503395"
+        )
+        recipe_path = _write_json(tmp_path / recipe_path.name, recipe)
+
+    out_dir = tmp_path / "run-out"
+    out_dir.mkdir()
+    proc = _invoke_cli(str(recipe_path), "--out", str(out_dir))
+    record_path = out_dir / "recipe-run.json"
+    assert record_path.is_file(), proc.stderr
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    failure = record["first_failure"]
+
+    if break_expectation:
+        assert proc.returncode == 1, failure
+        assert record["status"] == "failed", record
+        assert failure is not None
+        assert (failure["step"], failure["at"]) == ("trend", "expect"), failure
+        assert "annual_return=0.3102503395" in failure["detail"], failure
+    else:
+        assert proc.returncode == 0, failure
+        assert record["status"] == "passed", record
+
+
 def test_non_empty_out_dir_exits_two_without_running(tmp_path: Path) -> None:
     sentinel = tmp_path / "ran.txt"
     repo_a = _make_step_repo(
