@@ -393,7 +393,7 @@ jobs:
       - name: Mint GitHub App Token
         if: steps.eligibility.outputs.should-run == 'true'
         id: app_token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
@@ -464,7 +464,7 @@ jobs:
           github.event_name == 'pull_request_target' &&
           steps.eligibility.outputs.should-run == 'true' &&
           steps.api_client_base.outputs.available != 'true'
-        uses: "stranske/Workflows/.github/actions/setup-api-client@54ffc150b8adef55aa64e55f65705857a3dba70b" # v1.54.2
+        uses: "stranske/Workflows/.github/actions/setup-api-client@7dc37af2ef1146686fc3ab0a3b165091898f911b" # v1.55.3
         with:
           # named inputs, not the whole secrets context (see #3185)
           github_token: ${{ github.token }}
@@ -561,7 +561,7 @@ jobs:
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request' &&
           steps.api_client_head.outputs.available != 'true'
-        uses: "stranske/Workflows/.github/actions/setup-api-client@54ffc150b8adef55aa64e55f65705857a3dba70b" # v1.54.2
+        uses: "stranske/Workflows/.github/actions/setup-api-client@7dc37af2ef1146686fc3ab0a3b165091898f911b" # v1.55.3
         with:
           # named inputs, not the whole secrets context (see #3185)
           github_token: ${{ github.token }}

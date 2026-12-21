@@ -400,7 +400,7 @@ jobs:
       - name: Mint Workflows App read token
         id: read_app_token
         if: ${{ always() && steps.read_app_repos.outputs.names != '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID }}
@@ -422,7 +422,7 @@ jobs:
       - name: Mint Workflows App read token without issues
         id: read_app_token_no_issues
         if: ${{ always() && steps.read_app_repos.outputs.names != '' && steps.read_app_token.outputs.token == '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         continue-on-error: true
         with:
           client-id: ${{ secrets.WORKFLOWS_APP_ID }}
