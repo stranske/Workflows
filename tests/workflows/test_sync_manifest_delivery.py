@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -607,7 +608,7 @@ def test_maint68_reuses_stable_delivery_pr_without_resetting_an_unchanged_head()
         )
         > commit_push_guard
     )
-    assert "actions/create-github-app-token@" in source
+    assert re.search(r"actions/create-github-app-token@[0-9a-f]{40}", source)
     assert "permission-contents: write" in source
     assert "permission-pull-requests: read" in source
     assert "permission-workflows: write" in source

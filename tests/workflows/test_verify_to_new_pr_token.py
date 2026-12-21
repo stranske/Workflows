@@ -1,6 +1,7 @@
 """Guard token routing for verifier follow-up issues."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -19,8 +20,7 @@ def test_app_token_is_scoped_and_template_matches_source():
     steps = {step.get("id"): step for step in job["steps"]}
 
     mint = steps["app_token"]
-    assert mint["uses"].startswith("actions/create-github-app-token@")
-    assert len(mint["uses"].split("@", 1)[1]) == 40
+    assert re.fullmatch(r"actions/create-github-app-token@[0-9a-f]{40}", mint["uses"])
     assert mint["continue-on-error"] is True
     assert mint["with"]["owner"] == "${{ github.repository_owner }}"
     assert mint["with"]["repositories"].splitlines() == [
