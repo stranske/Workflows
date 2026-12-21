@@ -467,6 +467,9 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
         ),
     } in recipe["expect"]
 
+    proc = _invoke_cli("--check", str(RETURNS_PATH_RECIPE))
+    assert proc.returncode == 0, proc.stderr
+
 
 def test_non_empty_out_dir_exits_two_without_running(tmp_path: Path) -> None:
     sentinel = tmp_path / "ran.txt"
