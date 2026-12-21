@@ -293,11 +293,18 @@ def test_base_metadata_is_shell_data(workflow_path: str, tmp_path: Path) -> None
             )
             # Replace network/checker commands with argument recorders, retaining
             # the actual workflow shell code and quoting under test.
+            # The deliberate-break checker consumes piped PR-body input. The
+            # recorder must do the same so pipefail cannot report a fake SIGPIPE.
+            command_recorders = (
+                'git() { printf "%s\\n" "$@"; };\n'
+                'python() { if [[ "${1:-}" == scripts/check_deliberate_break.py && '
+                '"${*: -1}" == /dev/stdin ]]; then cat >/dev/null; fi; printf "%s\\n" "$@"; };\n'
+            )
             result = subprocess.run(
                 [
                     "bash",
                     "-c",
-                    'git() { printf "%s\\n" "$@"; }; python() { printf "%s\\n" "$@"; };\n' + script,
+                    command_recorders + script,
                 ],
                 env={**os.environ, "GATE_BASE_REF": hostile, "GATE_BASE_REPO": hostile},
                 capture_output=True,
