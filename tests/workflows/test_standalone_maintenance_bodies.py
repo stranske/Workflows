@@ -116,11 +116,16 @@ def test_standalone_pr_body_bounds_large_detail(tmp_path, template):
     _commit(repo, "many paths")
     for path in repo.glob("fixture-*.py"):
         path.write_text("x = 2\n")
-    body = _capture_body(repo, _steps(template), tmp_path)
+    steps = _steps(template)
+    body = _capture_body(repo, steps, tmp_path)
     assert "fixture-000.py" in body
     assert "fixture-109.py" not in body
     assert body.count("Details truncated. See the pull request diff.") == 1
     assert len(body.encode()) < 12500
+
+    # A dependency update can rotate the publisher pin without changing the body.
+    steps["Create pull request"]["uses"] = f"peter-evans/create-pull-request@{'f' * 40}"
+    assert _capture_body(repo, steps, tmp_path) == body
 
 
 @pytest.mark.parametrize(
