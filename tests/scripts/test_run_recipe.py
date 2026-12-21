@@ -410,7 +410,9 @@ def test_fee_path_recipe_is_valid_and_ordered() -> None:
     )
 
 
-def test_returns_path_recipe_is_valid_and_ordered(tmp_path: Path) -> None:
+def test_returns_path_recipe_is_valid_and_ordered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     recipe = run_recipe.load_recipe(RETURNS_PATH_RECIPE)
 
     assert recipe["schema_version"] == "recipe/v1"
@@ -470,8 +472,12 @@ def test_returns_path_recipe_is_valid_and_ordered(tmp_path: Path) -> None:
         },
     ]
 
-    proc = _invoke_cli("--check", str(RETURNS_PATH_RECIPE))
-    assert proc.returncode == 0, proc.stderr
+    def reject_subprocess(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("--check must validate the returns recipe without launching a subprocess")
+
+    with monkeypatch.context() as offline_check:
+        offline_check.setattr(subprocess, "Popen", reject_subprocess)
+        assert run_recipe.main(["--check", str(RETURNS_PATH_RECIPE)]) == 0
 
     recipe["steps"].reverse()
     reversed_recipe_path = _write_json(tmp_path / RETURNS_PATH_RECIPE.name, recipe)
