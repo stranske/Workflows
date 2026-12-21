@@ -889,6 +889,41 @@ async function updateFailureTracker({ github: rawGithub, context, core, jobs: su
 
 }
 
+// Gate recovery can clear an alert. Closing a source issue while its repair PR
+// is open removes the PR from closer discovery, before the repair reaches main.
+async function canAutoCloseFailureIssue(github, { owner, repo, issue_number }, core) {
+  try {
+    const result = await github.graphql(
+      `query($owner: String!, $repo: String!, $number: Int!) {
+        repository(owner: $owner, name: $repo) {
+          issue(number: $number) {
+            closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
+              nodes { state repository { nameWithOwner } }
+              pageInfo { hasNextPage }
+            }
+          }
+        }
+      }`,
+      { owner, repo, number: issue_number },
+    );
+    const links = result.repository.issue.closedByPullRequestsReferences;
+    if (!Array.isArray(links.nodes) || links.pageInfo?.hasNextPage !== false
+      || links.nodes.some(pr => !pr?.repository?.nameWithOwner
+        || !['OPEN', 'CLOSED', 'MERGED'].includes(pr.state))) {
+      throw new Error('incomplete closing PR inventory');
+    }
+    if (links.nodes.some(pr => pr.state === 'OPEN'
+      && pr.repository.nameWithOwner.toLowerCase() !== 'stranske/collab-admin')) {
+      core.info(`Keeping issue #${issue_number} open for its linked repair PR.`);
+      return false;
+    }
+    return true;
+  } catch {
+    core.warning(`Keeping issue #${issue_number} open because closing PRs could not be verified.`);
+    return false;
+  }
+}
+
 async function resolveFailureIssuesForRecoveredPR({ github: rawGithub, context, core }) {
   // Wrap github client with rate-limit-aware retry
   let github;
@@ -918,12 +953,16 @@ async function resolveFailureIssuesForRecoveredPR({ github: rawGithub, context, 
   const nowIso = new Date().toISOString();
   for (const item of items) {
     const issue_number = item.number;
-    const issue = await github.rest.issues.get({ owner, repo, issue_number });
-    let body = issue.data.body || '';
-    const remainingTags = (body.match(/<!-- tracked-pr: \d+ -->/g) || []).filter(value => value !== tag);
-    if (remainingTags.length) {
-      await github.rest.issues.update({ owner, repo, issue_number, body: body.replaceAll(tag, '') });
-      core.info(`PR #${pr} recovered; issue #${issue_number} still tracks other PRs.`);
+    const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+    const currentBody = issue.body || '';
+    // Search can still report an issue after recovery removes its tag.
+    if (issue.state !== 'open' || !currentBody.includes(tag)) continue;
+
+    let body = currentBody.replaceAll(tag, '');
+    const tracksOtherPRs = /<!-- tracked-pr: \d+ -->/.test(body);
+    if (tracksOtherPRs || !await canAutoCloseFailureIssue(github, { owner, repo, issue_number }, core)) {
+      await github.rest.issues.update({ owner, repo, issue_number, body });
+      if (tracksOtherPRs) core.info(`PR #${pr} recovered; issue #${issue_number} still tracks other PRs.`);
       continue;
     }
     body = body
@@ -997,6 +1036,7 @@ async function autoHealFailureIssues({ github: rawGithub, context, core }) {
     if (Number.isNaN(lastSeenTs)) continue;
     const hours = (now - lastSeenTs) / 3_600_000;
     if (hours >= INACTIVITY_HOURS) {
+      if (!await canAutoCloseFailureIssue(github, { owner, repo, issue_number }, core)) continue;
       const comment = `Auto-heal: no reoccurrence for ${hours.toFixed(1)}h (>= ${INACTIVITY_HOURS}h). Closing.`;
       await github.rest.issues.createComment({ owner, repo, issue_number, body: comment });
       await github.rest.issues.update({ owner, repo, issue_number, state: 'closed' });
