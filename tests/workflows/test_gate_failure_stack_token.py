@@ -132,3 +132,43 @@ updateFailureTracker({ github, context, core, jobs: [
         ["node", "-e", script], cwd=ROOT, capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_stack_token_skips_runner_script_echo() -> None:
+    # Lines from Gate run 48536964291, job python ci / lint-ruff.
+    script = r"""
+const assert = require('node:assert/strict');
+const { updateFailureTracker } = require('./.github/scripts/maint-post-ci');
+
+const logs = [
+  '2026-12-10T11:36:45.4839034Z \u001b[36;1m    echo "Error: ${tool} must be pinned in ${autofix_env}; refusing to install unpinned tooling." >&2\u001b[0m',
+  '2026-12-10T11:36:46.1272334Z ##[error]scripts/sync_core_trip_planner_backplane_finding.py:35:5: SIM103 Return the condition directly',
+  '2026-12-10T11:36:46.1286143Z ##[error]Process completed with exit code 1.',
+].join('\n');
+let issueBody;
+const github = { rest: {
+  actions: { downloadJobLogsForWorkflowRun: async () => ({ data: Buffer.from(logs) }) },
+  issues: {
+    listForRepo: async () => ({ data: [] }),
+    create: async ({ body }) => { issueBody = body; return { data: { number: 5876 } }; },
+  },
+} };
+const context = {
+  repo: { owner: 'stranske', repo: 'Workflows' },
+  payload: { workflow_run: { id: 48536964291, name: 'Gate' } },
+};
+const core = { info() {}, warning() {} };
+process.env.DISABLE_FAILURE_ISSUES = 'false';
+process.env.STACK_TOKENS_ENABLED = 'true';
+process.env.STACK_TOKEN_RAW = 'false';
+updateFailureTracker({ github, context, core, jobs: [
+  { id: 149119107989, name: 'python ci / lint-ruff', conclusion: 'failure' },
+] }).then(() => {
+  assert.match(issueBody, /Stack token: scripts\/sync_core_trip_planner_backplane_finding\.py:35:5: SIM103/);
+  assert.doesNotMatch(issueBody, /must be pinned/);
+}).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(
+        ["node", "-e", script], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

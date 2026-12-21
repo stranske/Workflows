@@ -105,8 +105,10 @@ separate results.
 The Workflows Gate and create-only consumer Gate template omit REST `_links`
 from resolved PR metadata. The deliberate-break step reads the body from that
 snapshot at runtime and passes it to the checker through standard input. The
-failure tracker skips runner `GATE_PR_JSON` environment lines when selecting a
-stack token.
+failure tracker skips runner `GATE_PR_JSON` environment lines and echoed step
+script lines when selecting a stack token. If no error or traceback line
+remains, it uses the first runner `##[error]` annotation other than the exit
+code.
 
 | Job ID | Display name | Purpose | Selection | Artifacts / outputs |
 | --- | --- | --- | --- | --- |

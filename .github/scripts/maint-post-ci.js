@@ -785,13 +785,19 @@ async function updateFailureTracker({ github: rawGithub, context, core, jobs: su
           ? zlib.gunzipSync(buffer).toString('utf8')
           : buffer.toString('utf8');
         const lines = text.split(/\r?\n/);
+        let runnerError = null;
         for (const line of lines) {
-          // The runner echoes PR metadata, which can itself quote an error or traceback.
-          if (line.replace(timestampPrefix, '').trimStart().startsWith('GATE_PR_JSON:')) continue;
+          const content = line.replace(timestampPrefix, '');
+          // The runner echoes step scripts and PR metadata, which can quote an error or traceback.
+          if (content.startsWith('\u001b[36;1m') || content.trimStart().startsWith('GATE_PR_JSON:')) continue;
           if (line.includes('Traceback') || line.includes('Error:')) {
             return normalizeToken(line, STACK_TOKEN_MAX_LEN);
           }
+          if (!runnerError && content.startsWith('##[error]') && !content.startsWith('##[error]Process completed')) {
+            runnerError = content.slice('##[error]'.length);
+          }
         }
+        if (runnerError) return normalizeToken(runnerError, STACK_TOKEN_MAX_LEN);
       } catch (error) {
         core.info(`Failed to extract stack token for job ${job.id}: ${error.message}`);
       }
