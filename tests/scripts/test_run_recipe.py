@@ -421,15 +421,19 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
         ("stranske/Trend_Model_Project", "trend_analysis.io.fact_set_metrics"),
     ]
     assert len(recipe["steps"][0]["inputs"]) == 13
+    assert recipe["steps"][1]["args"] == ["{step:inv-man-intake}/facts.json", "--out", "{out}"]
 
     for step in recipe["steps"]:
         for arg in step["args"]:
             assert not arg.endswith(".sh"), f"shell script argument forbidden: {arg}"
 
-    assert any(
-        "annual_return=0.3102503394" in entry.get("stdout_contains", "")
-        for entry in recipe["expect"]
-    )
+    assert {
+        "step": "trend",
+        "stdout_contains": (
+            "fund:tsp_c_fund periods=12 frequency=M "
+            "annual_return=0.3102503394 volatility=0.1341427293"
+        ),
+    } in recipe["expect"]
 
 
 def test_non_empty_out_dir_exits_two_without_running(tmp_path: Path) -> None:
