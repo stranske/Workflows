@@ -409,7 +409,7 @@ def test_fee_path_recipe_is_valid_and_ordered() -> None:
     )
 
 
-def test_returns_path_recipe_is_valid_and_ordered() -> None:
+def test_returns_path_recipe_is_valid_and_ordered(tmp_path: Path) -> None:
     recipe = run_recipe.load_recipe(RETURNS_PATH_RECIPE)
 
     assert recipe["schema_version"] == "recipe/v1"
@@ -471,6 +471,12 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
 
     proc = _invoke_cli("--check", str(RETURNS_PATH_RECIPE))
     assert proc.returncode == 0, proc.stderr
+
+    recipe["steps"].reverse()
+    reversed_recipe_path = _write_json(tmp_path / RETURNS_PATH_RECIPE.name, recipe)
+    proc = _invoke_cli("--check", str(reversed_recipe_path))
+    assert proc.returncode == 2, proc.stderr
+    assert "placeholder '{step:inv-man-intake}' must reference an earlier step" in proc.stderr
 
 
 @pytest.mark.integration
