@@ -415,6 +415,10 @@ def test_returns_path_recipe_is_valid_and_ordered() -> None:
     assert recipe["schema_version"] == "recipe/v1"
     assert recipe["id"] == "returns-path"
     assert recipe["stage"] == "real_documents"
+    assert recipe["title"] == (
+        "TSP C Fund: 12 monthly returns read from public FRTIB reviews, "
+        "annual return and volatility in Trend"
+    )
 
     assert [(s["repo"], s["module"]) for s in recipe["steps"]] == [
         ("stranske/Inv-Man-Intake", "inv_man_intake.cli.ingest"),
