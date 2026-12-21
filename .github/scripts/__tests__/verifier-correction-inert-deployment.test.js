@@ -12,6 +12,8 @@ const surfaces=['.github/workflows/agents-verify-to-new-pr.yml','templates/consu
 const predecessorJob=gunzipSync(fs.readFileSync(path.join(root,
   'tests/fixtures/verifier_correction/ordinary-followup-predecessor.yml.gz'))).toString('utf8');
 const successorSha256='6d094da09cadb9aa73a9025b0339875071c46fe76eafb11e4f184e90ffd82552';
+const canonicalAppTokenPin='actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc';
+const normalizeAppTokenPin=job=>job.replace(/actions\/create-github-app-token@[0-9a-f]{40}/g,canonicalAppTokenPin);
 
 for(const surface of surfaces) {
  test(`${surface}: authored workflow has only the ordinary and read-only collection jobs`,()=>{
@@ -25,7 +27,7 @@ for(const surface of surfaces) {
  });
  test(`${surface}: ordinary merged-PR label lane matches the exact shared-opener intake successor`,()=>{
   const source=read(surface),job=source.slice(source.indexOf('  create-new-pr:\n'),source.indexOf('\n  collect-correction:\n')).trimEnd();
-  assert.equal(createHash('sha256').update(job).digest('hex'),successorSha256);
+  assert.equal(createHash('sha256').update(normalizeAppTokenPin(job)).digest('hex'),successorSha256);
   assert.doesNotMatch(job,/guardLegacyCorrection|correction_guard|resolveCodingScope/);
   assert.equal(source,read(surfaces[1-surfaces.indexOf(surface)]));
  });

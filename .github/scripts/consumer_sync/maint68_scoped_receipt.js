@@ -12,6 +12,9 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // actions/create-github-app-token digest-only refresh (Renovate #5973 / v3.5.0 acaece7).
+  // Preview admission, source resolution, and artifact publication are unchanged.
+  '9d1717b82f01f09fd5167fc59eecdbf57ac90e2b6991825eaa045d4a2758bbba',
   // The signed Guard handoff still keeps native previews read-only.
   '56b974ad898c5e8109055cbe215177bdc190f6f5f2afcde9d820ece0122dcddf',
   '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
@@ -170,6 +173,9 @@ const SOURCE_WORKFLOWS = new Set([
   '9622c71290b80370968893954439172fab696122e332b89af3befe9e43f78de7',
   // The retired LMS pilot still emits a complete read-only source receipt.
   '499e64b3c845457745949b7f1d3f77048b4518cb84f9443030032019a10d6ab0',
+  // actions/create-github-app-token digest-only refresh (Renovate #5973 / v3.5.0 acaece7).
+  // Source resolution, checkout, validation, authorization, and plan publication are unchanged.
+  '9d1717b82f01f09fd5167fc59eecdbf57ac90e2b6991825eaa045d4a2758bbba',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
