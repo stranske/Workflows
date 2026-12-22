@@ -125,6 +125,7 @@ def test_exit_code_is_zero_for_every_graded_result_and_two_for_unreadable_input(
     [
         ("0", "D6"),
         ("1", "A1"),
+        ("1", "A17"),
         ("2", "none"),
         ("none", "L1"),
         ("unmeasured", "F7"),
@@ -687,6 +688,9 @@ def test_empty_expected_pages_list_fails_level_2(tmp_path: Path) -> None:
         {"ontology_key": "perf.annual_return", "computed_from": "inputs/../../outside.json"},
         {"ontology_key": "perf.annual_return", "computed_from": "."},
         {"ontology_key": "perf.annual_return", "computed_from": ""},
+        {"ontology_key": "perf.annual_return", "computed_from": None},
+        {"ontology_key": "perf.annual_return", "computed_from": 123},
+        {"ontology_key": "perf.annual_return", "computed_from": "inputs/returns\x00facts.json"},
         {"ontology_key": "perf.annual_return", "computed_from": "inputs/returns-facts.json/"},
         {"ontology_key": "perf.annual_return", "computed_from": "inputs\\returns-facts.json"},
         {"ontology_key": "perf.annual_return", "computed_from": "C:/inputs/returns-facts.json"},
@@ -702,6 +706,9 @@ def test_empty_expected_pages_list_fails_level_2(tmp_path: Path) -> None:
         "nested-parent-dir-computed-from",
         "dot-computed-from",
         "empty-computed-from",
+        "null-computed-from",
+        "int-computed-from",
+        "nul-byte-computed-from",
         "trailing-slash-computed-from",
         "backslash-computed-from",
         "windows-drive-computed-from",
@@ -734,19 +741,49 @@ def test_expected_pages_rejects_invalid_page_index_or_computed_from_entry(
 
 def test_computed_from_missing_or_non_fact_set_file_names_rule_a17(tmp_path: Path) -> None:
     run_dir, input_file, expected_pages = _build_computed_run_dir(tmp_path)
-    input_file.write_text(json.dumps({"schema_version": "other/v1", "facts": []}), encoding="utf-8")
-    result = _run(
+    for bad_bytes in (
+        json.dumps({"schema_version": "other/v1", "facts": []}).encode("utf-8"),
+        json.dumps({"schema_version": "fact-set/v1", "facts": "not-a-list"}).encode("utf-8"),
+        json.dumps(["not-an-object"]).encode("utf-8"),
+        b"{invalid-json",
+        b"\xff",
+    ):
+        input_file.write_bytes(bad_bytes)
+        result = _run(
+            str(run_dir),
+            "--second-run",
+            str(run_dir),
+            "--expected-pages",
+            str(expected_pages),
+            "--json",
+        )
+        assert result.returncode == 0, result.stderr
+        report = json.loads(result.stdout)
+        assert report["level"] == "1"
+        assert report["next"].startswith("A17")
+
+    dir_expected = tmp_path / "dir_expected.json"
+    dir_expected.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [{"ontology_key": "perf.annual_return", "computed_from": "inputs"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    dir_result = _run(
         str(run_dir),
         "--second-run",
         str(run_dir),
         "--expected-pages",
-        str(expected_pages),
+        str(dir_expected),
         "--json",
     )
-    assert result.returncode == 0, result.stderr
-    report = json.loads(result.stdout)
-    assert report["level"] == "1"
-    assert report["next"].startswith("A17")
+    assert dir_result.returncode == 0, dir_result.stderr
+    dir_report = json.loads(dir_result.stdout)
+    assert dir_report["level"] == "1"
+    assert dir_report["next"].startswith("A17")
 
     input_file.unlink()
     missing_result = _run(
