@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -123,6 +125,7 @@ def test_exit_code_is_zero_for_every_graded_result_and_two_for_unreadable_input(
     [
         ("0", "D6"),
         ("1", "A1"),
+        ("1", "A17"),
         ("2", "none"),
         ("none", "L1"),
         ("unmeasured", "F7"),
@@ -412,3 +415,707 @@ def test_status_file_records_first_failing_rule(
     else:
         assert diagnostic in report["next"]
     assert isc.parse_status(status_file.read_text()) == {"level": level, "next": token}
+
+
+def _build_computed_run_dir(
+    tmp_path: Path,
+    *,
+    fact_refs: list[str] | None = None,
+) -> tuple[Path, Path, Path]:
+    run_dir = tmp_path / "run"
+    shutil.copytree(FIX / "level2", run_dir)
+
+    source_sha = "c" * 64
+    returns_facts = {
+        "schema_version": "fact-set/v1",
+        "producer": "stranske/Interop-Fixture",
+        "dictionary_version": "1",
+        "facts": [
+            {
+                "schema_version": "tracked-variable/v1",
+                "variable_id": "var:ret-2025-01",
+                "ontology_key": "perf.period_return",
+                "entity_ref": "fund:summit_arc_special_situations",
+                "document_id": f"document:{source_sha}",
+                "period_end": "2025-01-31",
+                "frequency": "M",
+                "return_basis": "net",
+                "currency": "USD",
+                "value": 0.01,
+                "unit": "ratio_per_period",
+                "provenance": {
+                    "document": {"source_id": source_sha, "locator": {"page": 0}},
+                    "mirror": {},
+                },
+                "evidence": {
+                    "schema_version": "evidence-object/v1",
+                    "evidence_id": "ev:ret-2025-01",
+                    "fact_ref": "var:ret-2025-01",
+                    "source_id": source_sha,
+                    "method": "table",
+                    "excerpt": "1.00%",
+                    "locator": {"page": 0},
+                },
+            },
+            {
+                "schema_version": "tracked-variable/v1",
+                "variable_id": "var:ret-2025-02",
+                "ontology_key": "perf.period_return",
+                "entity_ref": "fund:summit_arc_special_situations",
+                "document_id": f"document:{source_sha}",
+                "period_end": "2025-02-28",
+                "frequency": "M",
+                "return_basis": "net",
+                "currency": "USD",
+                "value": 0.02,
+                "unit": "ratio_per_period",
+                "provenance": {
+                    "document": {"source_id": source_sha, "locator": {"page": 0}},
+                    "mirror": {},
+                },
+                "evidence": {
+                    "schema_version": "evidence-object/v1",
+                    "evidence_id": "ev:ret-2025-02",
+                    "fact_ref": "var:ret-2025-02",
+                    "source_id": source_sha,
+                    "method": "table",
+                    "excerpt": "2.00%",
+                    "locator": {"page": 0},
+                },
+            },
+        ],
+    }
+    input_file = run_dir / "inputs" / "returns-facts.json"
+    input_file.parent.mkdir(parents=True, exist_ok=True)
+    input_bytes = (json.dumps(returns_facts, indent=2) + "\n").encode("utf-8")
+    input_file.write_bytes(input_bytes)
+    input_sha = hashlib.sha256(input_bytes).hexdigest()
+
+    refs = ["var:ret-2025-01", "var:ret-2025-02"] if fact_refs is None else fact_refs
+    computed_facts = {
+        "schema_version": "fact-set/v1",
+        "producer": "stranske/Interop-Fixture",
+        "dictionary_version": "1",
+        "facts": [
+            {
+                "schema_version": "tracked-variable/v1",
+                "variable_id": "var:ann-ret-2025",
+                "ontology_key": "perf.annual_return",
+                "entity_ref": "fund:summit_arc_special_situations",
+                "document_id": f"document:{input_sha}",
+                "window_start": "2025-01-31",
+                "window_end": "2025-02-28",
+                "frequency": "M",
+                "value": 0.1956,
+                "unit": "ratio_per_year",
+                "provenance": {
+                    "document": {"source_id": input_sha},
+                    "mirror": {},
+                },
+                "evidence": {
+                    "schema_version": "evidence-object/v1",
+                    "evidence_id": "ev:ann-ret-2025",
+                    "fact_ref": "var:ann-ret-2025",
+                    "source_id": input_sha,
+                    "method": "computed",
+                    "excerpt": None,
+                    "locator": {"fact_refs": refs},
+                },
+            }
+        ],
+    }
+    facts_file = run_dir / "facts.json"
+    facts_bytes = (json.dumps(computed_facts, indent=2) + "\n").encode("utf-8")
+    facts_file.write_bytes(facts_bytes)
+
+    manifest_file = run_dir / "manifest.json"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    manifest["artifacts"][0]["sha256"] = hashlib.sha256(facts_bytes).hexdigest()
+    manifest["artifacts"][0]["bytes"] = len(facts_bytes)
+    manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    expected_pages = tmp_path / "expected_pages.json"
+    expected_pages.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [
+                    {
+                        "ontology_key": "perf.annual_return",
+                        "computed_from": "inputs/returns-facts.json",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return run_dir, input_file, expected_pages
+
+
+def test_computed_fact_traced_to_its_input_file_passes_level_2(tmp_path: Path) -> None:
+    run_dir, input_file, expected_pages = _build_computed_run_dir(tmp_path)
+    status_file = tmp_path / "status.txt"
+    result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--status-file",
+        str(status_file),
+        "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "2"
+    assert report["next"].startswith("none")
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {
+        "level": "2",
+        "next": "none",
+    }
+
+    # Confirm Level 2 actually traces the computed fact to its input file
+    # rather than passing vacuously when page_index and locator.page are absent.
+    input_file.unlink()
+    missing_result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--status-file",
+        str(status_file),
+        "--json",
+    )
+    assert missing_result.returncode == 0, missing_result.stderr
+    missing_report = json.loads(missing_result.stdout)
+    assert missing_report["level"] == "1"
+    assert missing_report["next"].startswith("A17")
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {
+        "level": "1",
+        "next": "A17",
+    }
+
+
+def test_computed_fact_with_unknown_fact_ref_fails_and_names_rule_a17(tmp_path: Path) -> None:
+    run_dir, _input_file, expected_pages = _build_computed_run_dir(
+        tmp_path, fact_refs=["var:ret-2025-01", "var:ret-unknown"]
+    )
+    status_file = tmp_path / "status.txt"
+    result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--status-file",
+        str(status_file),
+        "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "1"
+    assert report["next"].startswith("A17")
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {
+        "level": "1",
+        "next": "A17",
+    }
+
+
+def test_computed_fact_document_id_mismatch_fails_and_names_rule_a17(tmp_path: Path) -> None:
+    run_dir, input_file, expected_pages = _build_computed_run_dir(tmp_path)
+    # Alter one byte of the input file while keeping it a valid fact-set/v1 JSON object.
+    input_file.write_bytes(input_file.read_bytes() + b" ")
+    status_file = tmp_path / "status.txt"
+    result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--status-file",
+        str(status_file),
+        "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "1"
+    assert report["next"].startswith("A17")
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {
+        "level": "1",
+        "next": "A17",
+    }
+
+
+def test_empty_expected_pages_list_fails_level_2(tmp_path: Path) -> None:
+    empty_pages = tmp_path / "empty_pages.json"
+    empty_pages.write_text(
+        json.dumps({"schema_version": "interop-expected-pages/v1", "facts": []}),
+        encoding="utf-8",
+    )
+    status_file = tmp_path / "status.txt"
+    result = _run(
+        str(FIX / "level2"),
+        "--second-run",
+        str(FIX / "level2"),
+        "--expected-pages",
+        str(empty_pages),
+        "--status-file",
+        str(status_file),
+        "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "1"
+    assert "expected-pages must name at least one fact" in report["next"]
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {
+        "level": "1",
+        "next": "expected-pages",
+    }
+
+
+_INVALID_COMPUTED_FROM_REASON = (
+    "expected-pages entry computed_from must be a relative path inside the run folder"
+)
+_INVALID_PAGE_INDEX_REASON = "expected-pages entry page_index must be a non-negative integer"
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected_reason"),
+    [
+        (
+            {"ontology_key": "perf.annual_return"},
+            "expected-pages entry must set either page_index or computed_from",
+        ),
+        (
+            {
+                "ontology_key": "perf.annual_return",
+                "page_index": 0,
+                "computed_from": "inputs/returns-facts.json",
+            },
+            "expected-pages entry cannot set both page_index and computed_from",
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "/etc/passwd"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "../outside.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "inputs/../../outside.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "."},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": ""},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": None},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": 123},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "inputs/returns\x00facts.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "inputs/returns-facts.json/"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "inputs\\returns-facts.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "C:/inputs/returns-facts.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "page_index": None},
+            _INVALID_PAGE_INDEX_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "page_index": True},
+            _INVALID_PAGE_INDEX_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "page_index": -1},
+            _INVALID_PAGE_INDEX_REASON,
+        ),
+    ],
+    ids=[
+        "neither-page-nor-computed",
+        "both-page-and-computed",
+        "absolute-computed-from",
+        "parent-dir-computed-from",
+        "nested-parent-dir-computed-from",
+        "dot-computed-from",
+        "empty-computed-from",
+        "null-computed-from",
+        "int-computed-from",
+        "nul-byte-computed-from",
+        "trailing-slash-computed-from",
+        "backslash-computed-from",
+        "windows-drive-computed-from",
+        "null-page-index",
+        "bool-page-index",
+        "negative-page-index",
+    ],
+)
+def test_expected_pages_rejects_invalid_page_index_or_computed_from_entry(
+    tmp_path: Path, entry: dict[str, object], expected_reason: str
+) -> None:
+    run_dir, _input_file, expected_pages = _build_computed_run_dir(tmp_path)
+    expected_pages.write_text(
+        json.dumps({"schema_version": "interop-expected-pages/v1", "facts": [entry]}),
+        encoding="utf-8",
+    )
+    result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "1"
+    assert report["levels"][2]["status"] == "fail"
+    assert report["levels"][2]["reason"] == expected_reason
+
+
+def test_computed_from_missing_or_non_fact_set_file_names_rule_a17(tmp_path: Path) -> None:
+    run_dir, input_file, expected_pages = _build_computed_run_dir(tmp_path)
+    input_payload = json.loads(input_file.read_text(encoding="utf-8"))
+    facts_file = run_dir / "facts.json"
+    manifest_file = run_dir / "manifest.json"
+    original_facts_bytes = facts_file.read_bytes()
+    original_manifest_bytes = manifest_file.read_bytes()
+
+    # Valid-JSON structural failures: rebind the computed fact to the modified
+    # input's digest so only the fact-set/v1 structure checks can report A17.
+    for bad_bytes in (
+        json.dumps({**input_payload, "schema_version": "other/v1"}).encode("utf-8"),
+        json.dumps({"schema_version": "fact-set/v1", "facts": "not-a-list"}).encode("utf-8"),
+        json.dumps(["not-an-object"]).encode("utf-8"),
+    ):
+        input_file.write_bytes(bad_bytes)
+        input_sha = hashlib.sha256(bad_bytes).hexdigest()
+        computed = json.loads(original_facts_bytes.decode("utf-8"))
+        fact = computed["facts"][0]
+        fact["document_id"] = f"document:{input_sha}"
+        fact["provenance"]["document"]["source_id"] = input_sha
+        fact["evidence"]["source_id"] = input_sha
+        facts_bytes = (json.dumps(computed, indent=2) + "\n").encode("utf-8")
+        facts_file.write_bytes(facts_bytes)
+        manifest = json.loads(original_manifest_bytes.decode("utf-8"))
+        manifest["artifacts"][0]["sha256"] = hashlib.sha256(facts_bytes).hexdigest()
+        manifest["artifacts"][0]["bytes"] = len(facts_bytes)
+        manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        result = _run(
+            str(run_dir),
+            "--second-run",
+            str(run_dir),
+            "--expected-pages",
+            str(expected_pages),
+            "--json",
+        )
+        assert result.returncode == 0, result.stderr
+        report = json.loads(result.stdout)
+        assert report["level"] == "1"
+        assert report["next"].startswith("A17")
+
+    facts_file.write_bytes(original_facts_bytes)
+    manifest_file.write_bytes(original_manifest_bytes)
+    for bad_bytes in (b"{invalid-json", b"\xff"):
+        input_file.write_bytes(bad_bytes)
+        result = _run(
+            str(run_dir),
+            "--second-run",
+            str(run_dir),
+            "--expected-pages",
+            str(expected_pages),
+            "--json",
+        )
+        assert result.returncode == 0, result.stderr
+        report = json.loads(result.stdout)
+        assert report["level"] == "1"
+        assert report["next"].startswith("A17")
+
+    dir_expected = tmp_path / "dir_expected.json"
+    dir_expected.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [{"ontology_key": "perf.annual_return", "computed_from": "inputs"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    dir_result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(dir_expected),
+        "--json",
+    )
+    assert dir_result.returncode == 0, dir_result.stderr
+    dir_report = json.loads(dir_result.stdout)
+    assert dir_report["level"] == "1"
+    assert dir_report["next"].startswith("A17")
+
+    input_file.unlink()
+    missing_result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--json",
+    )
+    assert missing_result.returncode == 0, missing_result.stderr
+    missing_report = json.loads(missing_result.stdout)
+    assert missing_report["level"] == "1"
+    assert missing_report["next"].startswith("A17")
+
+
+def test_computed_from_refuses_non_computed_method_with_rule_a17(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    shutil.copytree(FIX / "level2", run_dir)
+    input_file = run_dir / "inputs" / "returns-facts.json"
+    input_file.parent.mkdir(parents=True, exist_ok=True)
+    input_bytes = (
+        json.dumps(
+            {
+                "schema_version": "fact-set/v1",
+                "producer": "stranske/Interop-Fixture",
+                "dictionary_version": "1",
+                "facts": [{"variable_id": "var:input-1"}],
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    input_file.write_bytes(input_bytes)
+    input_sha = hashlib.sha256(input_bytes).hexdigest()
+
+    facts_file = run_dir / "facts.json"
+    facts_payload = json.loads(facts_file.read_text(encoding="utf-8"))
+    fact = facts_payload["facts"][0]
+    fact["document_id"] = f"document:{input_sha}"
+    fact["provenance"]["document"]["source_id"] = input_sha
+    fact["evidence"]["source_id"] = input_sha
+    fact["evidence"]["method"] = "parser"
+    fact["evidence"]["locator"]["fact_refs"] = ["var:input-1"]
+    facts_bytes = (json.dumps(facts_payload, indent=2) + "\n").encode("utf-8")
+    facts_file.write_bytes(facts_bytes)
+
+    manifest_file = run_dir / "manifest.json"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    manifest["artifacts"][0]["sha256"] = hashlib.sha256(facts_bytes).hexdigest()
+    manifest["artifacts"][0]["bytes"] = len(facts_bytes)
+    manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    expected_pages = tmp_path / "expected_pages.json"
+    expected_pages.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [
+                    {
+                        "ontology_key": "fees.management_fee_rate",
+                        "step": 0,
+                        "computed_from": "inputs/returns-facts.json",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "1"
+    assert report["next"].startswith("A17")
+
+
+def test_computed_from_symlink_escape_fails_level_2(tmp_path: Path) -> None:
+    run_dir, input_file, expected_pages = _build_computed_run_dir(tmp_path)
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(input_file.read_bytes())
+    input_file.unlink()
+    input_file.symlink_to(outside)
+
+    result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "1"
+    assert "relative path inside the run folder" in report["next"]
+
+
+def test_mixed_page_index_and_computed_from_entries_enforce_a12_and_a17(tmp_path: Path) -> None:
+    run_dir, _input_file, expected_pages = _build_computed_run_dir(tmp_path)
+    base_facts = json.loads((FIX / "level2" / "facts.json").read_text(encoding="utf-8"))["facts"]
+    facts_file = run_dir / "facts.json"
+    computed_payload = json.loads(facts_file.read_text(encoding="utf-8"))
+    computed_payload["facts"].extend(base_facts)
+    facts_bytes = (json.dumps(computed_payload, indent=2) + "\n").encode("utf-8")
+    facts_file.write_bytes(facts_bytes)
+
+    manifest_file = run_dir / "manifest.json"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    manifest["artifacts"][0]["sha256"] = hashlib.sha256(facts_bytes).hexdigest()
+    manifest["artifacts"][0]["bytes"] = len(facts_bytes)
+    manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    expected_pages.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [
+                    {
+                        "ontology_key": "fees.management_fee_rate",
+                        "step": 0,
+                        "page_index": 2,
+                    },
+                    {
+                        "ontology_key": "perf.annual_return",
+                        "computed_from": "inputs/returns-facts.json",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ok_result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--json",
+    )
+    assert ok_result.returncode == 0, ok_result.stderr
+    assert json.loads(ok_result.stdout)["level"] == "2"
+
+    shifted_pages = tmp_path / "shifted_mixed.json"
+    shifted_pages.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [
+                    {
+                        "ontology_key": "fees.management_fee_rate",
+                        "step": 0,
+                        "page_index": 1,
+                    },
+                    {
+                        "ontology_key": "perf.annual_return",
+                        "computed_from": "inputs/returns-facts.json",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(shifted_pages),
+        "--json",
+    )
+    assert bad_result.returncode == 0, bad_result.stderr
+    bad_report = json.loads(bad_result.stdout)
+    assert bad_report["level"] == "1"
+    assert bad_report["next"].startswith("A12")
+
+
+def test_computed_from_missing_fact_refs_fails_with_rule_a17(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    shutil.copytree(FIX / "level2", run_dir)
+    input_file = run_dir / "inputs" / "returns-facts.json"
+    input_file.parent.mkdir(parents=True, exist_ok=True)
+    input_bytes = (
+        json.dumps(
+            {
+                "schema_version": "fact-set/v1",
+                "producer": "stranske/Interop-Fixture",
+                "dictionary_version": "1",
+                "facts": [{"variable_id": "var:input-1"}],
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    input_file.write_bytes(input_bytes)
+    input_sha = hashlib.sha256(input_bytes).hexdigest()
+
+    facts_file = run_dir / "facts.json"
+    facts_payload = json.loads(facts_file.read_text(encoding="utf-8"))
+    fact = facts_payload["facts"][0]
+    fact["document_id"] = f"document:{input_sha}"
+    fact["provenance"]["document"]["source_id"] = input_sha
+    fact["evidence"]["source_id"] = input_sha
+    fact["evidence"]["method"] = "computed"
+    facts_bytes = (json.dumps(facts_payload, indent=2) + "\n").encode("utf-8")
+    facts_file.write_bytes(facts_bytes)
+
+    manifest_file = run_dir / "manifest.json"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    manifest["artifacts"][0]["sha256"] = hashlib.sha256(facts_bytes).hexdigest()
+    manifest["artifacts"][0]["bytes"] = len(facts_bytes)
+    manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    expected_pages = tmp_path / "expected_pages.json"
+    expected_pages.write_text(
+        json.dumps(
+            {
+                "schema_version": "interop-expected-pages/v1",
+                "facts": [
+                    {
+                        "ontology_key": "fees.management_fee_rate",
+                        "step": 0,
+                        "computed_from": "inputs/returns-facts.json",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "1"
+    assert report["next"].startswith("A17")

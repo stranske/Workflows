@@ -58,7 +58,7 @@ product) combination (F3). A bridge has a level and a joins figure.
 | Stage | Applies when | Rules |
 |---|---|---|
 | 1 | From the first path (the management fee: Doc-Lineage and Inv-Man-Intake into Manager-Mosaic, then Deliverable-Render), to the five repositories on it | A1–A5, A8, A9, A12, A13, A16; B1, B5–B10; C1, C2, C4, C5, C6; D2, D3, D4, D6; E3, E5; F1–F3, F5–F10; G1–G3, G7 |
-| 2 | When the returns join and the identity join are declared | A6, A7, A10, A11, A14; B2, B3, B4; C3 and the candidate profiles in C4; F4 |
+| 2 | When the returns join and the identity join are declared | A6, A7, A10, A11, A14, A17; B2, B3, B4; C3 and the candidate profiles in C4; F4 |
 | 3 | When three joins pass on real documents | A15; D1, D5, D7, D8, D9; E1, E4; H2 |
 | Advice | Always, never checked | E2, E6, E7, E8; G4–G6; H1, H3–H5; Part I |
 
@@ -181,6 +181,13 @@ checking it now would fail both producers that pass today. *Evidence:* the six p
 and three severity vocabularies; Inv-Man-Intake writes the same string as code and message.
 
 **A16. Version strings.** *Checked.* Every schema, profile and record is named `name/vN`.
+
+**A17. Computed values.** *Checked, Stage 2.* A value computed from other facts has `evidence.method` `computed`,
+cites its input facts by `evidence.locator.fact_refs` (each matching a `variable_id` in the input `fact-set/v1`
+file), and sets `document_id` to `document:` plus the SHA-256 of the input fact file's bytes. Its producer's
+expected-pages file names that input file with `computed_from` (a relative path inside the run folder) in place
+of `page_index`. *Check:* the self-check hashes the `computed_from` file against `document_id` and verifies that
+every `fact_refs` entry exists in that file.
 
 ## Part B — Identity
 
