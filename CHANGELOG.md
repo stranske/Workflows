@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.55.9](https://github.com/stranske/Workflows/compare/v1.55.8...v1.55.9) (2026-12-22)
+
+
+### Bug Fixes
+
+* **interop:** validate A17 computed_from input with validate_fact_sets ([#6000](https://github.com/stranske/Workflows/issues/6000)) ([20a1839](https://github.com/stranske/Workflows/commit/20a1839c169789b82cc45fb50507779872f7450a))
+
 ## [1.55.8](https://github.com/stranske/Workflows/compare/v1.55.7...v1.55.8) (2026-12-22)
 
 
