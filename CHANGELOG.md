@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.55.8](https://github.com/stranske/Workflows/compare/v1.55.7...v1.55.8) (2026-12-22)
+
+
+### Bug Fixes
+
+* **sync:** use named exception tuple in interop_self_check for py3.14+ Black ([#5995](https://github.com/stranske/Workflows/issues/5995)) ([#5996](https://github.com/stranske/Workflows/issues/5996)) ([93ca805](https://github.com/stranske/Workflows/commit/93ca8058c08095f39a41af934534a0d5dd80d066))
+
 ## [1.55.7](https://github.com/stranske/Workflows/compare/v1.55.6...v1.55.7) (2026-12-21)
 
 
