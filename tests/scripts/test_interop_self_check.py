@@ -674,29 +674,83 @@ def test_empty_expected_pages_list_fails_level_2(tmp_path: Path) -> None:
     }
 
 
+_INVALID_COMPUTED_FROM_REASON = (
+    "expected-pages entry computed_from must be a relative path inside the run folder"
+)
+_INVALID_PAGE_INDEX_REASON = "expected-pages entry page_index must be a non-negative integer"
+
+
 @pytest.mark.parametrize(
-    "entry",
+    ("entry", "expected_reason"),
     [
-        {"ontology_key": "perf.annual_return"},
-        {
-            "ontology_key": "perf.annual_return",
-            "page_index": 0,
-            "computed_from": "inputs/returns-facts.json",
-        },
-        {"ontology_key": "perf.annual_return", "computed_from": "/etc/passwd"},
-        {"ontology_key": "perf.annual_return", "computed_from": "../outside.json"},
-        {"ontology_key": "perf.annual_return", "computed_from": "inputs/../../outside.json"},
-        {"ontology_key": "perf.annual_return", "computed_from": "."},
-        {"ontology_key": "perf.annual_return", "computed_from": ""},
-        {"ontology_key": "perf.annual_return", "computed_from": None},
-        {"ontology_key": "perf.annual_return", "computed_from": 123},
-        {"ontology_key": "perf.annual_return", "computed_from": "inputs/returns\x00facts.json"},
-        {"ontology_key": "perf.annual_return", "computed_from": "inputs/returns-facts.json/"},
-        {"ontology_key": "perf.annual_return", "computed_from": "inputs\\returns-facts.json"},
-        {"ontology_key": "perf.annual_return", "computed_from": "C:/inputs/returns-facts.json"},
-        {"ontology_key": "perf.annual_return", "page_index": None},
-        {"ontology_key": "perf.annual_return", "page_index": True},
-        {"ontology_key": "perf.annual_return", "page_index": -1},
+        (
+            {"ontology_key": "perf.annual_return"},
+            "expected-pages entry must set either page_index or computed_from",
+        ),
+        (
+            {
+                "ontology_key": "perf.annual_return",
+                "page_index": 0,
+                "computed_from": "inputs/returns-facts.json",
+            },
+            "expected-pages entry cannot set both page_index and computed_from",
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "/etc/passwd"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "../outside.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "inputs/../../outside.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "."},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": ""},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": None},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": 123},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "inputs/returns\x00facts.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "inputs/returns-facts.json/"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "inputs\\returns-facts.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "computed_from": "C:/inputs/returns-facts.json"},
+            _INVALID_COMPUTED_FROM_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "page_index": None},
+            _INVALID_PAGE_INDEX_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "page_index": True},
+            _INVALID_PAGE_INDEX_REASON,
+        ),
+        (
+            {"ontology_key": "perf.annual_return", "page_index": -1},
+            _INVALID_PAGE_INDEX_REASON,
+        ),
     ],
     ids=[
         "neither-page-nor-computed",
@@ -718,7 +772,7 @@ def test_empty_expected_pages_list_fails_level_2(tmp_path: Path) -> None:
     ],
 )
 def test_expected_pages_rejects_invalid_page_index_or_computed_from_entry(
-    tmp_path: Path, entry: dict[str, object]
+    tmp_path: Path, entry: dict[str, object], expected_reason: str
 ) -> None:
     run_dir, _input_file, expected_pages = _build_computed_run_dir(tmp_path)
     expected_pages.write_text(
@@ -737,6 +791,7 @@ def test_expected_pages_rejects_invalid_page_index_or_computed_from_entry(
     report = json.loads(result.stdout)
     assert report["level"] == "1"
     assert report["levels"][2]["status"] == "fail"
+    assert report["levels"][2]["reason"] == expected_reason
 
 
 def test_computed_from_missing_or_non_fact_set_file_names_rule_a17(tmp_path: Path) -> None:
