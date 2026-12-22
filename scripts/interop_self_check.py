@@ -284,6 +284,12 @@ def _check_computed_fact(fact: dict[str, Any], input_path: Path) -> bool:
     if not isinstance(input_facts, list) or not all(isinstance(item, dict) for item in input_facts):
         return False
 
+    input_report = vrc.validate_fact_sets(
+        paths=[input_path], schema_dir=SCHEMA_DIR, dictionary_path=DICTIONARY_PATH
+    )
+    if not input_report.conformant:
+        return False
+
     input_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     if fact.get("document_id") != f"document:{input_sha256}":
         return False
