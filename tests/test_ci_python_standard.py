@@ -30,7 +30,7 @@ def compiled_manifest() -> CompiledManifest:
 
 @pytest.fixture(scope="module")
 def trip_planner_shipment_sources(compiled_manifest: CompiledManifest) -> dict[str, Path]:
-    required_targets = (*TRIP_PLANNER_BLACK_SHIPMENT_PATHS, ".github/scripts/gate_summary.py")
+    targets = (*TRIP_PLANNER_BLACK_SHIPMENT_PATHS, ".github/scripts/gate_summary.py")
     sources: dict[str, Path] = {}
     for entry in compiled_manifest.all_entries():
         if entry.include_repos and TRIP_PLANNER not in entry.include_repos:
@@ -39,20 +39,17 @@ def trip_planner_shipment_sources(compiled_manifest: CompiledManifest) -> dict[s
             continue
         if entry.sync_mode == "create_only" and TRIP_PLANNER not in entry.overwrite_repos:
             continue
-        source_root = REPO_ROOT / entry.resolved_source
-        if entry.is_directory:
-            for source in sorted(source_root.rglob("*.py")):
-                name = (Path(entry.target) / source.relative_to(source_root)).as_posix()
-                assert name not in sources, f"multiple shipment sources for {name}"
-                assert source.is_file(), f"missing shipment source for {name}: {source}"
-                sources[name] = source
-        elif entry.target.endswith(".py"):
-            assert entry.target not in sources, f"multiple shipment sources for {entry.target}"
-            assert (
-                source_root.is_file()
-            ), f"missing shipment source for {entry.target}: {source_root}"
-            sources[entry.target] = source_root
-    missing = sorted(set(required_targets) - sources.keys())
+        for name in targets:
+            target = Path(name)
+            source = REPO_ROOT / entry.resolved_source
+            if entry.is_directory and target.is_relative_to(entry.target):
+                source /= target.relative_to(entry.target)
+            elif name != entry.target:
+                continue
+            assert name not in sources, f"multiple shipment sources for {name}"
+            assert source.is_file(), f"missing shipment source for {name}: {source}"
+            sources[name] = source
+    missing = sorted(set(targets) - sources.keys())
     assert not missing, f"sync plan cannot refresh these trip-planner paths: {missing}"
     return sources
 
