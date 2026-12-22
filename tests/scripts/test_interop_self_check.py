@@ -895,17 +895,7 @@ def test_computed_from_refuses_non_computed_method_with_rule_a17(tmp_path: Path)
     shutil.copytree(FIX / "level2", run_dir)
     input_file = run_dir / "inputs" / "returns-facts.json"
     input_file.parent.mkdir(parents=True, exist_ok=True)
-    input_bytes = (
-        json.dumps(
-            {
-                "schema_version": "fact-set/v1",
-                "producer": "stranske/Interop-Fixture",
-                "dictionary_version": "1",
-                "facts": [{"variable_id": "var:input-1"}],
-            }
-        )
-        + "\n"
-    ).encode("utf-8")
+    input_bytes = (FIX / "level2" / "facts.json").read_bytes()
     input_file.write_bytes(input_bytes)
     input_sha = hashlib.sha256(input_bytes).hexdigest()
 
@@ -916,7 +906,7 @@ def test_computed_from_refuses_non_computed_method_with_rule_a17(tmp_path: Path)
     fact["provenance"]["document"]["source_id"] = input_sha
     fact["evidence"]["source_id"] = input_sha
     fact["evidence"]["method"] = "parser"
-    fact["evidence"]["locator"]["fact_refs"] = ["var:input-1"]
+    fact["evidence"]["locator"]["fact_refs"] = ["var:step0"]
     facts_bytes = (json.dumps(facts_payload, indent=2) + "\n").encode("utf-8")
     facts_file.write_bytes(facts_bytes)
 
@@ -1061,17 +1051,7 @@ def test_computed_from_missing_fact_refs_fails_with_rule_a17(tmp_path: Path) -> 
     shutil.copytree(FIX / "level2", run_dir)
     input_file = run_dir / "inputs" / "returns-facts.json"
     input_file.parent.mkdir(parents=True, exist_ok=True)
-    input_bytes = (
-        json.dumps(
-            {
-                "schema_version": "fact-set/v1",
-                "producer": "stranske/Interop-Fixture",
-                "dictionary_version": "1",
-                "facts": [{"variable_id": "var:input-1"}],
-            }
-        )
-        + "\n"
-    ).encode("utf-8")
+    input_bytes = (FIX / "level2" / "facts.json").read_bytes()
     input_file.write_bytes(input_bytes)
     input_sha = hashlib.sha256(input_bytes).hexdigest()
 
@@ -1119,3 +1099,79 @@ def test_computed_from_missing_fact_refs_fails_with_rule_a17(tmp_path: Path) -> 
     report = json.loads(result.stdout)
     assert report["level"] == "1"
     assert report["next"].startswith("A17")
+
+
+@pytest.mark.parametrize(
+    "invalid_input_payload",
+    [
+        {
+            "schema_version": "fact-set/v1",
+            "facts": [
+                {"variable_id": "var:ret-2025-01"},
+                {"variable_id": "var:ret-2025-02"},
+            ],
+        },
+        {
+            "schema_version": "fact-set/v1",
+            "producer": "stranske/Interop-Fixture",
+            "dictionary_version": "1",
+            "facts": [
+                {"variable_id": "var:ret-2025-01"},
+                {"variable_id": "var:ret-2025-02"},
+            ],
+        },
+    ],
+    ids=["missing-producer-dictionary-and-values", "missing-fact-values"],
+)
+def test_computed_from_schema_invalid_fact_set_input_fails_with_rule_a17(
+    tmp_path: Path, invalid_input_payload: dict[str, object]
+) -> None:
+    run_dir, input_file, expected_pages = _build_computed_run_dir(tmp_path)
+    invalid_bytes = (json.dumps(invalid_input_payload, indent=2) + "\n").encode("utf-8")
+    input_file.write_bytes(invalid_bytes)
+
+    input_validation = isc.vrc.validate_fact_sets(
+        paths=[input_file],
+        schema_dir=isc.SCHEMA_DIR,
+        dictionary_path=isc.DICTIONARY_PATH,
+    )
+    assert not input_validation.conformant
+
+    # Rebind computed fact and manifest to the schema-invalid input's digest so
+    # digest and fact_refs checks match and only fact-set/v1 validation can fail.
+    input_sha = hashlib.sha256(invalid_bytes).hexdigest()
+    facts_file = run_dir / "facts.json"
+    computed = json.loads(facts_file.read_text(encoding="utf-8"))
+    fact = computed["facts"][0]
+    fact["document_id"] = f"document:{input_sha}"
+    fact["provenance"]["document"]["source_id"] = input_sha
+    fact["evidence"]["source_id"] = input_sha
+    facts_bytes = (json.dumps(computed, indent=2) + "\n").encode("utf-8")
+    facts_file.write_bytes(facts_bytes)
+
+    manifest_file = run_dir / "manifest.json"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    manifest["artifacts"][0]["sha256"] = hashlib.sha256(facts_bytes).hexdigest()
+    manifest["artifacts"][0]["bytes"] = len(facts_bytes)
+    manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    status_file = tmp_path / "status.txt"
+    result = _run(
+        str(run_dir),
+        "--second-run",
+        str(run_dir),
+        "--expected-pages",
+        str(expected_pages),
+        "--status-file",
+        str(status_file),
+        "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["level"] == "1"
+    assert report["levels"][2]["status"] == "fail"
+    assert report["next"].startswith("A17")
+    assert isc.parse_status(status_file.read_text(encoding="utf-8")) == {
+        "level": "1",
+        "next": "A17",
+    }
