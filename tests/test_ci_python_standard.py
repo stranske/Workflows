@@ -70,9 +70,11 @@ def test_scheduled_canary_plan_selects_trip_planner_formatter_paths(
     assert TRIP_PLANNER in selection["matrix"]["repo"]
     delivery = next(row for row in selection["prospective_diffs"] if row["repo"] == TRIP_PLANNER)
     assert delivery["desired_hash"] == plan["plan_id"]
-    assert {"scripts/check_docs_drift.py", ".github/scripts/gate_summary.py"} <= set(
-        delivery["affected_paths"]
-    )
+    assert {
+        "scripts/check_docs_drift.py",
+        "scripts/interop_self_check.py",
+        ".github/scripts/gate_summary.py",
+    } <= set(delivery["affected_paths"])
 
 
 def test_black_format_matches_pre_commit_gate(
@@ -104,6 +106,35 @@ def test_parenthesized_except_fails_consumer_primary_runtime_black(
     target = "scripts/check_docs_drift.py"
     workspace = write_consumer_black_workspace(
         tmp_path, {target: trip_planner_shipment_sources[target]}, mutate=_revert_named_tuple
+    )
+    completed = run_consumer_black_check(workspace, python)
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 1, output
+    assert any(
+        line.startswith("would reformat ") and line.endswith(target) for line in output.splitlines()
+    ), output
+
+
+def test_interop_self_check_parenthesized_except_fails_consumer_primary_runtime_black(
+    tmp_path: Path, trip_planner_shipment_sources: dict[str, Path]
+) -> None:
+    """Deliberate-break guard for #5995: parenthesized except in interop_self_check fails Black."""
+    python = primary_runtime_python_with_black()
+    if python is None:
+        pytest.skip("Python 3.14+ with black required for primary-runtime black check")
+
+    target = "scripts/interop_self_check.py"
+    source = trip_planner_shipment_sources[target]
+    assert "except _COMPUTED_FACT_READ_ERRORS:" in source.read_text(encoding="utf-8")
+
+    def _revert_named_tuple(_destination: Path, text: str) -> str:
+        return text.replace(
+            "except _COMPUTED_FACT_READ_ERRORS:",
+            "except (OSError, UnicodeDecodeError, json.JSONDecodeError):",
+        )
+
+    workspace = write_consumer_black_workspace(
+        tmp_path, {target: source}, mutate=_revert_named_tuple
     )
     completed = run_consumer_black_check(workspace, python)
     output = completed.stdout + completed.stderr

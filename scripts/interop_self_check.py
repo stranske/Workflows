@@ -26,6 +26,7 @@ DICTIONARY_PATH = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
 MAX_TIMEOUT_SECONDS = 120
 PRODUCER_ALLOWED_KEYS = frozenset({"schema_version", "repo", "reference_run", "expected_pages"})
 REFERENCE_RUN_ALLOWED_KEYS = frozenset({"command", "timeout_seconds"})
+_COMPUTED_FACT_READ_ERRORS = (OSError, UnicodeDecodeError, json.JSONDecodeError)
 
 STATUS_CONTEXT = "interop/self-check"
 STATUS_PREFIX = "interop-self-check/v1"
@@ -273,7 +274,7 @@ def _check_computed_fact(fact: dict[str, Any], input_path: Path) -> bool:
     try:
         raw_bytes = input_path.read_bytes()
         input_payload = json.loads(raw_bytes.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except _COMPUTED_FACT_READ_ERRORS:
         return False
     if not isinstance(input_payload, dict):
         return False
