@@ -186,8 +186,8 @@ and three severity vocabularies; Inv-Man-Intake writes the same string as code a
 cites its input facts by `evidence.locator.fact_refs` (each matching a `variable_id` in the input `fact-set/v1`
 file), and sets `document_id` to `document:` plus the SHA-256 of the input fact file's bytes. Its producer's
 expected-pages file names that input file with `computed_from` (a relative path inside the run folder) in place
-of `page_index`. *Check:* the self-check hashes the `computed_from` file against `document_id` and verifies that
-every `fact_refs` entry exists in that file.
+of `page_index`. *Check:* the self-check validates the `computed_from` file as `fact-set/v1`, hashes it against
+`document_id`, and verifies that every `fact_refs` entry exists in that file.
 
 ## Part B — Identity
 
