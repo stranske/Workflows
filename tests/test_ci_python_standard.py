@@ -30,7 +30,7 @@ def compiled_manifest() -> CompiledManifest:
 
 @pytest.fixture(scope="module")
 def trip_planner_shipment_sources(compiled_manifest: CompiledManifest) -> dict[str, Path]:
-    targets = (*TRIP_PLANNER_BLACK_SHIPMENT_PATHS, ".github/scripts/gate_summary.py")
+    required_targets = (*TRIP_PLANNER_BLACK_SHIPMENT_PATHS, ".github/scripts/gate_summary.py")
     sources: dict[str, Path] = {}
     for entry in compiled_manifest.all_entries():
         if entry.include_repos and TRIP_PLANNER not in entry.include_repos:
@@ -39,17 +39,20 @@ def trip_planner_shipment_sources(compiled_manifest: CompiledManifest) -> dict[s
             continue
         if entry.sync_mode == "create_only" and TRIP_PLANNER not in entry.overwrite_repos:
             continue
-        for name in targets:
-            target = Path(name)
-            source = REPO_ROOT / entry.resolved_source
-            if entry.is_directory and target.is_relative_to(entry.target):
-                source /= target.relative_to(entry.target)
-            elif name != entry.target:
-                continue
-            assert name not in sources, f"multiple shipment sources for {name}"
-            assert source.is_file(), f"missing shipment source for {name}: {source}"
-            sources[name] = source
-    missing = sorted(set(targets) - sources.keys())
+        source_root = REPO_ROOT / entry.resolved_source
+        if entry.is_directory:
+            for source in sorted(source_root.rglob("*.py")):
+                name = (Path(entry.target) / source.relative_to(source_root)).as_posix()
+                assert name not in sources, f"multiple shipment sources for {name}"
+                assert source.is_file(), f"missing shipment source for {name}: {source}"
+                sources[name] = source
+        elif entry.target.endswith(".py"):
+            assert entry.target not in sources, f"multiple shipment sources for {entry.target}"
+            assert (
+                source_root.is_file()
+            ), f"missing shipment source for {entry.target}: {source_root}"
+            sources[entry.target] = source_root
+    missing = sorted(set(required_targets) - sources.keys())
     assert not missing, f"sync plan cannot refresh these trip-planner paths: {missing}"
     return sources
 
@@ -70,9 +73,11 @@ def test_scheduled_canary_plan_selects_trip_planner_formatter_paths(
     assert TRIP_PLANNER in selection["matrix"]["repo"]
     delivery = next(row for row in selection["prospective_diffs"] if row["repo"] == TRIP_PLANNER)
     assert delivery["desired_hash"] == plan["plan_id"]
-    assert {"scripts/check_docs_drift.py", ".github/scripts/gate_summary.py"} <= set(
-        delivery["affected_paths"]
-    )
+    assert {
+        "scripts/check_docs_drift.py",
+        "scripts/interop_self_check.py",
+        ".github/scripts/gate_summary.py",
+    } <= set(delivery["affected_paths"])
 
 
 def test_black_format_matches_pre_commit_gate(
@@ -104,6 +109,35 @@ def test_parenthesized_except_fails_consumer_primary_runtime_black(
     target = "scripts/check_docs_drift.py"
     workspace = write_consumer_black_workspace(
         tmp_path, {target: trip_planner_shipment_sources[target]}, mutate=_revert_named_tuple
+    )
+    completed = run_consumer_black_check(workspace, python)
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 1, output
+    assert any(
+        line.startswith("would reformat ") and line.endswith(target) for line in output.splitlines()
+    ), output
+
+
+def test_interop_self_check_parenthesized_except_fails_consumer_primary_runtime_black(
+    tmp_path: Path, trip_planner_shipment_sources: dict[str, Path]
+) -> None:
+    """Deliberate-break guard for #5995: parenthesized except in interop_self_check fails Black."""
+    python = primary_runtime_python_with_black()
+    if python is None:
+        pytest.skip("Python 3.14+ with black required for primary-runtime black check")
+
+    target = "scripts/interop_self_check.py"
+    source = trip_planner_shipment_sources[target]
+    assert "except _COMPUTED_FACT_READ_ERRORS:" in source.read_text(encoding="utf-8")
+
+    def _revert_named_tuple(_destination: Path, text: str) -> str:
+        return text.replace(
+            "except _COMPUTED_FACT_READ_ERRORS:",
+            "except (OSError, UnicodeDecodeError, json.JSONDecodeError):",
+        )
+
+    workspace = write_consumer_black_workspace(
+        tmp_path, {target: source}, mutate=_revert_named_tuple
     )
     completed = run_consumer_black_check(workspace, python)
     output = completed.stdout + completed.stderr

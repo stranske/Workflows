@@ -1,15 +1,16 @@
-"""Shared helpers for consumer primary-runtime Black checks (Python 3.15, no target-version)."""
+"""Shared helpers for consumer primary-runtime Black checks (Python 3.14+, no target-version)."""
 
 from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 CONSUMER_BLACK_PYPROJECT = """\
 [project]
-requires-python = ">=3.15,<3.16"
+requires-python = ">=3.14,<3.16"
 
 [tool.black]
 line-length = 100
@@ -22,12 +23,14 @@ extend-exclude = '''
 '''
 """
 
-# Black failures from trip-planner PR #2098, run 47481794661 job 145554693874 (sync paths).
+# Black failures from trip-planner PR #2098 (run 47481794661 job 145554693874)
+# and PR #2173 (run 50977340312 job 157378664060).
 TRIP_PLANNER_BLACK_SHIPMENT_PATHS: tuple[str, ...] = (
     "scripts/check_docs_drift.py",
     "scripts/check_deliberate_break.py",
     "scripts/aggregate_agent_metrics.py",
     "scripts/docs_drift_fix_agent.py",
+    "scripts/interop_self_check.py",
     "scripts/langchain/issue_formatter.py",
     "scripts/langchain/issue_pr_context.py",
     "scripts/langchain/progress_reviewer.py",
@@ -50,18 +53,22 @@ TRIP_PLANNER_BLACK_SHIPMENT_PATHS: tuple[str, ...] = (
 
 
 def primary_runtime_python_with_black() -> Path | None:
+    candidates: list[str] = []
+    if sys.version_info >= (3, 14):
+        candidates.append(sys.executable)
     for name in ("python3.15", "python3.14"):
         found = shutil.which(name)
-        if not found:
-            continue
+        if found and found not in candidates:
+            candidates.append(found)
+    for candidate in candidates:
         probe = subprocess.run(
-            [found, "-m", "black", "--version"],
+            [candidate, "-m", "black", "--version"],
             capture_output=True,
             text=True,
             check=False,
         )
         if probe.returncode == 0:
-            return Path(found)
+            return Path(candidate)
     return None
 
 
