@@ -796,13 +796,48 @@ def test_expected_pages_rejects_invalid_page_index_or_computed_from_entry(
 
 def test_computed_from_missing_or_non_fact_set_file_names_rule_a17(tmp_path: Path) -> None:
     run_dir, input_file, expected_pages = _build_computed_run_dir(tmp_path)
+    input_payload = json.loads(input_file.read_text(encoding="utf-8"))
+    facts_file = run_dir / "facts.json"
+    manifest_file = run_dir / "manifest.json"
+    original_facts_bytes = facts_file.read_bytes()
+    original_manifest_bytes = manifest_file.read_bytes()
+
+    # Valid-JSON structural failures: rebind the computed fact to the modified
+    # input's digest so only the fact-set/v1 structure checks can report A17.
     for bad_bytes in (
-        json.dumps({"schema_version": "other/v1", "facts": []}).encode("utf-8"),
+        json.dumps({**input_payload, "schema_version": "other/v1"}).encode("utf-8"),
         json.dumps({"schema_version": "fact-set/v1", "facts": "not-a-list"}).encode("utf-8"),
         json.dumps(["not-an-object"]).encode("utf-8"),
-        b"{invalid-json",
-        b"\xff",
     ):
+        input_file.write_bytes(bad_bytes)
+        input_sha = hashlib.sha256(bad_bytes).hexdigest()
+        computed = json.loads(original_facts_bytes.decode("utf-8"))
+        fact = computed["facts"][0]
+        fact["document_id"] = f"document:{input_sha}"
+        fact["provenance"]["document"]["source_id"] = input_sha
+        fact["evidence"]["source_id"] = input_sha
+        facts_bytes = (json.dumps(computed, indent=2) + "\n").encode("utf-8")
+        facts_file.write_bytes(facts_bytes)
+        manifest = json.loads(original_manifest_bytes.decode("utf-8"))
+        manifest["artifacts"][0]["sha256"] = hashlib.sha256(facts_bytes).hexdigest()
+        manifest["artifacts"][0]["bytes"] = len(facts_bytes)
+        manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        result = _run(
+            str(run_dir),
+            "--second-run",
+            str(run_dir),
+            "--expected-pages",
+            str(expected_pages),
+            "--json",
+        )
+        assert result.returncode == 0, result.stderr
+        report = json.loads(result.stdout)
+        assert report["level"] == "1"
+        assert report["next"].startswith("A17")
+
+    facts_file.write_bytes(original_facts_bytes)
+    manifest_file.write_bytes(original_manifest_bytes)
+    for bad_bytes in (b"{invalid-json", b"\xff"):
         input_file.write_bytes(bad_bytes)
         result = _run(
             str(run_dir),
