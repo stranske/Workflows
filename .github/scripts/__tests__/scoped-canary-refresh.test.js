@@ -1937,3 +1937,402 @@ test('actual workflow guard falls back to standard canary route when PR-only Gat
   assert.equal(held.outputs.canary_evidence_json, undefined);
   assert.ok(held.notices.some((line) => line.includes('non-canary delivery blocked: non_canary_refresh_branch_protection_unreadable:owner/a')));
 });
+
+test('non-canary refresh does not credit a canary-only run with suppressed Maint 71 dispatch as fleet delivery (#6091)', async (t) => {
+  const canaries = ['owner/canary-a', 'owner/canary-b'];
+  const changedNonCanary = 'owner/lms';
+  const unchangedNonCanary = 'owner/unchanged-1';
+  const registeredRepositories = [...canaries, changedNonCanary, unchangedNonCanary];
+  const baselinePayload = {
+    digest: `sha256:${'1'.repeat(64)}`,
+    files: Object.fromEntries(registeredRepositories.map((repo) => [
+      repo,
+      repo === changedNonCanary
+        ? { '.github/workflows/agents-guard.yml': { content: 'guard-v1' } }
+        : { '.github/workflows/ci.yml': { content: 'ci-v1' } },
+    ])),
+  };
+  const currentPayload = {
+    digest: `sha256:${'2'.repeat(64)}`,
+    files: {
+      ...baselinePayload.files,
+      [changedNonCanary]: { '.github/workflows/agents-guard.yml': { content: 'guard-v2' } },
+    },
+  };
+  const baselineRun = fullScopeRun(base, {
+    id: 701,
+    run_started_at: '2026-12-22T05:00:00Z',
+    created_at: '2026-12-22T05:00:00Z',
+    updated_at: '2026-12-22T05:05:00Z',
+  });
+  const suppressedFallbackRun = fullScopeRun(source, {
+    id: 702,
+    run_started_at: '2026-12-23T05:00:00Z',
+    created_at: '2026-12-23T05:00:00Z',
+    updated_at: '2026-12-23T05:05:00Z',
+  });
+  const legacySuppressedJobs = [
+    {
+      name: 'Prepare sync from manifest',
+      status: 'completed',
+      conclusion: 'success',
+      steps: [
+        { name: 'Check content refresh guard', conclusion: 'success' },
+        { name: 'Authorize canary payload mutation', conclusion: 'success' },
+        { name: 'Build phase-gated repo matrix', conclusion: 'success' },
+      ],
+    },
+    { name: 'Sync owner/canary-a', status: 'completed', conclusion: 'success' },
+    { name: 'Sync owner/canary-b', status: 'completed', conclusion: 'success' },
+    {
+      name: 'Start generated delivery reconciliation',
+      status: 'completed',
+      conclusion: 'success',
+      steps: [
+        { name: 'Stop reconciliation when a legacy sync PR holds generation', conclusion: 'success' },
+        { name: 'Build exact no-change canary evidence', conclusion: 'skipped' },
+        { name: 'Setup API client', conclusion: 'skipped' },
+        { name: 'Dispatch Maint 71 for the generated lane', conclusion: 'skipped' },
+      ],
+    },
+  ];
+  // Historical baseline run without Start generated delivery reconciliation stays valid evidence.
+  const harness = fullScopeRefreshHarness(t, {
+    runs: [suppressedFallbackRun, baselineRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+    jobsByRunId: {
+      702: legacySuppressedJobs,
+    },
+  });
+  const state = await harness.read();
+  assert.equal(state.eligible, true);
+  assert.equal(state.producer_succeeded, false);
+  assert.equal(state.unchanged_since, undefined);
+  assert.equal(state.prior_delivered_source, base);
+  assert.equal(state.non_canary_promote, true);
+  assert.deepEqual(state.delivery_repositories, [changedNonCanary]);
+  assert.equal(state.changed_repository_count, 1);
+  assert.equal(state.delivery_repository_count, 1);
+
+  // Feed the recovered state through the real Maint 68 guard script with green exact-main checks.
+  const standInApi = standInGithub({
+    branchProtection: classicBranchProtection,
+    checkRuns: [
+      { name: classicCi, status: 'completed', conclusion: 'success' },
+      { name: rulesetGate, status: 'completed', conclusion: 'success' },
+    ],
+    statuses: [{ context: rulesetGate, state: 'success', description: 'ok' }],
+  });
+  const guardFn = new (Object.getPrototypeOf(async function () {}).constructor)(
+    'require', 'process', 'core', 'github', 'context', guardScript(),
+  );
+  const guardOutputs = {};
+  const guardLoad = (name) =>
+    name === 'fs'
+      ? { readFileSync: () => JSON.stringify(compiled) }
+      : name.includes('github-api-with-retry')
+        ? { createTokenAwareRetry: async () => ({ withRetry: standInApi.withRetry }) }
+        : name.includes('maint71_merge_sync_prs')
+          ? {
+            ...require('../consumer_sync/maint71_merge_sync_prs'),
+            preserveFrozenCanaryRefresh: async () => ({ redirected: false }),
+            readCanaryRefreshState: async () => state,
+            reportCanaryRefreshDiagnostics: async () => {},
+          }
+          : { canaries: canaries.map((repo) => ({ repo })) };
+  await guardFn(
+    guardLoad,
+    {
+      env: {
+        PLAN_ID: id,
+        PLAN_SCOPE: 'full',
+        SCOPE_BASE_SHA: '',
+        SOURCE_COMMIT: source,
+        REQUESTED_REPOS: '',
+        REGISTERED_CONSUMER_REPOS: `${registeredRepositories.join('\n')}\n`,
+        GITHUB_RUN_ATTEMPT: '1',
+      },
+    },
+    {
+      notice() {},
+      setOutput: (key, value) => { guardOutputs[key] = value; },
+      summary: { addRaw() { return this; }, async write() {} },
+    },
+    {},
+    { ...context, runId: 902 },
+  );
+  assert.equal(guardOutputs.allowed, 'true');
+  assert.equal(guardOutputs.phase_override, 'promote');
+  assert.equal(guardOutputs.repos_override, changedNonCanary);
+  assert.deepEqual(
+    JSON.parse(guardOutputs.canary_evidence_json).results.map((row) => row.repo),
+    canaries,
+  );
+
+  // Skipped reconciliation job on a canary-only run also cannot claim fleet delivery.
+  const skippedContinueHarness = fullScopeRefreshHarness(t, {
+    runs: [suppressedFallbackRun, baselineRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+    jobsByRunId: {
+      702: [
+        legacySuppressedJobs[0],
+        legacySuppressedJobs[1],
+        legacySuppressedJobs[2],
+        { name: 'Start generated delivery reconciliation', status: 'completed', conclusion: 'skipped' },
+      ],
+    },
+  });
+  const skippedState = await skippedContinueHarness.read();
+  assert.equal(skippedState.eligible, true);
+  assert.equal(skippedState.producer_succeeded, false);
+  assert.equal(skippedState.prior_delivered_source, base);
+  assert.equal(skippedState.non_canary_promote, true);
+  assert.deepEqual(skippedState.delivery_repositories, [changedNonCanary]);
+
+  // A subsequent successful non-canary promotion with Maint 71 dispatched deduplicates normally.
+  const promotedRun = fullScopeRun(source, {
+    id: 703,
+    run_started_at: '2026-12-23T06:00:00Z',
+    created_at: '2026-12-23T06:00:00Z',
+    updated_at: '2026-12-23T06:05:00Z',
+  });
+  const deliveredHarness = fullScopeRefreshHarness(t, {
+    runs: [promotedRun, suppressedFallbackRun, baselineRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+    jobsByRunId: {
+      703: [
+        legacySuppressedJobs[0],
+        { name: `Sync ${changedNonCanary}`, status: 'completed', conclusion: 'success' },
+        {
+          name: 'Start generated delivery reconciliation',
+          status: 'completed',
+          conclusion: 'success',
+          steps: [
+            { name: 'Stop reconciliation when a legacy sync PR holds generation', conclusion: 'success' },
+            { name: 'Build exact no-change canary evidence', conclusion: 'success' },
+            { name: 'Setup API client', conclusion: 'success' },
+            { name: 'Dispatch Maint 71 for the generated lane', conclusion: 'success' },
+          ],
+        },
+      ],
+      702: legacySuppressedJobs,
+    },
+  });
+  const deliveredState = await deliveredHarness.read();
+  assert.equal(deliveredState.eligible, false);
+  assert.equal(deliveredState.producer_succeeded, true);
+  assert.equal(deliveredState.unchanged_since, source);
+  assert.equal(deliveredState.changed_repository_count, 0);
+  assert.equal(deliveredState.delivery_repository_count, 0);
+
+  // SHA fallback (when digest rendering is unavailable) still does not credit a suppressed run.
+  const shaFallbackHarness = fullScopeRefreshHarness(t, {
+    runs: [suppressedFallbackRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: {},
+    jobsByRunId: {
+      702: legacySuppressedJobs,
+    },
+  });
+  const shaFallbackState = await shaFallbackHarness.read();
+  assert.equal(shaFallbackState.eligible, true);
+  assert.equal(shaFallbackState.producer_succeeded, false);
+});
+
+test('newer suppressed canary run stays a partial-write barrier against older fleet delivery rollback without granting promotion rights (#6100)', async (t) => {
+  const canaries = ['owner/canary-a', 'owner/canary-b'];
+  const nonCanary = 'owner/lms';
+  const registeredRepositories = [...canaries, nonCanary];
+  const shaA = base;
+  const shaB = 'c'.repeat(40);
+  const revertedShaA = source;
+  const shaC = 'e'.repeat(40);
+  const shaBPlusLms = 'f'.repeat(40);
+  const payloadA = {
+    digest: `sha256:${'1'.repeat(64)}`,
+    files: {
+      'owner/canary-a': { '.github/workflows/ci.yml': { content: 'ci-v1' } },
+      'owner/canary-b': { '.github/workflows/ci.yml': { content: 'ci-v1' } },
+      [nonCanary]: { '.github/workflows/agents-guard.yml': { content: 'guard-v1' } },
+    },
+  };
+  const payloadB = {
+    digest: `sha256:${'2'.repeat(64)}`,
+    files: {
+      ...payloadA.files,
+      'owner/canary-a': { '.github/workflows/ci.yml': { content: 'ci-v2' } },
+    },
+  };
+  const payloadC = {
+    digest: `sha256:${'3'.repeat(64)}`,
+    files: {
+      ...payloadA.files,
+      [nonCanary]: { '.github/workflows/agents-guard.yml': { content: 'guard-v2' } },
+    },
+  };
+  const payloadBPlusLms = {
+    digest: `sha256:${'4'.repeat(64)}`,
+    files: {
+      ...payloadB.files,
+      [nonCanary]: { '.github/workflows/agents-guard.yml': { content: 'guard-v2' } },
+    },
+  };
+  const baselineRunA = fullScopeRun(shaA, {
+    id: 801,
+    run_started_at: '2026-12-22T05:00:00Z',
+    created_at: '2026-12-22T05:00:00Z',
+    updated_at: '2026-12-22T05:05:00Z',
+  });
+  const suppressedCanaryBRun = fullScopeRun(shaB, {
+    id: 802,
+    run_started_at: '2026-12-23T05:00:00Z',
+    created_at: '2026-12-23T05:00:00Z',
+    updated_at: '2026-12-23T05:05:00Z',
+  });
+  const prepareJob = {
+    name: 'Prepare sync from manifest',
+    status: 'completed',
+    conclusion: 'success',
+    steps: [
+      { name: 'Check content refresh guard', conclusion: 'success' },
+      { name: 'Authorize canary payload mutation', conclusion: 'success' },
+      { name: 'Build phase-gated repo matrix', conclusion: 'success' },
+    ],
+  };
+  const legacyHoldJobs = [
+    prepareJob,
+    { name: 'Sync owner/canary-a', status: 'completed', conclusion: 'success' },
+    { name: 'Sync owner/canary-b', status: 'completed', conclusion: 'success' },
+    {
+      name: 'Start generated delivery reconciliation',
+      status: 'completed',
+      conclusion: 'success',
+      steps: [
+        { name: 'Stop reconciliation when a legacy sync PR holds generation', conclusion: 'success' },
+        { name: 'Build exact no-change canary evidence', conclusion: 'skipped' },
+        { name: 'Setup API client', conclusion: 'skipped' },
+        { name: 'Dispatch Maint 71 for the generated lane', conclusion: 'skipped' },
+      ],
+    },
+  ];
+  const skippedReconcileJobs = [
+    prepareJob,
+    { name: 'Sync owner/canary-a', status: 'completed', conclusion: 'success' },
+    { name: 'Sync owner/canary-b', status: 'completed', conclusion: 'success' },
+    { name: 'Start generated delivery reconciliation', status: 'completed', conclusion: 'skipped' },
+  ];
+
+  // Fleet A delivered -> suppressed run staged canary B -> desired reverted to A.
+  for (const jobs of [legacyHoldJobs, skippedReconcileJobs]) {
+    const rollbackHarness = fullScopeRefreshHarness(t, {
+      runs: [suppressedCanaryBRun, baselineRunA],
+      expectedCanaries: canaries,
+      registeredRepositories,
+      sourceSha: revertedShaA,
+      payloadBySha: { [shaA]: payloadA, [shaB]: payloadB, [revertedShaA]: payloadA },
+      jobsByRunId: { 802: jobs },
+    });
+    const rollbackState = await rollbackHarness.read();
+    assert.equal(rollbackState.eligible, true);
+    assert.equal(rollbackState.producer_succeeded, false);
+    assert.equal(rollbackState.unchanged_since, undefined);
+    assert.equal(rollbackState.prior_delivered_source, shaA);
+    assert.equal(rollbackState.non_canary_promote, undefined);
+    assert.equal(rollbackState.delivery_repositories, undefined);
+    assert.equal(rollbackState.delivery_repository_count, canaries.length);
+  }
+
+  // Reverting canary back to A while changing a non-canary still cannot promote past canary B.
+  const revertCanaryPlusNonCanaryHarness = fullScopeRefreshHarness(t, {
+    runs: [suppressedCanaryBRun, baselineRunA],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    sourceSha: shaC,
+    payloadBySha: { [shaA]: payloadA, [shaB]: payloadB, [shaC]: payloadC },
+    jobsByRunId: { 802: legacyHoldJobs },
+  });
+  const revertCanaryPlusNonCanaryState = await revertCanaryPlusNonCanaryHarness.read();
+  assert.equal(revertCanaryPlusNonCanaryState.eligible, true);
+  assert.equal(revertCanaryPlusNonCanaryState.producer_succeeded, false);
+  assert.equal(revertCanaryPlusNonCanaryState.unchanged_since, undefined);
+  assert.equal(revertCanaryPlusNonCanaryState.prior_delivered_source, shaA);
+  assert.equal(revertCanaryPlusNonCanaryState.non_canary_promote, undefined);
+  assert.equal(revertCanaryPlusNonCanaryState.delivery_repositories, undefined);
+  assert.equal(revertCanaryPlusNonCanaryState.delivery_repository_count, canaries.length);
+
+  // Canary-only suppressed B cannot act as a fleet baseline to grant non-canary promotion on B + lms.
+  const noExtraPromoteHarness = fullScopeRefreshHarness(t, {
+    runs: [suppressedCanaryBRun, baselineRunA],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    sourceSha: shaBPlusLms,
+    payloadBySha: { [shaA]: payloadA, [shaB]: payloadB, [shaBPlusLms]: payloadBPlusLms },
+    jobsByRunId: { 802: legacyHoldJobs },
+  });
+  const noExtraPromoteState = await noExtraPromoteHarness.read();
+  assert.equal(noExtraPromoteState.eligible, true);
+  assert.equal(noExtraPromoteState.producer_succeeded, false);
+  assert.equal(noExtraPromoteState.prior_delivered_source, shaA);
+  assert.equal(noExtraPromoteState.non_canary_promote, undefined);
+  assert.equal(noExtraPromoteState.delivery_repositories, undefined);
+  assert.equal(noExtraPromoteState.delivery_repository_count, canaries.length);
+
+  // SHA fallback rollback still respects the newer suppressed partial-write barrier.
+  const shaFallbackRollbackHarness = fullScopeRefreshHarness(t, {
+    runs: [suppressedCanaryBRun, baselineRunA],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    sourceSha: shaA,
+    payloadBySha: {},
+    jobsByRunId: { 802: legacyHoldJobs },
+  });
+  const shaFallbackRollbackState = await shaFallbackRollbackHarness.read();
+  assert.equal(shaFallbackRollbackState.eligible, true);
+  assert.equal(shaFallbackRollbackState.producer_succeeded, false);
+  assert.equal(shaFallbackRollbackState.unchanged_since, undefined);
+
+  // A later full delivery that restores A clears the barrier and deduplicates normally.
+  const restoredRunA = fullScopeRun(revertedShaA, {
+    id: 803,
+    run_started_at: '2026-12-23T06:00:00Z',
+    created_at: '2026-12-23T06:00:00Z',
+    updated_at: '2026-12-23T06:05:00Z',
+  });
+  const restoredHarness = fullScopeRefreshHarness(t, {
+    runs: [restoredRunA, suppressedCanaryBRun, baselineRunA],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    sourceSha: revertedShaA,
+    payloadBySha: { [shaA]: payloadA, [shaB]: payloadB, [revertedShaA]: payloadA },
+    jobsByRunId: {
+      803: [
+        prepareJob,
+        { name: 'Sync owner/canary-a', status: 'completed', conclusion: 'success' },
+        { name: 'Sync owner/canary-b', status: 'completed', conclusion: 'success' },
+        {
+          name: 'Start generated delivery reconciliation',
+          status: 'completed',
+          conclusion: 'success',
+          steps: [
+            { name: 'Stop reconciliation when a legacy sync PR holds generation', conclusion: 'success' },
+            { name: 'Build exact no-change canary evidence', conclusion: 'success' },
+            { name: 'Setup API client', conclusion: 'success' },
+            { name: 'Dispatch Maint 71 for the generated lane', conclusion: 'success' },
+          ],
+        },
+      ],
+      802: legacyHoldJobs,
+    },
+  });
+  const restoredState = await restoredHarness.read();
+  assert.equal(restoredState.eligible, false);
+  assert.equal(restoredState.producer_succeeded, true);
+  assert.equal(restoredState.unchanged_since, revertedShaA);
+});
