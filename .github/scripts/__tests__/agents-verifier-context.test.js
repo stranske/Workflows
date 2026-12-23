@@ -6302,6 +6302,140 @@ test('PR 5317 Gate status is navigational and exact-head Gate evidence is still 
   });
 });
 
+test('Gate summary from agents-workflows-bot is status navigation', async t => {
+  const earlierHeadSha = 'a1b2c3d4e5f60123456789abcdef0123456789ab';
+  const currentHeadSha = 'f6e5d4c3b2a19876543210fedcba9876543210fe';
+  const mergeCommitSha = '1234567890abcdef1234567890abcdef12345678';
+  const pullNumber = 6019;
+  const staleRunId = 48952843304;
+  const freshRunId = 48955589275;
+  const commentId = 8004066999;
+  const fixture = {
+    comment: {
+      id: commentId,
+      html_url: `https://github.com/stranske/Workflows/pull/${pullNumber}#issuecomment-${commentId}`,
+      issue_url: `https://api.github.com/repos/stranske/Workflows/issues/${pullNumber}`,
+      user: {
+        id: 251285186,
+        login: 'agents-workflows-bot[bot]',
+        type: 'Bot',
+      },
+      performed_via_github_app: {
+        id: 2529721,
+        slug: 'agents-workflows-bot',
+      },
+      body: [
+        `<!-- gate-summary: pr=${pullNumber} head=${earlierHeadSha.slice(0, 12)} -->`,
+        '## Automated Status Summary',
+        `**Head SHA:** ${earlierHeadSha}`,
+        `**Latest Runs:** ✅ success — [Gate (#${staleRunId})](https://github.com/stranske/Workflows/actions/runs/${staleRunId})`,
+        '',
+        '| Workflow / Job | Result | Logs |',
+        '|----------------|--------|------|',
+        `| Gate / summary | ✅ success | [logs](https://github.com/stranske/Workflows/actions/runs/${staleRunId}/job/140352944784) |`,
+        `| Gate / ledger validation | ✅ success | [logs](https://github.com/stranske/Workflows/actions/runs/${staleRunId}/job/140352613163) |`,
+        '',
+        '_Snapshot at publication. See the linked run and required checks for final results._',
+      ].join('\n'),
+    },
+    stale: {
+      id: staleRunId,
+      head_sha: earlierHeadSha,
+      html_url: `https://github.com/stranske/Workflows/actions/runs/${staleRunId}`,
+      path: '.github/workflows/pr-00-gate.yml',
+      repository: { full_name: 'stranske/Workflows' },
+      run_attempt: 1,
+      status: 'completed',
+      conclusion: 'success',
+    },
+    fresh: {
+      id: freshRunId,
+      head_sha: currentHeadSha,
+      html_url: `https://github.com/stranske/Workflows/actions/runs/${freshRunId}`,
+      path: '.github/workflows/pr-00-gate.yml',
+      repository: { full_name: 'stranske/Workflows' },
+      run_attempt: 1,
+      status: 'completed',
+      conclusion: 'success',
+    },
+    artifact: {
+      id: 15178789999,
+      name: 'gate-summary.md',
+      archive_download_url: 'https://api.github.com/repos/stranske/Workflows/actions/artifacts/15178789999/zip',
+      digest: 'sha256:bd98628ba1ea94eceb4295b26d1736069f10534d88d478c5505b242f1bba7ad7',
+      expired: false,
+      size_in_bytes: 2030,
+    },
+  };
+  const implementations = [
+    ['root', fetchVerifierEvidence],
+    ['template', require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js').fetchVerifierEvidence],
+  ];
+  const collect = (impl, { comments = [fixture.comment], prBody = '' } = {}) => impl({
+    github: buildGithubStub({
+      comments,
+      workflowRunsById: { [fixture.stale.id]: fixture.stale, [fixture.fresh.id]: fixture.fresh },
+      runsForRepo: { [fixture.fresh.head_sha]: [fixture.fresh] },
+      artifactsByRun: { [fixture.fresh.id]: [fixture.artifact] },
+      artifactDownloads: { [fixture.artifact.id]: Buffer.from('Gate artifact fixture') },
+    }),
+    core: buildCore(),
+    owner: 'stranske',
+    repo: 'Workflows',
+    pullNumber,
+    pullRequestBody: prBody,
+    associatedCommitShas: [currentHeadSha, mergeCommitSha],
+    extractArtifactText: () => ({ text: 'exact-head Gate artifact', truncated: false }),
+  });
+
+  await t.test('recognises agents-workflows-bot Gate summary as status navigation', async () => {
+    for (const [label, impl] of implementations) {
+      const result = await collect(impl);
+      assert.equal(result.comments.records[0].body, fixture.comment.body, label);
+      assert.ok(!result.diagnostics.references.explicit_run_ids.includes(fixture.stale.id), label);
+      assert.deepEqual(result.diagnostics.references.explicit_run_ids, [], label);
+      assert.deepEqual(result.diagnostics.references.excluded_incidental_runs, [
+        { run_id: fixture.stale.id, head_sha: fixture.stale.head_sha, reason: 'different_revision' },
+      ], label);
+      assert.deepEqual(result.referencedRunIds, [fixture.fresh.id], label);
+      assert.equal(result.artifacts.status, 'present', label);
+      assert.equal(result.artifacts.complete, true, label);
+      assert.equal(result.diagnostics.counters.provenance_failures, 0, label);
+      assert.equal(
+        result.diagnostics.failures.some(failure => failure.channel === 'artifacts' && failure.kind === 'provenance'),
+        false,
+        label,
+      );
+    }
+  });
+
+  await t.test('treats agents-workflows-bot login with another app id or spoofed identity as an ordinary comment', async () => {
+    const mismatchedCases = [
+      ['different app id', { comments: [{ ...fixture.comment, performed_via_github_app: { id: 9999999, slug: 'agents-workflows-bot' } }] }],
+      ['different app slug', { comments: [{ ...fixture.comment, performed_via_github_app: { id: 2529721, slug: 'other-app' } }] }],
+      ['missing app metadata', { comments: [{ ...fixture.comment, performed_via_github_app: null }] }],
+      ['different user id', { comments: [{ ...fixture.comment, user: { id: 999999999, login: 'agents-workflows-bot[bot]', type: 'Bot' } }] }],
+      ['non-Bot user type', { comments: [{ ...fixture.comment, user: { ...fixture.comment.user, type: 'User' } }] }],
+      ['wrong PR url', { comments: [{ ...fixture.comment, html_url: fixture.comment.html_url.replace(`/pull/${pullNumber}`, `/pull/${pullNumber + 1}`) }] }],
+      ['PR body explicit proof on earlier head', { prBody: `Validation: ${fixture.stale.html_url}` }],
+    ];
+    for (const [label, impl] of implementations) {
+      for (const [caseName, options] of mismatchedCases) {
+        const result = await collect(impl, options);
+        assert.deepEqual(result.diagnostics.references.explicit_run_ids, [fixture.stale.id], `${label}: ${caseName}`);
+        assert.equal(result.artifacts.complete, false, `${label}: ${caseName}`);
+        assert.equal(result.diagnostics.counters.provenance_failures, 1, `${label}: ${caseName}`);
+        assert.equal(
+          result.diagnostics.failures.some(failure => failure.channel === 'artifacts' && failure.kind === 'provenance'),
+          true,
+          `${label}: ${caseName}`,
+        );
+        assert.ok(result.artifacts.records.every(record => record.runId !== fixture.stale.id), `${label}: ${caseName}`);
+      }
+    }
+  });
+});
+
 test('launch basis reaches actual collector manifest and exact-event duplicate correlation', async () => {
   const builder = options => buildVerifierContext({...options, context:{...options.context,runId:800}});
   await withEnv('GITHUB_RUN_ATTEMPT','1',async()=>withEnv('VERIFICATION_REQUEST_BASIS','e'.repeat(64),async()=>{
