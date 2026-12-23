@@ -585,33 +585,70 @@ function refreshDigestRepositories({ refreshPlan, candidates, registeredReposito
 async function annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha) {
   if (state.refresh_plan?.plan_scope === 'source-delta' || !registeredRepositories?.length
     || !payload || !state.delivery_digest) return state;
-  if (!/^[a-f0-9]{40}$/.test(baselineSha || '')) return state;
+  const canaryCount = Array.isArray(candidates) ? candidates.length : 0;
+  if (!/^[a-f0-9]{40}$/.test(baselineSha || '')) {
+    state.delivery_repository_count = state.eligible ? canaryCount : 0;
+    return state;
+  }
   const canarySet = new Set(candidates);
   const baseline = await readRefreshPayload(baselineSha, registeredRepositories);
-  if (!baseline) return state;
+  if (!baseline) {
+    state.delivery_repository_count = state.eligible ? canaryCount : 0;
+    return state;
+  }
   const changed = registeredRepositories.filter((repository) =>
     JSON.stringify(baseline.files[repository]) !== JSON.stringify(payload.files[repository]));
   state.changed_repository_count = changed.length;
   const deliveryOnly = changed.filter((repository) => !canarySet.has(repository));
   const canaryChanged = changed.filter((repository) => canarySet.has(repository));
-  if (deliveryOnly.length && !canaryChanged.length && state.eligible && !state.drift_key) {
+  const hasOpenCanaryPr = Array.isArray(state.open_canary_candidate_repositories)
+    && state.open_canary_candidate_repositories.length > 0;
+  if (
+    deliveryOnly.length
+    && !canaryChanged.length
+    && state.eligible
+    && !state.drift_key
+    && !hasOpenCanaryPr
+  ) {
     state.delivery_repositories = deliveryOnly;
     state.delivery_repository_count = deliveryOnly.length;
     state.non_canary_promote = true;
     state.canary_digest_unchanged = true;
   } else {
-    state.delivery_repository_count = changed.length;
+    state.delivery_repository_count = state.eligible ? canaryCount : 0;
   }
   return state;
 }
 
 async function loadApplicableRulesetContexts({ withRetry, owner, repo, branch }) {
   const { requiredContextsFromRulesets } = require('./sync_pr_merge_contract');
-  const { data: rulesetList } = await withRetry((client) =>
-    client.rest.repos.getRepoRulesets({ owner, repo, includes_parents: true }),
-  );
+  const rulesetList = [];
+  const seenIds = new Set();
+  for (let page = 1; ; page += 1) {
+    const response = await withRetry((client) =>
+      client.rest.repos.getRepoRulesets({
+        owner, repo, includes_parents: true, per_page: 100, page,
+      }),
+    );
+    const pageItems = response?.data;
+    if (!Array.isArray(pageItems) || pageItems.length === 0) break;
+    let added = 0;
+    for (const ruleset of pageItems) {
+      const id = ruleset?.id;
+      if (id !== undefined && id !== null) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      rulesetList.push(ruleset);
+      added += 1;
+    }
+    const linkHeader = String(response?.headers?.link || response?.headers?.Link || '');
+    const hasNextLink = /<[^>]+>;\s*rel="next"/i.test(linkHeader);
+    if ((!hasNextLink && pageItems.length < 100) || added === 0) break;
+    if (page === 100) throw new Error(`non_canary_refresh_rulesets_truncated:${owner}/${repo}`);
+  }
   const rulesets = [];
-  for (const ruleset of rulesetList || []) {
+  for (const ruleset of rulesetList) {
     if (Array.isArray(ruleset?.rules) && ruleset?.conditions) {
       rulesets.push(ruleset);
       continue;
@@ -654,7 +691,10 @@ async function resolveRequiredContextsForBranch({
     }
   } catch (error) {
     const status = error?.status || error?.response?.status;
-    if (status === 403 || status === 404) {
+    if (unionRulesets && status === 403) {
+      throw new Error(`non_canary_refresh_branch_protection_unreadable:${owner}/${repo}`);
+    }
+    if (status === 404 || (!unionRulesets && status === 403)) {
       console.log(
         `Branch protection unavailable for ${owner}/${repo}@${branch} ` +
           `(${status}); checking active repository and organization rulesets`,
@@ -698,38 +738,38 @@ async function defaultBranchStandInChecks({ withRetry, owner, repo }) {
     owner, repo, ref: headSha, per_page: 100,
   }));
   const statusAsChecks = (combinedStatus.statuses || []).map(legacyStatusAsCheck);
-  const checkNames = new Set(
-    paginatedCheckRuns.map((check) => String(check?.name || '').trim()).filter(Boolean),
-  );
-  const allChecks = [
-    ...paginatedCheckRuns,
-    ...statusAsChecks.filter((status) => !checkNames.has(String(status.name || '').trim())),
-  ];
-  let classification = classifySyncPrChecks({
-    checkRuns: allChecks,
+  // Evaluate check runs and legacy commit statuses independently so a green
+  // check run never masks a pending or failing legacy status with the same
+  // context name (GitHub requires both result types to pass when both exist).
+  const checkClassification = classifySyncPrChecks({
+    checkRuns: paginatedCheckRuns,
     requiredContexts,
     declaredContexts: new Set(),
   });
-  if (classification.status === 'ready') {
-    const seenNames = new Set(
-      allChecks.map((check) => String(check?.name || '').trim()).filter(Boolean),
-    );
-    const missingRequired = [...requiredContexts].filter((ctx) => !seenNames.has(ctx));
-    if (missingRequired.length > 0) {
-      classification = {
-        status: 'checks_pending',
-        failed: [],
-        pending: missingRequired.map((name) => ({ name, status: 'queued' })),
-        declared_contexts: classification.declared_contexts,
-      };
-    }
-  }
-  if (classification.status !== 'ready') {
+  const statusClassification = classifySyncPrChecks({
+    checkRuns: statusAsChecks,
+    requiredContexts,
+    declaredContexts: new Set(),
+  });
+  if (checkClassification.status !== 'ready' || statusClassification.status !== 'ready') {
     throw new Error(`non_canary_refresh_checks_not_green:${owner}/${repo}`);
   }
-  const gating = selectSyncPrGatingChecks({ checkRuns: allChecks, requiredContexts });
-  if (gating.length !== requiredContexts.size
-    || gating.some((row) => row.status !== 'completed' || row.conclusion !== 'success')) {
+  const gatingCheckRuns = selectSyncPrGatingChecks({
+    checkRuns: paginatedCheckRuns,
+    requiredContexts,
+  });
+  const gatingStatuses = selectSyncPrGatingChecks({
+    checkRuns: statusAsChecks,
+    requiredContexts,
+  });
+  const gating = [...gatingCheckRuns, ...gatingStatuses];
+  const coveredContexts = new Set(
+    gating.map((row) => String(row?.name || '').trim()).filter(Boolean),
+  );
+  if (coveredContexts.size !== requiredContexts.size) {
+    throw new Error(`non_canary_refresh_checks_not_green:${owner}/${repo}`);
+  }
+  if (gating.some((row) => row.status !== 'completed' || row.conclusion !== 'success')) {
     throw new Error(`non_canary_refresh_checks_incomplete:${owner}/${repo}`);
   }
   return { headSha, branch, requiredContexts, checkGateMode: requiredCheckPolicy.source };
@@ -947,12 +987,17 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
 async function deferSealedCanaryRefresh({ state, payload, withRetry, now = Date.now() }) {
   const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
   const waiting = [];
+  const openCanaryCandidates = [];
+  state.open_canary_candidate_repositories = openCanaryCandidates;
   for (const repository of state.candidates) {
     const [owner, repo] = repository.split('/');
     const { data: prs } = await withRetry(client => client.rest.pulls.list({
       owner, repo, state: 'open', head: `${owner}:sync/workflows-candidate`, per_page: 100,
     }));
     if (!Array.isArray(prs) || prs.length === 100) throw new Error('canary_refresh_pr_history_unknown');
+    if (prs.some((row) => row.head?.ref === 'sync/workflows-candidate')) {
+      openCanaryCandidates.push(repository);
+    }
     for (const row of prs) {
       if (row.head?.ref !== 'sync/workflows-candidate') continue;
       const { data: pr } = await withRetry(client => client.rest.pulls.get({ owner, repo, pull_number: row.number }));

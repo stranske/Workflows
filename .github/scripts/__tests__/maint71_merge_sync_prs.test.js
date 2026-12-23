@@ -3460,7 +3460,7 @@ test('Maint 68 guard allows the next refresh after one same-digest infrastructur
     { env: { SOURCE_COMMIT: 'a'.repeat(40), PLAN_ID: '', PLAN_SCOPE: 'full', SCOPE_BASE_SHA: '', REFRESH_KEY: '', FORCE: 'false', GITHUB_RUN_ATTEMPT: '1' } },
   );
   await invoke();
-  assert.equal(noticed.at(-1), 'refresh: allowed (unseen; changed repos 0; deliver 0)');
+  assert.equal(noticed.at(-1), 'refresh: allowed (unseen; changed repos 0; deliver 2)');
   assert.match(noticed[0], /^canary-refresh-diagnostics:/);
   assert.match(noticed[0], /"classification":"infrastructure"/);
   assert.equal(outputs.allowed, 'true');

@@ -12,9 +12,9 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
-  // Fleet-wide full-scope refresh digest and non-canary stand-in promote handoff (#6024).
+  // Fleet-wide full-scope refresh digest and narrowed non-canary stand-in delivery handoff (#6024).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
-  '8487e35922f689a150415f6c45990dcede0e514a803760ba66457a2754f912f7',
+  'd8d214357c4c433928579bdcc211ca2fcbb7b599a84587ea4a82edf47b0362c0',
   // actions/create-github-app-token digest-only refresh (Renovate #5973 / v3.5.0 acaece7).
   // Preview admission, source resolution, and artifact publication are unchanged.
   '9d1717b82f01f09fd5167fc59eecdbf57ac90e2b6991825eaa045d4a2758bbba',
@@ -179,9 +179,9 @@ const SOURCE_WORKFLOWS = new Set([
   // actions/create-github-app-token digest-only refresh (Renovate #5973 / v3.5.0 acaece7).
   // Source resolution, checkout, validation, authorization, and plan publication are unchanged.
   '9d1717b82f01f09fd5167fc59eecdbf57ac90e2b6991825eaa045d4a2758bbba',
-  // Fleet-wide full-scope refresh digest and non-canary stand-in promote handoff (#6024).
+  // Fleet-wide full-scope refresh digest and narrowed non-canary stand-in delivery handoff (#6024).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
-  '8487e35922f689a150415f6c45990dcede0e514a803760ba66457a2754f912f7',
+  'd8d214357c4c433928579bdcc211ca2fcbb7b599a84587ea4a82edf47b0362c0',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
