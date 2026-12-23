@@ -1505,17 +1505,26 @@ jobs:
               ? `${rawDescription.slice(0, 137)}...`
               : rawDescription;
             const targetUrl = process.env.TARGET_URL;
+            const statusPayload = {
+              owner,
+              repo,
+              sha,
+              state,
+              context: 'Gate / gate',
+              description,
+              target_url: targetUrl,
+            };
 
             try {
-              await withRetry((client) => client.rest.repos.createCommitStatus({
-                owner,
-                repo,
-                sha,
-                state,
-                context: 'Gate / gate',
-                description,
-                target_url: targetUrl,
-              }));
+              const statusResponse = await withRetry((client) =>
+                client.rest.repos.createCommitStatus(statusPayload)
+              );
+              if (statusResponse === null) {
+                core.warning(
+                  'Token-balancer status update was blocked; retrying with workflow token.',
+                );
+                await github.rest.repos.createCommitStatus(statusPayload);
+              }
             } catch (error) {
               const responseHeaders = error?.response?.headers || error?.headers || {};
               const responseMessage = error?.response?.data?.message || '';
@@ -1542,9 +1551,17 @@ jobs:
                 error?.status === 403 && isForkPullRequest && !hitRateLimit;
               if (hitRateLimit) {
                 core.warning(
-                  'Rate limit prevented Gate from updating the commit status; ' +
-                    'leaving existing status untouched.',
+                  'Rate limit prevented Gate from updating the commit status for ' +
+                    `${sha}; leaving existing status untouched.`,
                 );
+                await core.summary
+                  .addHeading('Gate commit status (rate limited)', 3)
+                  .addRaw(
+                    'The `Gate / gate` commit status could not be written for ' +
+                      `\`${sha}\` because of rate limiting. Leaving the existing ` +
+                      'status untouched.',
+                  )
+                  .write();
               } else if (readOnlyForkToken) {
                 core.warning(
                   `Fork pull request from ${headRepo}: the workflow token is ` +

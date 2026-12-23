@@ -4844,6 +4844,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
 
     // Persist agent delegation state when in auto mode
     if (agentRoutingMode === 'auto' || previousState?.current_agent) {
+      const { countRoundsSinceSwitch } = require('./agent_delegation_policy.js');
       const previousDelegationLog = Array.isArray(previousState?.delegation_log)
         ? previousState.delegation_log
         : [];
@@ -4852,6 +4853,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       const previousEffectivenessHistory = Array.isArray(previousState?.effectiveness_history)
         ? previousState.effectiveness_history
         : [];
+      const previousAttemptsSinceSwitch = countRoundsSinceSwitch(
+        previousState || {},
+        previousState?.current_agent || agentType,
+      );
 
       // Build effectiveness entry for this round. Record `run`, `fix`, and
       // `conflict` rounds: a stuck agent burns fix/conflict rounds without
@@ -4872,6 +4877,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         tasks: Math.max(0, tasksCompletedThisRound),
         gate: gateConclusion === 'success' ? 'pass' : 'fail',
         files_changed: agentFilesChanged,
+        ...(runResult ? { run_result: runResult } : {}),
       } : null;
 
       const effectivenessHistory = effectivenessEntry
@@ -4888,6 +4894,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       if (delegationShouldSwitch) {
         newState.switch_count = previousSwitchCount + 1;
         newState.last_switch_iteration = nextIteration;
+        newState.attempts_since_switch = recordEffectiveness ? 1 : 0;
         newState.delegation_log = [
           ...previousDelegationLog,
           {
@@ -4901,6 +4908,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       } else {
         newState.switch_count = previousSwitchCount;
         newState.last_switch_iteration = previousLastSwitchIteration;
+        newState.attempts_since_switch = previousAttemptsSinceSwitch + (recordEffectiveness ? 1 : 0);
         newState.delegation_log = previousDelegationLog;
       }
     }
