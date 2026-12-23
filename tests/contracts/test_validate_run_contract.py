@@ -1204,6 +1204,21 @@ def test_fact_set_validates_other_simulated_value_rules(tmp_path: Path) -> None:
             lambda p: p["facts"][0].update(ontology_key="sim.annual_volatility", value=-0.12),
             "sign non_negative",
         ),
+        (
+            "fund_entity_ref",
+            lambda p: p["facts"][0].__setitem__("entity_ref", "fund:reference_sleeve_study"),
+            "entity_ref type 'fund'",
+        ),
+        (
+            "max_drawdown_per_year_unit",
+            lambda p: p["facts"].__setitem__(
+                0,
+                _make_simulated_fact(
+                    ontology_key="sim.max_drawdown", unit="ratio_per_year", value=0.18
+                ),
+            ),
+            "canonical_unit",
+        ),
     ]
     for label, mutator, expected_token in cases:
         payload = _valid_simulated_payload()

@@ -175,6 +175,8 @@ published under a different term, so these are never `perf.*`):
   `seed` (integer `>= 0`), `n_simulations` (integer `>= 1`, the number of
   simulated paths) and `n_months` (integer `>= 1`, months per path).
 - `frequency` is required and must be listed on the dictionary term (`M`).
+- The `entity_ref` type prefix must be listed in the term's `entity_types`
+  (`portfolio`, e.g. `portfolio:<study>.total`).
 - `as_of`, `period_end`, `window_start` and `window_end` are refused.
 - `value` must be `>= 0` when the term's `sign` is `non_negative`
   (`sim.annual_volatility`, `sim.max_drawdown`). A simulator that reports

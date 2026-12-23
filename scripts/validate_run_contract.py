@@ -662,6 +662,22 @@ def validate_fact_sets(
                     "entity_ref must match ^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$",
                     f"{fact_prefix}entity_ref",
                 )
+            elif is_simulated_value:
+                # A simulated study describes a portfolio, never a fund's history, so
+                # the entity prefix must be one the term lists.
+                term_entity_types = term.get("entity_types") if isinstance(term, dict) else None
+                allowed_entity_types = (
+                    frozenset(t for t in term_entity_types if isinstance(t, str))
+                    if isinstance(term_entity_types, list)
+                    else frozenset()
+                )
+                entity_type = entity_ref.split(":", 1)[0]
+                if entity_type not in allowed_entity_types:
+                    report.fail(
+                        f"entity_ref type {entity_type!r} must be one of "
+                        f"{sorted(allowed_entity_types)} for {ontology_key!r}",
+                        f"{fact_prefix}entity_ref",
+                    )
 
             document_id = fact.get("document_id")
             doc_match = (
