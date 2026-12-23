@@ -2261,9 +2261,11 @@ test('planMaint71Continuations wakes the campaign commit once a plan\'s candidat
   const candidate = (repository, pr, head) => ({ ...base, repository, pr, branch: 'sync/workflows-candidate',
     head_sha: head, disposition: 'current', blocker_owner: 'maint-71', next_command: 'merge-current-delivery',
     continuation: { class: 'terminal', lane: 'candidate', reason: 'campaign_prepared', resume_after: '', key: `k${pr}` } });
+  const noChangeEvidence = '{"schema":"workflows.consumer-sync-no-change-evidence/v1","version":1,"results":[]}';
   const delivery = (repository, pr, cls, reason) => ({ ...base, repository, pr, branch: 'sync/workflows-delivery',
     head_sha: 'd'.repeat(40), disposition: reason === 'merged' ? 'merged' : 'awaiting', blocker_owner: 'ci',
     next_command: reason === 'merged' ? 'none' : 'rerun-after-generated-delivery-seal-gate',
+    campaign_no_change_evidence_json: noChangeEvidence,
     continuation: { class: cls, lane: 'delivery', reason, resume_after: '2026-11-11T05:40:00.000Z', key: `d${pr}` } });
   const candidates = [candidate('stranske/Portable-Alpha-Extension-Model', 2493, 'b'.repeat(40)),
     candidate('stranske/Travel-Plan-Permission', 1739, 'c'.repeat(40)), candidate('stranske/trip-planner', 2024, 'e'.repeat(40))];
@@ -2305,6 +2307,47 @@ test('planMaint71Continuations wakes the campaign commit once a plan\'s candidat
     completed_at: '2026-11-11T13:25:00Z' };
   assert.deepEqual(mergeContinuationAcknowledgments([receipt], [],
     queuedMaint71Intents([...candidates, ...merged])), [receipt]);
+});
+
+test('prepared campaign keeps no-change evidence from merged deliveries', () => {
+  const now = '2026-12-23T18:00:00.000Z';
+  const binding = {
+    lane: 'sync', plan_id: 'sha256:6027-plan', plan_scope: 'full', scope_base_sha: '',
+    source_commit: 'b'.repeat(40), review_state: 'clear', check_state: 'ready',
+    observed_at: '2026-12-23T17:50:00.000Z', delivery_generation: '6027gen',
+  };
+  const evidence = '{"schema":"workflows.consumer-sync-no-change-evidence/v1","version":1,'
+    + '"results":[{"repository":"stranske/Manager-Mosaic","head_sha":"' + 'c'.repeat(40) + '"}]}';
+  const candidate = (repository, pr, head) => ({
+    schema: 'workflows-generated-delivery-handoff/v1', ...binding, repository, pr,
+    branch: 'sync/workflows-candidate', head_sha: head, disposition: 'current',
+    blocker_owner: 'maint-71', next_command: 'merge-current-delivery',
+    campaign_no_change_evidence_json: '',
+    continuation: {
+      class: 'terminal', lane: 'candidate', reason: 'campaign_prepared', resume_after: '', key: `k${pr}`,
+    },
+  });
+  const mergedDelivery = (repository, pr) => ({
+    schema: 'workflows-generated-delivery-handoff/v1', ...binding, repository, pr,
+    branch: 'sync/workflows-delivery', head_sha: 'd'.repeat(40), disposition: 'merged',
+    blocker_owner: 'none', next_command: 'none', campaign_no_change_evidence_json: evidence,
+    continuation: { class: 'terminal', lane: 'delivery', reason: 'merged', resume_after: '', key: `d${pr}` },
+  });
+  const handoffs = [
+    candidate('stranske/Portable-Alpha-Extension-Model', 2493, 'e'.repeat(40)),
+    candidate('stranske/Travel-Plan-Permission', 1739, 'f'.repeat(40)),
+    candidate('stranske/trip-planner', 2024, 'g'.repeat(40)),
+    mergedDelivery('stranske/Ready', 677),
+    mergedDelivery('stranske/Counter_Risk', 1244),
+  ];
+  const [planned] = planMaint71Continuations(handoffs, { now });
+  assert.equal(planned.lane, 'campaign');
+  assert.equal(planned.reason, 'candidate_commit_ready');
+  assert.equal(planned.campaign_no_change_evidence_json, evidence);
+
+  const waitingHandoffs = handoffs.map((record) => (record.branch === 'sync/workflows-delivery'
+    ? { ...record, campaign_no_change_evidence_json: '' } : record));
+  assert.deepEqual(planMaint71Continuations(waitingHandoffs, { now }), []);
 });
 
 test('planMaint71Continuations requeues a campaign intent when its acknowledgment predates the latest candidate observation', () => {

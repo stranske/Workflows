@@ -558,6 +558,26 @@ function heldCampaignPlans(handoffs, blockedKeys) {
   ).map(campaignPlanKey));
 }
 
+function campaignNoChangeEvidenceForPlan(handoffs = [], planKey = '') {
+  for (const record of handoffs) {
+    if (campaignPlanKey(record) !== planKey) continue;
+    const evidence = cleanString(record.campaign_no_change_evidence_json);
+    if (evidence) return evidence;
+  }
+  return '';
+}
+
+function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candidates = []) {
+  const candidateRepos = new Set(candidates.map((record) => record.repository));
+  return handoffs.some((record) => {
+    if (campaignPlanKey(record) !== planKey) return false;
+    if (record.branch === 'sync/workflows-candidate' || record.continuation?.lane === 'candidate') {
+      return false;
+    }
+    return record.repository && !candidateRepos.has(record.repository);
+  });
+}
+
 function candidateCommitContinuations(handoffs = []) {
   const isCandidate = (record) => record.branch === 'sync/workflows-candidate'
     || record.continuation?.lane === 'candidate';
@@ -587,16 +607,28 @@ function candidateCommitContinuations(handoffs = []) {
     ])).digest('hex').slice(0, 20)}`;
     // Any candidate's branch-cleanup opt-out holds for the whole commit (review on #4645).
     const cleanupOptOut = ordered.some((record) => record.cleanup_branches === false);
-    out.push({
-      ...ordered[0],
-      ...(cleanupOptOut ? { cleanup_branches: false } : {}),
-      continuation: {
+    const campaignNoChangeEvidence = campaignNoChangeEvidenceForPlan(handoffs, key);
+    const requiresNoChangeEvidence = planRequiresCampaignNoChangeEvidence(handoffs, key, ordered);
+    const continuation = requiresNoChangeEvidence && !campaignNoChangeEvidence
+      ? {
+        class: 'actionable',
+        lane: 'campaign',
+        reason: 'no_change_evidence_missing',
+        resume_after: '',
+        key: commitKey,
+      }
+      : {
         class: 'transient',
         lane: 'campaign',
         reason: 'candidate_commit_ready',
         resume_after: latest,
         key: commitKey,
-      },
+      };
+    out.push({
+      ...ordered[0],
+      ...(cleanupOptOut ? { cleanup_branches: false } : {}),
+      ...(campaignNoChangeEvidence ? { campaign_no_change_evidence_json: campaignNoChangeEvidence } : {}),
+      continuation,
     });
   }
   return out;
