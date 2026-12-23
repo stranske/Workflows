@@ -468,19 +468,21 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
     : deliveryDigest ? run.delivery_digest === deliveryDigest : run.source_commit === sha));
   // A later full/different scoped delivery can overwrite these targets. Keep it
   // as a barrier even when its digest differs or was not rendered for this request.
-  const latestSuccess = valid.filter(run => run.refresh_potential_overwrite || (!run.refresh_not_started && !run.refresh_unknown
+  const latestSuccess = valid.filter(run => run.refresh_potential_overwrite || (!run.refresh_not_started
+    && !run.refresh_reconciliation_suppressed && !run.refresh_unknown
     && run.status === 'completed' && run.conclusion === 'success'
     && (refreshPlan?.plan_scope === 'source-delta' || !deliveryDigest || run.delivery_digest)))
     .sort(newestRefreshExecution)[0];
   const priorDelivered = refreshPlan?.plan_scope !== 'source-delta' && deliveryDigest
     ? valid.filter((run) => run.refresh_candidates_match && !run.refresh_potential_overwrite
-      && !run.refresh_not_started && !run.refresh_unknown
+      && !run.refresh_not_started && !run.refresh_reconciliation_suppressed && !run.refresh_unknown
       && run.status === 'completed' && run.conclusion === 'success'
       && Boolean(run.delivery_digest))
       .sort(newestRefreshExecution)[0]
     : null;
   const identityMatches = (run) => !driftKey || String(run.display_title).includes(` drift=${driftKey}`);
-  const successful = matching.find((run) => !run.refresh_not_started && (refreshPlan?.plan_scope === 'source-delta'
+  const successful = matching.find((run) => !run.refresh_not_started && !run.refresh_reconciliation_suppressed
+    && (refreshPlan?.plan_scope === 'source-delta'
     ? latestSuccess === run && run.delivery_digest === deliveryDigest
     : !deliveryDigest || latestSuccess?.delivery_digest === deliveryDigest) && identityMatches(run) && run.status === 'completed' && run.conclusion === 'success');
   const active = matching.find((run) => !run.refresh_ignore_current_writer && ACTIVE_SYNC_STATES.includes(run.status));
@@ -494,8 +496,8 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
   // unless job evidence classifies it for the infrastructure debounce policy.
   const observedAt = (run) => Date.parse(run.updated_at || run.created_at);
   const newestSuccessAt = matching.reduce((latest, run) => {
-    if (run.refresh_not_started || run.refresh_unknown || run.status !== 'completed'
-      || run.conclusion !== 'success') return latest;
+    if (run.refresh_not_started || run.refresh_reconciliation_suppressed || run.refresh_unknown
+      || run.status !== 'completed' || run.conclusion !== 'success') return latest;
     const at = observedAt(run);
     return Number.isFinite(at) && at > latest ? at : latest;
   }, 0);
@@ -575,6 +577,18 @@ async function attachCanaryRefreshFailureEvidence({ runs, withRetry, location, n
       // Unreadable job evidence keeps the six-hour debounce. Do not echo native error text.
     }
   }
+}
+
+function maint68ReconciliationSuppressed(jobs) {
+  if (!Array.isArray(jobs)) return false;
+  const continueJobs = jobs.filter((job) => job?.name === 'Start generated delivery reconciliation');
+  if (!continueJobs.length) return false;
+  return !continueJobs.some((job) => {
+    if (job.conclusion !== 'success') return false;
+    if (!Array.isArray(job.steps) || job.steps.length === 0) return true;
+    return job.steps.some((step) =>
+      step?.name === 'Dispatch Maint 71 for the generated lane' && step.conclusion === 'success');
+  });
 }
 
 function refreshDigestRepositories({ refreshPlan, candidates, registeredRepositories }) {
@@ -938,6 +952,13 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
       if (!authorized) {
         run.refresh_not_started = true;
         if (run.conclusion === 'success') continue;
+      }
+      if (run.conclusion === 'success' && maint68ReconciliationSuppressed(jobs)) {
+        // A legacy hold or skipped reconciliation job can leave a canary-only
+        // run green without dispatching Maint 71 or updating non-canary targets.
+        // Do not credit it with fleet-wide payload delivery.
+        run.refresh_reconciliation_suppressed = true;
+        continue;
       }
     }
     run.source_commit = match[1];
