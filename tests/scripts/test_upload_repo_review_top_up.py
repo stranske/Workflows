@@ -154,6 +154,7 @@ def test_top_up_stops_at_target(tmp_path: Path, monkeypatch, capsys) -> None:
     assert created == ["High priority first"]
     assert len(summary["created"]) == 1
     output = capsys.readouterr().out
+    assert "open=1" in output
     assert "filed_now=1" in output
     assert "agreed_left=4" in output
 
