@@ -185,6 +185,7 @@ def test_closed_state_is_matched_case_insensitively(tmp_path: Path, guard_path: 
     assert outputs["exempt"] == "true"
 
 
+@skip_if_no_jq
 @pytest.mark.parametrize("guard_path", GUARD_PATHS, ids=lambda p: str(p.relative_to(REPO_ROOT)))
 def test_a_close_event_on_a_reopened_issue_formats_nothing(
     tmp_path: Path, guard_path: Path
