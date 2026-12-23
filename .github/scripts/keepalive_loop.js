@@ -2283,10 +2283,12 @@ async function resolveGateRun({ github, context, pr, eventName, payload, core })
       }
       const latest = data.workflow_runs[0];
       if (latest) {
-        return {
-          conclusion: normalise(latest.conclusion),
-          runId: Number(latest.id) || 0,
-        };
+        if (core?.info) {
+          core.info(
+            `[keepalive] Gate run ${Number(latest.id) || 0} is for commit ${latest.head_sha || 'unknown'}, not PR head ${pr.head.sha || 'unknown'}; treating Gate as pending.`,
+          );
+        }
+        return { conclusion: '', runId: 0 };
       }
     }
   } catch (error) {
@@ -3377,30 +3379,36 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
           }
         }
       } else if (allComplete) {
-        // All tasks complete but gate failing — try to fix CI before stopping.
-        // This ensures at least one fix attempt is made before giving up, and
-        // that transient cancelled rounds don't consume the fix budget.
-        const gateFailure = await classifyGateFailure({ github, context, pr, core });
-        if (forceRetry) {
-          // A terminal recovery lease must perform recovery work, even after
-          // the ordinary complete-Gate/fix budgets are exhausted. The summary
-          // consumes the lease after this single non-recursive fix attempt.
-          action = 'fix';
-          reason = `force-retry-fix-${gateFailure.failureType || 'complete-gate'}`;
-          if (core) core.info(`Forced recovery: retrying complete Gate failure (${gateFailure.failureType || 'unknown'}).`);
-        } else if (gateFailure.shouldFixMode && consecutiveFixRounds < fixAttemptMax) {
-          // Fix is possible and we haven't exhausted fix attempts — try to fix
-          action = 'fix';
-          reason = `fix-${gateFailure.failureType}`;
-          if (core) core.info(`All tasks complete, gate failing (${gateFailure.failureType}) — dispatching fix attempt ${consecutiveFixRounds + 1}/${fixAttemptMax}`);
-        } else if (completeGateFailureRounds >= completeGateFailureMax) {
-          // Fix attempts exhausted or non-fixable — stop
-          action = 'stop';
-          reason = 'complete-gate-failure-max';
-        } else {
-          // Non-fixable failure, but haven't hit max rounds yet — wait
+        // All tasks complete, but Gate is still pending for this head — wait.
+        if (!gateNormalized) {
           action = 'wait';
-          reason = 'gate-not-success';
+          reason = 'gate-pending';
+        } else {
+          // All tasks complete but gate failing — try to fix CI before stopping.
+          // This ensures at least one fix attempt is made before giving up, and
+          // that transient cancelled rounds don't consume the fix budget.
+          const gateFailure = await classifyGateFailure({ github, context, pr, core });
+          if (forceRetry) {
+            // A terminal recovery lease must perform recovery work, even after
+            // the ordinary complete-Gate/fix budgets are exhausted. The summary
+            // consumes the lease after this single non-recursive fix attempt.
+            action = 'fix';
+            reason = `force-retry-fix-${gateFailure.failureType || 'complete-gate'}`;
+            if (core) core.info(`Forced recovery: retrying complete Gate failure (${gateFailure.failureType || 'unknown'}).`);
+          } else if (gateFailure.shouldFixMode && consecutiveFixRounds < fixAttemptMax) {
+            // Fix is possible and we haven't exhausted fix attempts — try to fix
+            action = 'fix';
+            reason = `fix-${gateFailure.failureType}`;
+            if (core) core.info(`All tasks complete, gate failing (${gateFailure.failureType}) — dispatching fix attempt ${consecutiveFixRounds + 1}/${fixAttemptMax}`);
+          } else if (completeGateFailureRounds >= completeGateFailureMax) {
+            // Fix attempts exhausted or non-fixable — stop
+            action = 'stop';
+            reason = 'complete-gate-failure-max';
+          } else {
+            // Non-fixable failure, but haven't hit max rounds yet — wait
+            action = 'wait';
+            reason = 'gate-not-success';
+          }
         }
       } else {
         // Gate failed with tasks remaining
@@ -6398,6 +6406,7 @@ module.exports = {
   buildTaskProgressSnapshot,
   extractSourceSection,
   resolvePrNumber,
+  resolveGateRun,
   evaluateKeepaliveLoop,
   markAgentRunning,
   updateKeepaliveLoopSummary,

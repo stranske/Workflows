@@ -12,6 +12,7 @@ const {
   countCheckboxes,
   parseConfig,
   resolvePrNumber,
+  resolveGateRun,
   evaluateKeepaliveLoop,
   updateKeepaliveLoopSummary,
   markAgentRunning,
@@ -1754,6 +1755,70 @@ test('evaluateKeepaliveLoop waits when gate is pending', async () => {
   });
   assert.equal(result.action, 'wait');
   assert.equal(result.reason, 'gate-pending');
+});
+
+test('gate run of another commit is not the result for the head', async () => {
+  const earlierSha = '1111111111111111111111111111111111111111';
+  const headSha = '2222222222222222222222222222222222222222';
+  const pr = {
+    number: 6028,
+    head: { ref: 'feature/new-head', sha: headSha },
+    labels: [{ name: 'agent:codex' }],
+    body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+  };
+  const workflowRuns = [{ id: 4201, head_sha: earlierSha, conclusion: 'success' }];
+
+  const directLogs = [];
+  const directCore = { ...buildCore(), info: (msg) => directLogs.push(String(msg)) };
+  const resolved = await resolveGateRun({
+    github: buildGithubStub({ pr, workflowRuns }),
+    context: buildContext(pr.number),
+    pr,
+    eventName: 'pull_request',
+    payload: {},
+    core: directCore,
+  });
+  assert.deepEqual(resolved, { conclusion: '', runId: 0 });
+  assert.ok(
+    directLogs.some((line) => line.includes(earlierSha) && line.includes(headSha)),
+    `Expected refused-fallback log to include both ${earlierSha} and ${headSha}, got: ${JSON.stringify(directLogs)}`,
+  );
+
+  const loopLogs = [];
+  const loopCore = { ...buildCore(), info: (msg) => loopLogs.push(String(msg)) };
+  const loopResult = await evaluateKeepaliveLoop({
+    github: buildGithubStub({ pr, workflowRuns }),
+    context: buildContext(pr.number),
+    core: loopCore,
+  });
+  assert.equal(loopResult.action, 'wait');
+  assert.equal(loopResult.reason, 'gate-pending');
+  assert.equal(loopResult.gateConclusion, '');
+  assert.ok(
+    loopLogs.some((line) => line.includes(earlierSha) && line.includes(headSha)),
+    `Expected keepalive loop log to include both ${earlierSha} and ${headSha}, got: ${JSON.stringify(loopLogs)}`,
+  );
+
+  const completedPr = {
+    ...pr,
+    body: '## Tasks\n- [x] one\n## Acceptance Criteria\n- [x] a',
+  };
+  const verifiedState = formatStateComment({
+    trace: 'trace-6028',
+    verification: { status: 'done' },
+  });
+  const completedResult = await evaluateKeepaliveLoop({
+    github: buildGithubStub({
+      pr: completedPr,
+      comments: [{ id: 6028, body: verifiedState, html_url: 'https://example.com/6028' }],
+      workflowRuns,
+    }),
+    context: buildContext(completedPr.number),
+    core: buildCore(),
+  });
+  assert.equal(completedResult.action, 'wait');
+  assert.equal(completedResult.reason, 'gate-pending');
+  assert.equal(completedResult.gateConclusion, '');
 });
 
 test('evaluateKeepaliveLoop treats cancelled gate as transient wait', async () => {
