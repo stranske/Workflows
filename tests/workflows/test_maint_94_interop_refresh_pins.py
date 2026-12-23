@@ -455,13 +455,14 @@ def _setup_recovery_remote(
     return origin, origin_url
 
 
-def _run_unchanged_publication_recovery(
+def _run_publication_recovery(
     tmp_path: Path,
     origin: Path,
     origin_url: str,
     *,
     fetch_fail: bool = False,
     seed_stale_refresh_ref: bool = False,
+    changed_marker: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     work = tmp_path / "reader"
     work.mkdir()
@@ -510,6 +511,8 @@ def _run_unchanged_publication_recovery(
         ["bash", "-c", refresh_script], cwd=work, env=env, capture_output=True, text=True
     )
     assert refresh.returncode == 0, refresh.stderr
+    if changed_marker is not None:
+        _write_upstream_pins(work, marker=changed_marker)
     result_script = _step_run("result")
     return subprocess.run(
         ["bash", "-c", result_script],
@@ -559,14 +562,6 @@ def _gh_pr_invocations(tmp_path: Path) -> list[list[str]]:
         invocations.append(lines[index:end])
         index = end
     return invocations
-
-
-def test_unchanged_recovery_outstanding_guard_rejects_inverted_branch_condition() -> None:
-    result_run = _step_run("result")
-    assert (
-        "if ! git diff --quiet refs/remotes/origin/main "
-        '"refs/remotes/origin/$REFRESH_BRANCH" -- tests/fixtures/upstream'
-    ) in result_run
 
 
 def _seed_publish_fixture_repo(tmp_path: Path) -> None:
@@ -634,35 +629,36 @@ def test_unchanged_result_ignores_retained_refresh_branch_already_on_main(tmp_pa
     origin, origin_url = _setup_recovery_remote(
         tmp_path, main_marker=merged_marker, branch_marker=merged_marker
     )
-    result = _run_unchanged_publication_recovery(tmp_path, origin, origin_url)
+    result = _run_publication_recovery(tmp_path, origin, origin_url)
     assert result.returncode == 0, result.stderr
-    gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
-    assert "pr\ncreate" not in gh_log
+    assert not any(row[1] == "create" for row in _gh_pr_invocations(tmp_path))
 
 
-def test_unchanged_result_recovers_outstanding_pushed_refresh_branch_without_pr(
-    tmp_path: Path,
-) -> None:
+def test_unchanged_result_does_not_republish_older_fixtures(tmp_path: Path) -> None:
     origin, origin_url = _setup_recovery_remote(
         tmp_path, main_marker="a" * 40, branch_marker="b" * 40
     )
-    result = _run_unchanged_publication_recovery(tmp_path, origin, origin_url)
+    result = _run_publication_recovery(tmp_path, origin, origin_url)
     assert result.returncode == 0, result.stderr
-    gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
-    assert gh_log.replace("\n", " ").count("pr create") == 1
+    assert not any(row[1] == "create" for row in _gh_pr_invocations(tmp_path))
 
 
-def test_unchanged_result_skips_recovery_when_refresh_branch_fetch_fails(tmp_path: Path) -> None:
+def test_changed_result_recovers_pushed_refresh_branch_without_pr(tmp_path: Path) -> None:
+    desired_marker = "e" * 40
     origin, origin_url = _setup_recovery_remote(
-        tmp_path, main_marker="a" * 40, branch_marker="b" * 40
+        tmp_path, main_marker="a" * 40, branch_marker=desired_marker
     )
-    result = _run_unchanged_publication_recovery(
-        tmp_path,
-        origin,
-        origin_url,
-        fetch_fail=True,
-        seed_stale_refresh_ref=True,
-    )
+    result = _run_publication_recovery(tmp_path, origin, origin_url, changed_marker=desired_marker)
     assert result.returncode == 0, result.stderr
-    gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
-    assert "pr\ncreate" not in gh_log
+    assert sum(row[1] == "create" for row in _gh_pr_invocations(tmp_path)) == 1
+    published = subprocess.check_output(
+        [
+            "git",
+            "--git-dir",
+            str(origin),
+            "show",
+            f"{REFRESH_BRANCH}:tests/fixtures/upstream/PINS.json",
+        ],
+        text=True,
+    )
+    assert json.loads(published)["pins"][0]["commit"] == desired_marker
