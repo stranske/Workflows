@@ -1007,8 +1007,8 @@ jobs:
           minted_scope=
           if [ "${{ steps.app-creds.outputs.use_client }}" = "true" ] || \
              [ "${{ steps.app-creds.outputs.use_legacy }}" = "true" ]; then
-            family=GH_APP
-            minted_scope=write
+            family='GH_APP'
+            minted_scope='write'
             granted=$(
               jq -r --arg family "${family}" \
                 '.[$family].permissions.pull_requests' \
