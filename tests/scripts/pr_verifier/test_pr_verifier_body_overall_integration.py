@@ -809,7 +809,8 @@ listWorkflowRunArtifacts:async({run_id})=>({data:{total_count:mode==='empty'?0:1
 downloadArtifact:async()=>({data:Buffer.from('zip')})}}};
 fetchVerifierEvidence({github,owner:'owner',repo:'repo',pullNumber:1,
 pullRequestBody:'| Validation | SUCCESS | [View run]('+url(999)+') |',
-evidenceTexts:[url(123)],referenceTexts:['Validation evidence: '+url(123)+' '+url(124)],
+evidenceTexts:mode==='excess'?[url(123),url(124)]:[url(123)],
+referenceTexts:['Validation evidence: '+url(123)+' '+url(124)],
 referenceSourcesComplete:mode!=='incomplete',associatedCommitShas:[sha],
 extractArtifactText:()=>({text:'RED then GREEN',truncated:false})})
 .then(e=>process.stdout.write(JSON.stringify({inspected,discoveries,status:e.artifacts.status})))

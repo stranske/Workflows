@@ -1471,12 +1471,13 @@ async function fetchVerifierEvidence({
     'evidence clause character limit prevented complete scope classification');
   // A filtered negative diagnostic must not return through incidental fallback
   // when no positively selected URL exists. Typed references remain explicit.
-  const fallbackReferenceTexts = proseReferenceTexts.map(text => {
+  const filterFallbackReferenceText = (text) => {
     const lines = String(text || '').split('\n');
     const filterFallbackLine = line => {
       const selected = [];
       let negativeScope = false;
       for (const {clause, negativeIndex, negativeStart} of evidenceClauses(line)) {
+        if (negativeScope && affirmativeEvidenceDeclaration(clause)) negativeScope = false;
         if (negativeIndex >= 0) {
           if (ANAPHORIC_SUBJECT_RE.test(clause.trim())) selected.pop();
           selected.push(clause.slice(0, negativeStart));
@@ -1513,7 +1514,13 @@ async function fetchVerifierEvidence({
     // Header-bound references still form the explicit union below. This path
     // retains incidental references except those locally governed by negation.
     return filtered.join('\n');
-  });
+  };
+  const fallbackReferenceTexts = proseReferenceTexts.map(filterFallbackReferenceText);
+  const issueFallbackReferenceTexts = referenceTexts.map(filterFallbackReferenceText);
+  const sourceIssueReferencedRunIds = new Set(extractReferencedRunIds(issueFallbackReferenceTexts));
+  const sourceIssueLabelledRunIds = new Set(extractReferencedRunIds(
+    referenceTexts.flatMap(positiveEvidenceLines)
+  ));
   const allReferencedRunIds = extractReferencedRunIds([...typedEvidenceTexts, ...fallbackReferenceTexts]);
   // A status-table "View run" or bare incidental body/comment URL is not an
   // explicit evidence selection. Typed evidence inputs and locally labelled
@@ -1524,19 +1531,32 @@ async function fetchVerifierEvidence({
   // an evidence label. Keep them for incidental discovery and comment capture.
   const labelledCommentBodies = comments.records.map(comment => gateStatusRecords.has(comment)
     ? withoutGateJobStatusRows(comment.body, owner, repo) : comment.body);
-  const labelledEvidenceLines = [pullRequestBody, ...referenceTexts, ...labelledCommentBodies]
+  // Linked closing-issue bodies may carry stale failing-run URLs from sync or
+  // gate producers. They remain discovery context, never explicit proof input.
+  const labelledEvidenceLines = [pullRequestBody, ...labelledCommentBodies]
     .flatMap(positiveEvidenceLines);
-  const explicitEvidenceRunIds = new Set(
-    extractReferencedRunIds([
-      ...typedEvidenceTexts,
-      ...labelledEvidenceLines,
-    ])
-  );
-  const runRepositories = referencedRunRepositories(explicitEvidenceRunIds.size
-    ? [...typedEvidenceTexts, ...labelledEvidenceLines]
-    : [...typedEvidenceTexts, ...fallbackReferenceTexts], owner, repo);
   const materialSelectors = require('./verifier_gzip_assets').validatedSelectors(process.env.VERIFICATION_MATERIAL);
   const artifactSelectors = materialSelectors.filter(row => row.kind === 'artifact_member');
+  const prEvidenceLines = [...typedEvidenceTexts, ...labelledEvidenceLines];
+  const explicitEvidenceRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
+  // Keep legacy labelled issue-only selections when the PR supplies no proof.
+  // Bare "Evidence:" stays diagnostic, as do all issue links when the PR
+  // supplies its own proof. Selected issue-only runs still require provenance.
+  const issueOnlyEvidenceLines = explicitEvidenceRunIds.size || artifactSelectors.length
+    ? []
+    : referenceTexts.flatMap(positiveEvidenceLines).filter(line => {
+      const plain = line.trim().replace(/[`*_]/g, '').replace(/^(?:>\s*)*/, '')
+        .replace(/^(?:(?:[-+*]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?/, '');
+      const label = plain.match(/^\s*([^:\n]+):/);
+      return !label || !/^\s*Evidence\s*$/i.test(label[1].trim());
+    });
+  for (const runId of extractReferencedRunIds(issueOnlyEvidenceLines)) {
+    explicitEvidenceRunIds.add(runId);
+  }
+  const explicitReferenceTexts = explicitEvidenceRunIds.size || artifactSelectors.length
+    ? [...prEvidenceLines, ...issueOnlyEvidenceLines]
+    : [...typedEvidenceTexts, ...fallbackReferenceTexts];
+  const runRepositories = referencedRunRepositories(explicitReferenceTexts, owner, repo);
   for (const row of artifactSelectors) {
     explicitEvidenceRunIds.add(row.run_id);
     // Material selectors have local repository scope in their current schema.
@@ -1546,7 +1566,7 @@ async function fetchVerifierEvidence({
   }
   const selectedRunIds = new Set(artifactSelectors.map(row => row.run_id));
   const allRunIds = (explicitEvidenceRunIds.size
-    ? Array.from(explicitEvidenceRunIds)
+    ? [...explicitEvidenceRunIds]
     : allReferencedRunIds).sort((left,right) =>
       Number(selectedRunIds.has(right))-Number(selectedRunIds.has(left)));
   // Named material has its own validated finite (20-selector) bound. Optional
@@ -1646,8 +1666,10 @@ async function fetchVerifierEvidence({
         } else if (!explicitEvidenceRunIds.has(runId)) {
           // Incidental status/history links are discovery hints, not claims of
           // evidence for this revision. Never download or credit unrelated runs.
+          const reason = sourceIssueReferencedRunIds.has(runId)
+            ? 'source_issue_history' : 'different_revision';
           (diagnostics.references.excluded_incidental_runs ||= []).push({
-            run_id: runId, head_sha: runHeadSha, reason: 'different_revision',
+            run_id: runId, head_sha: runHeadSha, reason,
           });
           continue;
         } else {
@@ -1657,6 +1679,9 @@ async function fetchVerifierEvidence({
           diagnostics.counters.provenance_failures += 1;
           continue;
         }
+      }
+      if (sourceIssueLabelledRunIds.has(runId) && exactCommitShas.has(runHeadSha)) {
+        explicitEvidenceRunIds.add(runId);
       }
       Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
         run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
@@ -1677,16 +1702,99 @@ async function fetchVerifierEvidence({
       core?.warning?.(`Verifier referenced workflow-run provenance unavailable: ${error.message}`);
     }
   }
+  if (explicitEvidenceRunIds.size > 0 && allRunIds.length === referencedRunIds.length) {
+    for (const [runId, repository] of referencedRunRepositories(referenceTexts, owner, repo)) {
+      if (!runRepositories.has(runId)) runRepositories.set(runId, repository);
+    }
+    const isStatusNavigationRow = line => /^\s*\|[^\n]+\|[^|\n]+\|\s*\[View run\]\([^\n)]+\)\s*\|\s*$/i.test(line);
+    const sourceIssueAffirmativeRunIds = new Set(extractReferencedRunIds(
+      issueFallbackReferenceTexts.flatMap(text => String(text || '').split('\n')
+        .filter(line => !isStatusNavigationRow(line))
+        .flatMap(positiveEvidenceClauses))
+    ));
+    const sourceIssueProvenanceRunIds = [...new Set([
+      ...sourceIssueLabelledRunIds,
+      ...sourceIssueAffirmativeRunIds,
+    ])].filter(runId => !seenRunIds.has(runId) && !referencedRunIds.includes(runId));
+    const provenanceLookupBudget = Math.max(0, runLimit - referencedRunIds.length);
+    const boundedSourceIssueProvenanceRunIds = sourceIssueProvenanceRunIds.slice(0, provenanceLookupBudget);
+    if (sourceIssueProvenanceRunIds.length > boundedSourceIssueProvenanceRunIds.length) {
+      (diagnostics.references.omitted_provenance_run_ids ||= []).push(
+        ...sourceIssueProvenanceRunIds.slice(provenanceLookupBudget)
+      );
+    }
+    for (const runId of boundedSourceIssueProvenanceRunIds) {
+      const repository = runRepositories.has(runId) ? runRepositories.get(runId) : `${owner}/${repo}`;
+      const lookup = {repository, run_id: runId, status: 'unavailable', provenance_only: true};
+      diagnostics.references.run_lookups.push(lookup);
+      try {
+        if (!repository) throw new Error('conflicting or invalid workflow run repository reference');
+        const [runOwner, runRepo] = repository.split('/');
+        const downstream = repository.toLowerCase() !== `${owner}/${repo}`.toLowerCase();
+        const response = await github.rest.actions.getWorkflowRun({
+          owner: runOwner, repo: runRepo, run_id: runId, request: {timeout: 15000},
+        });
+        const workflowRun = response?.data;
+        const returnedRunId = Number(workflowRun?.id);
+        const runHeadSha = String(workflowRun?.head_sha || '').toLowerCase();
+        if (returnedRunId !== runId || !Number.isSafeInteger(returnedRunId) || !isValidSha(runHeadSha)
+            || (workflowRun?.repository && workflowRun.repository.full_name?.toLowerCase() !== repository.toLowerCase())) continue;
+        if (!exactCommitShas.has(runHeadSha)) {
+          (diagnostics.references.excluded_incidental_runs ||= []).push({
+            run_id: runId, head_sha: runHeadSha, reason: 'source_issue_history',
+          });
+          continue;
+        }
+        if (downstream) {
+          if (!/^[a-f0-9]{40}$/.test(runHeadSha)
+              || !Number.isSafeInteger(workflowRun.repository?.id) || workflowRun.repository.id < 1
+              || workflowRun.repository.full_name?.toLowerCase() !== repository.toLowerCase()
+              || workflowRun.head_repository?.id !== workflowRun.repository.id
+              || workflowRun.head_repository?.full_name?.toLowerCase() !== repository.toLowerCase()
+              || !Number.isSafeInteger(workflowRun.run_attempt) || workflowRun.run_attempt < 1
+              || workflowRun.status !== 'completed'
+              || !['success','failure','cancelled','timed_out','action_required','neutral','skipped','stale','startup_failure'].includes(workflowRun.conclusion)) {
+            continue;
+          }
+          downstreamBindings.set(runId, {repository, repository_id: workflowRun.repository.id,
+            run_id: runId, run_attempt: workflowRun.run_attempt, head_sha: runHeadSha,
+            status: workflowRun.status, conclusion: workflowRun.conclusion,
+            evaluated_sha: evaluatedSha || null,
+            referenced_workflows: workflowRun.referenced_workflows || [],
+            current_head_proof: false});
+          Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
+            run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
+            evidence_role: 'downstream-evidence', downstream_binding: downstreamBindings.get(runId)});
+        } else {
+          if (sourceIssueLabelledRunIds.has(runId)) explicitEvidenceRunIds.add(runId);
+          Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
+            run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
+            evidence_role: 'exact-source'});
+        }
+        seenRunIds.add(runId);
+        runIds.push(runId);
+        runHeads.set(runId, runHeadSha);
+        runPaths.set(runId, workflowRun.path);
+        runMetadata.set(runId, workflowRun);
+      } catch (error) {
+        lookup.http_status = error.status || error.response?.status || null;
+        core?.warning?.(`Verifier source-issue workflow-run provenance unavailable: ${error.message}`);
+      }
+    }
+  }
+  if (diagnostics.references) {
+    diagnostics.references.explicit_run_ids = Array.from(explicitEvidenceRunIds);
+  }
 
   // Complete explicit references define the requested evidence set. Unrelated
   // head/merge jobs must not exhaust its budget or invalidate retrieved proof.
   // Incomplete reference-bearing channels or provenance still require bounded
   // associated-run discovery and retain the existing fail-closed behavior.
+  const proofRunIds = [...explicitEvidenceRunIds].filter(runId => runIds.includes(runId));
   const completeExplicitReferences = (
-    referencedRunIds.length > 0
-    && referencedRunIds.every((runId) => explicitEvidenceRunIds.has(runId))
+    proofRunIds.length > 0
+    && proofRunIds.length === explicitEvidenceRunIds.size
     && allRunIds.length === referencedRunIds.length
-    && runIds.length === referencedRunIds.length
     && referenceInspectionComplete
     && commitShas.every(isValidSha)
   );
