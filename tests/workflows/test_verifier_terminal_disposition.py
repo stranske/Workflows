@@ -912,6 +912,26 @@ _DEPTH_REPLAY_NESTED_TARGET = (
     "followup_paths_block_when_chain_depth_exceeded "
     "and templates/consumer-repo and create-new-pr"
 )
+_CHAIN_CHECK_ELIGIBILITY_GUARD = (
+    "        if: >-\n"
+    "          steps.check-merged.outputs.merged == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.terminal == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.followup_eligible == 'true'\n"
+    "        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9\n"
+    "        env:\n"
+    "          CHAIN_DEPTH: ${{ steps.collect.outputs.chain_depth }}\n"
+)
+_CHAIN_CHECK_WITHOUT_ELIGIBILITY_GUARD = (
+    "        if: >-\n"
+    "          steps.check-merged.outputs.merged == 'true' &&\n"
+    "          steps.terminal-artifact.outputs.terminal == 'true'\n"
+    "        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9\n"
+    "        env:\n"
+    "          CHAIN_DEPTH: ${{ steps.collect.outputs.chain_depth }}\n"
+)
+_TERMINAL_PASS_CHAIN_REPLAY_NESTED_TARGET = (
+    "test_depth_two_terminal_pass_skips_chain_check_and_depth_limit_disposition"
+)
 _GENERATE_DEPTH_GUARD = (
     "      - name: Generate follow-up issue\n"
     "        id: generate\n"
@@ -1006,6 +1026,59 @@ def test_deliberate_break_followup_eligibility_guard_restored(tmp_path: Path) ->
             str(Path(__file__).resolve()),
             "-k",
             _PASS_REPLAY_NESTED_TARGET,
+            "--basetemp",
+            str(tmp_path / "restored"),
+        ),
+        cwd=ROOT,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert restored_run.returncode == 0, restored_run.stdout + restored_run.stderr
+
+
+@_needs_node
+def test_deliberate_break_chain_check_followup_eligible_guard_restored(tmp_path: Path) -> None:
+    """chain-check without followup_eligible must re-run depth limit on terminal PASS."""
+    managed = ROOT / "templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml"
+    original_text = managed.read_text(encoding="utf-8")
+    original_bytes = managed.read_bytes()
+    assert _CHAIN_CHECK_ELIGIBILITY_GUARD in original_text
+    broken = original_text.replace(
+        _CHAIN_CHECK_ELIGIBILITY_GUARD, _CHAIN_CHECK_WITHOUT_ELIGIBILITY_GUARD, 1
+    )
+    assert broken != original_text
+
+    child_env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
+    with tempfile.TemporaryDirectory(prefix="verifier-chain-check-eligibility-break-") as tmp:
+        broken_path = Path(tmp) / "agents-verify-to-new-pr.yml"
+        broken_path.write_text(broken, encoding="utf-8")
+        broken_run = subprocess.run(
+            _nested_pytest_cmd(
+                str(Path(__file__).resolve()),
+                "-k",
+                _TERMINAL_PASS_CHAIN_REPLAY_NESTED_TARGET,
+                "--basetemp",
+                str(tmp_path / "broken"),
+            ),
+            cwd=ROOT,
+            env={
+                **child_env,
+                "VERIFIER_FOLLOWUP_WORKFLOW_UNDER_TEST": str(broken_path),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert broken_run.returncode != 0, broken_run.stdout + broken_run.stderr
+
+    assert managed.read_bytes() == original_bytes
+    restored_run = subprocess.run(
+        _nested_pytest_cmd(
+            str(Path(__file__).resolve()),
+            "-k",
+            _TERMINAL_PASS_CHAIN_REPLAY_NESTED_TARGET,
             "--basetemp",
             str(tmp_path / "restored"),
         ),
