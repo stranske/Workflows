@@ -2744,6 +2744,79 @@ async function checkRateLimitStatus({ github: rawGithub, core, minRequired = 50 
   return result;
 }
 
+function resolveAgentRunFailurePause({
+  failure = {},
+  failureThreshold,
+  forceRetry = false,
+  headSha = '',
+  previousHeadSha = '',
+  agentType = '',
+  previousAgent = '',
+  recoveryLease = {},
+  action = '',
+  forcedLeaseDeferred = false,
+} = {}) {
+  const stored = failure && typeof failure === 'object' ? failure : {};
+  const reason = normalise(stored.reason);
+  const count = toNumber(stored.count, 0);
+  const threshold = Math.max(1, toNumber(failureThreshold, 3));
+  const isAgentRunFailure = reason === 'agent-run-failed' && count > 0;
+  const reachedThreshold = isAgentRunFailure && count >= threshold;
+  const failureHeadSha = normalise(stored.head_sha) || normalise(previousHeadSha);
+  const failureAgent = normalise(stored.agent) || normalise(previousAgent);
+  const head = normalise(headSha);
+  const agent = normalise(agentType);
+  const lease = recoveryLease && typeof recoveryLease === 'object' ? recoveryLease : {};
+  const forcedRetry = toBool(forceRetry, false);
+  const forcedRecoveryLease = forcedRetry && lease.status === 'issued';
+
+  const headChanged = Boolean(isAgentRunFailure && failureHeadSha && head && failureHeadSha !== head);
+  const agentChanged = Boolean(isAgentRunFailure && failureAgent && agent && failureAgent !== agent);
+  const normalizedAction = normalise(action);
+  const isExecutionOrReviewAction =
+    !normalizedAction || ['run', 'fix', 'review', 'conflict'].includes(normalizedAction);
+
+  const releasesPause = Boolean(
+    reachedThreshold && (
+      forcedRetry ||
+      forcedRecoveryLease ||
+      headChanged ||
+      agentChanged
+    ),
+  );
+  // Below the failure threshold, automated retries arrive with force_retry=true
+  // and must preserve the stored count on the same head and execution agent so
+  // persistent failures accumulate to the threshold instead of oscillating.
+  // When an issued recovery lease is deferred (e.g. operator guard, skipped
+  // runner, or preflight-only failure before the agent starts), keep the
+  // threshold pause intact until the lease actually executes or another release
+  // occurs.
+  const clearsFailureCounter = Boolean(
+    isAgentRunFailure && (
+      headChanged ||
+      agentChanged ||
+      (
+        reachedThreshold &&
+        (forcedRetry || forcedRecoveryLease) &&
+        isExecutionOrReviewAction &&
+        !forcedLeaseDeferred
+      )
+    ),
+  );
+  const atThreshold = reachedThreshold && !releasesPause;
+
+  return {
+    atThreshold,
+    releasesPause,
+    clearsFailureCounter,
+    headChanged,
+    agentChanged,
+    count,
+    threshold,
+    reason,
+  };
+}
+
 async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload: overridePayload, overridePrNumber, forceRetry, deterministicGatesEnabled = false }) {
   // Wrap github client with rate-limit-aware retry for all API calls
   let github;
@@ -3545,6 +3618,38 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     }
     const resolvedAgentType = isVerificationReason ? verifierAgentType : agentType;
 
+    // Apply the failure-threshold pause against the final chosen execution
+    // action and agent (after scope enforcement, rate-limit deferral, and
+    // independent-verifier routing) without weakening hard stop/skip gates.
+    const failurePause = resolveAgentRunFailurePause({
+      failure: state.failure,
+      failureThreshold,
+      forceRetry,
+      headSha: pr.head.sha,
+      previousHeadSha: state.head_sha || state.deterministic_gates?.head_sha || '',
+      agentType: resolvedAgentType,
+      previousAgent: state.current_agent,
+      recoveryLease: state.recovery_lease,
+      action,
+    });
+    if (
+      failurePause.atThreshold &&
+      ['run', 'fix', 'review', 'conflict'].includes(action)
+    ) {
+      action = 'wait';
+      reason = 'failure-threshold';
+      if (core) {
+        const isConsumerWorkflow = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups';
+        const releaseHint = isConsumerWorkflow
+          ? 'workflow_dispatch of agents-81-gate-followups.yml with force_retry=true, the issued recovery lease, a new head commit, or an execution agent change'
+          : 'agent:retry (or workflow_dispatch with force_retry=true), the issued recovery lease, a new head commit, or an execution agent change';
+        core.info(
+          `Agent-run failure threshold reached (${failurePause.count}/${failurePause.threshold}); ` +
+          `paused until ${releaseHint}.`,
+        );
+      }
+    }
+
     const promptScenario = normalise(config.prompt_scenario);
     const promptModeOverride = normalise(config.prompt_mode);
     const promptFileOverride = normalise(config.prompt_file);
@@ -3882,7 +3987,34 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     });
 
     const previousFailure = previousState?.failure || {};
-    const prBody = await fetchPrBody({ github, context, prNumber, core });
+    let prBody = '';
+    let prHeadSha = '';
+    if (github?.rest?.pulls?.get && context?.repo?.owner && context?.repo?.repo) {
+      try {
+        const fetchedPr = await fetchPullRequestCached({ github, context, prNumber, core });
+        prBody = String(fetchedPr?.body || '');
+        prHeadSha = normalise(fetchedPr?.head?.sha);
+      } catch (error) {
+        if (core) {
+          core.info(`Failed to fetch PR body for task focus: ${error.message}`);
+        }
+      }
+    }
+    const resolvedHeadSha =
+      normalise(inputs.head_sha ?? inputs.headSha) ||
+      normalise(context?.payload?.pull_request?.head?.sha) ||
+      normalise(context?.payload?.workflow_run?.head_sha) ||
+      prHeadSha;
+    const retryWorkflowId = normalise(
+      inputs.retry_workflow_id ?? inputs.retryWorkflowId,
+    ) || 'agents-81-gate-followups.yml';
+    const supportsRetryLabel = retryWorkflowId === 'agents-keepalive-loop.yml';
+    const pauseClearEventsText = supportsRetryLabel
+      ? '`agent:retry` (or `workflow_dispatch` with `force_retry=true`), the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change'
+      : '`workflow_dispatch` of `agents-81-gate-followups.yml` with `force_retry=true` (`agent:retry` alone does not wake consumer keepalive), the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
+    const manualRetryInstruction = supportsRetryLabel
+      ? '- Add the `agent:retry` label to this PR (or dispatch `agents-keepalive-loop.yml` with `force_retry=true`)'
+      : '- Run `agents-81-gate-followups.yml` via `workflow_dispatch` with `force_retry=true` (`agent:retry` alone does not trigger consumer keepalive)';
     // Revalidate a stop immediately before publishing completion/merge routing.
     // The evaluated head or live source issue can change before this job runs.
     if (toBool(inputs.deterministic_gates_enabled, false) && action === 'stop' && reason === 'tasks-complete') {
@@ -3994,6 +4126,34 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const currentIteration = toNumber(previousState?.iteration ?? iteration, 0);
     let nextIteration = currentIteration;
     let failure = { ...previousFailure };
+    const forcedLeaseExecutedAgentEarly =
+      AGENT_EXECUTION_ACTIONS.has(action) &&
+      (agentExecutionStarted === null ? true : agentExecutionStarted) &&
+      Boolean(runResult) &&
+      !['skipped', 'cancelled'].includes(runResult);
+    const forcedLeaseDeferred = Boolean(
+      isForceRetry &&
+      previousRecoveryLease.status === 'issued' &&
+      !forcedLeaseExecutedAgentEarly,
+    );
+    const failurePauseOnSummary = resolveAgentRunFailurePause({
+      failure: previousFailure,
+      failureThreshold,
+      forceRetry: isForceRetry,
+      headSha: resolvedHeadSha,
+      previousHeadSha: previousState?.head_sha || previousState?.deterministic_gates?.head_sha || '',
+      agentType,
+      previousAgent: previousState?.current_agent,
+      recoveryLease: previousRecoveryLease,
+      action,
+      forcedLeaseDeferred,
+    });
+    if (failurePauseOnSummary.clearsFailureCounter) {
+      failure = {};
+      if (core && failurePauseOnSummary.count >= failurePauseOnSummary.threshold) {
+        core.info('Failure-threshold pause released; clearing stored agent-run-failed counter.');
+      }
+    }
     // Stop conditions:
     // - tasks-complete: SUCCESS, don't need needs-human label
     // - no-checklists: neutral, agent has nothing to do
@@ -4050,10 +4210,14 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         // prevented execution (e.g. gate not ready, label missing, concurrency).
         // Don't treat this as an agent failure.
         if (runResult === 'skipped') {
-          failure = {};
+          if (!(forcedLeaseDeferred && normalise(failure.reason) === 'agent-run-failed' && toNumber(failure.count, 0) >= failureThreshold)) {
+            failure = {};
+          }
           summaryReason = 'agent-run-skipped';
         } else if (runResult === 'cancelled') {
-          failure = {};
+          if (!(forcedLeaseDeferred && normalise(failure.reason) === 'agent-run-failed' && toNumber(failure.count, 0) >= failureThreshold)) {
+            failure = {};
+          }
           summaryReason = 'agent-run-cancelled';
         } else if (isTransientFailure) {
           failure = {};
@@ -4061,7 +4225,12 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         } else {
           const same = failure.reason === 'agent-run-failed';
           const count = same ? toNumber(failure.count, 0) + 1 : 1;
-          failure = { reason: 'agent-run-failed', count };
+          failure = {
+            reason: 'agent-run-failed',
+            count,
+            ...(resolvedHeadSha ? { head_sha: resolvedHeadSha } : {}),
+            ...(agentType ? { agent: agentType } : {}),
+          };
           if (count >= failureThreshold) {
             stop = true;
             summaryReason = 'agent-run-failed-repeat';
@@ -4095,8 +4264,12 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       // Don't increment failure counter for: gate-pending, gate-not-success, missing-agent-label
       // These are expected states that will resolve on their own
       // Check if this is a transient error (from error classification)
+      const preserveAgentRunFailure =
+        normalise(failure.reason) === 'agent-run-failed' && toNumber(failure.count, 0) > 0;
       if (isTransientWait) {
-        failure = {};
+        if (!preserveAgentRunFailure) {
+          failure = {};
+        }
         summaryReason = `${summaryReason}-transient`;
       } else if (failure.reason && !failure.reason.startsWith('gate-') && failure.reason !== 'missing-agent-label') {
         // Keep the failure from a previous real failure (like agent-run-failed)
@@ -4105,6 +4278,23 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         // Clear failure state for transient wait conditions
         failure = {};
       }
+    }
+
+    if (normalise(failure.reason) === 'agent-run-failed' && toNumber(failure.count, 0) > 0) {
+      const baselineHeadSha =
+        normalise(failure.head_sha) ||
+        normalise(previousState?.head_sha) ||
+        normalise(previousState?.deterministic_gates?.head_sha) ||
+        resolvedHeadSha;
+      const baselineAgent =
+        normalise(failure.agent) ||
+        normalise(previousState?.current_agent) ||
+        agentType;
+      failure = {
+        ...failure,
+        ...(baselineHeadSha ? { head_sha: baselineHeadSha } : {}),
+        ...(baselineAgent ? { agent: baselineAgent } : {}),
+      };
     }
 
     const failureDetails = classifyFailureDetails({
@@ -4212,6 +4402,17 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       escalationDisposition === 'automation-retry' &&
       !isForceRetry &&
       !recoveryLeaseAlreadyIssued;
+    const deferredFailureLeaseKey = `agent-run-failed:max-iterations=${maxIterations}`;
+    const shouldRetryDeferredFailureLease =
+      !isForceRetry &&
+      !previousAuthorityChallenge &&
+      action === 'wait' &&
+      baseReason === 'failure-threshold' &&
+      normalise(failure.reason) === 'agent-run-failed' &&
+      toNumber(failure.count, 0) >= failureThreshold &&
+      previousRecoveryLease.status === 'deferred' &&
+      normalise(previousRecoveryLease.reason) === 'agent-run-failed' &&
+      normalise(previousRecoveryLease.key) === deferredFailureLeaseKey;
     let hardHumanLabelApplied = false;
     const tasksComplete = Math.max(0, tasksTotal - tasksUnchecked);
     const allTasksComplete = tasksUnchecked === 0 && tasksTotal > 0;
@@ -4425,7 +4626,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     }
 
     // Add agent run details if we ran an agent
-    if (action === 'run' && runResult) {
+    if ((action === 'run' || action === 'fix') && runResult) {
       const runLinkText = runUrl ? ` ([view logs](${runUrl}))` : '';
       summaryLines.push('', `### Last ${agentDisplayName} Run${runLinkText}`);
 
@@ -4477,15 +4678,16 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
           `| Reason | ${summaryReason || runResult || 'unknown'} |`,
           `| Exit code | ${agentExitCode || 'unknown'} |`,
           `| Failures | ${failure.count || 1}/${failureThreshold} before pause |`,
+          `| Pause clears on | ${pauseClearEventsText} |`,
         );
         
         // Add restart instructions for failed runs
         summaryLines.push(
           '',
           '**To retry immediately:**',
-          '- Add the `agent:retry` label to this PR',
+          manualRetryInstruction,
           '',
-          '_Or wait for the next successful Gate run to automatically retry._',
+          '_Ordinary Gate wakeups stay paused at the failure threshold until one of the pause-clear events above occurs._',
         );
       }
 
@@ -4652,6 +4854,14 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         `| Consecutive failures | ${failure.count}/${failureThreshold} |`,
         `| Reason | ${failure.reason || 'unknown'} |`,
       );
+      if (normalise(failure.reason) === 'agent-run-failed') {
+        if (failure.count >= failureThreshold || baseReason === 'failure-threshold') {
+          summaryLines.push(
+            `| Pause status | ⏸️ Paused at failure threshold (${failure.count}/${failureThreshold}) |`,
+          );
+        }
+        summaryLines.push(`| Pause clears on | ${pauseClearEventsText} |`);
+      }
     }
 
     // Rate limit exhaustion - special case with detailed token status
@@ -4727,6 +4937,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const newState = {
       trace: stateTrace || previousState?.trace || '',
       pr_number: prNumber,
+      ...(resolvedHeadSha ? { head_sha: resolvedHeadSha } : {}),
       iteration: nextIteration,
       max_iterations: maxIterations,
       last_action: action,
@@ -4814,13 +5025,20 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
               deferred_reason: summaryReason,
             }),
       };
-    } else if (shouldIssueTerminalRecoveryLease) {
+    } else if (shouldIssueTerminalRecoveryLease || shouldRetryDeferredFailureLease) {
+      const leaseKey = shouldIssueTerminalRecoveryLease
+        ? recoveryLeaseKey
+        : deferredFailureLeaseKey;
+      const leaseReason = shouldIssueTerminalRecoveryLease
+        ? recoveryLeaseReason
+        : 'agent-run-failed';
       const retryingDeferredLease =
-        recoveryLeaseMatches && previousRecoveryLease.status === 'deferred';
+        shouldRetryDeferredFailureLease ||
+        (recoveryLeaseMatches && previousRecoveryLease.status === 'deferred');
       const dispatchedAt = new Date().toISOString();
       newState.recovery_lease = {
-        key: recoveryLeaseKey,
-        reason: recoveryLeaseReason,
+        key: leaseKey,
+        reason: leaseReason,
         status: 'issued',
         issued_at: retryingDeferredLease
           ? previousRecoveryLease.issued_at || dispatchedAt
@@ -5452,46 +5670,46 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         // Every automation-owned terminal gets one immediate recovery lease.
         // Persist the issued/consumed lease across events so later ordinary
         // sweeps cannot mint another lease for the same terminal boundary.
-        if (
+      }
+      const shouldDispatchBoundedAutomationRetry =
+        (
+          shouldEscalate &&
           effectiveDisposition === 'automation-retry' &&
           !isForceRetry &&
           (!stop || shouldIssueTerminalRecoveryLease)
-        ) {
-          try {
-            const retryWorkflowId = normalise(
-              inputs.retry_workflow_id ?? inputs.retryWorkflowId,
-            ) || 'agents-81-gate-followups.yml';
-            await github.rest.actions.createWorkflowDispatch({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: retryWorkflowId,
-              ref:
-                context.payload?.repository?.default_branch ||
-                context.payload?.pull_request?.base?.ref ||
-                'main',
-              inputs: {
-                pr_number: String(prNumber),
-                force_retry: 'true',
-              },
-            });
-          } catch (error) {
-            core?.warning?.(`Failed to dispatch bounded automation retry: ${error.message}`);
-            if (newState.recovery_lease?.status === 'issued') {
-              newState.recovery_lease = {
-                ...newState.recovery_lease,
-                status: 'deferred',
-                deferred_at: new Date().toISOString(),
-                deferred_reason: 'workflow-dispatch-failed',
-              };
-              try {
-                await persistSummary(
-                  upsertStateCommentBody(body, formatStateComment(newState)),
-                );
-              } catch (stateError) {
-                core?.warning?.(
-                  `Failed to persist deferred recovery lease: ${stateError.message}`,
-                );
-              }
+        ) || shouldRetryDeferredFailureLease;
+      if (shouldDispatchBoundedAutomationRetry) {
+        try {
+          await github.rest.actions.createWorkflowDispatch({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            workflow_id: retryWorkflowId,
+            ref:
+              context.payload?.repository?.default_branch ||
+              context.payload?.pull_request?.base?.ref ||
+              'main',
+            inputs: {
+              pr_number: String(prNumber),
+              force_retry: 'true',
+            },
+          });
+        } catch (error) {
+          core?.warning?.(`Failed to dispatch bounded automation retry: ${error.message}`);
+          if (newState.recovery_lease?.status === 'issued') {
+            newState.recovery_lease = {
+              ...newState.recovery_lease,
+              status: 'deferred',
+              deferred_at: new Date().toISOString(),
+              deferred_reason: 'workflow-dispatch-failed',
+            };
+            try {
+              await persistSummary(
+                upsertStateCommentBody(body, formatStateComment(newState)),
+              );
+            } catch (stateError) {
+              core?.warning?.(
+                `Failed to persist deferred recovery lease: ${stateError.message}`,
+              );
             }
           }
         }
