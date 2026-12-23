@@ -1,0 +1,237 @@
+"""Only a trusted account's issue starts agent work (docs/LABELS.md, "Whose issues start agent work")."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SELF = ROOT / ".github/workflows"
+CONSUMER = ROOT / "templates/consumer-repo/.github/workflows"
+GATED = [
+    (SELF / "agents-auto-label.yml", "auto-label"),
+    (SELF / "agents-dedup.yml", "dedup"),
+    (SELF / "agents-issue-format-guard.yml", "check"),
+    (SELF / "agents-63-issue-intake.yml", "normalize_inputs"),
+    (SELF / "agents-capability-check.yml", "capability-check"),
+    (SELF / "agents-issue-optimizer.yml", "optimize_issue"),
+    (SELF / "maint-71-auto-fix-integration.yml", "detect-and-fix"),
+    (CONSUMER / "agents-auto-label.yml", "auto-label"),
+    (CONSUMER / "agents-dedup.yml", "dedup"),
+    (CONSUMER / "agents-issue-format-guard.yml", "check"),
+    (CONSUMER / "agents-issue-intake.yml", "route"),
+    (CONSUMER / "agents-capability-check.yml", "capability-check"),
+    (CONSUMER / "agents-issue-optimizer.yml", "optimize_issue"),
+]
+IDS = [f"{'self' if SELF in p.parents else 'consumer'}-{p.stem}" for p, _ in GATED]
+# The label each workflow that reacts to labels accepts. The last two react to nothing else.
+LABELS = {
+    "agents-63-issue-intake": "agent:codex",
+    "agents-issue-intake": "agent:codex",
+    "agents-issue-format-guard": "needs-human",
+    "agents-capability-check": "agent:codex",
+    "agents-issue-optimizer": "agents:format",
+}
+LABEL_ONLY = ("agents-capability-check", "agents-issue-optimizer")
+LABELLED = [row for row in GATED if row[0].stem in LABELS]
+LABELLED_IDS = [name for row, name in zip(GATED, IDS, strict=True) if row[0].stem in LABELS]
+LISTED = re.compile(r"contains\(fromJSON\('(\[[^']*\])'\), ([\w.]+)\)")
+
+
+def _condition(path: Path, job: str) -> str:
+    return " ".join(str(yaml.safe_load(path.read_text())["jobs"][job]["if"]).split())
+
+
+def _evaluate(expression: str, github: dict) -> bool:
+    """The subset of the Actions expression language these conditions use."""
+
+    def value(dotted: str):
+        node: object = {"github": github}
+        for part in dotted.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        return node
+
+    issue = (github.get("event") or {}).get("issue") or {}
+    names = [label["name"] for label in issue.get("labels", [])]
+    text = expression.replace("needs.route.outputs.should_run_bridge == 'true'", "True")
+    text = re.sub(
+        r"contains\((?:toJson\(|join\()?github\.event\.issue\.labels\.\*\.name(?:, ',')?\)?, ('[^']*')\)",
+        lambda m: str(
+            m[1].strip("'") in names
+            if not re.search(r"toJson|join", m[0])
+            else m[1].strip("'") in json.dumps(names)
+        ),
+        text,
+    )
+    text = re.sub(
+        r"contains\(([\w.]+), ('[^']*')\)",
+        lambda m: str(m[2].strip("'") in str(value(m[1]) or "")),
+        text,
+    )
+    text = LISTED.sub(lambda m: str(value(m[2]) in json.loads(m[1])), text)
+    text = re.sub(
+        r"startsWith\(([\w.]+), ('[^']*')\)",
+        lambda m: str(str(value(m[1]) or "").startswith(m[2].strip("'"))),
+        text,
+    )
+    text = re.sub(r"github(?:\.\w+)+", lambda m: repr(value(m[0])), text)
+    text = text.replace("&&", " and ").replace("||", " or ").replace("!=", "<>")
+    text = text.replace("!", " not ").replace("<>", "!=")
+    return bool(eval(text, {"__builtins__": {}}))  # noqa: S307 - text comes from this repository
+
+
+def _event(login: str, association: str, *, sender: str | None = None, action: str = "opened"):
+    return {
+        "event_name": "issues",
+        "repository_owner": "stranske",
+        "event": {
+            "action": action,
+            "label": {"name": "agent:codex"},
+            "sender": {"login": sender or login},
+            "issue": {
+                "state": "open",
+                "title": "Integration CI failed",
+                "author_association": association,
+                "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"},
+                "labels": [],
+            },
+        },
+    }
+
+
+def _runs(path: Path, job: str, github: dict) -> bool:
+    if path.stem in LABEL_ONLY:
+        github["event"]["action"] = "labeled"
+    if github["event"]["action"] == "labeled":
+        github["event"]["label"] = {"name": LABELS[path.stem]}
+    if (
+        path.name == "agents-issue-intake.yml" and job == "check_labels"
+    ) or path.stem == "agents-63-issue-intake":
+        github["event"]["issue"]["labels"] = [{"name": "agent:codex"}]
+    return _evaluate(_condition(path, job), github)
+
+
+def _evaluate_job(path: Path, job: str, github: dict) -> bool:
+    expr = _condition(path, job)
+    expr = expr.replace("needs.route.outputs.should_run_bridge == 'true'", "True")
+    return _evaluate(expr, github)
+
+
+def _dispatch_event(*, mode: str = "agent_bridge") -> dict:
+    return {
+        "event_name": "workflow_dispatch",
+        "repository_owner": "stranske",
+        "event": {"inputs": {"mode": mode}},
+    }
+
+
+CONSUMER_INTAKE = CONSUMER / "agents-issue-intake.yml"
+
+
+@pytest.mark.parametrize(("path", "job"), GATED, ids=IDS)
+def test_an_outside_accounts_issue_runs_nothing(path: Path, job: str) -> None:
+    for association in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR"):
+        assert not _runs(path, job, _event("someone-else", association))
+    assert not _runs(path, job, _event("github-actions", "NONE"))
+
+
+@pytest.mark.parametrize(("path", "job"), GATED, ids=IDS)
+def test_project_members_issues_still_run(path: Path, job: str) -> None:
+    assert _runs(path, job, _event("stranske", "OWNER"))
+    assert _runs(path, job, _event("stranske-automation-bot", "COLLABORATOR"))
+
+
+@pytest.mark.parametrize(("path", "job"), GATED, ids=IDS)
+def test_the_owner_can_vouch_for_an_outside_issue(path: Path, job: str) -> None:
+    assert _runs(path, job, _event("someone-else", "NONE", sender="stranske"))
+
+
+@pytest.mark.parametrize(
+    ("path", "job"),
+    [row for row in GATED if "dedup" not in row[0].name],  # dedup skips every bot by design
+    ids=[name for name in IDS if "dedup" not in name],
+)
+def test_fleet_apps_issues_still_run(path: Path, job: str) -> None:
+    for login in ("github-actions[bot]", "agents-workflows-bot[bot]", "stranske-keepalive[bot]"):
+        assert _runs(path, job, _event(login, "CONTRIBUTOR"))
+
+
+@pytest.mark.parametrize(("path", "job"), LABELLED, ids=LABELLED_IDS)
+def test_a_label_from_the_issue_form_does_not_count_but_the_owners_does(
+    path: Path, job: str
+) -> None:
+    """GitHub reports a form's own label as added by the person who opened the issue."""
+    assert not _runs(path, job, _event("someone-else", "NONE", action="labeled"))
+    assert _runs(path, job, _event("someone-else", "NONE", sender="stranske", action="labeled"))
+
+
+@pytest.mark.parametrize(
+    ("path", "job"), [row for row in GATED if row[0].stem in LABEL_ONLY], ids=lambda v: str(v)[-40:]
+)
+def test_a_fleet_apps_label_on_an_admitted_issue_still_runs(path: Path, job: str) -> None:
+    event = _event("someone-else", "NONE", sender="agents-workflows-bot[bot]", action="labeled")
+    assert _runs(path, job, event)
+
+
+@pytest.mark.parametrize("folder", [SELF, CONSUMER], ids=["self", "consumer"])
+def test_closing_any_issue_runs_the_format_guard_for_cleanup_only(folder: Path) -> None:
+    path = folder / "agents-issue-format-guard.yml"
+    assert _runs(path, "check", _event("someone-else", "NONE", action="closed"))
+    steps = yaml.safe_load(path.read_text())["jobs"]["check"]["steps"]
+    cleanup = next(
+        s for s in steps if s.get("name") == "Clear stale format lease from exempt issues"
+    )
+    assert "steps.issue.outputs.state == 'CLOSED'" in cleanup["if"]
+    after = steps[steps.index(cleanup) + 1 :]
+    assert after and all("steps.issue.outputs.exempt != 'true'" in s["if"] for s in after)
+
+
+def test_every_gate_names_the_same_accounts() -> None:
+    lists = {tuple(LISTED.findall(_condition(path, job))[:2]) for path, job in GATED}
+    assert len(lists) == 1
+
+
+def test_every_workflow_that_reacts_to_issues_is_listed_here() -> None:
+    waking = set()
+    for folder in (SELF, CONSUMER):
+        for path in folder.glob("*.yml"):
+            triggers = yaml.safe_load(path.read_text()).get(True) or {}
+            issues = triggers.get("issues") if isinstance(triggers, dict) else None
+            if issues is not None:
+                waking.add(path)
+    assert waking == {path for path, _ in GATED}
+
+
+def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
+    jobs = yaml.safe_load(CONSUMER_INTAKE.read_text())["jobs"]
+    assert next(iter(jobs)) == "route"
+    route_if = _condition(CONSUMER_INTAKE, "route")
+    check_if = _condition(CONSUMER_INTAKE, "check_labels")
+    assert LISTED.findall(route_if)
+    assert not LISTED.findall(check_if)
+    assert not _runs(CONSUMER_INTAKE, "route", _event("someone-else", "NONE", action="labeled"))
+    assert _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "NONE", sender="stranske", action="labeled"),
+    )
+    assert _runs(CONSUMER_INTAKE, "route", _event("stranske", "OWNER"))
+    assert _evaluate(_condition(CONSUMER_INTAKE, "route"), _dispatch_event())
+    assert _evaluate(_condition(CONSUMER_INTAKE, "route"), _dispatch_event(mode="chatgpt_sync"))
+
+
+def test_consumer_intake_check_labels_keeps_downstream_eligibility_filters() -> None:
+    path = CONSUMER_INTAKE
+    trusted = _event("stranske", "OWNER", action="labeled")
+    assert _runs(path, "check_labels", trusted)
+    closed = _event("stranske", "OWNER", action="labeled")
+    closed["event"]["issue"]["state"] = "closed"
+    assert not _runs(path, "check_labels", closed)
+    no_agent = _event("stranske", "OWNER", action="opened")
+    assert not _evaluate_job(path, "check_labels", no_agent)
+    assert _evaluate_job(path, "check_labels", _dispatch_event())
+    assert _evaluate_job(path, "check_labels", _dispatch_event(mode="chatgpt_sync"))
