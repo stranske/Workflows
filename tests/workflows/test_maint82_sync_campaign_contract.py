@@ -121,6 +121,13 @@ def test_campaign_refresh_consumes_maint71_delivery_handoffs():
     assert "Maint 71 handoffs observed:" in script
 
 
+def test_campaign_refresh_passes_registered_repos_to_continuation_planner():
+    script = _refresh_script()
+
+    assert "registeredRepos," in script
+    assert "planMaint71Continuations(result.state.delivery_handoffs" in script
+
+
 def test_maint71_dispatches_machine_readable_handoffs_to_campaign():
     # Maint 71 externalized the merge executor into maint71_merge_sync_prs.js
     # (expression-size limit). Contract assertions must follow the executable.

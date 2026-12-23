@@ -2340,14 +2340,74 @@ test('prepared campaign keeps no-change evidence from merged deliveries', () => 
     mergedDelivery('stranske/Ready', 677),
     mergedDelivery('stranske/Counter_Risk', 1244),
   ];
-  const [planned] = planMaint71Continuations(handoffs, { now });
+  const registeredRepos = [
+    'stranske/Portable-Alpha-Extension-Model',
+    'stranske/Travel-Plan-Permission',
+    'stranske/trip-planner',
+    'stranske/Ready',
+    'stranske/Counter_Risk',
+    'stranske/Manager-Mosaic',
+  ];
+  const [planned] = planMaint71Continuations(handoffs, { now, registeredRepos });
   assert.equal(planned.lane, 'campaign');
   assert.equal(planned.reason, 'candidate_commit_ready');
   assert.equal(planned.campaign_no_change_evidence_json, evidence);
 
   const waitingHandoffs = handoffs.map((record) => (record.branch === 'sync/workflows-delivery'
     ? { ...record, campaign_no_change_evidence_json: '' } : record));
-  assert.deepEqual(planMaint71Continuations(waitingHandoffs, { now }), []);
+  assert.deepEqual(planMaint71Continuations(waitingHandoffs, { now, registeredRepos }), []);
+  const { candidateCommitContinuations, mergeContinuationAcknowledgments, queuedMaint71Intents } =
+    require('../consumer_sync/sync_dependency_campaign.js');
+  const receipt = {
+    lane: 'campaign', key: planned.continuation_key, run_id: 7, run_attempt: 1,
+    completed_at: '2026-12-23T17:55:00.000Z',
+  };
+  assert.deepEqual(
+    mergeContinuationAcknowledgments([receipt], [],
+      queuedMaint71Intents(waitingHandoffs, { registeredRepos })),
+    [],
+  );
+  assert.deepEqual(planMaint71Continuations(handoffs, {
+    now, registeredRepos, acknowledgments: [receipt],
+  }), []);
+  assert.equal(planMaint71Continuations(handoffs, { now, registeredRepos }).length, 1);
+});
+
+test('registered no-PR consumer keeps campaign plan waiting without no-change evidence', () => {
+  const now = '2026-12-23T18:00:00.000Z';
+  const binding = {
+    lane: 'sync', plan_id: 'sha256:6027-no-pr', plan_scope: 'full', scope_base_sha: '',
+    source_commit: 'b'.repeat(40), review_state: 'clear', check_state: 'ready',
+    observed_at: '2026-12-23T17:50:00.000Z', delivery_generation: '6027nopr',
+  };
+  const candidate = (repository, pr, head) => ({
+    schema: 'workflows-generated-delivery-handoff/v1', ...binding, repository, pr,
+    branch: 'sync/workflows-candidate', head_sha: head, disposition: 'current',
+    blocker_owner: 'maint-71', next_command: 'merge-current-delivery',
+    campaign_no_change_evidence_json: '',
+    continuation: {
+      class: 'terminal', lane: 'candidate', reason: 'campaign_prepared', resume_after: '', key: `k${pr}`,
+    },
+  });
+  const candidates = [
+    candidate('stranske/Portable-Alpha-Extension-Model', 2493, 'e'.repeat(40)),
+    candidate('stranske/Travel-Plan-Permission', 1739, 'f'.repeat(40)),
+    candidate('stranske/trip-planner', 2024, 'g'.repeat(40)),
+  ];
+  const registeredRepos = [
+    ...candidates.map((record) => record.repository),
+    'stranske/Manager-Mosaic',
+  ];
+  const { candidateCommitContinuations } = require('../consumer_sync/sync_dependency_campaign.js');
+  const [waiting] = candidateCommitContinuations(candidates, { registeredRepos });
+  assert.equal(waiting.continuation.class, 'actionable');
+  assert.equal(waiting.continuation.reason, 'no_change_evidence_missing');
+  assert.deepEqual(planMaint71Continuations(candidates, { now, registeredRepos }), []);
+  const [ungated] = planMaint71Continuations(candidates, { now });
+  assert.equal(ungated.reason, 'candidate_commit_ready');
+  assert.deepEqual(planMaint71Continuations(candidates, {
+    now, registeredRepos: candidates.map((record) => record.repository),
+  }).map((row) => row.reason), ['candidate_commit_ready']);
 });
 
 test('planMaint71Continuations requeues a campaign intent when its acknowledgment predates the latest candidate observation', () => {

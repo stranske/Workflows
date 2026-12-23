@@ -567,8 +567,14 @@ function campaignNoChangeEvidenceForPlan(handoffs = [], planKey = '') {
   return '';
 }
 
-function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candidates = []) {
+function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candidates = [], registeredRepos = []) {
   const candidateRepos = new Set(candidates.map((record) => record.repository));
+  const registered = cleanArray(registeredRepos)
+    .map((repo) => cleanString(repo))
+    .filter(Boolean);
+  if (registered.length > 0) {
+    return registered.some((repo) => !candidateRepos.has(repo));
+  }
   return handoffs.some((record) => {
     if (campaignPlanKey(record) !== planKey) return false;
     if (record.branch === 'sync/workflows-candidate' || record.continuation?.lane === 'candidate') {
@@ -578,7 +584,7 @@ function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candi
   });
 }
 
-function candidateCommitContinuations(handoffs = []) {
+function candidateCommitContinuations(handoffs = [], { registeredRepos = [] } = {}) {
   const isCandidate = (record) => record.branch === 'sync/workflows-candidate'
     || record.continuation?.lane === 'candidate';
   const groups = new Map();
@@ -608,7 +614,8 @@ function candidateCommitContinuations(handoffs = []) {
     // Any candidate's branch-cleanup opt-out holds for the whole commit (review on #4645).
     const cleanupOptOut = ordered.some((record) => record.cleanup_branches === false);
     const campaignNoChangeEvidence = campaignNoChangeEvidenceForPlan(handoffs, key);
-    const requiresNoChangeEvidence = planRequiresCampaignNoChangeEvidence(handoffs, key, ordered);
+    const requiresNoChangeEvidence = planRequiresCampaignNoChangeEvidence(
+      handoffs, key, ordered, registeredRepos);
     const continuation = requiresNoChangeEvidence && !campaignNoChangeEvidence
       ? {
         class: 'actionable',
@@ -683,9 +690,9 @@ function mergeContinuationAcknowledgments(previous = [], runs = [], intents = []
   return [...receipts.values()];
 }
 
-function queuedMaint71Intents(records = []) {
+function queuedMaint71Intents(records = [], { registeredRepos = [] } = {}) {
   const handoffs = excludeOwnerBlockedRecords(records).map(normalizeDeliveryHandoff).filter(Boolean);
-  return [...handoffs, ...candidateCommitContinuations(handoffs)]
+  return [...handoffs, ...candidateCommitContinuations(handoffs, { registeredRepos })]
     .map(record => preparedDeliveryContinuation(record))
     .filter(next => next.class === 'transient')
     .map(next => ({ lane: next.lane, continuation_key: next.key, resume_after: next.resume_after }));
@@ -711,7 +718,7 @@ async function observeMaint71Runs({ read, owner, repo, workflowRun, completionRu
 }
 
 function planMaint71Continuations(records = [], {
-  now = new Date().toISOString(), acknowledgments = [], blockedKeys = [],
+  now = new Date().toISOString(), acknowledgments = [], blockedKeys = [], registeredRepos = [],
 } = {}) {
   const nowMs = Date.parse(now);
   if (!Number.isFinite(nowMs)) throw new Error(`invalid continuation time: ${now}`);
@@ -720,7 +727,7 @@ function planMaint71Continuations(records = [], {
     .filter(Boolean);
   const unknown = new Set(blockedKeys);
   const heldPlans = heldCampaignPlans(normalized, unknown);
-  const handoffs = [...normalized, ...candidateCommitContinuations(normalized)]
+  const handoffs = [...normalized, ...candidateCommitContinuations(normalized, { registeredRepos })]
     .filter(record => !unknown.has(`${record.repository}#${record.pr}`)
       && (preparedDeliveryContinuation(record).lane !== 'campaign'
         || !heldPlans.has(campaignPlanKey(record))));
@@ -2502,6 +2509,7 @@ async function runCampaign({
   ignoredPaths = DEFAULT_IGNORED_PATHS,
   currentSyncHash = '',
   deliveryHandoffRecords = [],
+  registeredRepos = [],
   observeContinuations = false,
   now = new Date().toISOString(),
 } = {}) {
@@ -2592,7 +2600,7 @@ async function runCampaign({
     closureReconciliation.reassessments, state.handoff_verification_blocked_keys);
   state.continuation_acknowledgments = mergeContinuationAcknowledgments(
     previousState.continuation_acknowledgments, maint71Runs,
-    [...queuedMaint71Intents(state.delivery_handoffs), ...state.handoff_reassessments], {
+    [...queuedMaint71Intents(state.delivery_handoffs, { registeredRepos }), ...state.handoff_reassessments], {
       repository: `${campaignOwner}/${campaignRepo}`,
       defaultBranch: context.payload?.repository?.default_branch || 'main',
     });
@@ -2706,6 +2714,7 @@ module.exports = {
   normalizeDeliveryHandoff,
   paginateWithRetry,
   parseCampaignMarker,
+  candidateCommitContinuations,
   planMaint71Continuations,
   selectMaint71ContinuationRepos,
   replaceCampaignMarker,
