@@ -558,7 +558,33 @@ function heldCampaignPlans(handoffs, blockedKeys) {
   ).map(campaignPlanKey));
 }
 
-function candidateCommitContinuations(handoffs = []) {
+function campaignNoChangeEvidenceForPlan(handoffs = [], planKey = '') {
+  for (const record of handoffs) {
+    if (campaignPlanKey(record) !== planKey) continue;
+    const evidence = cleanString(record.campaign_no_change_evidence_json);
+    if (evidence) return evidence;
+  }
+  return '';
+}
+
+function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candidates = [], registeredRepos = []) {
+  const candidateRepos = new Set(candidates.map((record) => record.repository));
+  const registered = cleanArray(registeredRepos)
+    .map((repo) => cleanString(repo))
+    .filter(Boolean);
+  if (registered.length > 0) {
+    return registered.some((repo) => !candidateRepos.has(repo));
+  }
+  return handoffs.some((record) => {
+    if (campaignPlanKey(record) !== planKey) return false;
+    if (record.branch === 'sync/workflows-candidate' || record.continuation?.lane === 'candidate') {
+      return false;
+    }
+    return record.repository && !candidateRepos.has(record.repository);
+  });
+}
+
+function candidateCommitContinuations(handoffs = [], { registeredRepos = [] } = {}) {
   const isCandidate = (record) => record.branch === 'sync/workflows-candidate'
     || record.continuation?.lane === 'candidate';
   const groups = new Map();
@@ -587,16 +613,29 @@ function candidateCommitContinuations(handoffs = []) {
     ])).digest('hex').slice(0, 20)}`;
     // Any candidate's branch-cleanup opt-out holds for the whole commit (review on #4645).
     const cleanupOptOut = ordered.some((record) => record.cleanup_branches === false);
-    out.push({
-      ...ordered[0],
-      ...(cleanupOptOut ? { cleanup_branches: false } : {}),
-      continuation: {
+    const campaignNoChangeEvidence = campaignNoChangeEvidenceForPlan(handoffs, key);
+    const requiresNoChangeEvidence = planRequiresCampaignNoChangeEvidence(
+      handoffs, key, ordered, registeredRepos);
+    const continuation = requiresNoChangeEvidence && !campaignNoChangeEvidence
+      ? {
+        class: 'actionable',
+        lane: 'campaign',
+        reason: 'no_change_evidence_missing',
+        resume_after: '',
+        key: commitKey,
+      }
+      : {
         class: 'transient',
         lane: 'campaign',
         reason: 'candidate_commit_ready',
         resume_after: latest,
         key: commitKey,
-      },
+      };
+    out.push({
+      ...ordered[0],
+      ...(cleanupOptOut ? { cleanup_branches: false } : {}),
+      ...(campaignNoChangeEvidence ? { campaign_no_change_evidence_json: campaignNoChangeEvidence } : {}),
+      continuation,
     });
   }
   return out;
@@ -651,9 +690,9 @@ function mergeContinuationAcknowledgments(previous = [], runs = [], intents = []
   return [...receipts.values()];
 }
 
-function queuedMaint71Intents(records = []) {
+function queuedMaint71Intents(records = [], { registeredRepos = [] } = {}) {
   const handoffs = excludeOwnerBlockedRecords(records).map(normalizeDeliveryHandoff).filter(Boolean);
-  return [...handoffs, ...candidateCommitContinuations(handoffs)]
+  return [...handoffs, ...candidateCommitContinuations(handoffs, { registeredRepos })]
     .map(record => preparedDeliveryContinuation(record))
     .filter(next => next.class === 'transient')
     .map(next => ({ lane: next.lane, continuation_key: next.key, resume_after: next.resume_after }));
@@ -679,7 +718,7 @@ async function observeMaint71Runs({ read, owner, repo, workflowRun, completionRu
 }
 
 function planMaint71Continuations(records = [], {
-  now = new Date().toISOString(), acknowledgments = [], blockedKeys = [],
+  now = new Date().toISOString(), acknowledgments = [], blockedKeys = [], registeredRepos = [],
 } = {}) {
   const nowMs = Date.parse(now);
   if (!Number.isFinite(nowMs)) throw new Error(`invalid continuation time: ${now}`);
@@ -688,7 +727,7 @@ function planMaint71Continuations(records = [], {
     .filter(Boolean);
   const unknown = new Set(blockedKeys);
   const heldPlans = heldCampaignPlans(normalized, unknown);
-  const handoffs = [...normalized, ...candidateCommitContinuations(normalized)]
+  const handoffs = [...normalized, ...candidateCommitContinuations(normalized, { registeredRepos })]
     .filter(record => !unknown.has(`${record.repository}#${record.pr}`)
       && (preparedDeliveryContinuation(record).lane !== 'campaign'
         || !heldPlans.has(campaignPlanKey(record))));
@@ -788,19 +827,20 @@ function selectMaint71ContinuationRepos(
 }
 
 function formatMaint71ContinuationPlannerRows(records = [], {
-  now = new Date().toISOString(), acknowledgments = [], blockedKeys = [],
+  now = new Date().toISOString(), acknowledgments = [], blockedKeys = [], registeredRepos = [],
 } = {}) {
   const handoffs = excludeOwnerBlockedRecords(records)
     .map((record) => normalizeDeliveryHandoff(record))
     .filter(Boolean);
   const heldPlans = heldCampaignPlans(handoffs, new Set(blockedKeys));
+  const plannerOptions = { now, acknowledgments, blockedKeys, registeredRepos };
   const plannedHandoffs = new Set(
-    planMaint71Continuations(handoffs, { now, acknowledgments, blockedKeys }).map((continuation) => deliveryHandoffIdentity(
+    planMaint71Continuations(handoffs, plannerOptions).map((continuation) => deliveryHandoffIdentity(
       continuation,
       { lane: continuation.lane, key: continuation.continuation_key },
     )),
   );
-  return handoffs.map((record) => {
+  const rows = handoffs.map((record) => {
     const continuation = preparedDeliveryContinuation(record);
     const planned = plannedHandoffs.has(deliveryHandoffIdentity(record, continuation));
     let verdict = 'planned';
@@ -827,6 +867,23 @@ function formatMaint71ContinuationPlannerRows(records = [], {
       verdict,
     };
   });
+  const syntheticKeys = new Set();
+  for (const record of candidateCommitContinuations(handoffs, { registeredRepos })) {
+    if (record.continuation?.reason !== 'no_change_evidence_missing') continue;
+    const continuation = preparedDeliveryContinuation(record);
+    const syntheticKey = `campaign:${continuation.key || campaignPlanKey(record)}`;
+    if (syntheticKeys.has(syntheticKey)) continue;
+    rows.push({
+      repository: record.repository,
+      pr: record.pr,
+      lane: continuation.lane || '-',
+      class: continuation.class || '-',
+      status: continuation.reason || '-',
+      verdict: 'waiting:no_change_evidence_missing',
+    });
+    syntheticKeys.add(syntheticKey);
+  }
+  return rows;
 }
 
 function mergeDeliveryHandoffs(previous = [], incoming = [], observedAt = '', limit = DEFAULT_MAX_DELIVERY_HANDOFFS) {
@@ -1783,8 +1840,17 @@ function formatSourceSyncStatusCounts(counts = {}) {
   return parts.length ? parts.join(', ') : '-';
 }
 
-function formatCampaignBody(state) {
+function formatCampaignBody(state, { registeredRepos = [] } = {}) {
   state = projectOwnerExclusions(state);
+  const waitingCount = formatMaint71ContinuationPlannerRows(state.delivery_handoffs, {
+    now: cleanString(state.updated_at) || new Date().toISOString(),
+    acknowledgments: state.continuation_acknowledgments,
+    blockedKeys: state.handoff_verification_blocked_keys,
+    registeredRepos,
+  }).filter((row) => row.verdict === 'waiting:no_change_evidence_missing').length;
+  const deliveryBlockers = waitingCount
+    ? [`- Campaign commits waiting on no_change_evidence_missing: ${waitingCount} (see Maint 82 run summary).`]
+    : [];
   const stats = state.stats || {};
   const claims = stats.local_codex_claims || localCodexClaimSummary(state.items);
   const queueItems = cleanArray(state.items)
@@ -1824,6 +1890,7 @@ function formatCampaignBody(state) {
       `${Number(stats.exception_lifecycle?.re_opened || 0)}`,
     `- Source sync states: ${formatSourceSyncStatusCounts(stats.source_sync_status_counts)}`,
     `- Finished local results without published source changes: ${stats.items_unpublished_source_results || 0}`,
+    ...deliveryBlockers,
     `- Claimed local Codex items: ${claims.count || 0}`,
     `- Next claim lease expires: ${claims.next_expires_at || '-'}`,
     '',
@@ -1857,7 +1924,7 @@ function formatCampaignBody(state) {
   if (body.length <= MAX_ISSUE_BODY_LENGTH) {
     return body;
   }
-  return formatCompactCampaignBody(state);
+  return formatCompactCampaignBody(state, deliveryBlockers);
 }
 
 function formatItemDetails(items = []) {
@@ -1965,7 +2032,7 @@ function formatSupersededSyncCandidateDetails(items = []) {
   return lines.length ? lines : ['No superseded sync candidates retained.'];
 }
 
-function formatCompactCampaignBody(state) {
+function formatCompactCampaignBody(state, deliveryBlockers = []) {
   const stats = state.stats || {};
   const claims = stats.local_codex_claims || localCodexClaimSummary(state.items);
   const queueItems = cleanArray(state.items)
@@ -2000,6 +2067,7 @@ function formatCompactCampaignBody(state) {
       `${Number(stats.exception_lifecycle?.re_opened || 0)}`,
     `- Source sync states: ${formatSourceSyncStatusCounts(stats.source_sync_status_counts)}`,
     `- Finished local results without published source changes: ${stats.items_unpublished_source_results || 0}`,
+    ...deliveryBlockers,
     `- Claimed local Codex items: ${claims.count || 0}`,
     `- Next claim lease expires: ${claims.next_expires_at || '-'}`,
     '',
@@ -2383,7 +2451,7 @@ function formatDryRunSummary(state = {}) {
   ].join(' ');
 }
 
-function formatCampaignRunSummaryMarkdown(state = {}, issue = null) {
+function formatCampaignRunSummaryMarkdown(state = {}, issue = null, { registeredRepos = [] } = {}) {
   state = projectOwnerExclusions(state);
   const stats = state.stats || {};
   const claims = stats.local_codex_claims || localCodexClaimSummary(state.items);
@@ -2444,6 +2512,7 @@ function formatCampaignRunSummaryMarkdown(state = {}, issue = null) {
     now: cleanString(state.updated_at) || new Date().toISOString(),
     acknowledgments: state.continuation_acknowledgments,
     blockedKeys: state.handoff_verification_blocked_keys,
+    registeredRepos,
   });
   if (continuationRows.length > 0) {
     lines.push('', '### Maint 71 Delivery Handoffs', '');
@@ -2470,6 +2539,7 @@ async function runCampaign({
   ignoredPaths = DEFAULT_IGNORED_PATHS,
   currentSyncHash = '',
   deliveryHandoffRecords = [],
+  registeredRepos = [],
   observeContinuations = false,
   now = new Date().toISOString(),
 } = {}) {
@@ -2560,7 +2630,7 @@ async function runCampaign({
     closureReconciliation.reassessments, state.handoff_verification_blocked_keys);
   state.continuation_acknowledgments = mergeContinuationAcknowledgments(
     previousState.continuation_acknowledgments, maint71Runs,
-    [...queuedMaint71Intents(state.delivery_handoffs), ...state.handoff_reassessments], {
+    [...queuedMaint71Intents(state.delivery_handoffs, { registeredRepos }), ...state.handoff_reassessments], {
       repository: `${campaignOwner}/${campaignRepo}`,
       defaultBranch: context.payload?.repository?.default_branch || 'main',
     });
@@ -2579,7 +2649,7 @@ async function runCampaign({
   state = projectOwnerExclusions(state);
   state.validation = validateCampaignState(state);
 
-  const body = formatCampaignBody(state);
+  const body = formatCampaignBody(state, { registeredRepos });
   const needsLocalCodex = Number(state.stats.items_needing_local_codex || 0) > 0;
 
   if (dryRun) {
@@ -2674,6 +2744,7 @@ module.exports = {
   normalizeDeliveryHandoff,
   paginateWithRetry,
   parseCampaignMarker,
+  candidateCommitContinuations,
   planMaint71Continuations,
   selectMaint71ContinuationRepos,
   replaceCampaignMarker,
