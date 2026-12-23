@@ -466,12 +466,14 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
   const matching = valid.filter(run => run.refresh_candidates_match && (refreshPlan?.plan_scope === 'source-delta'
     ? sameRefreshPlan(run.refresh_plan, refreshPlan)
     : deliveryDigest ? run.delivery_digest === deliveryDigest : run.source_commit === sha));
-  // A later full/different scoped delivery can overwrite these targets. Keep it
-  // as a barrier even when its digest differs or was not rendered for this request.
-  const latestSuccess = valid.filter(run => run.refresh_potential_overwrite || (!run.refresh_not_started
-    && !run.refresh_reconciliation_suppressed && !run.refresh_unknown
-    && run.status === 'completed' && run.conclusion === 'success'
-    && (refreshPlan?.plan_scope === 'source-delta' || !deliveryDigest || run.delivery_digest)))
+  // A later full/different scoped delivery or authorized run whose reconciliation
+  // was suppressed can overwrite stable branches. Keep it as a barrier even when
+  // its digest differs or was not rendered for this request.
+  const latestSuccess = valid.filter(run => run.refresh_potential_overwrite
+    || (run.refresh_reconciliation_suppressed && !run.refresh_not_started && !run.refresh_unknown)
+    || (!run.refresh_not_started && !run.refresh_unknown
+      && run.status === 'completed' && run.conclusion === 'success'
+      && (refreshPlan?.plan_scope === 'source-delta' || !deliveryDigest || run.delivery_digest)))
     .sort(newestRefreshExecution)[0];
   const priorDelivered = refreshPlan?.plan_scope !== 'source-delta' && deliveryDigest
     ? valid.filter((run) => run.refresh_candidates_match && !run.refresh_potential_overwrite
@@ -481,10 +483,16 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
       .sort(newestRefreshExecution)[0]
     : null;
   const identityMatches = (run) => !driftKey || String(run.display_title).includes(` drift=${driftKey}`);
+  const latestSuccessCleared = Boolean(latestSuccess)
+    && !latestSuccess.refresh_potential_overwrite
+    && !latestSuccess.refresh_reconciliation_suppressed;
   const successful = matching.find((run) => !run.refresh_not_started && !run.refresh_reconciliation_suppressed
     && (refreshPlan?.plan_scope === 'source-delta'
-    ? latestSuccess === run && run.delivery_digest === deliveryDigest
-    : !deliveryDigest || latestSuccess?.delivery_digest === deliveryDigest) && identityMatches(run) && run.status === 'completed' && run.conclusion === 'success');
+      ? latestSuccess === run && run.delivery_digest === deliveryDigest
+      : latestSuccessCleared && (deliveryDigest
+        ? latestSuccess.delivery_digest === deliveryDigest
+        : latestSuccess.source_commit === sha))
+    && identityMatches(run) && run.status === 'completed' && run.conclusion === 'success');
   const active = matching.find((run) => !run.refresh_ignore_current_writer && ACTIVE_SYNC_STATES.includes(run.status));
   const writer = runs.find((run) => !run.refresh_ignore_current_writer && ACTIVE_SYNC_STATES.includes(run.status)
     && /^Maint 68 (canary|promote) /.test(run.display_title || ''));
@@ -617,12 +625,56 @@ async function annotateNonCanaryRefreshScope(state, payload, registeredRepositor
   const canaryChanged = changed.filter((repository) => canarySet.has(repository));
   const hasOpenCanaryPr = Array.isArray(state.open_canary_candidate_repositories)
     && state.open_canary_candidate_repositories.length > 0;
+  let suppressedBarrierBlocksPromote = false;
   if (
     deliveryOnly.length
     && !canaryChanged.length
     && state.eligible
     && !state.drift_key
     && !hasOpenCanaryPr
+  ) {
+    const deliveredBaseline = (state.runs || [])
+      .filter((run) => !run.refresh_potential_overwrite && !run.refresh_not_started
+        && !run.refresh_reconciliation_suppressed && !run.refresh_unknown
+        && run.status === 'completed' && run.conclusion === 'success'
+        && Boolean(run.delivery_digest) && run.source_commit === baselineSha)
+      .sort(newestRefreshExecution)[0];
+    const newerSuppressed = deliveredBaseline
+      ? (state.runs || []).filter((run) => (run.refresh_potential_overwrite
+        || (run.refresh_reconciliation_suppressed && !run.refresh_not_started && !run.refresh_unknown))
+        && newestRefreshExecution(run, deliveredBaseline) < 0)
+      : [];
+    const deliveryOnlySet = new Set(deliveryOnly);
+    const seenSources = new Set();
+    for (const run of newerSuppressed) {
+      const suppressedSha = String(run.source_commit || '').trim();
+      if (!/^[a-f0-9]{40}$/.test(suppressedSha)) {
+        suppressedBarrierBlocksPromote = true;
+        break;
+      }
+      if (suppressedSha === state.sha || seenSources.has(suppressedSha)) continue;
+      seenSources.add(suppressedSha);
+      const suppressedPayload = await readRefreshPayload(suppressedSha, registeredRepositories);
+      if (!suppressedPayload) {
+        suppressedBarrierBlocksPromote = true;
+        break;
+      }
+      const hasUncoveredOverwrite = registeredRepositories.some((repository) =>
+        (canarySet.has(repository) || !deliveryOnlySet.has(repository))
+        && JSON.stringify(suppressedPayload.files[repository]) !== JSON.stringify(payload.files[repository]));
+      if (hasUncoveredOverwrite) {
+        suppressedBarrierBlocksPromote = true;
+        break;
+      }
+    }
+  }
+  if (
+    deliveryOnly.length
+    && !canaryChanged.length
+    && state.eligible
+    && !state.drift_key
+    && !hasOpenCanaryPr
+    && !suppressedBarrierBlocksPromote
   ) {
     state.delivery_repositories = deliveryOnly;
     state.delivery_repository_count = deliveryOnly.length;
@@ -956,8 +1008,10 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
       if (run.conclusion === 'success' && maint68ReconciliationSuppressed(jobs)) {
         // A legacy hold or skipped reconciliation job can leave a canary-only
         // run green without dispatching Maint 71 or updating non-canary targets.
-        // Do not credit it with fleet-wide payload delivery.
+        // Exclude it from fleet-delivery credit, but keep its source identity so
+        // partial writes remain an overwrite barrier against older deliveries.
         run.refresh_reconciliation_suppressed = true;
+        run.source_commit = match[1];
         continue;
       }
     }
