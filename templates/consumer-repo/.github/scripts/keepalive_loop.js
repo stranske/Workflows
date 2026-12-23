@@ -2744,6 +2744,40 @@ async function checkRateLimitStatus({ github: rawGithub, core, minRequired = 50 
   return result;
 }
 
+function resolveAgentRunFailurePause({
+  failure = {},
+  failureThreshold,
+  forceRetry = false,
+  headSha = '',
+  agentType = '',
+  previousAgent = '',
+  recoveryLease = {},
+}) {
+  const stored = failure && typeof failure === 'object' ? failure : {};
+  const reason = normalise(stored.reason);
+  const count = toNumber(stored.count, 0);
+  const threshold = Math.max(1, toNumber(failureThreshold, 3));
+  const failureHeadSha = normalise(stored.head_sha);
+  const failureAgent = normalise(stored.agent);
+  const head = normalise(headSha);
+  const agent = normalise(agentType);
+  const prevAgent = normalise(previousAgent);
+  const lease = recoveryLease && typeof recoveryLease === 'object' ? recoveryLease : {};
+  const forcedRecoveryLease =
+    toBool(forceRetry, false) && lease.status === 'issued';
+
+  const releasesPause = Boolean(
+    forceRetry ||
+    forcedRecoveryLease ||
+    (failureHeadSha && head && failureHeadSha !== head) ||
+    (failureAgent && agent && failureAgent !== agent) ||
+    (prevAgent && agent && prevAgent !== agent && reason === 'agent-run-failed' && count > 0),
+  );
+  const atThreshold = reason === 'agent-run-failed' && count >= threshold && !releasesPause;
+
+  return { atThreshold, releasesPause, count, threshold, reason };
+}
+
 async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload: overridePayload, overridePrNumber, forceRetry, deterministicGatesEnabled = false }) {
   // Wrap github client with rate-limit-aware retry for all API calls
   let github;
@@ -3470,6 +3504,29 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       reason = 'ready';
     }
 
+    const failurePause = resolveAgentRunFailurePause({
+      failure: state.failure,
+      failureThreshold,
+      forceRetry,
+      headSha: pr.head.sha,
+      agentType,
+      previousAgent: state.current_agent,
+      recoveryLease: state.recovery_lease,
+    });
+    if (
+      failurePause.atThreshold &&
+      ['run', 'fix', 'review', 'conflict'].includes(action)
+    ) {
+      action = 'wait';
+      reason = 'failure-threshold';
+      if (core) {
+        core.info(
+          `Agent-run failure threshold reached (${failurePause.count}/${failurePause.threshold}); ` +
+          'paused until agent:retry, the issued recovery lease, a new head commit, or a routed agent change.',
+        );
+      }
+    }
+
     // Scope enforcement: if all tasks appear complete but there are scope
     // violations, block the tasks-complete stop.  The agent must clean up
     // out-of-scope changes before the PR can be considered done.
@@ -3994,6 +4051,21 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const currentIteration = toNumber(previousState?.iteration ?? iteration, 0);
     let nextIteration = currentIteration;
     let failure = { ...previousFailure };
+    const failurePauseOnSummary = resolveAgentRunFailurePause({
+      failure: previousFailure,
+      failureThreshold,
+      forceRetry: isForceRetry,
+      headSha: inputs.head_sha ?? inputs.headSha,
+      agentType,
+      previousAgent: previousState?.current_agent,
+      recoveryLease: previousRecoveryLease,
+    });
+    if (failurePauseOnSummary.releasesPause && normalise(previousFailure.reason) === 'agent-run-failed') {
+      failure = {};
+      if (core && failurePauseOnSummary.count >= failurePauseOnSummary.threshold) {
+        core.info('Failure-threshold pause released; clearing stored agent-run-failed counter.');
+      }
+    }
     // Stop conditions:
     // - tasks-complete: SUCCESS, don't need needs-human label
     // - no-checklists: neutral, agent has nothing to do
@@ -4058,10 +4130,21 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         } else if (isTransientFailure) {
           failure = {};
           summaryReason = 'agent-run-transient';
+        } else if (agentExecutionStarted === false) {
+          failure = { ...previousFailure };
+          if (runResult && !['success', 'skipped', 'cancelled'].includes(runResult)) {
+            summaryReason = 'agent-run-failed';
+          }
         } else {
           const same = failure.reason === 'agent-run-failed';
           const count = same ? toNumber(failure.count, 0) + 1 : 1;
-          failure = { reason: 'agent-run-failed', count };
+          const recordedHeadSha = normalise(inputs.head_sha ?? inputs.headSha);
+          failure = {
+            reason: 'agent-run-failed',
+            count,
+            ...(recordedHeadSha ? { head_sha: recordedHeadSha } : {}),
+            ...(agentType ? { agent: agentType } : {}),
+          };
           if (count >= failureThreshold) {
             stop = true;
             summaryReason = 'agent-run-failed-repeat';
@@ -4477,6 +4560,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
           `| Reason | ${summaryReason || runResult || 'unknown'} |`,
           `| Exit code | ${agentExitCode || 'unknown'} |`,
           `| Failures | ${failure.count || 1}/${failureThreshold} before pause |`,
+          '| Pause clears on | `agent:retry`, the issued recovery lease, a new PR head commit, or a routed agent change |',
         );
         
         // Add restart instructions for failed runs
@@ -4485,7 +4569,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
           '**To retry immediately:**',
           '- Add the `agent:retry` label to this PR',
           '',
-          '_Or wait for the next successful Gate run to automatically retry._',
+          '_Ordinary Gate wakeups stay paused at the failure threshold until one of the pause-clear events above occurs._',
         );
       }
 
@@ -5328,7 +5412,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       // reconciliation have selected the final disposition. Rendering from the
       // earlier escalation candidate can falsely advertise an ordinary retry
       // while a consumed authority receipt is being preserved as challenge-due.
-      if (!isRateLimitExhausted && stop) {
+      if (!isRateLimitExhausted && (stop || (shouldEscalate && effectiveDisposition === 'challenge-due'))) {
         const challengeDue = effectiveDisposition === 'challenge-due';
         summaryLines.push(
           '',

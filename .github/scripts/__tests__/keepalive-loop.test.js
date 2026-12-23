@@ -3374,96 +3374,111 @@ test('updateKeepaliveLoopSummary routes repeated actual failures to automation r
   assert.equal(humanLabel, undefined);
 });
 
-// Named test: evaluation waits at the failure threshold and resumes on each release
-// Tests for counts 2, 3, 33 and verifies recovery lease mechanism
-for (const failureThreshold of [2, 3, 33]) {
-  test(`updateKeepaliveLoopSummary waits at failure threshold ${failureThreshold} and dispatches recovery lease`, async () => {
-    const count = failureThreshold - 1; // One shy of threshold
-    const existingState = formatStateComment({
-      trace: `trace-threshold-${failureThreshold}`,
-      iteration: 2,
-      failure_threshold: failureThreshold,
-      failure: { reason: 'agent-run-failed', count },
-    });
-    const github = buildGithubStub({
-      comments: [{ id: 45, body: existingState, html_url: 'https://example.com/45' }],
-    });
-    await updateKeepaliveLoopSummary({
-      github,
-      context: buildContext(457),
-      core: buildCore(),
-      inputs: {
-        prNumber: 457,
-        action: 'run',
-        reason: 'ready',
-        runResult: 'failure',
-        gateConclusion: 'success',
-        tasksTotal: 3,
-        tasksUnchecked: 2,
-        keepaliveEnabled: true,
-        autofixEnabled: false,
-        iteration: 2,
-        maxIterations: 5,
-        failureThreshold: failureThreshold,
-        trace: `trace-threshold-${failureThreshold}`,
-      },
-    });
-
-    const updateAction = github.actions.find((action) => action.type === 'update');
-    assert.ok(updateAction);
-    assert.match(updateAction.body, /agent-run-failed-repeat/);
-    assert.match(updateAction.body, /AGENT FAILED/);
-    assert.match(updateAction.body, /Automation Recovery Required/);
-
-    const retryDispatch = github.actions.find((action) => action.type === 'workflow-dispatch');
-    assert.ok(retryDispatch, `a newly stopped strategy with threshold ${failureThreshold} must receive one immediate recovery lease`);
-    assert.deepEqual(retryDispatch.inputs, { pr_number: '457', force_retry: 'true' });
+function buildFailureThresholdEvaluateGithub({
+  failureCount,
+  headSha = 'sha-failure-threshold',
+  agentLabel = 'agent:codex',
+  failureMeta = {},
+  recoveryLease,
+} = {}) {
+  const pr = {
+    number: 620,
+    head: { ref: 'feature/failure-threshold', sha: headSha },
+    labels: [{ name: agentLabel }],
+    body: prBodyFixture,
+  };
+  const state = {
+    trace: 'fixture-trace',
+    failure_threshold: 3,
+    current_agent: failureMeta.agent || 'codex',
+    failure: { reason: 'agent-run-failed', count: failureCount, ...failureMeta },
+  };
+  if (recoveryLease) {
+    state.recovery_lease = recoveryLease;
+  }
+  return buildGithubStub({
+    pr,
+    comments: [{ id: 50, body: formatStateComment(state), html_url: 'https://example.com/50' }],
+    workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
   });
 }
 
-// Test for issue-specified failure threshold (e.g., from issue body or config)
-test('updateKeepaliveLoopSummary waits at failure threshold specified in issue config and dispatches recovery lease', async () => {
-  const issueSpecifiedThreshold = 5; // Issue-specified release threshold
-  const count = issueSpecifiedThreshold - 1;
-  const existingState = formatStateComment({
-    trace: 'trace-issue-specified',
-    iteration: 2,
-    failure_threshold: issueSpecifiedThreshold,
-    failure: { reason: 'agent-run-failed', count },
-  });
-  const github = buildGithubStub({
-    comments: [{ id: 45, body: existingState, html_url: 'https://example.com/45' }],
-  });
-  await updateKeepaliveLoopSummary({
-    github,
-    context: buildContext(457),
+test('evaluation waits at the failure threshold and resumes on each release', async () => {
+  for (const failureCount of [2, 3, 33]) {
+    const github = buildFailureThresholdEvaluateGithub({ failureCount });
+    const result = await evaluateKeepaliveLoop({
+      github,
+      context: buildContext(620),
+      core: buildCore(),
+    });
+    if (failureCount < 3) {
+      assert.equal(result.action, 'run', `count ${failureCount} should stay below the pause threshold`);
+      assert.equal(result.reason, 'ready');
+    } else {
+      assert.equal(result.action, 'wait', `count ${failureCount} should pause at the threshold`);
+      assert.equal(result.reason, 'failure-threshold');
+    }
+  }
+
+  const forceRetryGithub = buildFailureThresholdEvaluateGithub({ failureCount: 3 });
+  const forceRetryResult = await evaluateKeepaliveLoop({
+    github: forceRetryGithub,
+    context: buildContext(620),
     core: buildCore(),
-    inputs: {
-      prNumber: 457,
-      action: 'run',
-      reason: 'ready',
-      runResult: 'failure',
-      gateConclusion: 'success',
-      tasksTotal: 3,
-      tasksUnchecked: 2,
-      keepaliveEnabled: true,
-      autofixEnabled: false,
-      iteration: 2,
-      maxIterations: 5,
-      failureThreshold: issueSpecifiedThreshold,
-      trace: 'trace-issue-specified',
+    forceRetry: true,
+  });
+  assert.equal(forceRetryResult.action, 'run');
+  assert.equal(forceRetryResult.reason, 'ready');
+
+  const issuedLeaseGithub = buildFailureThresholdEvaluateGithub({
+    failureCount: 3,
+    recoveryLease: {
+      status: 'issued',
+      key: 'agent-run-failed:max-iterations=5',
+      reason: 'agent-run-failed',
     },
   });
+  const leasedPause = await evaluateKeepaliveLoop({
+    github: issuedLeaseGithub,
+    context: buildContext(620),
+    core: buildCore(),
+  });
+  assert.equal(leasedPause.action, 'wait');
+  assert.equal(leasedPause.reason, 'failure-threshold');
+  const leasedRecovery = await evaluateKeepaliveLoop({
+    github: issuedLeaseGithub,
+    context: buildContext(620),
+    core: buildCore(),
+    forceRetry: true,
+  });
+  assert.equal(leasedRecovery.action, 'run');
+  assert.equal(leasedRecovery.reason, 'ready');
 
-  const updateAction = github.actions.find((action) => action.type === 'update');
-  assert.ok(updateAction);
-  assert.match(updateAction.body, /agent-run-failed-repeat/);
-  assert.match(updateAction.body, /AGENT FAILED/);
-  assert.match(updateAction.body, /Automation Recovery Required/);
+  const newHeadGithub = buildFailureThresholdEvaluateGithub({
+    failureCount: 3,
+    headSha: 'sha-failure-threshold-new',
+    failureMeta: { head_sha: 'sha-failure-threshold', agent: 'codex' },
+  });
+  const newHeadResult = await evaluateKeepaliveLoop({
+    github: newHeadGithub,
+    context: buildContext(620),
+    core: buildCore(),
+  });
+  assert.equal(newHeadResult.action, 'run');
+  assert.equal(newHeadResult.reason, 'ready');
 
-  const retryDispatch = github.actions.find((action) => action.type === 'workflow-dispatch');
-  assert.ok(retryDispatch, 'issue-specified threshold must receive recovery lease');
-  assert.deepEqual(retryDispatch.inputs, { pr_number: '457', force_retry: 'true' });
+  const agentChangeGithub = buildFailureThresholdEvaluateGithub({
+    failureCount: 3,
+    agentLabel: 'agent:claude',
+    failureMeta: { head_sha: 'sha-failure-threshold', agent: 'codex' },
+  });
+  const agentChangeResult = await evaluateKeepaliveLoop({
+    github: agentChangeGithub,
+    context: buildContext(620),
+    core: buildCore(),
+  });
+  assert.equal(agentChangeResult.action, 'run');
+  assert.equal(agentChangeResult.reason, 'ready');
 });
 
 test('updateKeepaliveLoopSummary applies automerge label on tasks-complete (#2270)', async () => {
