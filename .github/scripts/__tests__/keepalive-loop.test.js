@@ -4100,9 +4100,15 @@ test('preflight failures count toward threshold, operator release clears pause, 
   assert.equal(s3.last_reason, 'agent-run-failed-repeat');
   assert.equal(s3.recovery_lease.status, 'issued');
 
-  // When the issued recovery lease itself fails at preflight, the lease defers and threshold pause stays intact
-  const sDeferred = await runSummary({ forceRetry: true });
+  // When the issued recovery lease hits a transient preflight failure, defer lease and keep threshold pause
+  const sDeferred = await runSummary({
+    forceRetry: true,
+    agent_execution_started: false,
+    runResult: 'failure',
+    agent_summary: 'unexpected changes in .workflows-lib',
+  });
   assert.equal(sDeferred.recovery_lease.status, 'deferred');
+  assert.equal(sDeferred.failure.reason, 'agent-run-failed');
   assert.ok(sDeferred.failure.count >= 3, 'deferred issued recovery lease must not clear pause before agent starts');
 
   // An operator force_retry (no issued lease) that hits preflight failure clears the old threshold count
