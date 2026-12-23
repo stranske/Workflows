@@ -656,6 +656,58 @@ def test_fact_set_rejects_bad_period_return_facts(tmp_path: Path) -> None:
     assert mod.main(["--fact-set", str(missing_row_path)]) == 1
 
 
+def _build_annual_period_return_payload(
+    _make_return_fact, _valid_returns_payload, *, frequency: str
+) -> dict:
+    fact = _make_return_fact(variable_id="var:ret-2025", period_end="2025-12-31", row=1)
+    fact.update(
+        {
+            "entity_ref": "fund:tsp_c_fund",
+            "value": 0.1785,
+            "unit": "ratio_per_period",
+            "as_reported_value": 17.85,
+            "as_reported_unit": "percent_per_period",
+            "period_end": "2025-12-31",
+            "frequency": frequency,
+            "return_basis": "net",
+            "currency": "USD",
+        }
+    )
+    fact["provenance"]["document"]["locator"] = {"page": 1}
+    fact["evidence"]["excerpt"] = "17.85%"
+    fact["evidence"]["locator"] = {"page": 1}
+    payload = _valid_returns_payload()
+    payload["facts"] = [fact]
+    return payload
+
+
+def test_fact_set_accepts_annual_period_return(tmp_path: Path) -> None:
+    _, _, _make_return_fact, _valid_returns_payload, _write, _report_for = (
+        _period_return_fact_set_helpers(tmp_path)
+    )
+    payload = _build_annual_period_return_payload(
+        _make_return_fact, _valid_returns_payload, frequency="A"
+    )
+    path = _write("annual_period_return.json", payload)
+    report = _report_for(path)
+    assert report.conformant, [v.message for v in report.violations]
+
+
+def test_fact_set_refuses_weekly_period_return(tmp_path: Path) -> None:
+    _, _, _make_return_fact, _valid_returns_payload, _write, _report_for = (
+        _period_return_fact_set_helpers(tmp_path)
+    )
+    payload = _build_annual_period_return_payload(
+        _make_return_fact, _valid_returns_payload, frequency="W"
+    )
+    path = _write("weekly_period_return.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert any("frequency" in v.message for v in report.violations), [
+        v.message for v in report.violations
+    ]
+
+
 def test_fee_facts_still_require_as_of_and_page(tmp_path: Path, capsys) -> None:
     mod = _import_validator()
     dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
