@@ -45,6 +45,26 @@
         "{out}"
       ],
       "inputs": []
+    },
+    {
+      "id": "deliverable-render",
+      "repo": "stranske/Deliverable-Render",
+      "ref": "main",
+      "extras": [],
+      "module": "deliverable_render.cli.render_metrics",
+      "args": [
+        "--metrics",
+        "{step:trend}/facts.json",
+        "--returns",
+        "{step:inv-man-intake}/facts.json",
+        "--document-root",
+        "{step:inv-man-intake}",
+        "--out",
+        "{out}/return-statistics.html",
+        "--title",
+        "TSP C Fund: return statistics"
+      ],
+      "inputs": []
     }
   ],
   "expect": [
@@ -61,6 +81,21 @@
     {
       "step": "trend",
       "stdout_contains": "fund:tsp_c_fund periods=12 frequency=M annual_return=0.3102503394 volatility=0.1341427293"
+    },
+    {
+      "step": "deliverable-render",
+      "file": "return-statistics.html",
+      "contains": "Annual return: 31.03%"
+    },
+    {
+      "step": "deliverable-render",
+      "file": "return-statistics.html",
+      "contains": "Maximum drawdown: 5.70%"
+    },
+    {
+      "step": "deliverable-render",
+      "file": "return-statistics.html",
+      "contains": "source/frtib-ipr-2026-04.pdf#page=6"
     }
   ]
 }
