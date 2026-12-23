@@ -7542,6 +7542,100 @@ test('updateKeepaliveLoopSummary persists attempts_since_switch through failed r
   assert.equal(switchState.effectiveness_history[9].run_result, 'failure');
 });
 
+test('explicit provider change resets attempts_since_switch before agent:auto resumes', async () => {
+  const previousFetch = global.fetch;
+  const keys = ['HAS_CODEX_AUTH', 'HAS_CLAUDE_OAUTH', 'HAS_CURSOR_AUTH'];
+  const previousEnv = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  keys.forEach((key) => { process.env[key] = 'true'; });
+  global.fetch = async () => ({ status: 200, json: async () => ({
+    schema: 'orchestrator.route-weights/v2', generated_at: new Date().toISOString(),
+    task_types: { implement: { evidence_ok: true, ranking: [{ agent: 'cursor' }, { agent: 'codex' }, { agent: 'claude' }] } },
+  }) });
+
+  const trace = 'fixture-trace';
+  const runInputs = {
+    prNumber: 6080,
+    action: 'run',
+    runResult: 'failure',
+    gateConclusion: 'success',
+    tasksTotal: 1,
+    tasksUnchecked: 1,
+    keepaliveEnabled: true,
+    autofixEnabled: false,
+    maxIterations: 20,
+    failureThreshold: 3,
+    trace,
+  };
+  let stateBody = formatStateComment({
+    trace,
+    iteration: 0,
+    last_switch_iteration: 0,
+    current_agent: 'cursor',
+    tasks: { total: 1, unchecked: 1 },
+  });
+
+  for (let round = 0; round < 4; round += 1) {
+    const github = buildGithubStub({ comments: [{ id: 301 + round, body: stateBody }] });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(6080),
+      core: buildCore(),
+      inputs: {
+        ...runInputs,
+        agent_type: 'cursor',
+        agent_routing_mode: 'default',
+      },
+    });
+    const comment = github.actions.find((entry) => entry.body && parseStateComment(entry.body));
+    stateBody = comment.body;
+  }
+
+  const explicitCodexGithub = buildGithubStub({ comments: [{ id: 305, body: stateBody }] });
+  await updateKeepaliveLoopSummary({
+    github: explicitCodexGithub,
+    context: buildContext(6080),
+    core: buildCore(),
+    inputs: {
+      ...runInputs,
+      agent_type: 'codex',
+      agent_routing_mode: 'default',
+    },
+  });
+  const explicitCodexComment = explicitCodexGithub.actions.find((entry) => entry.body && parseStateComment(entry.body));
+  const afterExplicit = parseStateComment(explicitCodexComment.body).data;
+  assert.equal(afterExplicit.current_agent, 'codex');
+  assert.equal(afterExplicit.attempts_since_switch, 1,
+    'explicit provider change must not carry the prior agent attempt count');
+
+  try {
+    const pr = {
+      number: 6080,
+      head: { sha: 'sha-6080', ref: 'cursor/issue-6080' },
+      labels: [{ name: 'agent:auto' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    };
+    const resumeGithub = buildGithubStub({
+      pr,
+      comments: [{ id: 306, body: explicitCodexComment.body }],
+      workflowRuns: [{ head_sha: 'sha-6080', conclusion: 'success' }],
+    });
+    const resume = await evaluateKeepaliveLoop({
+      github: resumeGithub,
+      context: buildContext(6080),
+      core: buildCore(),
+    });
+    assert.equal(resume.agentType, 'codex');
+    assert.equal(resume.delegationShouldSwitch, false);
+    assert.match(resume.delegationReason, /cooldown/);
+  } finally {
+    global.fetch = previousFetch;
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test('updateKeepaliveLoopSummary replaces exploration policy versions and clears them on ranking rounds', async () => {
   const oldVersion = 'exploration-2026-10-06';
   const newVersion = 'exploration-2026-10-13';
