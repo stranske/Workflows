@@ -5974,6 +5974,53 @@ test('source-issue labelled run on the PR head stays explicit proof', async t =>
   }
 });
 
+test('source-issue evidence after a negative clause promotes when the PR already names a run', async t => {
+  const implementations = [
+    fetchVerifierEvidence,
+    require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js').fetchVerifierEvidence,
+  ];
+  const prHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const mergeSha = 'cccccccccccccccccccccccccccccccccccccccc';
+  const staleRunId = 99001;
+  const freshRunId = 99002;
+  const prRunId = 99005;
+  const staleUrl = `https://github.com/octo/workflows/actions/runs/${staleRunId}`;
+  const freshUrl = `https://github.com/octo/workflows/actions/runs/${freshRunId}`;
+  const prRunUrl = `https://github.com/octo/workflows/actions/runs/${prRunId}`;
+  const issueBody = `No evidence: ${staleUrl}; Evidence: ${freshUrl}`;
+  for (const fetchEvidence of implementations) {
+    await t.test(fetchEvidence.name || 'fetchVerifierEvidence', async () => {
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+          workflowRunsById: {
+            [staleRunId]: { id: staleRunId, head_sha: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' },
+            [freshRunId]: { id: freshRunId, head_sha: prHead },
+            [prRunId]: { id: prRunId, head_sha: prHead },
+          },
+          artifactsByRun: {
+            [prRunId]: [{ id: 90, name: 'validation', size_in_bytes: 10 }],
+            [freshRunId]: [{ id: 91, name: 'validation', size_in_bytes: 10 }],
+          },
+          artifactDownloads: { 90: Buffer.from('zip'), 91: Buffer.from('zip') },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber: 700,
+        pullRequestBody: `Evidence: ${prRunUrl}`,
+        referenceTexts: [issueBody],
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'RED then GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      assert.equal(evidence.diagnostics.counters.provenance_failures, 0);
+      assert.ok(evidence.diagnostics.references.explicit_run_ids.includes(prRunId));
+      assert.ok(evidence.diagnostics.references.explicit_run_ids.includes(freshRunId));
+    });
+  }
+});
+
 test('explicit PR body run on a foreign head still fails provenance', async t => {
   const implementations = [
     fetchVerifierEvidence,
