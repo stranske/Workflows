@@ -18,6 +18,9 @@ SHA_DOC = "deadbeef00000000000000000000000000000001"
 SHA_INV = "deadbeef00000000000000000000000000000002"
 SHA_MOSAIC = "deadbeef00000000000000000000000000000003"
 
+REFRESH_BRANCH = "maint-94/interop-refresh-pins"
+REFRESH_COMMIT_SUBJECT = "chore: refresh interop upstream pin copies from main"
+
 PINS_SHAPE_PINS = {
     "pins": [
         {"name": "doc-lineage", "repo": "stranske/Doc-Lineage", "commit": "a" * 40},
@@ -51,6 +54,35 @@ def _write_git_stub(bin_dir: Path) -> None:
     git.write_text(
         f"""#!/usr/bin/env bash
 set -euo pipefail
+if [[ "${{1:-}}" == "remote" && "${{2:-}}" == "set-url" ]]; then
+  exit 0
+fi
+if [[ "${{1:-}}" == "fetch" ]]; then
+  if [[ "${{MAINT94_FETCH_FAIL:-}}" == "1" ]]; then
+    exit 1
+  fi
+  if [[ -n "${{MAINT94_TEST_ORIGIN:-}}" ]]; then
+  if [[ "${{2:-}}" == "origin" ]]; then
+    remote="${{MAINT94_TEST_ORIGIN}}"
+    shift 2
+  else
+    remote="${{MAINT94_TEST_ORIGIN}}"
+    shift 1
+  fi
+    for realgit in /usr/bin/git /opt/homebrew/bin/git; do
+      if command -v "$realgit" >/dev/null; then
+        exec "$realgit" -c "safe.directory=*" fetch "$remote" "$@"
+      fi
+    done
+    exit 127
+  fi
+  exit 0
+fi
+if [[ "${{1:-}}" == "push" ]]; then
+  if [[ -z "${{MAINT94_TEST_ORIGIN:-}}" ]]; then
+    exit 0
+  fi
+fi
 if [[ "${{1:-}}" == "ls-remote" ]]; then
   url="${{2:-}}"
   case "$url" in
@@ -90,26 +122,60 @@ raise SystemExit({exit_code})
 
 def _write_fake_gh(bin_dir: Path) -> Path:
     log = bin_dir / "gh-calls.txt"
-
-    def record_call() -> None:
-        log.write_text(
-            log.read_text(encoding="utf-8") + " ".join(os.sys.argv) + "\n", encoding="utf-8"
-        )
+    state = bin_dir / "gh-state.txt"
 
     gh = bin_dir / "gh"
     gh.write_text(
         f"""#!/usr/bin/env bash
 set -euo pipefail
 log="{log}"
+state="{state}"
+for arg in "$@"; do
+  if [[ "$arg" == "--ready" ]]; then
+    echo "unknown flag: --ready" >&2
+    exit 1
+  fi
+done
 printf '%s\\n' "$@" >>"$log"
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "create" ]]; then
+  echo created >"$state"
   exit 0
 fi
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "edit" ]]; then
   exit 0
 fi
+if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "ready" ]]; then
+  exit 0
+fi
+if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "view" ]]; then
+  if [[ "${{MAINT94_GH_VIEW_FAIL:-}}" == "1" ]]; then
+    echo "gh pr view failed" >&2
+    exit 1
+  fi
+  jq_expr=""
+  for arg in "$@"; do
+    if [[ "$arg" == --jq* ]]; then
+      jq_expr="${{arg#--jq}}"
+      jq_expr="${{jq_expr#=}}"
+    fi
+  done
+  if [[ "$jq_expr" == .isDraft || "$*" == *isDraft* ]]; then
+    if [[ "${{MAINT94_STUB_IS_DRAFT:-false}}" == true ]]; then
+      echo true
+    else
+      echo false
+    fi
+  fi
+  exit 0
+fi
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "list" ]]; then
-  echo "[]"
+  if [[ -n "${{MAINT94_STUB_OPEN_PR:-}}" ]]; then
+    echo "${{MAINT94_STUB_OPEN_PR}}"
+    exit 0
+  fi
+  if [[ -f "$state" ]]; then
+    echo "1"
+  fi
   exit 0
 fi
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "merge" ]]; then
@@ -170,7 +236,7 @@ def _run_step(
         script = _step_run("find pins")
     elif step_name == "refresh":
         script = _step_run("refresh")
-    elif step_name == "result":
+    elif step_name in {"result", "publish"}:
         script = _step_run("result")
     else:
         raise AssertionError(step_name)
@@ -302,11 +368,13 @@ def test_workflow_merge_binds_publication_not_commit_author() -> None:
 def test_workflow_recovers_draft_refresh_prs_before_handoff() -> None:
     result_run = _step_run("result")
     assert 'target_pr="$existing"' in result_run
-    assert 'gh pr edit "$existing" --body-file "$body_file" --ready' in result_run
+    assert 'gh pr edit "$existing" --body-file "$body_file"' in result_run
+    assert "--ready" not in result_run
     assert (
-        'gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file" --ready'
-        in result_run
+        'existing_is_draft="$(gh pr view "$existing" --json isDraft --jq .isDraft)"' in result_run
     )
+    assert '[ "$existing_is_draft" = "true" ]' in result_run
+    assert 'gh pr ready "$existing"' in result_run
     merge_run = _step_run("merge a green refresh")
     assert 'gh pr view "$PR_NUMBER" --json isDraft' in merge_run
     assert 'gh pr ready "$PR_NUMBER"' in merge_run
@@ -332,3 +400,273 @@ def test_workflow_is_pinned_and_limited_to_readers() -> None:
         if row.get("source") == ".github/workflows/maint-94-interop-refresh-pins.yml"
     )
     assert set(entry["include_repos"]) == {"stranske/Deliverable-Render", "stranske/Manager-Mosaic"}
+
+
+def _git(*args: str, cwd: Path) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+
+def _init_bare_origin(tmp_path: Path) -> Path:
+    origin = tmp_path / "origin.git"
+    _git("init", "--bare", "-b", "main", str(origin), cwd=tmp_path)
+    return origin
+
+
+def _write_upstream_pins(worktree: Path, *, marker: str) -> None:
+    fixtures = worktree / "tests/fixtures/upstream"
+    fixtures.mkdir(parents=True, exist_ok=True)
+    pins = dict(PINS_SHAPE_PINS)
+    pins["pins"][0] = {**pins["pins"][0], "commit": marker}
+    (fixtures / "PINS.json").write_text(json.dumps(pins, indent=2) + "\n", encoding="utf-8")
+    scripts = worktree / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    _write_refresh_stub(scripts, exit_code=0)
+
+
+def _setup_recovery_remote(
+    tmp_path: Path,
+    *,
+    main_marker: str,
+    branch_marker: str,
+) -> tuple[Path, str]:
+    origin = _init_bare_origin(tmp_path)
+    origin_url = origin.resolve().as_uri()
+    work = tmp_path / "remote-seed"
+    work.mkdir()
+    _git("init", "-b", "main", cwd=work)
+    _git("config", "user.email", "test@example.com", cwd=work)
+    _git("config", "user.name", "test", cwd=work)
+    _write_upstream_pins(work, marker=main_marker)
+    _git("add", ".", cwd=work)
+    _git("commit", "-m", "seed main", cwd=work)
+    if main_marker != branch_marker:
+        _git("checkout", "-b", REFRESH_BRANCH, cwd=work)
+        _write_upstream_pins(work, marker=branch_marker)
+        _git("add", "tests/fixtures/upstream", cwd=work)
+        _git("commit", "-m", REFRESH_COMMIT_SUBJECT, cwd=work)
+        _git("push", origin_url, REFRESH_BRANCH, cwd=work)
+        _git("checkout", "main", cwd=work)
+    else:
+        _git("checkout", "-b", REFRESH_BRANCH, cwd=work)
+        _git("commit", "--allow-empty", "-m", REFRESH_COMMIT_SUBJECT, cwd=work)
+        _git("push", origin_url, REFRESH_BRANCH, cwd=work)
+        _git("checkout", "main", cwd=work)
+        _git("commit", "--allow-empty", "-m", "squash-merge refresh fixtures", cwd=work)
+    _git("remote", "add", "origin", origin_url, cwd=work)
+    _git("push", "-u", "origin", "main", cwd=work)
+    return origin, origin_url
+
+
+def _run_publication_recovery(
+    tmp_path: Path,
+    origin: Path,
+    origin_url: str,
+    *,
+    fetch_fail: bool = False,
+    seed_stale_refresh_ref: bool = False,
+    changed_marker: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    work = tmp_path / "reader"
+    work.mkdir()
+    _git("init", "-b", "main", cwd=work)
+    _git("config", "user.email", "test@example.com", cwd=work)
+    _git("config", "user.name", "test", cwd=work)
+    _git("remote", "add", "origin", origin_url, cwd=work)
+    _git("fetch", "origin", "main", cwd=work)
+    _git("checkout", "main", cwd=work)
+    _git("reset", "--hard", "origin/main", cwd=work)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    _write_git_stub(bin_dir)
+    _write_fake_gh(bin_dir)
+    _write_refresh_stub(work / "scripts", exit_code=0)
+    summary = tmp_path / "summary.md"
+    outputs = tmp_path / "outputs.txt"
+    summary.write_text("", encoding="utf-8")
+    outputs.write_text("", encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "GITHUB_OUTPUT": str(outputs),
+        "GITHUB_REPOSITORY": "stranske/Example-Reader",
+        "GH_TOKEN": "fake-app-token",
+        "REFRESH_BRANCH": REFRESH_BRANCH,
+        "MAINT94_TEST_ORIGIN": origin_url,
+    }
+    if fetch_fail:
+        env["MAINT94_FETCH_FAIL"] = "1"
+    if seed_stale_refresh_ref:
+        _git(
+            "fetch",
+            origin_url,
+            f"refs/heads/{REFRESH_BRANCH}:refs/remotes/origin/{REFRESH_BRANCH}",
+            cwd=work,
+        )
+
+    find_script = _step_run("find pins")
+    subprocess.run(["bash", "-c", find_script], cwd=work, env=env, check=True, capture_output=True)
+    refresh_script = _step_run("refresh")
+    refresh = subprocess.run(
+        ["bash", "-c", refresh_script], cwd=work, env=env, capture_output=True, text=True
+    )
+    assert refresh.returncode == 0, refresh.stderr
+    if changed_marker is not None:
+        _write_upstream_pins(work, marker=changed_marker)
+    result_script = _step_run("result")
+    return subprocess.run(
+        ["bash", "-c", result_script],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def _run_changed_publish_step(
+    tmp_path: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    _seed_publish_fixture_repo(tmp_path)
+    find = _run_step(tmp_path, "find pins", pins=PINS_SHAPE_PINS)
+    assert find.returncode == 0, find.stderr
+    (tmp_path / "tests/fixtures/upstream/publish-delta.txt").write_text(
+        "changed\n", encoding="utf-8"
+    )
+    (tmp_path / "interop-refresh-output.txt").write_text("refresh log\n", encoding="utf-8")
+    env = {
+        "GH_TOKEN": "fake-app-token",
+        "REFRESH_BRANCH": REFRESH_BRANCH,
+    }
+    if extra_env:
+        env.update(extra_env)
+    return _run_step(tmp_path, "publish", env=env, setup=False)
+
+
+def _gh_pr_invocations(tmp_path: Path) -> list[list[str]]:
+    log = tmp_path / "bin" / "gh-calls.txt"
+    if not log.is_file():
+        return []
+    lines = [line for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    invocations: list[list[str]] = []
+    index = 0
+    while index < len(lines):
+        if lines[index] != "pr":
+            index += 1
+            continue
+        end = index + 1
+        while end < len(lines) and lines[end] != "pr":
+            end += 1
+        invocations.append(lines[index:end])
+        index = end
+    return invocations
+
+
+def _seed_publish_fixture_repo(tmp_path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "seed", "--allow-empty"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_publish_step_uses_only_flags_gh_accepts(tmp_path: Path) -> None:
+    publish = _run_changed_publish_step(tmp_path)
+    assert publish.returncode == 0, publish.stderr
+
+    gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
+    assert gh_log.replace("\n", " ").count("pr create") == 1
+    assert "--ready" not in gh_log
+
+
+def test_changed_publish_marks_existing_draft_ready(tmp_path: Path) -> None:
+    publish = _run_changed_publish_step(
+        tmp_path,
+        extra_env={"MAINT94_STUB_OPEN_PR": "42", "MAINT94_STUB_IS_DRAFT": "true"},
+    )
+    assert publish.returncode == 0, publish.stderr
+    calls = _gh_pr_invocations(tmp_path)
+    edit_row = next(row for row in calls if row[1] == "edit")
+    assert edit_row[2] == "42" and edit_row[3] == "--body-file"
+    view_row = next(row for row in calls if row[1] == "view")
+    assert view_row[2] == "42"
+    assert "isDraft" in view_row
+    assert sum(1 for row in calls if row[:3] == ["pr", "ready", "42"]) == 1
+    assert not any(row[1] == "create" for row in calls)
+
+
+def test_changed_publish_preserves_existing_non_draft(tmp_path: Path) -> None:
+    publish = _run_changed_publish_step(
+        tmp_path,
+        extra_env={"MAINT94_STUB_OPEN_PR": "99", "MAINT94_STUB_IS_DRAFT": "false"},
+    )
+    assert publish.returncode == 0, publish.stderr
+    calls = _gh_pr_invocations(tmp_path)
+    assert not any(row[1] == "ready" for row in calls)
+    assert not any(row[1] == "create" for row in calls)
+
+
+def test_changed_publish_fails_when_draft_status_query_fails(tmp_path: Path) -> None:
+    publish = _run_changed_publish_step(
+        tmp_path,
+        extra_env={
+            "MAINT94_STUB_OPEN_PR": "42",
+            "MAINT94_STUB_IS_DRAFT": "true",
+            "MAINT94_GH_VIEW_FAIL": "1",
+        },
+    )
+    assert publish.returncode != 0
+
+
+def test_unchanged_result_ignores_retained_refresh_branch_already_on_main(tmp_path: Path) -> None:
+    merged_marker = "c" * 40
+    origin, origin_url = _setup_recovery_remote(
+        tmp_path, main_marker=merged_marker, branch_marker=merged_marker
+    )
+    result = _run_publication_recovery(tmp_path, origin, origin_url)
+    assert result.returncode == 0, result.stderr
+    assert not any(row[1] == "create" for row in _gh_pr_invocations(tmp_path))
+
+
+def test_unchanged_result_does_not_republish_older_fixtures(tmp_path: Path) -> None:
+    origin, origin_url = _setup_recovery_remote(
+        tmp_path, main_marker="a" * 40, branch_marker="b" * 40
+    )
+    result = _run_publication_recovery(tmp_path, origin, origin_url)
+    assert result.returncode == 0, result.stderr
+    assert not any(row[1] == "create" for row in _gh_pr_invocations(tmp_path))
+
+
+def test_changed_result_recovers_pushed_refresh_branch_without_pr(tmp_path: Path) -> None:
+    desired_marker = "e" * 40
+    origin, origin_url = _setup_recovery_remote(
+        tmp_path, main_marker="a" * 40, branch_marker=desired_marker
+    )
+    result = _run_publication_recovery(tmp_path, origin, origin_url, changed_marker=desired_marker)
+    assert result.returncode == 0, result.stderr
+    assert sum(row[1] == "create" for row in _gh_pr_invocations(tmp_path)) == 1
+    reader = tmp_path / "reader"
+    published_head = subprocess.check_output(
+        ["git", "rev-parse", f"refs/heads/{REFRESH_BRANCH}"], cwd=origin, text=True
+    )
+    reader_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=reader, text=True)
+    assert published_head == reader_head
+    published = subprocess.check_output(
+        [
+            "git",
+            "--git-dir",
+            str(origin),
+            "show",
+            f"{REFRESH_BRANCH}:tests/fixtures/upstream/PINS.json",
+        ],
+        text=True,
+    )
+    assert json.loads(published)["pins"][0]["commit"] == desired_marker
