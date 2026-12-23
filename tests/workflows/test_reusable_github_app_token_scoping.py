@@ -396,6 +396,94 @@ def test_legacy_check_template_drift_entrypoint_exits_zero() -> None:
     assert result.returncode == 0, result.stderr or result.stdout
 
 
+BOT_COMMENT_HANDLER_PATH = WORKFLOWS / "reusable-bot-comment-handler.yml"
+
+
+def _mint_steps_for_job(workflow_path: Path, job_id: str) -> list[tuple[str, str, dict]]:
+    return [
+        (job_id, step_id, step)
+        for job, step_id, step in _iter_mint_steps(workflow_path)
+        if job == job_id
+    ]
+
+
+def _pull_request_mint_scope(step: dict) -> str:
+    return str(step.get("with", {}).get("permission-pull-requests", ""))
+
+
+def _dispatch_write_mint_pairs(workflow_path: Path) -> list[tuple[str, str]]:
+    return [
+        (job_id, step_id)
+        for job_id, step_id, step in _iter_mint_steps(workflow_path)
+        if _pull_request_mint_scope(step) == "write"
+    ]
+
+
+def test_bot_comment_dispatch_can_write_pull_request_comments() -> None:
+    """Issue #6026: Dispatch posts PR comments; only its mint steps request pull_requests write."""
+    path = BOT_COMMENT_HANDLER_PATH
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    grants = json.loads(INSTALLATION_GRANTS_PATH.read_text(encoding="utf-8"))
+    installation_grant = grants["GH_APP"]["permissions"]["pull_requests"]
+
+    dispatch_mints = _mint_steps_for_job(path, "dispatch")
+    collect_mints = _mint_steps_for_job(path, "collect")
+    assert len(dispatch_mints) == 2, "dispatch job must mint client and legacy App tokens"
+    assert len(collect_mints) == 2, "collect job must mint client and legacy App tokens"
+
+    for job_id, step_id, step in dispatch_mints:
+        assert (
+            _pull_request_mint_scope(step) == "write"
+        ), f"{path.name} job {job_id} step {step_id}: dispatch must request pull_requests write"
+        family = _mint_app_family(step)
+        granted = grants[family]["permissions"]["pull_requests"]
+        assert _permission_rank("write") <= _permission_rank(
+            granted
+        ), f"dispatch step {step_id} requests write but {family} installation only grants {granted}"
+
+    for job_id, step_id, step in collect_mints:
+        assert (
+            _pull_request_mint_scope(step) == "read"
+        ), f"{path.name} job {job_id} step {step_id}: non-dispatch mint must stay pull_requests read"
+
+    assert _dispatch_write_mint_pairs(path) == [
+        ("dispatch", "token-client"),
+        ("dispatch", "token-legacy"),
+    ], f"expected only dispatch mint steps to request write, found {_dispatch_write_mint_pairs(path)}"
+
+    dispatch_job = workflow["jobs"]["dispatch"]
+    dispatch_blob = _job_blob(path, "dispatch")
+    dispatch_step = next(step for step in dispatch_job["steps"] if step.get("id") == "dispatch")
+    dispatch_script = dispatch_step["with"]["script"]
+    assert "Refused posting PR comment: token source=" in dispatch_script
+    assert "missing scope pull_requests:write" in dispatch_script
+    assert "config/workflows_app_installation_permissions.json" in dispatch_blob
+    assert "minted_pull_requests_scope=write" in dispatch_blob
+    assert installation_grant == "write"
+    assert "installation grants pull_requests=" in dispatch_script
+    assert "secrets." not in dispatch_script
+    assert "${TOKEN_OUTPUT}" not in dispatch_script
+    assert "${SERVICE_PAT}" not in dispatch_script
+
+    with tempfile.TemporaryDirectory() as tmp:
+        broken = Path(tmp) / path.name
+        text = path.read_text(encoding="utf-8")
+        dispatch_start = text.index("  dispatch:")
+        dispatch_end = text.index("\n  summary:", dispatch_start)
+        dispatch_slice = text[dispatch_start:dispatch_end].replace(
+            "permission-pull-requests: write",
+            "permission-pull-requests: read",
+        )
+        broken.write_text(
+            text[:dispatch_start] + dispatch_slice + text[dispatch_end:],
+            encoding="utf-8",
+        )
+        assert _dispatch_write_mint_pairs(broken) != [
+            ("dispatch", "token-client"),
+            ("dispatch", "token-legacy"),
+        ]
+
+
 def test_consumer_pr_context_template_matches_source_mint_scopes() -> None:
     source = WORKFLOWS / "reusable-pr-context.yml"
     template = ROOT / "templates/consumer-repo/.github/workflows/reusable-pr-context.yml"
