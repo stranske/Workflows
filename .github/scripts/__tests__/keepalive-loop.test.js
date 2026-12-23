@@ -3374,6 +3374,98 @@ test('updateKeepaliveLoopSummary routes repeated actual failures to automation r
   assert.equal(humanLabel, undefined);
 });
 
+// Named test: evaluation waits at the failure threshold and resumes on each release
+// Tests for counts 2, 3, 33 and verifies recovery lease mechanism
+for (const failureThreshold of [2, 3, 33]) {
+  test(`updateKeepaliveLoopSummary waits at failure threshold ${failureThreshold} and dispatches recovery lease`, async () => {
+    const count = failureThreshold - 1; // One shy of threshold
+    const existingState = formatStateComment({
+      trace: `trace-threshold-${failureThreshold}`,
+      iteration: 2,
+      failure_threshold: failureThreshold,
+      failure: { reason: 'agent-run-failed', count },
+    });
+    const github = buildGithubStub({
+      comments: [{ id: 45, body: existingState, html_url: 'https://example.com/45' }],
+    });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(457),
+      core: buildCore(),
+      inputs: {
+        prNumber: 457,
+        action: 'run',
+        reason: 'ready',
+        runResult: 'failure',
+        gateConclusion: 'success',
+        tasksTotal: 3,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 2,
+        maxIterations: 5,
+        failureThreshold: failureThreshold,
+        trace: `trace-threshold-${failureThreshold}`,
+      },
+    });
+
+    const updateAction = github.actions.find((action) => action.type === 'update');
+    assert.ok(updateAction);
+    assert.match(updateAction.body, /agent-run-failed-repeat/);
+    assert.match(updateAction.body, /AGENT FAILED/);
+    assert.match(updateAction.body, /Automation Recovery Required/);
+
+    const retryDispatch = github.actions.find((action) => action.type === 'workflow-dispatch');
+    assert.ok(retryDispatch, `a newly stopped strategy with threshold ${failureThreshold} must receive one immediate recovery lease`);
+    assert.deepEqual(retryDispatch.inputs, { pr_number: '457', force_retry: 'true' });
+  });
+}
+
+// Test for issue-specified failure threshold (e.g., from issue body or config)
+test('updateKeepaliveLoopSummary waits at failure threshold specified in issue config and dispatches recovery lease', async () => {
+  const issueSpecifiedThreshold = 5; // Issue-specified release threshold
+  const count = issueSpecifiedThreshold - 1;
+  const existingState = formatStateComment({
+    trace: 'trace-issue-specified',
+    iteration: 2,
+    failure_threshold: issueSpecifiedThreshold,
+    failure: { reason: 'agent-run-failed', count },
+  });
+  const github = buildGithubStub({
+    comments: [{ id: 45, body: existingState, html_url: 'https://example.com/45' }],
+  });
+  await updateKeepaliveLoopSummary({
+    github,
+    context: buildContext(457),
+    core: buildCore(),
+    inputs: {
+      prNumber: 457,
+      action: 'run',
+      reason: 'ready',
+      runResult: 'failure',
+      gateConclusion: 'success',
+      tasksTotal: 3,
+      tasksUnchecked: 2,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      iteration: 2,
+      maxIterations: 5,
+      failureThreshold: issueSpecifiedThreshold,
+      trace: 'trace-issue-specified',
+    },
+  });
+
+  const updateAction = github.actions.find((action) => action.type === 'update');
+  assert.ok(updateAction);
+  assert.match(updateAction.body, /agent-run-failed-repeat/);
+  assert.match(updateAction.body, /AGENT FAILED/);
+  assert.match(updateAction.body, /Automation Recovery Required/);
+
+  const retryDispatch = github.actions.find((action) => action.type === 'workflow-dispatch');
+  assert.ok(retryDispatch, 'issue-specified threshold must receive recovery lease');
+  assert.deepEqual(retryDispatch.inputs, { pr_number: '457', force_retry: 'true' });
+});
+
 test('updateKeepaliveLoopSummary applies automerge label on tasks-complete (#2270)', async () => {
   // After native auto-merge was removed from the belt worker, the loop's
   // tasks-complete terminal is the reliable producer of the `automerge` label
