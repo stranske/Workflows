@@ -31,6 +31,101 @@ const ROUTE_WEIGHTS_FETCH_TIMEOUT_MS = 5000;
 
 // A per-PR startup failure drains on newer provider success or time expiry.
 const AGENT_INSTALL_FAILURE_BACKOFF_HOURS = 6;
+const COOLDOWN_ROUNDS = 5;
+const COOLDOWN_CONSECUTIVE_FAIL_LIMIT = 3;
+
+function hasFiniteNumber(value) {
+  if (value === null || value === undefined || value === '') {
+    return false;
+  }
+  return Number.isFinite(Number(value));
+}
+
+function isFailedRound(round) {
+  if (!round || typeof round !== 'object') {
+    return false;
+  }
+  if ((round.commits || 0) > 0 || (round.tasks || 0) > 0) {
+    return false;
+  }
+  const runResult = String(round.run_result || '').trim().toLowerCase();
+  if (runResult) {
+    return runResult !== 'success' || round.gate === 'fail';
+  }
+  return round.gate === 'fail';
+}
+
+function countTrailingAttemptsForAgent(history = [], currentAgent = '', lastSwitchIteration = 0) {
+  if (!Array.isArray(history) || history.length === 0) {
+    return 0;
+  }
+  const normalizedCurrentAgent = String(currentAgent || '').trim().toLowerCase();
+  const switchIter = Number(lastSwitchIteration) || 0;
+  let count = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const round = history[i];
+    if (!round || typeof round !== 'object') {
+      break;
+    }
+    const roundAgent = String(round.agent || '').trim().toLowerCase();
+    if (roundAgent && normalizedCurrentAgent && roundAgent !== normalizedCurrentAgent) {
+      break;
+    }
+    if (!roundAgent && switchIter > 0 && hasFiniteNumber(round.iteration) && Number(round.iteration) < switchIter) {
+      break;
+    }
+    count++;
+  }
+  return count;
+}
+
+function countRoundsSinceSwitch(state = {}, currentAgent = state.current_agent) {
+  const currentIteration = Math.max(0, Number(state.iteration) || 0);
+  const lastSwitchIteration = Math.max(0, Number(state.last_switch_iteration) || 0);
+  const iterationRounds = Math.max(0, currentIteration - lastSwitchIteration);
+
+  if (hasFiniteNumber(state.attempts_since_switch)) {
+    return Math.max(0, Number(state.attempts_since_switch), iterationRounds);
+  }
+
+  const recordedAttempts = countTrailingAttemptsForAgent(
+    state.effectiveness_history,
+    currentAgent,
+    lastSwitchIteration,
+  );
+  return Math.max(iterationRounds, recordedAttempts);
+}
+
+function countConsecutiveFailedRounds(history = [], currentAgent = '', state = {}) {
+  if (!Array.isArray(history) || history.length === 0) {
+    return 0;
+  }
+  const normalizedCurrentAgent = String(currentAgent || '').trim().toLowerCase();
+  const switchIter = Number(state.last_switch_iteration) || 0;
+  const maxAttempts = hasFiniteNumber(state.attempts_since_switch)
+    ? Math.max(0, Number(state.attempts_since_switch))
+    : Infinity;
+
+  let consecutiveFailed = 0;
+  for (let i = history.length - 1; i >= 0 && consecutiveFailed < maxAttempts; i--) {
+    const round = history[i];
+    if (!round || typeof round !== 'object') {
+      break;
+    }
+    const roundAgent = String(round.agent || '').trim().toLowerCase();
+    if (roundAgent && normalizedCurrentAgent && roundAgent !== normalizedCurrentAgent) {
+      break;
+    }
+    if (!roundAgent && switchIter > 0 && hasFiniteNumber(round.iteration) && Number(round.iteration) < switchIter) {
+      break;
+    }
+    if (!isFailedRound(round)) {
+      break;
+    }
+    consecutiveFailed++;
+  }
+  return consecutiveFailed;
+}
 
 function isAgentInstallFailure(record) {
   if (!record || !['error', 'completed'].includes(record.status) ||
@@ -702,11 +797,16 @@ function decideNextAgent({
   // Current agent exists - check if we should continue or switch
   const effectiveness = calculateEffectiveness({ history, lookbackRounds: 3, core });
   const stall = detectStall({ history, threshold: 2, core });
-  const roundsSinceSwitch = currentIteration - lastSwitchIteration;
-  const inCooldown = roundsSinceSwitch < 5;
+  const roundsSinceSwitch = countRoundsSinceSwitch(state, currentAgent);
+  const consecutiveFailedRounds = countConsecutiveFailedRounds(history, currentAgent, state);
+  const inCooldown =
+    roundsSinceSwitch < COOLDOWN_ROUNDS &&
+    consecutiveFailedRounds < COOLDOWN_CONSECUTIVE_FAIL_LIMIT;
 
   core?.debug?.(`Effectiveness: ${JSON.stringify(effectiveness)}`);
-  core?.debug?.(`Stall: ${stall}, Cooldown: ${inCooldown}, Rounds since switch: ${roundsSinceSwitch}`);
+  core?.debug?.(
+    `Stall: ${stall}, Cooldown: ${inCooldown}, Rounds since switch: ${roundsSinceSwitch}, Consecutive failed rounds: ${consecutiveFailedRounds}`
+  );
 
   // Rule: Continue if effective
   if (!rateLimited && effectiveness.effective) {
@@ -723,7 +823,7 @@ function decideNextAgent({
   if (!rateLimited && inCooldown) {
     return {
       agent: currentAgent,
-      reason: `cooldown (${5 - roundsSinceSwitch} rounds remaining)`,
+      reason: `cooldown (${COOLDOWN_ROUNDS - roundsSinceSwitch} rounds remaining; ${roundsSinceSwitch} rounds waited, ${consecutiveFailedRounds} failed rounds in a row)`,
       shouldSwitch: false,
       alternatives: availableAgents.filter((a) => a !== currentAgent),
       delegationSource: 'static',
@@ -1027,7 +1127,13 @@ function formatDelegationSummary({ decision, effectiveness, state = {} }) {
   const switchHistory = state.delegation_log || [];
   const lastSwitch = switchHistory[switchHistory.length - 1];
   const switchCount = state.switch_count || 0;
-  const roundsSinceSwitch = (state.iteration || 0) - (state.last_switch_iteration || 0);
+  const currentAgent = state.current_agent || decision?.agent || '';
+  const roundsSinceSwitch = countRoundsSinceSwitch(state, currentAgent);
+  const consecutiveFailedRounds = countConsecutiveFailedRounds(
+    state.effectiveness_history || [],
+    currentAgent,
+    state,
+  );
 
   const lines = [];
   lines.push('## Agent Selection (auto mode)');
@@ -1064,8 +1170,13 @@ function formatDelegationSummary({ decision, effectiveness, state = {} }) {
       const switchTo = lastSwitch.chosen_agent || 'unknown';
       lines.push(`- Last switch: Round ${lastSwitch.iteration} (${switchFrom} → ${switchTo}, reason: ${switchReason})`);
     }
-    if (roundsSinceSwitch < 5) {
-      lines.push(`- Cooldown remaining: ${5 - roundsSinceSwitch} rounds`);
+    if (
+      roundsSinceSwitch < COOLDOWN_ROUNDS &&
+      consecutiveFailedRounds < COOLDOWN_CONSECUTIVE_FAIL_LIMIT
+    ) {
+      lines.push(
+        `- Cooldown remaining: ${COOLDOWN_ROUNDS - roundsSinceSwitch} rounds (${roundsSinceSwitch} rounds waited, ${consecutiveFailedRounds} failed rounds in a row)`
+      );
     }
   }
 
@@ -1316,6 +1427,8 @@ module.exports = {
   getRouteWeightReserveAgents,
   getAgentPoolState,
   decideNextAgent,
+  countRoundsSinceSwitch,
+  countConsecutiveFailedRounds,
   checkPrerequisites,
   calculateEffectiveness,
   detectStall,
