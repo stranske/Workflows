@@ -79,7 +79,9 @@ if [[ "${{1:-}}" == "fetch" ]]; then
   exit 0
 fi
 if [[ "${{1:-}}" == "push" ]]; then
-  exit 0
+  if [[ -z "${{MAINT94_TEST_ORIGIN:-}}" ]]; then
+    exit 0
+  fi
 fi
 if [[ "${{1:-}}" == "ls-remote" ]]; then
   url="${{2:-}}"
@@ -651,6 +653,12 @@ def test_changed_result_recovers_pushed_refresh_branch_without_pr(tmp_path: Path
     result = _run_publication_recovery(tmp_path, origin, origin_url, changed_marker=desired_marker)
     assert result.returncode == 0, result.stderr
     assert sum(row[1] == "create" for row in _gh_pr_invocations(tmp_path)) == 1
+    reader = tmp_path / "reader"
+    published_head = subprocess.check_output(
+        ["git", "rev-parse", f"refs/heads/{REFRESH_BRANCH}"], cwd=origin, text=True
+    )
+    reader_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=reader, text=True)
+    assert published_head == reader_head
     published = subprocess.check_output(
         [
             "git",
