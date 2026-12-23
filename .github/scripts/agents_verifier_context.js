@@ -1541,7 +1541,7 @@ async function fetchVerifierEvidence({
     ])
   );
   const explicitReferenceTexts = explicitEvidenceRunIds.size
-    ? [...typedEvidenceTexts, ...labelledEvidenceLines, ...issueFallbackReferenceTexts]
+    ? [...typedEvidenceTexts, ...labelledEvidenceLines]
     : [...typedEvidenceTexts, ...fallbackReferenceTexts];
   const runRepositories = referencedRunRepositories(explicitReferenceTexts, owner, repo);
   const materialSelectors = require('./verifier_gzip_assets').validatedSelectors(process.env.VERIFICATION_MATERIAL);
