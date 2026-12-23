@@ -263,10 +263,17 @@ def test_rate_limit_403_keeps_its_own_path(
         case = outcomes[key]
         assert case["threw"] is None, key
         assert any("Rate limit" in warning for warning in case["warnings"]), key
-        assert case["summaryWrites"] == 0, key
-        joined = " ".join(case["warnings"])
+        joined_warnings = " ".join(case["warnings"])
         if consumer_template:
-            assert "headsha" in joined, key
+            assert "headsha" in joined_warnings, key
+            assert case["summaryWrites"] == 1, key
+            summary = " ".join(case["summaryRaw"])
+            assert "headsha" in summary, key
+            assert "rate limit" in summary.lower(), key
+            assert "read-only" not in summary.lower(), key
+            assert "fork pull request" not in summary.lower(), key
+        else:
+            assert case["summaryWrites"] == 0, key
 
 
 def test_positive_quota_permission_403_uses_fork_fallback(

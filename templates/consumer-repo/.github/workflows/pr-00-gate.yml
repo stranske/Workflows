@@ -1554,6 +1554,14 @@ jobs:
                   'Rate limit prevented Gate from updating the commit status for ' +
                     `${sha}; leaving existing status untouched.`,
                 );
+                await core.summary
+                  .addHeading('Gate commit status (rate limited)', 3)
+                  .addRaw(
+                    'The `Gate / gate` commit status could not be written for ' +
+                      `\`${sha}\` because of rate limiting. Leaving the existing ` +
+                      'status untouched.',
+                  )
+                  .write();
               } else if (readOnlyForkToken) {
                 core.warning(
                   `Fork pull request from ${headRepo}: the workflow token is ` +
