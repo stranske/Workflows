@@ -1471,7 +1471,7 @@ async function fetchVerifierEvidence({
     'evidence clause character limit prevented complete scope classification');
   // A filtered negative diagnostic must not return through incidental fallback
   // when no positively selected URL exists. Typed references remain explicit.
-  const fallbackReferenceTexts = proseReferenceTexts.map(text => {
+  const filterFallbackReferenceText = (text) => {
     const lines = String(text || '').split('\n');
     const filterFallbackLine = line => {
       const selected = [];
@@ -1513,7 +1513,13 @@ async function fetchVerifierEvidence({
     // Header-bound references still form the explicit union below. This path
     // retains incidental references except those locally governed by negation.
     return filtered.join('\n');
-  });
+  };
+  const fallbackReferenceTexts = proseReferenceTexts.map(filterFallbackReferenceText);
+  const issueFallbackReferenceTexts = referenceTexts.map(filterFallbackReferenceText);
+  const sourceIssueReferencedRunIds = new Set(extractReferencedRunIds(issueFallbackReferenceTexts));
+  const sourceIssueLabelledRunIds = new Set(extractReferencedRunIds(
+    referenceTexts.flatMap(positiveEvidenceLines)
+  ));
   const allReferencedRunIds = extractReferencedRunIds([...typedEvidenceTexts, ...fallbackReferenceTexts]);
   // A status-table "View run" or bare incidental body/comment URL is not an
   // explicit evidence selection. Typed evidence inputs and locally labelled
@@ -1524,7 +1530,9 @@ async function fetchVerifierEvidence({
   // an evidence label. Keep them for incidental discovery and comment capture.
   const labelledCommentBodies = comments.records.map(comment => gateStatusRecords.has(comment)
     ? withoutGateJobStatusRows(comment.body, owner, repo) : comment.body);
-  const labelledEvidenceLines = [pullRequestBody, ...referenceTexts, ...labelledCommentBodies]
+  // Linked closing-issue bodies may carry stale failing-run URLs from sync or
+  // gate producers. They remain discovery context, never explicit proof input.
+  const labelledEvidenceLines = [pullRequestBody, ...labelledCommentBodies]
     .flatMap(positiveEvidenceLines);
   const explicitEvidenceRunIds = new Set(
     extractReferencedRunIds([
@@ -1532,9 +1540,10 @@ async function fetchVerifierEvidence({
       ...labelledEvidenceLines,
     ])
   );
-  const runRepositories = referencedRunRepositories(explicitEvidenceRunIds.size
-    ? [...typedEvidenceTexts, ...labelledEvidenceLines]
-    : [...typedEvidenceTexts, ...fallbackReferenceTexts], owner, repo);
+  const explicitReferenceTexts = explicitEvidenceRunIds.size
+    ? [...typedEvidenceTexts, ...labelledEvidenceLines, ...issueFallbackReferenceTexts]
+    : [...typedEvidenceTexts, ...fallbackReferenceTexts];
+  const runRepositories = referencedRunRepositories(explicitReferenceTexts, owner, repo);
   const materialSelectors = require('./verifier_gzip_assets').validatedSelectors(process.env.VERIFICATION_MATERIAL);
   const artifactSelectors = materialSelectors.filter(row => row.kind === 'artifact_member');
   for (const row of artifactSelectors) {
@@ -1546,7 +1555,7 @@ async function fetchVerifierEvidence({
   }
   const selectedRunIds = new Set(artifactSelectors.map(row => row.run_id));
   const allRunIds = (explicitEvidenceRunIds.size
-    ? Array.from(explicitEvidenceRunIds)
+    ? [...new Set([...explicitEvidenceRunIds, ...sourceIssueReferencedRunIds])]
     : allReferencedRunIds).sort((left,right) =>
       Number(selectedRunIds.has(right))-Number(selectedRunIds.has(left)));
   // Named material has its own validated finite (20-selector) bound. Optional
@@ -1646,8 +1655,10 @@ async function fetchVerifierEvidence({
         } else if (!explicitEvidenceRunIds.has(runId)) {
           // Incidental status/history links are discovery hints, not claims of
           // evidence for this revision. Never download or credit unrelated runs.
+          const reason = sourceIssueReferencedRunIds.has(runId)
+            ? 'source_issue_history' : 'different_revision';
           (diagnostics.references.excluded_incidental_runs ||= []).push({
-            run_id: runId, head_sha: runHeadSha, reason: 'different_revision',
+            run_id: runId, head_sha: runHeadSha, reason,
           });
           continue;
         } else {
@@ -1657,6 +1668,9 @@ async function fetchVerifierEvidence({
           diagnostics.counters.provenance_failures += 1;
           continue;
         }
+      }
+      if (sourceIssueLabelledRunIds.has(runId) && exactCommitShas.has(runHeadSha)) {
+        explicitEvidenceRunIds.add(runId);
       }
       Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
         run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
@@ -1676,6 +1690,9 @@ async function fetchVerifierEvidence({
       diagnostics.counters.provenance_failures += 1;
       core?.warning?.(`Verifier referenced workflow-run provenance unavailable: ${error.message}`);
     }
+  }
+  if (diagnostics.references) {
+    diagnostics.references.explicit_run_ids = Array.from(explicitEvidenceRunIds);
   }
 
   // Complete explicit references define the requested evidence set. Unrelated
