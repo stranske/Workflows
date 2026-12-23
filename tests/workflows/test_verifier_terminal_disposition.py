@@ -1196,3 +1196,359 @@ def test_issue_only_disposition_retains_returned_backlink(tmp_path: Path, denied
     )
     permalink = None if denied else "https://github.com/test/test/pull/7#issuecomment-1"
     assert json.loads(result.stdout) == [permalink, 1, 99]
+
+
+def _resolve_workflow_env(step_env: dict[str, object], outputs: dict[str, str]) -> dict[str, str]:
+    resolved: dict[str, str] = {}
+    for key, value in step_env.items():
+        resolved[key] = re.sub(
+            r"\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w_]+)\s*\}\}",
+            lambda match: outputs.get(f"{match.group(1)}.{match.group(2)}", ""),
+            str(value),
+        )
+    return resolved
+
+
+def _run_verify_to_new_pr_chain_and_disposition(
+    tmp_path: Path,
+    workflow_path: str,
+    job_id: str,
+    *,
+    latest_report: str,
+    pr_body: str,
+    issue_body: str,
+) -> dict[str, object]:
+    by_name = _workflow_job_steps(workflow_path, job_id)
+    if not (tmp_path / ".github").exists():
+        (tmp_path / ".github").symlink_to(ROOT / ".github")
+
+    trusted_bot = {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}
+    comments = [
+        {"body": "## PR Verification Report\nVerdict: FAIL", "user": trusted_bot},
+        {"body": latest_report, "user": trusted_bot},
+    ]
+    outputs: dict[str, str] = {"check-merged.merged": "true"}
+
+    collect_program = """
+      const outputs = {};
+      const context = {
+        repo: {owner: 'test', repo: 'test'},
+        payload: {
+          pull_request: {
+            number: 7,
+            body: process.env.TEST_PR_BODY,
+            title: 'Follow-up fix (#42)',
+            labels: [],
+          },
+        },
+      };
+      const core = {
+        info() {},
+        warning() {},
+        setOutput(k, v) { outputs[k] = String(v); },
+        setFailed(message) { throw Error(message); },
+      };
+      const comments = JSON.parse(process.env.TEST_COMMENTS);
+      const github = {
+        rest: {
+          issues: {
+            listComments: 'comments',
+            get: async () => ({
+              data: {
+                body: process.env.TEST_ISSUE_BODY,
+                title: 'Original issue',
+                labels: [{name: 'follow-up'}],
+              },
+            }),
+          },
+        },
+        paginate: async (method) => (method === 'comments' ? comments : []),
+      };
+      (async () => {
+        await new (Object.getPrototypeOf(async function() {}).constructor)(
+          'require', 'github', 'core', 'context', process.env.TEST_SCRIPT
+        )(require, github, core, context);
+        console.log(JSON.stringify(outputs));
+      })().catch((error) => { console.error(error); process.exit(1); });
+    """
+    collect_run = subprocess.run(
+        ["node", "-e", collect_program],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "TEST_COMMENTS": json.dumps(comments),
+            "TEST_PR_BODY": pr_body,
+            "TEST_ISSUE_BODY": issue_body,
+            "TEST_SCRIPT": by_name["Collect verification and original issue data"]["with"][
+                "script"
+            ],
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for key, value in json.loads(collect_run.stdout).items():
+        outputs[f"collect.{key}"] = value
+
+    gate = by_name["Validate terminal verifier artifact"]
+    gate_output = tmp_path / "terminal_artifact_output"
+    subprocess.run(
+        [sys.executable, "-c", _heredoc(gate["run"], "python - <<'PY'\n", "PY")],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(ROOT),
+            "GITHUB_OUTPUT": str(gate_output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "terminal_artifact_summary"),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for line in gate_output.read_text(encoding="utf-8").splitlines():
+        key, value = line.split("=", 1)
+        outputs[f"terminal-artifact.{key}"] = value
+
+    chain_step = by_name["Check chain depth limit"]
+    chain_check_ran = _eval_github_if(chain_step["if"], outputs)
+    comments_created: list[dict[str, object]] = []
+    labels_added: list[dict[str, object]] = []
+    labels_removed: list[dict[str, object]] = []
+    if chain_check_ran:
+        chain_program = """
+          const outputs = {};
+          const commentsCreated = [];
+          const labelsAdded = [];
+          const labelsRemoved = [];
+          const context = {
+            repo: {owner: 'test', repo: 'test'},
+            payload: {pull_request: {number: 7, title: 'Follow-up fix (#42)'}},
+          };
+          const core = {
+            info() {},
+            warning() {},
+            setOutput(k, v) { outputs[k] = String(v); },
+            setFailed(message) { throw Error(message); },
+          };
+          const github = {
+            rest: {
+              issues: {
+                createComment: async (args) => {
+                  commentsCreated.push({issue_number: args.issue_number, body: args.body});
+                },
+                addLabels: async (args) => {
+                  labelsAdded.push({issue_number: args.issue_number, labels: args.labels});
+                },
+                removeLabel: async (args) => {
+                  labelsRemoved.push({issue_number: args.issue_number, name: args.name});
+                },
+              },
+            },
+          };
+          (async () => {
+            await new (Object.getPrototypeOf(async function() {}).constructor)(
+              'require', 'github', 'core', 'context', process.env.TEST_SCRIPT
+            )(require, github, core, context);
+            console.log(JSON.stringify({outputs, commentsCreated, labelsAdded, labelsRemoved}));
+          })().catch((error) => { console.error(error); process.exit(1); });
+        """
+        chain_run = subprocess.run(
+            ["node", "-e", chain_program],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                **_resolve_workflow_env(chain_step["env"], outputs),
+                "TEST_SCRIPT": chain_step["with"]["script"],
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        chain_payload = json.loads(chain_run.stdout)
+        for key, value in chain_payload["outputs"].items():
+            outputs[f"chain-check.{key}"] = value
+        comments_created = chain_payload["commentsCreated"]
+        labels_added = chain_payload["labelsAdded"]
+        labels_removed = chain_payload["labelsRemoved"]
+
+    extract_step = by_name["Extract verdict via verdict_policy"]
+    extract_verdict_ran = _eval_github_if(extract_step["if"], outputs)
+    if extract_verdict_ran:
+        extract_output = tmp_path / "extract_verdict_output"
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "scripts.langchain.verdict_extract",
+                "--summary-path",
+                "verification_data.txt",
+                "--policy",
+                "worst",
+                "--emit",
+                "github",
+            ],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(ROOT),
+                "GITHUB_OUTPUT": str(extract_output),
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        for line in extract_output.read_text(encoding="utf-8").splitlines():
+            key, value = line.split("=", 1)
+            outputs[f"extract-verdict.{key}"] = value
+
+    record_step = by_name["Record terminal disposition"]
+    record_condition = record_step["if"].replace("always()", "True")
+    assert _eval_github_if(record_condition, outputs) is True
+    record_program = """
+      const summary = {
+        addHeading() { return this; },
+        addRaw() { return this; },
+        async write() {},
+      };
+      const core = {info() {}, warning() {}, setOutput() {}, summary};
+      const context = {
+        repo: {owner: 'test', repo: 'test'},
+        workflow: 'Create New PR from Verification',
+        runId: 321,
+        runAttempt: 1,
+        actor: 'github-actions[bot]',
+        payload: {pull_request: {number: 7, title: 'Follow-up fix (#42)'}},
+      };
+      (async () => {
+        await new (Object.getPrototypeOf(async function() {}).constructor)(
+          'require', 'core', 'context', process.env.TEST_SCRIPT
+        )(require, core, context);
+      })().catch((error) => { console.error(error); process.exit(1); });
+    """
+    subprocess.run(
+        ["node", "-e", record_program],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            **_resolve_workflow_env(record_step["env"], outputs),
+            "TEST_SCRIPT": record_step["with"]["script"],
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    disposition_record = json.loads(
+        (tmp_path / "agent-metrics/verifier-terminal-disposition.ndjson")
+        .read_text(encoding="utf-8")
+        .splitlines()[0]
+    )
+    ledger_record = json.loads(
+        (tmp_path / "agent-metrics/verifier-followup-ledger.ndjson")
+        .read_text(encoding="utf-8")
+        .splitlines()[0]
+    )
+    return {
+        "outputs": outputs,
+        "chain_check_ran": chain_check_ran,
+        "extract_verdict_ran": extract_verdict_ran,
+        "comments_created": comments_created,
+        "labels_added": labels_added,
+        "labels_removed": labels_removed,
+        "disposition_record": disposition_record,
+        "ledger_record": ledger_record,
+    }
+
+
+@pytest.mark.parametrize("workflow_path,job_id", _DEPTH_BLOCKED_HANDLERS)
+@pytest.mark.parametrize(
+    "latest_report",
+    [
+        "## PR Verification Report\nVerdict: PASS",
+        (
+            "## Provider Comparison Report\n\n"
+            "| Provider | Model | Verdict | Confidence |\n"
+            "| --- | --- | --- | --- |\n"
+            "| openai | gpt-5.2 | PASS | 90% |\n"
+            "| anthropic | claude | PASS | 88% |"
+        ),
+    ],
+    ids=["headline-pass", "comparison-pass"],
+)
+@_needs_node
+def test_depth_two_terminal_pass_skips_chain_check_and_depth_limit_disposition(
+    tmp_path: Path, workflow_path: str, job_id: str, latest_report: str
+) -> None:
+    trace = _run_verify_to_new_pr_chain_and_disposition(
+        tmp_path,
+        workflow_path,
+        job_id,
+        latest_report=latest_report,
+        pr_body="Closes #42\n<!-- follow-up-depth: 2 -->",
+        issue_body="<!-- follow-up-depth: 2 -->\nOriginal follow-up issue",
+    )
+    outputs = trace["outputs"]
+    assert isinstance(outputs, dict)
+    assert outputs["collect.chain_depth"] == "2"
+    assert outputs["collect.original_issue_number"] == "42"
+    assert outputs["terminal-artifact.terminal"] == "true"
+    assert outputs["terminal-artifact.verdict"] == "PASS"
+    assert outputs["terminal-artifact.followup_eligible"] == "false"
+
+    assert trace["chain_check_ran"] is False
+    assert outputs.get("chain-check.exceeded", "") != "true"
+    assert trace["comments_created"] == []
+    assert trace["labels_added"] == []
+    assert trace["labels_removed"] == []
+
+    disposition = trace["disposition_record"]
+    ledger = trace["ledger_record"]
+    assert isinstance(disposition, dict)
+    assert isinstance(ledger, dict)
+    assert disposition["disposition"] == "no-follow-up-created"
+    assert disposition["needs_human"] is False
+    assert ledger["needs_human"] is False
+    assert ledger["followup_policy"]["action"] == "skip-follow-up"
+    assert ledger["followup_policy"]["depth_limit_exceeded"] is False
+
+
+@pytest.mark.parametrize("workflow_path,job_id", _DEPTH_BLOCKED_HANDLERS)
+@_needs_node
+def test_depth_two_terminal_fail_runs_chain_check_and_records_depth_limit(
+    tmp_path: Path, workflow_path: str, job_id: str
+) -> None:
+    trace = _run_verify_to_new_pr_chain_and_disposition(
+        tmp_path,
+        workflow_path,
+        job_id,
+        latest_report="## PR Verification Report\nVerdict: FAIL\n### Concerns\n- Missing fix",
+        pr_body="Closes #42\n<!-- follow-up-depth: 2 -->",
+        issue_body="<!-- follow-up-depth: 2 -->\nOriginal follow-up issue",
+    )
+    outputs = trace["outputs"]
+    assert isinstance(outputs, dict)
+    assert outputs["collect.chain_depth"] == "2"
+    assert outputs["terminal-artifact.terminal"] == "true"
+    assert outputs["terminal-artifact.verdict"] == "FAIL"
+    assert outputs["terminal-artifact.followup_eligible"] == "true"
+
+    assert trace["chain_check_ran"] is True
+    assert trace["extract_verdict_ran"] is False
+    assert outputs["chain-check.exceeded"] == "true"
+    assert len(trace["comments_created"]) == 1
+    assert "Follow-up chain depth limit reached" in str(trace["comments_created"][0]["body"])
+    assert trace["labels_added"] == [
+        {"issue_number": 7, "labels": ["needs-human"]},
+        {"issue_number": 42, "labels": ["needs-human"]},
+    ]
+    assert trace["labels_removed"] == [{"issue_number": 7, "name": "verify:create-new-pr"}]
+
+    disposition = trace["disposition_record"]
+    ledger = trace["ledger_record"]
+    assert isinstance(disposition, dict)
+    assert isinstance(ledger, dict)
+    assert disposition["disposition"] == "needs-human-depth-limit"
+    assert disposition["needs_human"] is True
+    assert ledger["needs_human"] is True
+    assert ledger["followup_policy"]["action"] == "needs-human"
+    assert ledger["followup_policy"]["depth_limit_exceeded"] is True
