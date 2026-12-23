@@ -1001,12 +1001,14 @@ jobs:
 
       - name: Load checked-in App installation grants
         id: installation-grants
+        env:
+          USE_CLIENT_APP: ${{ steps.app-creds.outputs.use_client }}
+          USE_LEGACY_APP: ${{ steps.app-creds.outputs.use_legacy }}
         run: |
           family=
           granted=
           minted_scope=
-          if [ "${{ steps.app-creds.outputs.use_client }}" = "true" ] || \
-             [ "${{ steps.app-creds.outputs.use_legacy }}" = "true" ]; then
+          if [ "$USE_CLIENT_APP" = "true" ] || [ "$USE_LEGACY_APP" = "true" ]; then
             family='GH_APP'
             minted_scope='write'
             granted=$(
