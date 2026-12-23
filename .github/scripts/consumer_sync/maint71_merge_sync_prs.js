@@ -472,6 +472,13 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
     && run.status === 'completed' && run.conclusion === 'success'
     && (refreshPlan?.plan_scope === 'source-delta' || !deliveryDigest || run.delivery_digest)))
     .sort(newestRefreshExecution)[0];
+  const priorDelivered = refreshPlan?.plan_scope !== 'source-delta' && deliveryDigest
+    ? valid.filter((run) => run.refresh_candidates_match && !run.refresh_potential_overwrite
+      && !run.refresh_not_started && !run.refresh_unknown
+      && run.status === 'completed' && run.conclusion === 'success'
+      && Boolean(run.delivery_digest))
+      .sort(newestRefreshExecution)[0]
+    : null;
   const identityMatches = (run) => !driftKey || String(run.display_title).includes(` drift=${driftKey}`);
   const successful = matching.find((run) => !run.refresh_not_started && (refreshPlan?.plan_scope === 'source-delta'
     ? latestSuccess === run && run.delivery_digest === deliveryDigest
@@ -516,7 +523,8 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
     && !coveredByCurrentBaseline(run, refreshPlan, deliveryDigest));
   const ownerConflict = currentBaselineOwnerConflict(runs, refreshPlan, deliveryDigest);
   const prior = active || writer || ownerConflict || unknown || successful || recent;
-  return { sha, delivery_digest: deliveryDigest, unchanged_since: successful?.source_commit, drift_key: driftKey, runs, candidates: candidateSet(candidates), eligible: !prior,
+  return { sha, delivery_digest: deliveryDigest, unchanged_since: successful?.source_commit,
+    prior_delivered_source: priorDelivered?.source_commit, drift_key: driftKey, runs, candidates: candidateSet(candidates), eligible: !prior,
     producer_succeeded: Boolean(successful) && !unknown && !ownerConflict,
     ...(refreshPlan ? { refresh_plan: refreshPlan } : {}),
     state: active ? active.status : writer ? 'writer-active'
@@ -569,8 +577,231 @@ async function attachCanaryRefreshFailureEvidence({ runs, withRetry, location, n
   }
 }
 
-async function readCanaryRefreshState({ withRetry, context, expectedCanaries, driftKey = '',
-  sourceSha, ignoreRunId, ignoreRunAttempt, writerOnly = false, planId = '', planScope = 'full', scopeBaseSha = '', plan, now = Date.now() }) {
+function refreshDigestRepositories({ refreshPlan, candidates, registeredRepositories }) {
+  if (refreshPlan?.plan_scope === 'source-delta') return candidates;
+  return registeredRepositories?.length ? registeredRepositories : candidates;
+}
+
+async function annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha) {
+  if (state.refresh_plan?.plan_scope === 'source-delta' || !registeredRepositories?.length
+    || !payload || !state.delivery_digest) return state;
+  const canaryCount = Array.isArray(candidates) ? candidates.length : 0;
+  if (!/^[a-f0-9]{40}$/.test(baselineSha || '')) {
+    state.delivery_repository_count = state.eligible ? canaryCount : 0;
+    return state;
+  }
+  const canarySet = new Set(candidates);
+  const baseline = await readRefreshPayload(baselineSha, registeredRepositories);
+  if (!baseline) {
+    state.delivery_repository_count = state.eligible ? canaryCount : 0;
+    return state;
+  }
+  const changed = registeredRepositories.filter((repository) =>
+    JSON.stringify(baseline.files[repository]) !== JSON.stringify(payload.files[repository]));
+  state.changed_repository_count = changed.length;
+  const deliveryOnly = changed.filter((repository) => !canarySet.has(repository));
+  const canaryChanged = changed.filter((repository) => canarySet.has(repository));
+  const hasOpenCanaryPr = Array.isArray(state.open_canary_candidate_repositories)
+    && state.open_canary_candidate_repositories.length > 0;
+  if (
+    deliveryOnly.length
+    && !canaryChanged.length
+    && state.eligible
+    && !state.drift_key
+    && !hasOpenCanaryPr
+  ) {
+    state.delivery_repositories = deliveryOnly;
+    state.delivery_repository_count = deliveryOnly.length;
+    state.non_canary_promote = true;
+    state.canary_digest_unchanged = true;
+  } else {
+    state.delivery_repository_count = state.eligible ? canaryCount : 0;
+  }
+  return state;
+}
+
+async function loadApplicableRulesetContexts({ withRetry, owner, repo, branch }) {
+  const { requiredContextsFromRulesets } = require('./sync_pr_merge_contract');
+  const rulesetList = [];
+  const seenIds = new Set();
+  for (let page = 1; ; page += 1) {
+    const response = await withRetry((client) =>
+      client.rest.repos.getRepoRulesets({
+        owner, repo, includes_parents: true, per_page: 100, page,
+      }),
+    );
+    const pageItems = response?.data;
+    if (!Array.isArray(pageItems) || pageItems.length === 0) break;
+    let added = 0;
+    for (const ruleset of pageItems) {
+      const id = ruleset?.id;
+      if (id !== undefined && id !== null) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      rulesetList.push(ruleset);
+      added += 1;
+    }
+    const linkHeader = String(response?.headers?.link || response?.headers?.Link || '');
+    const hasNextLink = /<[^>]+>;\s*rel="next"/i.test(linkHeader);
+    if ((!hasNextLink && pageItems.length < 100) || added === 0) break;
+    if (page === 100) throw new Error(`non_canary_refresh_rulesets_truncated:${owner}/${repo}`);
+  }
+  const rulesets = [];
+  for (const ruleset of rulesetList) {
+    if (Array.isArray(ruleset?.rules) && ruleset?.conditions) {
+      rulesets.push(ruleset);
+      continue;
+    }
+    const { data: rulesetDetail } = await withRetry((client) =>
+      client.rest.repos.getRepoRuleset({ owner, repo, ruleset_id: ruleset.id }),
+    );
+    rulesets.push(rulesetDetail);
+  }
+  return requiredContextsFromRulesets(rulesets, branch);
+}
+
+async function resolveRequiredContextsForBranch({
+  withRetry, owner, repo, branch, unionRulesets = false,
+}) {
+  const requiredContexts = new Set();
+  let hasBranchProtectionContexts = false;
+  try {
+    const { data: protection } = await withRetry((client) =>
+      client.rest.repos.getBranchProtection({ owner, repo, branch }),
+    );
+    const requiredStatusChecks = protection?.required_status_checks || {};
+    for (const contextName of requiredStatusChecks.contexts || []) {
+      const normalized = String(contextName || '').trim();
+      if (normalized) requiredContexts.add(normalized);
+    }
+    for (const check of requiredStatusChecks.checks || []) {
+      const normalized = String(check?.context || '').trim();
+      if (normalized) requiredContexts.add(normalized);
+    }
+    hasBranchProtectionContexts = requiredContexts.size > 0;
+    if (!unionRulesets && hasBranchProtectionContexts) {
+      return { contexts: requiredContexts, source: 'branch-protection' };
+    }
+    if (!hasBranchProtectionContexts) {
+      console.log(
+        `Legacy branch protection for ${owner}/${repo}@${branch} has no ` +
+          'required checks; checking active repository and organization rulesets',
+      );
+    }
+  } catch (error) {
+    const status = error?.status || error?.response?.status;
+    if (unionRulesets && status === 403) {
+      throw new Error(`non_canary_refresh_branch_protection_unreadable:${owner}/${repo}`);
+    }
+    if (status === 404 || (!unionRulesets && status === 403)) {
+      console.log(
+        `Branch protection unavailable for ${owner}/${repo}@${branch} ` +
+          `(${status}); checking active repository and organization rulesets`,
+      );
+    } else {
+      throw error;
+    }
+  }
+  const rulesetContexts = await loadApplicableRulesetContexts({ withRetry, owner, repo, branch });
+  for (const contextName of rulesetContexts) requiredContexts.add(contextName);
+  const hasRulesetContexts = rulesetContexts.size > 0;
+  if (hasRulesetContexts) {
+    console.log(`Ruleset required checks: ${[...rulesetContexts].join(', ')}`);
+  } else if (!hasBranchProtectionContexts) {
+    console.log(`No active ruleset requires status checks for ${owner}/${repo}@${branch}`);
+  }
+  let source = 'rulesets';
+  if (hasBranchProtectionContexts && hasRulesetContexts) source = 'branch-protection+rulesets';
+  else if (hasBranchProtectionContexts) source = 'branch-protection';
+  return { contexts: requiredContexts, source };
+}
+
+async function defaultBranchStandInChecks({ withRetry, owner, repo }) {
+  const { classifySyncPrChecks, selectSyncPrGatingChecks } = require('./sync_pr_merge_contract');
+  const { data: repositoryState } = await withRetry((client) => client.rest.repos.get({ owner, repo }));
+  const branch = repositoryState.default_branch;
+  const { data: ref } = await withRetry((client) => client.rest.git.getRef({
+    owner, repo, ref: `heads/${branch}`,
+  }));
+  const headSha = String(ref?.object?.sha || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error(`non_canary_refresh_head_unknown:${owner}/${repo}`);
+  const requiredCheckPolicy = await resolveRequiredContextsForBranch({
+    withRetry, owner, repo, branch, unionRulesets: true,
+  });
+  const { contexts: requiredContexts } = requiredCheckPolicy;
+  if (!requiredContexts.size) throw new Error(`non_canary_refresh_required_checks_unconfigured:${owner}/${repo}`);
+  const { data: combinedStatus } = await withRetry((client) =>
+    client.rest.repos.getCombinedStatusForRef({ owner, repo, ref: headSha }),
+  );
+  const paginatedCheckRuns = await withRetry((client) => client.paginate(client.rest.checks.listForRef, {
+    owner, repo, ref: headSha, per_page: 100,
+  }));
+  const statusAsChecks = (combinedStatus.statuses || []).map(legacyStatusAsCheck);
+  // Evaluate check runs and legacy commit statuses independently so a green
+  // check run never masks a pending or failing legacy status with the same
+  // context name (GitHub requires both result types to pass when both exist).
+  const checkClassification = classifySyncPrChecks({
+    checkRuns: paginatedCheckRuns,
+    requiredContexts,
+    declaredContexts: new Set(),
+  });
+  const statusClassification = classifySyncPrChecks({
+    checkRuns: statusAsChecks,
+    requiredContexts,
+    declaredContexts: new Set(),
+  });
+  if (checkClassification.status !== 'ready' || statusClassification.status !== 'ready') {
+    throw new Error(`non_canary_refresh_checks_not_green:${owner}/${repo}`);
+  }
+  const gatingCheckRuns = selectSyncPrGatingChecks({
+    checkRuns: paginatedCheckRuns,
+    requiredContexts,
+  });
+  const gatingStatuses = selectSyncPrGatingChecks({
+    checkRuns: statusAsChecks,
+    requiredContexts,
+  });
+  const gating = [...gatingCheckRuns, ...gatingStatuses];
+  const coveredContexts = new Set(
+    gating.map((row) => String(row?.name || '').trim()).filter(Boolean),
+  );
+  if (coveredContexts.size !== requiredContexts.size) {
+    throw new Error(`non_canary_refresh_checks_not_green:${owner}/${repo}`);
+  }
+  if (gating.some((row) => row.status !== 'completed' || row.conclusion !== 'success')) {
+    throw new Error(`non_canary_refresh_checks_incomplete:${owner}/${repo}`);
+  }
+  return { headSha, branch, requiredContexts, checkGateMode: requiredCheckPolicy.source };
+}
+
+async function buildCanaryStandInEvidenceForPromotion({
+  withRetry, expectedCanaries, planId, planScope = 'full', scopeBaseSha = '', sourceCommit,
+}) {
+  const rows = [];
+  for (const repository of expectedCanaries) {
+    const [owner, repo] = repository.split('/');
+    const standIn = await defaultBranchStandInChecks({ withRetry, owner, repo });
+    rows.push({
+      repo: repository,
+      plan_id: planId,
+      plan_scope: planScope,
+      scope_base_sha: scopeBaseSha,
+      source_commit: sourceCommit,
+      head_sha: standIn.headSha,
+      evidence_source: 'no-change-canary',
+      required_check_state: 'success',
+      active_review_thread_count: 0,
+    });
+  }
+  const built = buildCanaryPromotionEvidence(rows, expectedCanaries);
+  if (!built.ok) throw new Error(`non_canary_refresh_canary_evidence:${built.errors.join(',')}`);
+  return built.evidence;
+}
+
+async function readCanaryRefreshState({ withRetry, context, expectedCanaries, registeredRepositories = [],
+  driftKey = '', sourceSha, ignoreRunId, ignoreRunAttempt, writerOnly = false, planId = '', planScope = 'full',
+  scopeBaseSha = '', plan, now = Date.now() }) {
   const location = { owner: context.repo.owner, repo: context.repo.repo };
   const branch = context.payload.repository?.default_branch || 'main';
   const { data: source } = await withRetry((client) => client.rest.repos.getCommit({ ...location, ref: sourceSha || branch }));
@@ -603,8 +834,9 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
     runs.push(...data.workflow_runs);
   }
   if (writerOnly) return canaryRefreshDecision({ runs, sha: source.sha, candidates, defaultBranch: branch, now });
+  const digestRepositories = refreshDigestRepositories({ refreshPlan, candidates, registeredRepositories });
   let payload = refreshPlan.plan_scope === 'source-delta' && !refreshPlan.plan ? null
-    : await readRefreshPayload(source.sha, candidates, refreshPlan);
+    : await readRefreshPayload(source.sha, digestRepositories, refreshPlan);
   const observed = runs.filter(run => Number(run.id) !== Number(ignoreRunId)
     || (refreshPlan.plan_scope === 'source-delta' && Number(run.run_attempt || 1) !== ignoreRunAttempt));
   // The API lists by creation, not latest attempt. Collect metadata before
@@ -710,7 +942,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
     }
     run.source_commit = match[1];
     if (payload) {
-      const priorPayload = await readRefreshPayload(match[1], candidates);
+      const priorPayload = await readRefreshPayload(match[1], digestRepositories);
       if (!priorPayload) payload = null;
       else run.delivery_digest = priorPayload.digest;
     }
@@ -725,7 +957,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
   }
 
   if (refreshPlan.plan_scope === 'source-delta') {
-    payload = refreshPlan.plan ? await readRefreshPayload(source.sha, candidates, refreshPlan) : null;
+    payload = refreshPlan.plan ? await readRefreshPayload(source.sha, digestRepositories, refreshPlan) : null;
     for (const run of observed) {
       if (sameRefreshPlan(run.refresh_plan, refreshPlan)) run.delivery_digest = payload?.digest;
     }
@@ -741,8 +973,11 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
       queue_reason: 'compiled scoped payload unavailable' });
   }
   state.default_branch = branch;
+  state.registered_repositories = digestRepositories;
   if (historyReconciliation) state.history_reconciliation = historyReconciliation;
   if (state.eligible && payload) await deferSealedCanaryRefresh({ state, payload, withRetry, now });
+  const baselineSha = state.unchanged_since || state.prior_delivered_source;
+  await annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha);
   return state;
 }
 
@@ -752,19 +987,25 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
 async function deferSealedCanaryRefresh({ state, payload, withRetry, now = Date.now() }) {
   const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
   const waiting = [];
+  const openCanaryCandidates = [];
+  state.open_canary_candidate_repositories = openCanaryCandidates;
   for (const repository of state.candidates) {
     const [owner, repo] = repository.split('/');
     const { data: prs } = await withRetry(client => client.rest.pulls.list({
       owner, repo, state: 'open', head: `${owner}:sync/workflows-candidate`, per_page: 100,
     }));
     if (!Array.isArray(prs) || prs.length === 100) throw new Error('canary_refresh_pr_history_unknown');
+    if (prs.some((row) => row.head?.ref === 'sync/workflows-candidate')) {
+      openCanaryCandidates.push(repository);
+    }
     for (const row of prs) {
       if (row.head?.ref !== 'sync/workflows-candidate') continue;
       const { data: pr } = await withRetry(client => client.rest.pulls.get({ owner, repo, pull_number: row.number }));
       const record = parseDeliveryRecord(pr.body);
       if (pr.state !== 'open' || !record?.delivery_state
         || record.repository !== repository || record.head_observed_sha !== pr.head?.sha) continue;
-      const prior = await readRefreshPayload(record.source_commit, state.candidates);
+      const priorRepos = state.registered_repositories?.length ? state.registered_repositories : state.candidates;
+      const prior = await readRefreshPayload(record.source_commit, priorRepos);
       if (!prior) return shaRefreshFallback(state, now);
       if (state.refresh_plan?.plan_scope !== 'source-delta'
         && prior.digest === payload.digest && !state.drift_key) {
@@ -4341,76 +4582,7 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
   const withReviewReadRetry = reviewReadClient?.withRetry
     || ((fn) => withRetry(fn));
   async function getRequiredContexts({ owner, repo, branch }) {
-    try {
-      const { data: protection } = await withRetry((client) =>
-        client.rest.repos.getBranchProtection({
-          owner,
-          repo,
-          branch,
-        }),
-      );
-      const requiredStatusChecks = protection?.required_status_checks || {};
-      const requiredContexts = new Set();
-      for (const contextName of requiredStatusChecks.contexts || []) {
-        const normalized = String(contextName || '').trim();
-        if (normalized) {
-          requiredContexts.add(normalized);
-        }
-      }
-      for (const check of requiredStatusChecks.checks || []) {
-        const normalized = String(check?.context || '').trim();
-        if (normalized) {
-          requiredContexts.add(normalized);
-        }
-      }
-      if (requiredContexts.size > 0) {
-        return { contexts: requiredContexts, source: 'branch-protection' };
-      }
-      console.log(
-        `Legacy branch protection for ${owner}/${repo}@${branch} has no ` +
-          'required checks; checking active repository and organization rulesets',
-      );
-    } catch (error) {
-      const status = error?.status || error?.response?.status;
-      if (status === 403 || status === 404) {
-        console.log(
-          `Branch protection unavailable for ${owner}/${repo}@${branch} ` +
-            `(${status}); checking active repository and organization rulesets`,
-        );
-      } else {
-        throw error;
-      }
-    }
-
-    const { data: rulesetList } = await withRetry((client) =>
-      client.rest.repos.getRepoRulesets({
-        owner,
-        repo,
-        includes_parents: true,
-      }),
-    );
-    const rulesets = [];
-    for (const ruleset of rulesetList || []) {
-      if (Array.isArray(ruleset?.rules) && ruleset?.conditions) {
-        rulesets.push(ruleset);
-        continue;
-      }
-      const { data: rulesetDetail } = await withRetry((client) =>
-        client.rest.repos.getRepoRuleset({
-          owner,
-          repo,
-          ruleset_id: ruleset.id,
-        }),
-      );
-      rulesets.push(rulesetDetail);
-    }
-    const requiredContexts = requiredContextsFromRulesets(rulesets, branch);
-    console.log(
-      requiredContexts.size > 0
-        ? `Ruleset required checks: ${[...requiredContexts].join(', ')}`
-        : `No active ruleset requires status checks for ${owner}/${repo}@${branch}`,
-    );
-    return { contexts: requiredContexts, source: 'rulesets' };
+    return resolveRequiredContextsForBranch({ withRetry, owner, repo, branch });
   }
 
   async function classifyRequiredChecksForRef({
@@ -7644,6 +7816,7 @@ module.exports = {
   refreshPlanContext,
   verifiedCanaryRefreshPlan,
   readCanaryRefreshState,
+  buildCanaryStandInEvidenceForPromotion,
   refreshReceiptDiagnostic,
   canaryRefreshDiagnostics,
   reportCanaryRefreshDiagnostics,

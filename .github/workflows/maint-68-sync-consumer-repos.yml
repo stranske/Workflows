@@ -223,6 +223,8 @@ jobs:
       input_refusal: ${{ steps.repos.outputs.input_refusal }}
       lms_guard: ${{ steps.guard_shipment.outputs.qualified }}
       lms_peer_evidence: ${{ steps.guard_shipment.outputs.peers }}
+      canary_evidence_json: ${{ steps.refresh.outputs.canary_evidence_json }}
+      repos_override: ${{ steps.refresh.outputs.repos_override }}
       has_plan_items: ${{ steps.manifest.outputs.has_plan_items }}
     steps:
       - name: Require exact default-branch no-impact preview
@@ -519,6 +521,7 @@ jobs:
           FORCE: ${{ inputs.force || false }}
           REQUESTED_REPOS: ${{ inputs.repos || '' }}
           CLEANUP_BRANCHES: ${{ inputs.cleanup_branches }}
+          REGISTERED_CONSUMER_REPOS: ${{ env.REGISTERED_CONSUMER_REPOS }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
           script: |
@@ -531,7 +534,10 @@ jobs:
               core.setOutput('allowed', 'false');
               return;
             }
-            const { preserveFrozenCanaryRefresh, readCanaryRefreshState, reportCanaryRefreshDiagnostics } = require('./.delivery-tools/.github/scripts/consumer_sync/maint71_merge_sync_prs');
+            const { preserveFrozenCanaryRefresh, readCanaryRefreshState, reportCanaryRefreshDiagnostics,
+              buildCanaryStandInEvidenceForPromotion } = require('./.delivery-tools/.github/scripts/consumer_sync/maint71_merge_sync_prs');
+            const registeredRepositories = (process.env.REGISTERED_CONSUMER_REPOS || '')
+              .trim().split(/\s+/).filter(Boolean);
             const { createTokenAwareRetry } = require('./.delivery-tools/.github/scripts/github-api-with-retry');
             const { withRetry } = await createTokenAwareRetry({
               github, core, env: {}, tokenRegistry: { isInitialized: () => false },
@@ -561,6 +567,7 @@ jobs:
             const state = await readCanaryRefreshState({
               withRetry, context,
               expectedCanaries: config.canaries.map(row => row.repo),
+              registeredRepositories,
               sourceSha: process.env.SOURCE_COMMIT, driftKey: process.env.REFRESH_KEY,
               planId: process.env.PLAN_ID, planScope: process.env.PLAN_SCOPE,
               scopeBaseSha: process.env.SCOPE_BASE_SHA,
@@ -568,10 +575,48 @@ jobs:
               ignoreRunId: context.runId, ignoreRunAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
             });
             await reportCanaryRefreshDiagnostics({ core, state });
+            const expectedCanaries = config.canaries.map(row => row.repo);
+            const requestedRepos = (process.env.REQUESTED_REPOS || '')
+              .split(',').map(repo => repo.trim()).filter(Boolean);
+            let nonCanaryPromote = Boolean(
+              state.non_canary_promote && state.eligible && requestedRepos.length === 0,
+            );
+            if (nonCanaryPromote && !state.canary_stand_in_evidence) {
+              try {
+                state.canary_stand_in_evidence = await buildCanaryStandInEvidenceForPromotion({
+                  withRetry, expectedCanaries,
+                  planId: process.env.PLAN_ID, planScope: process.env.PLAN_SCOPE,
+                  scopeBaseSha: process.env.SCOPE_BASE_SHA, sourceCommit: process.env.SOURCE_COMMIT,
+                });
+              } catch (error) {
+                const message = error.message || String(error);
+                nonCanaryPromote = false;
+                if (/^non_canary_refresh_checks_(?:not_green|incomplete):/.test(message)) {
+                  core.notice(`refresh: canary stand-in checks unavailable at exact main (${message}); using standard canary route`);
+                  await core.summary.addRaw(`Canary stand-in checks unavailable at exact main (${message}); using standard canary route.\n`).write();
+                } else {
+                  Object.assign(state, { eligible: false, state: 'unknown', producer_succeeded: false,
+                    queue_reason: `non-canary delivery blocked: ${message}` });
+                }
+              }
+            }
+            const changedCount = state.changed_repository_count ?? 0;
+            const deliverCount = !state.eligible ? 0
+              : nonCanaryPromote ? state.delivery_repositories.length
+              : requestedRepos.length > 0 ? new Set(requestedRepos).size
+              : expectedCanaries.length;
             const line = state.queue_reason ? `refresh: queued (${state.queue_reason})`
               : state.producer_succeeded && state.delivery_digest
-                ? `refresh: skipped (delivery digest ${state.delivery_digest} unchanged since ${state.unchanged_since || state.sha})`
-                : `refresh: ${state.eligible ? 'allowed' : 'skipped'} (${state.state})`;
+                ? `refresh: skipped (delivery digest ${state.delivery_digest} unchanged since ${state.unchanged_since || state.sha}; changed repos ${changedCount}; deliver ${deliverCount})`
+                : `refresh: ${state.eligible ? 'allowed' : 'skipped'} (${state.state}; changed repos ${changedCount}; deliver ${deliverCount})`;
+            if (nonCanaryPromote && state.eligible) {
+              const repos = state.delivery_repositories.join(',');
+              core.notice(`refresh: non-canary delivery for ${repos}; configured canaries unchanged; default-branch required checks stand in for canary evidence`);
+              await core.summary.addRaw(`Non-canary delivery only: ${repos}. No canary receives this plan delta; promotion uses default-branch required checks as canary stand-in evidence.\n`).write();
+              core.setOutput('phase_override', 'promote');
+              core.setOutput('repos_override', repos);
+              core.setOutput('canary_evidence_json', JSON.stringify(state.canary_stand_in_evidence));
+            }
             core.notice(line);
             await core.summary.addRaw(`${line}\n`).write();
             core.setOutput('allowed', String(state.eligible));
@@ -583,9 +628,9 @@ jobs:
       - name: Build phase-gated repo matrix
         id: repos
         env:
-          CANARY_EVIDENCE_JSON: ${{ inputs.canary_evidence_json || '' }}
-          REQUESTED_PHASE: ${{ inputs.phase || 'canary' }}
-          REPOS_INPUT: ${{ inputs.repos }}
+          CANARY_EVIDENCE_JSON: ${{ steps.refresh.outputs.canary_evidence_json || inputs.canary_evidence_json || '' }}
+          REQUESTED_PHASE: ${{ steps.refresh.outputs.phase_override || inputs.phase || 'canary' }}
+          REPOS_INPUT: ${{ steps.refresh.outputs.repos_override || inputs.repos }}
           TEMPLATE_HASH: ${{ steps.manifest.outputs.template_hash }}
           COMPILED_PLAN_ID: ${{ steps.manifest.outputs.plan_id }}
         run: |
@@ -809,7 +854,7 @@ jobs:
       SCOPE_BASE_SHA: ${{ needs.prepare.outputs.scope_base_sha }}
       PLAN_SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
       SYNC_PHASE: ${{ needs.prepare.outputs.phase }}
-      CANARY_EVIDENCE_JSON: ${{ inputs.canary_evidence_json || '' }}
+      CANARY_EVIDENCE_JSON: ${{ needs.prepare.outputs.canary_evidence_json || inputs.canary_evidence_json || '' }}
       DURABLE_ISSUE_URL: https://github.com/stranske/Workflows/issues/1836
     steps:
       - name: Compute result artifact name
@@ -2424,7 +2469,7 @@ jobs:
           PLAN_SCOPE: ${{ needs.prepare.outputs.plan_scope }}
           SCOPE_BASE_SHA: ${{ needs.prepare.outputs.scope_base_sha }}
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
-          CANARY_EVIDENCE_JSON: ${{ inputs.canary_evidence_json || '' }}
+          CANARY_EVIDENCE_JSON: ${{ needs.prepare.outputs.canary_evidence_json || inputs.canary_evidence_json || '' }}
           PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ needs.prepare.outputs.lms_peer_evidence || inputs.prior_campaign_no_change_evidence_json || '' }}
           REFRESH_MATRIX: ${{ needs.prepare.outputs.repos }}
         run: |
@@ -2537,6 +2582,9 @@ jobs:
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
           CANARY_BASELINE_EVIDENCE_JSON: ${{ steps.baseline.outputs.evidence_json }}
           CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ steps.baseline.outputs.campaign_evidence_json }}
+          REPOS_OVERRIDE: ${{ needs.prepare.outputs.repos_override }}
+          REQUESTED_REPOS_INPUT: ${{ inputs.repos || '' }}
+          PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ needs.prepare.outputs.lms_peer_evidence || inputs.prior_campaign_no_change_evidence_json || '' }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT || github.token }}
           script: |
@@ -2559,8 +2607,22 @@ jobs:
               .split(/\s+/)
               .map((repo) => repo.trim())
               .filter((repo) => repo && repo !== 'stranske/Collab-Admin');
+            const nonAdminSet = new Set(nonAdminRepos);
+            const narrowedInput = String(process.env.REPOS_OVERRIDE || '').trim()
+              || (!String(process.env.PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON || '').trim()
+                ? String(process.env.REQUESTED_REPOS_INPUT || '').trim()
+                : '');
+            const narrowedPromote = phase === 'promote' && Boolean(narrowedInput);
+            const scopedDeliveryRepos = narrowedPromote
+              ? [...new Set(narrowedInput.split(',').map((repo) => repo.trim()).filter((repo) => nonAdminSet.has(repo)))]
+              : [];
+            if (narrowedPromote && scopedDeliveryRepos.length === 0) {
+              core.notice('Skipped Maint 71 dispatch: narrowed non-canary roster has no reconcilable non-admin repositories');
+              return;
+            }
+            const dispatchSyncHash = narrowedPromote ? 'delivery' : activeSyncHash;
             const inputs = {
-              active_sync_hash: activeSyncHash,
+              active_sync_hash: dispatchSyncHash,
               auto_merge: 'true',
               dry_run: 'false',
               cleanup_branches: process.env.CLEANUP_BRANCHES_INPUT || 'true',
@@ -2571,15 +2633,18 @@ jobs:
                 source_commit: process.env.SOURCE_COMMIT,
               }),
             };
-            if (activeSyncHash === 'candidate') {
+            if (dispatchSyncHash === 'candidate') {
               inputs.canary_baseline_evidence_json =
                 process.env.CANARY_BASELINE_EVIDENCE_JSON || '';
             }
-            if (activeSyncHash === 'campaign') {
+            if (dispatchSyncHash === 'campaign') {
               inputs.campaign_no_change_evidence_json =
                 process.env.CAMPAIGN_NO_CHANGE_EVIDENCE_JSON || '';
+              inputs.repos = nonAdminRepos.join(',');
             }
-            if (activeSyncHash === 'campaign') inputs.repos = nonAdminRepos.join(',');
+            if (dispatchSyncHash === 'delivery') {
+              inputs.repos = scopedDeliveryRepos.join(',');
+            }
             await withRetry((client) => client.rest.actions.createWorkflowDispatch({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -2587,7 +2652,7 @@ jobs:
               ref: context.payload.repository?.default_branch || 'main',
               inputs,
             }));
-            core.notice(`Dispatched Maint 71 ${activeSyncHash} reconciliation`);
+            core.notice(`Dispatched Maint 71 ${dispatchSyncHash} reconciliation`);
 
   # ============================================================================
   # FAILURE NOTIFICATION: Create issue when sync fails

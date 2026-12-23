@@ -3995,6 +3995,21 @@ one canary's payload/head or live tip/head does not suppress a sibling's new
 recovery key in that plan; active writers still hold the entire candidate set.
 Full-scope refresh keeps
 its existing **rendered delivery digest** identity across source SHAs.
+The Maint 68 preparation guard hashes rendered delivery intent for **every registered
+consumer**, not only the configured canaries, via
+`scripts/consumer_sync/consumer_delivery_digest.py:render_payload`. A manifest entry whose
+`include_repos` names only non-canary repositories still advances refresh when that
+rendered payload changes.
+When only non-canary repositories change (and no canary has an open candidate PR), Maint 68
+switches to `phase=promote` scoped to those repositories, states that no canary receives the
+files, supplies canary stand-in evidence from each canary's exact default-branch required
+checks (unioning classic protection and all active rulesets across check runs and commit
+statuses, failing closed on unreadable classic protection), and dispatches Maint 71 on the
+narrowed `delivery` lane for that exact roster rather than widening back to a fleet `campaign`.
+If a canary's required checks cannot be proven on its exact default-branch head, Maint 68 does
+not accept weaker evidence and falls back to the standard `phase=canary` route (or holds on
+unreadable protection policy). The skip notice prints two counts: repositories whose rendered
+payload changed and repositories the run will deliver to.
 `scripts/consumer_sync/consumer_delivery_digest.py:delivery_digest` hashes full delivery intent
 for refresh, Maint 68 preparation, and the seal writer.
 It hashes manifest copies at their consumer target paths, directory children,

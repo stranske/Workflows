@@ -3119,7 +3119,7 @@ test('an infrastructure-failed canary refresh does not debounce the next attempt
   assert.equal(live.eligible, true);
   assert.equal(live.state, 'unseen');
   assert.equal(canaryRefreshDiagnostics(live).failure_classification[0].classification, 'infrastructure');
-  assert.equal(`refresh: ${live.eligible ? 'allowed' : 'skipped'} (${live.state})`, 'refresh: allowed (unseen)');
+  assert.equal(`refresh: ${live.eligible ? 'allowed' : 'skipped'} (${live.state}; changed repos ${live.changed_repository_count ?? 0}; deliver ${live.delivery_repository_count ?? 0})`, 'refresh: allowed (unseen; changed repos 0; deliver 0)');
 });
 
 test('a Sync job that failed only at Create sync PR is an infrastructure failure', () => {
@@ -3460,7 +3460,7 @@ test('Maint 68 guard allows the next refresh after one same-digest infrastructur
     { env: { SOURCE_COMMIT: 'a'.repeat(40), PLAN_ID: '', PLAN_SCOPE: 'full', SCOPE_BASE_SHA: '', REFRESH_KEY: '', FORCE: 'false', GITHUB_RUN_ATTEMPT: '1' } },
   );
   await invoke();
-  assert.equal(noticed.at(-1), 'refresh: allowed (unseen)');
+  assert.equal(noticed.at(-1), 'refresh: allowed (unseen; changed repos 0; deliver 2)');
   assert.match(noticed[0], /^canary-refresh-diagnostics:/);
   assert.match(noticed[0], /"classification":"infrastructure"/);
   assert.equal(outputs.allowed, 'true');
@@ -3471,7 +3471,7 @@ test('Maint 68 guard allows the next refresh after one same-digest infrastructur
   runs.unshift(failedRun(42239701777, 20));
   noticed.length = 0;
   await invoke();
-  assert.equal(noticed.at(-1), 'refresh: skipped (failure)');
+  assert.equal(noticed.at(-1), 'refresh: skipped (failure; changed repos 0; deliver 0)');
   assert.match(noticed[0], /^canary-refresh-diagnostics:/);
   assert.equal(outputs.allowed, 'false');
 });
