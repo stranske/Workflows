@@ -1412,6 +1412,12 @@ git_config:
 # copied and never drift-probed. Each entry MUST carry `delivery: runtime`.
 # Enforced by tests/workflows/test_sync_manifest_delivery.py.
 runtime_fetched:
+  - source: config/workflows_app_installation_permissions.json
+    delivery: runtime
+    description: >-
+      Documented GitHub App installation pull_requests grants for mint-scope refusal
+      messages. Runtime sparse-checkout only — reusable-bot-comment-handler dispatch
+      fetches stranske/Workflows; consumer trees do not install this file.
   - source: scripts/langchain/followup_issue_generator.py
     delivery: runtime
     description: "Follow-up issue generator - creates issues from verification feedback. Runtime-fetched only."

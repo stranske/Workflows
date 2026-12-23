@@ -977,9 +977,17 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
 
+      # Installation grants and helper scripts are authoritative in stranske/Workflows
+      # (runtime_fetched); consumer checkouts do not carry the JSON file.
       - name: Checkout retry helpers
         uses: actions/checkout@v7
         with:
+          repository: stranske/Workflows
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+          token: >-
+            ${{ secrets.ACTIONS_BOT_PAT || secrets.service_bot_pat || github.token }}
           sparse-checkout: |
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
@@ -1002,20 +1010,24 @@ jobs:
       - name: Load checked-in App installation grants
         id: installation-grants
         env:
-          USE_CLIENT_APP: ${{ steps.app-creds.outputs.use_client }}
-          USE_LEGACY_APP: ${{ steps.app-creds.outputs.use_legacy }}
+          AUTH_KIND: ${{ steps.auth.outputs.auth_kind }}
         run: |
           family=
           granted=
           minted_scope=
-          if [ "$USE_CLIENT_APP" = "true" ] || [ "$USE_LEGACY_APP" = "true" ]; then
+          grants_file='config/workflows_app_installation_permissions.json'
+          if [ "$AUTH_KIND" = "app-installation" ]; then
             family='GH_APP'
             minted_scope='write'
-            granted=$(
-              jq -r --arg family "${family}" \
-                '.[$family].permissions.pull_requests' \
-                config/workflows_app_installation_permissions.json
-            )
+            if [ -f "$grants_file" ]; then
+              granted=$(
+                jq -r --arg family "${family}" \
+                  '.[$family].permissions.pull_requests // "unknown"' \
+                  "$grants_file"
+              )
+            else
+              granted=unknown
+            fi
           fi
           echo "app_family=${family}" >> "$GITHUB_OUTPUT"
           echo "pull_requests_grant=${granted}" >> "$GITHUB_OUTPUT"
