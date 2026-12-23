@@ -142,15 +142,37 @@ fi
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "edit" ]]; then
   exit 0
 fi
+if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "ready" ]]; then
+  exit 0
+fi
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "view" ]]; then
-  if [[ "${{4:-}}" == *"isDraft"* ]]; then
-    echo '{{"isDraft":false}}'
+  if [[ "${{MAINT94_GH_VIEW_FAIL:-}}" == "1" ]]; then
+    echo "gh pr view failed" >&2
+    exit 1
+  fi
+  jq_expr=""
+  for arg in "$@"; do
+    if [[ "$arg" == --jq* ]]; then
+      jq_expr="${{arg#--jq}}"
+      jq_expr="${{jq_expr#=}}"
+    fi
+  done
+  if [[ "$jq_expr" == .isDraft || "$*" == *isDraft* ]]; then
+    if [[ "${{MAINT94_STUB_IS_DRAFT:-false}}" == true ]]; then
+      echo true
+    else
+      echo false
+    fi
   fi
   exit 0
 fi
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "list" ]]; then
+  if [[ -n "${{MAINT94_STUB_OPEN_PR:-}}" ]]; then
+    echo "${{MAINT94_STUB_OPEN_PR}}"
+    exit 0
+  fi
   if [[ -f "$state" ]]; then
-  echo "1"
+    echo "1"
   fi
   exit 0
 fi
@@ -346,7 +368,10 @@ def test_workflow_recovers_draft_refresh_prs_before_handoff() -> None:
     assert 'target_pr="$existing"' in result_run
     assert 'gh pr edit "$existing" --body-file "$body_file"' in result_run
     assert "--ready" not in result_run
-    assert 'gh pr view "$existing" --json isDraft' in result_run
+    assert (
+        'existing_is_draft="$(gh pr view "$existing" --json isDraft --jq .isDraft)"' in result_run
+    )
+    assert '[ "$existing_is_draft" = "true" ]' in result_run
     assert 'gh pr ready "$existing"' in result_run
     merge_run = _step_run("merge a green refresh")
     assert 'gh pr view "$PR_NUMBER" --json isDraft' in merge_run
@@ -496,6 +521,54 @@ def _run_unchanged_publication_recovery(
     )
 
 
+def _run_changed_publish_step(
+    tmp_path: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    _seed_publish_fixture_repo(tmp_path)
+    find = _run_step(tmp_path, "find pins", pins=PINS_SHAPE_PINS)
+    assert find.returncode == 0, find.stderr
+    (tmp_path / "tests/fixtures/upstream/publish-delta.txt").write_text(
+        "changed\n", encoding="utf-8"
+    )
+    (tmp_path / "interop-refresh-output.txt").write_text("refresh log\n", encoding="utf-8")
+    env = {
+        "GH_TOKEN": "fake-app-token",
+        "REFRESH_BRANCH": REFRESH_BRANCH,
+    }
+    if extra_env:
+        env.update(extra_env)
+    return _run_step(tmp_path, "publish", env=env, setup=False)
+
+
+def _gh_pr_invocations(tmp_path: Path) -> list[list[str]]:
+    log = tmp_path / "bin" / "gh-calls.txt"
+    if not log.is_file():
+        return []
+    lines = [line for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    invocations: list[list[str]] = []
+    index = 0
+    while index < len(lines):
+        if lines[index] != "pr":
+            index += 1
+            continue
+        end = index + 1
+        while end < len(lines) and lines[end] != "pr":
+            end += 1
+        invocations.append(lines[index:end])
+        index = end
+    return invocations
+
+
+def test_unchanged_recovery_outstanding_guard_rejects_inverted_branch_condition() -> None:
+    result_run = _step_run("result")
+    assert (
+        "if ! git diff --quiet refs/remotes/origin/main "
+        '"refs/remotes/origin/$REFRESH_BRANCH" -- tests/fixtures/upstream'
+    ) in result_run
+
+
 def _seed_publish_fixture_repo(tmp_path: Path) -> None:
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
@@ -509,25 +582,51 @@ def _seed_publish_fixture_repo(tmp_path: Path) -> None:
 
 
 def test_publish_step_uses_only_flags_gh_accepts(tmp_path: Path) -> None:
-    _seed_publish_fixture_repo(tmp_path)
-    find = _run_step(tmp_path, "find pins", pins=PINS_SHAPE_PINS)
-    assert find.returncode == 0, find.stderr
-    (tmp_path / "tests/fixtures/upstream/publish-delta.txt").write_text(
-        "changed\n", encoding="utf-8"
-    )
-    (tmp_path / "interop-refresh-output.txt").write_text("refresh log\n", encoding="utf-8")
-
-    publish = _run_step(
-        tmp_path,
-        "publish",
-        env={"GH_TOKEN": "fake-app-token", "REFRESH_BRANCH": "maint-94/interop-refresh-pins"},
-        setup=False,
-    )
+    publish = _run_changed_publish_step(tmp_path)
     assert publish.returncode == 0, publish.stderr
 
     gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
     assert gh_log.replace("\n", " ").count("pr create") == 1
     assert "--ready" not in gh_log
+
+
+def test_changed_publish_marks_existing_draft_ready(tmp_path: Path) -> None:
+    publish = _run_changed_publish_step(
+        tmp_path,
+        extra_env={"MAINT94_STUB_OPEN_PR": "42", "MAINT94_STUB_IS_DRAFT": "true"},
+    )
+    assert publish.returncode == 0, publish.stderr
+    calls = _gh_pr_invocations(tmp_path)
+    edit_row = next(row for row in calls if row[1] == "edit")
+    assert edit_row[2] == "42" and edit_row[3] == "--body-file"
+    view_row = next(row for row in calls if row[1] == "view")
+    assert view_row[2] == "42"
+    assert "isDraft" in view_row
+    assert sum(1 for row in calls if row[:3] == ["pr", "ready", "42"]) == 1
+    assert not any(row[1] == "create" for row in calls)
+
+
+def test_changed_publish_preserves_existing_non_draft(tmp_path: Path) -> None:
+    publish = _run_changed_publish_step(
+        tmp_path,
+        extra_env={"MAINT94_STUB_OPEN_PR": "99", "MAINT94_STUB_IS_DRAFT": "false"},
+    )
+    assert publish.returncode == 0, publish.stderr
+    calls = _gh_pr_invocations(tmp_path)
+    assert not any(row[1] == "ready" for row in calls)
+    assert not any(row[1] == "create" for row in calls)
+
+
+def test_changed_publish_fails_when_draft_status_query_fails(tmp_path: Path) -> None:
+    publish = _run_changed_publish_step(
+        tmp_path,
+        extra_env={
+            "MAINT94_STUB_OPEN_PR": "42",
+            "MAINT94_STUB_IS_DRAFT": "true",
+            "MAINT94_GH_VIEW_FAIL": "1",
+        },
+    )
+    assert publish.returncode != 0
 
 
 def test_unchanged_result_ignores_retained_refresh_branch_already_on_main(tmp_path: Path) -> None:

@@ -421,7 +421,8 @@ jobs:
           existing="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --body-file "$body_file"
-            if [ "$(gh pr view "$existing" --json isDraft --jq .isDraft)" = "true" ]; then
+            existing_is_draft="$(gh pr view "$existing" --json isDraft --jq .isDraft)"
+            if [ "$existing_is_draft" = "true" ]; then
               gh pr ready "$existing"
             fi
             target_pr="$existing"
