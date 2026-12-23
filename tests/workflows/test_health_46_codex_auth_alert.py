@@ -219,11 +219,16 @@ const github = {
       },
       async createComment(params) {
         const target = openIssues.find((issue) => issue.number === params.issue_number);
+        const trustedComment = {
+          body: params.body,
+          user: { id: 41898282, login: 'github-actions[bot]', type: 'Bot' },
+          performed_via_github_app: { id: 15368, slug: 'github-actions' },
+        };
         if (payload.failOnComment) {
           if (payload.persistCommentBeforeFailure) {
             comments.push({ ...params });
             if (target) {
-              target.comments.push({ body: params.body });
+              target.comments.push(trustedComment);
             }
           }
           const err = new Error('Simulated createComment failure');
@@ -232,7 +237,7 @@ const github = {
         }
         comments.push({ ...params });
         if (target) {
-          target.comments.push({ body: params.body });
+          target.comments.push(trustedComment);
         }
         return { data: params };
       },
@@ -620,6 +625,61 @@ def test_workflow_checks_out_script_and_resolves_all_alert_prefixes() -> None:
             _eval_if_expr(resolve_if, {"steps": {"check": {"outputs": {"status": alert_status}}}})
             is False
         )
+
+    # Concurrency serializes across refs without cancelling an in-progress run mid-update.
+    assert workflow["concurrency"] == {
+        "group": "${{ github.workflow }}",
+        "cancel-in-progress": False,
+    }
+
+
+def test_untrusted_transition_comment_does_not_suppress_notification(tmp_path: Path) -> None:
+    """Human or non-Actions comments with a spoofed transition marker are ignored."""
+    expired_secret = _make_codex_auth_json(exp_offset=timedelta(hours=-3))
+    spoofed_marker = "<!-- codex-auth-transition: 5894:1:expiring-soon->expired -->"
+    untrusted_comments = [
+        {
+            "body": f"Spoofed by human {spoofed_marker}",
+            "user": {"id": 999999, "login": "random-user", "type": "User"},
+            "performed_via_github_app": None,
+        },
+        {
+            "body": f"Spoofed by other bot {spoofed_marker}",
+            "user": {"id": 123456, "login": "other-bot[bot]", "type": "Bot"},
+            "performed_via_github_app": {"id": 99999, "slug": "other-app"},
+        },
+        {
+            "body": f"Spoofed wrong app {spoofed_marker}",
+            "user": {"id": 41898282, "login": "github-actions[bot]", "type": "Bot"},
+            "performed_via_github_app": {"id": 99999, "slug": "not-github-actions"},
+        },
+    ]
+    open_issues = [
+        {
+            "number": 5894,
+            "title": "⚠️ CODEX_AUTH_JSON expires in 43 hours",
+            "body": "## Codex Authentication Token Expiring Soon\n",
+            "comments": untrusted_comments,
+        }
+    ]
+
+    result = _run_health_46_workflow(
+        tmp_path / "escalate",
+        raw_secret=expired_secret,
+        open_issues=open_issues,
+    )
+    assert len(result.updated) == 1
+    assert len(result.comments) == 1
+    assert spoofed_marker in result.comments[0]["body"]
+
+    # After the trusted automation comment is posted, a follow-up run deduplicates properly.
+    second = _run_health_46_workflow(
+        tmp_path / "steady",
+        raw_secret=expired_secret,
+        open_issues=result.open_issues,
+    )
+    assert second.step_outputs["plan"]["action"] == "noop"
+    assert second.comments == []
 
 
 def test_incomplete_transition_comment_retries_without_duplicates(tmp_path: Path) -> None:

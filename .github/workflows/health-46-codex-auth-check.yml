@@ -18,8 +18,8 @@ permissions:
   issues: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
   check-expiration:
@@ -106,7 +106,20 @@ jobs:
                   per_page: 100,
                 }
               );
+              const isTrustedAutomationComment = (comment) => {
+                const user = comment && comment.user;
+                const app = comment && comment.performed_via_github_app;
+                const isActionsBot =
+                  user &&
+                  user.id === 41898282 &&
+                  user.login === 'github-actions[bot]' &&
+                  user.type === 'Bot';
+                const appMatches =
+                  app == null || (app.id === 15368 && app.slug === 'github-actions');
+                return Boolean(isActionsBot && appMatches);
+              };
               const commentBodies = existingComments
+                .filter(isTrustedAutomationComment)
                 .map((comment) => String(comment.body || ''))
                 .filter((body) => body.includes('codex-auth-transition:'));
               fs.writeFileSync(
