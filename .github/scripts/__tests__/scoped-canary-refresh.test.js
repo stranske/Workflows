@@ -997,3 +997,86 @@ test('retained merge report is uploaded after candidate refresh writes accountin
   assert.match(steps[upload], /id: merge_artifact\n\s+if: always\(\)/);
   assert.match(steps[promote], /steps\.merge_artifact\.outcome == 'success'/);
 });
+
+const canaryMainHead = 'f'.repeat(40);
+const rulesetGate = 'Ruleset / gate';
+const rulesetOnly = {
+  id: 1,
+  enforcement: 'active',
+  conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } },
+  rules: [{ type: 'required_status_checks', parameters: {
+    required_status_checks: [{ context: rulesetGate }],
+  } }],
+};
+function standInGithub({
+  branchProtection = 'missing', rulesets = [rulesetOnly], checkRuns = [], statuses = [],
+}) {
+  const client = {
+    rest: {
+      repos: {
+        get: async () => ({ data: { default_branch: 'main' } }),
+        getBranchProtection: async () => {
+          if (branchProtection === 'missing') {
+            const error = new Error('branch protection missing');
+            error.status = 404;
+            throw error;
+          }
+          return { data: branchProtection };
+        },
+        getCombinedStatusForRef: async () => ({ data: { statuses } }),
+        getRepoRulesets: async () => ({
+          data: rulesets.map((ruleset, index) => ({ id: ruleset.id ?? index + 1, ...ruleset })),
+        }),
+        getRepoRuleset: async ({ ruleset_id: rulesetId }) => {
+          const ruleset = rulesets.find((row) => (row.id ?? 1) === rulesetId);
+          return { data: ruleset };
+        },
+      },
+      git: { getRef: async () => ({ data: { object: { sha: canaryMainHead } } }) },
+      checks: { listForRef: async () => ({ data: checkRuns }) },
+    },
+    paginate: async () => checkRuns,
+  };
+  return { withRetry: (fn) => fn(client) };
+}
+const { buildCanaryStandInEvidenceForPromotion } = require('../consumer_sync/maint71_merge_sync_prs');
+const standInArgs = (api, repository = 'owner/canary') => ({
+  ...api,
+  expectedCanaries: [repository],
+  planId: id,
+  planScope: 'full',
+  scopeBaseSha: '',
+  sourceCommit: source,
+});
+
+test('non-canary stand-in refuses promotion when a ruleset-required context is pending on the canary main head', async () => {
+  const api = standInGithub({
+    checkRuns: [{ name: 'Legacy / ci', status: 'completed', conclusion: 'success' }],
+    statuses: [{ context: rulesetGate, state: 'pending', description: 'queued' }],
+  });
+  await assert.rejects(() => buildCanaryStandInEvidenceForPromotion(standInArgs(api)),
+    /non_canary_refresh_checks_not_green:owner\/canary/);
+});
+
+test('non-canary stand-in refuses promotion when a ruleset-required context is absent on the exact canary main SHA', async () => {
+  const api = standInGithub({
+    checkRuns: [{ name: 'Legacy / ci', status: 'completed', conclusion: 'success' }],
+    statuses: [],
+  });
+  await assert.rejects(() => buildCanaryStandInEvidenceForPromotion(standInArgs(api)),
+    /non_canary_refresh_checks_not_green:owner\/canary/);
+});
+
+test('non-canary stand-in builds promotion evidence when ruleset-required checks are green on the exact canary main SHA', async () => {
+  const api = standInGithub({
+    checkRuns: [
+      { name: 'Legacy / ci', status: 'completed', conclusion: 'success' },
+      { name: rulesetGate, status: 'completed', conclusion: 'success' },
+    ],
+    statuses: [{ context: rulesetGate, state: 'success', description: 'ok' }],
+  });
+  const evidence = await buildCanaryStandInEvidenceForPromotion(standInArgs(api));
+  assert.equal(evidence.results.length, 1);
+  assert.equal(evidence.results[0].head_sha, canaryMainHead);
+  assert.equal(evidence.results[0].evidence_source, 'no-change-canary');
+});

@@ -596,15 +596,61 @@ async function annotateNonCanaryRefreshScope(state, payload, registeredRepositor
   return state;
 }
 
-async function defaultBranchRequiredContexts({ withRetry, owner, repo, branch }) {
+async function resolveRequiredContextsForBranch({ withRetry, owner, repo, branch }) {
+  const { requiredContextsFromRulesets } = require('./sync_pr_merge_contract');
   try {
-    const { data } = await withRetry((client) => client.rest.repos.getBranchProtection({ owner, repo, branch }));
-    const contexts = data?.required_status_checks?.contexts;
-    return new Set(Array.isArray(contexts) ? contexts.filter(Boolean) : []);
+    const { data: protection } = await withRetry((client) =>
+      client.rest.repos.getBranchProtection({ owner, repo, branch }),
+    );
+    const requiredStatusChecks = protection?.required_status_checks || {};
+    const requiredContexts = new Set();
+    for (const contextName of requiredStatusChecks.contexts || []) {
+      const normalized = String(contextName || '').trim();
+      if (normalized) requiredContexts.add(normalized);
+    }
+    for (const check of requiredStatusChecks.checks || []) {
+      const normalized = String(check?.context || '').trim();
+      if (normalized) requiredContexts.add(normalized);
+    }
+    if (requiredContexts.size > 0) {
+      return { contexts: requiredContexts, source: 'branch-protection' };
+    }
+    console.log(
+      `Legacy branch protection for ${owner}/${repo}@${branch} has no ` +
+        'required checks; checking active repository and organization rulesets',
+    );
   } catch (error) {
-    if (error?.status === 404) return new Set();
-    throw error;
+    const status = error?.status || error?.response?.status;
+    if (status === 403 || status === 404) {
+      console.log(
+        `Branch protection unavailable for ${owner}/${repo}@${branch} ` +
+          `(${status}); checking active repository and organization rulesets`,
+      );
+    } else {
+      throw error;
+    }
   }
+  const { data: rulesetList } = await withRetry((client) =>
+    client.rest.repos.getRepoRulesets({ owner, repo, includes_parents: true }),
+  );
+  const rulesets = [];
+  for (const ruleset of rulesetList || []) {
+    if (Array.isArray(ruleset?.rules) && ruleset?.conditions) {
+      rulesets.push(ruleset);
+      continue;
+    }
+    const { data: rulesetDetail } = await withRetry((client) =>
+      client.rest.repos.getRepoRuleset({ owner, repo, ruleset_id: ruleset.id }),
+    );
+    rulesets.push(rulesetDetail);
+  }
+  const requiredContexts = requiredContextsFromRulesets(rulesets, branch);
+  console.log(
+    requiredContexts.size > 0
+      ? `Ruleset required checks: ${[...requiredContexts].join(', ')}`
+      : `No active ruleset requires status checks for ${owner}/${repo}@${branch}`,
+  );
+  return { contexts: requiredContexts, source: 'rulesets' };
 }
 
 async function defaultBranchStandInChecks({ withRetry, owner, repo }) {
@@ -616,20 +662,51 @@ async function defaultBranchStandInChecks({ withRetry, owner, repo }) {
   }));
   const headSha = String(ref?.object?.sha || '').trim().toLowerCase();
   if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error(`non_canary_refresh_head_unknown:${owner}/${repo}`);
-  const requiredContexts = await defaultBranchRequiredContexts({ withRetry, owner, repo, branch });
+  const requiredCheckPolicy = await resolveRequiredContextsForBranch({ withRetry, owner, repo, branch });
+  const { contexts: requiredContexts } = requiredCheckPolicy;
   if (!requiredContexts.size) throw new Error(`non_canary_refresh_required_checks_unconfigured:${owner}/${repo}`);
-  const checkRuns = await withRetry((client) => client.paginate(client.rest.checks.listForRef, {
+  const { data: combinedStatus } = await withRetry((client) =>
+    client.rest.repos.getCombinedStatusForRef({ owner, repo, ref: headSha }),
+  );
+  const paginatedCheckRuns = await withRetry((client) => client.paginate(client.rest.checks.listForRef, {
     owner, repo, ref: headSha, per_page: 100,
   }));
-  const classification = classifySyncPrChecks({ checkRuns, requiredContexts, declaredContexts: new Set() });
+  const statusAsChecks = (combinedStatus.statuses || []).map(legacyStatusAsCheck);
+  const checkNames = new Set(
+    paginatedCheckRuns.map((check) => String(check?.name || '').trim()).filter(Boolean),
+  );
+  const allChecks = [
+    ...paginatedCheckRuns,
+    ...statusAsChecks.filter((status) => !checkNames.has(String(status.name || '').trim())),
+  ];
+  let classification = classifySyncPrChecks({
+    checkRuns: allChecks,
+    requiredContexts,
+    declaredContexts: new Set(),
+  });
+  if (classification.status === 'ready') {
+    const seenNames = new Set(
+      allChecks.map((check) => String(check?.name || '').trim()).filter(Boolean),
+    );
+    const missingRequired = [...requiredContexts].filter((ctx) => !seenNames.has(ctx));
+    if (missingRequired.length > 0) {
+      classification = {
+        status: 'checks_pending',
+        failed: [],
+        pending: missingRequired.map((name) => ({ name, status: 'queued' })),
+        declared_contexts: classification.declared_contexts,
+      };
+    }
+  }
   if (classification.status !== 'ready') {
     throw new Error(`non_canary_refresh_checks_not_green:${owner}/${repo}`);
   }
-  const gating = selectSyncPrGatingChecks({ checkRuns, requiredContexts });
-  if (gating.length !== requiredContexts.size) {
+  const gating = selectSyncPrGatingChecks({ checkRuns: allChecks, requiredContexts });
+  if (gating.length !== requiredContexts.size
+    || gating.some((row) => row.status !== 'completed' || row.conclusion !== 'success')) {
     throw new Error(`non_canary_refresh_checks_incomplete:${owner}/${repo}`);
   }
-  return { headSha, branch, requiredContexts };
+  return { headSha, branch, requiredContexts, checkGateMode: requiredCheckPolicy.source };
 }
 
 async function buildCanaryStandInEvidenceForPromotion({
@@ -4434,76 +4511,7 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
   const withReviewReadRetry = reviewReadClient?.withRetry
     || ((fn) => withRetry(fn));
   async function getRequiredContexts({ owner, repo, branch }) {
-    try {
-      const { data: protection } = await withRetry((client) =>
-        client.rest.repos.getBranchProtection({
-          owner,
-          repo,
-          branch,
-        }),
-      );
-      const requiredStatusChecks = protection?.required_status_checks || {};
-      const requiredContexts = new Set();
-      for (const contextName of requiredStatusChecks.contexts || []) {
-        const normalized = String(contextName || '').trim();
-        if (normalized) {
-          requiredContexts.add(normalized);
-        }
-      }
-      for (const check of requiredStatusChecks.checks || []) {
-        const normalized = String(check?.context || '').trim();
-        if (normalized) {
-          requiredContexts.add(normalized);
-        }
-      }
-      if (requiredContexts.size > 0) {
-        return { contexts: requiredContexts, source: 'branch-protection' };
-      }
-      console.log(
-        `Legacy branch protection for ${owner}/${repo}@${branch} has no ` +
-          'required checks; checking active repository and organization rulesets',
-      );
-    } catch (error) {
-      const status = error?.status || error?.response?.status;
-      if (status === 403 || status === 404) {
-        console.log(
-          `Branch protection unavailable for ${owner}/${repo}@${branch} ` +
-            `(${status}); checking active repository and organization rulesets`,
-        );
-      } else {
-        throw error;
-      }
-    }
-
-    const { data: rulesetList } = await withRetry((client) =>
-      client.rest.repos.getRepoRulesets({
-        owner,
-        repo,
-        includes_parents: true,
-      }),
-    );
-    const rulesets = [];
-    for (const ruleset of rulesetList || []) {
-      if (Array.isArray(ruleset?.rules) && ruleset?.conditions) {
-        rulesets.push(ruleset);
-        continue;
-      }
-      const { data: rulesetDetail } = await withRetry((client) =>
-        client.rest.repos.getRepoRuleset({
-          owner,
-          repo,
-          ruleset_id: ruleset.id,
-        }),
-      );
-      rulesets.push(rulesetDetail);
-    }
-    const requiredContexts = requiredContextsFromRulesets(rulesets, branch);
-    console.log(
-      requiredContexts.size > 0
-        ? `Ruleset required checks: ${[...requiredContexts].join(', ')}`
-        : `No active ruleset requires status checks for ${owner}/${repo}@${branch}`,
-    );
-    return { contexts: requiredContexts, source: 'rulesets' };
+    return resolveRequiredContextsForBranch({ withRetry, owner, repo, branch });
   }
 
   async function classifyRequiredChecksForRef({
