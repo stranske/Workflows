@@ -617,6 +617,18 @@ def validate_fact_sets(
                     )
             elif is_simulated_value:
                 _validate_simulation_record(report, fact.get("simulation"), fact_prefix)
+                # Simulators commonly report drawdown as a negative number; the
+                # dictionary term is a positive fraction, so refuse an unflipped sign.
+                if (
+                    isinstance(term, dict)
+                    and term.get("sign") == "non_negative"
+                    and _is_finite_number(value)
+                    and value < 0
+                ):
+                    report.fail(
+                        f"value {value!r} must be >= 0 for {ontology_key!r} (sign non_negative)",
+                        f"{fact_prefix}value",
+                    )
                 for refused in ("as_of", "period_end", "window_start", "window_end"):
                     if refused in fact:
                         report.fail(

@@ -1191,6 +1191,19 @@ def test_fact_set_validates_other_simulated_value_rules(tmp_path: Path) -> None:
             ),
             "fact_refs",
         ),
+        (
+            "negative_max_drawdown",
+            lambda p: p["facts"].__setitem__(
+                0,
+                _make_simulated_fact(ontology_key="sim.max_drawdown", unit="ratio", value=-0.18),
+            ),
+            "sign non_negative",
+        ),
+        (
+            "negative_annual_volatility",
+            lambda p: p["facts"][0].update(ontology_key="sim.annual_volatility", value=-0.12),
+            "sign non_negative",
+        ),
     ]
     for label, mutator, expected_token in cases:
         payload = _valid_simulated_payload()

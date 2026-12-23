@@ -176,6 +176,9 @@ published under a different term, so these are never `perf.*`):
   simulated paths) and `n_months` (integer `>= 1`, months per path).
 - `frequency` is required and must be listed on the dictionary term (`M`).
 - `as_of`, `period_end`, `window_start` and `window_end` are refused.
+- `value` must be `>= 0` when the term's `sign` is `non_negative`
+  (`sim.annual_volatility`, `sim.max_drawdown`). A simulator that reports
+  drawdown as a negative number must flip it to a positive fraction.
 - `document_id` stays `document:<64 hex>`, carrying the SHA-256 of the input
   fact file the study was calibrated on (`evidence.source_id` matches that
   digest and `evidence.fact_ref` matches `variable_id`).
