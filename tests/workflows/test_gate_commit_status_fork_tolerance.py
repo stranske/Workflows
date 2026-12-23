@@ -311,7 +311,7 @@ REFUSED_STATUS_RUNNER_JS = textwrap.dedent("""
       return e;
     }
 
-    async function runCase({ headRepo, baseRepo, state }) {
+    async function runCase({ headRepo, baseRepo, state, workflowWrite }) {
       const warnings = [];
       const summaryCalls = [];
       const summaryRaw = [];
@@ -326,8 +326,11 @@ REFUSED_STATUS_RUNNER_JS = textwrap.dedent("""
         rest: {
           repos: {
             createCommitStatus: async (payload) => {
-              statusWrites.push(payload.sha);
-              throw denied;
+              statusWrites.push({ sha: payload.sha, via: 'workflow' });
+              if (workflowWrite === 'deny') {
+                throw denied;
+              }
+              return { data: { id: 1 } };
             },
           },
         },
@@ -344,7 +347,19 @@ REFUSED_STATUS_RUNNER_JS = textwrap.dedent("""
         console: { log() {} },
         require: () => ({
           createTokenAwareRetry: async () => ({
-            withRetry: async () => null,
+            withRetry: async (fn) => {
+              const balancerGithub = {
+                rest: {
+                  repos: {
+                    createCommitStatus: async (payload) => {
+                      statusWrites.push({ sha: payload.sha, via: 'balancer' });
+                      return null;
+                    },
+                  },
+                },
+              };
+              return fn(balancerGithub);
+            },
           }),
         }),
         core: { warning: (m) => warnings.push(String(m)), summary: summaryStub },
@@ -386,15 +401,18 @@ REFUSED_STATUS_RUNNER_JS = textwrap.dedent("""
       baseRepo: 'stranske/Workflows',
     };
     process.stdout.write(JSON.stringify({
-      fork: await runCase({ ...FORK, state: 'success' }),
-      same_repo: await runCase({ ...SAME, state: 'success' }),
+      same_repo_balancer_blocked: await runCase({
+        ...SAME, state: 'success', workflowWrite: 'allow',
+      }),
+      fork: await runCase({ ...FORK, state: 'success', workflowWrite: 'deny' }),
+      same_repo: await runCase({ ...SAME, state: 'success', workflowWrite: 'deny' }),
     }));
   })();
     """).strip()
 
 
-def test_refused_status_write_is_not_silent(tmp_path: Path) -> None:
-    """Template must retry after withRetry swallows a permission refusal (#6030)."""
+def test_refused_status_write_is_not_silently_ignored(tmp_path: Path) -> None:
+    """Balancer block must fall through to a workflow-token retry on the same SHA (#6030, #6084)."""
     node = shutil.which("node")
     if node is None:
         if os.environ.get("CI"):
@@ -416,9 +434,21 @@ def test_refused_status_write_is_not_silent(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stderr
     outcomes = json.loads(completed.stdout)
 
+    def _assert_two_write_sequence(case: dict[str, Any], *, second_via: str) -> None:
+        assert len(case["statusWrites"]) == 2, case
+        assert case["statusWrites"][0] == {"sha": "headsha", "via": "balancer"}, case
+        assert case["statusWrites"][1] == {"sha": "headsha", "via": second_via}, case
+
+    blocked = outcomes["same_repo_balancer_blocked"]
+    _assert_two_write_sequence(blocked, second_via="workflow")
+    assert blocked["threw"] is None, blocked
+    assert any("retrying with workflow token" in warning for warning in blocked["warnings"])
+    assert blocked["summaryWrites"] == 0
+    assert blocked["summaryRaw"] == []
+
     fork = outcomes["fork"]
     assert fork["threw"] is None, fork
-    assert fork["statusWrites"] == ["headsha"], fork
+    _assert_two_write_sequence(fork, second_via="workflow")
     assert any("retrying with workflow token" in warning for warning in fork["warnings"])
     assert fork["summaryWrites"] == 1
     summary = " ".join(fork["summaryRaw"])
@@ -426,7 +456,7 @@ def test_refused_status_write_is_not_silent(tmp_path: Path) -> None:
     assert "read-only" in summary or "fork" in summary.lower()
 
     same_repo = outcomes["same_repo"]
-    assert same_repo["statusWrites"] == ["headsha"], same_repo
+    _assert_two_write_sequence(same_repo, second_via="workflow")
     assert same_repo["threw"] is not None
     assert same_repo["threw"]["status"] == 403
     assert same_repo["summaryWrites"] == 0
