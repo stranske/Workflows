@@ -289,6 +289,47 @@ def test_stable_generated_delivery_requires_an_exact_head_seal(tmp_path: Path) -
     )
 
 
+def test_failed_seal_job_is_not_explained_by_a_valid_body_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    record = {
+        "schema": "sync-pr-delivery-record/v1",
+        "repository": "stranske/Ready",
+        "lease_expires_at": "2099-08-14T00:00:00Z",
+        "delivery_state": "sealed",
+        "sealed_head_sha": "head-abc",
+    }
+    event = {
+        "pull_request": {
+            "body": (
+                f"<!-- sync-pr-delivery-record:v1 {json.dumps(record, separators=(',', ':'))} -->"
+            ),
+            "head": {
+                "ref": "sync/workflows-delivery",
+                "sha": "head-abc",
+                "repo": {"full_name": "stranske/Ready"},
+            },
+            "base": {"repo": {"full_name": "stranske/Ready"}},
+        }
+    }
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps(event), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+    monkeypatch.setenv("DELIVERY_SEAL_RESULT", "failure")
+    monkeypatch.setenv("DOC_ONLY", "true")
+    monkeypatch.setenv("RUN_CORE", "false")
+    monkeypatch.setenv("GATE_ARTIFACTS_ROOT", str(tmp_path / "artifacts"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+
+    result = gate_summary.summarize(gate_summary.build_context())
+
+    assert result.state == "failure"
+    assert result.description == (
+        "Generated delivery is not sealed: generated delivery seal job failed."
+    )
+
+
 def test_fork_cannot_claim_a_stable_generated_delivery_branch(tmp_path: Path) -> None:
     event_path = tmp_path / "event.json"
     event_path.write_text(
