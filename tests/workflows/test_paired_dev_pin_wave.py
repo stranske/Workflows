@@ -358,7 +358,7 @@ def test_maint52_workflow_orders_producers_before_paired_consumers_and_preserves
     assert "Resolve pairing layout at settled source" in text
     assert "refusing ambiguous layout" in text
     assert 'echo "mode=legacy" >> "$GITHUB_OUTPUT"' in text
-    assert 'if [ "${{ steps.layout.outputs.mode }}" = "paired" ]; then' in text
+    assert 'if [ "$PAIRING_MODE" = "paired" ]; then' in text
     assert "config/consumer_dev_pin_pairs.json" in text
     assert "scripts/pair_dev_pin_wave.py" in text
     assert text.count("ref: ${{ inputs.source_sha || github.sha }}") == 2
