@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -4065,11 +4066,53 @@ def write_repo_artifacts(output_dir: Path, state: dict[str, Any], max_drafts: in
     (repo_dir / "issue-drafts.md").write_text("\n".join(draft_lines), encoding="utf-8")
 
 
+def summarize_undecided_agreed_candidates(
+    active_states: list[dict[str, Any]],
+    approved_queue: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, int]]:
+    """Count round-2 `converged_candidates` per active repo not yet in `approved_queue`."""
+    approved_counts: Counter[tuple[str, str]] = Counter()
+    if isinstance(approved_queue, dict):
+        for field in ("issues", "held_approved_issues"):
+            for item in approved_queue.get(field, []) or []:
+                if not isinstance(item, dict):
+                    continue
+                repo = str(item.get("repo") or "").strip().lower()
+                title = normalize_issue_title(str(item.get("title") or "")).lower()
+                if repo and title:
+                    approved_counts[(repo, title)] += 1
+
+    by_repo: dict[str, int] = {}
+    for state in active_states:
+        converged = state.get("round2_converged")
+        if not isinstance(converged, dict):
+            continue
+        candidates = converged.get("converged_candidates")
+        if not isinstance(candidates, list):
+            continue
+        repo_name = str(state.get("repo") or "").strip()
+        repo_key = repo_name.lower()
+        undecided_count = 0
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            title_key = normalize_issue_title(str(candidate.get("title") or "")).lower()
+            if repo_key and title_key and approved_counts[(repo_key, title_key)] > 0:
+                approved_counts[(repo_key, title_key)] -= 1
+                continue
+            undecided_count += 1
+        if undecided_count > 0:
+            by_repo[repo_name] = by_repo.get(repo_name, 0) + undecided_count
+
+    return sum(by_repo.values()), by_repo
+
+
 def write_packet(
     output_dir: Path,
     states: list[dict[str, Any]],
     generated_on: str,
     gitnexus_preflight_result: dict[str, Any] | None = None,
+    approved_queue: dict[str, Any] | None = None,
 ) -> None:
     gitnexus_preflight_result = gitnexus_preflight_result or {"warnings": [], "refreshed": []}
     active = [state for state in states if state["status"] == "active"]
@@ -4088,6 +4131,27 @@ def write_packet(
         state for state in active if state["review_execution"]["status"] == "executed"
     ]
     automated_gap_repos = [state for state in active if state["review_execution"]["gap_count"] > 0]
+    if approved_queue is None:
+        queue_path = output_dir / "approved-issue-queue.json"
+        if queue_path.is_file():
+            try:
+                loaded_queue = json.loads(queue_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_queue, dict):
+                    approved_queue = loaded_queue
+            except (OSError, json.JSONDecodeError):
+                approved_queue = None
+    undecided_total, undecided_by_repo = summarize_undecided_agreed_candidates(
+        active, approved_queue
+    )
+    undecided_summary_lines = [
+        f"- Undecided agreed candidates: `{undecided_total}`"
+        + (
+            f" (across `{len(undecided_by_repo)}` repo{'s' if len(undecided_by_repo) != 1 else ''})"
+            if undecided_by_repo
+            else ""
+        ),
+        *[f"  - `{repo}`: `{count}`" for repo, count in sorted(undecided_by_repo.items())],
+    ]
 
     lines = [
         f"# Weekly Design Review Decision Packet - {generated_on}",
@@ -4101,6 +4165,7 @@ def write_packet(
         f"- Active repos with automated review execution: `{len(executed_reviews)}`",
         f"- Active repos blocked before review: `{len(blocked)}`",
         f"- Active repos with issue-draft inputs: `{len(issue_candidate_repos)}`",
+        *undecided_summary_lines,
         f"- Active repos with automated material/blocking gaps: `{len(automated_gap_repos)}`",
         f"- GitNexus maps refreshed before review: `{len(gitnexus_preflight_result.get('refreshed', []))}`",
         f"- GitNexus preflight warnings: `{len(gitnexus_preflight_result.get('warnings', []))}`",
@@ -4263,6 +4328,8 @@ def write_packet(
                 "review_execution_count": len(executed_reviews),
                 "blocked_review_count": len(blocked),
                 "issue_candidate_repo_count": len(issue_candidate_repos),
+                "undecided_agreed_candidate_count": undecided_total,
+                "undecided_agreed_candidates_by_repo": undecided_by_repo,
                 "automated_gap_repo_count": len(automated_gap_repos),
                 "gitnexus_preflight": gitnexus_preflight_result,
                 "repos": [
@@ -4360,8 +4427,14 @@ def main() -> None:
     ]
     for state in states:
         write_repo_artifacts(output_dir, state, max_drafts=args.max_drafts_per_repo)
-    write_packet(output_dir, states, generated_on, preflight_result)
     approved_queue = write_approved_issue_queue(output_dir, states, feedback_config, generated_on)
+    write_packet(
+        output_dir,
+        states,
+        generated_on,
+        preflight_result,
+        approved_queue=approved_queue,
+    )
 
     print(
         json.dumps(
