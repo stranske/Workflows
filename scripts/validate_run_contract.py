@@ -622,6 +622,7 @@ def validate_fact_sets(
                 if (
                     isinstance(term, dict)
                     and term.get("sign") == "non_negative"
+                    and isinstance(value, (int, float))
                     and _is_finite_number(value)
                     and value < 0
                 ):
