@@ -332,3 +332,12 @@ def test_workflow_is_pinned_and_limited_to_readers() -> None:
         if row.get("source") == ".github/workflows/maint-94-interop-refresh-pins.yml"
     )
     assert set(entry["include_repos"]) == {"stranske/Deliverable-Render", "stranske/Manager-Mosaic"}
+
+
+def test_publish_step_uses_only_flags_gh_accepts() -> None:
+    result_run = _step_run("result")
+    assert 'gh pr edit "$existing" --body-file "$body_file" --ready' in result_run
+    assert (
+        'gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file" --ready'
+        in result_run
+    )
