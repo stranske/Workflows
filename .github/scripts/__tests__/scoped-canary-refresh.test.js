@@ -1108,3 +1108,228 @@ test('non-canary stand-in builds promotion evidence when classic and applicable 
   assert.equal(evidence.results.length, 1);
   assert.equal(evidence.results[0].head_sha, canaryMainHead);
 });
+
+const { readCanaryRefreshState } = require('../consumer_sync/maint71_merge_sync_prs');
+function fullScopeRefreshHarness(t, {
+  runs = [],
+  active = [],
+  payloadBySha = {},
+  canaryConfigByRef = {},
+  jobsByRunId = {},
+  expectedCanaries = ['owner/canary'],
+  registeredRepositories = ['owner/canary', 'owner/lms'],
+  sourceSha = source,
+} = {}) {
+  const payloadReads = [];
+  t.mock.method(payloads, 'readDeliveryPayload', async (sha) => {
+    payloadReads.push(sha);
+    if (!payloadBySha[sha]) throw new Error(`missing payload for ${sha}`);
+    return payloadBySha[sha];
+  });
+  const client = {
+    rest: {
+      repos: {
+        getCommit: async () => ({ data: { sha: sourceSha } }),
+        getContent: async ({ ref }) => {
+          const repos = canaryConfigByRef[ref] || expectedCanaries;
+          return {
+            data: {
+              content: Buffer.from(JSON.stringify({
+                canaries: repos.map((repo) => ({ repo })),
+              })).toString('base64'),
+            },
+          };
+        },
+      },
+      actions: {
+        listWorkflowRuns: async ({ status }) => ({
+          data: {
+            workflow_runs: status ? active.filter((row) => row.status === status) : runs,
+          },
+        }),
+        listJobsForWorkflowRun: () => {},
+      },
+      pulls: { list: async () => ({ data: [] }) },
+    },
+    paginate: async (_method, params) => jobsByRunId[params.run_id] || [
+      { steps: [{ name: 'Authorize canary payload mutation', conclusion: 'success' }] },
+    ],
+  };
+  return {
+    payloadReads,
+    read: (extra = {}) => readCanaryRefreshState({
+      withRetry: (fn) => fn(client),
+      context,
+      expectedCanaries,
+      registeredRepositories,
+      planScope: 'full',
+      sourceSha,
+      ...extra,
+    }),
+  };
+}
+
+function fullScopeRun(sha, extra = {}) {
+  return {
+    id: 501,
+    head_branch: 'main',
+    head_sha: sha,
+    status: 'completed',
+    conclusion: 'success',
+    run_started_at: '2026-12-22T05:00:00Z',
+    created_at: '2026-12-22T05:00:00Z',
+    updated_at: '2026-12-22T05:05:00Z',
+    display_title: `Maint 68 canary auto source=${sha} candidates=* dry=false guard=delivery-v1`,
+    ...extra,
+  };
+}
+
+test('readCanaryRefreshState enables non_canary_promote against an older successful full-scope baseline when only a non-canary payload changed', async (t) => {
+  const baselinePayload = {
+    digest: `sha256:${'1'.repeat(64)}`,
+    files: {
+      'owner/canary': { '.github/workflows/ci.yml': { content: 'canary-v1' } },
+      'owner/lms': { '.github/workflows/agents-guard.yml': { content: 'lms-v1' } },
+    },
+  };
+  const currentPayload = {
+    digest: `sha256:${'2'.repeat(64)}`,
+    files: {
+      'owner/canary': { '.github/workflows/ci.yml': { content: 'canary-v1' } },
+      'owner/lms': { '.github/workflows/agents-guard.yml': { content: 'lms-v2' } },
+    },
+  };
+  const harness = fullScopeRefreshHarness(t, {
+    runs: [fullScopeRun(base)],
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+  });
+  const state = await harness.read();
+  assert.equal(state.eligible, true);
+  assert.equal(state.unchanged_since, undefined);
+  assert.equal(state.non_canary_promote, true);
+  assert.deepEqual(state.delivery_repositories, ['owner/lms']);
+  assert.equal(state.prior_delivered_source, base);
+  assert.equal(state.canary_digest_unchanged, true);
+  assert.equal(state.changed_repository_count, 1);
+  assert.equal(state.delivery_repository_count, 1);
+});
+
+test('readCanaryRefreshState keeps canary phase when a canary payload also changed relative to the prior delivered baseline', async (t) => {
+  const baselinePayload = {
+    digest: `sha256:${'1'.repeat(64)}`,
+    files: {
+      'owner/canary': { '.github/workflows/ci.yml': { content: 'canary-v1' } },
+      'owner/lms': { '.github/workflows/agents-guard.yml': { content: 'lms-v1' } },
+    },
+  };
+  const currentPayload = {
+    digest: `sha256:${'2'.repeat(64)}`,
+    files: {
+      'owner/canary': { '.github/workflows/ci.yml': { content: 'canary-v2' } },
+      'owner/lms': { '.github/workflows/agents-guard.yml': { content: 'lms-v2' } },
+    },
+  };
+  const harness = fullScopeRefreshHarness(t, {
+    runs: [fullScopeRun(base)],
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+  });
+  const state = await harness.read();
+  assert.equal(state.eligible, true);
+  assert.equal(state.prior_delivered_source, base);
+  assert.equal(state.non_canary_promote, undefined);
+  assert.equal(state.delivery_repositories, undefined);
+  assert.equal(state.changed_repository_count, 2);
+  assert.equal(state.delivery_repository_count, 2);
+});
+
+test('readCanaryRefreshState does not self-compare or enable non_canary_promote when verified delivery history is absent', async (t) => {
+  const currentPayload = {
+    digest: `sha256:${'2'.repeat(64)}`,
+    files: {
+      'owner/canary': { '.github/workflows/ci.yml': { content: 'canary-v1' } },
+      'owner/lms': { '.github/workflows/agents-guard.yml': { content: 'lms-v2' } },
+    },
+  };
+  const harness = fullScopeRefreshHarness(t, {
+    runs: [],
+    payloadBySha: { [source]: currentPayload },
+  });
+  const state = await harness.read();
+  assert.equal(state.eligible, true);
+  assert.equal(state.unchanged_since, undefined);
+  assert.equal(state.prior_delivered_source, undefined);
+  assert.equal(state.non_canary_promote, undefined);
+  assert.equal(state.delivery_repositories, undefined);
+  assert.deepEqual(harness.payloadReads, [source]);
+});
+
+test('readCanaryRefreshState ignores un-authorized guarded and incompatible-canary runs when selecting the prior delivered baseline', async (t) => {
+  const olderSha = 'e'.repeat(40);
+  const skippedSha = 'c'.repeat(40);
+  const baselinePayload = {
+    digest: `sha256:${'1'.repeat(64)}`,
+    files: {
+      'owner/canary': { '.github/workflows/ci.yml': { content: 'canary-v1' } },
+      'owner/lms': { '.github/workflows/agents-guard.yml': { content: 'lms-v1' } },
+    },
+  };
+  const currentPayload = {
+    digest: `sha256:${'2'.repeat(64)}`,
+    files: {
+      'owner/canary': { '.github/workflows/ci.yml': { content: 'canary-v1' } },
+      'owner/lms': { '.github/workflows/agents-guard.yml': { content: 'lms-v2' } },
+    },
+  };
+  const incompatibleRun = fullScopeRun(base, { id: 601, run_started_at: '2026-12-22T06:00:00Z' });
+  const unAuthorizedRun = fullScopeRun(skippedSha, { id: 602, run_started_at: '2026-12-22T07:00:00Z' });
+  const absentHarness = fullScopeRefreshHarness(t, {
+    runs: [unAuthorizedRun, incompatibleRun],
+    payloadBySha: { [source]: currentPayload, [base]: baselinePayload, [skippedSha]: currentPayload },
+    canaryConfigByRef: { [base]: ['owner/other-canary'] },
+    jobsByRunId: {
+      602: [{ steps: [{ name: 'Authorize canary payload mutation', conclusion: 'skipped' }] }],
+    },
+  });
+  const absent = await absentHarness.read();
+  assert.equal(absent.eligible, true);
+  assert.equal(absent.prior_delivered_source, undefined);
+  assert.equal(absent.non_canary_promote, undefined);
+  assert.equal(absent.delivery_repositories, undefined);
+  assert.deepEqual(absentHarness.payloadReads, [source]);
+
+  const verifiedOlderRun = fullScopeRun(olderSha, { id: 600, run_started_at: '2026-12-21T05:00:00Z' });
+  const recoveredHarness = fullScopeRefreshHarness(t, {
+    runs: [unAuthorizedRun, incompatibleRun, verifiedOlderRun],
+    payloadBySha: { [source]: currentPayload, [olderSha]: baselinePayload },
+    canaryConfigByRef: { [base]: ['owner/other-canary'] },
+    jobsByRunId: {
+      602: [{ steps: [{ name: 'Authorize canary payload mutation', conclusion: 'skipped' }] }],
+    },
+  });
+  const recovered = await recoveredHarness.read();
+  assert.equal(recovered.eligible, true);
+  assert.equal(recovered.prior_delivered_source, olderSha);
+  assert.equal(recovered.non_canary_promote, true);
+  assert.deepEqual(recovered.delivery_repositories, ['owner/lms']);
+});
+
+test('readCanaryRefreshState skips without non_canary_promote when the full-scope digest is unchanged since the prior delivered run', async (t) => {
+  const unchangedPayload = {
+    digest: `sha256:${'1'.repeat(64)}`,
+    files: {
+      'owner/canary': { '.github/workflows/ci.yml': { content: 'canary-v1' } },
+      'owner/lms': { '.github/workflows/agents-guard.yml': { content: 'lms-v1' } },
+    },
+  };
+  const harness = fullScopeRefreshHarness(t, {
+    runs: [fullScopeRun(base)],
+    payloadBySha: { [base]: unchangedPayload, [source]: unchangedPayload },
+  });
+  const state = await harness.read();
+  assert.equal(state.eligible, false);
+  assert.equal(state.producer_succeeded, true);
+  assert.equal(state.unchanged_since, base);
+  assert.equal(state.non_canary_promote, undefined);
+  assert.equal(state.changed_repository_count, 0);
+  assert.equal(state.delivery_repository_count, 0);
+});

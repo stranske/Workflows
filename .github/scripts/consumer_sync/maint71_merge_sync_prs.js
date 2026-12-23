@@ -472,6 +472,13 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
     && run.status === 'completed' && run.conclusion === 'success'
     && (refreshPlan?.plan_scope === 'source-delta' || !deliveryDigest || run.delivery_digest)))
     .sort(newestRefreshExecution)[0];
+  const priorDelivered = refreshPlan?.plan_scope !== 'source-delta' && deliveryDigest
+    ? valid.filter((run) => run.refresh_candidates_match && !run.refresh_potential_overwrite
+      && !run.refresh_not_started && !run.refresh_unknown
+      && run.status === 'completed' && run.conclusion === 'success'
+      && Boolean(run.delivery_digest))
+      .sort(newestRefreshExecution)[0]
+    : null;
   const identityMatches = (run) => !driftKey || String(run.display_title).includes(` drift=${driftKey}`);
   const successful = matching.find((run) => !run.refresh_not_started && (refreshPlan?.plan_scope === 'source-delta'
     ? latestSuccess === run && run.delivery_digest === deliveryDigest
@@ -516,7 +523,8 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
     && !coveredByCurrentBaseline(run, refreshPlan, deliveryDigest));
   const ownerConflict = currentBaselineOwnerConflict(runs, refreshPlan, deliveryDigest);
   const prior = active || writer || ownerConflict || unknown || successful || recent;
-  return { sha, delivery_digest: deliveryDigest, unchanged_since: successful?.source_commit, drift_key: driftKey, runs, candidates: candidateSet(candidates), eligible: !prior,
+  return { sha, delivery_digest: deliveryDigest, unchanged_since: successful?.source_commit,
+    prior_delivered_source: priorDelivered?.source_commit, drift_key: driftKey, runs, candidates: candidateSet(candidates), eligible: !prior,
     producer_succeeded: Boolean(successful) && !unknown && !ownerConflict,
     ...(refreshPlan ? { refresh_plan: refreshPlan } : {}),
     state: active ? active.status : writer ? 'writer-active'
@@ -575,7 +583,8 @@ function refreshDigestRepositories({ refreshPlan, candidates, registeredReposito
 }
 
 async function annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha) {
-  if (state.refresh_plan?.plan_scope === 'source-delta' || !registeredRepositories?.length || !payload) return state;
+  if (state.refresh_plan?.plan_scope === 'source-delta' || !registeredRepositories?.length
+    || !payload || !state.delivery_digest) return state;
   if (!/^[a-f0-9]{40}$/.test(baselineSha || '')) return state;
   const canarySet = new Set(candidates);
   const baseline = await readRefreshPayload(baselineSha, registeredRepositories);
@@ -927,7 +936,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
   state.registered_repositories = digestRepositories;
   if (historyReconciliation) state.history_reconciliation = historyReconciliation;
   if (state.eligible && payload) await deferSealedCanaryRefresh({ state, payload, withRetry, now });
-  const baselineSha = state.unchanged_since || state.sha;
+  const baselineSha = state.unchanged_since || state.prior_delivered_source;
   await annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha);
   return state;
 }
