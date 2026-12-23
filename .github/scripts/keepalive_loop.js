@@ -4219,18 +4219,24 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         // If the job was skipped/cancelled, it usually means the workflow condition
         // prevented execution (e.g. gate not ready, label missing, concurrency).
         // Don't treat this as an agent failure.
+        const preserveDeferredThresholdPause =
+          forcedLeaseDeferred &&
+          normalise(failure.reason) === 'agent-run-failed' &&
+          toNumber(failure.count, 0) >= failureThreshold;
         if (runResult === 'skipped') {
-          if (!(forcedLeaseDeferred && normalise(failure.reason) === 'agent-run-failed' && toNumber(failure.count, 0) >= failureThreshold)) {
+          if (!preserveDeferredThresholdPause) {
             failure = {};
           }
           summaryReason = 'agent-run-skipped';
         } else if (runResult === 'cancelled') {
-          if (!(forcedLeaseDeferred && normalise(failure.reason) === 'agent-run-failed' && toNumber(failure.count, 0) >= failureThreshold)) {
+          if (!preserveDeferredThresholdPause) {
             failure = {};
           }
           summaryReason = 'agent-run-cancelled';
         } else if (isTransientFailure) {
-          failure = {};
+          if (!preserveDeferredThresholdPause) {
+            failure = {};
+          }
           summaryReason = 'agent-run-transient';
         } else {
           const same = failure.reason === 'agent-run-failed';
