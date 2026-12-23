@@ -311,7 +311,9 @@ test('loadKeepaliveState returns empty state when comment missing', async () => 
 });
 
 test('failed comment listing is not empty state', async () => {
-  const github = buildGithubStub({ comments: [] });
+  const storedState = { trace: 'trace-y', iteration: 7, failure: { count: 2 }, switch_count: 1 };
+  const github = buildGithubStub({ comments: [{ id: 55, body: formatStateComment(storedState) }] });
+  const listComments = github.rest.issues.listComments;
   const listError = Object.assign(new Error('GitHub API 502 Bad Gateway'), { status: 502 });
   github.rest.issues.listComments = async () => {
     throw listError;
@@ -323,6 +325,7 @@ test('failed comment listing is not empty state', async () => {
     (error) => {
       assert.ok(error instanceof KeepaliveStateReadError);
       assert.equal(error.name, 'KeepaliveStateReadError');
+      assert.equal(error.code, 'comment-list-failed');
       assert.equal(error.cause, listError);
       assert.equal(error.status, 502);
       return true;
@@ -340,6 +343,13 @@ test('failed comment listing is not empty state', async () => {
     (error) => error instanceof KeepaliveStateReadError && error.name === 'KeepaliveStateReadError',
   );
   assert.equal(github.actions.length, 0);
+
+  github.rest.issues.listComments = listComments;
+  const recovered = await loadKeepaliveState({ github, context, prNumber: 88, trace: 'trace-y' });
+  assert.equal(recovered.commentId, 55);
+  assert.equal(recovered.state.iteration, storedState.iteration);
+  assert.deepEqual(recovered.state.failure, storedState.failure);
+  assert.equal(recovered.state.switch_count, storedState.switch_count);
 
   const clientWithoutPaginate = {
     actions: [],
@@ -384,6 +394,7 @@ test('successful zero-comment listing starts with fresh state', async () => {
   assert.equal(manager.commentId, 0);
   assert.equal(manager.state.iteration, undefined);
   assert.equal(manager.state.pr_number, 89);
+  assert.equal(github.actions.length, 0);
 
   const saved = await manager.save({ iteration: 1 });
   assert.equal(saved.state.iteration, 1);
