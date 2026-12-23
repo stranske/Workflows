@@ -3476,6 +3476,52 @@ out that exact source for its pin file, propagation script and wave hash, then
 regenerates against the current consumer base. Omitting `source_sha` selects the
 trigger's source commit for a new wave. A moving ref or malformed SHA is rejected.
 
+#### Paired cross-repo dev-pin waves
+
+When a consumer repository pins a producer repository's commit SHA for joint
+`[dev]` dependency installation (declared as data in
+`config/consumer_dev_pin_pairs.json`, currently
+`stranske/Travel-Plan-Permission` -> `stranske/trip-planner`), Maint 52 orders
+delivery into two stages via `scripts/pair_dev_pin_wave.py`:
+
+1. **Primary stage (`sync`)**: delivers producers and all unpaired consumers
+   first, opening `stranske/Travel-Plan-Permission`'s dev-tool PR before any
+   paired consumer runs.
+2. **Paired stage (`sync-paired`, `needs: [prepare, sync]`)**: after syncing
+   dev pins and regenerating locks in the paired consumer, checks whether the
+   currently pinned producer commit still co-resolves with the consumer's
+   updated `pyproject.toml` and `requirements.lock`.
+   - If it conflicts, Maint 52 resolves the producer's **accepted default-branch
+     HEAD** (never an unmerged PR head). When that merged commit co-resolves
+     with both `pyproject.toml` and `requirements.lock`, Maint 52 advances the
+     configured workflow pin (`TPP_PINNED_REF`), writes the new verbatim
+     producer snapshot (`tests/fixtures/tpp_dev_pins/<sha>/pyproject.toml`,
+     preserving older snapshots), updates configured doc mirror lines citing
+     that workflow, and stages all of them in the same dev-tool PR.
+   - If the producer's default-branch HEAD still conflicts (for example because
+     the producer's dev-tool PR from the same wave has not yet merged),
+     `scripts/pair_dev_pin_wave.py pair` exits `3` and Maint 52 defers
+     publication (`has_changes=false`) instead of opening a failing consumer PR.
+
+**Ownership and triggers when a wave cannot land in one pass:**
+
+- **Producer pin merge**: `stranske/Workflows` (Maint 52) opens the producer's
+  dev-tool PR; `stranske/Travel-Plan-Permission` CI and Maint 71 own merging it
+  onto the producer's default branch.
+- **Consumer pin and snapshot raise**: `stranske/Workflows` (Maint 52
+  `sync-paired`) owns raising `TPP_PINNED_REF`, writing the producer snapshot,
+  and updating `docs/design-coverage-map.md` in `stranske/trip-planner`'s
+  dev-tool PR once `stranske/Travel-Plan-Permission`'s default branch carries
+  co-resolving pins.
+- **Triggers**: once the producer PR merges, the deferred consumer wave drains
+  on either a scoped Maint 52 dispatch
+  (`gh workflow run maint-52-sync-dev-versions.yml -f repos=stranske/trip-planner -f source_sha=<settled_source_sha>`)
+  or the weekly Sunday 05:00 UTC Maint 52 schedule.
+- **Runtime lock conflicts**: if `requirements.lock` still conflicts with the
+  producer's merged default-branch HEAD on a non-dev-tool runtime package (such
+  as `opentelemetry-api`), Maint 52 stays deferred and `stranske/trip-planner`
+  owns updating its runtime lock before the dev-tool wave publishes.
+
 For a tool-only `pyproject.toml` with no package declaration (as in Orchestrator),
 Maint 52 leaves the file's tool configuration alone instead of adding
 `[project.optional-dependencies]`. It still synchronizes any supported direct
