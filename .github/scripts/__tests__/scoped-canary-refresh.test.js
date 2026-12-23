@@ -999,7 +999,11 @@ test('retained merge report is uploaded after candidate refresh writes accountin
 });
 
 const canaryMainHead = 'f'.repeat(40);
+const classicCi = 'Legacy / ci';
 const rulesetGate = 'Ruleset / gate';
+const classicBranchProtection = {
+  required_status_checks: { contexts: [classicCi], checks: [] },
+};
 const rulesetOnly = {
   id: 1,
   enforcement: 'active',
@@ -1049,6 +1053,16 @@ const standInArgs = (api, repository = 'owner/canary') => ({
   sourceCommit: source,
 });
 
+test('non-canary stand-in refuses promotion when classic checks pass but an applicable ruleset gate is pending', async () => {
+  const api = standInGithub({
+    branchProtection: classicBranchProtection,
+    checkRuns: [{ name: classicCi, status: 'completed', conclusion: 'success' }],
+    statuses: [{ context: rulesetGate, state: 'pending', description: 'queued' }],
+  });
+  await assert.rejects(() => buildCanaryStandInEvidenceForPromotion(standInArgs(api)),
+    /non_canary_refresh_checks_not_green:owner\/canary/);
+});
+
 test('non-canary stand-in refuses promotion when a ruleset-required context is pending on the canary main head', async () => {
   const api = standInGithub({
     checkRuns: [{ name: 'Legacy / ci', status: 'completed', conclusion: 'success' }],
@@ -1079,4 +1093,18 @@ test('non-canary stand-in builds promotion evidence when ruleset-required checks
   assert.equal(evidence.results.length, 1);
   assert.equal(evidence.results[0].head_sha, canaryMainHead);
   assert.equal(evidence.results[0].evidence_source, 'no-change-canary');
+});
+
+test('non-canary stand-in builds promotion evidence when classic and applicable ruleset checks are green', async () => {
+  const api = standInGithub({
+    branchProtection: classicBranchProtection,
+    checkRuns: [
+      { name: classicCi, status: 'completed', conclusion: 'success' },
+      { name: rulesetGate, status: 'completed', conclusion: 'success' },
+    ],
+    statuses: [{ context: rulesetGate, state: 'success', description: 'ok' }],
+  });
+  const evidence = await buildCanaryStandInEvidenceForPromotion(standInArgs(api));
+  assert.equal(evidence.results.length, 1);
+  assert.equal(evidence.results[0].head_sha, canaryMainHead);
 });

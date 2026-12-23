@@ -596,40 +596,8 @@ async function annotateNonCanaryRefreshScope(state, payload, registeredRepositor
   return state;
 }
 
-async function resolveRequiredContextsForBranch({ withRetry, owner, repo, branch }) {
+async function loadApplicableRulesetContexts({ withRetry, owner, repo, branch }) {
   const { requiredContextsFromRulesets } = require('./sync_pr_merge_contract');
-  try {
-    const { data: protection } = await withRetry((client) =>
-      client.rest.repos.getBranchProtection({ owner, repo, branch }),
-    );
-    const requiredStatusChecks = protection?.required_status_checks || {};
-    const requiredContexts = new Set();
-    for (const contextName of requiredStatusChecks.contexts || []) {
-      const normalized = String(contextName || '').trim();
-      if (normalized) requiredContexts.add(normalized);
-    }
-    for (const check of requiredStatusChecks.checks || []) {
-      const normalized = String(check?.context || '').trim();
-      if (normalized) requiredContexts.add(normalized);
-    }
-    if (requiredContexts.size > 0) {
-      return { contexts: requiredContexts, source: 'branch-protection' };
-    }
-    console.log(
-      `Legacy branch protection for ${owner}/${repo}@${branch} has no ` +
-        'required checks; checking active repository and organization rulesets',
-    );
-  } catch (error) {
-    const status = error?.status || error?.response?.status;
-    if (status === 403 || status === 404) {
-      console.log(
-        `Branch protection unavailable for ${owner}/${repo}@${branch} ` +
-          `(${status}); checking active repository and organization rulesets`,
-      );
-    } else {
-      throw error;
-    }
-  }
   const { data: rulesetList } = await withRetry((client) =>
     client.rest.repos.getRepoRulesets({ owner, repo, includes_parents: true }),
   );
@@ -644,13 +612,60 @@ async function resolveRequiredContextsForBranch({ withRetry, owner, repo, branch
     );
     rulesets.push(rulesetDetail);
   }
-  const requiredContexts = requiredContextsFromRulesets(rulesets, branch);
-  console.log(
-    requiredContexts.size > 0
-      ? `Ruleset required checks: ${[...requiredContexts].join(', ')}`
-      : `No active ruleset requires status checks for ${owner}/${repo}@${branch}`,
-  );
-  return { contexts: requiredContexts, source: 'rulesets' };
+  return requiredContextsFromRulesets(rulesets, branch);
+}
+
+async function resolveRequiredContextsForBranch({
+  withRetry, owner, repo, branch, unionRulesets = false,
+}) {
+  const requiredContexts = new Set();
+  let hasBranchProtectionContexts = false;
+  try {
+    const { data: protection } = await withRetry((client) =>
+      client.rest.repos.getBranchProtection({ owner, repo, branch }),
+    );
+    const requiredStatusChecks = protection?.required_status_checks || {};
+    for (const contextName of requiredStatusChecks.contexts || []) {
+      const normalized = String(contextName || '').trim();
+      if (normalized) requiredContexts.add(normalized);
+    }
+    for (const check of requiredStatusChecks.checks || []) {
+      const normalized = String(check?.context || '').trim();
+      if (normalized) requiredContexts.add(normalized);
+    }
+    hasBranchProtectionContexts = requiredContexts.size > 0;
+    if (!unionRulesets && hasBranchProtectionContexts) {
+      return { contexts: requiredContexts, source: 'branch-protection' };
+    }
+    if (!hasBranchProtectionContexts) {
+      console.log(
+        `Legacy branch protection for ${owner}/${repo}@${branch} has no ` +
+          'required checks; checking active repository and organization rulesets',
+      );
+    }
+  } catch (error) {
+    const status = error?.status || error?.response?.status;
+    if (status === 403 || status === 404) {
+      console.log(
+        `Branch protection unavailable for ${owner}/${repo}@${branch} ` +
+          `(${status}); checking active repository and organization rulesets`,
+      );
+    } else {
+      throw error;
+    }
+  }
+  const rulesetContexts = await loadApplicableRulesetContexts({ withRetry, owner, repo, branch });
+  for (const contextName of rulesetContexts) requiredContexts.add(contextName);
+  const hasRulesetContexts = rulesetContexts.size > 0;
+  if (hasRulesetContexts) {
+    console.log(`Ruleset required checks: ${[...rulesetContexts].join(', ')}`);
+  } else if (!hasBranchProtectionContexts) {
+    console.log(`No active ruleset requires status checks for ${owner}/${repo}@${branch}`);
+  }
+  let source = 'rulesets';
+  if (hasBranchProtectionContexts && hasRulesetContexts) source = 'branch-protection+rulesets';
+  else if (hasBranchProtectionContexts) source = 'branch-protection';
+  return { contexts: requiredContexts, source };
 }
 
 async function defaultBranchStandInChecks({ withRetry, owner, repo }) {
@@ -662,7 +677,9 @@ async function defaultBranchStandInChecks({ withRetry, owner, repo }) {
   }));
   const headSha = String(ref?.object?.sha || '').trim().toLowerCase();
   if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error(`non_canary_refresh_head_unknown:${owner}/${repo}`);
-  const requiredCheckPolicy = await resolveRequiredContextsForBranch({ withRetry, owner, repo, branch });
+  const requiredCheckPolicy = await resolveRequiredContextsForBranch({
+    withRetry, owner, repo, branch, unionRulesets: true,
+  });
   const { contexts: requiredContexts } = requiredCheckPolicy;
   if (!requiredContexts.size) throw new Error(`non_canary_refresh_required_checks_unconfigured:${owner}/${repo}`);
   const { data: combinedStatus } = await withRetry((client) =>
