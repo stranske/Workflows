@@ -23,7 +23,7 @@ GATED = [
     (CONSUMER / "agents-auto-label.yml", "auto-label"),
     (CONSUMER / "agents-dedup.yml", "dedup"),
     (CONSUMER / "agents-issue-format-guard.yml", "check"),
-    (CONSUMER / "agents-issue-intake.yml", "check_labels"),
+    (CONSUMER / "agents-issue-intake.yml", "route"),
     (CONSUMER / "agents-capability-check.yml", "capability-check"),
     (CONSUMER / "agents-issue-optimizer.yml", "optimize_issue"),
 ]
@@ -55,7 +55,8 @@ def _evaluate(expression: str, github: dict) -> bool:
             node = node.get(part) if isinstance(node, dict) else None
         return node
 
-    names = [label["name"] for label in github["event"]["issue"]["labels"]]
+    issue = (github.get("event") or {}).get("issue") or {}
+    names = [label["name"] for label in issue.get("labels", [])]
     text = expression.replace("needs.route.outputs.should_run_bridge == 'true'", "True")
     text = re.sub(
         r"contains\((?:toJson\(|join\()?github\.event\.issue\.labels\.\*\.name(?:, ',')?\)?, ('[^']*')\)",
@@ -107,9 +108,28 @@ def _runs(path: Path, job: str, github: dict) -> bool:
         github["event"]["action"] = "labeled"
     if github["event"]["action"] == "labeled":
         github["event"]["label"] = {"name": LABELS[path.stem]}
-    if "intake" in path.name:  # intake only looks at issues that carry an agent label
+    if (
+        path.name == "agents-issue-intake.yml" and job == "check_labels"
+    ) or path.stem == "agents-63-issue-intake":
         github["event"]["issue"]["labels"] = [{"name": "agent:codex"}]
     return _evaluate(_condition(path, job), github)
+
+
+def _evaluate_job(path: Path, job: str, github: dict) -> bool:
+    expr = _condition(path, job)
+    expr = expr.replace("needs.route.outputs.should_run_bridge == 'true'", "True")
+    return _evaluate(expr, github)
+
+
+def _dispatch_event(*, mode: str = "agent_bridge") -> dict:
+    return {
+        "event_name": "workflow_dispatch",
+        "repository_owner": "stranske",
+        "event": {"inputs": {"mode": mode}},
+    }
+
+
+CONSUMER_INTAKE = CONSUMER / "agents-issue-intake.yml"
 
 
 @pytest.mark.parametrize(("path", "job"), GATED, ids=IDS)
@@ -184,3 +204,34 @@ def test_every_workflow_that_reacts_to_issues_is_listed_here() -> None:
             if issues is not None:
                 waking.add(path)
     assert waking == {path for path, _ in GATED}
+
+
+def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
+    jobs = yaml.safe_load(CONSUMER_INTAKE.read_text())["jobs"]
+    assert next(iter(jobs)) == "route"
+    route_if = _condition(CONSUMER_INTAKE, "route")
+    check_if = _condition(CONSUMER_INTAKE, "check_labels")
+    assert LISTED.findall(route_if)
+    assert not LISTED.findall(check_if)
+    assert not _runs(CONSUMER_INTAKE, "route", _event("someone-else", "NONE", action="labeled"))
+    assert _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "NONE", sender="stranske", action="labeled"),
+    )
+    assert _runs(CONSUMER_INTAKE, "route", _event("stranske", "OWNER"))
+    assert _evaluate(_condition(CONSUMER_INTAKE, "route"), _dispatch_event())
+    assert _evaluate(_condition(CONSUMER_INTAKE, "route"), _dispatch_event(mode="chatgpt_sync"))
+
+
+def test_consumer_intake_check_labels_keeps_downstream_eligibility_filters() -> None:
+    path = CONSUMER_INTAKE
+    trusted = _event("stranske", "OWNER", action="labeled")
+    assert _runs(path, "check_labels", trusted)
+    closed = _event("stranske", "OWNER", action="labeled")
+    closed["event"]["issue"]["state"] = "closed"
+    assert not _runs(path, "check_labels", closed)
+    no_agent = _event("stranske", "OWNER", action="opened")
+    assert not _evaluate_job(path, "check_labels", no_agent)
+    assert _evaluate_job(path, "check_labels", _dispatch_event())
+    assert _evaluate_job(path, "check_labels", _dispatch_event(mode="chatgpt_sync"))

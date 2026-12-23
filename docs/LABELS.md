@@ -165,7 +165,9 @@ these holds:
 - for the capability check and the optimizer, which react only to a label: anyone but the issue's author added it,
   which takes triage rights.
 
-Any other issue stays open and unprocessed until the owner labels it. Closing an issue always runs the format guard,
+Any other issue stays open and unprocessed until the repository owner adds a label (that `labeled` event is
+owner-caused and satisfies the trust rule above). Consumer intake skips its routing job entirely until then.
+Closing an issue always runs the format guard,
 for its label cleanup only. To add an account, change the list in every
 workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails while they differ.
 
