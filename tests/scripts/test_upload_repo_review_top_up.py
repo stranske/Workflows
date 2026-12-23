@@ -95,6 +95,18 @@ def top_up_patches(monkeypatch, tmp_path: Path, *, open_issues: list | None = No
     return stored
 
 
+def test_open_marker_count_excludes_closed_issues() -> None:
+    open_issue = {
+        "state": "OPEN",
+        "body": uploader.body_with_item_marker(REPO, "Open item", PRODUCTION_BODY),
+    }
+    closed_marked = {
+        "state": "CLOSED",
+        "body": uploader.body_with_item_marker(REPO, "Closed item", PRODUCTION_BODY),
+    }
+    assert uploader.count_open_repo_review_markers([open_issue, closed_marked]) == 1
+
+
 def test_top_up_stops_at_target(tmp_path: Path, monkeypatch, capsys) -> None:
     open_issue = {
         "number": 1,
