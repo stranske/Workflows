@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -185,13 +186,35 @@ removals:
     return source
 
 
+def read_canary_refresh_scope(repo_root, baseline_sha, source_sha, registered, canaries):
+    harness = ROOT / "tests/scripts/fixtures/read_canary_refresh_harness.js"
+    payload = json.dumps(
+        {
+            "repoRoot": str(repo_root),
+            "baselineSha": baseline_sha,
+            "sourceSha": source_sha,
+            "registeredRepositories": registered,
+            "expectedCanaries": canaries,
+        }
+    )
+    env = {**os.environ, "PYTHON": sys.executable}
+    out = subprocess.check_output(
+        ["node", str(harness)],
+        input=payload,
+        text=True,
+        cwd=ROOT,
+        env=env,
+    )
+    return json.loads(out)
+
+
 def test_change_reaching_only_a_non_canary_advances_refresh(non_canary_only_manifest):
     registered = ["owner/canary", "owner/lms"]
     canaries = ["owner/canary"]
     baseline_sha = git(non_canary_only_manifest, "rev-parse", "HEAD")
     (non_canary_only_manifest / "scripts/copied.js").write_text("console.log('lms only');\n")
     source_sha = commit(non_canary_only_manifest)
-    scope = digest.refresh_advance_scope(
+    scope = read_canary_refresh_scope(
         non_canary_only_manifest,
         baseline_sha,
         source_sha,
@@ -201,16 +224,6 @@ def test_change_reaching_only_a_non_canary_advances_refresh(non_canary_only_mani
     assert scope["allowed"] is True
     assert scope["delivery_repositories"] == ["owner/lms"]
     assert scope["canary_digest_unchanged"] is True
-    limited = digest.refresh_advance_scope(
-        non_canary_only_manifest,
-        baseline_sha,
-        source_sha,
-        registered,
-        canaries,
-        digest_repositories=canaries,
-    )
-    assert limited["allowed"] is False
-    assert limited["delivery_repositories"] == []
 
 
 def test_removal_scope_changes_only_the_retained_recipients(source):

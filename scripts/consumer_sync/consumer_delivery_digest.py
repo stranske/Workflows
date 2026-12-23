@@ -83,67 +83,6 @@ def render_payload(root: Path, repositories: list[str]) -> dict:
     return {"digest": delivery_digest(files), "files": files}
 
 
-def repositories_with_rendered_change(
-    before: dict, after: dict, repositories: list[str]
-) -> list[str]:
-    return sorted(
-        repository
-        for repository in repositories
-        if before["files"].get(repository) != after["files"].get(repository)
-    )
-
-
-def refresh_advance_scope(
-    root: Path,
-    baseline_sha: str,
-    source_sha: str,
-    registered_repositories: list[str],
-    canary_repositories: list[str],
-    *,
-    digest_repositories: list[str] | None = None,
-) -> dict:
-    """Decide whether full-scope refresh advances and which repos should receive delivery."""
-    registered = sorted(set(registered_repositories))
-    canaries = set(canary_repositories)
-    digest_repos = registered if digest_repositories is None else sorted(set(digest_repositories))
-    baseline = payload_at_ref(root, baseline_sha, digest_repos)
-    current = payload_at_ref(root, source_sha, digest_repos)
-    if baseline["digest"] == current["digest"]:
-        return {
-            "allowed": False,
-            "reason": "delivery_digest_unchanged",
-            "delivery_digest": current["digest"],
-            "unchanged_since": baseline_sha,
-            "changed_repositories": [],
-            "delivery_repositories": [],
-            "canary_digest_unchanged": True,
-        }
-    full_baseline = payload_at_ref(root, baseline_sha, registered)
-    full_current = payload_at_ref(root, source_sha, registered)
-    changed = repositories_with_rendered_change(full_baseline, full_current, registered)
-    delivery_only = [repo for repo in changed if repo not in canaries]
-    canary_changed = [repo for repo in changed if repo in canaries]
-    if delivery_only and not canary_changed:
-        return {
-            "allowed": True,
-            "reason": "non_canary_payload_changed",
-            "delivery_digest": current["digest"],
-            "unchanged_since": baseline_sha,
-            "changed_repositories": delivery_only,
-            "delivery_repositories": delivery_only,
-            "canary_digest_unchanged": True,
-        }
-    return {
-        "allowed": True,
-        "reason": "payload_changed",
-        "delivery_digest": current["digest"],
-        "unchanged_since": baseline_sha,
-        "changed_repositories": changed,
-        "delivery_repositories": changed,
-        "canary_digest_unchanged": not bool(canary_changed),
-    }
-
-
 def payload_at_ref(root: Path, ref: str, repositories: list[str]) -> dict:
     if not re.fullmatch(r"[a-f0-9]{40}", ref):
         raise ValueError("delivery digest requires an immutable source SHA")
