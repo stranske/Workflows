@@ -315,13 +315,18 @@ def test_failed_seal_job_is_not_explained_by_a_valid_body_record(
     event_path = tmp_path / "event.json"
     event_path.write_text(json.dumps(event), encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
-    monkeypatch.setenv("DELIVERY_SEAL_RESULT", "failure")
+    monkeypatch.delenv("DELIVERY_SEAL_RESULT", raising=False)
     monkeypatch.setenv("DOC_ONLY", "true")
     monkeypatch.setenv("RUN_CORE", "false")
     monkeypatch.setenv("GATE_ARTIFACTS_ROOT", str(tmp_path / "artifacts"))
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
 
+    sealed_context = gate_summary.build_context()
+    assert sealed_context.delivery_seal_required
+    assert sealed_context.delivery_seal_valid
+
+    monkeypatch.setenv("DELIVERY_SEAL_RESULT", "failure")
     result = gate_summary.summarize(gate_summary.build_context())
 
     assert result.state == "failure"
