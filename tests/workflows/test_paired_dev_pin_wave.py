@@ -25,6 +25,8 @@ PAIRED_WAVE_HASH_INPUTS = WAVE_HASH_INPUTS + (
     "scripts/pair_dev_pin_wave.py",
     "config/consumer_dev_pin_pairs.json",
 )
+SYNC_SCRIPT_ARTIFACT = "sync-script"
+SYNC_PAIRING_ARTIFACT = "sync-pairing-assets"
 
 
 def _git_show_paths(ref: str, *paths: str) -> list[Path]:
@@ -367,6 +369,33 @@ def test_maint52_workflow_orders_producers_before_paired_consumers_and_preserves
     assert 'if [ "$pair_status" -eq 3 ]; then' in text
     assert "git add --pathspec-from-file=../pair_touched.txt" in text
     assert "env:\n          MATRIX_REPO: ${{ matrix.repo }}" in text
+
+
+def _download_artifact_names(job: dict) -> list[str]:
+    names: list[str] = []
+    for step in job.get("steps", []):
+        uses = step.get("uses", "")
+        if "download-artifact" not in uses:
+            continue
+        names.append(step["with"]["name"])
+    return names
+
+
+def test_maint52_sync_artifact_upload_and_download_names_are_paired() -> None:
+    """Prepare must not upload two artifacts with the same name (Actions 409)."""
+    workflow = yaml.safe_load(MAINT52_WORKFLOW.read_text(encoding="utf-8"))
+    prepare_steps = workflow["jobs"]["prepare"]["steps"]
+    upload_names = [
+        step["with"]["name"] for step in prepare_steps if "upload-artifact" in step.get("uses", "")
+    ]
+    assert upload_names == [SYNC_SCRIPT_ARTIFACT, SYNC_PAIRING_ARTIFACT]
+    assert len(upload_names) == len(set(upload_names))
+
+    assert _download_artifact_names(workflow["jobs"]["sync"]) == [SYNC_SCRIPT_ARTIFACT]
+    assert set(_download_artifact_names(workflow["jobs"]["sync-paired"])) == {
+        SYNC_SCRIPT_ARTIFACT,
+        SYNC_PAIRING_ARTIFACT,
+    }
 
 
 def test_legacy_frozen_source_wave_hash_red_then_fixed() -> None:
