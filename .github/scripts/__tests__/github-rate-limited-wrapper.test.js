@@ -108,7 +108,15 @@ for (const workflow of [
         assert.equal(result.thrown, null);
         assert.ok(result.warnings.some((warning) => warning.includes('Rate limit')));
       }
-      assert.equal(result.summary.length, 0, 'rate limits must never claim a read-only fork token');
+      const summaryBody = result.summary.join(' ');
+      assert.doesNotMatch(summaryBody, /read-only|fork pull request/i);
+      if (!isComment && workflow.includes('templates/consumer-repo')) {
+        assert.match(summaryBody, /headsha/);
+        assert.match(summaryBody, /rate limit/i);
+        assert.ok(result.summary.includes('<written>'));
+      } else {
+        assert.equal(result.summary.length, 0);
+      }
     });
     test(`${path.relative(process.cwd(), workflow)} ${stepName}: positive-quota fork denial and same-repo denial stay distinct`, async () => {
       const options = {
