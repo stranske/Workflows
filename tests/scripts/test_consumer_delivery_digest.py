@@ -167,6 +167,54 @@ def test_executable_mode_is_part_of_rendered_payload(source):
     assert second["files"]["owner/repo"]["scripts/rendered.js"]["executable"] is True
 
 
+@pytest.fixture
+def non_canary_only_manifest(source):
+    manifest = source / ".github/sync-manifest.yml"
+    manifest.write_text(
+        """version: 1
+scripts:
+  - source: scripts/copied.js
+    target: scripts/rendered.js
+    description: test delivery
+    include_repos: [owner/lms]
+removals:
+  - target: obsolete.js
+    description: obsolete
+"""
+    )
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "non-canary-only manifest")
+    return source
+
+
+def test_change_reaching_only_a_non_canary_advances_refresh(non_canary_only_manifest):
+    registered = ["owner/canary", "owner/lms"]
+    canaries = ["owner/canary"]
+    baseline_sha = git(non_canary_only_manifest, "rev-parse", "HEAD")
+    (non_canary_only_manifest / "scripts/copied.js").write_text("console.log('lms only');\n")
+    source_sha = commit(non_canary_only_manifest)
+    scope = digest.refresh_advance_scope(
+        non_canary_only_manifest,
+        baseline_sha,
+        source_sha,
+        registered,
+        canaries,
+    )
+    assert scope["allowed"] is True
+    assert scope["delivery_repositories"] == ["owner/lms"]
+    assert scope["canary_digest_unchanged"] is True
+    limited = digest.refresh_advance_scope(
+        non_canary_only_manifest,
+        baseline_sha,
+        source_sha,
+        registered,
+        canaries,
+        digest_repositories=canaries,
+    )
+    assert limited["allowed"] is False
+    assert limited["delivery_repositories"] == []
+
+
 def test_removal_scope_changes_only_the_retained_recipients(source):
     before = digest.render_payload(source, ["owner/retained", "owner/other"])
     manifest = source / ".github/sync-manifest.yml"

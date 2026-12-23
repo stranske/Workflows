@@ -569,8 +569,96 @@ async function attachCanaryRefreshFailureEvidence({ runs, withRetry, location, n
   }
 }
 
-async function readCanaryRefreshState({ withRetry, context, expectedCanaries, driftKey = '',
-  sourceSha, ignoreRunId, ignoreRunAttempt, writerOnly = false, planId = '', planScope = 'full', scopeBaseSha = '', plan, now = Date.now() }) {
+function refreshDigestRepositories({ refreshPlan, candidates, registeredRepositories }) {
+  if (refreshPlan?.plan_scope === 'source-delta') return candidates;
+  return registeredRepositories?.length ? registeredRepositories : candidates;
+}
+
+async function annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha) {
+  if (state.refresh_plan?.plan_scope === 'source-delta' || !registeredRepositories?.length || !payload) return state;
+  if (!/^[a-f0-9]{40}$/.test(baselineSha || '')) return state;
+  const canarySet = new Set(candidates);
+  const baseline = await readRefreshPayload(baselineSha, registeredRepositories);
+  if (!baseline) return state;
+  const changed = registeredRepositories.filter((repository) =>
+    JSON.stringify(baseline.files[repository]) !== JSON.stringify(payload.files[repository]));
+  state.changed_repository_count = changed.length;
+  const deliveryOnly = changed.filter((repository) => !canarySet.has(repository));
+  const canaryChanged = changed.filter((repository) => canarySet.has(repository));
+  if (deliveryOnly.length && !canaryChanged.length && state.eligible) {
+    state.delivery_repositories = deliveryOnly;
+    state.delivery_repository_count = deliveryOnly.length;
+    state.non_canary_promote = true;
+    state.canary_digest_unchanged = true;
+  } else {
+    state.delivery_repository_count = changed.length;
+  }
+  return state;
+}
+
+async function defaultBranchRequiredContexts({ withRetry, owner, repo, branch }) {
+  try {
+    const { data } = await withRetry((client) => client.rest.repos.getBranchProtection({ owner, repo, branch }));
+    const contexts = data?.required_status_checks?.contexts;
+    return new Set(Array.isArray(contexts) ? contexts.filter(Boolean) : []);
+  } catch (error) {
+    if (error?.status === 404) return new Set();
+    throw error;
+  }
+}
+
+async function defaultBranchStandInChecks({ withRetry, owner, repo }) {
+  const { classifySyncPrChecks, selectSyncPrGatingChecks } = require('./sync_pr_merge_contract');
+  const { data: repositoryState } = await withRetry((client) => client.rest.repos.get({ owner, repo }));
+  const branch = repositoryState.default_branch;
+  const { data: ref } = await withRetry((client) => client.rest.git.getRef({
+    owner, repo, ref: `heads/${branch}`,
+  }));
+  const headSha = String(ref?.object?.sha || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error(`non_canary_refresh_head_unknown:${owner}/${repo}`);
+  const requiredContexts = await defaultBranchRequiredContexts({ withRetry, owner, repo, branch });
+  if (!requiredContexts.size) throw new Error(`non_canary_refresh_required_checks_unconfigured:${owner}/${repo}`);
+  const checkRuns = await withRetry((client) => client.paginate(client.rest.checks.listForRef, {
+    owner, repo, ref: headSha, per_page: 100,
+  }));
+  const classification = classifySyncPrChecks({ checkRuns, requiredContexts, declaredContexts: new Set() });
+  if (classification.status !== 'ready') {
+    throw new Error(`non_canary_refresh_checks_not_green:${owner}/${repo}`);
+  }
+  const gating = selectSyncPrGatingChecks({ checkRuns, requiredContexts });
+  if (gating.length !== requiredContexts.size) {
+    throw new Error(`non_canary_refresh_checks_incomplete:${owner}/${repo}`);
+  }
+  return { headSha, branch, requiredContexts };
+}
+
+async function buildCanaryStandInEvidenceForPromotion({
+  withRetry, expectedCanaries, planId, planScope = 'full', scopeBaseSha = '', sourceCommit,
+}) {
+  const rows = [];
+  for (const repository of expectedCanaries) {
+    const [owner, repo] = repository.split('/');
+    const standIn = await defaultBranchStandInChecks({ withRetry, owner, repo });
+    rows.push({
+      repo: repository,
+      plan_id: planId,
+      plan_scope: planScope,
+      scope_base_sha: scopeBaseSha,
+      source_commit: sourceCommit,
+      head_sha: standIn.headSha,
+      evidence_source: 'no-change-canary',
+      required_check_state: 'success',
+      active_review_thread_count: 0,
+    });
+  }
+  const built = buildCanaryPromotionEvidence(rows, expectedCanaries);
+  if (!built.ok) throw new Error(`non_canary_refresh_canary_evidence:${built.errors.join(',')}`);
+  return built.evidence;
+}
+
+async function readCanaryRefreshState({ withRetry, context, expectedCanaries, registeredRepositories = [],
+  driftKey = '', sourceSha, ignoreRunId, ignoreRunAttempt, writerOnly = false, planId = '', planScope = 'full',
+  scopeBaseSha = '', plan, now = Date.now() }) {
   const location = { owner: context.repo.owner, repo: context.repo.repo };
   const branch = context.payload.repository?.default_branch || 'main';
   const { data: source } = await withRetry((client) => client.rest.repos.getCommit({ ...location, ref: sourceSha || branch }));
@@ -603,8 +691,9 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
     runs.push(...data.workflow_runs);
   }
   if (writerOnly) return canaryRefreshDecision({ runs, sha: source.sha, candidates, defaultBranch: branch, now });
+  const digestRepositories = refreshDigestRepositories({ refreshPlan, candidates, registeredRepositories });
   let payload = refreshPlan.plan_scope === 'source-delta' && !refreshPlan.plan ? null
-    : await readRefreshPayload(source.sha, candidates, refreshPlan);
+    : await readRefreshPayload(source.sha, digestRepositories, refreshPlan);
   const observed = runs.filter(run => Number(run.id) !== Number(ignoreRunId)
     || (refreshPlan.plan_scope === 'source-delta' && Number(run.run_attempt || 1) !== ignoreRunAttempt));
   // The API lists by creation, not latest attempt. Collect metadata before
@@ -710,7 +799,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
     }
     run.source_commit = match[1];
     if (payload) {
-      const priorPayload = await readRefreshPayload(match[1], candidates);
+      const priorPayload = await readRefreshPayload(match[1], digestRepositories);
       if (!priorPayload) payload = null;
       else run.delivery_digest = priorPayload.digest;
     }
@@ -725,7 +814,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
   }
 
   if (refreshPlan.plan_scope === 'source-delta') {
-    payload = refreshPlan.plan ? await readRefreshPayload(source.sha, candidates, refreshPlan) : null;
+    payload = refreshPlan.plan ? await readRefreshPayload(source.sha, digestRepositories, refreshPlan) : null;
     for (const run of observed) {
       if (sameRefreshPlan(run.refresh_plan, refreshPlan)) run.delivery_digest = payload?.digest;
     }
@@ -741,8 +830,11 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
       queue_reason: 'compiled scoped payload unavailable' });
   }
   state.default_branch = branch;
+  state.registered_repositories = digestRepositories;
   if (historyReconciliation) state.history_reconciliation = historyReconciliation;
   if (state.eligible && payload) await deferSealedCanaryRefresh({ state, payload, withRetry, now });
+  const baselineSha = state.unchanged_since || state.sha;
+  await annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha);
   return state;
 }
 
@@ -764,7 +856,8 @@ async function deferSealedCanaryRefresh({ state, payload, withRetry, now = Date.
       const record = parseDeliveryRecord(pr.body);
       if (pr.state !== 'open' || !record?.delivery_state
         || record.repository !== repository || record.head_observed_sha !== pr.head?.sha) continue;
-      const prior = await readRefreshPayload(record.source_commit, state.candidates);
+      const priorRepos = state.registered_repositories?.length ? state.registered_repositories : state.candidates;
+      const prior = await readRefreshPayload(record.source_commit, priorRepos);
       if (!prior) return shaRefreshFallback(state, now);
       if (state.refresh_plan?.plan_scope !== 'source-delta'
         && prior.digest === payload.digest && !state.drift_key) {
@@ -7644,6 +7737,7 @@ module.exports = {
   refreshPlanContext,
   verifiedCanaryRefreshPlan,
   readCanaryRefreshState,
+  buildCanaryStandInEvidenceForPromotion,
   refreshReceiptDiagnostic,
   canaryRefreshDiagnostics,
   reportCanaryRefreshDiagnostics,
