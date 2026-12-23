@@ -51,6 +51,9 @@ def _write_git_stub(bin_dir: Path) -> None:
     git.write_text(
         f"""#!/usr/bin/env bash
 set -euo pipefail
+if [[ "${{1:-}}" == "push" || "${{1:-}}" == "fetch" || "${{1:-}}" == "remote" ]]; then
+  exit 0
+fi
 if [[ "${{1:-}}" == "ls-remote" ]]; then
   url="${{2:-}}"
   case "$url" in
@@ -90,26 +93,38 @@ raise SystemExit({exit_code})
 
 def _write_fake_gh(bin_dir: Path) -> Path:
     log = bin_dir / "gh-calls.txt"
-
-    def record_call() -> None:
-        log.write_text(
-            log.read_text(encoding="utf-8") + " ".join(os.sys.argv) + "\n", encoding="utf-8"
-        )
+    state = bin_dir / "gh-state.txt"
 
     gh = bin_dir / "gh"
     gh.write_text(
         f"""#!/usr/bin/env bash
 set -euo pipefail
 log="{log}"
+state="{state}"
+for arg in "$@"; do
+  if [[ "$arg" == "--ready" ]]; then
+    echo "unknown flag: --ready" >&2
+    exit 1
+  fi
+done
 printf '%s\\n' "$@" >>"$log"
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "create" ]]; then
+  echo created >"$state"
   exit 0
 fi
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "edit" ]]; then
   exit 0
 fi
+if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "view" ]]; then
+  if [[ "${{4:-}}" == *"isDraft"* ]]; then
+    echo '{{"isDraft":false}}'
+  fi
+  exit 0
+fi
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "list" ]]; then
-  echo "[]"
+  if [[ -f "$state" ]]; then
+  echo "1"
+  fi
   exit 0
 fi
 if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "merge" ]]; then
@@ -170,7 +185,7 @@ def _run_step(
         script = _step_run("find pins")
     elif step_name == "refresh":
         script = _step_run("refresh")
-    elif step_name == "result":
+    elif step_name in {"result", "publish"}:
         script = _step_run("result")
     else:
         raise AssertionError(step_name)
@@ -302,11 +317,10 @@ def test_workflow_merge_binds_publication_not_commit_author() -> None:
 def test_workflow_recovers_draft_refresh_prs_before_handoff() -> None:
     result_run = _step_run("result")
     assert 'target_pr="$existing"' in result_run
-    assert 'gh pr edit "$existing" --body-file "$body_file" --ready' in result_run
-    assert (
-        'gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file" --ready'
-        in result_run
-    )
+    assert 'gh pr edit "$existing" --body-file "$body_file"' in result_run
+    assert "--ready" not in result_run
+    assert 'gh pr view "$existing" --json isDraft' in result_run
+    assert 'gh pr ready "$existing"' in result_run
     merge_run = _step_run("merge a green refresh")
     assert 'gh pr view "$PR_NUMBER" --json isDraft' in merge_run
     assert 'gh pr ready "$PR_NUMBER"' in merge_run
@@ -334,10 +348,35 @@ def test_workflow_is_pinned_and_limited_to_readers() -> None:
     assert set(entry["include_repos"]) == {"stranske/Deliverable-Render", "stranske/Manager-Mosaic"}
 
 
-def test_publish_step_uses_only_flags_gh_accepts() -> None:
-    result_run = _step_run("result")
-    assert 'gh pr edit "$existing" --body-file "$body_file" --ready' in result_run
-    assert (
-        'gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file" --ready'
-        in result_run
+def _seed_publish_fixture_repo(tmp_path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "seed", "--allow-empty"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
     )
+
+
+def test_publish_step_uses_only_flags_gh_accepts(tmp_path: Path) -> None:
+    _seed_publish_fixture_repo(tmp_path)
+    find = _run_step(tmp_path, "find pins", pins=PINS_SHAPE_PINS)
+    assert find.returncode == 0, find.stderr
+    (tmp_path / "tests/fixtures/upstream/publish-delta.txt").write_text(
+        "changed\n", encoding="utf-8"
+    )
+    (tmp_path / "interop-refresh-output.txt").write_text("refresh log\n", encoding="utf-8")
+
+    publish = _run_step(
+        tmp_path,
+        "publish",
+        env={"GH_TOKEN": "fake-app-token", "REFRESH_BRANCH": "maint-94/interop-refresh-pins"},
+        setup=False,
+    )
+    assert publish.returncode == 0, publish.stderr
+
+    gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
+    assert gh_log.replace("\n", " ").count("pr create") == 1
+    assert "--ready" not in gh_log

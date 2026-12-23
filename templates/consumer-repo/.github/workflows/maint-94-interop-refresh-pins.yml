@@ -296,6 +296,54 @@ jobs:
           prior = summary.read_text(encoding="utf-8") if summary.is_file() else ""
           summary.write_text(prior + line, encoding="utf-8")
           PY
+            if [ -n "$GH_TOKEN" ]; then
+              existing="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number // empty')"
+              if [ -z "$existing" ]; then
+                git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+                git fetch origin "$REFRESH_BRANCH:refs/remotes/origin/$REFRESH_BRANCH" 2>/dev/null || true
+                if git show-ref --verify --quiet "refs/remotes/origin/$REFRESH_BRANCH"; then
+                  published_sha="$(git rev-parse "refs/remotes/origin/$REFRESH_BRANCH")"
+                  commit_subject="$(git log -1 --format=%s "refs/remotes/origin/$REFRESH_BRANCH")"
+                  if [ "$commit_subject" = "chore: refresh interop upstream pin copies from main" ]; then
+                    refresh_log="$(cat interop-refresh-output.txt 2>/dev/null || true)"
+                    body_file="$(mktemp)"
+                    REFRESH_LOG="$refresh_log" PUBLISHED_SHA="$published_sha" python3 - <<'PY' >"$body_file"
+          import json
+          import os
+          from pathlib import Path
+
+          plan = json.loads(Path("interop-pin-plan.json").read_text(encoding="utf-8"))
+          refresh_log = os.environ.get("REFRESH_LOG", "")
+          lines = [
+              "## Interop upstream pin refresh",
+              "",
+              "The join test on this pull request is the compatibility check: green means the upstream change still joins; red means it broke the join, and the failing test names which.",
+              "",
+              "### Pin movement",
+          ]
+          if plan["shape"] == "producers":
+              importer = plan["importer"]
+              lines.append(f"- importer: {importer['old_commit']} -> {importer['main_sha']}")
+          for entry in plan["entries"]:
+              lines.append(f"- {entry['name']}: {entry['old_commit']} -> {entry['main_sha']}")
+          if refresh_log.strip():
+              lines.extend(["", "### Refresh script output", "", "```", refresh_log.strip(), "```"])
+          published_sha = os.environ.get("PUBLISHED_SHA", "").strip()
+          if published_sha:
+              lines.extend(
+                  [
+                      "",
+                      f"<!-- maint-94-publication:v1 head={published_sha} -->",
+                  ]
+              )
+          print("\n".join(lines))
+          PY
+                    gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file"
+                    rm -f "$body_file"
+                  fi
+                fi
+              fi
+            fi
             exit 0
           fi
           if [ -z "$GH_TOKEN" ]; then
@@ -354,10 +402,13 @@ jobs:
           PY
           existing="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
-            gh pr edit "$existing" --body-file "$body_file" --ready
+            gh pr edit "$existing" --body-file "$body_file"
+            if [ "$(gh pr view "$existing" --json isDraft --jq .isDraft)" = "true" ]; then
+              gh pr ready "$existing"
+            fi
             target_pr="$existing"
           else
-            gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file" --ready
+            gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file"
             target_pr="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number')"
           fi
           # Use target_pr to satisfy shellcheck SC2034
