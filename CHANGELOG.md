@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.56.0](https://github.com/stranske/Workflows/compare/v1.55.9...v1.56.0) (2026-12-23)
+
+
+### Features
+
+* **interop:** end returns recipe with a Deliverable-Render return-statistics page ([#6006](https://github.com/stranske/Workflows/issues/6006)) ([#6016](https://github.com/stranske/Workflows/issues/6016)) ([e1dc4c8](https://github.com/stranske/Workflows/commit/e1dc4c80b5ec94e3578395f1ff96367787ffef8b))
+
+
+### Bug Fixes
+
+* **gate-summary:** report failed seal job instead of "exact head sealed" ([#6014](https://github.com/stranske/Workflows/issues/6014)) ([2f87464](https://github.com/stranske/Workflows/commit/2f87464bbb871186e290a894b56f5d1639e2826f))
+* **workflows:** skip chain-check on ineligible terminal PASS ([#6012](https://github.com/stranske/Workflows/issues/6012)) ([#6013](https://github.com/stranske/Workflows/issues/6013)) ([1bae325](https://github.com/stranske/Workflows/commit/1bae325ec73749fd4d99f0293895484699a132fd))
+
 ## [1.55.9](https://github.com/stranske/Workflows/compare/v1.55.8...v1.55.9) (2026-12-22)
 
 
