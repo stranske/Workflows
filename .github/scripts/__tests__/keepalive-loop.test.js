@@ -7436,6 +7436,112 @@ for (const { name, inputs, expectedHistoryLength } of [
   });
 }
 
+test('updateKeepaliveLoopSummary persists attempts_since_switch through failed retries, preserves cap, and resets on switch', async () => {
+  let stateBody = formatStateComment({
+    trace: 'trace-attempts-since-switch',
+    iteration: 0,
+    last_switch_iteration: 0,
+    current_agent: 'cursor',
+    effectiveness_history: Array.from({ length: 10 }, () => ({
+      iteration: 0,
+      agent: 'cursor',
+      commits: 0,
+      tasks: 0,
+      gate: 'fail',
+      files_changed: 0,
+    })),
+    tasks: { total: 3, unchecked: 3 },
+  });
+
+  // 1. Failed round with force_retry=true advances attempts_since_switch past the 10-entry history cap.
+  const retryGithub = buildGithubStub({ comments: [{ id: 201, body: stateBody }] });
+  await updateKeepaliveLoopSummary({
+    github: retryGithub,
+    context: buildContext(6021),
+    core: buildCore(),
+    inputs: {
+      prNumber: 6021,
+      action: 'run',
+      runResult: 'failure',
+      force_retry: true,
+      gateConclusion: 'success',
+      tasksTotal: 3,
+      tasksUnchecked: 3,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      maxIterations: 10,
+      failureThreshold: 3,
+      agent_type: 'cursor',
+      agent_routing_mode: 'auto',
+      trace: 'trace-attempts-since-switch',
+    },
+  });
+  const retryComment = retryGithub.actions.find((entry) => entry.body && parseStateComment(entry.body));
+  const retryState = parseStateComment(retryComment.body).data;
+  assert.equal(retryState.iteration, 0);
+  assert.equal(retryState.attempts_since_switch, 11);
+  assert.equal(retryState.effectiveness_history.length, 10);
+  assert.equal(retryState.effectiveness_history[9].run_result, 'failure');
+
+  // 2. Cancelled round preserves attempts_since_switch without incrementing.
+  const cancelledGithub = buildGithubStub({ comments: [{ id: 201, body: retryComment.body }] });
+  await updateKeepaliveLoopSummary({
+    github: cancelledGithub,
+    context: buildContext(6021),
+    core: buildCore(),
+    inputs: {
+      prNumber: 6021,
+      action: 'run',
+      runResult: 'cancelled',
+      gateConclusion: 'success',
+      tasksTotal: 3,
+      tasksUnchecked: 3,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      maxIterations: 10,
+      failureThreshold: 3,
+      agent_type: 'cursor',
+      agent_routing_mode: 'auto',
+      trace: 'trace-attempts-since-switch',
+    },
+  });
+  const cancelledComment = cancelledGithub.actions.find((entry) => entry.body && parseStateComment(entry.body));
+  const cancelledState = parseStateComment(cancelledComment.body).data;
+  assert.equal(cancelledState.attempts_since_switch, 11);
+
+  // 3. Switch resets attempts_since_switch to 1 when the replacement agent records an attempt.
+  const switchGithub = buildGithubStub({ comments: [{ id: 201, body: cancelledComment.body }] });
+  await updateKeepaliveLoopSummary({
+    github: switchGithub,
+    context: buildContext(6021),
+    core: buildCore(),
+    inputs: {
+      prNumber: 6021,
+      action: 'run',
+      runResult: 'failure',
+      delegation_should_switch: true,
+      delegation_reason: 'cursor-stalled',
+      gateConclusion: 'success',
+      tasksTotal: 3,
+      tasksUnchecked: 3,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      maxIterations: 10,
+      failureThreshold: 3,
+      agent_type: 'codex',
+      agent_routing_mode: 'auto',
+      trace: 'trace-attempts-since-switch',
+    },
+  });
+  const switchComment = switchGithub.actions.find((entry) => entry.body && parseStateComment(entry.body));
+  const switchState = parseStateComment(switchComment.body).data;
+  assert.equal(switchState.current_agent, 'codex');
+  assert.equal(switchState.attempts_since_switch, 1);
+  assert.equal(switchState.effectiveness_history.length, 10);
+  assert.equal(switchState.effectiveness_history[9].agent, 'codex');
+  assert.equal(switchState.effectiveness_history[9].run_result, 'failure');
+});
+
 test('updateKeepaliveLoopSummary replaces exploration policy versions and clears them on ranking rounds', async () => {
   const oldVersion = 'exploration-2026-10-06';
   const newVersion = 'exploration-2026-10-13';
