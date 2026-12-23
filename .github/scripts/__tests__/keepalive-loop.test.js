@@ -8232,3 +8232,93 @@ test('a pinned gate is bound to its own authored criterion, not a bare criterion
   assert.match(rendered, /^- \[x\] `python3 -m pytest tests\/test_a\.py` passes\.$/m);
   assert.match(rendered, /^- \[ \] `\/opt\/python3 -m pytest tests\/test_a\.py` passes\.$/m);
 });
+
+for (const loopPath of [
+  '../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+]) {
+  test(`unreadable state ends keepalive round as wait without writing state (${loopPath})`, async () => {
+    const loopMod = require(loopPath);
+    const pr = {
+      number: 6029,
+      head: { sha: 'sha-6029', ref: 'gemini/issue-6029' },
+      base: { ref: 'main' },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    };
+    const context = buildContext(6029);
+    const warnings = [];
+    const core = { ...buildCore(), warning: (msg) => warnings.push(msg) };
+
+    const failingGithub = buildGithubStub({
+      pr,
+      workflowRuns: [{ head_sha: 'sha-6029', conclusion: 'success' }],
+    });
+    failingGithub.rest.issues.listComments = async () => {
+      throw Object.assign(new Error('GitHub API 503 Service Unavailable'), { status: 503 });
+    };
+
+    const evalResult = await loopMod.evaluateKeepaliveLoop({
+      github: failingGithub,
+      context,
+      core,
+    });
+    assert.equal(evalResult.action, 'wait');
+    assert.equal(evalResult.reason, 'state-unreadable');
+    assert.equal(evalResult.stateCommentId, 0);
+    assert.equal(failingGithub.actions.length, 0);
+    assert.ok(warnings.some((msg) => msg.includes('state-unreadable')));
+
+    // Summary update after an unreadable evaluate round writes no state even if listing recovers.
+    const recoveredGithub = buildGithubStub({ pr, comments: [] });
+    const skippedSummary = await loopMod.updateKeepaliveLoopSummary({
+      github: recoveredGithub,
+      context,
+      core,
+      inputs: {
+        pr_number: 6029,
+        action: evalResult.action,
+        reason: evalResult.reason,
+        iteration: 0,
+      },
+    });
+    assert.deepEqual(skippedSummary, {
+      action: 'wait',
+      reason: 'state-unreadable',
+      stateWritten: false,
+    });
+    assert.equal(recoveredGithub.actions.length, 0);
+
+    // Summary update when comment listing itself fails also ends as wait without writing state.
+    const failedSummary = await loopMod.updateKeepaliveLoopSummary({
+      github: failingGithub,
+      context,
+      core,
+      inputs: {
+        pr_number: 6029,
+        action: 'run',
+        reason: 'ready',
+        run_result: 'success',
+        iteration: 2,
+      },
+    });
+    assert.deepEqual(failedSummary, {
+      action: 'wait',
+      reason: 'state-unreadable',
+      stateWritten: false,
+    });
+    assert.equal(failingGithub.actions.length, 0);
+
+    // markAgentRunning fails closed without writing a duplicate state comment.
+    await assert.rejects(
+      loopMod.markAgentRunning({
+        github: failingGithub,
+        context,
+        core,
+        inputs: { pr_number: 6029, agent_type: 'codex', iteration: 2 },
+      }),
+      (error) => error?.name === 'KeepaliveStateReadError',
+    );
+    assert.equal(failingGithub.actions.length, 0);
+  });
+}
