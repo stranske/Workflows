@@ -177,6 +177,23 @@ def test_no_entry_is_both_runtime_and_copy_synced() -> None:
     )
 
 
+def test_workflows_app_installation_grants_runtime_fetched_20261223() -> None:
+    """Issue #6094: grants JSON is runtime-fetched for reusable-bot-comment-handler dispatch."""
+    manifest = _load_manifest()
+    source = "config/workflows_app_installation_permissions.json"
+
+    copy_sources = _sources_in_sections(manifest, COPY_SYNCED_SECTIONS)
+    assert source not in copy_sources, f"{source} must not be copy-synced"
+
+    runtime_entries = {
+        e["source"]: e
+        for e in (manifest.get("runtime_fetched") or [])
+        if isinstance(e, dict) and e.get("source")
+    }
+    assert source in runtime_entries, f"{source} must be declared under runtime_fetched:"
+    assert runtime_entries[source].get("delivery") == "runtime"
+
+
 def test_followup_issue_generator_is_runtime_only() -> None:
     """The proven runtime-fetched langchain script is dropped from copy-sync.
 

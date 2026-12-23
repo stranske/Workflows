@@ -418,6 +418,74 @@ def _pull_request_mint_scope_map(workflow_path: Path) -> dict[tuple[str, str], s
     }
 
 
+def _dispatch_job(workflow_path: Path = BOT_COMMENT_HANDLER_PATH) -> dict:
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    return workflow["jobs"]["dispatch"]
+
+
+def _installation_grants_run_script(workflow_path: Path = BOT_COMMENT_HANDLER_PATH) -> str:
+    grants_step = next(
+        step
+        for step in _dispatch_job(workflow_path)["steps"]
+        if step.get("id") == "installation-grants"
+    )
+    script = grants_step["run"]
+    assert isinstance(script, str)
+    return script
+
+
+def test_bot_comment_dispatch_installation_grants_use_workflows_runtime_source_20261223(
+    tmp_path: Path,
+) -> None:
+    """Issue #6094: grants JSON is missing from consumer checkouts; dispatch uses Workflows source."""
+    checkout = next(
+        step for step in _dispatch_job()["steps"] if step.get("name") == "Checkout retry helpers"
+    )
+    checkout_with = checkout["with"]
+    assert checkout_with.get("repository") == "stranske/Workflows"
+    assert "config/workflows_app_installation_permissions.json" in checkout_with["sparse-checkout"]
+
+    consumer = tmp_path / "consumer-fixture"
+    (consumer / ".github" / "scripts").mkdir(parents=True)
+    (consumer / ".github" / "scripts" / "placeholder.js").write_text(
+        "module.exports = {};\n",
+        encoding="utf-8",
+    )
+    assert not (consumer / "config" / "workflows_app_installation_permissions.json").exists()
+
+    output_file = consumer / "github-output"
+    env = {
+        **os.environ,
+        "AUTH_KIND": "app-installation",
+        "GITHUB_OUTPUT": str(output_file),
+    }
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _installation_grants_run_script()],
+        cwd=consumer,
+        env=env,
+        check=True,
+        text=True,
+    )
+    outputs = output_file.read_text(encoding="utf-8")
+    assert "pull_requests_grant=unknown" in outputs
+    assert "app_family=GH_APP" in outputs
+    assert "minted_pull_requests_scope=write" in outputs
+
+    grants_dst = consumer / "config"
+    grants_dst.mkdir()
+    shutil.copy(INSTALLATION_GRANTS_PATH, grants_dst / INSTALLATION_GRANTS_PATH.name)
+    output_file.write_text("", encoding="utf-8")
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _installation_grants_run_script()],
+        cwd=consumer,
+        env=env,
+        check=True,
+        text=True,
+    )
+    outputs = output_file.read_text(encoding="utf-8")
+    assert "pull_requests_grant=write" in outputs
+
+
 def test_bot_comment_dispatch_can_write_pull_request_comments() -> None:
     """Issue #6026: Dispatch posts PR comments; only its mint steps request pull_requests write."""
     path = BOT_COMMENT_HANDLER_PATH
@@ -464,7 +532,12 @@ def test_bot_comment_dispatch_can_write_pull_request_comments() -> None:
     dispatch_script = dispatch_step["with"]["script"]
     assert "Refused posting PR comment: token source=" in dispatch_script
     assert "missing scope pull_requests:write" in dispatch_script
+    assert "repository: stranske/Workflows" in dispatch_blob
     assert "config/workflows_app_installation_permissions.json" in dispatch_blob
+    grants_run = _installation_grants_run_script()
+    assert "AUTH_KIND" in grants_run
+    assert "app-installation" in grants_run
+    assert "granted=unknown" in grants_run
     assert "minted_pull_requests_scope=${minted_scope}" in dispatch_blob
     assert installation_grant == "write"
     assert "installation grants pull_requests=" in dispatch_script
