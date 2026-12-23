@@ -17,13 +17,28 @@ GATED = [
     (SELF / "agents-dedup.yml", "dedup"),
     (SELF / "agents-issue-format-guard.yml", "check"),
     (SELF / "agents-63-issue-intake.yml", "normalize_inputs"),
+    (SELF / "agents-capability-check.yml", "capability-check"),
+    (SELF / "agents-issue-optimizer.yml", "optimize_issue"),
     (SELF / "maint-71-auto-fix-integration.yml", "detect-and-fix"),
     (CONSUMER / "agents-auto-label.yml", "auto-label"),
     (CONSUMER / "agents-dedup.yml", "dedup"),
     (CONSUMER / "agents-issue-format-guard.yml", "check"),
     (CONSUMER / "agents-issue-intake.yml", "check_labels"),
+    (CONSUMER / "agents-capability-check.yml", "capability-check"),
+    (CONSUMER / "agents-issue-optimizer.yml", "optimize_issue"),
 ]
 IDS = [f"{'self' if SELF in p.parents else 'consumer'}-{p.stem}" for p, _ in GATED]
+# The label each workflow that reacts to labels accepts. The last two react to nothing else.
+LABELS = {
+    "agents-63-issue-intake": "agent:codex",
+    "agents-issue-intake": "agent:codex",
+    "agents-issue-format-guard": "needs-human",
+    "agents-capability-check": "agent:codex",
+    "agents-issue-optimizer": "agents:format",
+}
+LABEL_ONLY = ("agents-capability-check", "agents-issue-optimizer")
+LABELLED = [row for row in GATED if row[0].stem in LABELS]
+LABELLED_IDS = [name for row, name in zip(GATED, IDS, strict=True) if row[0].stem in LABELS]
 LISTED = re.compile(r"contains\(fromJSON\('(\[[^']*\])'\), ([\w.]+)\)")
 
 
@@ -88,6 +103,10 @@ def _event(login: str, association: str, *, sender: str | None = None, action: s
 
 
 def _runs(path: Path, job: str, github: dict) -> bool:
+    if path.stem in LABEL_ONLY:
+        github["event"]["action"] = "labeled"
+    if github["event"]["action"] == "labeled":
+        github["event"]["label"] = {"name": LABELS[path.stem]}
     if "intake" in path.name:  # intake only looks at issues that carry an agent label
         github["event"]["issue"]["labels"] = [{"name": "agent:codex"}]
     return _evaluate(_condition(path, job), github)
@@ -121,19 +140,47 @@ def test_fleet_apps_issues_still_run(path: Path, job: str) -> None:
         assert _runs(path, job, _event(login, "CONTRIBUTOR"))
 
 
+@pytest.mark.parametrize(("path", "job"), LABELLED, ids=LABELLED_IDS)
+def test_a_label_from_the_issue_form_does_not_count_but_the_owners_does(
+    path: Path, job: str
+) -> None:
+    """GitHub reports a form's own label as added by the person who opened the issue."""
+    assert not _runs(path, job, _event("someone-else", "NONE", action="labeled"))
+    assert _runs(path, job, _event("someone-else", "NONE", sender="stranske", action="labeled"))
+
+
+@pytest.mark.parametrize(
+    ("path", "job"), [row for row in GATED if row[0].stem in LABEL_ONLY], ids=lambda v: str(v)[-40:]
+)
+def test_a_fleet_apps_label_on_an_admitted_issue_still_runs(path: Path, job: str) -> None:
+    event = _event("someone-else", "NONE", sender="agents-workflows-bot[bot]", action="labeled")
+    assert _runs(path, job, event)
+
+
+@pytest.mark.parametrize("folder", [SELF, CONSUMER], ids=["self", "consumer"])
+def test_closing_any_issue_runs_the_format_guard_for_cleanup_only(folder: Path) -> None:
+    path = folder / "agents-issue-format-guard.yml"
+    assert _runs(path, "check", _event("someone-else", "NONE", action="closed"))
+    steps = yaml.safe_load(path.read_text())["jobs"]["check"]["steps"]
+    cleanup = next(
+        s for s in steps if s.get("name") == "Clear stale format lease from exempt issues"
+    )
+    assert "steps.issue.outputs.state == 'CLOSED'" in cleanup["if"]
+    after = steps[steps.index(cleanup) + 1 :]
+    assert after and all("steps.issue.outputs.exempt != 'true'" in s["if"] for s in after)
+
+
 def test_every_gate_names_the_same_accounts() -> None:
     lists = {tuple(LISTED.findall(_condition(path, job))[:2]) for path, job in GATED}
     assert len(lists) == 1
 
 
-def test_every_workflow_that_wakes_on_a_new_issue_is_listed_here() -> None:
+def test_every_workflow_that_reacts_to_issues_is_listed_here() -> None:
     waking = set()
     for folder in (SELF, CONSUMER):
         for path in folder.glob("*.yml"):
             triggers = yaml.safe_load(path.read_text()).get(True) or {}
             issues = triggers.get("issues") if isinstance(triggers, dict) else None
-            if issues is not None and {"opened", "edited"} & set(
-                (issues or {}).get("types") or ["opened"]
-            ):
+            if issues is not None:
                 waking.add(path)
     assert waking == {path for path, _ in GATED}

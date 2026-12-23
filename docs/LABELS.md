@@ -155,14 +155,18 @@ must not carry this label.
 
 ### Whose issues start agent work
 
-An issue wakes the labelling, duplicate, format and intake workflows only when one of these holds:
+An issue wakes the labelling, duplicate, format, capability-check, optimizer and intake workflows only when one of
+these holds:
 
 - its author is the repository owner, a member or a collaborator;
 - its author is a fleet app (`github-actions[bot]`, `agents-workflows-bot[bot]`, `stranske-keepalive[bot]`,
   `renovate[bot]`, `dependabot[bot]`);
-- the repository owner caused the event, for example by adding a label to someone else's issue.
+- the repository owner caused the event, for example by adding a label to someone else's issue;
+- for the capability check and the optimizer, which react only to a label: anyone but the issue's author added it,
+  which takes triage rights.
 
-Any other issue stays open and unprocessed until the owner labels it. To add an account, change the list in every
+Any other issue stays open and unprocessed until the owner labels it. Closing an issue always runs the format guard,
+for its label cleanup only. To add an account, change the list in every
 workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails while they differ.
 
 ---
