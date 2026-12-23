@@ -123,7 +123,9 @@ def test_dictionary_window_value_terms() -> None:
     dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
     data = json.loads(dictionary_path.read_text())
     assert data["version"] == "1"
-    assert len(data["terms"]) == 5
+    assert {"perf.annual_return", "perf.annual_volatility", "perf.max_drawdown"} <= set(
+        data["terms"]
+    )
 
     common = {
         "value_type": "number",
@@ -154,6 +156,53 @@ def test_dictionary_window_value_terms() -> None:
             "definition": (
                 "largest fall from a running peak of wealth, as a positive fraction; "
                 "wealth starts at 1 before the first return"
+            ),
+            "canonical_unit": "ratio",
+            "sign": "non_negative",
+            **common,
+        },
+    }
+    for term_key, expected_entry in expected.items():
+        assert data["terms"][term_key] == expected_entry
+
+
+def test_dictionary_simulated_value_terms() -> None:
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    data = json.loads(dictionary_path.read_text())
+    assert data["version"] == "1"
+
+    common = {
+        "value_type": "number",
+        "entity_types": ["portfolio"],
+        "kind": "simulated_value",
+        "stepped": False,
+        "frequencies": ["M"],
+        "aliases": {"Portable-Alpha-Extension-Model": "pa_core.sim.metrics.summary_table"},
+        "added_for_join": "Portable-Alpha-Extension-Model to Deliverable-Render (sleeve path)",
+    }
+    expected = {
+        "sim.annual_return": {
+            "definition": (
+                "(1 + mean over the simulated paths of each path's compounded return)^(P/N) - 1, "
+                "N months per path, P periods per year"
+            ),
+            "canonical_unit": "ratio_per_year",
+            "sign": "any",
+            **common,
+        },
+        "sim.annual_volatility": {
+            "definition": (
+                "sample standard deviation (divisor M - 1) of all M simulated monthly returns "
+                "pooled across paths, times the square root of P"
+            ),
+            "canonical_unit": "ratio_per_year",
+            "sign": "non_negative",
+            **common,
+        },
+        "sim.max_drawdown": {
+            "definition": (
+                "largest fall from a running peak of wealth on any simulated path, "
+                "as a positive fraction; wealth starts at 1 before the first month"
             ),
             "canonical_unit": "ratio",
             "sign": "non_negative",

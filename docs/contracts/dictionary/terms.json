@@ -94,6 +94,60 @@
         "Trend_Model_Project": "trend_analysis.io.fact_set_metrics"
       },
       "added_for_join": "Trend_Model_Project to Deliverable-Render (metrics path)"
+    },
+    "sim.annual_return": {
+      "definition": "(1 + mean over the simulated paths of each path's compounded return)^(P/N) - 1, N months per path, P periods per year",
+      "value_type": "number",
+      "canonical_unit": "ratio_per_year",
+      "sign": "any",
+      "entity_types": [
+        "portfolio"
+      ],
+      "kind": "simulated_value",
+      "stepped": false,
+      "frequencies": [
+        "M"
+      ],
+      "aliases": {
+        "Portable-Alpha-Extension-Model": "pa_core.sim.metrics.summary_table"
+      },
+      "added_for_join": "Portable-Alpha-Extension-Model to Deliverable-Render (sleeve path)"
+    },
+    "sim.annual_volatility": {
+      "definition": "sample standard deviation (divisor M - 1) of all M simulated monthly returns pooled across paths, times the square root of P",
+      "value_type": "number",
+      "canonical_unit": "ratio_per_year",
+      "sign": "non_negative",
+      "entity_types": [
+        "portfolio"
+      ],
+      "kind": "simulated_value",
+      "stepped": false,
+      "frequencies": [
+        "M"
+      ],
+      "aliases": {
+        "Portable-Alpha-Extension-Model": "pa_core.sim.metrics.summary_table"
+      },
+      "added_for_join": "Portable-Alpha-Extension-Model to Deliverable-Render (sleeve path)"
+    },
+    "sim.max_drawdown": {
+      "definition": "largest fall from a running peak of wealth on any simulated path, as a positive fraction; wealth starts at 1 before the first month",
+      "value_type": "number",
+      "canonical_unit": "ratio",
+      "sign": "non_negative",
+      "entity_types": [
+        "portfolio"
+      ],
+      "kind": "simulated_value",
+      "stepped": false,
+      "frequencies": [
+        "M"
+      ],
+      "aliases": {
+        "Portable-Alpha-Extension-Model": "pa_core.sim.metrics.summary_table"
+      },
+      "added_for_join": "Portable-Alpha-Extension-Model to Deliverable-Render (sleeve path)"
     }
   }
 }
