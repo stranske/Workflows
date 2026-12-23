@@ -1338,3 +1338,103 @@ test('readCanaryRefreshState skips without non_canary_promote when the full-scop
   assert.equal(state.changed_repository_count, 0);
   assert.equal(state.delivery_repository_count, 0);
 });
+
+test('actual workflow guard forwards stand-in promotion evidence to sync and reconcile and respects explicit REQUESTED_REPOS', async () => {
+  const workflowText = fs.readFileSync(
+    path.join(__dirname, '../../workflows/maint-68-sync-consumer-repos.yml'),
+    'utf8',
+  );
+  assert.match(
+    workflowText,
+    /canary_evidence_json:\s+\$\{\{\s*steps\.refresh\.outputs\.canary_evidence_json\s*\}\}/,
+  );
+  const downstreamMatches = workflowText.match(
+    /CANARY_EVIDENCE_JSON:\s+\$\{\{\s*needs\.prepare\.outputs\.canary_evidence_json \|\| inputs\.canary_evidence_json \|\| ''\s*\}\}/g,
+  );
+  assert.equal(
+    downstreamMatches?.length,
+    2,
+    'both sync and reconcile jobs must receive stand-in canary_evidence_json from prepare',
+  );
+
+  const standInEvidence = {
+    schema: 'workflows.consumer-sync-canary-evidence/v1',
+    version: 1,
+    results: [{ repo: 'owner/a', evidence_source: 'no-change-canary' }],
+  };
+  const fn = new (Object.getPrototypeOf(async function () {}).constructor)(
+    'require',
+    'process',
+    'core',
+    'github',
+    'context',
+    guardScript(),
+  );
+  const runGuard = async (requestedRepos) => {
+    const outputs = {};
+    let standInCalls = 0;
+    const load = (name) =>
+      name === 'fs'
+        ? { readFileSync: () => JSON.stringify(compiled) }
+        : name.includes('github-api-with-retry')
+          ? { createTokenAwareRetry: async () => ({ withRetry: async (op) => op({}) }) }
+          : name.includes('maint71_merge_sync_prs')
+            ? {
+              ...require('../consumer_sync/maint71_merge_sync_prs'),
+              preserveFrozenCanaryRefresh: async () => ({ redirected: false }),
+              readCanaryRefreshState: async () => ({
+                eligible: true,
+                state: 'unseen',
+                non_canary_promote: true,
+                delivery_repositories: ['owner/lms'],
+                changed_repository_count: 1,
+                delivery_repository_count: 1,
+              }),
+              reportCanaryRefreshDiagnostics: async () => {},
+              buildCanaryStandInEvidenceForPromotion: async () => {
+                standInCalls += 1;
+                return standInEvidence;
+              },
+            }
+            : { canaries: candidates.map((repo) => ({ repo })) };
+    const core = {
+      notice() {},
+      setOutput: (key, value) => {
+        outputs[key] = value;
+      },
+      summary: { addRaw() { return this; }, async write() {} },
+    };
+    await fn(
+      load,
+      {
+        env: {
+          PLAN_ID: id,
+          PLAN_SCOPE: 'full',
+          SCOPE_BASE_SHA: '',
+          SOURCE_COMMIT: source,
+          REQUESTED_REPOS: requestedRepos,
+          REGISTERED_CONSUMER_REPOS: 'owner/a\nowner/lms\n',
+          GITHUB_RUN_ATTEMPT: '1',
+        },
+      },
+      core,
+      {},
+      { ...context, runId: 1 },
+    );
+    return { outputs, standInCalls };
+  };
+
+  const unfiltered = await runGuard('');
+  assert.equal(unfiltered.standInCalls, 1);
+  assert.equal(unfiltered.outputs.allowed, 'true');
+  assert.equal(unfiltered.outputs.phase_override, 'promote');
+  assert.equal(unfiltered.outputs.repos_override, 'owner/lms');
+  assert.equal(unfiltered.outputs.canary_evidence_json, JSON.stringify(standInEvidence));
+
+  const explicit = await runGuard('owner/a');
+  assert.equal(explicit.standInCalls, 0);
+  assert.equal(explicit.outputs.allowed, 'true');
+  assert.equal(explicit.outputs.phase_override, undefined);
+  assert.equal(explicit.outputs.repos_override, undefined);
+  assert.equal(explicit.outputs.canary_evidence_json, undefined);
+});

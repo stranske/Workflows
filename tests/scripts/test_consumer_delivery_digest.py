@@ -170,8 +170,7 @@ def test_executable_mode_is_part_of_rendered_payload(source):
 @pytest.fixture
 def non_canary_only_manifest(source):
     manifest = source / ".github/sync-manifest.yml"
-    manifest.write_text(
-        """version: 1
+    manifest.write_text("""version: 1
 scripts:
   - source: scripts/copied.js
     target: scripts/rendered.js
@@ -180,8 +179,7 @@ scripts:
 removals:
   - target: obsolete.js
     description: obsolete
-"""
-    )
+""")
     git(source, "add", ".")
     git(source, "commit", "-qm", "non-canary-only manifest")
     return source

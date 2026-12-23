@@ -223,6 +223,7 @@ jobs:
       input_refusal: ${{ steps.repos.outputs.input_refusal }}
       lms_guard: ${{ steps.guard_shipment.outputs.qualified }}
       lms_peer_evidence: ${{ steps.guard_shipment.outputs.peers }}
+      canary_evidence_json: ${{ steps.refresh.outputs.canary_evidence_json }}
       has_plan_items: ${{ steps.manifest.outputs.has_plan_items }}
     steps:
       - name: Require exact default-branch no-impact preview
@@ -575,7 +576,10 @@ jobs:
             await reportCanaryRefreshDiagnostics({ core, state });
             const changedCount = state.changed_repository_count ?? 0;
             const deliverCount = state.delivery_repository_count ?? 0;
-            if (state.non_canary_promote && state.eligible && !state.canary_stand_in_evidence) {
+            const nonCanaryPromote = Boolean(
+              state.non_canary_promote && state.eligible && !process.env.REQUESTED_REPOS,
+            );
+            if (nonCanaryPromote && !state.canary_stand_in_evidence) {
               try {
                 state.canary_stand_in_evidence = await buildCanaryStandInEvidenceForPromotion({
                   withRetry, expectedCanaries: config.canaries.map(row => row.repo),
@@ -591,7 +595,7 @@ jobs:
               : state.producer_succeeded && state.delivery_digest
                 ? `refresh: skipped (delivery digest ${state.delivery_digest} unchanged since ${state.unchanged_since || state.sha}; changed repos ${changedCount}; deliver ${deliverCount})`
                 : `refresh: ${state.eligible ? 'allowed' : 'skipped'} (${state.state}; changed repos ${changedCount}; deliver ${deliverCount})`;
-            if (state.non_canary_promote && state.eligible) {
+            if (nonCanaryPromote && state.eligible) {
               const repos = state.delivery_repositories.join(',');
               core.notice(`refresh: non-canary delivery for ${repos}; configured canaries unchanged; default-branch required checks stand in for canary evidence`);
               await core.summary.addRaw(`Non-canary delivery only: ${repos}. No canary receives this plan delta; promotion uses default-branch required checks as canary stand-in evidence.\n`).write();
@@ -836,7 +840,7 @@ jobs:
       SCOPE_BASE_SHA: ${{ needs.prepare.outputs.scope_base_sha }}
       PLAN_SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
       SYNC_PHASE: ${{ needs.prepare.outputs.phase }}
-      CANARY_EVIDENCE_JSON: ${{ inputs.canary_evidence_json || '' }}
+      CANARY_EVIDENCE_JSON: ${{ needs.prepare.outputs.canary_evidence_json || inputs.canary_evidence_json || '' }}
       DURABLE_ISSUE_URL: https://github.com/stranske/Workflows/issues/1836
     steps:
       - name: Compute result artifact name
@@ -2451,7 +2455,7 @@ jobs:
           PLAN_SCOPE: ${{ needs.prepare.outputs.plan_scope }}
           SCOPE_BASE_SHA: ${{ needs.prepare.outputs.scope_base_sha }}
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
-          CANARY_EVIDENCE_JSON: ${{ inputs.canary_evidence_json || '' }}
+          CANARY_EVIDENCE_JSON: ${{ needs.prepare.outputs.canary_evidence_json || inputs.canary_evidence_json || '' }}
           PRIOR_CAMPAIGN_NO_CHANGE_EVIDENCE_JSON: ${{ needs.prepare.outputs.lms_peer_evidence || inputs.prior_campaign_no_change_evidence_json || '' }}
           REFRESH_MATRIX: ${{ needs.prepare.outputs.repos }}
         run: |
