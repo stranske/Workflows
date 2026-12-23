@@ -264,15 +264,15 @@ jobs:
           result-encoding: string
 
       - name: Close resolved auth-expiring issue
-        if: steps.check.outputs.status == 'ok' || steps.check.outputs.status == 'expiring'
+        if: steps.check.outputs.status == 'ok'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # `auth-expiring` is shared with the Cursor and Muse alerts, so the
-          # title prefixes below keep this close to Codex's own alerts. A token
-          # that checks ok or expiring (at least 2 days remaining) means the
-          # condition that opened the alert has cleared.
+          # title prefixes below keep this close to Codex's own alerts. Only a
+          # token that checks ok means the condition that opened the alert has
+          # cleared; expiring (at least 2 days left) leaves the alert open.
           python3 .github/scripts/resolve_alert_issue.py \
             --repo "${{ github.repository }}" \
             --label auth-expiring \

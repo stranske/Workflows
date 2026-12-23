@@ -581,7 +581,7 @@ def test_force_check_updates_existing_issue_without_comment(tmp_path: Path) -> N
 
 
 def test_workflow_checks_out_script_and_resolves_all_alert_prefixes() -> None:
-    """Health 46 checks out scripts/codex_auth_alert.py and closes every alert status on recovery."""
+    """Health 46 checks out codex_auth_alert.py, lists resolve prefixes, and closes only on ok."""
     workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["check-expiration"]["steps"]
     checkout = steps[0]
@@ -613,12 +613,12 @@ def test_workflow_checks_out_script_and_resolves_all_alert_prefixes() -> None:
     # Never echo raw secret text in sanitized error detail.
     assert "broken-secret-value" not in samples[-1].detail
 
-    # Recovery step closes open alerts for both 'ok' and 'expiring' (usable replacement tokens),
-    # and never for alert statuses.
+    # Recovery step closes open alerts only for 'ok', not for 'expiring' or alert statuses.
     resolve_if = resolve_step.get("if")
     assert _eval_if_expr(resolve_if, {"steps": {"check": {"outputs": {"status": "ok"}}}}) is True
     assert (
-        _eval_if_expr(resolve_if, {"steps": {"check": {"outputs": {"status": "expiring"}}}}) is True
+        _eval_if_expr(resolve_if, {"steps": {"check": {"outputs": {"status": "expiring"}}}})
+        is False
     )
     for alert_status in codex_auth_alert.ALERT_STATUSES:
         assert (
