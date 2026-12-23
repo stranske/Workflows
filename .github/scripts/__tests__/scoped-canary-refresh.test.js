@@ -1212,6 +1212,11 @@ test('readCanaryRefreshState enables non_canary_promote against an older success
   assert.equal(state.canary_digest_unchanged, true);
   assert.equal(state.changed_repository_count, 1);
   assert.equal(state.delivery_repository_count, 1);
+
+  const driftRecovery = await harness.read({ driftKey: 'observed-canary-refresh' });
+  assert.equal(driftRecovery.eligible, true);
+  assert.equal(driftRecovery.non_canary_promote, undefined);
+  assert.equal(driftRecovery.delivery_repositories, undefined);
 });
 
 test('readCanaryRefreshState keeps canary phase when a canary payload also changed relative to the prior delivered baseline', async (t) => {

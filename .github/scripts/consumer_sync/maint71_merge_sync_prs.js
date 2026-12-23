@@ -594,7 +594,7 @@ async function annotateNonCanaryRefreshScope(state, payload, registeredRepositor
   state.changed_repository_count = changed.length;
   const deliveryOnly = changed.filter((repository) => !canarySet.has(repository));
   const canaryChanged = changed.filter((repository) => canarySet.has(repository));
-  if (deliveryOnly.length && !canaryChanged.length && state.eligible) {
+  if (deliveryOnly.length && !canaryChanged.length && state.eligible && !state.drift_key) {
     state.delivery_repositories = deliveryOnly;
     state.delivery_repository_count = deliveryOnly.length;
     state.non_canary_promote = true;
