@@ -648,18 +648,39 @@ def security_gate_summary(request):
 
 
 @pytest.mark.parametrize(
-    ("sealed_head", "reason"),
+    ("sealed_head", "seal_result", "description", "summary_detail"),
     [
-        pytest.param("a" * 40, "generated delivery seal job failed", id="seal_job_failed"),
-        pytest.param("b" * 40, "sealed head does not match the PR head", id="body_seal_mismatch"),
+        pytest.param(
+            "a" * 40,
+            "failure",
+            "Generated delivery is not sealed: generated delivery seal job failed.",
+            "generated delivery seal job failed.",
+            id="seal_job_failed",
+        ),
+        pytest.param(
+            "b" * 40,
+            "failure",
+            "Generated delivery is not sealed: sealed head does not match the PR head.",
+            "sealed head does not match the PR head.",
+            id="body_seal_mismatch",
+        ),
+        pytest.param(
+            "a" * 40,
+            "success",
+            "Python CI result: failure.",
+            "| 3.13 | failure |",
+            id="python_ci_failed_after_valid_seal",
+        ),
     ],
 )
-def test_failed_seal_job_reports_the_failure_reason(
+def test_sync_delivery_summary_reports_the_failure_reason(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     security_gate_summary,
     sealed_head: str,
-    reason: str,
+    seal_result: str,
+    description: str,
+    summary_detail: str,
 ) -> None:
     event_path = tmp_path / "event.json"
     pr_head = "a" * 40
@@ -691,16 +712,23 @@ def test_failed_seal_job_reports_the_failure_reason(
 
     summary_path = tmp_path / "summary.md"
     output_path = tmp_path / "outputs.txt"
+    artifacts_root = tmp_path / "artifacts"
+    write_summary(artifacts_root, "3.13", tests="failure")
+    monkeypatch.setenv("DOC_ONLY", "false")
+    monkeypatch.setenv("RUN_CORE", "true")
+    monkeypatch.setenv("DOCS_GUARD_RESULT", "success")
+    monkeypatch.setenv("PYTHON_RESULT", "failure")
+    monkeypatch.setenv("GATE_ARTIFACTS_ROOT", str(artifacts_root))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
-    monkeypatch.setenv("DELIVERY_SEAL_RESULT", "failure")
+    monkeypatch.setenv("DELIVERY_SEAL_RESULT", seal_result)
 
     assert security_gate_summary.main() == 0
 
     outputs = output_path.read_text(encoding="utf-8").splitlines()
     assert "state=failure" in outputs
-    assert f"description=Generated delivery is not sealed: {reason}." in outputs
-    assert f"{reason}." in summary_path.read_text(encoding="utf-8")
+    assert f"description={description}" in outputs
+    assert summary_detail in summary_path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
