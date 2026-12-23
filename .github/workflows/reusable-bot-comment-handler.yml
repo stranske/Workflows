@@ -186,7 +186,7 @@ jobs:
           private-key: ${{ secrets.gh_app_private_key }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-issues: write
 
       - name: Generate token (if legacy App ID configured)
@@ -199,7 +199,7 @@ jobs:
           private-key: ${{ secrets.gh_app_private_key }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-issues: write
 
       - name: Resolve token
@@ -654,7 +654,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           IGNORED_PATHS: ${{ inputs.ignored_paths }}
         with:
-          github-token: ${{ github.token }}
+          github-token: ${{ steps.auth.outputs.token }}
           script: |
             const { autoDismissReviewComments } = require(
               './.github/scripts/bot-comment-dismiss.js'
@@ -1002,20 +1002,22 @@ jobs:
       - name: Load checked-in App installation grants
         id: installation-grants
         run: |
-          family=GH_APP
-          if [ "${{ steps.app-creds.outputs.use_client }}" = "true" ]; then
+          family=
+          granted=
+          minted_scope=
+          if [ "${{ steps.app-creds.outputs.use_client }}" = "true" ] || \
+             [ "${{ steps.app-creds.outputs.use_legacy }}" = "true" ]; then
             family=GH_APP
-          elif [ "${{ steps.app-creds.outputs.use_legacy }}" = "true" ]; then
-            family=GH_APP
+            minted_scope=write
+            granted=$(
+              jq -r --arg family "${family}" \
+                '.[$family].permissions.pull_requests' \
+                config/workflows_app_installation_permissions.json
+            )
           fi
-          granted=$(
-            jq -r --arg family "${family}" \
-              '.[$family].permissions.pull_requests' \
-              config/workflows_app_installation_permissions.json
-          )
           echo "app_family=${family}" >> "$GITHUB_OUTPUT"
           echo "pull_requests_grant=${granted}" >> "$GITHUB_OUTPUT"
-          echo "minted_pull_requests_scope=write" >> "$GITHUB_OUTPUT"
+          echo "minted_pull_requests_scope=${minted_scope}" >> "$GITHUB_OUTPUT"
 
       - name: Download bot comment thread context
         uses: actions/download-artifact@v8
@@ -1064,20 +1066,22 @@ jobs:
             const mintedPullRequestsScope = process.env.MINTED_PULL_REQUESTS_SCOPE || '';
             const installationPullRequestsGrant =
               process.env.INSTALLATION_PULL_REQUESTS_GRANT || '';
-            const appTokenFamily = process.env.APP_TOKEN_FAMILY || 'GH_APP';
+            const appTokenFamily = process.env.APP_TOKEN_FAMILY || '';
             const {owner, repo} = context.repo;
             const formatRefusedPostingMessage = (error) => {
               const status = error?.status || error?.response?.status;
               if (status !== 403) {
                 return null;
               }
+              let scopeDetail = 'minted permission-pull-requests=' + mintedPullRequestsScope;
+              if (appTokenFamily && installationPullRequestsGrant) {
+                scopeDetail += '; ' + appTokenFamily + ' installation grants pull_requests=' +
+                  installationPullRequestsGrant + ' per ' +
+                  'config/workflows_app_installation_permissions.json';
+              }
               return (
                 'Refused posting PR comment: token source=' + authKind + '; ' +
-                'missing scope pull_requests:write' +
-                ' (minted permission-pull-requests=' + mintedPullRequestsScope + '; ' +
-                appTokenFamily + ' installation grants pull_requests=' +
-                installationPullRequestsGrant + ' per ' +
-                'config/workflows_app_installation_permissions.json)'
+                'missing scope pull_requests:write (' + scopeDetail + ')'
               );
             };
             const invokePosting = async (operation) => {
