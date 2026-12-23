@@ -127,9 +127,10 @@ test('authored refresh holds blocked peers and dispatches only verified receiver
   assert.deepEqual(full.posts.map(request => request.inputs.repos), [registered.join(',')]);
 });
 
-test('authored refresh holds campaign commit when registered fleet lacks no-change evidence', async () => {
+test('authored refresh holds campaign commit when registered fleet lacks no-change evidence', async (t) => {
   const campaign = require('../consumer_sync/sync_dependency_campaign');
   const now = '2026-12-23T18:00:00.000Z';
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(now) });
   const binding = {
     lane: 'sync', plan_id: 'sha256:6027-no-pr', plan_scope: 'full', scope_base_sha: '',
     source_commit: 'b'.repeat(40), review_state: 'clear', check_state: 'ready',
