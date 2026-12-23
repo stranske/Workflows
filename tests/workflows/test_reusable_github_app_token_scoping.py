@@ -411,49 +411,10 @@ def _pull_request_mint_scope(step: dict) -> str:
     return str(step.get("with", {}).get("permission-pull-requests", ""))
 
 
-def _dispatch_write_mint_pairs(workflow_path: Path) -> list[tuple[str, str]]:
-    return [
-        (job_id, step_id)
-        for job_id, step_id, step in _iter_mint_steps(workflow_path)
-        if _pull_request_mint_scope(step) == "write"
-    ]
-
-
-def _main_branch_workflow_yaml(relative_path: str) -> dict:
-    result = subprocess.run(
-        ["git", "show", f"main:{relative_path}"],
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-        check=True,
-    )
-    return yaml.safe_load(result.stdout)
-
-
 def _pull_request_mint_scope_map(workflow_path: Path) -> dict[tuple[str, str], str]:
     return {
         (job_id, step_id): _pull_request_mint_scope(step)
         for job_id, step_id, step in _iter_mint_steps(workflow_path)
-    }
-
-
-def _mint_steps_from_workflow_dict(workflow: dict) -> list[tuple[str, str, dict]]:
-    found: list[tuple[str, str, dict]] = []
-    for job_id, job in workflow.get("jobs", {}).items():
-        for step in job.get("steps", []):
-            if _uses_base(step) != CREATE_APP_TOKEN:
-                continue
-            step_id = step.get("id")
-            assert step_id, f"job {job_id}: mint step missing id"
-            found.append((job_id, step_id, step))
-    return found
-
-
-def _main_bot_comment_handler_mint_scopes() -> dict[tuple[str, str], str]:
-    main_workflow = _main_branch_workflow_yaml(".github/workflows/reusable-bot-comment-handler.yml")
-    return {
-        (job_id, step_id): _pull_request_mint_scope(step)
-        for job_id, step_id, step in _mint_steps_from_workflow_dict(main_workflow)
     }
 
 
@@ -479,28 +440,15 @@ def test_bot_comment_dispatch_can_write_pull_request_comments() -> None:
             granted
         ), f"dispatch step {step_id} requests write but {family} installation only grants {granted}"
 
-    head_scopes = _pull_request_mint_scope_map(path)
-    main_scopes = _main_bot_comment_handler_mint_scopes()
-    assert head_scopes.keys() == main_scopes.keys()
-    diverged = {
-        key: (main_scopes[key], head_scopes[key])
-        for key in main_scopes
-        if main_scopes[key] != head_scopes[key]
+    # Collect already needs PR write for its existing review dismissal operation.
+    # The contract uses the effective checkout rather than relying on a local main ref.
+    write_scopes = {
+        ("collect", "token-client"): "write",
+        ("collect", "token-legacy"): "write",
+        ("dispatch", "token-client"): "write",
+        ("dispatch", "token-legacy"): "write",
     }
-    assert diverged == {
-        ("dispatch", "token-client"): ("read", "write"),
-        ("dispatch", "token-legacy"): ("read", "write"),
-    }, f"only dispatch mint PR scopes may change vs main, found {diverged}"
-
-    write_pairs = set(_dispatch_write_mint_pairs(path))
-    assert write_pairs >= {
-        ("dispatch", "token-client"),
-        ("dispatch", "token-legacy"),
-    }
-    for job_id, step_id in (("collect", "token-client"), ("collect", "token-legacy")):
-        assert (
-            head_scopes[(job_id, step_id)] == main_scopes[(job_id, step_id)] == "write"
-        ), f"{job_id} {step_id} must match main (write); collect auth path must not drift"
+    assert _pull_request_mint_scope_map(path) == write_scopes
 
     collect_job = workflow["jobs"]["collect"]
     dismiss_step = next(
@@ -537,10 +485,13 @@ def test_bot_comment_dispatch_can_write_pull_request_comments() -> None:
             text[:dispatch_start] + dispatch_slice + text[dispatch_end:],
             encoding="utf-8",
         )
-        assert _dispatch_write_mint_pairs(broken) != [
-            ("dispatch", "token-client"),
-            ("dispatch", "token-legacy"),
-        ]
+        broken_scopes = _pull_request_mint_scope_map(broken)
+        assert {
+            key: actual for key, actual in broken_scopes.items() if write_scopes[key] != actual
+        } == {
+            ("dispatch", "token-client"): "read",
+            ("dispatch", "token-legacy"): "read",
+        }
 
 
 def test_consumer_pr_context_template_matches_source_mint_scopes() -> None:
