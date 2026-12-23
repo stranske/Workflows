@@ -5109,6 +5109,15 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       newState.policy_version = policyVersion || '';
       newState.effectiveness_history = effectivenessHistory;
 
+      const previousAgentKey = normalise(previousState?.current_agent || '').toLowerCase();
+      const nextAgentKey = normalise(agentType || '').toLowerCase();
+      const explicitAgentChange = Boolean(
+        !delegationShouldSwitch &&
+        previousAgentKey &&
+        nextAgentKey &&
+        previousAgentKey !== nextAgentKey,
+      );
+
       if (delegationShouldSwitch) {
         newState.switch_count = previousSwitchCount + 1;
         newState.last_switch_iteration = nextIteration;
@@ -5123,6 +5132,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
             timestamp: new Date().toISOString(),
           },
         ].slice(-10);
+      } else if (explicitAgentChange) {
+        newState.switch_count = previousSwitchCount;
+        newState.last_switch_iteration = nextIteration;
+        newState.attempts_since_switch = recordEffectiveness ? 1 : 0;
+        newState.delegation_log = previousDelegationLog;
       } else {
         newState.switch_count = previousSwitchCount;
         newState.last_switch_iteration = previousLastSwitchIteration;
