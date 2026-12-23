@@ -152,6 +152,13 @@ if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "view" ]]; then
     echo "gh pr view failed" >&2
     exit 1
   fi
+  args=("$@")
+  for i in "${{!args[@]}}"; do
+    if [[ "${{args[i]}}" == --jq && "${{args[i+1]:-}}" == -r && "${{args[i+2]:-}}" == .body ]]; then
+      echo "accepts at most 1 arg(s), received 2" >&2
+      exit 1
+    fi
+  done
   jq_expr=""
   for arg in "$@"; do
     if [[ "$arg" == --jq* ]]; then
@@ -159,6 +166,21 @@ if [[ "${{1:-}}" == "pr" && "${{2:-}}" == "view" ]]; then
       jq_expr="${{jq_expr#=}}"
     fi
   done
+  if [[ -z "$jq_expr" ]]; then
+    for i in "${{!args[@]}}"; do
+      if [[ "${{args[i]}}" == --jq ]]; then
+        jq_expr="${{args[i+1]:-}}"
+      fi
+    done
+  fi
+  if [[ "$jq_expr" == .body ]]; then
+    echo "${{MAINT94_STUB_PR_BODY:-}}"
+    exit 0
+  fi
+  if [[ "$jq_expr" == .headRefOid ]]; then
+    echo "${{MAINT94_STUB_HEAD_SHA:-deadbeef00000000000000000000000000000099}}"
+    exit 0
+  fi
   if [[ "$jq_expr" == .isDraft || "$*" == *isDraft* ]]; then
     if [[ "${{MAINT94_STUB_IS_DRAFT:-false}}" == true ]]; then
       echo true
@@ -354,6 +376,65 @@ def test_three_outcomes_print_differently(
     assert expect_summary in summary
     gh_log = (tmp_path / "bin" / "gh-calls.txt").read_text(encoding="utf-8")
     assert "pr\ncreate" not in gh_log
+
+
+def test_gh_pr_view_body_jq_shape_2026_12_23(tmp_path: Path) -> None:
+    """Regression: gh 2.94 treats -r as --jq expr and .body as extra positional (#6093)."""
+    merge_run = _step_run("merge a green refresh")
+    assert "--jq -r .body" not in merge_run
+    assert 'gh pr view "$PR_NUMBER" --json body --jq .body' in merge_run
+
+    gh_bad = subprocess.run(
+        [
+            "gh",
+            "pr",
+            "view",
+            "1",
+            "-R",
+            "stranske/Workflows",
+            "--json",
+            "body",
+            "--jq",
+            "-r",
+            ".body",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert gh_bad.returncode == 1
+    assert "accepts at most 1 arg" in (gh_bad.stdout + gh_bad.stderr)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_fake_gh(bin_dir)
+    head_sha = "a" * 40
+    marker = f"<!-- maint-94-publication:v1 head={head_sha} -->"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "PR_NUMBER": "42",
+        "MAINT94_STUB_PR_BODY": marker,
+    }
+    valid = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'pr_body="$(gh pr view "$PR_NUMBER" --json body --jq .body)"; '
+            f'grep -qF "maint-94-publication:v1 head={head_sha}" <<<"$pr_body"',
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert valid.returncode == 0, valid.stderr
+
+    invalid = subprocess.run(
+        ["bash", "-c", 'gh pr view "$PR_NUMBER" --json body --jq -r .body'],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert invalid.returncode == 1
 
 
 def test_workflow_merge_binds_publication_not_commit_author() -> None:
