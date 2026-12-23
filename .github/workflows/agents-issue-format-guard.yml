@@ -30,7 +30,10 @@ jobs:
   check:
     if: >-
       github.event_name != 'issues' ||
-      github.event.action == 'opened' || github.event.action == 'edited' ||
+      ((contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
+       contains(fromJSON('["github-actions[bot]","agents-workflows-bot[bot]","stranske-keepalive[bot]","renovate[bot]","dependabot[bot]"]'), github.event.issue.user.login) ||
+       github.event.sender.login == github.repository_owner) &&
+      (github.event.action == 'opened' || github.event.action == 'edited' ||
       github.event.action == 'reopened' || github.event.action == 'closed' ||
       (github.event.action == 'unlabeled' &&
       github.event.label.name == 'agents:format') ||
@@ -38,7 +41,7 @@ jobs:
       (github.event.label.name == 'agents:auto-pilot-pause' ||
       github.event.label.name == 'needs-human' ||
       github.event.label.name == 'automated' ||
-      github.event.label.name == 'tracker:durable' || github.event.label.name == 'wontfix'))
+      github.event.label.name == 'tracker:durable' || github.event.label.name == 'wontfix'))))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

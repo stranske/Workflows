@@ -153,6 +153,20 @@ must not carry this label.
 
 ## Agent Labels
 
+### Whose issues start agent work
+
+An issue wakes the labelling, duplicate, format and intake workflows only when one of these holds:
+
+- its author is the repository owner, a member or a collaborator;
+- its author is a fleet app (`github-actions[bot]`, `agents-workflows-bot[bot]`, `stranske-keepalive[bot]`,
+  `renovate[bot]`, `dependabot[bot]`);
+- the repository owner caused the event, for example by adding a label to someone else's issue.
+
+Any other issue stays open and unprocessed until the owner labels it. To add an account, change the list in every
+workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails while they differ.
+
+---
+
 ### `agent:codex`
 
 **Applies to:** Issues and Pull Requests
