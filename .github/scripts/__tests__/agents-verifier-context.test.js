@@ -6021,6 +6021,180 @@ test('source-issue evidence after a negative clause promotes when the PR already
   }
 });
 
+test('labelled stale source-issue run does not block explicit PR-body proof', async t => {
+  const implementations = [
+    fetchVerifierEvidence,
+    require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js').fetchVerifierEvidence,
+  ];
+  const prHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const mergeSha = 'cccccccccccccccccccccccccccccccccccccccc';
+  const staleRunId = 99006;
+  const prRunId = 99007;
+  const staleHead = 'dddddddddddddddddddddddddddddddddddddddd';
+  const staleUrl = `https://github.com/octo/workflows/actions/runs/${staleRunId}`;
+  const prRunUrl = `https://github.com/octo/workflows/actions/runs/${prRunId}`;
+  const issueBody = `Validation evidence: ${staleUrl}`;
+  for (const fetchEvidence of implementations) {
+    await t.test(fetchEvidence.name || 'fetchVerifierEvidence', async () => {
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+          workflowRunsById: {
+            [staleRunId]: { id: staleRunId, head_sha: staleHead },
+            [prRunId]: { id: prRunId, head_sha: prHead },
+          },
+          artifactsByRun: { [prRunId]: [{ id: 93, name: 'validation', size_in_bytes: 10 }] },
+          artifactDownloads: { 93: Buffer.from('zip') },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber: 700,
+        pullRequestBody: `Evidence: ${prRunUrl}`,
+        referenceTexts: [issueBody],
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'RED then GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      assert.equal(evidence.diagnostics.counters.provenance_failures, 0);
+      assert.deepEqual(evidence.diagnostics.references.explicit_run_ids, [prRunId]);
+      assert.deepEqual(evidence.diagnostics.references.excluded_incidental_runs, [
+        { run_id: staleRunId, head_sha: staleHead, reason: 'source_issue_history' },
+      ]);
+    });
+  }
+});
+
+test('promoted explicit proof skips associated-run discovery', async t => {
+  const implementations = [
+    fetchVerifierEvidence,
+    require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js').fetchVerifierEvidence,
+  ];
+  const prHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const mergeSha = 'cccccccccccccccccccccccccccccccccccccccc';
+  const staleRunId = 99001;
+  const freshRunId = 99002;
+  const prRunId = 99005;
+  const staleUrl = `https://github.com/octo/workflows/actions/runs/${staleRunId}`;
+  const freshUrl = `https://github.com/octo/workflows/actions/runs/${freshRunId}`;
+  const prRunUrl = `https://github.com/octo/workflows/actions/runs/${prRunId}`;
+  const issueBody = `No evidence: ${staleUrl}; Evidence: ${freshUrl}`;
+  let discoveryCalls = 0;
+  for (const fetchEvidence of implementations) {
+    await t.test(fetchEvidence.name || 'fetchVerifierEvidence', async () => {
+      discoveryCalls = 0;
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+          workflowRunsById: {
+            [staleRunId]: { id: staleRunId, head_sha: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' },
+            [freshRunId]: { id: freshRunId, head_sha: prHead },
+            [prRunId]: { id: prRunId, head_sha: prHead },
+          },
+          artifactsByRun: {
+            [prRunId]: [{ id: 90, name: 'validation', size_in_bytes: 10 }],
+            [freshRunId]: [{ id: 91, name: 'validation', size_in_bytes: 10 }],
+          },
+          artifactDownloads: { 90: Buffer.from('zip'), 91: Buffer.from('zip') },
+          listWorkflowRunsForRepoError: new Error('associated-run discovery must not run'),
+          listWorkflowRunsHook: async () => {
+            discoveryCalls += 1;
+            throw new Error('associated-run discovery must not run');
+          },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber: 700,
+        pullRequestBody: `Evidence: ${prRunUrl}`,
+        referenceTexts: [issueBody],
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'RED then GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      assert.equal(discoveryCalls, 0);
+    });
+  }
+});
+
+test('exact-head foreign source-issue run uses downstream artifact repository', async t => {
+  const implementations = [
+    fetchVerifierEvidence,
+    require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js').fetchVerifierEvidence,
+  ];
+  const prHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const localRunId = 99009;
+  const foreignRunId = 99008;
+  const localRunUrl = `https://github.com/octo/workflows/actions/runs/${localRunId}`;
+  const foreignUrl = `https://github.com/octo/other/actions/runs/${foreignRunId}`;
+  const foreignRun = {
+    id: foreignRunId,
+    head_sha: prHead,
+    run_attempt: 1,
+    status: 'completed',
+    conclusion: 'success',
+    path: '.github/workflows/ci.yml',
+    repository: { id: 42, full_name: 'octo/other' },
+    head_repository: { id: 42, full_name: 'octo/other' },
+    referenced_workflows: [],
+  };
+  const issueBody = `Evidence: ${foreignUrl}`;
+  const foreignArchive = Buffer.from('zip');
+  const foreignDigest = `sha256:${createHash('sha256').update(foreignArchive).digest('hex')}`;
+  for (const fetchEvidence of implementations) {
+    await t.test(fetchEvidence.name || 'fetchVerifierEvidence', async () => {
+      const artifactCalls = [];
+      const github = buildGithubStub({
+        prDetails: { head: { sha: prHead } },
+        workflowRunsById: {
+          [localRunId]: { id: localRunId, head_sha: prHead },
+          [foreignRunId]: foreignRun,
+        },
+        artifactsByRun: {
+          [localRunId]: [{ id: 95, name: 'validation', size_in_bytes: 10 }],
+          [foreignRunId]: [{
+            id: 94,
+            name: 'validation',
+            size_in_bytes: 10,
+            expired: false,
+            digest: foreignDigest,
+            workflow_run: {
+              id: foreignRunId,
+              head_sha: prHead,
+              repository_id: 42,
+              head_repository_id: 42,
+            },
+          }],
+        },
+        artifactDownloads: { 94: foreignArchive, 95: Buffer.from('zip') },
+      });
+      const listArtifacts = github.rest.actions.listWorkflowRunArtifacts;
+      github.rest.actions.listWorkflowRunArtifacts = async params => {
+        artifactCalls.push(params);
+        return listArtifacts(params);
+      };
+      const evidence = await fetchEvidence({
+        github,
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber: 700,
+        pullRequestBody: `Evidence: ${localRunUrl}`,
+        referenceTexts: [issueBody],
+        associatedCommitShas: [prHead],
+        extractArtifactText: () => ({ text: 'RED then GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      assert.equal(artifactCalls.length, 2);
+      assert.deepEqual(new Set(artifactCalls.map(call => `${call.owner}/${call.repo}`)),
+        new Set(['octo/workflows', 'octo/other']));
+      const lookup = evidence.diagnostics.references.run_lookups.find(row => row.run_id === foreignRunId);
+      assert.equal(lookup.evidence_role, 'downstream-evidence');
+      assert.equal(evidence.diagnostics.references.explicit_run_ids.includes(foreignRunId), false);
+    });
+  }
+});
+
 test('explicit PR body run on a foreign head still fails provenance', async t => {
   const implementations = [
     fetchVerifierEvidence,

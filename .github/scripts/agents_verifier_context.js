@@ -1535,27 +1535,28 @@ async function fetchVerifierEvidence({
   // gate producers. They remain discovery context, never explicit proof input.
   const labelledEvidenceLines = [pullRequestBody, ...labelledCommentBodies]
     .flatMap(positiveEvidenceLines);
-  // Bare acceptance-criteria "Evidence:" on a source issue is promotion-only;
-  // other labelled issue lines (for example "Validation evidence:") may select.
-  const issueExplicitLabelledLines = referenceTexts.flatMap(text => positiveEvidenceLines(text).filter(line => {
-    const plain = line.trim().replace(/[`*_]/g, '').replace(/^(?:>\s*)*/, '')
-      .replace(/^(?:(?:[-+*]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?/, '');
-    const label = plain.match(/^\s*([^:\n]+):/);
-    return !label || !/^\s*Evidence\s*$/i.test(label[1].trim());
-  }));
-  const explicitEvidenceRunIds = new Set(
-    extractReferencedRunIds([
-      ...typedEvidenceTexts,
-      ...labelledEvidenceLines,
-      ...issueExplicitLabelledLines,
-    ])
-  );
-  const explicitReferenceTexts = explicitEvidenceRunIds.size
-    ? [...typedEvidenceTexts, ...labelledEvidenceLines]
-    : [...typedEvidenceTexts, ...fallbackReferenceTexts];
-  const runRepositories = referencedRunRepositories(explicitReferenceTexts, owner, repo);
   const materialSelectors = require('./verifier_gzip_assets').validatedSelectors(process.env.VERIFICATION_MATERIAL);
   const artifactSelectors = materialSelectors.filter(row => row.kind === 'artifact_member');
+  const prEvidenceLines = [...typedEvidenceTexts, ...labelledEvidenceLines];
+  const explicitEvidenceRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
+  // Keep legacy labelled issue-only selections when the PR supplies no proof.
+  // Bare "Evidence:" stays diagnostic, as do all issue links when the PR
+  // supplies its own proof. Selected issue-only runs still require provenance.
+  const issueOnlyEvidenceLines = explicitEvidenceRunIds.size || artifactSelectors.length
+    ? []
+    : referenceTexts.flatMap(positiveEvidenceLines).filter(line => {
+      const plain = line.trim().replace(/[`*_]/g, '').replace(/^(?:>\s*)*/, '')
+        .replace(/^(?:(?:[-+*]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?/, '');
+      const label = plain.match(/^\s*([^:\n]+):/);
+      return !label || !/^\s*Evidence\s*$/i.test(label[1].trim());
+    });
+  for (const runId of extractReferencedRunIds(issueOnlyEvidenceLines)) {
+    explicitEvidenceRunIds.add(runId);
+  }
+  const explicitReferenceTexts = explicitEvidenceRunIds.size || artifactSelectors.length
+    ? [...prEvidenceLines, ...issueOnlyEvidenceLines]
+    : [...typedEvidenceTexts, ...fallbackReferenceTexts];
+  const runRepositories = referencedRunRepositories(explicitReferenceTexts, owner, repo);
   for (const row of artifactSelectors) {
     explicitEvidenceRunIds.add(row.run_id);
     // Material selectors have local repository scope in their current schema.
@@ -1715,30 +1716,61 @@ async function fetchVerifierEvidence({
       ...sourceIssueLabelledRunIds,
       ...sourceIssueAffirmativeRunIds,
     ])].filter(runId => !seenRunIds.has(runId) && !referencedRunIds.includes(runId));
-    for (const runId of sourceIssueProvenanceRunIds) {
+    const provenanceLookupBudget = Math.max(0, runLimit - referencedRunIds.length);
+    const boundedSourceIssueProvenanceRunIds = sourceIssueProvenanceRunIds.slice(0, provenanceLookupBudget);
+    if (sourceIssueProvenanceRunIds.length > boundedSourceIssueProvenanceRunIds.length) {
+      (diagnostics.references.omitted_provenance_run_ids ||= []).push(
+        ...sourceIssueProvenanceRunIds.slice(provenanceLookupBudget)
+      );
+    }
+    for (const runId of boundedSourceIssueProvenanceRunIds) {
       const repository = runRepositories.has(runId) ? runRepositories.get(runId) : `${owner}/${repo}`;
       const lookup = {repository, run_id: runId, status: 'unavailable', provenance_only: true};
       diagnostics.references.run_lookups.push(lookup);
       try {
         if (!repository) throw new Error('conflicting or invalid workflow run repository reference');
         const [runOwner, runRepo] = repository.split('/');
+        const downstream = repository.toLowerCase() !== `${owner}/${repo}`.toLowerCase();
         const response = await github.rest.actions.getWorkflowRun({
           owner: runOwner, repo: runRepo, run_id: runId, request: {timeout: 15000},
         });
         const workflowRun = response?.data;
         const returnedRunId = Number(workflowRun?.id);
         const runHeadSha = String(workflowRun?.head_sha || '').toLowerCase();
-        if (returnedRunId !== runId || !Number.isSafeInteger(returnedRunId) || !isValidSha(runHeadSha)) continue;
+        if (returnedRunId !== runId || !Number.isSafeInteger(returnedRunId) || !isValidSha(runHeadSha)
+            || (workflowRun?.repository && workflowRun.repository.full_name?.toLowerCase() !== repository.toLowerCase())) continue;
         if (!exactCommitShas.has(runHeadSha)) {
           (diagnostics.references.excluded_incidental_runs ||= []).push({
             run_id: runId, head_sha: runHeadSha, reason: 'source_issue_history',
           });
           continue;
         }
-        if (sourceIssueLabelledRunIds.has(runId)) explicitEvidenceRunIds.add(runId);
-        Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
-          run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
-          evidence_role: 'exact-source'});
+        if (downstream) {
+          if (!/^[a-f0-9]{40}$/.test(runHeadSha)
+              || !Number.isSafeInteger(workflowRun.repository?.id) || workflowRun.repository.id < 1
+              || workflowRun.repository.full_name?.toLowerCase() !== repository.toLowerCase()
+              || workflowRun.head_repository?.id !== workflowRun.repository.id
+              || workflowRun.head_repository?.full_name?.toLowerCase() !== repository.toLowerCase()
+              || !Number.isSafeInteger(workflowRun.run_attempt) || workflowRun.run_attempt < 1
+              || workflowRun.status !== 'completed'
+              || !['success','failure','cancelled','timed_out','action_required','neutral','skipped','stale','startup_failure'].includes(workflowRun.conclusion)) {
+            continue;
+          }
+          downstreamBindings.set(runId, {repository, repository_id: workflowRun.repository.id,
+            run_id: runId, run_attempt: workflowRun.run_attempt, head_sha: runHeadSha,
+            status: workflowRun.status, conclusion: workflowRun.conclusion,
+            evaluated_sha: evaluatedSha || null,
+            referenced_workflows: workflowRun.referenced_workflows || [],
+            current_head_proof: false});
+          Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
+            run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
+            evidence_role: 'downstream-evidence', downstream_binding: downstreamBindings.get(runId)});
+        } else {
+          if (sourceIssueLabelledRunIds.has(runId)) explicitEvidenceRunIds.add(runId);
+          Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
+            run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
+            evidence_role: 'exact-source'});
+        }
         seenRunIds.add(runId);
         runIds.push(runId);
         runHeads.set(runId, runHeadSha);
@@ -1763,7 +1795,6 @@ async function fetchVerifierEvidence({
     proofRunIds.length > 0
     && proofRunIds.length === explicitEvidenceRunIds.size
     && allRunIds.length === referencedRunIds.length
-    && proofRunIds.every(runId => referencedRunIds.includes(runId))
     && referenceInspectionComplete
     && commitShas.every(isValidSha)
   );
