@@ -73,7 +73,7 @@ jobs:
                   paginateWithRetry: (githubInstance, method, params) =>
                     githubInstance.paginate(method, params),
                 };
-            const { withRetry } = retryHelpers;
+            const { withRetry, paginateWithRetry } = retryHelpers;
 
             // auth-expiring is shared with the Cursor and Muse auth alerts
             // (cohesion review A5b); only a CODEX_AUTH_JSON alert counts here.
@@ -96,12 +96,26 @@ jobs:
             console.log(`Existing CODEX_AUTH_JSON auth-expiring issue: ${exists}`);
             if (exists) {
               console.log(`Issue #${existing.number}: ${existing.title}`);
+              const existingComments = await paginateWithRetry(
+                github,
+                github.rest.issues.listComments,
+                {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  per_page: 100,
+                }
+              );
+              const commentBodies = existingComments
+                .map((comment) => String(comment.body || ''))
+                .filter((body) => body.includes('codex-auth-transition:'));
               fs.writeFileSync(
                 issueFile,
                 JSON.stringify({
                   number: existing.number,
                   title: existing.title || '',
                   body: existing.body || '',
+                  comments: commentBodies,
                 })
               );
               core.setOutput('issue_number', String(existing.number));
@@ -215,19 +229,37 @@ jobs:
               return 'updated';
             }
 
+            if (plan.action === 'comment') {
+              if (plan.comment) {
+                await withRetry(() =>
+                  github.rest.issues.createComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: plan.issue_number,
+                    body: plan.comment,
+                  })
+                );
+                console.log(`Posted pending status-change comment on issue #${plan.issue_number}`);
+                return 'commented';
+              }
+              console.log('No comment payload in comment plan');
+              return 'noop';
+            }
+
             console.log(`No alert action needed (${plan.action})`);
             return 'noop';
           result-encoding: string
 
       - name: Close resolved auth-expiring issue
-        if: steps.check.outputs.status == 'ok'
+        if: steps.check.outputs.status == 'ok' || steps.check.outputs.status == 'expiring'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # `auth-expiring` is shared with the Cursor and Muse alerts, so the
           # title prefixes below keep this close to Codex's own alerts. A token
-          # that checks ok (not expiring, not expired) means the refresh landed.
+          # that checks ok or expiring (at least 2 days remaining) means the
+          # condition that opened the alert has cleared.
           python3 .github/scripts/resolve_alert_issue.py \
             --repo "${{ github.repository }}" \
             --label auth-expiring \
@@ -281,6 +313,10 @@ jobs:
               update)
                 echo ""
                 echo "🎫 Existing auth-expiring issue updated ($ALERT_REASON)"
+                ;;
+              comment)
+                echo ""
+                echo "💬 Posted pending status-change comment on existing auth-expiring issue ($ALERT_REASON)"
                 ;;
               noop)
                 if [ "$EXISTING" = "true" ]; then

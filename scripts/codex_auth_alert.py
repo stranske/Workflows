@@ -34,6 +34,10 @@ ALERT_TITLE_PREFIXES: tuple[str, ...] = (
 )
 
 STATUS_MARKER_RE = re.compile(r"<!--\s*codex-auth-status:\s*([a-z-]+)\s*-->")
+TRANSITION_SEQ_MARKER_RE = re.compile(r"<!--\s*codex-auth-transition-seq:\s*(\d+)\s*-->")
+TRANSITION_MARKER_RE = re.compile(
+    r"<!--\s*codex-auth-transition:\s*(\d+:\d+:[a-z-]+->[a-z-]+)\s*-->"
+)
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,7 @@ class ExistingAlert:
     number: int
     title: str
     body: str = ""
+    comment_transition_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -70,6 +75,7 @@ class AlertPlan:
     comment: str | None
     reason: str
     labels: tuple[str, ...] = ALERT_LABELS
+    transition_id: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -83,6 +89,7 @@ class AlertPlan:
             "comment": self.comment,
             "reason": self.reason,
             "labels": list(self.labels),
+            "transition_id": self.transition_id,
         }
 
 
@@ -204,6 +211,63 @@ def detect_existing_status(title: str, body: str = "") -> str | None:
     return None
 
 
+def extract_transition_ids(texts: Sequence[str]) -> frozenset[str]:
+    """Collect all codex-auth transition markers present across comment bodies."""
+    ids: set[str] = set()
+    for text in texts:
+        for match in TRANSITION_MARKER_RE.finditer(text or ""):
+            ids.add(match.group(1))
+    return frozenset(ids)
+
+
+def detect_expected_transition_id(body: str = "") -> str | None:
+    """Return the transition ID recorded in an alert issue body, if any."""
+    match = TRANSITION_MARKER_RE.search(body or "")
+    return match.group(1) if match else None
+
+
+def parse_transition_id(transition_id: str) -> tuple[int, int, str | None, str] | None:
+    """Parse '<issue_number>:<seq>:<prev_status>-><new_status>'."""
+    parts = transition_id.split(":", 2)
+    if len(parts) != 3 or "->" not in parts[2]:
+        return None
+    try:
+        issue_number = int(parts[0])
+        seq = int(parts[1])
+    except ValueError:
+        return None
+    prev_raw, new_status = parts[2].split("->", 1)
+    if new_status not in ALERT_STATUSES:
+        return None
+    previous_status = None if prev_raw == "unknown" else prev_raw
+    return (issue_number, seq, previous_status, new_status)
+
+
+def detect_transition_seq(body: str = "") -> int:
+    """Return the last recorded transition sequence number from an issue body."""
+    match = TRANSITION_SEQ_MARKER_RE.search(body or "")
+    if match:
+        return int(match.group(1))
+    expected_id = detect_expected_transition_id(body)
+    if expected_id is not None:
+        parsed = parse_transition_id(expected_id)
+        if parsed is not None:
+            return parsed[1]
+    return 0
+
+
+def format_transition_id(
+    *,
+    issue_number: int,
+    seq: int,
+    previous_status: str | None,
+    new_status: str,
+) -> str:
+    """Build a stable transition identifier scoped to issue number and sequence."""
+    prev_token = previous_status if previous_status else "unknown"
+    return f"{issue_number}:{seq}:{prev_token}->{new_status}"
+
+
 def build_alert_title(result: TokenCheckResult) -> str:
     """Return the issue title for an alerting status."""
     if result.status == "expiring-soon":
@@ -270,10 +334,18 @@ def build_alert_body(
     *,
     repo: str,
     run_url: str = "",
+    transition_seq: int | None = None,
+    transition_id: str | None = None,
 ) -> str:
     """Render the full Markdown body for a Codex auth alert issue."""
     heading, intro = _status_body_intro(result)
     run_section = f"\n\n- Latest check run: {run_url}" if run_url else ""
+    markers = [f"<!-- codex-auth-status: {result.status} -->"]
+    if transition_seq is not None and transition_seq > 0:
+        markers.append(f"<!-- codex-auth-transition-seq: {transition_seq} -->")
+    if transition_id:
+        markers.append(f"<!-- codex-auth-transition: {transition_id} -->")
+    marker_block = "\n".join(markers)
     return (
         f"{heading}\n\n"
         f"{intro}{run_section}\n\n"
@@ -306,7 +378,7 @@ def build_alert_body(
         "See the linked doc for full details on ChatGPT subscription authentication in CI.\n\n"
         "---\n"
         "*This issue was automatically managed by the `health-46-codex-auth-check` workflow.*\n"
-        f"<!-- codex-auth-status: {result.status} -->\n"
+        f"{marker_block}\n"
     )
 
 
@@ -315,6 +387,7 @@ def build_transition_comment(
     *,
     previous_status: str | None,
     run_url: str = "",
+    transition_id: str | None = None,
 ) -> str:
     """Build a single status-change comment naming the new status."""
     if previous_status:
@@ -343,10 +416,11 @@ def build_transition_comment(
         raise ValueError(f"Status {result.status!r} does not produce a transition comment")
 
     run_line = f"\n\nRun: {run_url}" if run_url else ""
+    marker_line = f"\n<!-- codex-auth-transition: {transition_id} -->" if transition_id else ""
     return (
         f"### Codex Auth Status Update: `{result.status}`\n\n"
         f"{transition_line}\n\n"
-        f"{detail_line}{run_line}\n"
+        f"{detail_line}{run_line}{marker_line}\n"
     )
 
 
@@ -358,7 +432,7 @@ def plan_alert_action(
     force_check: bool = False,
     run_url: str = "",
 ) -> AlertPlan:
-    """Decide whether to create, update, or leave an auth alert issue unchanged."""
+    """Decide whether to create, update, comment, or leave an auth alert issue unchanged."""
     if result.status not in ALERT_STATUSES:
         return AlertPlan(
             action="noop",
@@ -377,9 +451,9 @@ def plan_alert_action(
         )
 
     title = build_alert_title(result)
-    body = build_alert_body(result, repo=repo, run_url=run_url)
 
     if existing is None:
+        body = build_alert_body(result, repo=repo, run_url=run_url)
         return AlertPlan(
             action="create",
             status=result.status,
@@ -393,9 +467,35 @@ def plan_alert_action(
         )
 
     previous_status = detect_existing_status(existing.title, existing.body)
+    current_seq = detect_transition_seq(existing.body)
+    expected_transition_id = detect_expected_transition_id(existing.body)
     status_changed = previous_status != result.status
 
     if status_changed:
+        next_seq = current_seq + 1
+        transition_id = format_transition_id(
+            issue_number=existing.number,
+            seq=next_seq,
+            previous_status=previous_status,
+            new_status=result.status,
+        )
+        body = build_alert_body(
+            result,
+            repo=repo,
+            run_url=run_url,
+            transition_seq=next_seq,
+            transition_id=transition_id,
+        )
+        comment = (
+            None
+            if transition_id in existing.comment_transition_ids
+            else build_transition_comment(
+                result,
+                previous_status=previous_status,
+                run_url=run_url,
+                transition_id=transition_id,
+            )
+        )
         return AlertPlan(
             action="update",
             status=result.status,
@@ -404,15 +504,35 @@ def plan_alert_action(
             issue_number=existing.number,
             title=title,
             body=body,
-            comment=build_transition_comment(
-                result,
-                previous_status=previous_status,
-                run_url=run_url,
-            ),
+            comment=comment,
             reason="status-changed",
+            transition_id=transition_id,
         )
 
+    pending_comment: str | None = None
+    pending_transition_id: str | None = None
+    if (
+        expected_transition_id is not None
+        and expected_transition_id not in existing.comment_transition_ids
+    ):
+        parsed = parse_transition_id(expected_transition_id)
+        if parsed is not None and parsed[0] == existing.number and parsed[3] == result.status:
+            pending_transition_id = expected_transition_id
+            pending_comment = build_transition_comment(
+                result,
+                previous_status=parsed[2],
+                run_url=run_url,
+                transition_id=expected_transition_id,
+            )
+
     if force_check:
+        body = build_alert_body(
+            result,
+            repo=repo,
+            run_url=run_url,
+            transition_seq=current_seq if current_seq > 0 else None,
+            transition_id=expected_transition_id,
+        )
         return AlertPlan(
             action="update",
             status=result.status,
@@ -421,8 +541,25 @@ def plan_alert_action(
             issue_number=existing.number,
             title=title,
             body=body,
-            comment=None,
-            reason="force-check",
+            comment=pending_comment,
+            reason=(
+                "force-check-and-retry-comment" if pending_comment is not None else "force-check"
+            ),
+            transition_id=pending_transition_id or expected_transition_id,
+        )
+
+    if pending_comment is not None:
+        return AlertPlan(
+            action="comment",
+            status=result.status,
+            previous_status=previous_status,
+            status_changed=False,
+            issue_number=existing.number,
+            title=existing.title,
+            body="",
+            comment=pending_comment,
+            reason="retry-transition-comment",
+            transition_id=pending_transition_id,
         )
 
     return AlertPlan(
@@ -435,6 +572,7 @@ def plan_alert_action(
         body="",
         comment=None,
         reason="status-unchanged",
+        transition_id=expected_transition_id,
     )
 
 
@@ -470,10 +608,17 @@ def _load_existing_issue(path: str | None) -> ExistingAlert | None:
     payload = json.loads(file_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not payload.get("number"):
         return None
+    raw_comments = payload.get("comments")
+    comment_texts = (
+        [str(item) for item in raw_comments if isinstance(item, str)]
+        if isinstance(raw_comments, list)
+        else []
+    )
     return ExistingAlert(
         number=int(payload["number"]),
         title=str(payload.get("title") or ""),
         body=str(payload.get("body") or ""),
+        comment_transition_ids=extract_transition_ids(comment_texts),
     )
 
 

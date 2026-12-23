@@ -159,13 +159,18 @@ def _run_github_script_step(
     env: dict[str, str],
     open_issues: list[dict[str, Any]],
     repo: str,
+    fail_on_comment: bool = False,
+    persist_comment_before_failure: bool = False,
 ) -> dict[str, Any]:
     node = shutil.which("node")
     assert node is not None, "node is required to execute Health 46 github-script steps"
     owner, repo_name = repo.split("/", 1)
     harness = r"""
 const payload = JSON.parse(process.env.TEST_HARNESS_PAYLOAD);
-const openIssues = payload.openIssues.map((issue) => ({ ...issue }));
+const openIssues = payload.openIssues.map((issue) => ({
+  ...issue,
+  comments: Array.isArray(issue.comments) ? issue.comments.map((c) => ({ ...c })) : [],
+}));
 const created = [];
 const updated = [];
 const comments = [];
@@ -183,16 +188,24 @@ const context = {
 };
 
 const github = {
+  async paginate(method, params) {
+    const res = await method(params);
+    return res.data;
+  },
   rest: {
     issues: {
       async listForRepo(params) {
         return { data: openIssues.map((issue) => ({ ...issue })) };
       },
+      async listComments(params) {
+        const target = openIssues.find((issue) => issue.number === params.issue_number);
+        return { data: target ? target.comments.map((c) => ({ ...c })) : [] };
+      },
       async create(params) {
         const number = nextNumber++;
         const record = { number, ...params };
         created.push(record);
-        openIssues.unshift({ number, title: params.title, body: params.body });
+        openIssues.unshift({ number, title: params.title, body: params.body, comments: [] });
         return { data: record };
       },
       async update(params) {
@@ -205,7 +218,22 @@ const github = {
         return { data: target || params };
       },
       async createComment(params) {
+        const target = openIssues.find((issue) => issue.number === params.issue_number);
+        if (payload.failOnComment) {
+          if (payload.persistCommentBeforeFailure) {
+            comments.push({ ...params });
+            if (target) {
+              target.comments.push({ body: params.body });
+            }
+          }
+          const err = new Error('Simulated createComment failure');
+          err.status = 422;
+          throw err;
+        }
         comments.push({ ...params });
+        if (target) {
+          target.comments.push({ body: params.body });
+        }
         return { data: params };
       },
     },
@@ -228,12 +256,20 @@ fn(github, context, core, require, process, { log() {}, warn() {}, error() {} })
       outputs.result = String(result);
     }
     process.stdout.write(
-      JSON.stringify({ outputs, created, updated, comments, openIssues })
+      JSON.stringify({ outputs, created, updated, comments, openIssues, error: null })
     );
   })
   .catch((err) => {
-    console.error(err);
-    process.exit(1);
+    process.stdout.write(
+      JSON.stringify({
+        outputs,
+        created,
+        updated,
+        comments,
+        openIssues,
+        error: String(err && err.message ? err.message : err),
+      })
+    );
   });
 """
     proc_env = {
@@ -245,6 +281,8 @@ fn(github, context, core, require, process, { log() {}, warn() {}, error() {} })
                 "openIssues": open_issues,
                 "owner": owner,
                 "repo": repo_name,
+                "failOnComment": fail_on_comment,
+                "persistCommentBeforeFailure": persist_comment_before_failure,
             }
         ),
     }
@@ -266,6 +304,7 @@ class WorkflowRunResult:
     updated: list[dict[str, Any]]
     comments: list[dict[str, Any]]
     open_issues: list[dict[str, Any]]
+    error: str | None = None
 
 
 def _run_health_46_workflow(
@@ -275,6 +314,8 @@ def _run_health_46_workflow(
     open_issues: list[dict[str, Any]],
     force_check: bool = False,
     repo: str = "stranske/Workflows",
+    fail_on_comment: bool = False,
+    persist_comment_before_failure: bool = False,
 ) -> WorkflowRunResult:
     workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["check-expiration"]["steps"]
@@ -298,6 +339,7 @@ def _run_health_46_workflow(
     created: list[dict[str, Any]] = []
     updated: list[dict[str, Any]] = []
     comments: list[dict[str, Any]] = []
+    step_error: str | None = None
 
     target_steps = {
         "Check for existing open issue",
@@ -329,12 +371,19 @@ def _run_health_46_workflow(
                 env=step_env,
                 open_issues=current_issues,
                 repo=repo,
+                fail_on_comment=fail_on_comment,
+                persist_comment_before_failure=persist_comment_before_failure,
             )
             context["steps"][step_id] = {"outputs": js_result["outputs"]}
             created.extend(js_result["created"])
             updated.extend(js_result["updated"])
             comments.extend(js_result["comments"])
             current_issues = js_result["openIssues"]
+            if js_result["error"] is not None:
+                if not fail_on_comment:
+                    raise AssertionError(f"Step {name!r} failed unexpectedly: {js_result['error']}")
+                step_error = js_result["error"]
+                break
         elif "run" in step:
             gh_output = tmp_path / f"github_output_{index}.txt"
             gh_output.write_text("", encoding="utf-8")
@@ -360,6 +409,7 @@ def _run_health_46_workflow(
         updated=updated,
         comments=comments,
         open_issues=current_issues,
+        error=step_error,
     )
 
 
@@ -557,3 +607,114 @@ def test_workflow_checks_out_script_and_resolves_all_alert_prefixes() -> None:
         assert any(title.startswith(prefix) for prefix in codex_auth_alert.ALERT_TITLE_PREFIXES)
     # Never echo raw secret text in sanitized error detail.
     assert "broken-secret-value" not in samples[-1].detail
+
+    # Recovery step closes open alerts for both 'ok' and 'expiring' (usable replacement tokens),
+    # and never for alert statuses.
+    resolve_if = resolve_step.get("if")
+    assert _eval_if_expr(resolve_if, {"steps": {"check": {"outputs": {"status": "ok"}}}}) is True
+    assert (
+        _eval_if_expr(resolve_if, {"steps": {"check": {"outputs": {"status": "expiring"}}}}) is True
+    )
+    for alert_status in codex_auth_alert.ALERT_STATUSES:
+        assert (
+            _eval_if_expr(resolve_if, {"steps": {"check": {"outputs": {"status": alert_status}}}})
+            is False
+        )
+
+
+def test_incomplete_transition_comment_retries_without_duplicates(tmp_path: Path) -> None:
+    """If issue update succeeds but createComment fails, the next run posts the missing comment once."""
+    expired_secret = _make_codex_auth_json(exp_offset=timedelta(hours=-3))
+    initial_issues = [
+        {
+            "number": 5894,
+            "title": "⚠️ CODEX_AUTH_JSON expires in 43 hours",
+            "body": "## Codex Authentication Token Expiring Soon\n",
+            "comments": [],
+        }
+    ]
+
+    # Run 1: issue update succeeds, then comment creation fails.
+    failed = _run_health_46_workflow(
+        tmp_path / "run1_fail",
+        raw_secret=expired_secret,
+        open_issues=initial_issues,
+        fail_on_comment=True,
+    )
+    assert failed.error is not None
+    assert len(failed.updated) == 1
+    assert failed.comments == []
+    assert "<!-- codex-auth-status: expired -->" in failed.open_issues[0]["body"]
+    assert (
+        "<!-- codex-auth-transition: 5894:1:expiring-soon->expired -->"
+        in failed.open_issues[0]["body"]
+    )
+
+    # Run 2: same status reconciles the missing transition comment without re-updating the issue.
+    recovered = _run_health_46_workflow(
+        tmp_path / "run2_recover",
+        raw_secret=expired_secret,
+        open_issues=failed.open_issues,
+    )
+    assert recovered.step_outputs["plan"]["action"] == "comment"
+    assert recovered.step_outputs["plan"]["reason"] == "retry-transition-comment"
+    assert recovered.created == []
+    assert recovered.updated == []
+    assert len(recovered.comments) == 1
+    assert "expiring-soon" in recovered.comments[0]["body"]
+    assert "expired" in recovered.comments[0]["body"]
+    assert (
+        "<!-- codex-auth-transition: 5894:1:expiring-soon->expired -->"
+        in recovered.comments[0]["body"]
+    )
+
+    # Run 3: transition comment is now recorded, so another run with the same status is a noop.
+    steady = _run_health_46_workflow(
+        tmp_path / "run3_steady",
+        raw_secret=expired_secret,
+        open_issues=recovered.open_issues,
+    )
+    assert steady.step_outputs["plan"]["action"] == "noop"
+    assert steady.created == []
+    assert steady.updated == []
+    assert steady.comments == []
+
+    # force_check while a transition comment is still pending refreshes the issue AND posts the
+    # missing comment once, preserving the transition marker so a follow-up run stays noop.
+    force_recovered = _run_health_46_workflow(
+        tmp_path / "run_force_recover",
+        raw_secret=expired_secret,
+        open_issues=failed.open_issues,
+        force_check=True,
+    )
+    assert force_recovered.step_outputs["plan"]["action"] == "update"
+    assert force_recovered.step_outputs["plan"]["reason"] == "force-check-and-retry-comment"
+    assert len(force_recovered.updated) == 1
+    assert len(force_recovered.comments) == 1
+    after_force = _run_health_46_workflow(
+        tmp_path / "run_after_force",
+        raw_secret=expired_secret,
+        open_issues=force_recovered.open_issues,
+    )
+    assert after_force.step_outputs["plan"]["action"] == "noop"
+    assert after_force.comments == []
+
+    # If the comment persisted server-side before an error/timeout, the next run sees the stable
+    # transition ID in existing comments and posts no duplicate.
+    persisted_fail = _run_health_46_workflow(
+        tmp_path / "run_persisted_fail",
+        raw_secret=expired_secret,
+        open_issues=initial_issues,
+        fail_on_comment=True,
+        persist_comment_before_failure=True,
+    )
+    assert persisted_fail.error is not None
+    assert len(persisted_fail.open_issues[0]["comments"]) == 1
+    deduped = _run_health_46_workflow(
+        tmp_path / "run_deduped",
+        raw_secret=expired_secret,
+        open_issues=persisted_fail.open_issues,
+    )
+    assert deduped.step_outputs["plan"]["action"] == "noop"
+    assert deduped.updated == []
+    assert deduped.comments == []
