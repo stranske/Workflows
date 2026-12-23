@@ -448,6 +448,42 @@ operation. Preserve the owner's hold until explicitly released; approval and int
 authority are separate decisions. Dry-run remains read-only. No weekly review or
 reconciliation uploads issues automatically.
 
+## Automatic top-up filing (product repositories)
+
+`config/repo_review_feedback.json` may declare a `top_up` block with `target` (open
+repo-review issues per repository) and `repositories` (fleet slug list). The
+uploader's `--top-up` mode counts **open** issues that embed the
+`<!-- repo-review-item: … -->` marker, then files eligible approved queue items
+in candidate-priority order until each listed repository reaches the target. It
+skips `priority:low` items, audit-scope candidates, deadlock-derived items, and
+items whose tasks name only paths under `tests/`, `docs/`, or `*.md` files. In
+this mode deduplication uses marker and exact-title matches only; semantic
+near-duplicates are reported to stdout but still filed. Progress prints one line
+per repository (`open`, `target`, `filed_now`, `agreed_left`); repositories with
+no remaining eligible work end with `0 agreed items left to file`.
+
+Run a dry run first, then apply with the weekly approved queue and ledger paths:
+
+```bash
+python scripts/upload_repo_review_issues.py \
+  --queue docs/reports/repo-review/approved-issue-queue.json \
+  --feedback config/repo_review_feedback.json \
+  --ledger docs/reports/repo-review/approval-ledger.json \
+  --top-up
+
+python scripts/upload_repo_review_issues.py ... --top-up --apply
+```
+
+Top-up bypasses the owner intake hold and unresolved-scope holds that block the
+ordinary upload path; it still validates issue bodies. Filed items are recorded
+in the approval ledger only after GitHub creation succeeds. Unfiled ledger rows
+for top-up repositories are replaced each cycle rather than preserved across
+regeneration.
+
+To stop automatic top-up for a repository, remove it from `top_up.repositories`
+(and commit the config change). To pause the entire mode, clear the repository
+list or remove the `top_up` block.
+
 Unresolved approved-scope conflicts are a separate materialization hold: they
 keep `upload_allowed` false and `issues` empty even after the intake hold is
 released. The uploader also rejects such queues before any GitHub mutation.

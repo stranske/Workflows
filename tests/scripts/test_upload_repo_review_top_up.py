@@ -1,0 +1,329 @@
+"""Top-up filing mode for weekly repo-review agreed items."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+from scripts import upload_repo_review_issues as uploader
+from scripts.repo_review_publication import approval_ledger as ledger
+
+REPO = "stranske/demo-product"
+TOP_UP = {"target": 2, "repositories": [REPO]}
+
+PRODUCTION_BODY = """## Why
+
+The repo needs a deterministic local smoke so agents can prove the reviewed workflow instead of relying on manual inspection.
+
+## Scope
+
+- Add one focused smoke around the documented local path.
+- Keep fixtures deterministic and offline.
+
+## Non-Goals
+
+- Do not add live external services.
+- Do not refactor unrelated modules.
+
+## Tasks
+
+- [ ] Implement the smoke in `src/app/workflow.py` using existing public APIs.
+- [ ] Add fixture data under `tests/fixtures/local_smoke/` that exercises the reviewed path.
+- [ ] Assert `tests/test_local_smoke.py` fails when the primary output object is missing.
+- [ ] Document the smoke command in `docs/local-testing.md`.
+
+## Acceptance Criteria
+
+- [ ] `python -m pytest tests/test_local_smoke.py --no-cov` exits zero with local fixtures.
+- [ ] The smoke fails with a clear assertion if the primary output object is not created.
+- [ ] Documentation names the command and the fixture data used by the smoke.
+
+## Implementation Notes
+
+Relevant files: `src/app/workflow.py`, `tests/fixtures/local_smoke/`, `docs/local-testing.md`.
+"""
+
+VALID_TRACE = {
+    "candidate_title_patterns": [".*"],
+    "gap": "Missing workflow smoke.",
+    "current_state": "No smoke covers the path.",
+    "required_change": "Add a fixture-backed smoke.",
+    "design_refs": ["README.md"],
+    "implementation_refs": ["src/app/workflow.py"],
+    "test_refs": ["tests/test_local_smoke.py"],
+}
+
+
+def queue_issue(
+    title: str,
+    *,
+    priority: str = "normal",
+    body: str = PRODUCTION_BODY,
+    candidate_scope: str = "fix",
+    round1_candidate: dict | None = None,
+    candidate_index: int = 1,
+) -> dict:
+    if round1_candidate is None:
+        round1_candidate = {"title": title, "priority": priority, "scope": candidate_scope}
+    return {
+        "repo": REPO,
+        "title": title,
+        "body": body,
+        "priority": priority,
+        "priority_rank": {"high": 0, "normal": 1, "low": 2}[priority],
+        "candidate_index": candidate_index,
+        "candidate_scope": candidate_scope,
+        "round1_candidate": round1_candidate,
+        "labels": ["repo-review-approved", f"priority:{priority}"],
+        "review_evidence_trace": dict(VALID_TRACE, issue_title_pattern=title),
+    }
+
+
+def top_up_patches(monkeypatch, tmp_path: Path, *, open_issues: list | None = None):
+    from tests.scripts.repo_review.test_upload_repo_review_issues import authoring_tools
+
+    authoring_tools(tmp_path, monkeypatch)
+    stored = list(open_issues or [])
+
+    def fetch(repo: str, prefix: list[str]):
+        assert repo == REPO
+        return list(stored)
+
+    monkeypatch.setattr(uploader, "fetch_open_issues", fetch)
+    monkeypatch.setattr(uploader, "ensure_labels", lambda *args: None)
+    return stored
+
+
+def test_top_up_stops_at_target(tmp_path: Path, monkeypatch, capsys) -> None:
+    open_issue = {
+        "number": 1,
+        "title": "Already open",
+        "state": "OPEN",
+        "body": uploader.body_with_item_marker(REPO, "Already open", PRODUCTION_BODY),
+        "labels": [{"name": "repo-review-approved"}],
+    }
+    closed_marked = {
+        "number": 2,
+        "title": "Closed earlier cycle",
+        "state": "CLOSED",
+        "body": uploader.body_with_item_marker(REPO, "Closed earlier cycle", PRODUCTION_BODY),
+        "labels": [{"name": "repo-review-approved"}],
+    }
+    stored = top_up_patches(monkeypatch, tmp_path, open_issues=[open_issue, closed_marked])
+    issues = [
+        queue_issue("Low priority later", priority="normal", candidate_index=2),
+        queue_issue("High priority first", priority="high", candidate_index=1),
+        queue_issue("Another normal", priority="normal", candidate_index=3),
+        queue_issue("Third normal", priority="normal", candidate_index=4),
+        queue_issue("Fourth normal", priority="normal", candidate_index=5),
+    ]
+    created: list[str] = []
+
+    def create(item, prefix):
+        created.append(item["title"])
+        url = f"https://github.test/{REPO}/issues/{10 + len(created)}"
+        stored.append(
+            {
+                "number": 10 + len(created),
+                "title": item["title"],
+                "state": "OPEN",
+                "body": uploader.body_with_item_marker(REPO, item["title"], item["body"]),
+                "labels": [{"name": "repo-review-approved"}],
+                "url": url,
+            }
+        )
+        return url
+
+    monkeypatch.setattr(uploader, "create_issue", create)
+    summary = uploader.upload_top_up_issues(
+        issues, prefix=["gh"], apply=True, top_up=TOP_UP, authoring_dir=tmp_path / "evidence"
+    )
+    assert created == ["High priority first"]
+    assert len(summary["created"]) == 1
+    output = capsys.readouterr().out
+    assert "filed_now=1" in output
+    assert "agreed_left=4" in output
+
+
+def test_top_up_leaves_out_ineligible_items(tmp_path: Path, monkeypatch) -> None:
+    top_up_patches(monkeypatch, tmp_path)
+    docs_only_body = (
+        PRODUCTION_BODY.replace(
+            "Implement the smoke in `src/app/workflow.py` using existing public APIs.",
+            "Document the smoke in `docs/local-testing.md` using the existing template.",
+        )
+        .replace(
+            "Add fixture data under `tests/fixtures/local_smoke/` that exercises the reviewed path.",
+            "Add notes in `tests/README.md` describing the reviewed path.",
+        )
+        .replace(
+            "Assert `tests/test_local_smoke.py` fails when the primary output object is missing.",
+            "Assert `tests/test_docs_only.py` fails when `docs/local-testing.md` is missing.",
+        )
+        .replace(
+            "Document the smoke command in `docs/local-testing.md`.",
+            "Extend `docs/local-testing.md` with the smoke command section.",
+        )
+    )
+    issues = [
+        queue_issue("Low priority", priority="low"),
+        queue_issue("Audit scope", candidate_scope="audit"),
+        queue_issue(
+            "Deadlock derived",
+            round1_candidate={
+                "title": "Deadlock derived",
+                "from_deadlock": True,
+                "priority": "high",
+            },
+        ),
+        queue_issue("Docs only", body=docs_only_body),
+        queue_issue("Eligible production fix", priority="high"),
+    ]
+    created: list[str] = []
+    monkeypatch.setattr(
+        uploader,
+        "create_issue",
+        lambda item, prefix: created.append(item["title"])
+        or f"https://github.test/{REPO}/issues/42",
+    )
+    summary = uploader.upload_top_up_issues(
+        issues, prefix=["gh"], apply=True, top_up=TOP_UP, authoring_dir=tmp_path / "evidence"
+    )
+    assert created == ["Eligible production fix"]
+    assert summary["created"][0]["title"] == "Eligible production fix"
+
+
+def test_similar_wording_is_reported_not_skipped(tmp_path: Path, monkeypatch, capsys) -> None:
+    open_issue = {
+        "number": 5,
+        "title": "Existing similar issue",
+        "state": "OPEN",
+        "body": PRODUCTION_BODY,
+        "labels": [{"name": "repo-review-approved"}],
+        "review_evidence_trace": VALID_TRACE,
+    }
+    top_up_patches(monkeypatch, tmp_path, open_issues=[open_issue])
+    trace = dict(
+        VALID_TRACE,
+        gap="Missing workflow smoke for the reviewed path in production usage.",
+        current_state="No smoke covers the reviewed workflow path yet.",
+        required_change="Add a fixture-backed smoke for the reviewed workflow path.",
+    )
+    issues = [
+        queue_issue("First new title", priority="high"),
+        queue_issue("Second new title", priority="normal", candidate_index=2),
+    ]
+    issues[0]["review_evidence_trace"] = trace
+    issues[1]["review_evidence_trace"] = dict(trace)
+    created: list[str] = []
+    monkeypatch.setattr(
+        uploader,
+        "create_issue",
+        lambda item, prefix: created.append(item["title"])
+        or f"https://github.test/{REPO}/issues/{len(created)}",
+    )
+    summary = uploader.upload_top_up_issues(
+        issues, prefix=["gh"], apply=True, top_up=TOP_UP, authoring_dir=tmp_path / "evidence"
+    )
+    assert created == ["First new title", "Second new title"]
+    assert len(summary["created"]) == 2
+    output = capsys.readouterr().out
+    assert "semantic-duplicate" in output
+    assert "Existing similar issue" in output
+
+
+def test_second_run_files_nothing(tmp_path: Path, monkeypatch) -> None:
+    stored = top_up_patches(monkeypatch, tmp_path)
+    issues = [queue_issue("Only eligible item", priority="high")]
+
+    def create(item, prefix):
+        stored.append(
+            {
+                "number": 9,
+                "title": item["title"],
+                "state": "OPEN",
+                "body": uploader.body_with_item_marker(REPO, item["title"], item["body"]),
+                "labels": [{"name": "repo-review-approved"}],
+                "url": "https://github.test/issues/9",
+            }
+        )
+        return "https://github.test/issues/9"
+
+    monkeypatch.setattr(uploader, "create_issue", create)
+    first = uploader.upload_top_up_issues(
+        issues, prefix=["gh"], apply=True, top_up=TOP_UP, authoring_dir=tmp_path / "evidence"
+    )
+    assert len(first["created"]) == 1
+    second = uploader.upload_top_up_issues(
+        issues, prefix=["gh"], apply=True, top_up=TOP_UP, authoring_dir=tmp_path / "evidence"
+    )
+    assert second["created"] == []
+
+
+def test_changed_unfiled_item_does_not_block(tmp_path: Path, monkeypatch) -> None:
+    original = queue_issue("Shared title", priority="high", candidate_index=1)
+    changed = dict(original, body=original["body"] + "\nExpanded scope paragraph.\n")
+    source = tmp_path / "queue.json"
+    source.write_text(json.dumps({"issues": [original]}), encoding="utf-8")
+    ledger_path = tmp_path / "approval-ledger.json"
+    ledger_path.write_text(
+        json.dumps(
+            {
+                "schema": ledger.SCHEMA,
+                "source_queue_path": str(source),
+                "source_queue_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "source_cycle": "earlier",
+                "authority": "owner",
+                "intake_hold": {"active": False},
+                "entries": [
+                    {
+                        "repo": REPO,
+                        "title": original["title"],
+                        "finding_id": ledger.finding_id(REPO, original["title"]),
+                        "approved_item_sha256": ledger.item_digest(original),
+                        "filing": {"status": "unfiled", "issues": []},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    merged = ledger.merge_approval_ledger(
+        {"issues": [changed]},
+        ledger_path,
+        allowed_repos={REPO},
+        top_up_repos={REPO},
+    )
+    assert merged["issues"]
+    assert not merged.get("approval_scope_conflicts")
+    source.write_text(json.dumps({"issues": [changed]}), encoding="utf-8")
+    ledger_data = json.loads(ledger_path.read_text(encoding="utf-8"))
+    ledger_data["source_queue_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    ledger_path.write_text(json.dumps(ledger_data), encoding="utf-8")
+    top_up_patches(monkeypatch, tmp_path)
+    created: list[str] = []
+    monkeypatch.setattr(
+        uploader,
+        "create_issue",
+        lambda item, prefix: created.append(item["title"]) or "https://github.test/issues/77",
+    )
+    summary = uploader.upload_top_up_issues(
+        merged["issues"],
+        prefix=["gh"],
+        apply=True,
+        top_up=TOP_UP,
+        ledger_path=ledger_path,
+        queue_path=source,
+        authoring_dir=tmp_path / "evidence",
+    )
+    assert created == ["Shared title"]
+    assert summary["created"]
+
+
+def test_empty_repository_reports_zero_left(tmp_path: Path, monkeypatch, capsys) -> None:
+    top_up_patches(monkeypatch, tmp_path)
+    summary = uploader.upload_top_up_issues([], prefix=["gh"], apply=False, top_up=TOP_UP)
+    output = capsys.readouterr().out
+    assert "0 agreed items left to file" in output
+    assert summary["repo_lines"][0].endswith("0 agreed items left to file")

@@ -302,6 +302,124 @@ def duplicate_similarity(candidate: dict[str, Any], existing: dict[str, Any]) ->
     return len(candidate_tokens & existing_tokens) / len(candidate_tokens | existing_tokens)
 
 
+def load_top_up_config(feedback_path: Path) -> dict[str, Any]:
+    data = json.loads(feedback_path.read_text(encoding="utf-8"))
+    top_up = data.get("top_up")
+    if not isinstance(top_up, dict):
+        raise ValueError("feedback config is missing a top_up block")
+    target = top_up.get("target")
+    repos = top_up.get("repositories")
+    if not isinstance(target, int) or target < 0:
+        raise ValueError("top_up.target must be a non-negative integer")
+    if not isinstance(repos, list) or not repos:
+        raise ValueError("top_up.repositories must be a non-empty list")
+    return {
+        "target": target,
+        "repositories": [str(repo) for repo in repos],
+    }
+
+
+def count_open_repo_review_markers(existing_issues: list[dict[str, Any]]) -> int:
+    """Count open issues that embed a repo-review-item marker."""
+    count = 0
+    for issue in existing_issues:
+        state = str(issue.get("state") or "OPEN").upper()
+        if state != "OPEN":
+            continue
+        if ITEM_MARKER_RE.search(str(issue.get("body") or "")):
+            count += 1
+    return count
+
+
+def _task_paths_from_body(body: str) -> list[str]:
+    paths: list[str] = []
+    in_tasks = False
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            in_tasks = stripped.lower().startswith("## tasks")
+            continue
+        if not in_tasks or not re.search(r"\[\s\]", stripped):
+            continue
+        for match in re.finditer(r"`([^`]+)`", stripped):
+            paths.append(match.group(1).strip())
+    return paths
+
+
+def _path_is_docs_tests_or_md(path: str) -> bool:
+    normalized = path.replace("\\", "/").lstrip("./")
+    if normalized.endswith(".md"):
+        return True
+    return normalized.startswith("tests/") or normalized.startswith("docs/")
+
+
+def tasks_name_only_docs_tests_or_md(body: str) -> bool:
+    paths = _task_paths_from_body(body)
+    if not paths:
+        return False
+    return all(_path_is_docs_tests_or_md(path) for path in paths)
+
+
+def top_up_item_eligible(issue: dict[str, Any]) -> bool:
+    """Apply top-up exclusion rules before filing."""
+    try:
+        from scripts.repo_review_evaluator import (
+            candidate_is_deadlock_derived,
+            normalize_priority,
+        )
+    except ModuleNotFoundError:  # pragma: no cover
+        from repo_review_evaluator import (  # type: ignore[no-redef]
+            candidate_is_deadlock_derived,
+            normalize_priority,
+        )
+    priority = normalize_priority(issue.get("priority"))
+    if priority == "low":
+        return False
+    if str(issue.get("candidate_scope") or "").strip().lower() == "audit":
+        return False
+    candidate = issue.get("round1_candidate")
+    if isinstance(candidate, dict) and candidate_is_deadlock_derived(
+        {"round1_candidate": candidate}
+    ):
+        return False
+    return not tasks_name_only_docs_tests_or_md(str(issue.get("body") or ""))
+
+
+def top_up_sort_key(issue: dict[str, Any]) -> tuple[int, str, int]:
+    try:
+        from scripts.repo_review_evaluator import PRIORITY_ORDER, candidate_priority
+    except ModuleNotFoundError:  # pragma: no cover
+        from repo_review_evaluator import PRIORITY_ORDER, candidate_priority  # type: ignore[no-redef]
+    candidate = issue.get("round1_candidate")
+    if isinstance(candidate, dict):
+        priority = candidate_priority(
+            {"round1_candidate": candidate, "priority": issue.get("priority")}
+        )
+    else:
+        priority = str(issue.get("priority") or "normal")
+    rank = PRIORITY_ORDER.get(priority, 1)
+    return (rank, str(issue.get("repo", "")).lower(), int(issue.get("candidate_index", 0)))
+
+
+def format_top_up_repo_line(
+    repo: str,
+    *,
+    open_count: int,
+    target: int,
+    filed_now: int,
+    agreed_left: int,
+) -> str:
+    if agreed_left == 0:
+        return (
+            f"{repo}: open={open_count} target={target} filed_now={filed_now}; "
+            "0 agreed items left to file"
+        )
+    return (
+        f"{repo}: open={open_count} target={target} filed_now={filed_now} "
+        f"agreed_left={agreed_left}"
+    )
+
+
 def find_semantic_duplicate(
     candidate: dict[str, Any], open_issues: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
@@ -663,6 +781,137 @@ def record_authoring_delivery(receipt: dict[str, Any], index: int, url: str) -> 
     )
 
 
+def upload_top_up_issues(
+    issues: list[dict[str, Any]],
+    *,
+    prefix: list[str],
+    apply: bool,
+    top_up: dict[str, Any],
+    ledger_path: Path | None = None,
+    queue_path: Path | None = None,
+    source_cycle: str = "top-up",
+    authoring_dir: Path | None = None,
+) -> dict[str, Any]:
+    """File approved items for configured repositories up to the open-issue target."""
+    try:
+        from scripts.repo_review_publication.approval_ledger import (
+            finding_id,
+            record_top_up_filings,
+        )
+    except ModuleNotFoundError:  # pragma: no cover
+        from repo_review_publication.approval_ledger import (  # type: ignore[no-redef]
+            finding_id,
+            record_top_up_filings,
+        )
+
+    target = int(top_up["target"])
+    repo_list = list(top_up["repositories"])
+    validate_issue_queue(issues)
+    by_repo: dict[str, list[dict[str, Any]]] = {repo: [] for repo in repo_list}
+    for issue in issues:
+        repo = str(issue.get("repo", ""))
+        if repo in by_repo:
+            by_repo[repo].append(issue)
+
+    summary: dict[str, Any] = {
+        "mode": "top-up",
+        "apply": apply,
+        "target": target,
+        "created": [],
+        "skipped_duplicates": [],
+        "would_create": [],
+        "repo_lines": [],
+        "semantic_reports": [],
+    }
+    pending: list[dict[str, Any]] = []
+    pending_meta: list[str] = []
+
+    for repo in repo_list:
+        eligible = [item for item in by_repo.get(repo, []) if top_up_item_eligible(item)]
+        eligible.sort(key=top_up_sort_key)
+        existing_issues = fetch_open_issues(repo, prefix)
+        open_count = count_open_repo_review_markers(existing_issues)
+        open_by_title = {
+            item.get("title"): item
+            for item in existing_issues
+            if str(item.get("state") or "OPEN").upper() == "OPEN"
+        }
+        slots = max(0, target - open_count)
+        filed_now = 0
+        labels = sorted({label for issue in eligible for label in issue.get("labels", [])})
+        if apply and slots:
+            ensure_labels(repo, labels, prefix)
+
+        for issue in eligible:
+            if filed_now >= slots:
+                break
+            title = str(issue["title"])
+            marker_dup = find_marker_duplicate(issue, existing_issues)
+            title_dup = open_by_title.get(title)
+            if marker_dup or title_dup:
+                existing = marker_dup or title_dup
+                summary["skipped_duplicates"].append(
+                    {
+                        "repo": repo,
+                        "title": title,
+                        "number": existing.get("number") if existing else None,
+                        "url": existing.get("url") if existing else None,
+                    }
+                )
+                continue
+            semantic = find_semantic_duplicate(issue, existing_issues)
+            if semantic:
+                report = (
+                    f"semantic-duplicate: candidate={title!r} existing={semantic.get('title')!r}"
+                )
+                summary["semantic_reports"].append(report)
+                print(report)
+            if not apply:
+                summary["would_create"].append({"repo": repo, "title": title})
+                filed_now += 1
+                continue
+            pending.append(issue)
+            pending_meta.append(finding_id(repo, title))
+            filed_now += 1
+            existing_issues.append(
+                {"title": title, "body": body_with_item_marker(repo, title, str(issue["body"]))}
+            )
+            open_by_title[title] = existing_issues[-1]
+
+        agreed_left = len(eligible) - filed_now
+        line = format_top_up_repo_line(
+            repo,
+            open_count=open_count,
+            target=target,
+            filed_now=filed_now,
+            agreed_left=agreed_left,
+        )
+        summary["repo_lines"].append(line)
+        print(line)
+
+    if pending and apply:
+        authored, receipt = author_issue_batch(
+            pending, output_root=authoring_dir or Path("docs/reports/repo-review/prompt-authoring")
+        )
+        summary["authoring"] = receipt
+        filings: list[dict[str, Any]] = []
+        for index, issue in enumerate(authored):
+            url = create_issue(issue, prefix)
+            summary["created"].append({"repo": issue["repo"], "title": issue["title"], "url": url})
+            record_authoring_delivery(receipt, index, url)
+            filings.append({"finding_id": pending_meta[index], "issue_urls": [url]})
+        if ledger_path is not None and queue_path is not None:
+            record_top_up_filings(
+                ledger_path,
+                filings=filings,
+                source_queue_path=queue_path,
+                source_cycle=source_cycle,
+                authority="repo-review top-up upload",
+            )
+            summary["ledger_updated"] = True
+    return summary
+
+
 def upload_issues(
     issues: list[dict[str, Any]],
     *,
@@ -791,6 +1040,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--authoring-dir", type=Path, help="Retain optional role bodies and failure manifests here."
     )
+    parser.add_argument(
+        "--feedback",
+        type=Path,
+        default=Path("config/repo_review_feedback.json"),
+        help="Feedback config (top_up block) for --top-up mode.",
+    )
+    parser.add_argument(
+        "--ledger",
+        type=Path,
+        help="Approval ledger path to update after a successful --top-up --apply run.",
+    )
+    parser.add_argument(
+        "--top-up",
+        action="store_true",
+        help="Top up open repo-review issues per config/repo_review_feedback.json top_up.",
+    )
     parser.add_argument("--apply", action="store_true", help="Create/edit issues on GitHub.")
     return parser.parse_args()
 
@@ -806,21 +1071,45 @@ def main() -> int:
             raise ValueError("Invalid intake hold state; upload refused")
         if "upload_allowed" in metadata and not isinstance(metadata["upload_allowed"], bool):
             raise ValueError("Invalid upload permission; upload refused")
-        if args.apply and (hold.get("active") is True or metadata.get("upload_allowed") is False):
-            raise ValueError("Owner intake hold active; upload refused before any GitHub mutation")
-        if args.apply and metadata.get("approval_scope_conflicts"):
-            raise ValueError("Unresolved approved scope conflicts; reconcile before upload")
+        if not args.top_up:
+            if args.apply and (
+                hold.get("active") is True or metadata.get("upload_allowed") is False
+            ):
+                raise ValueError(
+                    "Owner intake hold active; upload refused before any GitHub mutation"
+                )
+            if args.apply and metadata.get("approval_scope_conflicts"):
+                raise ValueError("Unresolved approved scope conflicts; reconcile before upload")
         issues = load_queue(args.queue)
+        if args.top_up:
+            top_up = load_top_up_config(args.feedback)
+            if args.repo:
+                allowed = set(args.repo)
+                top_up = {
+                    **top_up,
+                    "repositories": [repo for repo in top_up["repositories"] if repo in allowed],
+                }
+            summary = upload_top_up_issues(
+                issues,
+                prefix=shlex.split(args.gh_prefix),
+                apply=args.apply,
+                top_up=top_up,
+                ledger_path=args.ledger,
+                queue_path=args.queue,
+                source_cycle=str(metadata.get("generated_on") or "top-up"),
+                authoring_dir=getattr(args, "authoring_dir", None),
+            )
+        else:
+            summary = upload_issues(
+                issues,
+                prefix=shlex.split(args.gh_prefix),
+                apply=args.apply,
+                repo_filter=set(args.repo) if args.repo else None,
+                authoring_dir=getattr(args, "authoring_dir", None),
+            )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    summary = upload_issues(
-        issues,
-        prefix=shlex.split(args.gh_prefix),
-        apply=args.apply,
-        repo_filter=set(args.repo) if args.repo else None,
-        authoring_dir=getattr(args, "authoring_dir", None),
-    )
     print(json.dumps(summary, indent=2))
     return 0
 
