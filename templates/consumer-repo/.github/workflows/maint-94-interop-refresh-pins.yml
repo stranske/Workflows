@@ -101,7 +101,7 @@ jobs:
             echo "Refusing to merge: refresh branch tip does not match pull request head." >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          pr_body="$(gh pr view "$PR_NUMBER" --json body --jq -r .body)"
+          pr_body="$(gh pr view "$PR_NUMBER" --json body --jq .body)"
           marker="maint-94-publication:v1 head=${head_sha}"
           if ! grep -qF "$marker" <<<"$pr_body"; then
             echo "Refusing to merge: missing Maint 94 publication marker for head ${head_sha}." >>"$GITHUB_STEP_SUMMARY"
