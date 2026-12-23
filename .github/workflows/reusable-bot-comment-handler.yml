@@ -928,7 +928,7 @@ jobs:
           private-key: ${{ secrets.gh_app_private_key }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-issues: write
 
       - name: Generate token (if legacy App ID configured)
@@ -941,7 +941,7 @@ jobs:
           private-key: ${{ secrets.gh_app_private_key }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-issues: write
 
       - name: Resolve token
@@ -987,6 +987,7 @@ jobs:
             .github/actions/setup-api-client
             .github/scripts/github-rate-limited-wrapper.js
             .github/scripts/token_load_balancer.js
+            config/workflows_app_installation_permissions.json
           sparse-checkout-cone-mode: false
 
       - name: Setup API client
@@ -997,6 +998,28 @@ jobs:
           service_bot_pat: ${{ secrets.service_bot_pat }}
           gh_app_id: ${{ secrets.gh_app_id }}
           gh_app_private_key: ${{ secrets.gh_app_private_key }}
+
+      - name: Load checked-in App installation grants
+        id: installation-grants
+        env:
+          USE_CLIENT_APP: ${{ steps.app-creds.outputs.use_client }}
+          USE_LEGACY_APP: ${{ steps.app-creds.outputs.use_legacy }}
+        run: |
+          family=
+          granted=
+          minted_scope=
+          if [ "$USE_CLIENT_APP" = "true" ] || [ "$USE_LEGACY_APP" = "true" ]; then
+            family='GH_APP'
+            minted_scope='write'
+            granted=$(
+              jq -r --arg family "${family}" \
+                '.[$family].permissions.pull_requests' \
+                config/workflows_app_installation_permissions.json
+            )
+          fi
+          echo "app_family=${family}" >> "$GITHUB_OUTPUT"
+          echo "pull_requests_grant=${granted}" >> "$GITHUB_OUTPUT"
+          echo "minted_pull_requests_scope=${minted_scope}" >> "$GITHUB_OUTPUT"
 
       - name: Download bot comment thread context
         uses: actions/download-artifact@v8
@@ -1015,6 +1038,10 @@ jobs:
           ACTIVE_THREAD_FINGERPRINT: ${{ needs.collect.outputs.active_thread_fingerprint }}
           AUTH_KIND: ${{ steps.auth.outputs.auth_kind }}
           CONTROLLER_LOGIN: ${{ steps.auth.outputs.controller_login }}
+          MINTED_PULL_REQUESTS_SCOPE: ${{ steps.installation-grants.outputs.minted_pull_requests_scope }}
+          INSTALLATION_PULL_REQUESTS_GRANT: >-
+            ${{ steps.installation-grants.outputs.pull_requests_grant }}
+          APP_TOKEN_FAMILY: ${{ steps.installation-grants.outputs.app_family }}
         with:
           github-token: ${{ steps.auth.outputs.token }}
           script: |
@@ -1038,7 +1065,40 @@ jobs:
             const activeThreadFingerprint = process.env.ACTIVE_THREAD_FINGERPRINT || '';
             const authKind = process.env.AUTH_KIND || '';
             const controllerLogin = process.env.CONTROLLER_LOGIN || '';
+            const mintedPullRequestsScope = process.env.MINTED_PULL_REQUESTS_SCOPE || '';
+            const installationPullRequestsGrant =
+              process.env.INSTALLATION_PULL_REQUESTS_GRANT || '';
+            const appTokenFamily = process.env.APP_TOKEN_FAMILY || '';
             const {owner, repo} = context.repo;
+            const formatRefusedPostingMessage = (error) => {
+              const status = error?.status || error?.response?.status;
+              if (status !== 403) {
+                return null;
+              }
+              let scopeDetail = 'minted permission-pull-requests=' + mintedPullRequestsScope;
+              if (appTokenFamily && installationPullRequestsGrant) {
+                scopeDetail += '; ' + appTokenFamily + ' installation grants pull_requests=' +
+                  installationPullRequestsGrant + ' per ' +
+                  'config/workflows_app_installation_permissions.json';
+              }
+              return (
+                'Refused posting PR comment: token source=' + authKind + '; ' +
+                'missing scope pull_requests:write (' + scopeDetail + ')'
+              );
+            };
+            const invokePosting = async (operation) => {
+              try {
+                return await withRetry(operation);
+              } catch (error) {
+                const refused = formatRefusedPostingMessage(error);
+                if (refused) {
+                  core.setOutput('triggered', 'false');
+                  core.setFailed(refused);
+                  return false;
+                }
+                throw error;
+              }
+            };
             const botHandler = require('./.github/scripts/bot-comment-handler.js');
             const getBotCommentAssignees = botHandler.getBotCommentAssignees;
             const buildBotCommentDispatchComments = botHandler.buildBotCommentDispatchComments;
@@ -1129,25 +1189,31 @@ jobs:
             for (const [index, body] of controllerBodies.entries()) {
               const prior = existing[index];
               if (prior) {
-                await withRetry(() => github.rest.issues.updateComment({
+                const posted = await invokePosting(() => github.rest.issues.updateComment({
                   owner,
                   repo,
                   comment_id: prior.id,
                   body,
                 }));
+                if (posted === false) {
+                  return;
+                }
                 core.info(`Updated controller part ${index + 1} in comment #${prior.id}`);
               } else {
-                await withRetry(() => github.rest.issues.createComment({
+                const posted = await invokePosting(() => github.rest.issues.createComment({
                   owner,
                   repo,
                   issue_number: prNumber,
                   body,
                 }));
+                if (posted === false) {
+                  return;
+                }
                 core.info(`Created controller part ${index + 1} on PR #${prNumber}`);
               }
             }
             for (const stale of existing.slice(controllerBodies.length)) {
-              await withRetry(() => github.rest.issues.updateComment({
+              const posted = await invokePosting(() => github.rest.issues.updateComment({
                 owner,
                 repo,
                 comment_id: stale.id,
@@ -1157,6 +1223,9 @@ jobs:
                   'This controller part was superseded by a smaller exact-head thread set.'
                 ].join('\n'),
               }));
+              if (posted === false) {
+                return;
+              }
               core.info(`Retired stale controller comment #${stale.id}`);
             }
 
