@@ -449,13 +449,16 @@ def test_returns_path_recipe_is_valid_and_ordered(
     assert [(s["repo"], s["module"]) for s in recipe["steps"]] == [
         ("stranske/Inv-Man-Intake", "inv_man_intake.cli.ingest"),
         ("stranske/Trend_Model_Project", "trend_analysis.io.fact_set_metrics"),
+        ("stranske/Deliverable-Render", "deliverable_render.cli.render_metrics"),
     ]
-    intake, trend = recipe["steps"]
+    intake, trend, render = recipe["steps"]
     assert intake["id"] == "inv-man-intake"
     assert trend["id"] == "trend"
-    assert intake["ref"] == trend["ref"] == "main"
+    assert render["id"] == "deliverable-render"
+    assert intake["ref"] == trend["ref"] == render["ref"] == "main"
     assert intake["extras"] == ["extraction-doc-lineage"]
     assert trend["extras"] == []
+    assert render["extras"] == []
 
     inputs = intake["inputs"]
     assert len(inputs) == 13
@@ -470,6 +473,19 @@ def test_returns_path_recipe_is_valid_and_ordered(
     assert intake["args"] == [bundle, "--out", "{out}"]
     assert trend["args"] == ["{step:inv-man-intake}/facts.json", "--out", "{out}"]
     assert trend["inputs"] == []
+    assert render["args"] == [
+        "--metrics",
+        "{step:trend}/facts.json",
+        "--returns",
+        "{step:inv-man-intake}/facts.json",
+        "--document-root",
+        "{step:inv-man-intake}",
+        "--out",
+        "{out}/return-statistics.html",
+        "--title",
+        "TSP C Fund: return statistics",
+    ]
+    assert render["inputs"] == []
 
     for step in recipe["steps"]:
         for arg in step["args"]:
@@ -492,6 +508,21 @@ def test_returns_path_recipe_is_valid_and_ordered(
                 "fund:tsp_c_fund periods=12 frequency=M "
                 "annual_return=0.3102503394 volatility=0.1341427293"
             ),
+        },
+        {
+            "step": "deliverable-render",
+            "file": "return-statistics.html",
+            "contains": "Annual return: 31.03%",
+        },
+        {
+            "step": "deliverable-render",
+            "file": "return-statistics.html",
+            "contains": "Maximum drawdown: 5.70%",
+        },
+        {
+            "step": "deliverable-render",
+            "file": "return-statistics.html",
+            "contains": "source/frtib-ipr-2026-04.pdf#page=6",
         },
     ]
 
@@ -543,10 +574,31 @@ assert out_flag == "--out"
 fact = json.loads(Path(facts).read_text(encoding="utf-8"))
 fund = fact["fund"]
 (Path(out) / "metrics.json").write_text(json.dumps({"fund": fund}), encoding="utf-8")
+(Path(out) / "facts.json").write_text(json.dumps({"fund": fund}), encoding="utf-8")
 print(f"{fund} periods=12 frequency=M annual_return=0.3102503394 volatility=0.1341427293")
 """,
     )
-    intake, _ = run_recipe.load_recipe(RETURNS_PATH_RECIPE)["steps"]
+    render_repo = _make_step_repo(
+        tmp_path / "render",
+        "deliverable_render.cli.render_metrics",
+        """
+import argparse
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+for flag in ("--metrics", "--returns", "--document-root", "--out", "--title"):
+    parser.add_argument(flag, required=True)
+args = parser.parse_args()
+assert Path(args.metrics).is_file() and Path(args.returns).is_file()
+assert Path(args.document_root).is_dir()
+Path(args.out).write_text(
+    "Annual return: 31.03%\\nMaximum drawdown: 5.70%\\n"
+    '<a href="source/frtib-ipr-2026-04.pdf#page=6">April 2026</a>\\n',
+    encoding="utf-8",
+)
+""",
+    )
+    intake, _, _ = run_recipe.load_recipe(RETURNS_PATH_RECIPE)["steps"]
     bundle, *reviews = intake["inputs"]
     _write_json(intake_repo / bundle, {"fund": "fund:tsp_c_fund", "value": 0.1049})
     for review in reviews:
@@ -559,10 +611,14 @@ print(f"{fund} periods=12 frequency=M annual_return=0.3102503394 volatility=0.13
         f"stranske/Inv-Man-Intake={intake_repo}",
         "--checkout",
         f"stranske/Trend_Model_Project={trend_repo}",
+        "--checkout",
+        f"stranske/Deliverable-Render={render_repo}",
         "--python",
         f"stranske/Inv-Man-Intake={sys.executable}",
         "--python",
         f"stranske/Trend_Model_Project={sys.executable}",
+        "--python",
+        f"stranske/Deliverable-Render={sys.executable}",
     )
 
 
@@ -590,16 +646,17 @@ def _assert_returns_path_run(tmp_path: Path, break_expectation: bool, *overrides
         assert failure is not None
         assert (failure["step"], failure["at"]) == ("trend", "expect"), failure
         assert "annual_return=0.3102503395" in failure["detail"], failure
-        assert [entry["ok"] for entry in record["expect"]] == [True, True, False]
+        assert [entry["ok"] for entry in record["expect"]] == [True, True, False, True, True, True]
     else:
         assert proc.returncode == 0, failure
         assert record["status"] == "passed", record
         assert failure is None
-        assert [entry["ok"] for entry in record["expect"]] == [True, True, True]
+        assert [entry["ok"] for entry in record["expect"]] == [True] * 6
 
     assert [(step["id"], step["status"], step["exit_code"]) for step in record["steps"]] == [
         ("inv-man-intake", "passed", 0),
         ("trend", "passed", 0),
+        ("deliverable-render", "passed", 0),
     ]
 
 
