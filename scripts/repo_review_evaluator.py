@@ -3225,7 +3225,12 @@ def build_approved_issue_queue(
                     }
                 )
                 continue
-            item_priority = candidate_priority(candidate)
+            candidate_pri = candidate_priority(candidate)
+            item_priority = (
+                candidate_pri
+                if PRIORITY_ORDER[candidate_pri] < PRIORITY_ORDER[priority]
+                else priority
+            )
             issues.append(
                 {
                     "repo": state["repo"],
