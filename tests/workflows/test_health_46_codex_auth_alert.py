@@ -718,3 +718,273 @@ def test_incomplete_transition_comment_retries_without_duplicates(tmp_path: Path
     assert deduped.step_outputs["plan"]["action"] == "noop"
     assert deduped.updated == []
     assert deduped.comments == []
+
+
+def test_script_inspect_codex_auth_json_direct_without_actions() -> None:
+    """Direct in-process coverage of codex_auth_alert token inspection branches."""
+    now = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
+    naive_now = datetime(2026, 12, 23, 12, 0)
+
+    assert codex_auth_alert.inspect_codex_auth_json(None, now=now).status == "missing"
+    assert codex_auth_alert.inspect_codex_auth_json("   ", now=now).status == "missing"
+
+    malformed = codex_auth_alert.inspect_codex_auth_json("{secret-leak-check", now=now)
+    assert malformed.status == "error"
+    assert "secret-leak-check" not in malformed.detail
+
+    for raw_invalid in (
+        "[]",
+        "{}",
+        json.dumps({"tokens": []}),
+        json.dumps({"tokens": {"access_token": "   "}}),
+        json.dumps({"tokens": {"access_token": 123}}),
+        json.dumps({"tokens": {"access_token": "a.b"}}),
+    ):
+        assert codex_auth_alert.inspect_codex_auth_json(raw_invalid, now=now).status == "invalid"
+
+    header = base64.urlsafe_b64encode(b'{"alg":"RS256"}').decode("ascii").rstrip("=")
+    no_exp_payload = base64.urlsafe_b64encode(b'{"sub":"u"}').decode("ascii").rstrip("=")
+    bool_exp_payload = base64.urlsafe_b64encode(b'{"exp":true}').decode("ascii").rstrip("=")
+    bad_utf8_payload = base64.urlsafe_b64encode(b"\xff\xfe").decode("ascii").rstrip("=")
+    for payload in (no_exp_payload, bool_exp_payload, bad_utf8_payload):
+        token = f"{header}.{payload}.sig"
+        raw = json.dumps({"tokens": {"access_token": token}})
+        assert codex_auth_alert.inspect_codex_auth_json(raw, now=now).status == "error"
+
+    ok_result = codex_auth_alert.inspect_codex_auth_json(
+        _make_codex_auth_json(exp_offset=timedelta(days=6), now=now), now=naive_now
+    )
+    assert ok_result.status == "ok"
+    assert ok_result.days_left == 6
+
+    expiring_result = codex_auth_alert.inspect_codex_auth_json(
+        _make_codex_auth_json(exp_offset=timedelta(days=3), now=now), now=now
+    )
+    assert expiring_result.status == "expiring"
+
+    soon_result = codex_auth_alert.inspect_codex_auth_json(
+        _make_codex_auth_json(exp_offset=timedelta(hours=10), now=now), now=now
+    )
+    assert soon_result.status == "expiring-soon"
+
+    expired_result = codex_auth_alert.inspect_codex_auth_json(
+        _make_codex_auth_json(exp_offset=timedelta(seconds=0), now=now), now=now
+    )
+    assert expired_result.status == "expired"
+
+
+def test_script_plan_alert_action_and_rendering_direct_without_actions() -> None:
+    """Direct in-process unit tests for title, body, comment, and transition planning."""
+    assert codex_auth_alert.detect_existing_status("🚨 CODEX_AUTH_JSON is missing") == "missing"
+    assert codex_auth_alert.detect_existing_status("🚨 CODEX_AUTH_JSON is invalid") == "invalid"
+    assert codex_auth_alert.detect_existing_status("🚨 CODEX_AUTH_JSON check error") == "error"
+    assert codex_auth_alert.detect_existing_status("Unrelated title") is None
+    assert (
+        codex_auth_alert.detect_existing_status(
+            "🚨 CODEX_AUTH_JSON has expired",
+            "<!-- codex-auth-status: not-a-status -->",
+        )
+        == "expired"
+    )
+
+    assert codex_auth_alert.parse_transition_id("bad-id") is None
+    assert codex_auth_alert.parse_transition_id("abc:1:missing->expired") is None
+    assert codex_auth_alert.parse_transition_id("12:1:missing->ok") is None
+    assert codex_auth_alert.parse_transition_id("12:1:unknown->expired") == (
+        12,
+        1,
+        None,
+        "expired",
+    )
+    assert (
+        codex_auth_alert.detect_transition_seq(
+            "<!-- codex-auth-transition: 12:4:missing->expired -->"
+        )
+        == 4
+    )
+    assert codex_auth_alert.detect_transition_seq("no markers here") == 0
+
+    ok_res = codex_auth_alert.TokenCheckResult(status="ok", expires_at="2026-12-30 00:00 UTC")
+    with pytest.raises(ValueError):
+        codex_auth_alert.build_alert_title(ok_res)
+    with pytest.raises(ValueError):
+        codex_auth_alert.build_alert_body(ok_res, repo="o/r")
+    with pytest.raises(ValueError):
+        codex_auth_alert.build_transition_comment(ok_res, previous_status="expired")
+
+    soon_res = codex_auth_alert.TokenCheckResult(
+        status="expiring-soon",
+        expires_at="2026-12-24 12:00 UTC",
+        days_left=0,
+        hours_left=12,
+    )
+    soon_comment = codex_auth_alert.build_transition_comment(
+        soon_res,
+        previous_status=None,
+        run_url="https://github.com/o/r/actions/runs/1",
+        transition_id="9:1:unknown->expiring-soon",
+    )
+    assert "Status is now `expiring-soon`." in soon_comment
+    assert "12 hours remaining" in soon_comment
+
+    existing_soon = codex_auth_alert.ExistingAlert(
+        number=42,
+        title="⚠️ CODEX_AUTH_JSON expires in 20 hours",
+        body="<!-- codex-auth-status: expiring-soon -->",
+    )
+    noop_ok = codex_auth_alert.plan_alert_action(ok_res, existing=existing_soon, repo="o/r")
+    assert noop_ok.action == "noop"
+    assert noop_ok.reason == "non-alert-status"
+    assert noop_ok.to_dict()["action"] == "noop"
+
+    # Creating a new alert when none exists.
+    created = codex_auth_alert.plan_alert_action(soon_res, existing=None, repo="o/r")
+    assert created.action == "create"
+    assert created.comment is None
+
+    # Status change with force_check=True still escalates with one transition comment.
+    expired_res = codex_auth_alert.TokenCheckResult(
+        status="expired", expires_at="2026-12-23 09:00 UTC", days_left=-1, hours_left=-3
+    )
+    escalated = codex_auth_alert.plan_alert_action(
+        expired_res, existing=existing_soon, repo="o/r", force_check=True
+    )
+    assert escalated.action == "update"
+    assert escalated.reason == "status-changed"
+    assert escalated.comment is not None
+    assert escalated.transition_id == "42:1:expiring-soon->expired"
+
+    # Same status without force_check and already-posted comment -> noop.
+    existing_after = codex_auth_alert.ExistingAlert(
+        number=42,
+        title=escalated.title,
+        body=escalated.body,
+        comment_transition_ids=codex_auth_alert.extract_transition_ids([escalated.comment]),
+    )
+    steady = codex_auth_alert.plan_alert_action(expired_res, existing=existing_after, repo="o/r")
+    assert steady.action == "noop"
+    assert steady.comment is None
+
+    # Same status with force_check=True updates title/body with no duplicate comment.
+    forced = codex_auth_alert.plan_alert_action(
+        expired_res, existing=existing_after, repo="o/r", force_check=True
+    )
+    assert forced.action == "update"
+    assert forced.reason == "force-check"
+    assert forced.comment is None
+
+    # Pending comment recovery when comment wasn't recorded.
+    existing_missing_comment = codex_auth_alert.ExistingAlert(
+        number=42,
+        title=escalated.title,
+        body=escalated.body,
+        comment_transition_ids=frozenset(),
+    )
+    retried = codex_auth_alert.plan_alert_action(
+        expired_res, existing=existing_missing_comment, repo="o/r"
+    )
+    assert retried.action == "comment"
+    assert retried.reason == "retry-transition-comment"
+    assert retried.comment is not None
+
+
+def test_script_cli_check_and_plan_direct_without_actions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Direct in-process invocation of codex_auth_alert.main for check and plan subcommands."""
+    gh_out = tmp_path / "github_output.txt"
+    monkeypatch.delenv("CODEX_AUTH_JSON", raising=False)
+    assert codex_auth_alert.main(["check", "--github-output", str(gh_out)]) == 0
+    assert "status=missing" in gh_out.read_text(encoding="utf-8")
+    assert "CODEX_AUTH_JSON secret is not set" in capsys.readouterr().out
+
+    gh_out_invalid = tmp_path / "github_output_invalid.txt"
+    monkeypatch.setenv("CODEX_AUTH_JSON", json.dumps({"tokens": {"access_token": "bad"}}))
+    assert codex_auth_alert.main(["check", "--github-output", str(gh_out_invalid)]) == 0
+    assert "status=invalid" in gh_out_invalid.read_text(encoding="utf-8")
+    assert "CODEX_AUTH_JSON invalid:" in capsys.readouterr().out
+
+    gh_out_ok = tmp_path / "github_output_ok.txt"
+    monkeypatch.setenv("CODEX_AUTH_JSON", _make_codex_auth_json(exp_offset=timedelta(days=10)))
+    assert codex_auth_alert.main(["check", "--github-output", str(gh_out_ok)]) == 0
+    assert "status=ok" in gh_out_ok.read_text(encoding="utf-8")
+    assert "Token expires:" in capsys.readouterr().out
+
+    # Plan to stdout when no existing issue file exists.
+    assert (
+        codex_auth_alert.main(
+            [
+                "plan",
+                "--status",
+                "missing",
+                "--detail",
+                "CODEX_AUTH_JSON secret is not set",
+                "--existing-issue-file",
+                str(tmp_path / "does-not-exist.json"),
+                "--force-check",
+                "false",
+                "--repo",
+                "stranske/Workflows",
+                "--github-output",
+                "",
+            ]
+        )
+        == 0
+    )
+    stdout_plan = json.loads(capsys.readouterr().out)
+    assert stdout_plan["action"] == "create"
+    assert stdout_plan["status"] == "missing"
+
+    # Plan to JSON file with an existing issue JSON and invalid/empty payload fallback.
+    bad_existing = tmp_path / "bad_existing.json"
+    bad_existing.write_text(json.dumps({"title": "no number"}), encoding="utf-8")
+    assert codex_auth_alert._load_existing_issue(str(bad_existing)) is None
+    assert codex_auth_alert._parse_bool(True) is True
+    assert codex_auth_alert._parse_bool(None) is False
+
+    existing_json = tmp_path / "existing.json"
+    existing_json.write_text(
+        json.dumps(
+            {
+                "number": 5894,
+                "title": "⚠️ CODEX_AUTH_JSON expires in 43 hours",
+                "body": "<!-- codex-auth-status: expiring-soon -->",
+                "comments": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    plan_file = tmp_path / "plan.json"
+    plan_out = tmp_path / "plan_output.txt"
+    assert (
+        codex_auth_alert.main(
+            [
+                "plan",
+                "--status",
+                "expired",
+                "--expires-at",
+                "2026-12-23 09:00 UTC",
+                "--days-left",
+                "-1",
+                "--hours-left",
+                "-3",
+                "--existing-issue-file",
+                str(existing_json),
+                "--repo",
+                "stranske/Workflows",
+                "--run-url",
+                "https://github.com/stranske/Workflows/actions/runs/1",
+                "--output-json",
+                str(plan_file),
+                "--github-output",
+                str(plan_out),
+            ]
+        )
+        == 0
+    )
+    written_plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    assert written_plan["action"] == "update"
+    assert written_plan["comment"] is not None
+    assert "action=update" in plan_out.read_text(encoding="utf-8")
