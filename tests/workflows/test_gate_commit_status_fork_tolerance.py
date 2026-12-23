@@ -247,7 +247,10 @@ def test_same_repo_403_still_fails_the_gate(outcomes: dict[str, Any]) -> None:
     assert case["threw"]["status"] == 403
 
 
-def test_rate_limit_403_keeps_its_own_path(outcomes: dict[str, Any]) -> None:
+def test_rate_limit_403_keeps_its_own_path(
+    outcomes: dict[str, Any], request: pytest.FixtureRequest
+) -> None:
+    consumer_template = request.node.callspec.id == "consumer-template"
     for key in (
         "fork_rate_limit",
         "fork_rate_limit_429",
@@ -260,7 +263,11 @@ def test_rate_limit_403_keeps_its_own_path(outcomes: dict[str, Any]) -> None:
         case = outcomes[key]
         assert case["threw"] is None, key
         assert any("Rate limit" in warning for warning in case["warnings"]), key
-        assert case["summaryWrites"] == 0, key
+        if consumer_template:
+            assert case["summaryWrites"] == 1, key
+            assert "headsha" in " ".join(case["summaryRaw"]), key
+        else:
+            assert case["summaryWrites"] == 0, key
 
 
 def test_positive_quota_permission_403_uses_fork_fallback(
@@ -284,6 +291,139 @@ def test_successful_status_write_is_silent(outcomes: dict[str, Any]) -> None:
     assert case["warnings"] == []
     assert case["summaryWrites"] == 0
     assert case["summaryRaw"] == []
+
+
+REFUSED_STATUS_RUNNER_JS = textwrap.dedent("""
+    const fs = require('fs');
+    const vm = require('vm');
+    const src = fs.readFileSync(process.argv[2], 'utf8');
+
+    function makeError(status, message, response = null) {
+      const e = new Error(message);
+      e.status = status;
+      if (response !== null) e.response = response;
+      return e;
+    }
+
+    async function runCase({ headRepo, baseRepo, state }) {
+      const warnings = [];
+      const summaryCalls = [];
+      const summaryRaw = [];
+      const statusWrites = [];
+      const summaryStub = {
+        addHeading() { return summaryStub; },
+        addRaw(text) { summaryRaw.push(String(text)); return summaryStub; },
+        async write() { summaryCalls.push('write'); },
+      };
+      const denied = makeError(403, 'Resource not accessible by integration');
+      const githubStub = {
+        rest: {
+          repos: {
+            createCommitStatus: async (payload) => {
+              statusWrites.push(payload.sha);
+              throw denied;
+            },
+          },
+        },
+      };
+      const sandbox = {
+        process: {
+          env: {
+            STATE: state,
+            RESOLVER_RESULT: 'success',
+            DESCRIPTION: 'all checks passed',
+            TARGET_URL: 'https://example.invalid/run',
+          },
+        },
+        console: { log() {} },
+        require: () => ({
+          createTokenAwareRetry: async () => ({
+            withRetry: async () => null,
+          }),
+        }),
+        core: { warning: (m) => warnings.push(String(m)), summary: summaryStub },
+        context: {
+          repo: { owner: 'stranske', repo: 'Workflows' },
+          sha: 'basesha',
+          payload: {
+            pull_request: {
+              head: { sha: 'headsha', repo: { full_name: headRepo } },
+              base: { repo: { full_name: baseRepo } },
+            },
+          },
+        },
+        github: githubStub,
+      };
+      vm.createContext(sandbox);
+      let threw = null;
+      try {
+        await vm.runInContext('(async () => {\\n' + src + '\\n})()', sandbox);
+      } catch (e) {
+        threw = { status: e.status === undefined ? null : e.status, message: String(e.message) };
+      }
+      return {
+        warnings,
+        summaryWrites: summaryCalls.length,
+        summaryRaw,
+        threw,
+        statusWrites,
+      };
+    }
+
+  (async () => {
+    const FORK = {
+      headRepo: 'outside-contributor/Workflows',
+      baseRepo: 'stranske/Workflows',
+    };
+    const SAME = {
+      headRepo: 'stranske/Workflows',
+      baseRepo: 'stranske/Workflows',
+    };
+    process.stdout.write(JSON.stringify({
+      fork: await runCase({ ...FORK, state: 'success' }),
+      same_repo: await runCase({ ...SAME, state: 'success' }),
+    }));
+  })();
+    """).strip()
+
+
+def test_refused_status_write_is_not_silent(tmp_path: Path) -> None:
+    """Template must retry after withRetry swallows a permission refusal (#6030)."""
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required to execute the Gate's github-script step")
+        pytest.skip("node is required to execute the Gate's github-script step")
+
+    workflow = GATE_WORKFLOWS["consumer-template"]
+    step_path = tmp_path / "step.js"
+    step_path.write_text(_extract_step_script(workflow), encoding="utf-8")
+    runner_path = tmp_path / "runner.js"
+    runner_path.write_text(REFUSED_STATUS_RUNNER_JS, encoding="utf-8")
+
+    completed = subprocess.run(
+        [node, str(runner_path), str(step_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    outcomes = json.loads(completed.stdout)
+
+    fork = outcomes["fork"]
+    assert fork["threw"] is None, fork
+    assert fork["statusWrites"] == ["headsha"], fork
+    assert any("retrying with workflow token" in warning for warning in fork["warnings"])
+    assert fork["summaryWrites"] == 1
+    summary = " ".join(fork["summaryRaw"])
+    assert "headsha" in summary
+    assert "read-only" in summary or "fork" in summary.lower()
+
+    same_repo = outcomes["same_repo"]
+    assert same_repo["statusWrites"] == ["headsha"], same_repo
+    assert same_repo["threw"] is not None
+    assert same_repo["threw"]["status"] == 403
+    assert same_repo["summaryWrites"] == 0
 
 
 # ---------------------------------------------------------------------------
