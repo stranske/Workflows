@@ -420,6 +420,49 @@ def test_scorecard_and_reminder_cover_error_and_decision_headlines(
     )
 
 
+def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    packet_path = output_dir / "human-decision-packet.md"
+    packet_path.write_text("# packet", encoding="utf-8")
+    undecided_summary = {
+        "status": "ok",
+        "readable": True,
+        "total": 2,
+        "known_total": 2,
+        "by_repo": {"stranske/Alpha": 2},
+        "unreadable": [],
+        "files_read": 1,
+    }
+    reminder = write_desktop_reminder(
+        queue_summary={
+            "total": 1,
+            "by_repo": {"stranske/Beta": 1},
+            "skipped_count": 0,
+            "issue_titles": ["Upload me"],
+            "held_count": 0,
+            "scope_conflict_count": 0,
+        },
+        backlog={},
+        docs_drift={},
+        scorecard={},
+        packet_path=packet_path,
+        queue_path=output_dir / "approved-issue-queue.json",
+        output_dir=output_dir,
+        workflows_steward_root=tmp_path,
+        undecided_summary=undecided_summary,
+    )
+    body = reminder.read_text(encoding="utf-8")
+    headline = body.split("## When you're done", 1)[0]
+    assert "1 issue ready to upload" in headline
+    assert str(packet_path.resolve()) in headline or str(packet_path) in headline
+    assert "2 agreed candidates still awaiting decision" in headline
+    assert "**stranske/Alpha**: 2" in headline
+
+
 def _write_converged(output_dir: Path, repo: str, candidates: list[dict[str, object]]) -> Path:
     path = output_dir / "round2" / repo.replace("/", "__") / "converged.json"
     path.parent.mkdir(parents=True, exist_ok=True)
