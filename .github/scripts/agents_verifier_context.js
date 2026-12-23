@@ -1113,13 +1113,20 @@ function commentPageSignature(response) {
   return createHash('sha256').update(JSON.stringify({ records, hasNext })).digest('hex');
 }
 
+const GATE_STATUS_PUBLISHERS = Object.freeze([
+  Object.freeze({ userId: 41898282, login: 'github-actions[bot]', appId: 15368, appSlug: 'github-actions' }),
+  Object.freeze({ userId: 254563091, login: 'stranske-keepalive[bot]', appId: 2645242, appSlug: 'stranske-keepalive' }),
+  Object.freeze({ userId: 251285186, login: 'agents-workflows-bot[bot]', appId: 2529721, appSlug: 'agents-workflows-bot' }),
+]);
+
 function isGateStatusComment(comment, {owner, repo, pullNumber}) {
   const user = comment.user;
   const app = comment.performed_via_github_app;
-  const gatePublisher = (user?.id === 41898282 && user.login === 'github-actions[bot]'
-      && app?.id === 15368 && app.slug === 'github-actions')
-    || (user?.id === 254563091 && user.login === 'stranske-keepalive[bot]'
-      && app?.id === 2645242 && app.slug === 'stranske-keepalive');
+  const gatePublisher = GATE_STATUS_PUBLISHERS.some(publisher =>
+    user?.id === publisher.userId
+    && user.login === publisher.login
+    && app?.id === publisher.appId
+    && app.slug === publisher.appSlug);
   const expectedUrl = ['https://github.com', owner, repo, 'pull', pullNumber].join('/')
     + '#issuecomment-' + comment.id;
   if (!gatePublisher || user.type !== 'Bot' || !Number.isSafeInteger(comment.id)
