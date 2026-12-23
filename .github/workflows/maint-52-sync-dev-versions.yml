@@ -109,21 +109,50 @@ jobs:
             scripts/sync_dev_dependencies.py
           sparse-checkout-cone-mode: false
 
+      - name: Resolve pairing layout at settled source
+        id: layout
+        run: |
+          set -euo pipefail
+          has_script=false
+          has_config=false
+          if [ -f scripts/pair_dev_pin_wave.py ]; then has_script=true; fi
+          if [ -f config/consumer_dev_pin_pairs.json ]; then has_config=true; fi
+          if [ "$has_script" = true ] && [ "$has_config" = true ]; then
+            echo "mode=paired" >> "$GITHUB_OUTPUT"
+          elif [ "$has_script" = false ] && [ "$has_config" = false ]; then
+            echo "mode=legacy" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::pairing assets are partial at the settled source commit; refusing ambiguous layout"
+            exit 1
+          fi
+
       - name: Compute wave hash
         id: hash
         run: |
-          # Include the propagation implementation and pair config so a script
-          # or pairing-config repair opens a replacement wave instead of
-          # skipping PRs from the prior behavior.
-          hash=$(
-            sha256sum \
-              .github/workflows/autofix-versions.env \
-              scripts/sync_dev_dependencies.py \
-              scripts/pair_dev_pin_wave.py \
-              config/consumer_dev_pin_pairs.json \
-              | sha256sum \
-              | cut -d' ' -f1
-          )
+          set -euo pipefail
+          # Include the propagation implementation (and pair config when present) so a
+          # script or pairing-config repair opens a replacement wave instead of skipping
+          # PRs from the prior behavior. Legacy frozen replays hash only the pre-pair
+          # inputs that existed at their settled source commit.
+          if [ "${{ steps.layout.outputs.mode }}" = "paired" ]; then
+            hash=$(
+              sha256sum \
+                .github/workflows/autofix-versions.env \
+                scripts/sync_dev_dependencies.py \
+                scripts/pair_dev_pin_wave.py \
+                config/consumer_dev_pin_pairs.json \
+                | sha256sum \
+                | cut -d' ' -f1
+            )
+          else
+            hash=$(
+              sha256sum \
+                .github/workflows/autofix-versions.env \
+                scripts/sync_dev_dependencies.py \
+                | sha256sum \
+                | cut -d' ' -f1
+            )
+          fi
           echo "hash=${hash:0:12}" >> "$GITHUB_OUTPUT"
           echo "Wave hash: ${hash:0:12}"
           echo ""
@@ -139,6 +168,7 @@ jobs:
         id: repos
         env:
           INPUT_REPOS: ${{ inputs.repos }}
+          PAIRING_MODE: ${{ steps.layout.outputs.mode }}
         run: |
           set -euo pipefail
           if [ -n "$INPUT_REPOS" ]; then
@@ -146,14 +176,35 @@ jobs:
           else
             repos=$(python scripts/list_registered_consumer_repos.py --separator ',')
           fi
-          plan_json=$(python scripts/pair_dev_pin_wave.py plan \
-            --config config/consumer_dev_pin_pairs.json \
-            --repos "$repos")
-          ordered_array=$(jq -c '.ordered_repos' <<<"$plan_json")
-          primary_array=$(jq -c '.primary_repos' <<<"$plan_json")
-          paired_array=$(jq -c '.paired_repos' <<<"$plan_json")
-          has_primary=$(jq -r 'if (.primary_repos | length) > 0 then "true" else "false" end' <<<"$plan_json")
-          has_paired=$(jq -r 'if (.paired_repos | length) > 0 then "true" else "false" end' <<<"$plan_json")
+          if [ "$PAIRING_MODE" = "paired" ]; then
+            plan_json=$(python scripts/pair_dev_pin_wave.py plan \
+              --config config/consumer_dev_pin_pairs.json \
+              --repos "$repos")
+            ordered_array=$(jq -c '.ordered_repos' <<<"$plan_json")
+            primary_array=$(jq -c '.primary_repos' <<<"$plan_json")
+            paired_array=$(jq -c '.paired_repos' <<<"$plan_json")
+            has_primary=$(jq -r 'if (.primary_repos | length) > 0 then "true" else "false" end' <<<"$plan_json")
+            has_paired=$(jq -r 'if (.paired_repos | length) > 0 then "true" else "false" end' <<<"$plan_json")
+          else
+            json_array=$(echo "$repos" \
+              | tr ',' '\n' \
+              | grep -v '^$' \
+              | jq -R -s -c '
+                split("\n")
+                | map(select(. != ""))
+                | map(gsub("^\\s+|\\s+$"; ""))
+              ')
+            invalid_repos=$(jq -r '.[] | select(test("^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$") | not)' <<<"$json_array")
+            if [ -n "$invalid_repos" ]; then
+              echo "Invalid owner/repository value(s): $invalid_repos" >&2
+              exit 1
+            fi
+            ordered_array="$json_array"
+            primary_array="$json_array"
+            paired_array='[]'
+            has_primary=$(jq -r 'if length > 0 then "true" else "false" end' <<<"$json_array")
+            has_paired=false
+          fi
           echo "matrix={\"repo\":$ordered_array}" >> "$GITHUB_OUTPUT"
           echo "primary_matrix={\"repo\":$primary_array}" >> "$GITHUB_OUTPUT"
           echo "paired_matrix={\"repo\":$paired_array}" >> "$GITHUB_OUTPUT"
@@ -163,14 +214,22 @@ jobs:
           echo "Paired stage repos: $paired_array"
 
       - name: Upload sync script
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sync-script
           path: |
             scripts/sync_dev_dependencies.py
+            .github/workflows/autofix-versions.env
+          retention-days: 1
+
+      - name: Upload pairing assets
+        if: steps.layout.outputs.mode == 'paired'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sync-script
+          path: |
             scripts/pair_dev_pin_wave.py
             config/consumer_dev_pin_pairs.json
-            .github/workflows/autofix-versions.env
           retention-days: 1
 
   sync:
@@ -450,9 +509,11 @@ jobs:
             steps.sync.outputs.has_changes == 'true'
             || steps.add_deps.outputs.has_changes == 'true'
           )
+        env:
+          MATRIX_REPO: ${{ matrix.repo }}
         run: |
           {
-            echo "## Dry Run - ${{ matrix.repo }}"
+            echo "## Dry Run - $MATRIX_REPO"
             echo ""
             echo "Would update:"
             echo "\`\`\`"
@@ -483,12 +544,12 @@ jobs:
           gh repo clone "$MATRIX_REPO" consumer -- --depth=1
 
       - name: Download sync script
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: sync-script
 
       - name: Setup Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.14'
 
@@ -648,9 +709,11 @@ jobs:
         if: >-
           inputs.dry_run == true
           && steps.sync.outputs.has_changes == 'true'
+        env:
+          MATRIX_REPO: ${{ matrix.repo }}
         run: |
           {
-            echo "## Dry Run - ${{ matrix.repo }}"
+            echo "## Dry Run - $MATRIX_REPO"
             echo ""
             echo "Would update:"
             echo "\`\`\`"
