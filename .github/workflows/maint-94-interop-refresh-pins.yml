@@ -300,14 +300,29 @@ jobs:
               existing="$(gh pr list --head "$REFRESH_BRANCH" --state open --json number --jq '.[0].number // empty')"
               if [ -z "$existing" ]; then
                 git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-                git fetch origin "$REFRESH_BRANCH:refs/remotes/origin/$REFRESH_BRANCH" 2>/dev/null || true
-                if git show-ref --verify --quiet "refs/remotes/origin/$REFRESH_BRANCH"; then
+                git update-ref -d "refs/remotes/origin/$REFRESH_BRANCH" 2>/dev/null || true
+                refresh_fetched=false
+                if git fetch origin "refs/heads/$REFRESH_BRANCH:refs/remotes/origin/$REFRESH_BRANCH" 2>/dev/null; then
+                  refresh_fetched=true
+                fi
+                if [ "$refresh_fetched" = true ] && git show-ref --verify --quiet "refs/remotes/origin/$REFRESH_BRANCH"; then
                   published_sha="$(git rev-parse "refs/remotes/origin/$REFRESH_BRANCH")"
                   commit_subject="$(git log -1 --format=%s "refs/remotes/origin/$REFRESH_BRANCH")"
                   if [ "$commit_subject" = "chore: refresh interop upstream pin copies from main" ]; then
-                    refresh_log="$(cat interop-refresh-output.txt 2>/dev/null || true)"
-                    body_file="$(mktemp)"
-                    REFRESH_LOG="$refresh_log" PUBLISHED_SHA="$published_sha" python3 - <<'PY' >"$body_file"
+                    main_fetched=false
+                    if git fetch origin refs/heads/main:refs/remotes/origin/main 2>/dev/null; then
+                      main_fetched=true
+                    fi
+                    outstanding=false
+                    if [ "$main_fetched" = true ] && git show-ref --verify --quiet refs/remotes/origin/main; then
+                      if ! git diff --quiet refs/remotes/origin/main "refs/remotes/origin/$REFRESH_BRANCH" -- tests/fixtures/upstream; then
+                        outstanding=true
+                      fi
+                    fi
+                    if [ "$outstanding" = true ]; then
+                      refresh_log="$(cat interop-refresh-output.txt 2>/dev/null || true)"
+                      body_file="$(mktemp)"
+                      REFRESH_LOG="$refresh_log" PUBLISHED_SHA="$published_sha" python3 - <<'PY' >"$body_file"
           import json
           import os
           from pathlib import Path
@@ -338,8 +353,9 @@ jobs:
               )
           print("\n".join(lines))
           PY
-                    gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file"
-                    rm -f "$body_file"
+                      gh pr create --head "$REFRESH_BRANCH" --title "chore: refresh interop upstream pin copies" --body-file "$body_file"
+                      rm -f "$body_file"
+                    fi
                   fi
                 fi
               fi
@@ -357,10 +373,12 @@ jobs:
           git add tests/fixtures/upstream
           git commit -m "chore: refresh interop upstream pin copies from main"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch origin "$REFRESH_BRANCH:refs/remotes/origin/$REFRESH_BRANCH" 2>/dev/null || true
+          git update-ref -d "refs/remotes/origin/$REFRESH_BRANCH" 2>/dev/null || true
           expected_sha=""
-          if git show-ref --verify --quiet "refs/remotes/origin/$REFRESH_BRANCH"; then
-            expected_sha="$(git rev-parse "refs/remotes/origin/$REFRESH_BRANCH")"
+          if git fetch origin "refs/heads/$REFRESH_BRANCH:refs/remotes/origin/$REFRESH_BRANCH" 2>/dev/null; then
+            if git show-ref --verify --quiet "refs/remotes/origin/$REFRESH_BRANCH"; then
+              expected_sha="$(git rev-parse "refs/remotes/origin/$REFRESH_BRANCH")"
+            fi
           fi
           if [ -n "$expected_sha" ]; then
             git push --force-with-lease="refs/heads/${REFRESH_BRANCH}:${expected_sha}" origin "HEAD:${REFRESH_BRANCH}"
