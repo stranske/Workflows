@@ -3913,6 +3913,83 @@ test('deferred agent-run-failed recovery lease retries via hourly sweep while pa
   );
 });
 
+test('2026-12-23 deferred agent-run-failed recovery lease retries hourly sweep when gate cancelled with tasks remaining', async () => {
+  const headSha = 'sha-6090-cancelled-gate';
+  const deferredBody = formatStateComment({
+    trace: 'fixture-trace',
+    iteration: 1,
+    max_iterations: 5,
+    failure_threshold: 3,
+    failure: { reason: 'agent-run-failed', count: 3, head_sha: headSha, agent: 'codex' },
+    recovery_lease: {
+      key: 'agent-run-failed:max-iterations=5',
+      reason: 'agent-run-failed',
+      status: 'deferred',
+      deferred_reason: 'workflow-dispatch-failed',
+      dispatch_attempt: 1,
+      max_iterations: 5,
+    },
+  });
+  const sweepEvalGithub = buildGithubStub({
+    pr: {
+      number: 6090,
+      head: { ref: 'feature/6090', sha: headSha },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 6090, body: deferredBody, html_url: 'https://example.com/6090' }],
+    workflowRuns: [{ id: 60901, head_sha: headSha, conclusion: 'cancelled' }],
+  });
+  const sweepEval = await evaluateKeepaliveLoop({
+    github: sweepEvalGithub,
+    context: buildContext(6090),
+    core: buildCore(),
+    forceRetry: false,
+  });
+  assert.equal(sweepEval.action, 'wait');
+  assert.equal(
+    sweepEval.reason,
+    'failure-threshold',
+    'cancelled Gate must not mask failure-threshold pause when a deferred recovery lease is waiting',
+  );
+
+  const sweepSummaryGithub = buildGithubStub({
+    pr: {
+      number: 6090,
+      head: { ref: 'feature/6090', sha: headSha },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 6090, body: deferredBody, html_url: 'https://example.com/6090' }],
+    workflowRuns: [{ id: 60901, head_sha: headSha, conclusion: 'cancelled' }],
+  });
+  await updateKeepaliveLoopSummary({
+    github: sweepSummaryGithub,
+    context: buildContext(6090),
+    core: buildCore(),
+    inputs: {
+      prNumber: 6090,
+      head_sha: headSha,
+      action: sweepEval.action,
+      reason: sweepEval.reason,
+      gateConclusion: 'cancelled',
+      tasksTotal: 2,
+      tasksUnchecked: 2,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      iteration: 1,
+      maxIterations: 5,
+      failureThreshold: 3,
+      trace: 'fixture-trace',
+      forceRetry: false,
+      retry_workflow_id: 'agents-81-gate-followups.yml',
+    },
+  });
+  const dispatches = sweepSummaryGithub.actions.filter((a) => a.type === 'workflow-dispatch');
+  assert.equal(dispatches.length, 1, 'hourly sweep must re-issue one forced recovery dispatch');
+  assert.equal(dispatches[0].inputs.force_retry, 'true');
+});
+
 test('failure threshold pause applies to scope-violation and resolved independent-verifier execution without weakening hard gates', async () => {
   const headSha = 'sha-scope-and-verifier';
   const scopePrBody = [
