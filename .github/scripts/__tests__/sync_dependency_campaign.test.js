@@ -2420,6 +2420,9 @@ test('registered no-PR consumer keeps campaign plan waiting without no-change ev
     updated_at: now, delivery_handoffs: candidates, stats: {},
   });
   assert.doesNotMatch(unregisteredSummary, /waiting:no_change_evidence_missing/);
+  const bodyState = { updated_at: now, delivery_handoffs: candidates, stats: {} };
+  assert.match(formatCampaignBody(bodyState, { registeredRepos }), /waiting on no_change_evidence_missing: 1/);
+  assert.doesNotMatch(formatCampaignBody(bodyState), /waiting on no_change_evidence_missing/);
 });
 
 test('planMaint71Continuations requeues a campaign intent when its acknowledgment predates the latest candidate observation', () => {

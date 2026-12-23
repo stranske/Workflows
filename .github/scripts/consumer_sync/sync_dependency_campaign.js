@@ -1840,8 +1840,17 @@ function formatSourceSyncStatusCounts(counts = {}) {
   return parts.length ? parts.join(', ') : '-';
 }
 
-function formatCampaignBody(state) {
+function formatCampaignBody(state, { registeredRepos = [] } = {}) {
   state = projectOwnerExclusions(state);
+  const waitingCount = formatMaint71ContinuationPlannerRows(state.delivery_handoffs, {
+    now: cleanString(state.updated_at) || new Date().toISOString(),
+    acknowledgments: state.continuation_acknowledgments,
+    blockedKeys: state.handoff_verification_blocked_keys,
+    registeredRepos,
+  }).filter((row) => row.verdict === 'waiting:no_change_evidence_missing').length;
+  const deliveryBlockers = waitingCount
+    ? [`- Campaign commits waiting on no_change_evidence_missing: ${waitingCount} (see Maint 82 run summary).`]
+    : [];
   const stats = state.stats || {};
   const claims = stats.local_codex_claims || localCodexClaimSummary(state.items);
   const queueItems = cleanArray(state.items)
@@ -1881,6 +1890,7 @@ function formatCampaignBody(state) {
       `${Number(stats.exception_lifecycle?.re_opened || 0)}`,
     `- Source sync states: ${formatSourceSyncStatusCounts(stats.source_sync_status_counts)}`,
     `- Finished local results without published source changes: ${stats.items_unpublished_source_results || 0}`,
+    ...deliveryBlockers,
     `- Claimed local Codex items: ${claims.count || 0}`,
     `- Next claim lease expires: ${claims.next_expires_at || '-'}`,
     '',
@@ -1914,7 +1924,7 @@ function formatCampaignBody(state) {
   if (body.length <= MAX_ISSUE_BODY_LENGTH) {
     return body;
   }
-  return formatCompactCampaignBody(state);
+  return formatCompactCampaignBody(state, deliveryBlockers);
 }
 
 function formatItemDetails(items = []) {
@@ -2022,7 +2032,7 @@ function formatSupersededSyncCandidateDetails(items = []) {
   return lines.length ? lines : ['No superseded sync candidates retained.'];
 }
 
-function formatCompactCampaignBody(state) {
+function formatCompactCampaignBody(state, deliveryBlockers = []) {
   const stats = state.stats || {};
   const claims = stats.local_codex_claims || localCodexClaimSummary(state.items);
   const queueItems = cleanArray(state.items)
@@ -2057,6 +2067,7 @@ function formatCompactCampaignBody(state) {
       `${Number(stats.exception_lifecycle?.re_opened || 0)}`,
     `- Source sync states: ${formatSourceSyncStatusCounts(stats.source_sync_status_counts)}`,
     `- Finished local results without published source changes: ${stats.items_unpublished_source_results || 0}`,
+    ...deliveryBlockers,
     `- Claimed local Codex items: ${claims.count || 0}`,
     `- Next claim lease expires: ${claims.next_expires_at || '-'}`,
     '',
@@ -2638,7 +2649,7 @@ async function runCampaign({
   state = projectOwnerExclusions(state);
   state.validation = validateCampaignState(state);
 
-  const body = formatCampaignBody(state);
+  const body = formatCampaignBody(state, { registeredRepos });
   const needsLocalCodex = Number(state.stats.items_needing_local_codex || 0) > 0;
 
   if (dryRun) {
