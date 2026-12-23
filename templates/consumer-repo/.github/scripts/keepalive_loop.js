@@ -3632,21 +3632,23 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       recoveryLease: state.recovery_lease,
       action,
     });
-    if (
-      failurePause.atThreshold &&
-      ['run', 'fix', 'review', 'conflict'].includes(action)
-    ) {
-      action = 'wait';
-      reason = 'failure-threshold';
-      if (core) {
-        const isConsumerWorkflow = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups';
-        const releaseHint = isConsumerWorkflow
-          ? 'workflow_dispatch of agents-81-gate-followups.yml with force_retry=true, the issued recovery lease, a new head commit, or an execution agent change'
-          : 'agent:retry (or workflow_dispatch with force_retry=true), the issued recovery lease, a new head commit, or an execution agent change';
-        core.info(
-          `Agent-run failure threshold reached (${failurePause.count}/${failurePause.threshold}); ` +
-          `paused until ${releaseHint}.`,
-        );
+    if (failurePause.atThreshold) {
+      const wouldExecute = ['run', 'fix', 'review', 'conflict'].includes(action);
+      const transientGateWait =
+        action === 'wait' && reason === 'gate-cancelled-transient';
+      if (wouldExecute || transientGateWait) {
+        action = 'wait';
+        reason = 'failure-threshold';
+        if (core) {
+          const isConsumerWorkflow = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups';
+          const releaseHint = isConsumerWorkflow
+            ? 'workflow_dispatch of agents-81-gate-followups.yml with force_retry=true, the issued recovery lease, a new head commit, or an execution agent change'
+            : 'agent:retry (or workflow_dispatch with force_retry=true), the issued recovery lease, a new head commit, or an execution agent change';
+          core.info(
+            `Agent-run failure threshold reached (${failurePause.count}/${failurePause.threshold}); ` +
+            `paused until ${releaseHint}.`,
+          );
+        }
       }
     }
 
@@ -4403,11 +4405,15 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       !isForceRetry &&
       !recoveryLeaseAlreadyIssued;
     const deferredFailureLeaseKey = `agent-run-failed:max-iterations=${maxIterations}`;
+    const deferredFailureLeaseRetryReason =
+      baseReason === 'failure-threshold' ||
+      (baseReason === 'gate-cancelled-transient' &&
+        failurePauseOnSummary.atThreshold);
     const shouldRetryDeferredFailureLease =
       !isForceRetry &&
       !previousAuthorityChallenge &&
       action === 'wait' &&
-      baseReason === 'failure-threshold' &&
+      deferredFailureLeaseRetryReason &&
       normalise(failure.reason) === 'agent-run-failed' &&
       toNumber(failure.count, 0) >= failureThreshold &&
       previousRecoveryLease.status === 'deferred' &&
