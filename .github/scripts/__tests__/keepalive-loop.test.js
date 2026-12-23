@@ -3481,6 +3481,840 @@ test('evaluation waits at the failure threshold and resumes on each release', as
   assert.equal(agentChangeResult.reason, 'ready');
 });
 
+test('evaluator and summary advance automatic forced retries from count 1 to threshold and pause at same head and agent', async () => {
+  const headSha = 'sha-auto-retry-sequence';
+  const seqPrBody = prBodyFixture.replace('"iteration": 2', '"iteration": 0');
+  let currentCommentBody = formatStateComment({
+    trace: 'fixture-trace',
+    iteration: 0,
+    max_iterations: 5,
+    failure_threshold: 3,
+    failure: {},
+  });
+  const runSummaryWithPersistedState = async (inputs, { failWorkflowDispatch = false } = {}) => {
+    const github = buildGithubStub({
+      pr: {
+        number: 621,
+        head: { ref: 'feature/auto-retry-seq', sha: headSha },
+        labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+        body: seqPrBody,
+      },
+      comments: [{ id: 51, body: currentCommentBody, html_url: 'https://example.com/51' }],
+      workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+      failWorkflowDispatch,
+    });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(621),
+      core: buildCore(),
+      inputs,
+    });
+    const updates = github.actions.filter((action) => action.type === 'update');
+    assert.ok(updates.length > 0, 'summary should persist updated state comment');
+    currentCommentBody = updates.at(-1).body;
+    return {
+      github,
+      state: parseStateComment(currentCommentBody).data,
+      body: currentCommentBody,
+      dispatches: github.actions.filter((action) => action.type === 'workflow-dispatch'),
+    };
+  };
+  const evaluateWithPersistedState = async ({ forceRetry = false } = {}) => {
+    const github = buildGithubStub({
+      pr: {
+        number: 621,
+        head: { ref: 'feature/auto-retry-seq', sha: headSha },
+        labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+        body: seqPrBody,
+      },
+      comments: [{ id: 51, body: currentCommentBody, html_url: 'https://example.com/51' }],
+      workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+    });
+    return evaluateKeepaliveLoop({
+      github,
+      context: buildContext(621),
+      core: buildCore(),
+      forceRetry,
+    });
+  };
+
+  // Round 1 (ordinary wakeup): fails -> count 1, dispatches automatic force_retry=true
+  const eval1 = await evaluateWithPersistedState();
+  assert.equal(eval1.action, 'run');
+  assert.equal(eval1.reason, 'ready');
+  const sum1 = await runSummaryWithPersistedState({
+    prNumber: 621,
+    head_sha: headSha,
+    action: eval1.action,
+    reason: eval1.reason,
+    runResult: 'failure',
+    agent_execution_started: true,
+    agent_type: eval1.agentType,
+    gateConclusion: 'success',
+    tasksTotal: 2,
+    tasksUnchecked: 2,
+    keepaliveEnabled: true,
+    autofixEnabled: false,
+    iteration: 0,
+    maxIterations: 5,
+    failureThreshold: 3,
+    trace: 'fixture-trace',
+    forceRetry: false,
+    agent_exit_code: '1',
+    agent_summary: 'Task attempt 1 failed',
+    retry_workflow_id: 'agents-keepalive-loop.yml',
+  });
+  assert.equal(sum1.state.failure.count, 1);
+  assert.equal(sum1.state.failure.head_sha, headSha);
+  assert.equal(sum1.state.failure.agent, 'codex');
+  assert.equal(sum1.dispatches.length, 1);
+  assert.equal(sum1.dispatches[0].inputs.force_retry, 'true');
+
+  // Round 2 (the automatic below-threshold force_retry=true): fails -> count MUST reach 2 (no reset to 1)
+  const eval2 = await evaluateWithPersistedState({ forceRetry: true });
+  assert.equal(eval2.action, 'run');
+  const sum2 = await runSummaryWithPersistedState({
+    prNumber: 621,
+    head_sha: headSha,
+    action: eval2.action,
+    reason: eval2.reason,
+    runResult: 'failure',
+    agent_execution_started: true,
+    agent_type: eval2.agentType,
+    gateConclusion: 'success',
+    tasksTotal: 2,
+    tasksUnchecked: 2,
+    keepaliveEnabled: true,
+    autofixEnabled: false,
+    iteration: 0,
+    maxIterations: 5,
+    failureThreshold: 3,
+    trace: 'fixture-trace',
+    forceRetry: true,
+    agent_exit_code: '1',
+    agent_summary: 'Task attempt 2 failed',
+    retry_workflow_id: 'agents-keepalive-loop.yml',
+  });
+  assert.equal(sum2.state.failure.count, 2, 'below-threshold automatic force_retry must preserve failure count');
+  assert.equal(sum2.dispatches.length, 0, 'forced retry must not recursively dispatch');
+
+  // Round 3 (ordinary wakeup): fails -> count 3, hits threshold, issues ONE recovery lease
+  const eval3 = await evaluateWithPersistedState();
+  assert.equal(eval3.action, 'run');
+  const sum3 = await runSummaryWithPersistedState({
+    prNumber: 621,
+    head_sha: headSha,
+    action: eval3.action,
+    reason: eval3.reason,
+    runResult: 'failure',
+    agent_execution_started: true,
+    agent_type: eval3.agentType,
+    gateConclusion: 'success',
+    tasksTotal: 2,
+    tasksUnchecked: 2,
+    keepaliveEnabled: true,
+    autofixEnabled: false,
+    iteration: 0,
+    maxIterations: 5,
+    failureThreshold: 3,
+    trace: 'fixture-trace',
+    forceRetry: false,
+    agent_exit_code: '1',
+    agent_summary: 'Task attempt 3 failed',
+    retry_workflow_id: 'agents-keepalive-loop.yml',
+  });
+  assert.equal(sum3.state.failure.count, 3);
+  assert.equal(sum3.state.last_reason, 'agent-run-failed-repeat');
+  assert.equal(sum3.state.recovery_lease.status, 'issued');
+  assert.equal(sum3.dispatches.length, 1);
+
+  // Ordinary Gate wakeup while paused waits at failure-threshold
+  const evalPaused = await evaluateWithPersistedState();
+  assert.equal(evalPaused.action, 'wait');
+  assert.equal(evalPaused.reason, 'failure-threshold');
+
+  // Transient waits (gate-pending, rate-limit-exhausted) MUST preserve the threshold failure record
+  const gatePendingSummary = await runSummaryWithPersistedState({
+    prNumber: 621,
+    head_sha: headSha,
+    action: 'wait',
+    reason: 'gate-pending',
+    gateConclusion: '',
+    tasksTotal: 2,
+    tasksUnchecked: 2,
+    keepaliveEnabled: true,
+    autofixEnabled: false,
+    iteration: 0,
+    maxIterations: 5,
+    failureThreshold: 3,
+    trace: 'fixture-trace',
+    retry_workflow_id: 'agents-keepalive-loop.yml',
+  });
+  assert.equal(gatePendingSummary.state.failure.reason, 'agent-run-failed');
+  assert.equal(gatePendingSummary.state.failure.count, 3);
+
+  const rateLimitSummary = await runSummaryWithPersistedState({
+    prNumber: 621,
+    head_sha: headSha,
+    action: 'defer',
+    reason: 'rate-limit-exhausted',
+    gateConclusion: 'success',
+    tasksTotal: 2,
+    tasksUnchecked: 2,
+    keepaliveEnabled: true,
+    autofixEnabled: false,
+    iteration: 0,
+    maxIterations: 5,
+    failureThreshold: 3,
+    trace: 'fixture-trace',
+    retry_workflow_id: 'agents-keepalive-loop.yml',
+  });
+  assert.equal(rateLimitSummary.state.failure.reason, 'agent-run-failed');
+  assert.equal(rateLimitSummary.state.failure.count, 3);
+
+  const evalStillPaused = await evaluateWithPersistedState();
+  assert.equal(evalStillPaused.action, 'wait');
+  assert.equal(evalStillPaused.reason, 'failure-threshold');
+
+  // The issued recovery lease executes with forceRetry=true, clears threshold count, and consumes the lease
+  const evalLease = await evaluateWithPersistedState({ forceRetry: true });
+  assert.equal(evalLease.action, 'run');
+  const sumLease = await runSummaryWithPersistedState({
+    prNumber: 621,
+    head_sha: headSha,
+    action: evalLease.action,
+    reason: evalLease.reason,
+    runResult: 'failure',
+    agent_execution_started: true,
+    agent_type: evalLease.agentType,
+    gateConclusion: 'success',
+    tasksTotal: 2,
+    tasksUnchecked: 2,
+    keepaliveEnabled: true,
+    autofixEnabled: false,
+    iteration: 0,
+    maxIterations: 5,
+    failureThreshold: 3,
+    trace: 'fixture-trace',
+    forceRetry: true,
+    agent_exit_code: '1',
+    agent_summary: 'Recovery lease attempt failed',
+    retry_workflow_id: 'agents-keepalive-loop.yml',
+  });
+  assert.equal(sumLease.state.recovery_lease.status, 'consumed');
+  assert.equal(sumLease.state.failure.count, 1, 'at-threshold recovery release clears old count before recording fresh failure');
+  assert.equal(sumLease.dispatches.length, 0);
+});
+
+test('deferred agent-run-failed recovery lease retries via hourly sweep while paused and consumes once', async () => {
+  const headSha = 'sha-deferred-lease';
+  const priorState = formatStateComment({
+    trace: 'fixture-trace',
+    iteration: 1,
+    max_iterations: 5,
+    failure_threshold: 3,
+    failure: { reason: 'agent-run-failed', count: 2, head_sha: headSha, agent: 'codex' },
+  });
+
+  // Failure 3 hits threshold, attempts recovery dispatch, dispatch fails -> lease becomes deferred
+  const failDispatchGithub = buildGithubStub({
+    pr: {
+      number: 622,
+      head: { ref: 'feature/deferred-lease', sha: headSha },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 52, body: priorState, html_url: 'https://example.com/52' }],
+    workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+    failWorkflowDispatch: true,
+  });
+  await updateKeepaliveLoopSummary({
+    github: failDispatchGithub,
+    context: buildContext(622),
+    core: buildCore(),
+    inputs: {
+      prNumber: 622,
+      head_sha: headSha,
+      action: 'run',
+      reason: 'ready',
+      runResult: 'failure',
+      agent_execution_started: true,
+      agent_type: 'codex',
+      gateConclusion: 'success',
+      tasksTotal: 2,
+      tasksUnchecked: 2,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      iteration: 1,
+      maxIterations: 5,
+      failureThreshold: 3,
+      trace: 'fixture-trace',
+      forceRetry: false,
+      agent_exit_code: '1',
+      retry_workflow_id: 'agents-81-gate-followups.yml',
+    },
+  });
+  const deferredBody = failDispatchGithub.actions.filter((a) => a.type === 'update').at(-1).body;
+  const deferredState = parseStateComment(deferredBody).data;
+  assert.equal(deferredState.failure.count, 3);
+  assert.equal(deferredState.recovery_lease.status, 'deferred');
+  assert.equal(deferredState.recovery_lease.deferred_reason, 'workflow-dispatch-failed');
+
+  // Hourly sweep wakes with force_retry=false: evaluate stays paused (wait / failure-threshold)
+  const sweepEvalGithub = buildGithubStub({
+    pr: {
+      number: 622,
+      head: { ref: 'feature/deferred-lease', sha: headSha },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 52, body: deferredBody, html_url: 'https://example.com/52' }],
+    workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+  });
+  const sweepEval = await evaluateKeepaliveLoop({
+    github: sweepEvalGithub,
+    context: buildContext(622),
+    core: buildCore(),
+    forceRetry: false,
+  });
+  assert.equal(sweepEval.action, 'wait');
+  assert.equal(sweepEval.reason, 'failure-threshold');
+
+  // Summary for that sweep re-issues the deferred lease and dispatches one forced recovery run
+  const sweepSummaryGithub = buildGithubStub({
+    pr: {
+      number: 622,
+      head: { ref: 'feature/deferred-lease', sha: headSha },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 52, body: deferredBody, html_url: 'https://example.com/52' }],
+    workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+  });
+  await updateKeepaliveLoopSummary({
+    github: sweepSummaryGithub,
+    context: buildContext(622),
+    core: buildCore(),
+    inputs: {
+      prNumber: 622,
+      head_sha: headSha,
+      action: sweepEval.action,
+      reason: sweepEval.reason,
+      gateConclusion: 'success',
+      tasksTotal: 2,
+      tasksUnchecked: 2,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      iteration: 1,
+      maxIterations: 5,
+      failureThreshold: 3,
+      trace: 'fixture-trace',
+      forceRetry: false,
+      retry_workflow_id: 'agents-81-gate-followups.yml',
+    },
+  });
+  const reissuedDispatches = sweepSummaryGithub.actions.filter((a) => a.type === 'workflow-dispatch');
+  assert.equal(reissuedDispatches.length, 1);
+  assert.equal(reissuedDispatches[0].inputs.force_retry, 'true');
+  const reissuedBody = sweepSummaryGithub.actions.filter((a) => a.type === 'update').at(-1).body;
+  const reissuedState = parseStateComment(reissuedBody).data;
+  assert.equal(reissuedState.recovery_lease.status, 'issued');
+  assert.equal(reissuedState.recovery_lease.dispatch_attempt, 2);
+  assert.match(reissuedBody, /Paused at failure threshold \(3\/3\)/);
+  assert.match(reissuedBody, /Pause clears on/);
+
+  // An operator guard (`agents:paused`) on the issued lease defers it without clearing failure count
+  const guardedSummaryGithub = buildGithubStub({
+    pr: {
+      number: 622,
+      head: { ref: 'feature/deferred-lease', sha: headSha },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }, { name: 'agents:paused' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 52, body: reissuedBody, html_url: 'https://example.com/52' }],
+  });
+  await updateKeepaliveLoopSummary({
+    github: guardedSummaryGithub,
+    context: buildContext(622),
+    core: buildCore(),
+    inputs: {
+      prNumber: 622,
+      head_sha: headSha,
+      action: 'skip',
+      reason: 'paused',
+      gateConclusion: 'success',
+      tasksTotal: 2,
+      tasksUnchecked: 2,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      iteration: 1,
+      maxIterations: 5,
+      failureThreshold: 3,
+      trace: 'fixture-trace',
+      forceRetry: true,
+      retry_workflow_id: 'agents-81-gate-followups.yml',
+    },
+  });
+  const guardedBody = guardedSummaryGithub.actions.filter((a) => a.type === 'update').at(-1).body;
+  const guardedState = parseStateComment(guardedBody).data;
+  assert.equal(guardedState.recovery_lease.status, 'deferred');
+  assert.equal(guardedState.failure.count, 3, 'operator guard skip must preserve failure-threshold count');
+
+  // Once consumed, a later sweep on wait / failure-threshold MUST NOT dispatch a second lease
+  const consumedBody = formatStateComment({
+    trace: 'fixture-trace',
+    iteration: 1,
+    max_iterations: 5,
+    failure_threshold: 3,
+    failure: { reason: 'agent-run-failed', count: 3, head_sha: headSha, agent: 'codex' },
+    recovery_lease: {
+      key: 'agent-run-failed:max-iterations=5',
+      reason: 'agent-run-failed',
+      status: 'consumed',
+      dispatch_attempt: 2,
+      max_iterations: 5,
+    },
+  });
+  const afterConsumedGithub = buildGithubStub({
+    pr: {
+      number: 622,
+      head: { ref: 'feature/deferred-lease', sha: headSha },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 52, body: consumedBody, html_url: 'https://example.com/52' }],
+  });
+  await updateKeepaliveLoopSummary({
+    github: afterConsumedGithub,
+    context: buildContext(622),
+    core: buildCore(),
+    inputs: {
+      prNumber: 622,
+      head_sha: headSha,
+      action: 'wait',
+      reason: 'failure-threshold',
+      gateConclusion: 'success',
+      tasksTotal: 2,
+      tasksUnchecked: 2,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      iteration: 1,
+      maxIterations: 5,
+      failureThreshold: 3,
+      trace: 'fixture-trace',
+      forceRetry: false,
+      retry_workflow_id: 'agents-81-gate-followups.yml',
+    },
+  });
+  assert.equal(
+    afterConsumedGithub.actions.filter((a) => a.type === 'workflow-dispatch').length,
+    0,
+    'consumed recovery lease must not dispatch again',
+  );
+});
+
+test('failure threshold pause applies to scope-violation and resolved independent-verifier execution without weakening hard gates', async () => {
+  const headSha = 'sha-scope-and-verifier';
+  const scopePrBody = [
+    '## Scope',
+    '- `src/allowed.js`',
+    '',
+    '## Tasks',
+    '- [x] Completed task',
+    '',
+    '## Acceptance Criteria',
+    '- [x] Done',
+  ].join('\n');
+
+  const buildScopeGithub = (failureCount, extraLabels = []) => {
+    const github = buildGithubStub({
+      pr: {
+        number: 623,
+        head: { ref: 'feature/scope-pause', sha: headSha },
+        labels: [{ name: 'agent:codex' }, ...extraLabels.map((name) => ({ name }))],
+        body: scopePrBody,
+      },
+      comments: [{
+        id: 53,
+        body: formatStateComment({
+          trace: 'trace-scope-pause',
+          failure_threshold: 3,
+          current_agent: 'codex',
+          verification: { status: 'done', iteration: 1, attempt_count: 1 },
+          failure: { reason: 'agent-run-failed', count: failureCount, head_sha: headSha, agent: 'codex' },
+        }),
+        html_url: 'https://example.com/53',
+      }],
+      workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+    });
+    github.rest.pulls.listFiles = async () => ({ data: [{ filename: 'outside/unscoped.js' }] });
+    return github;
+  };
+
+  // Below threshold: scope enforcement blocks tasks-complete with run / scope-violation
+  const scopeBelow = await evaluateKeepaliveLoop({
+    github: buildScopeGithub(2),
+    context: buildContext(623),
+    core: buildCore(),
+  });
+  assert.equal(scopeBelow.action, 'run');
+  assert.equal(scopeBelow.reason, 'scope-violation');
+
+  // At threshold: pauses instead of looping on scope-violation, without weakening tasks-complete block
+  const scopeAtThreshold = await evaluateKeepaliveLoop({
+    github: buildScopeGithub(3),
+    context: buildContext(623),
+    core: buildCore(),
+  });
+  assert.equal(scopeAtThreshold.action, 'wait');
+  assert.equal(scopeAtThreshold.reason, 'failure-threshold');
+
+  // Hard operator gates remain authoritative even at threshold
+  for (const [label, expectedReason] of [
+    ['agents:paused', 'paused'],
+    ['needs-human', 'needs-human'],
+    ['agents:max-runs:0', 'run-cap-zero'],
+  ]) {
+    const hardGateResult = await evaluateKeepaliveLoop({
+      github: buildScopeGithub(3, [label]),
+      context: buildContext(623),
+      core: buildCore(),
+    });
+    assert.equal(hardGateResult.action, 'skip');
+    assert.equal(hardGateResult.reason, expectedReason);
+  }
+
+  // Independent verifier routing: pause compares against final resolved verifier agent, not implementing agent
+  const prevGeminiAuth = process.env.HAS_GEMINI_AUTH;
+  process.env.HAS_GEMINI_AUTH = 'true';
+  try {
+    const buildVerifierGithub = (verifierAgent) => buildGithubStub({
+      pr: {
+        number: 624,
+        head: { ref: 'feature/verifier-pause', sha: headSha },
+        labels: [{ name: 'agent:codex' }],
+        body: [
+          '<!-- keepalive-config:start -->',
+          JSON.stringify({ failure_threshold: 1, verifier_agent: verifierAgent }),
+          '<!-- keepalive-config:end -->',
+          '',
+          '## Tasks',
+          '- [x] Completed implementation',
+        ].join('\n'),
+      },
+      comments: [{
+        id: 54,
+        body: formatStateComment({
+          trace: 'trace-verifier-pause',
+          failure_threshold: 1,
+          current_agent: 'codex',
+          failure: { reason: 'agent-run-failed', count: 1, head_sha: headSha, agent: 'claude' },
+        }),
+        html_url: 'https://example.com/54',
+      }],
+      workflowRuns: [{ head_sha: headSha, conclusion: 'success' }],
+    });
+
+    const sameVerifier = await evaluateKeepaliveLoop({
+      github: buildVerifierGithub('claude'),
+      context: buildContext(624),
+      core: buildCore(),
+    });
+    assert.equal(sameVerifier.action, 'wait', 'same resolved verifier agent must remain paused');
+    assert.equal(sameVerifier.reason, 'failure-threshold');
+    assert.equal(sameVerifier.agentType, 'claude');
+
+    const changedVerifier = await evaluateKeepaliveLoop({
+      github: buildVerifierGithub('gemini'),
+      context: buildContext(624),
+      core: buildCore(),
+    });
+    assert.equal(changedVerifier.action, 'run', 'genuine verifier agent change must release pause');
+    assert.equal(changedVerifier.reason, 'verify-acceptance');
+    assert.equal(changedVerifier.agentType, 'gemini');
+  } finally {
+    if (prevGeminiAuth === undefined) {
+      delete process.env.HAS_GEMINI_AUTH;
+    } else {
+      process.env.HAS_GEMINI_AUTH = prevGeminiAuth;
+    }
+  }
+});
+
+test('preflight failures count toward threshold, operator release clears pause, and deferred issued lease preserves threshold', async () => {
+  const headSha = 'sha-preflight-bounds';
+  let body = formatStateComment({
+    trace: 'trace-preflight-bounds',
+    iteration: 1,
+    max_iterations: 5,
+    failure_threshold: 3,
+    failure: {},
+  });
+  const runSummary = async (overrides) => {
+    const github = buildGithubStub({
+      pr: {
+        number: 625,
+        head: { ref: 'feature/preflight', sha: headSha },
+        labels: [{ name: 'agent:codex' }],
+        body: prBodyFixture,
+      },
+      comments: [{ id: 55, body, html_url: 'https://example.com/55' }],
+    });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(625),
+      core: buildCore(),
+      inputs: {
+        prNumber: 625,
+        head_sha: headSha,
+        action: 'run',
+        reason: 'ready',
+        runResult: 'failure',
+        agent_execution_started: false,
+        agent_type: 'codex',
+        gateConclusion: 'success',
+        tasksTotal: 2,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 1,
+        maxIterations: 5,
+        failureThreshold: 3,
+        trace: 'trace-preflight-bounds',
+        agent_summary: 'Preflight setup failed before agent execution',
+        retry_workflow_id: 'agents-keepalive-loop.yml',
+        ...overrides,
+      },
+    });
+    body = github.actions.filter((a) => a.type === 'update').at(-1).body;
+    return parseStateComment(body).data;
+  };
+
+  // Preflight failures accumulate 1 -> 2 -> 3 and stop instead of looping unboundedly
+  const s1 = await runSummary({ forceRetry: false });
+  assert.equal(s1.failure.count, 1);
+  const s2 = await runSummary({ forceRetry: true });
+  assert.equal(s2.failure.count, 2);
+  const s3 = await runSummary({ forceRetry: false });
+  assert.equal(s3.failure.count, 3);
+  assert.equal(s3.last_reason, 'agent-run-failed-repeat');
+  assert.equal(s3.recovery_lease.status, 'issued');
+
+  // When the issued recovery lease itself fails at preflight, the lease defers and threshold pause stays intact
+  const sDeferred = await runSummary({ forceRetry: true });
+  assert.equal(sDeferred.recovery_lease.status, 'deferred');
+  assert.ok(sDeferred.failure.count >= 3, 'deferred issued recovery lease must not clear pause before agent starts');
+
+  // An operator force_retry (no issued lease) that hits preflight failure clears the old threshold count
+  body = formatStateComment({
+    trace: 'trace-preflight-bounds',
+    iteration: 1,
+    max_iterations: 5,
+    failure_threshold: 3,
+    failure: { reason: 'agent-run-failed', count: 3, head_sha: headSha, agent: 'codex' },
+    recovery_lease: {
+      key: 'agent-run-failed:max-iterations=5',
+      reason: 'agent-run-failed',
+      status: 'consumed',
+      max_iterations: 5,
+    },
+  });
+  const sOperatorRelease = await runSummary({ forceRetry: true });
+  assert.equal(sOperatorRelease.failure.count, 1, 'operator release must not restore prior threshold count 3');
+});
+
+test('legacy count-only failure records stay paused until baseline head changes and backfill missing head metadata', async () => {
+  const legacyHead1 = 'sha-legacy-head-1';
+  const legacyHead2 = 'sha-legacy-head-2';
+
+  // Legacy record with deterministic_gates.head_sha releases immediately on a newer commit
+  const withDeterministicHead = buildGithubStub({
+    pr: {
+      number: 626,
+      head: { ref: 'feature/legacy', sha: legacyHead2 },
+      labels: [{ name: 'agent:codex' }],
+      body: prBodyFixture,
+    },
+    comments: [{
+      id: 56,
+      body: formatStateComment({
+        trace: 'fixture-trace',
+        failure_threshold: 3,
+        deterministic_gates: { head_sha: legacyHead1 },
+        failure: { reason: 'agent-run-failed', count: 3 },
+      }),
+      html_url: 'https://example.com/56',
+    }],
+    workflowRuns: [{ head_sha: legacyHead2, conclusion: 'success' }],
+  });
+  const releasedFromGateHead = await evaluateKeepaliveLoop({
+    github: withDeterministicHead,
+    context: buildContext(626),
+    core: buildCore(),
+  });
+  assert.equal(releasedFromGateHead.action, 'run');
+  assert.equal(releasedFromGateHead.reason, 'ready');
+
+  // Legacy count-only record with NO head anywhere stays paused on first eval, then backfills head on summary
+  const legacyCommentBody = formatStateComment({
+    trace: 'fixture-trace',
+    failure_threshold: 3,
+    failure: { reason: 'agent-run-failed', count: 3 },
+  });
+  const firstEvalGithub = buildGithubStub({
+    pr: {
+      number: 627,
+      head: { ref: 'feature/legacy-bare', sha: legacyHead1 },
+      labels: [{ name: 'agent:codex' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 57, body: legacyCommentBody, html_url: 'https://example.com/57' }],
+    workflowRuns: [{ head_sha: legacyHead1, conclusion: 'success' }],
+  });
+  const firstEval = await evaluateKeepaliveLoop({
+    github: firstEvalGithub,
+    context: buildContext(627),
+    core: buildCore(),
+  });
+  assert.equal(firstEval.action, 'wait', 'missing stored head must not immediately release legacy pause');
+  assert.equal(firstEval.reason, 'failure-threshold');
+
+  // Summary with omitted inputs.head_sha falls back to pr.head.sha and backfills failure.head_sha
+  const backfillSummaryGithub = buildGithubStub({
+    pr: {
+      number: 627,
+      head: { ref: 'feature/legacy-bare', sha: legacyHead1 },
+      labels: [{ name: 'agent:codex' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 57, body: legacyCommentBody, html_url: 'https://example.com/57' }],
+  });
+  await updateKeepaliveLoopSummary({
+    github: backfillSummaryGithub,
+    context: buildContext(627),
+    core: buildCore(),
+    inputs: {
+      prNumber: 627,
+      action: 'wait',
+      reason: 'failure-threshold',
+      agent_type: 'codex',
+      gateConclusion: 'success',
+      tasksTotal: 2,
+      tasksUnchecked: 2,
+      keepaliveEnabled: true,
+      autofixEnabled: false,
+      iteration: 1,
+      maxIterations: 5,
+      failureThreshold: 3,
+      trace: 'fixture-trace',
+    },
+  });
+  const backfilledBody = backfillSummaryGithub.actions.filter((a) => a.type === 'update').at(-1).body;
+  const backfilledState = parseStateComment(backfilledBody).data;
+  assert.equal(backfilledState.failure.head_sha, legacyHead1);
+  assert.equal(backfilledState.failure.agent, 'codex');
+
+  // Subsequent new head commit now releases the previously count-only pause
+  const nextCommitGithub = buildGithubStub({
+    pr: {
+      number: 627,
+      head: { ref: 'feature/legacy-bare', sha: legacyHead2 },
+      labels: [{ name: 'agent:codex' }],
+      body: prBodyFixture,
+    },
+    comments: [{ id: 57, body: backfilledBody, html_url: 'https://example.com/57' }],
+    workflowRuns: [{ head_sha: legacyHead2, conclusion: 'success' }],
+  });
+  const nextCommitEval = await evaluateKeepaliveLoop({
+    github: nextCommitGithub,
+    context: buildContext(627),
+    core: buildCore(),
+  });
+  assert.equal(nextCommitEval.action, 'run');
+  assert.equal(nextCommitEval.reason, 'ready');
+});
+
+test('failure pause summary text and workflow surfaces distinguish root agent:retry from consumer workflow_dispatch', async () => {
+  const headSha = 'sha-lane-text';
+  const renderSummaryForLane = async ({ retryWorkflowId, action, reason, runResult }) => {
+    const github = buildGithubStub({
+      pr: {
+        number: 628,
+        head: { ref: 'feature/lane-text', sha: headSha },
+        labels: [{ name: 'agent:codex' }],
+        body: prBodyFixture,
+      },
+      comments: [{
+        id: 58,
+        body: formatStateComment({
+          trace: 'trace-lane-text',
+          failure_threshold: 3,
+          failure: { reason: 'agent-run-failed', count: action === 'wait' ? 3 : 2, head_sha: headSha, agent: 'codex' },
+        }),
+        html_url: 'https://example.com/58',
+      }],
+    });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(628),
+      core: buildCore(),
+      inputs: {
+        prNumber: 628,
+        head_sha: headSha,
+        action,
+        reason,
+        runResult,
+        agent_execution_started: Boolean(runResult),
+        agent_type: 'codex',
+        gateConclusion: 'success',
+        tasksTotal: 2,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 1,
+        maxIterations: 5,
+        failureThreshold: 3,
+        trace: 'trace-lane-text',
+        retry_workflow_id: retryWorkflowId,
+      },
+    });
+    return github.actions.filter((a) => a.type === 'update').at(-1).body;
+  };
+
+  for (const variant of [
+    { action: 'run', reason: 'ready', runResult: 'failure' },
+    { action: 'fix', reason: 'fix-lint', runResult: 'failure' },
+    { action: 'wait', reason: 'failure-threshold', runResult: '' },
+  ]) {
+    const rootBody = await renderSummaryForLane({
+      retryWorkflowId: 'agents-keepalive-loop.yml',
+      ...variant,
+    });
+    assert.match(rootBody, /Pause clears on.*`agent:retry`/);
+    assert.match(rootBody, /Paused at failure threshold \(3\/3\)/);
+
+    const consumerBody = await renderSummaryForLane({
+      retryWorkflowId: 'agents-81-gate-followups.yml',
+      ...variant,
+    });
+    assert.match(consumerBody, /Pause clears on.*`workflow_dispatch` of `agents-81-gate-followups\.yml` with `force_retry=true`/);
+    assert.match(consumerBody, /`agent:retry` alone does not wake consumer keepalive/);
+    assert.doesNotMatch(consumerBody, /- Add the `agent:retry` label to this PR/);
+    assert.match(consumerBody, /Paused at failure threshold \(3\/3\)/);
+  }
+
+  // Verify the real root vs consumer workflow files match the documented semantics
+  const repoRoot = path.resolve(__dirname, '..', '..', '..');
+  const rootWorkflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/agents-keepalive-loop.yml'), 'utf8');
+  const consumerWorkflow = fs.readFileSync(
+    path.join(repoRoot, 'templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml'),
+    'utf8',
+  );
+  assert.match(rootWorkflow, /label\.name == 'agent:retry'/);
+  assert.doesNotMatch(consumerWorkflow, /agent:retry/);
+  assert.match(consumerWorkflow, /INPUT_FORCE_RETRY:\s*\$\{\{\s*github\.event\.inputs\.force_retry\s*\|\|\s*'false'\s*\}\}/);
+});
+
 test('updateKeepaliveLoopSummary applies automerge label on tasks-complete (#2270)', async () => {
   // After native auto-merge was removed from the belt worker, the loop's
   // tasks-complete terminal is the reliable producer of the `automerge` label
