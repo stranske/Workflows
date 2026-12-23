@@ -27,7 +27,7 @@ def test_campaign_refresh_summary_publishes_source_sync_contract():
     assert "result.state.current_sync_hash" in script
     assert "stats.source_sync_status_counts" in script
     assert "Source sync states:" in script
-    assert "formatCampaignRunSummaryMarkdown(result.state, result.issue)" in script
+    assert "formatCampaignRunSummaryMarkdown(result.state, result.issue," in script
 
 
 def test_campaign_refresh_passes_current_sync_hash_to_runner():
@@ -124,8 +124,26 @@ def test_campaign_refresh_consumes_maint71_delivery_handoffs():
 def test_campaign_refresh_passes_registered_repos_to_continuation_planner():
     script = _refresh_script()
 
-    assert "registeredRepos," in script
-    assert "planMaint71Continuations(result.state.delivery_handoffs" in script
+    assert re.search(
+        r"planMaint71Continuations\(result\.state\.delivery_handoffs,\s*\{[^}]*registeredRepos",
+        script,
+        re.DOTALL,
+    )
+    assert re.search(
+        r"runCampaign\(\{[^}]*registeredRepos,",
+        script,
+        re.DOTALL,
+    )
+
+
+def test_campaign_refresh_passes_registered_repos_to_run_summary():
+    script = _refresh_script()
+
+    assert re.search(
+        r"formatCampaignRunSummaryMarkdown\(result\.state,\s*result\.issue,\s*\{\s*registeredRepos\s*\}\)",
+        script,
+        re.DOTALL,
+    )
 
 
 def test_maint71_dispatches_machine_readable_handoffs_to_campaign():

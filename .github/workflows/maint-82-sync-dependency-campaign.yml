@@ -192,7 +192,7 @@ jobs:
             );
             fs.writeFileSync(
               'sync-dependabot-campaign-summary.md',
-              formatCampaignRunSummaryMarkdown(result.state, result.issue)
+              formatCampaignRunSummaryMarkdown(result.state, result.issue, { registeredRepos })
             );
             const sourceSyncCounts = stats.source_sync_status_counts || {};
             const sourceSyncStates = ['current', 'superseded', 'unknown']

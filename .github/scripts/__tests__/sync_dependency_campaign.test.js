@@ -2408,6 +2408,18 @@ test('registered no-PR consumer keeps campaign plan waiting without no-change ev
   assert.deepEqual(planMaint71Continuations(candidates, {
     now, registeredRepos: candidates.map((record) => record.repository),
   }).map((row) => row.reason), ['candidate_commit_ready']);
+
+  const summary = formatCampaignRunSummaryMarkdown({
+    updated_at: now, delivery_handoffs: candidates, stats: {},
+  }, null, { registeredRepos });
+  assert.match(
+    summary,
+    /lane=campaign; class=actionable; status=no_change_evidence_missing; planner=waiting:no_change_evidence_missing/,
+  );
+  const unregisteredSummary = formatCampaignRunSummaryMarkdown({
+    updated_at: now, delivery_handoffs: candidates, stats: {},
+  });
+  assert.doesNotMatch(unregisteredSummary, /waiting:no_change_evidence_missing/);
 });
 
 test('planMaint71Continuations requeues a campaign intent when its acknowledgment predates the latest candidate observation', () => {

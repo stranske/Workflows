@@ -827,19 +827,20 @@ function selectMaint71ContinuationRepos(
 }
 
 function formatMaint71ContinuationPlannerRows(records = [], {
-  now = new Date().toISOString(), acknowledgments = [], blockedKeys = [],
+  now = new Date().toISOString(), acknowledgments = [], blockedKeys = [], registeredRepos = [],
 } = {}) {
   const handoffs = excludeOwnerBlockedRecords(records)
     .map((record) => normalizeDeliveryHandoff(record))
     .filter(Boolean);
   const heldPlans = heldCampaignPlans(handoffs, new Set(blockedKeys));
+  const plannerOptions = { now, acknowledgments, blockedKeys, registeredRepos };
   const plannedHandoffs = new Set(
-    planMaint71Continuations(handoffs, { now, acknowledgments, blockedKeys }).map((continuation) => deliveryHandoffIdentity(
+    planMaint71Continuations(handoffs, plannerOptions).map((continuation) => deliveryHandoffIdentity(
       continuation,
       { lane: continuation.lane, key: continuation.continuation_key },
     )),
   );
-  return handoffs.map((record) => {
+  const rows = handoffs.map((record) => {
     const continuation = preparedDeliveryContinuation(record);
     const planned = plannedHandoffs.has(deliveryHandoffIdentity(record, continuation));
     let verdict = 'planned';
@@ -866,6 +867,23 @@ function formatMaint71ContinuationPlannerRows(records = [], {
       verdict,
     };
   });
+  const syntheticKeys = new Set();
+  for (const record of candidateCommitContinuations(handoffs, { registeredRepos })) {
+    if (record.continuation?.reason !== 'no_change_evidence_missing') continue;
+    const continuation = preparedDeliveryContinuation(record);
+    const syntheticKey = `campaign:${continuation.key || campaignPlanKey(record)}`;
+    if (syntheticKeys.has(syntheticKey)) continue;
+    rows.push({
+      repository: record.repository,
+      pr: record.pr,
+      lane: continuation.lane || '-',
+      class: continuation.class || '-',
+      status: continuation.reason || '-',
+      verdict: 'waiting:no_change_evidence_missing',
+    });
+    syntheticKeys.add(syntheticKey);
+  }
+  return rows;
 }
 
 function mergeDeliveryHandoffs(previous = [], incoming = [], observedAt = '', limit = DEFAULT_MAX_DELIVERY_HANDOFFS) {
@@ -2422,7 +2440,7 @@ function formatDryRunSummary(state = {}) {
   ].join(' ');
 }
 
-function formatCampaignRunSummaryMarkdown(state = {}, issue = null) {
+function formatCampaignRunSummaryMarkdown(state = {}, issue = null, { registeredRepos = [] } = {}) {
   state = projectOwnerExclusions(state);
   const stats = state.stats || {};
   const claims = stats.local_codex_claims || localCodexClaimSummary(state.items);
@@ -2483,6 +2501,7 @@ function formatCampaignRunSummaryMarkdown(state = {}, issue = null) {
     now: cleanString(state.updated_at) || new Date().toISOString(),
     acknowledgments: state.continuation_acknowledgments,
     blockedKeys: state.handoff_verification_blocked_keys,
+    registeredRepos,
   });
   if (continuationRows.length > 0) {
     lines.push('', '### Maint 71 Delivery Handoffs', '');
