@@ -990,6 +990,219 @@ def test_fact_set_validates_other_window_value_rules(tmp_path: Path) -> None:
         )
 
 
+def _simulated_value_fact_set_helpers(tmp_path: Path):
+    """Shared builders for simulated_value --fact-set tests."""
+    mod = _import_validator()
+    dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
+    doc_hash = "e" * 64
+    document_id = f"document:{doc_hash}"
+
+    def _make_simulated_fact(
+        *,
+        variable_id: str = "var:sim-ann-ret-reference-sleeve",
+        ontology_key: str = "sim.annual_return",
+        unit: str = "ratio_per_year",
+        value: float = 0.0715,
+    ) -> dict:
+        return {
+            "schema_version": "tracked-variable/v1",
+            "variable_id": variable_id,
+            "ontology_key": ontology_key,
+            "entity_ref": "portfolio:reference_sleeve_study.total",
+            "document_id": document_id,
+            "frequency": "M",
+            "simulation": {
+                "config_sha256": "c" * 64,
+                "seed": 42,
+                "n_simulations": 1000,
+                "n_months": 12,
+            },
+            "value": value,
+            "unit": unit,
+            "provenance": {
+                "document": {"source_id": doc_hash},
+                "mirror": {},
+            },
+            "evidence": {
+                "schema_version": "evidence-object/v1",
+                "evidence_id": f"ev:{variable_id}",
+                "fact_ref": variable_id,
+                "source_id": doc_hash,
+                "method": "computed",
+                "excerpt": None,
+                "locator": {"fact_refs": ["var:index-ret-2025-05", "var:index-ret-2026-04"]},
+            },
+        }
+
+    def _valid_simulated_payload(*facts: dict) -> dict:
+        return {
+            "schema_version": "fact-set/v1",
+            "producer": "stranske/Portable-Alpha-Extension-Model",
+            "dictionary_version": "1",
+            "facts": list(facts) if facts else [_make_simulated_fact()],
+        }
+
+    def _write(name: str, payload: object) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def _report_for(path: Path):
+        return mod.validate_fact_sets(
+            paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+        )
+
+    return mod, dictionary_path, _make_simulated_fact, _valid_simulated_payload, _write, _report_for
+
+
+def test_fact_set_accepts_simulated_value(tmp_path: Path, capsys) -> None:
+    mod, dictionary_path, _, _valid_simulated_payload, _write, _report_for = (
+        _simulated_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_simulated_payload()
+    fact = payload["facts"][0]
+    assert fact["ontology_key"] == "sim.annual_return"
+    assert fact["entity_ref"] == "portfolio:reference_sleeve_study.total"
+    assert len(fact["evidence"]["locator"]["fact_refs"]) == 2
+    assert "page" not in fact["evidence"]["locator"]
+    valid_path = _write("simulated_value.json", payload)
+    report = _report_for(valid_path)
+    assert report.conformant, [v.message for v in report.violations]
+    assert (
+        mod.main(
+            [
+                "--fact-set",
+                str(valid_path),
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--dictionary",
+                str(dictionary_path),
+            ]
+        )
+        == 0
+    )
+    assert "fact-set/v1: 1 file(s) conform to schema" in capsys.readouterr().out
+
+
+def test_fact_set_refuses_simulated_value_without_seed(tmp_path: Path) -> None:
+    mod, _, _, _valid_simulated_payload, _write, _report_for = _simulated_value_fact_set_helpers(
+        tmp_path
+    )
+    payload = _valid_simulated_payload()
+    del payload["facts"][0]["simulation"]["seed"]
+    path = _write("simulated_without_seed.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert any("simulation.seed" in v.message for v in report.violations), [
+        v.message for v in report.violations
+    ]
+    assert mod.main(["--fact-set", str(path)]) == 1
+
+
+def test_fact_set_refuses_simulated_value_with_window_end(tmp_path: Path) -> None:
+    mod, _, _, _valid_simulated_payload, _write, _report_for = _simulated_value_fact_set_helpers(
+        tmp_path
+    )
+    payload = _valid_simulated_payload()
+    payload["facts"][0]["window_end"] = "2026-04-30"
+    path = _write("simulated_with_window_end.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert any("window_end" in v.message for v in report.violations), [
+        v.message for v in report.violations
+    ]
+    assert mod.main(["--fact-set", str(path)]) == 1
+
+
+def test_fact_set_validates_other_simulated_value_rules(tmp_path: Path) -> None:
+    _, _, _make_simulated_fact, _valid_simulated_payload, _write, _report_for = (
+        _simulated_value_fact_set_helpers(tmp_path)
+    )
+
+    all_three = _valid_simulated_payload(
+        _make_simulated_fact(variable_id="var:sim-ann-ret", value=-0.01),
+        _make_simulated_fact(
+            variable_id="var:sim-ann-vol",
+            ontology_key="sim.annual_volatility",
+            value=0.12,
+        ),
+        _make_simulated_fact(
+            variable_id="var:sim-max-dd",
+            ontology_key="sim.max_drawdown",
+            unit="ratio",
+            value=0.18,
+        ),
+    )
+    all_three_report = _report_for(_write("simulated_all_three.json", all_three))
+    assert all_three_report.conformant, [v.message for v in all_three_report.violations]
+
+    def _sim(p):
+        return p["facts"][0]["simulation"]
+
+    cases = [
+        ("missing_simulation", lambda p: p["facts"][0].pop("simulation"), "simulation"),
+        (
+            "simulation_not_object",
+            lambda p: p["facts"][0].__setitem__("simulation", []),
+            "simulation",
+        ),
+        (
+            "uppercase_config_sha",
+            lambda p: _sim(p).__setitem__("config_sha256", "C" * 64),
+            "config_sha256",
+        ),
+        (
+            "short_config_sha",
+            lambda p: _sim(p).__setitem__("config_sha256", "c" * 63),
+            "config_sha256",
+        ),
+        ("negative_seed", lambda p: _sim(p).__setitem__("seed", -1), "simulation.seed"),
+        ("bool_seed", lambda p: _sim(p).__setitem__("seed", True), "simulation.seed"),
+        ("zero_n_simulations", lambda p: _sim(p).__setitem__("n_simulations", 0), "n_simulations"),
+        ("float_n_months", lambda p: _sim(p).__setitem__("n_months", 12.0), "n_months"),
+        ("missing_n_months", lambda p: _sim(p).pop("n_months"), "n_months"),
+        ("bad_frequency", lambda p: p["facts"][0].__setitem__("frequency", "Q"), "frequency"),
+        ("missing_frequency", lambda p: p["facts"][0].pop("frequency"), "frequency"),
+        ("with_as_of", lambda p: p["facts"][0].__setitem__("as_of", "2026-04-30"), "as_of"),
+        (
+            "with_period_end",
+            lambda p: p["facts"][0].__setitem__("period_end", "2026-04-30"),
+            "period_end",
+        ),
+        (
+            "with_window_start",
+            lambda p: p["facts"][0].__setitem__("window_start", "2025-05-31"),
+            "window_start",
+        ),
+        (
+            "non_computed_method",
+            lambda p: p["facts"][0]["evidence"].__setitem__("method", "parser"),
+            "computed",
+        ),
+        (
+            "page_locator",
+            lambda p: p["facts"][0]["evidence"].__setitem__("locator", {"page": 0}),
+            "fact_refs",
+        ),
+        (
+            "duplicate_fact_refs",
+            lambda p: p["facts"][0]["evidence"].__setitem__(
+                "locator", {"fact_refs": ["var:index-ret-1", "var:index-ret-1"]}
+            ),
+            "fact_refs",
+        ),
+    ]
+    for label, mutator, expected_token in cases:
+        payload = _valid_simulated_payload()
+        mutator(payload)
+        report = _report_for(_write(f"simulated_{label}.json", payload))
+        assert not report.conformant, label
+        assert any(expected_token in v.message for v in report.violations), (
+            label,
+            [v.message for v in report.violations],
+        )
+
+
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
     """Legacy --tracked-variables must not require fact-set-v1.schema.json in --schema-dir."""
     mod = _import_validator()

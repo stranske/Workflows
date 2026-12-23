@@ -104,6 +104,7 @@ RETURN_BASIS_VALUES = frozenset({"net", "gross"})
 MISSING_VALUE_STATUSES = frozenset(
     {"asserted", "inferred", "not_disclosed", "not_applicable", "unknown"}
 )
+SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 @dataclass
@@ -161,11 +162,15 @@ def _validate_fact_set_evidence_locator(
     *,
     is_period_value: bool,
     is_window_value: bool = False,
+    is_simulated_value: bool = False,
 ) -> None:
+    computed_kind = (
+        "window_value" if is_window_value else "simulated_value" if is_simulated_value else None
+    )
     if not isinstance(evidence, dict):
-        if is_window_value:
+        if computed_kind is not None:
             report.fail(
-                "window_value fact-set evidence requires locator.fact_refs",
+                f"{computed_kind} fact-set evidence requires locator.fact_refs",
                 f"{pointer_prefix}locator/fact_refs",
             )
         else:
@@ -175,7 +180,7 @@ def _validate_fact_set_evidence_locator(
             )
         return
     locator = evidence.get("locator")
-    if is_window_value:
+    if computed_kind is not None:
         fact_refs = locator.get("fact_refs") if isinstance(locator, dict) else None
         if (
             not isinstance(fact_refs, list)
@@ -184,7 +189,7 @@ def _validate_fact_set_evidence_locator(
             or len(set(fact_refs)) != len(fact_refs)
         ):
             report.fail(
-                "window_value fact-set evidence requires non-empty locator.fact_refs "
+                f"{computed_kind} fact-set evidence requires non-empty locator.fact_refs "
                 "of distinct 'var:' identifiers",
                 f"{pointer_prefix}locator/fact_refs",
             )
@@ -206,6 +211,31 @@ def _validate_fact_set_evidence_locator(
         "fact-set evidence requires a zero-based locator.page",
         f"{pointer_prefix}locator/page",
     )
+
+
+def _validate_simulation_record(report: Report, simulation: Any, fact_prefix: str) -> None:
+    """Check the simulation object a simulated_value fact must carry."""
+    pointer = f"{fact_prefix}simulation"
+    if not isinstance(simulation, dict):
+        report.fail("simulated_value facts require a simulation object", pointer)
+        return
+    config_sha256 = simulation.get("config_sha256")
+    if not isinstance(config_sha256, str) or not SHA256_HEX_RE.fullmatch(config_sha256):
+        report.fail(
+            "simulation.config_sha256 must be 64 lowercase hex characters",
+            f"{pointer}/config_sha256",
+        )
+    for field_name, minimum in (("seed", 0), ("n_simulations", 1), ("n_months", 1)):
+        field_value = simulation.get(field_name)
+        if (
+            not isinstance(field_value, int)
+            or isinstance(field_value, bool)
+            or field_value < minimum
+        ):
+            report.fail(
+                f"simulation.{field_name} must be an integer >= {minimum}",
+                f"{pointer}/{field_name}",
+            )
 
 
 def _load_schema(schema_dir: Path, name: str) -> dict[str, Any]:
@@ -501,6 +531,7 @@ def validate_fact_sets(
             term_kind = term.get("kind") if isinstance(term, dict) else None
             is_period_value = term_kind == "period_value"
             is_window_value = term_kind == "window_value"
+            is_simulated_value = term_kind == "simulated_value"
 
             if is_period_value:
                 period_end = fact.get("period_end")
@@ -584,6 +615,26 @@ def validate_fact_sets(
                         f"frequency {frequency!r} must be one of {sorted(allowed_freqs)}",
                         f"{fact_prefix}frequency",
                     )
+            elif is_simulated_value:
+                _validate_simulation_record(report, fact.get("simulation"), fact_prefix)
+                for refused in ("as_of", "period_end", "window_start", "window_end"):
+                    if refused in fact:
+                        report.fail(
+                            f"simulated_value facts must not include {refused}",
+                            f"{fact_prefix}{refused}",
+                        )
+                term_freqs = term.get("frequencies") if isinstance(term, dict) else None
+                allowed_freqs = (
+                    frozenset(f for f in term_freqs if isinstance(f, str))
+                    if isinstance(term_freqs, list)
+                    else frozenset()
+                )
+                frequency = fact.get("frequency")
+                if not isinstance(frequency, str) or frequency not in allowed_freqs:
+                    report.fail(
+                        f"frequency {frequency!r} must be one of {sorted(allowed_freqs)}",
+                        f"{fact_prefix}frequency",
+                    )
             else:
                 _validate_iso_calendar_date_field(
                     report,
@@ -628,9 +679,9 @@ def validate_fact_sets(
 
             evidence = fact.get("evidence")
             if isinstance(evidence, dict):
-                if is_window_value and evidence.get("method") != "computed":
+                if (is_window_value or is_simulated_value) and evidence.get("method") != "computed":
                     report.fail(
-                        f"window_value fact evidence.method must be 'computed', "
+                        f"{term_kind} fact evidence.method must be 'computed', "
                         f"got {evidence.get('method')!r}",
                         f"{fact_prefix}evidence/method",
                     )
@@ -640,6 +691,7 @@ def validate_fact_sets(
                     f"{fact_prefix}evidence/",
                     is_period_value=is_period_value,
                     is_window_value=is_window_value,
+                    is_simulated_value=is_simulated_value,
                 )
                 if (
                     isinstance(variable_id, str)

@@ -67,8 +67,9 @@ JSON array:
 Alongside legacy `value_text` and `value_structured`, `tracked-variable/v1`
 defines optional typed fields. Inside `fact-set/v1`, `--fact-set` requires
 `value` and `unit`, requires `as_of` on point-in-time terms, the period
-fields below on `period_value` terms, and the window fields below on
-`window_value` terms, requires `step` on every fact in a
+fields below on `period_value` terms, the window fields below on
+`window_value` terms, and a `simulation` object on `simulated_value` terms
+(see [Simulated values](#simulated-values)), requires `step` on every fact in a
 stepped `(entity_ref, ontology_key, document_id)` group (single-step statements
 may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 `step_label`, and `text_basis` optional:
@@ -83,7 +84,7 @@ may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 | `period_end` | `string` (`YYYY-MM-DD`) | Period end date for `period_value` terms (same calendar checks as `as_of`). Refused on `window_value` facts. |
 | `window_start` | `string` (`YYYY-MM-DD`) | Start date of the return window for `window_value` terms (calendar-checked; must not be after `window_end`). |
 | `window_end` | `string` (`YYYY-MM-DD`) | End date of the return window for `window_value` terms (calendar-checked; must not be before `window_start`). |
-| `frequency` | `D` \| `W` \| `M` \| `Q` \| `A` | Cadence for a `period_value` or `window_value` fact (must be listed on the term when the dictionary restricts frequencies). |
+| `frequency` | `D` \| `W` \| `M` \| `Q` \| `A` | Cadence for a `period_value`, `window_value` or `simulated_value` fact (must be listed on the term when the dictionary restricts frequencies). |
 | `return_basis` | `net` \| `gross` | Required on per-period return terms (`canonical_unit` `ratio_per_period`). |
 | `currency` | `string` (`^[A-Z]{3}$`) | ISO 4217 currency for per-period returns. |
 | `step` | `integer` (`>= 0`) | Zero-based tier index (`0, 1, 2, ...`) for stepped terms; omit for single-step statements. |
@@ -162,6 +163,67 @@ Example `perf.annual_return` fact:
 }
 ```
 
+#### Simulated values
+
+Facts for `simulated_value` terms (`sim.annual_return`,
+`sim.annual_volatility`, and `sim.max_drawdown`) describe a simulated
+portfolio, not a fund's history (interop rule A14: a variant of a metric is
+published under a different term, so these are never `perf.*`):
+
+- `simulation` is a required object recording the run so it can be replayed:
+  `config_sha256` (64 lowercase hex, the SHA-256 of the study config),
+  `seed` (integer `>= 0`), `n_simulations` (integer `>= 1`, the number of
+  simulated paths) and `n_months` (integer `>= 1`, months per path).
+- `frequency` is required and must be listed on the dictionary term (`M`).
+- `as_of`, `period_end`, `window_start` and `window_end` are refused.
+- `document_id` stays `document:<64 hex>`, carrying the SHA-256 of the input
+  fact file the study was calibrated on (`evidence.source_id` matches that
+  digest and `evidence.fact_ref` matches `variable_id`).
+- `evidence.method` must be `"computed"`, and `evidence.locator.fact_refs`
+  (a non-empty list of distinct `var:` identifiers naming the index facts the
+  study was calibrated on) is required in place of `locator.page`.
+
+Example `sim.annual_return` fact:
+
+```json
+{
+  "schema_version": "tracked-variable/v1",
+  "variable_id": "var:sim-ann-ret-reference-sleeve",
+  "ontology_key": "sim.annual_return",
+  "entity_ref": "portfolio:reference_sleeve_study.total",
+  "document_id": "document:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "frequency": "M",
+  "simulation": {
+    "config_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "seed": 42,
+    "n_simulations": 1000,
+    "n_months": 12
+  },
+  "value": 0.0715,
+  "unit": "ratio_per_year",
+  "provenance": {
+    "document": {
+      "source_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "mirror": {}
+  },
+  "evidence": {
+    "schema_version": "evidence-object/v1",
+    "evidence_id": "ev:var:sim-ann-ret-reference-sleeve",
+    "fact_ref": "var:sim-ann-ret-reference-sleeve",
+    "source_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "method": "computed",
+    "excerpt": null,
+    "locator": {
+      "fact_refs": [
+        "var:index-ret-2025-05",
+        "var:index-ret-2026-04"
+      ]
+    }
+  }
+}
+```
+
 #### Spreadsheet evidence locator
 
 Besides zero-based `locator.page`, `--fact-set` accepts `locator.sheet`
@@ -191,7 +253,7 @@ Every record in a `fact-set/v1` file must carry:
   64-character lowercase SHA-256 hex digest from `document_id`), and either
   zero-based `locator.page`, spreadsheet `locator.sheet` plus one-based
   `locator.row` (for `period_value` facts), or `locator.fact_refs` with
-  `evidence.method == "computed"` (for `window_value` facts).
+  `evidence.method == "computed"` (for `window_value` and `simulated_value` facts).
 - `provenance.mirror` may be `{}` when the producer does not maintain a local
   mirror.
 
