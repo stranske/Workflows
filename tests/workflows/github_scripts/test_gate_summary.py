@@ -648,6 +648,49 @@ def security_gate_summary(request):
 
 
 @pytest.mark.parametrize(
+    ("sealed_head", "reason"),
+    [
+        pytest.param("a" * 40, "generated delivery seal job failed", id="seal_job_failed"),
+        pytest.param("b" * 40, "sealed head does not match the PR head", id="body_seal_mismatch"),
+    ],
+)
+def test_failed_seal_job_reports_the_failure_reason(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    security_gate_summary,
+    sealed_head: str,
+    reason: str,
+) -> None:
+    event_path = tmp_path / "event.json"
+    record = {
+        "schema": "sync-pr-delivery-record/v1",
+        "repository": "stranske/Doc-Lineage",
+        "delivery_state": "sealed",
+        "sealed_head_sha": sealed_head,
+        "lease_expires_at": "2099-01-01T00:00:00Z",
+    }
+    event = {
+        "pull_request": {
+            "head": {
+                "ref": "sync/workflows-delivery",
+                "sha": "a" * 40,
+                "repo": {"full_name": "stranske/Doc-Lineage"},
+            },
+            "base": {"repo": {"full_name": "stranske/Doc-Lineage"}},
+            "body": f"<!-- sync-pr-delivery-record:v1 {json.dumps(record)} -->",
+        }
+    }
+    event_path.write_text(json.dumps(event), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+    monkeypatch.setenv("DELIVERY_SEAL_RESULT", "failure")
+
+    result = security_gate_summary.summarize(security_gate_summary.build_context())
+
+    assert result.state == "failure"
+    assert result.description == f"Generated delivery is not sealed: {reason}."
+
+
+@pytest.mark.parametrize(
     ("docker_result", "expected_state"),
     [
         pytest.param("failure", "failure", id="docker-failure"),

@@ -528,9 +528,10 @@ def build_context() -> SummaryContext:
         _resolve_path("GITHUB_EVENT_PATH")
     )
     if _normalize(os.environ.get("DELIVERY_SEAL_RESULT"), "success") == "failure":
+        if delivery_seal_valid or not delivery_seal_reason:
+            delivery_seal_reason = "generated delivery seal job failed"
         delivery_seal_required = True
         delivery_seal_valid = False
-        delivery_seal_reason = delivery_seal_reason or "generated delivery seal job failed"
 
     return SummaryContext(
         doc_only=doc_only,
