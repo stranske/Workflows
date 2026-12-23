@@ -84,6 +84,13 @@ on:
         required: false
         type: string
         default: '.agents/'
+      app_installation_grant_family:
+        description: >-
+          Grant family in config/workflows_app_installation_permissions.json when
+          auth_kind is app-installation (GH_APP or WORKFLOWS_APP)
+        required: false
+        type: string
+        default: GH_APP
     outputs:
       comments_found:
         description: 'Whether unresolved bot comments were found'
@@ -1011,13 +1018,21 @@ jobs:
         id: installation-grants
         env:
           AUTH_KIND: ${{ steps.auth.outputs.auth_kind }}
+          APP_INSTALLATION_GRANT_FAMILY: ${{ inputs.app_installation_grant_family }}
         run: |
           family=
           granted=
           minted_scope=
           grants_file='config/workflows_app_installation_permissions.json'
           if [ "$AUTH_KIND" = "app-installation" ]; then
-            family='GH_APP'
+            grant_family="${APP_INSTALLATION_GRANT_FAMILY:-GH_APP}"
+            case "${grant_family}" in
+              GH_APP|WORKFLOWS_APP) family="${grant_family}" ;;
+              *)
+                echo "::warning title=Unknown App grant family::Unrecognized APP_INSTALLATION_GRANT_FAMILY=${grant_family}; using GH_APP"
+                family='GH_APP'
+                ;;
+            esac
             minted_scope='write'
             if [ -f "$grants_file" ]; then
               granted=$(

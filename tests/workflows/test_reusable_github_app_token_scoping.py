@@ -423,15 +423,44 @@ def _dispatch_job(workflow_path: Path = BOT_COMMENT_HANDLER_PATH) -> dict:
     return workflow["jobs"]["dispatch"]
 
 
-def _installation_grants_run_script(workflow_path: Path = BOT_COMMENT_HANDLER_PATH) -> str:
-    grants_step = next(
+def _installation_grants_step(
+    workflow_path: Path = BOT_COMMENT_HANDLER_PATH,
+) -> dict:
+    return next(
         step
         for step in _dispatch_job(workflow_path)["steps"]
         if step.get("id") == "installation-grants"
     )
-    script = grants_step["run"]
+
+
+def _installation_grants_run_script(workflow_path: Path = BOT_COMMENT_HANDLER_PATH) -> str:
+    script = _installation_grants_step(workflow_path)["run"]
     assert isinstance(script, str)
     return script
+
+
+def _run_installation_grants_loader(
+    *,
+    cwd: Path,
+    output_file: Path,
+    auth_kind: str = "app-installation",
+    grant_family: str | None = None,
+) -> str:
+    env = {
+        **os.environ,
+        "AUTH_KIND": auth_kind,
+        "GITHUB_OUTPUT": str(output_file),
+    }
+    if grant_family is not None:
+        env["APP_INSTALLATION_GRANT_FAMILY"] = grant_family
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _installation_grants_run_script()],
+        cwd=cwd,
+        env=env,
+        check=True,
+        text=True,
+    )
+    return output_file.read_text(encoding="utf-8")
 
 
 def test_bot_comment_dispatch_installation_grants_use_workflows_runtime_source_20261223(
@@ -454,19 +483,7 @@ def test_bot_comment_dispatch_installation_grants_use_workflows_runtime_source_2
     assert not (consumer / "config" / "workflows_app_installation_permissions.json").exists()
 
     output_file = consumer / "github-output"
-    env = {
-        **os.environ,
-        "AUTH_KIND": "app-installation",
-        "GITHUB_OUTPUT": str(output_file),
-    }
-    subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", _installation_grants_run_script()],
-        cwd=consumer,
-        env=env,
-        check=True,
-        text=True,
-    )
-    outputs = output_file.read_text(encoding="utf-8")
+    outputs = _run_installation_grants_loader(cwd=consumer, output_file=output_file)
     assert "pull_requests_grant=unknown" in outputs
     assert "app_family=GH_APP" in outputs
     assert "minted_pull_requests_scope=write" in outputs
@@ -475,15 +492,81 @@ def test_bot_comment_dispatch_installation_grants_use_workflows_runtime_source_2
     grants_dst.mkdir()
     shutil.copy(INSTALLATION_GRANTS_PATH, grants_dst / INSTALLATION_GRANTS_PATH.name)
     output_file.write_text("", encoding="utf-8")
-    subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", _installation_grants_run_script()],
-        cwd=consumer,
-        env=env,
-        check=True,
-        text=True,
-    )
-    outputs = output_file.read_text(encoding="utf-8")
+    outputs = _run_installation_grants_loader(cwd=consumer, output_file=output_file)
     assert "pull_requests_grant=write" in outputs
+
+
+def test_bot_comment_dispatch_selects_app_installation_grant_family_20261223(
+    tmp_path: Path,
+) -> None:
+    """Issue #6094 remainder: dispatch consults the caller-selected grant family only for App auth."""
+    grants_step = _installation_grants_step()
+    assert grants_step["env"].get("APP_INSTALLATION_GRANT_FAMILY") == (
+        "${{ inputs.app_installation_grant_family }}"
+    )
+
+    canonical = yaml.safe_load(
+        (ROOT / ".github/workflows/agents-bot-comment-handler.yml").read_text(encoding="utf-8")
+    )
+    handle_job = canonical["jobs"]["handle"]
+    assert (
+        handle_job["with"].get("app_installation_grant_family") == "WORKFLOWS_APP"
+    ), "Workflows wrapper must select WORKFLOWS_APP grants for WORKFLOWS_APP secrets"
+
+    consumer_hub = ROOT / "templates/consumer-repo/.github/workflows/agents-80-pr-event-hub.yml"
+    hub = yaml.safe_load(consumer_hub.read_text(encoding="utf-8"))
+    hub_call = next(
+        job
+        for job in hub["jobs"].values()
+        if job.get("uses")
+        == "stranske/Workflows/.github/workflows/reusable-bot-comment-handler.yml@main"
+    )
+    assert "app_installation_grant_family" not in hub_call.get(
+        "with", {}
+    ), "consumer callers must keep the reusable GH_APP default"
+
+    fixture_grants = {
+        "WORKFLOWS_APP": {
+            "permissions": {"pull_requests": "write"},
+        },
+        "GH_APP": {
+            "permissions": {"pull_requests": "read"},
+        },
+    }
+    workspace = tmp_path / "loader-fixture"
+    grants_dir = workspace / "config"
+    grants_dir.mkdir(parents=True)
+    grants_path = grants_dir / INSTALLATION_GRANTS_PATH.name
+    grants_path.write_text(json.dumps(fixture_grants), encoding="utf-8")
+    output_file = workspace / "github-output"
+
+    outputs = _run_installation_grants_loader(
+        cwd=workspace,
+        output_file=output_file,
+        grant_family="WORKFLOWS_APP",
+    )
+    assert "app_family=WORKFLOWS_APP" in outputs
+    assert "pull_requests_grant=write" in outputs
+
+    output_file.write_text("", encoding="utf-8")
+    outputs = _run_installation_grants_loader(
+        cwd=workspace,
+        output_file=output_file,
+        grant_family="GH_APP",
+    )
+    assert "app_family=GH_APP" in outputs
+    assert "pull_requests_grant=read" in outputs
+
+    output_file.write_text("", encoding="utf-8")
+    outputs = _run_installation_grants_loader(
+        cwd=workspace,
+        output_file=output_file,
+        auth_kind="service-pat",
+    )
+    assert "app_family=" in outputs
+    assert "minted_pull_requests_scope=" in outputs
+    assert "app_family=GH_APP" not in outputs
+    assert "app_family=WORKFLOWS_APP" not in outputs
 
 
 def test_bot_comment_dispatch_can_write_pull_request_comments() -> None:
@@ -536,6 +619,7 @@ def test_bot_comment_dispatch_can_write_pull_request_comments() -> None:
     assert "config/workflows_app_installation_permissions.json" in dispatch_blob
     grants_run = _installation_grants_run_script()
     assert "AUTH_KIND" in grants_run
+    assert "APP_INSTALLATION_GRANT_FAMILY" in grants_run
     assert "app-installation" in grants_run
     assert "granted=unknown" in grants_run
     assert "minted_pull_requests_scope=${minted_scope}" in dispatch_blob
