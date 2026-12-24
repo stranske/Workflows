@@ -1005,6 +1005,41 @@ def test_fact_set_validates_other_window_value_rules(tmp_path: Path) -> None:
     all_three_report = _report_for(_write("window_all_three.json", all_three))
     assert all_three_report.conformant, [v.message for v in all_three_report.violations]
 
+    # All three window_value terms also accept annual frequency ("A").
+    all_three_annual = _valid_window_payload(
+        _make_window_fact(
+            variable_id="var:ann-ret-a",
+            ontology_key="perf.annual_return",
+            unit="ratio_per_year",
+            value=0.1785,
+            window_start="2023-12-31",
+            window_end="2025-12-31",
+            frequency="A",
+        ),
+        _make_window_fact(
+            variable_id="var:ann-vol-a",
+            ontology_key="perf.annual_volatility",
+            unit="ratio_per_year",
+            value=0.145,
+            window_start="2023-12-31",
+            window_end="2025-12-31",
+            frequency="A",
+        ),
+        _make_window_fact(
+            variable_id="var:max-dd-a",
+            ontology_key="perf.max_drawdown",
+            unit="ratio",
+            value=0.061,
+            window_start="2023-12-31",
+            window_end="2025-12-31",
+            frequency="A",
+        ),
+    )
+    all_three_annual_report = _report_for(_write("window_all_three_annual.json", all_three_annual))
+    assert all_three_annual_report.conformant, [
+        v.message for v in all_three_annual_report.violations
+    ]
+
     cases = [
         ("with_as_of", lambda p: p["facts"][0].__setitem__("as_of", "2026-04-30"), "as_of"),
         (

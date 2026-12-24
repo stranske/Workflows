@@ -106,7 +106,7 @@ over a window of periodic input facts rather than extracted from a single page:
 - `window_start` and `window_end` are required calendar-checked `YYYY-MM-DD`
   dates with `window_start <= window_end`.
 - `frequency` is required and must be one of the cadences listed on the
-  dictionary term (`M` or `Q`).
+  dictionary term (`M`, `Q`, or `A`).
 - `as_of` and `period_end` are refused on `window_value` facts and must be
   omitted.
 - `document_id` stays `document:<64 hex>`, carrying the SHA-256 of the input
