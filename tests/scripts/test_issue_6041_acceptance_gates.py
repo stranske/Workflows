@@ -7,7 +7,12 @@ criteria name runnable pytest commands (see Issue #4260).
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
+
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 ISSUE_6041_ACCEPTANCE_CRITERIA = """
 ## Acceptance Criteria
@@ -44,3 +49,15 @@ def test_issue_6041_acceptance_exposes_pytest_gates() -> None:
 def test_issue_6041_legacy_acceptance_yields_no_deterministic_gates() -> None:
     """Regression: node-id-only backticks are not deterministic gates."""
     assert extract_commands(ISSUE_6041_LEGACY_ACCEPTANCE_CRITERIA) == []
+
+
+def test_issue_6041_documented_gate_commands_pass() -> None:
+    """Keepalive runs the same pytest commands named in ISSUE_6041_ACCEPTANCE_CRITERIA."""
+    for gate in (REGRESSION_GATE, DELIBERATE_BREAK_GATE):
+        completed = subprocess.run(
+            gate,
+            cwd=REPO_ROOT,
+            shell=True,
+            check=False,
+        )
+        assert completed.returncode == 0, gate
