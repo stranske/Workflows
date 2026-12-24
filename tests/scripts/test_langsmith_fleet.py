@@ -110,7 +110,7 @@ def test_dashboard_markdown_counts_distinct_unmatched_artifact_observations() ->
     registry = langsmith_fleet.load_registry(REGISTRY)
     records, _ = langsmith_fleet.load_ndjson(FIXTURES / "valid.ndjson")
     trip = next(row for row in records if row["repo"] == "stranske/trip-planner")
-    unknown = {**trip, "surface": "planner-conversation"}
+    unknown = {**trip, "surface": "planner-unregistered-surface"}
     same_session = {**unknown, "recorded_at": "2026-05-24T02:02:00Z"}
     unrelated = {**unknown, "repo": "not/registered"}
     direct = next(row for row in registry["repos"] if row["evidence_mode"] == "langsmith-direct")
@@ -123,7 +123,7 @@ def test_dashboard_markdown_counts_distinct_unmatched_artifact_observations() ->
     baseline = langsmith_fleet.summarize_fleet_records(records, registry=registry)
     decorated = [*records, unknown, dict(reversed(unknown.items())), same_session, unrelated]
     diagnostic = langsmith_fleet.format_unmatched_surfaces(decorated, registry)
-    assert diagnostic.count("| stranske/trip-planner | 2 | planner-conversation (2) |") == 1
+    assert diagnostic.count("| stranske/trip-planner | 2 | planner-unregistered-surface (2) |") == 1
     assert langsmith_fleet.summarize_fleet_records(decorated, registry=registry) == baseline
 
 
@@ -139,6 +139,37 @@ def test_dashboard_markdown_bounds_and_escapes_unmatched_surface_labels() -> Non
     assert "<img>" not in diagnostic and "@owner" not in diagnostic
     assert "z" * 60 not in diagnostic and "… (1)" in diagnostic
     assert "+3 more" in diagnostic and "other-2" not in diagnostic
+
+
+def test_unmatched_surface_is_not_reported_missing() -> None:
+    registry = langsmith_fleet.load_registry(REGISTRY)
+    records, _ = langsmith_fleet.load_ndjson(FIXTURES / "valid.ndjson")
+    manager = next(
+        record
+        for record in records
+        if record["repo"] == "stranske/Manager-Database" and record["surface"] == "ai-api"
+    )
+    chat_api = {**manager, "surface": "chat-api", "run_id": "manager-chat-api-1"}
+    records_with_alias = [
+        record
+        for record in records
+        if not (record["repo"] == "stranske/Manager-Database" and record["surface"] == "ai-api")
+    ] + [chat_api]
+
+    summary = langsmith_fleet.summarize_fleet_records(
+        records_with_alias,
+        registry=registry,
+        now=datetime(2026, 5, 24, 3, 0, tzinfo=UTC),
+    )
+    row = next(
+        item
+        for item in summary["rows"]
+        if item["repo"] == "stranske/Manager-Database" and item["surface"] == "ai-api"
+    )
+
+    assert row["status"] == "surface name mismatch"
+    assert row["record_count"] == 1
+    assert summary["status_counts"].get("missing", 0) == 0
 
 
 def test_summary_distinguishes_valid_missing_and_invalid() -> None:
