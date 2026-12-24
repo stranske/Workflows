@@ -3465,3 +3465,121 @@ def test_find_oldest_undelivered_source_change_fails_closed_on_shallow_repo(
     assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
         [shallow_dir / "old.txt"]
     ) == (None, None)
+
+
+def test_find_oldest_undelivered_source_change_detects_manifest_removal_move(
+    tmp_path: Path,
+) -> None:
+    """Moving an entry from scripts into removals must age from the retirement commit."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    added_at = now - timedelta(days=90)
+    last_delivery = now - timedelta(hours=73)
+    retired_at = now - timedelta(minutes=20)
+
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "scripts:\n"
+        "  - target: .github/scripts/old_helper.js\n"
+        "  - target: .github/scripts/keep.js\n"
+        "workflows:\n"
+        "  - target: .github/workflows/ci.yml\n"
+        "removals:\n"
+        "  - target: .github/scripts/ancient.js\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "add helper to manifest", added_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    manifest.write_text(
+        "scripts:\n"
+        "  - target: .github/scripts/keep.js\n"
+        "workflows:\n"
+        "  - target: .github/workflows/ci.yml\n"
+        "removals:\n"
+        "  - target: .github/scripts/ancient.js\n"
+        "  - target: .github/scripts/old_helper.js\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir, "retire old_helper to removals", retired_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [],
+        last_delivered_at=last_delivery,
+        manifest_path=manifest,
+        removal_targets=[".github/scripts/old_helper.js"],
+    )
+    assert change_at == retired_at
+    assert change_file == ".github/sync-manifest.yml (.github/scripts/old_helper.js)"
+
+    # An older untouched removal still ages from its original commit before last_delivery.
+    old_at, old_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [],
+        last_delivered_at=last_delivery,
+        manifest_path=manifest,
+        removal_targets=[".github/scripts/ancient.js"],
+    )
+    assert old_at == added_at
+    assert old_file == ".github/sync-manifest.yml (.github/scripts/ancient.js)"
+
+
+def test_find_oldest_undelivered_source_change_uses_merge_time_on_first_parent(
+    tmp_path: Path,
+) -> None:
+    """A PR committed days earlier but merged 20m ago via merge commit ages from the merge."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "init", "-b", "main"], check=True, capture_output=True
+    )
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    base_at = now - timedelta(days=30)
+    branch_commit_at = now - timedelta(hours=50)
+    last_delivery = now - timedelta(hours=73)
+    merge_at = now - timedelta(minutes=20)
+
+    target_file = repo_dir / "tools" / "requirements-llm.txt"
+    target_file.parent.mkdir(parents=True)
+    target_file.write_text("openai==1.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "base version", base_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "checkout", "-b", "bump-llm"],
+        check=True,
+        capture_output=True,
+    )
+    target_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "bump on feature branch", branch_commit_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "checkout", "main"], check=True, capture_output=True
+    )
+    merge_iso = merge_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    merge_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test Bot",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test Bot",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "GIT_AUTHOR_DATE": merge_iso,
+        "GIT_COMMITTER_DATE": merge_iso,
+    }
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "merge", "--no-ff", "bump-llm", "-m", "merge bump-llm"],
+        check=True,
+        capture_output=True,
+        env=merge_env,
+    )
+
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [target_file],
+        last_delivered_at=last_delivery,
+    )
+    assert change_at == merge_at
+    assert change_file == "tools/requirements-llm.txt"

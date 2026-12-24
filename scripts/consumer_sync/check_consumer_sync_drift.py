@@ -919,6 +919,14 @@ def _parse_git_commit_timestamps(output: str) -> list[datetime]:
     return timestamps
 
 
+def _normalize_utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _escape_git_ere(value: str) -> str:
+    return re.sub(r"([\\.^$*+?()|{}\[\]])", r"\\\1", value)
+
+
 def _git_oldest_undelivered_file_time(
     file_path: Path,
     repo_root: Path,
@@ -926,10 +934,11 @@ def _git_oldest_undelivered_file_time(
 ) -> datetime | None:
     """Return the commit time of the oldest undelivered change to ``file_path``.
 
-    When ``last_delivered_at`` is known, returns the oldest commit strictly after that
-    delivery so repeated edits cannot reset an expired lease. If no commit landed after
-    ``last_delivered_at`` (for example consumer-side drift or an older missed sync),
-    falls back to the file's latest commit.
+    Follows ``--first-parent`` so merge commits age from when the change landed on the
+    target branch rather than an older topic-branch commit. When ``last_delivered_at`` is
+    known, returns the oldest commit strictly after that delivery so repeated edits cannot
+    reset an expired lease. If no commit landed after ``last_delivered_at`` (for example
+    consumer-side drift or an older missed sync), falls back to the file's latest commit.
     """
     try:
         rel = file_path.resolve().relative_to(repo_root).as_posix()
@@ -937,9 +946,8 @@ def _git_oldest_undelivered_file_time(
         return None
 
     if last_delivered_at is not None:
-        cutoff = (last_delivered_at.astimezone(UTC) - timedelta(seconds=1)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+        last_utc = _normalize_utc(last_delivered_at)
+        cutoff = (last_utc - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
             after_output = subprocess.check_output(
                 [
@@ -947,6 +955,7 @@ def _git_oldest_undelivered_file_time(
                     "-C",
                     str(repo_root),
                     "log",
+                    "--first-parent",
                     "--format=%cI",
                     f"--after={cutoff}",
                     "--",
@@ -957,15 +966,23 @@ def _git_oldest_undelivered_file_time(
             )
         except (OSError, subprocess.CalledProcessError):
             return None
-        after_commits = [
-            ts for ts in _parse_git_commit_timestamps(after_output) if ts > last_delivered_at
-        ]
+        after_commits = [ts for ts in _parse_git_commit_timestamps(after_output) if ts > last_utc]
         if after_commits:
             return min(after_commits)
 
     try:
         latest_output = subprocess.check_output(
-            ["git", "-C", str(repo_root), "log", "-1", "--format=%cI", "--", rel],
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "log",
+                "-1",
+                "--first-parent",
+                "--format=%cI",
+                "--",
+                rel,
+            ],
             text=True,
             stderr=subprocess.DEVNULL,
         )
@@ -981,27 +998,71 @@ def _git_oldest_undelivered_removal_time(
     repo_root: Path,
     last_delivered_at: datetime | None,
 ) -> datetime | None:
-    """Return the commit time for an undelivered manifest removal entry."""
+    """Return the commit time for an undelivered manifest removal entry.
+
+    Uses ``-G`` rather than ``-S`` so moving an existing target from a copy-synced
+    section into ``removals`` (where the string occurrence count stays unchanged) still
+    resolves to the retirement commit instead of the older commit that added the file.
+    """
     try:
         rel = manifest_path.resolve().relative_to(repo_root).as_posix()
     except ValueError:
         return None
 
+    pattern = f"(^|[^A-Za-z0-9_./-]){_escape_git_ere(removal_target)}([^A-Za-z0-9_./-]|$)"
+
+    if last_delivered_at is not None:
+        last_utc = _normalize_utc(last_delivered_at)
+        cutoff = (last_utc - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            after_output = subprocess.check_output(
+                [
+                    "git",
+                    "-C",
+                    str(repo_root),
+                    "log",
+                    "--first-parent",
+                    "-m",
+                    "--format=%cI",
+                    f"--after={cutoff}",
+                    "-G",
+                    pattern,
+                    "--",
+                    rel,
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            return None
+        after_commits = [ts for ts in _parse_git_commit_timestamps(after_output) if ts > last_utc]
+        if after_commits:
+            return min(after_commits)
+
     try:
-        pickaxe_output = subprocess.check_output(
-            ["git", "-C", str(repo_root), "log", "--format=%cI", "-S", removal_target, "--", rel],
+        latest_output = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "log",
+                "-1",
+                "--first-parent",
+                "-m",
+                "--format=%cI",
+                "-G",
+                pattern,
+                "--",
+                rel,
+            ],
             text=True,
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.CalledProcessError):
         return None
-    pickaxe_commits = _parse_git_commit_timestamps(pickaxe_output)
-    if pickaxe_commits:
-        if last_delivered_at is not None:
-            after = [ts for ts in pickaxe_commits if ts > last_delivered_at]
-            if after:
-                return min(after)
-        return pickaxe_commits[0]
+    latest_commits = _parse_git_commit_timestamps(latest_output)
+    if latest_commits:
+        return latest_commits[0]
     return _git_oldest_undelivered_file_time(manifest_path, repo_root, last_delivered_at)
 
 
@@ -1167,9 +1228,7 @@ def uncovered_state(
             change_file = raw_change_file
 
     if isinstance(change_at, datetime):
-        change_utc = (
-            change_at.astimezone(UTC) if change_at.tzinfo else change_at.replace(tzinfo=UTC)
-        )
+        change_utc = _normalize_utc(change_at)
         change_iso = change_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         file_info = f" ({change_file})" if change_file else ""
         if now - change_utc <= SYNC_COVERAGE_MAX_AGE:
