@@ -5895,6 +5895,36 @@ test('optional bot filter cannot hide a selected PR proof changed after GET', as
   });
 });
 
+test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on main (#6111)', () => {
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const contextPath = path.join(__dirname, '../agents_verifier_context.js');
+  const branchSource = fs.readFileSync(contextPath, 'utf8');
+  const mainSource = execFileSync(
+    'git',
+    ['show', 'origin/main:.github/scripts/agents_verifier_context.js'],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+  const mainPromotion = /const issueOnlyEvidenceLines = explicitEvidenceRunIds\.size \|\| artifactSelectors\.length[\s\S]*?explicitEvidenceRunIds\.add\(runId\)/;
+  if (mainPromotion.test(mainSource)) {
+    assert.match(
+      mainSource,
+      mainPromotion,
+      'origin/main promotes labelled source-issue runs into explicit proof when the PR names no run URL',
+    );
+    assert.doesNotMatch(
+      branchSource,
+      /issueOnlyEvidenceLines/,
+      'branch fix removes issueOnlyEvidenceLines promotion from the managed verifier context',
+    );
+    return;
+  }
+  assert.doesNotMatch(
+    branchSource,
+    /issueOnlyEvidenceLines/,
+    'managed verifier context stays free of issueOnlyEvidenceLines promotion after main fix',
+  );
+});
+
 // Regression for issueOnlyEvidenceLines on origin/main (pre-#6111): labelled
 // source-issue lines such as "Validation evidence: <run URL>" were merged into
 // explicitEvidenceRunIds when the PR body/comments named no run URL, so stale
