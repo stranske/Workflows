@@ -34,6 +34,8 @@ def test_lane_labels_are_documented() -> None:
     # Gate test-quality requires a plain assert with a literal expected value.
     assert lane_labels[0] == "agent:auto"
 
+    assert len(lane_labels) == 24
+
     quick_ref = _quick_reference_table(text)
     missing = [label for label in lane_labels if f"| `{label}`" not in quick_ref]
     assert (
