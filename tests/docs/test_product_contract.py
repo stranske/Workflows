@@ -146,7 +146,10 @@ def find_contract_violations(rows: list[ContractRow], repo_root: Path = ROOT) ->
             violations.append(f"{row.function!r}: missing user")
         if row.observable_result.strip().lower() in PLACEHOLDER_VALUES:
             violations.append(f"{row.function!r}: missing observable result")
-        if row.command_or_run.strip().lower() in PLACEHOLDER_VALUES:
+        command_or_run = row.command_or_run.strip()
+        if match := _BACKTICK_RE.fullmatch(command_or_run):
+            command_or_run = match[1].strip()
+        if command_or_run.lower() in PLACEHOLDER_VALUES:
             violations.append(f"{row.function!r}: missing command or run")
 
         owning_files = row.owning_files
@@ -221,13 +224,14 @@ def test_readme_and_docs_index_link_product_contract() -> None:
     assert "PRODUCT_CONTRACT.md" in docs_index
 
 
-def test_validator_rejects_missing_file_and_missing_command() -> None:
+@pytest.mark.parametrize("command_or_run", ["", "TBD", "` TBD `", "`n/a`"])
+def test_validator_rejects_missing_file_and_missing_command(command_or_run: str) -> None:
     rows = [
         ContractRow(
             function="Broken function",
             user="Maintainer",
             observable_result="Expected output",
-            command_or_run="",
+            command_or_run=command_or_run,
             owning_files_raw="`scripts/does_not_exist_for_test.py`",
         )
     ]
