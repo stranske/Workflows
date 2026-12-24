@@ -2330,6 +2330,49 @@ function hasRateLimitSignal(text) {
   return RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(candidate));
 }
 
+function normaliseKeepaliveTopology(retryWorkflowId) {
+  const id = normalise(retryWorkflowId);
+  return id === 'agents-keepalive-loop.yml' ? 'root' : 'consumer';
+}
+
+/**
+ * Build operator-facing recovery copy for a keepalive topology.
+ * @param {'root'|'consumer'} topology
+ */
+function buildKeepaliveRecoveryText(topology) {
+  const resolved = topology === 'root' ? 'root' : 'consumer';
+  const dispatchWorkflow = resolved === 'root'
+    ? 'agents-keepalive-loop.yml'
+    : 'agents-81-gate-followups.yml';
+  const immediateRetryBullet =
+    `- Add the \`agent:retry\` label to this PR (or dispatch \`${dispatchWorkflow}\` with \`force_retry=true\`)`;
+  const immediateRetryShort = '- Add the `agent:retry` label to this PR';
+  const pauseClearEvents =
+    `\`agent:retry\` (or \`workflow_dispatch\` of \`${dispatchWorkflow}\` with \`force_retry=true\`), ` +
+    'the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
+  const rateLimitRestartStep2 =
+    '2. **Add** the `agent:retry` label to this PR\n' +
+    '   - This will trigger the keepalive loop to retry\n' +
+    '   - The `agent:rate-limited` label will be automatically removed';
+  return {
+    immediateRetryBullet,
+    immediateRetryShort,
+    skippedRetryLines: [
+      '**To retry:**',
+      `${immediateRetryShort}, OR`,
+      '- Wait for conditions to resolve (e.g., Gate success, labels present)',
+    ],
+    cancelledRetryLines: [
+      '**To retry:**',
+      immediateRetryShort,
+    ],
+    pauseClearEvents,
+    rateLimitRestartStep2,
+    deferImmediateRetry: '**To retry immediately:** Add the `agent:retry` label to this PR',
+    dispatchWorkflow,
+  };
+}
+
 // Comment marker for rate limit notifications to prevent spam
 const RATE_LIMIT_COMMENT_MARKER = '<!-- rate-limit-notification -->';
 // Minimum time between rate limit notifications (1 hour in ms)
@@ -2403,6 +2446,7 @@ async function postRateLimitNotification({
   remaining,
   action,
   reason,
+  retryWorkflowId,
 }) {
   // Wrap github client with rate-limit-aware retry
   let github;
@@ -2412,6 +2456,14 @@ async function postRateLimitNotification({
     core?.warning?.(`Failed to wrap GitHub client: ${error.message} - using raw client`);
     github = rawGithub;
   }
+
+  const topology = normaliseKeepaliveTopology(
+    retryWorkflowId
+    || (process.env.GITHUB_WORKFLOW === 'Agents Gate Followups'
+      ? 'agents-81-gate-followups.yml'
+      : 'agents-keepalive-loop.yml'),
+  );
+  const recoveryText = buildKeepaliveRecoveryText(topology);
 
   const result = { posted: false, labeled: false, skipped: false, error: null };
 
@@ -2456,9 +2508,7 @@ The keepalive loop has been **paused** because GitHub API rate limits have been 
 
 ### To restart the agent
 1. **Wait** for the rate limit to reset (see time above)
-2. **Add** the \`agent:retry\` label to this PR
-   - This will trigger the keepalive loop to retry
-   - The \`agent:rate-limited\` label will be automatically removed
+${recoveryText.rateLimitRestartStep2}
 
 _If this happens frequently, consider adjusting workflow concurrency or rate limit capacity._
 `;
@@ -3648,10 +3698,8 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         action = 'wait';
         reason = 'failure-threshold';
         if (core) {
-          const isConsumerWorkflow = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups';
-          const releaseHint = isConsumerWorkflow
-            ? 'workflow_dispatch of agents-81-gate-followups.yml with force_retry=true, the issued recovery lease, a new head commit, or an execution agent change'
-            : 'agent:retry (or workflow_dispatch with force_retry=true), the issued recovery lease, a new head commit, or an execution agent change';
+          const topology = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups' ? 'consumer' : 'root';
+          const releaseHint = buildKeepaliveRecoveryText(topology).pauseClearEvents;
           core.info(
             `Agent-run failure threshold reached (${failurePause.count}/${failurePause.threshold}); ` +
             `paused until ${releaseHint}.`,
@@ -4018,13 +4066,9 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const retryWorkflowId = normalise(
       inputs.retry_workflow_id ?? inputs.retryWorkflowId,
     ) || 'agents-81-gate-followups.yml';
-    const supportsRetryLabel = retryWorkflowId === 'agents-keepalive-loop.yml';
-    const pauseClearEventsText = supportsRetryLabel
-      ? '`agent:retry` (or `workflow_dispatch` with `force_retry=true`), the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change'
-      : '`workflow_dispatch` of `agents-81-gate-followups.yml` with `force_retry=true` (`agent:retry` alone does not wake consumer keepalive), the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
-    const manualRetryInstruction = supportsRetryLabel
-      ? '- Add the `agent:retry` label to this PR (or dispatch `agents-keepalive-loop.yml` with `force_retry=true`)'
-      : '- Run `agents-81-gate-followups.yml` via `workflow_dispatch` with `force_retry=true` (`agent:retry` alone does not trigger consumer keepalive)';
+    const recoveryText = buildKeepaliveRecoveryText(normaliseKeepaliveTopology(retryWorkflowId));
+    const pauseClearEventsText = recoveryText.pauseClearEvents;
+    const manualRetryInstruction = recoveryText.immediateRetryBullet;
     // Revalidate a stop immediately before publishing completion/merge routing.
     // The evaluated head or live source issue can change before this job runs.
     if (toBool(inputs.deterministic_gates_enabled, false) && action === 'stop' && reason === 'tasks-complete') {
@@ -4670,12 +4714,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
         
         // Add restart instructions for skipped runs
-        summaryLines.push(
-          '',
-          '**To retry:**',
-          '- Add the `agent:retry` label, OR',
-          '- Wait for conditions to resolve (e.g., Gate success, labels present)',
-        );
+        summaryLines.push('', ...recoveryText.skippedRetryLines);
       } else if (runResult === 'cancelled') {
         summaryLines.push(
           `| Result | Value |`,
@@ -4685,11 +4724,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
         
         // Add restart instructions for cancelled runs
-        summaryLines.push(
-          '',
-          '**To retry:**',
-          '- Add the `agent:retry` label to this PR',
-        );
+        summaryLines.push('', ...recoveryText.cancelledRetryLines);
       } else {
         summaryLines.push(
           `| Result | Value |`,
@@ -4861,7 +4896,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         summaryLines.push(
           'Keepalive deferred due to a transient Gate cancellation (likely rate limits). It will retry later.',
           '',
-          '**To retry immediately:** Add the `agent:retry` label to this PR',
+          recoveryText.deferImmediateRetry,
         );
       }
     }
@@ -6668,6 +6703,8 @@ module.exports = {
   checkRateLimitStatus,
   postRateLimitNotification,
   hasRecentRateLimitNotification,
+  buildKeepaliveRecoveryText,
+  normaliseKeepaliveTopology,
   RATE_LIMIT_COMMENT_MARKER,
   appendWorkLogEntry,
   formatWorkLogEntry,

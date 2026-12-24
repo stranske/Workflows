@@ -300,23 +300,20 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 
 **Applies to:** Pull Requests
 
-**Trigger:** Topology-dependent:
-
-- Consolidated consumer (`agents-81-gate-followups.yml`): the label is a recovery marker and does not trigger a retry by itself
-- Root/non-consolidated (`agents-keepalive-loop.yml`): a `pull_request:labeled` event triggers a forced retry
+**Trigger:** When applied to a PR with `agents:keepalive`, a `pull_request` / `pull_request_target` `labeled` event for `agent:retry` starts a forced keepalive evaluation.
 
 **Effect:**
-1. Records that a retry was requested in both topologies
-2. Consolidated consumer: does not set `force_retry` or remove recovery labels merely by being applied
-3. Root/non-consolidated: sets `force_retry=true` and attempts to remove both `agent:retry` and `agent:rate-limited`
+1. Sets `force_retry=true` for the evaluation path so iteration/failure guards and deferred Gate handling can be bypassed within normal policy limits
+2. Attempts to remove both `agent:retry` and `agent:rate-limited` after consumption
+3. Does not bypass `needs-human`, `agents:paused`, or other human/operator stop labels
 
 **Prerequisites:**
 - PR has a concrete registry-backed `agent:<name>` label (`agent:codex`, `agent:claude`, `agent:cursor`, `agent:muse`, or `agent:gemini`) so a runner can be re-dispatched
 - PR has `agents:keepalive`
 
-**Recovery:** In a consolidated consumer, force a bounded retry by manually dispatching `agents-81-gate-followups.yml` with `pr_number=<PR>` and `force_retry=true`; after the run is confirmed, remove stale recovery labels manually if they remain. In the root/non-consolidated topology, applying `agent:retry` invokes the label handler automatically.
+**Recovery:** Add `agent:retry` to the PR, or manually dispatch the keepalive workflow with `force_retry=true` (`agents-81-gate-followups.yml` in consolidated consumers; `agents-keepalive-loop.yml` in the Workflows root).
 
-**Workflow:** `agents-81-gate-followups.yml` accepts the explicit `force_retry` dispatch input for consolidated consumers. `.github/workflows/agents-keepalive-loop.yml` implements label-driven retry and cleanup for the root/non-consolidated topology.
+**Workflow:** Consumer `agents-81-gate-followups.yml` and root `.github/workflows/agents-keepalive-loop.yml` both implement label-driven retry and cleanup. Either workflow also accepts an explicit `force_retry` `workflow_dispatch` input.
 
 ---
 

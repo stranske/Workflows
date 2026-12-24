@@ -4382,7 +4382,15 @@ test('legacy count-only failure records stay paused until baseline head changes 
   assert.equal(nextCommitEval.reason, 'ready');
 });
 
-test('failure pause summary text and workflow surfaces distinguish root agent:retry from consumer workflow_dispatch', async () => {
+test('recovery text names a step that works in this topology', async () => {
+  const { buildKeepaliveRecoveryText } = require('../keepalive_loop.js');
+  const rootCopy = buildKeepaliveRecoveryText('root');
+  const consumerCopy = buildKeepaliveRecoveryText('consumer');
+  assert.match(rootCopy.immediateRetryBullet, /`agent:retry`/);
+  assert.match(rootCopy.immediateRetryBullet, /agents-keepalive-loop\.yml/);
+  assert.match(consumerCopy.immediateRetryBullet, /`agent:retry`/);
+  assert.match(consumerCopy.immediateRetryBullet, /agents-81-gate-followups\.yml/);
+  assert.doesNotMatch(consumerCopy.pauseClearEvents, /does not wake consumer keepalive/);
   const headSha = 'sha-lane-text';
   const renderSummaryForLane = async ({ retryWorkflowId, action, reason, runResult }) => {
     const github = buildGithubStub({
@@ -4445,13 +4453,14 @@ test('failure pause summary text and workflow surfaces distinguish root agent:re
       retryWorkflowId: 'agents-81-gate-followups.yml',
       ...variant,
     });
-    assert.match(consumerBody, /Pause clears on.*`workflow_dispatch` of `agents-81-gate-followups\.yml` with `force_retry=true`/);
-    assert.match(consumerBody, /`agent:retry` alone does not wake consumer keepalive/);
-    assert.doesNotMatch(consumerBody, /- Add the `agent:retry` label to this PR/);
+    assert.match(consumerBody, /Pause clears on.*`agent:retry`/);
+    assert.match(consumerBody, /agents-81-gate-followups\.yml/);
+    if (variant.runResult === 'failure') {
+      assert.match(consumerBody, /- Add the `agent:retry` label to this PR/);
+    }
     assert.match(consumerBody, /Paused at failure threshold \(3\/3\)/);
   }
 
-  // Verify the real root vs consumer workflow files match the documented semantics
   const repoRoot = path.resolve(__dirname, '..', '..', '..');
   const rootWorkflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/agents-keepalive-loop.yml'), 'utf8');
   const consumerWorkflow = fs.readFileSync(
@@ -4459,8 +4468,8 @@ test('failure pause summary text and workflow surfaces distinguish root agent:re
     'utf8',
   );
   assert.match(rootWorkflow, /label\.name == 'agent:retry'/);
-  assert.doesNotMatch(consumerWorkflow, /agent:retry/);
-  assert.match(consumerWorkflow, /INPUT_FORCE_RETRY:\s*\$\{\{\s*github\.event\.inputs\.force_retry\s*\|\|\s*'false'\s*\}\}/);
+  assert.match(consumerWorkflow, /label\.name == 'agent:retry'/);
+  assert.match(consumerWorkflow, /steps\.retry_label\.outputs\.force_retry/);
 });
 
 test('updateKeepaliveLoopSummary applies automerge label on tasks-complete (#2270)', async () => {
