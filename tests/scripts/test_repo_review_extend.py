@@ -513,3 +513,26 @@ def test_deliberate_break_forcing_fix_scope_fails_round_two_extend(
 
     assert synthesize_scope() == "extend"
     test_extend_scope_survives_round_two(tmp_path)
+
+
+def test_shipped_improvements_catalog_is_valid() -> None:
+    from scripts.repo_review_publication.improvements_catalog import (
+        MAX_SUMMARY_WORDS,
+        validate_improvements_catalog,
+        word_count,
+    )
+
+    report_dir = Path(__file__).resolve().parents[2] / "docs" / "reports" / "repo-review"
+    catalog = json.loads((report_dir / "improvements.json").read_text(encoding="utf-8"))
+    markdown = (report_dir / "improvements.md").read_text(encoding="utf-8")
+
+    assert validate_improvements_catalog(catalog) == []
+    assert "# Monthly capability proposals" in markdown
+    seen_repos: set[str] = set()
+    for entry in catalog["entries"]:
+        assert entry["repo"] not in seen_repos
+        seen_repos.add(entry["repo"])
+        assert entry["scope"] == "extend"
+        assert word_count(entry["summary"]) <= MAX_SUMMARY_WORDS
+        assert entry["expires_after"] in markdown
+        assert entry["id"] in markdown
