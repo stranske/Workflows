@@ -142,7 +142,7 @@ test('each token is tried once before failing', async () => {
       excludeSnapshots.push([...(options.excludeSources || [])]);
       const excluded = new Set(options.excludeSources || []);
       const nextSource = sourcesInOrder.find((source) => !excluded.has(source));
-      if (!nextSource) {
+      if (!nextSource || excludeSnapshots.length > sourcesInOrder.length) {
         return null;
       }
       return { token: tokenBySource[nextSource], source: nextSource };
