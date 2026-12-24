@@ -350,3 +350,34 @@ def test_unparseable_reply_without_concerns_stays_unverifiable():
         )
         == "UNVERIFIABLE_INPUT"
     )
+
+
+def test_chunked_review_keeps_concerns_when_sibling_chunk_is_unparseable(setup, monkeypatch):
+    class MixedChunkClient:
+        def __init__(self):
+            with_capacity(self)
+            self.prompts = []
+            self.calls = 0
+
+        def invoke(self, prompt, **kwargs):
+            self.prompts.append(prompt)
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    content=json.dumps(
+                        {
+                            "verdict": "CONCERNS",
+                            "summary": "Issue in first chunk.",
+                            "concerns": ["x"],
+                        }
+                    )
+                )
+            return SimpleNamespace(content="{not valid json")
+
+    monkeypatch.setattr(verifier, "MAX_REVIEW_CHUNKS", 2)
+    diff = patch("a.py", 65000) + patch("b.py", 65000)
+    result = evaluate(monkeypatch, MixedChunkClient(), diff)
+    assert result.verdict == "CONCERNS"
+    assert result.concerns == ["x"]
+    assert result.error is not None
+    assert "Failed to parse JSON response" in result.error
