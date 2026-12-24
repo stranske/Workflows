@@ -377,20 +377,20 @@ _EXPLICIT_CREATE_PREFIX = re.compile(
 )
 
 
-def _cited_paths(body: str) -> list[str]:
+def _cited_paths(body: str, repo_root: Path | None = None) -> list[str]:
     """Safe repo-relative citations, including unquoted task paths."""
     seen: dict[str, None] = {}
     for raw in _PATH_SPAN.findall(body or ""):
-        if candidate := _normalise_cited_path(raw):
+        if candidate := _normalise_cited_path(raw, repo_root):
             seen.setdefault(candidate, None)
     for item in _task_items(body):
         for raw in _UNQUOTED_PATH.findall(item):
-            if candidate := _normalise_cited_path(raw):
+            if candidate := _normalise_cited_path(raw, repo_root):
                 seen.setdefault(candidate, None)
     return list(seen)
 
 
-def _created_paths(body: str) -> set[str]:
+def _created_paths(body: str, repo_root: Path | None = None) -> set[str]:
     """Paths explicitly created by a task are not pre-existing evidence."""
     created: set[str] = set()
     for item in _task_items(body):
@@ -398,7 +398,7 @@ def _created_paths(body: str) -> set[str]:
         previous_end = 0
         seen_in_item: set[str] = set()
         for start, end, raw in _candidate_matches(item):
-            candidate = _normalise_cited_path(raw)
+            candidate = _normalise_cited_path(raw, repo_root)
             if candidate is None or candidate in seen_in_item:
                 continue
             seen_in_item.add(candidate)
@@ -445,7 +445,7 @@ def _resolve_citations(body: str, repo_root: Path) -> tuple[list[str], list[str]
     roots = _search_roots(repo_root)
     resolved: list[str] = []
     unresolved: list[str] = []
-    for candidate in _cited_paths(body):
+    for candidate in _cited_paths(body, repo_root):
         found = any((root / candidate).exists() for root in roots)
         (resolved if found else unresolved).append(candidate)
     return resolved, unresolved
@@ -670,7 +670,9 @@ def validate(body: str, repo_root: Path | None = None) -> Report:
             )
     if repo_root is not None:
         resolved, unresolved = _resolve_citations(body, repo_root)
-        unresolved_evidence = [path for path in unresolved if path not in _created_paths(body)]
+        unresolved_evidence = [
+            path for path in unresolved if path not in _created_paths(body, repo_root)
+        ]
         cited = len(resolved) + len(unresolved_evidence)
         if cited >= _MIN_CITATIONS_TO_JUDGE and not resolved:
             report.problems.append(
