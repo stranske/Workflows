@@ -6649,7 +6649,7 @@ def comparison_verdict(results: list[EvaluationResult]) -> str:
     }
     if any(result.verdict == "FAIL" and id(result) not in retrieval_failures for result in results):
         return "FAIL"
-    if any(result.verdict == "CONCERNS" and not result.error for result in results):
+    if any(result.verdict == "CONCERNS" and result.concerns for result in results):
         return "CONCERNS"
     if (
         retrieval_failures
@@ -9421,7 +9421,9 @@ def format_comparison_report(results: list[EvaluationResult]) -> str:
             lines.append("- **Concerns:**")
             for concern in result.concerns:
                 lines.append(f"  - {concern}")
-        if result.error:
+            if result.error:
+                lines.append(f"  - **Parse error:** {result.error}")
+        elif result.error:
             lines.append(f"- **Error:** {result.error}")
         lines.append("")
     lines.append("</details>")

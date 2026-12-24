@@ -302,3 +302,51 @@ def test_real_concern_dominates_retrieval_only_provider_fail():
     )
     concern = verifier.EvaluationResult(verdict="CONCERNS", concerns=["Missing implementation"])
     assert verifier.comparison_verdict([retrieval, concern]) == "CONCERNS"
+
+
+def test_recorded_concern_survives_an_unparseable_sibling_reply():
+    parse_error = "Failed to parse JSON response: ValidationError"
+    assert (
+        verifier.comparison_verdict(
+            [
+                verifier.EvaluationResult(
+                    verdict="CONCERNS",
+                    concerns=["x"],
+                    used_llm=True,
+                    error=parse_error,
+                ),
+                verifier.EvaluationResult(verdict="PASS", used_llm=True),
+            ]
+        )
+        == "CONCERNS"
+    )
+    report = verifier.format_comparison_report(
+        [
+            verifier.EvaluationResult(
+                verdict="CONCERNS",
+                concerns=["x"],
+                used_llm=True,
+                provider_used="openai",
+                error=parse_error,
+            )
+        ]
+    )
+    assert "- x" in report
+    assert f"**Parse error:** {parse_error}" in report
+
+
+def test_unparseable_reply_without_concerns_stays_unverifiable():
+    assert (
+        verifier.comparison_verdict(
+            [
+                verifier.EvaluationResult(
+                    verdict="CONCERNS",
+                    concerns=[],
+                    used_llm=True,
+                    error="Failed to parse JSON response: ValidationError",
+                ),
+                verifier.EvaluationResult(verdict="PASS", used_llm=True),
+            ]
+        )
+        == "UNVERIFIABLE_INPUT"
+    )
