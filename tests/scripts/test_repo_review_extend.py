@@ -5,7 +5,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+from scripts import repo_review_evaluator as evaluator
 from scripts import repo_review_round2_runner as runner
+from scripts.repo_review_publication.extend_pick import (
+    extend_pick_validation_errors,
+    resolve_extend_pick_issues,
+)
+from scripts.repo_review_publication.improvements_catalog import write_improvements_catalog
 
 
 def _extend_round1_candidate() -> dict[str, object]:
@@ -140,7 +147,6 @@ def test_write_improvements_catalog_one_page(tmp_path: Path) -> None:
         MAX_SUMMARY_WORDS,
         build_improvements_catalog,
         word_count,
-        write_improvements_catalog,
     )
 
     repo = "stranske/Counter_Risk"
@@ -173,3 +179,170 @@ def test_write_improvements_catalog_one_page(tmp_path: Path) -> None:
 
     empty = build_improvements_catalog([{"repo": repo, "round2_converged": {}}], generated_on)
     assert empty["entries"] == []
+
+
+AGENT_READY_ISSUE_BODY = """## Why
+
+Counter Risk needs operator-facing over-limit rows so limit checks are actionable.
+
+## Scope
+
+- Retain computed over-limit exposures instead of discarding them under the limit.
+- Expose retained rows through the primary operator workflow entrypoint.
+
+## Non-Goals
+
+- Do not redefine portfolio limits or limit policies in this change.
+- Do not add unrelated risk analytics surfaces outside the monthly extend pick.
+
+## Tasks
+
+- [ ] Inspect `src/risk/limits.py` and the operator workflow that consumes limit checks.
+- [ ] Retain over-limit rows in the limit evaluation path and surface them to the API layer.
+- [ ] Add or update focused tests under `tests/risk/test_limits.py` for the retained rows.
+- [ ] Document the operator command that shows actionable over-limit rows for a demo portfolio.
+
+## Acceptance Criteria
+
+- [ ] Running the documented live check returns actionable over-limit rows for an over-limit portfolio.
+- [ ] The retained-row path fails with a clear assertion when the operator feed would be empty incorrectly.
+- [ ] Documentation names the command and expected output for the monthly extend live check.
+
+## Implementation Notes
+
+Relevant files: `docs/PRODUCT_CONTRACT.md`, `src/risk/limits.py`, `tests/risk/test_limits.py`.
+"""
+
+
+def _extend_converged_candidate(**overrides: object) -> dict[str, object]:
+    candidate = _extend_round1_candidate()
+    candidate = {
+        **candidate,
+        "body": AGENT_READY_ISSUE_BODY,
+        "origin": {"source_agent": "codex", "round1_index": 2, "merged_from": None},
+    }
+    candidate.update(overrides)
+    return candidate
+
+
+def _fix_converged_candidate() -> dict[str, object]:
+    return {
+        "title": "Add deterministic limit evaluation smoke",
+        "scope": "fix",
+        "priority": "normal",
+        "gap": "Limit evaluation lacks a deterministic smoke for the reviewed operator path.",
+        "current_state": "Limit checks run in production code but lack a focused smoke fixture.",
+        "required_change": "Add a deterministic smoke that exercises the limit evaluation path.",
+        "design_refs": ["docs/PRODUCT_CONTRACT.md"],
+        "implementation_refs": ["src/risk/limits.py"],
+        "test_refs": ["tests/risk/test_limits.py"],
+        "acceptance_criteria": ["Smoke fails before fix and passes after."],
+        "non_goals": ["Do not bundle unrelated cleanup."],
+        "tasks": ["Add smoke", "Document command"],
+        "body": AGENT_READY_ISSUE_BODY,
+        "origin": {"source_agent": "codex", "round1_index": 1, "merged_from": None},
+    }
+
+
+def _counter_risk_state(tmp_path: Path) -> dict[str, object]:
+    repo = "stranske/Counter_Risk"
+    repo_dir = tmp_path / "Counter_Risk"
+    repo_dir.mkdir(parents=True)
+    (repo_dir / "README.md").write_text("# Counter Risk\n", encoding="utf-8")
+    config = evaluator.RepoConfig(
+        repo=repo,
+        local_path="Counter_Risk",
+        status="active",
+        cadence="weekly",
+        decision_anchor="counter risk limits",
+    )
+    converged = {
+        "schema_version": "v1",
+        "repo": repo,
+        "synthesized_at": "2026-12-24T00:00:00Z",
+        "converged_candidates": [_fix_converged_candidate(), _extend_converged_candidate()],
+        "deadlocked_candidates": [],
+    }
+    return evaluator.collect_repo_state(
+        tmp_path,
+        config,
+        review_profile={
+            "progress_summary": "Counter Risk evaluates limits but discards under-limit rows before operators act.",
+            "readiness_summary": "Operators need actionable over-limit rows in the primary workflow.",
+            "review_focus": ["Confirm limit evaluation surfaces actionable operator output."],
+            "concerns": ["Do not treat discarded limit rows as sufficient operator coverage."],
+        },
+        round2_converged=converged,
+        remote_progress={},
+    )
+
+
+def test_unpicked_extend_item_is_never_queued(tmp_path: Path) -> None:
+    state = _counter_risk_state(tmp_path)
+    feedback = {
+        "generated_on": "2026-12-24",
+        "defaults": {"approved_candidates": "all"},
+        "decisions": {
+            "stranske/Counter_Risk": {
+                "decision": "approve",
+                "priority": "normal",
+                "auto_approve_new": True,
+                "auto_approve_high": True,
+                "approved_candidates": "all",
+                "approved_converged_synthesized_at": state["round2_converged"]["synthesized_at"],
+            }
+        },
+    }
+
+    queue = evaluator.build_approved_issue_queue([state], feedback, "2026-12-24")
+
+    scopes = {
+        item.get("scope")
+        for item in queue["issues"]
+        if str(item.get("title", "")).startswith("Surface over-limit")
+    }
+    assert scopes == set()
+    assert all("extend" not in str(item.get("title", "")).lower() for item in queue["issues"])
+    dropped_extend = [
+        item
+        for item in queue["dropped_candidates"]
+        if "Surface over-limit" in str(item.get("title", ""))
+    ]
+    assert len(dropped_extend) == 1
+    assert "--extend-pick" in dropped_extend[0]["reason"]
+
+
+def test_expired_item_cannot_be_picked(tmp_path: Path) -> None:
+    state = _counter_risk_state(tmp_path)
+    generated_on = "2026-12-24"
+    catalog = write_improvements_catalog(tmp_path, [state], generated_on)
+    entry = catalog["entries"][0]
+    summary_path = tmp_path / "repo-review-summary.json"
+    summary_path.write_text(
+        json.dumps({"generated_on": generated_on, "repos": [state]}) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        resolve_extend_pick_issues(
+            [entry["id"]],
+            improvements_path=tmp_path / "improvements.json",
+            review_summary_path=summary_path,
+            as_of="2027-01-25",
+        )
+
+    assert entry["expires_after"] in str(exc_info.value)
+
+
+def test_extend_item_needs_live_check() -> None:
+    candidate = _extend_converged_candidate(live_check=None)
+    entry = {
+        "id": "stranske/Counter_Risk#example",
+        "repo": "stranske/Counter_Risk",
+        "candidate_index": 2,
+        "expires_after": "2027-01-24",
+    }
+
+    errors = extend_pick_validation_errors(entry, candidate)
+
+    assert any("live_check" in error for error in errors)

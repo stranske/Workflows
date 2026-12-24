@@ -24,11 +24,13 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from scripts.repo_review_publication.extend_pick import resolve_extend_pick_issues
     from scripts.repo_review_publication.issue_quality import (
         issue_body_quality_errors,
         review_evidence_trace_errors,
     )
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
+    from repo_review_publication.extend_pick import resolve_extend_pick_issues  # type: ignore[no-redef]
     from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
         issue_body_quality_errors,
         review_evidence_trace_errors,
@@ -792,6 +794,28 @@ def parse_args() -> argparse.Namespace:
         "--authoring-dir", type=Path, help="Retain optional role bodies and failure manifests here."
     )
     parser.add_argument("--apply", action="store_true", help="Create/edit issues on GitHub.")
+    parser.add_argument(
+        "--extend-pick",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="File one scope=extend item by improvements-catalog id (repeatable). "
+        "Extend items never upload from the default approved queue.",
+    )
+    parser.add_argument(
+        "--improvements",
+        type=Path,
+        help="Path to improvements.json (default: beside --queue).",
+    )
+    parser.add_argument(
+        "--review-summary",
+        type=Path,
+        help="Path to repo-review-summary.json (default: beside --queue).",
+    )
+    parser.add_argument(
+        "--as-of",
+        help="Calendar day YYYY-MM-DD for extend-pick expiry checks (default: today UTC).",
+    )
     return parser.parse_args()
 
 
@@ -811,6 +835,18 @@ def main() -> int:
         if args.apply and metadata.get("approval_scope_conflicts"):
             raise ValueError("Unresolved approved scope conflicts; reconcile before upload")
         issues = load_queue(args.queue)
+        if args.extend_pick:
+            review_root = args.queue.parent
+            improvements_path = args.improvements or review_root / "improvements.json"
+            review_summary_path = args.review_summary or review_root / "repo-review-summary.json"
+            issues.extend(
+                resolve_extend_pick_issues(
+                    args.extend_pick,
+                    improvements_path=improvements_path,
+                    review_summary_path=review_summary_path,
+                    as_of=args.as_of,
+                )
+            )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2

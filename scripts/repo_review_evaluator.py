@@ -39,8 +39,10 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
     )
 
 try:
+    from scripts.repo_review_publication.improvements_catalog import EXTEND_SCOPE
     from scripts.repo_review_scorecard import approved_scorecard_issue_items, load_scorecard_scan
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
+    from repo_review_publication.improvements_catalog import EXTEND_SCOPE  # type: ignore[no-redef]
     from repo_review_scorecard import (  # type: ignore[no-redef]
         approved_scorecard_issue_items,
         load_scorecard_scan,
@@ -3128,6 +3130,19 @@ def build_approved_issue_queue(
             if candidate["candidate_index"] not in selected_indexes:
                 continue
             if candidate["candidate_index"] in dropped_indexes:
+                continue
+            if str(candidate.get("scope") or "").strip() == EXTEND_SCOPE:
+                dropped.append(
+                    {
+                        "repo": state["repo"],
+                        "candidate_index": candidate["candidate_index"],
+                        "title": candidate["title"],
+                        "reason": (
+                            "scope=extend monthly capability proposals are filed only via "
+                            "scripts/upload_repo_review_issues.py --extend-pick <id>."
+                        ),
+                    }
+                )
                 continue
             # Bounded-autonomy priority tiering (#2272): even with feedback that
             # covers the converged set, a blanket "approve all" must not
