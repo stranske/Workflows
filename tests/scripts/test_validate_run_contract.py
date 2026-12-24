@@ -305,7 +305,9 @@ def test_consumer_tracked_variable_resolves_embedded_evidence_offline(
     assert report.conformant is not invalid_evidence
     assert not report.skipped
     if invalid_evidence:
-        assert any("method" in v.message for v in report.violations)
+        assert any(
+            "(required)" in v.message and v.path == "evidence" for v in report.violations
+        )
 
 
 @pytest.mark.parametrize("path", ["", "..", "/absolute.json", "folder\\evidence.json"])
