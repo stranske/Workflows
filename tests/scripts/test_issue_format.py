@@ -1475,6 +1475,10 @@ def test_action_and_repository_names_are_not_cited_paths(
     ), fixture_cited
     fixture_report = validator.validate(WORKFLOWS_5979_BODY, repo_root=tmp_path)
     assert fixture_report.ok, fixture_report.as_markdown()
+    # Both absent src/ files are counted as citations in their own right;
+    # they are not filtered away as owner/name pairs.
+    two_src = _body_citing("src/missing_a.py", "src/missing_b.py")
+    assert validator._cited_paths(two_src) == ["src/missing_a.py", "src/missing_b.py"]
     # Two absent src/ files plus a third absent citation still cross the
     # three-citation threshold, so the body is refused as unaddressable.
     bad = _body_citing("src/missing_a.py", "src/missing_b.py", "tests/missing_c.py")
