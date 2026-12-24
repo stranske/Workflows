@@ -163,7 +163,7 @@ addressed. Examples:
   | State | Meaning | Exit code | Opens or refreshes an alert |
   |-------|---------|-----------|-----------------------------|
   | `converged` | No drift against the compiled plan | 0 | No |
-  | `covered` | Drift exists, but an open stable candidate/delivery PR matches the current plan and is inside the 36-hour coverage lease | 0 | No |
+  | `covered` | Drift exists, but an open stable candidate/delivery PR matches the current plan and is inside the 108-hour coverage lease | 0 | No |
   | `pending_delivery` | The current plan has not been delivered yet and the oldest undelivered source change is within the lease (falling back to the last Maint 68 promote when git history is unavailable), so the next delivery covers it | 0 | No |
   | `stale` | A plan-matching sync PR is open but has not been updated inside the lease | non-zero | Yes |
   | `blocked` | A global comparison error, or a per-repo lookup/content error, prevented classification | non-zero | Yes |

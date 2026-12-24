@@ -3184,10 +3184,18 @@ def test_recent_change_after_quiet_period_is_pending(monkeypatch) -> None:
 
 
 def test_change_40_hours_old_still_blocks(monkeypatch) -> None:
-    """Issue #6036: A change older than the lease with no delivery still blocks."""
-    past_lease_time = _ANCHOR_NOW - (
-        check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE + timedelta(hours=4)
-    )
+    """Issue #6036: A change older than the lease with no delivery still blocks.
+
+    Under the unmodified production 108h lease (PR #6150, Monday/Thursday 05:00 UTC
+    cadence with a 96h gap), a 112h-old change blocks while a 40h-old change stays
+    pending until the next scheduled Maint 68 run. Under the legacy 36h lease from
+    when #6036 was filed, a 40h-old change blocks.
+    """
+    production_lease = check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE
+    assert production_lease == timedelta(hours=108)
+
+    # Production 108h configuration: 112h (> 108h) with no delivery blocks.
+    past_lease_time = _ANCHOR_NOW - timedelta(hours=112)
     past_lease_iso = past_lease_time.strftime("%Y-%m-%dT%H:%M:%SZ")
     report = _anchor_report_with_change(
         [],  # No deliveries
@@ -3202,6 +3210,21 @@ def test_change_40_hours_old_still_blocks(monkeypatch) -> None:
     assert past_lease_iso in state["reason"]
     assert report["status"] == "drift"
 
+    # Production 108h configuration: 40h is still inside the 96h Thu->Mon cadence window.
+    within_cadence_time = _ANCHOR_NOW - timedelta(hours=40)
+    within_cadence_iso = within_cadence_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    within_report = _anchor_report_with_change(
+        [],  # No deliveries
+        oldest_undelivered_change_at=within_cadence_time,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    within_state = within_report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert within_state["state"] == "pending_delivery"
+    assert within_state["blocking"] is False
+    assert within_state["uncovered_since"] == within_cadence_iso
+    assert within_report["status"] == "draining"
+
+    # Legacy 36h lease (issue #6036 wording prior to #6150): 40h (> 36h) blocks.
     monkeypatch.setattr(check_consumer_sync_drift, "SYNC_COVERAGE_MAX_AGE", timedelta(hours=36))
     change_time = _ANCHOR_NOW - timedelta(hours=40)
     expected_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -3220,10 +3243,8 @@ def test_change_40_hours_old_still_blocks(monkeypatch) -> None:
 
 
 def test_change_40_hours_old_blocks_even_if_another_plan_delivered_recently() -> None:
-    """Non-goal guard: a change older than the lease is never marked pending."""
-    change_time = _ANCHOR_NOW - (
-        check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE + timedelta(hours=4)
-    )
+    """Non-goal guard: a change older than the production 108h lease is never marked pending."""
+    change_time = _ANCHOR_NOW - timedelta(hours=112)
     expected_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
     report = _anchor_report_with_change(
         [{"plan_id": _OLD_PLAN, "created_at": _iso(2)}],
@@ -3851,13 +3872,13 @@ def test_find_oldest_undelivered_source_change_ignores_backdated_commit_truncati
 
 
 def test_empty_delivery_history_uses_oldest_commit_and_blocks(tmp_path: Path, monkeypatch) -> None:
-    """With empty delivery history, a 40h-old change re-edited 20m ago must block."""
+    """With empty delivery history, a past-lease change (112h) re-edited 20m ago must block."""
     repo_dir = tmp_path / "workflows"
     repo_dir.mkdir()
     subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
 
     now = datetime.now(UTC).replace(microsecond=0)
-    old_change_40h = now - timedelta(hours=40)
+    old_change_112h = now - timedelta(hours=112)
     recent_edit_20m = now - timedelta(minutes=20)
     pre_delivery_older = now - timedelta(days=20)
     pre_delivery_newer = now - timedelta(days=5)
@@ -3878,7 +3899,7 @@ def test_empty_delivery_history_uses_oldest_commit_and_blocks(tmp_path: Path, mo
         "removals:\n  - target: .github/scripts/retired.js\n",
         encoding="utf-8",
     )
-    _git_commit(repo_dir, "initial change 40h ago", old_change_40h.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    _git_commit(repo_dir, "initial change 112h ago", old_change_112h.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
     source_file.write_text("openai==2.0.0\n", encoding="utf-8")
     manifest.write_text(
@@ -3887,17 +3908,17 @@ def test_empty_delivery_history_uses_oldest_commit_and_blocks(tmp_path: Path, mo
     )
     _git_commit(repo_dir, "follow-up edit 20m ago", recent_edit_20m.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
-    # Without a delivery baseline, both file and removal resolve the oldest commit (40h ago).
+    # Without a delivery baseline, both file and removal resolve the oldest commit (112h ago).
     assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
         [source_file],
         last_delivered_at=None,
-    ) == (old_change_40h, "tools/requirements-llm.txt")
+    ) == (old_change_112h, "tools/requirements-llm.txt")
     assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
         [],
         last_delivered_at=None,
         manifest_path=manifest,
         removal_targets=[".github/scripts/retired.js"],
-    ) == (old_change_40h, ".github/sync-manifest.yml (.github/scripts/retired.js)")
+    ) == (old_change_112h, ".github/sync-manifest.yml (.github/scripts/retired.js)")
 
     # With a known delivery baseline and no later commit, keep the latest pre-delivery commit.
     assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
@@ -3905,9 +3926,8 @@ def test_empty_delivery_history_uses_oldest_commit_and_blocks(tmp_path: Path, mo
         last_delivered_at=known_delivery,
     ) == (pre_delivery_newer, "AGENTS.md")
 
-    # End-to-end main() with empty delivery history [] under 36h lease: 40h-old change blocks
-    # even after a 20m-old follow-up edit.
-    monkeypatch.setattr(check_consumer_sync_drift, "SYNC_COVERAGE_MAX_AGE", timedelta(hours=36))
+    # End-to-end main() with empty delivery history [] under the unmodified production 108h lease:
+    # a 112h-old change blocks even after a 20m-old follow-up edit.
     deliveries_path = tmp_path / "deliveries.json"
     deliveries_path.write_text("[]\n", encoding="utf-8")
     report_path = tmp_path / "report.json"
@@ -3946,7 +3966,7 @@ def test_empty_delivery_history_uses_oldest_commit_and_blocks(tmp_path: Path, mo
     assert check_consumer_sync_drift.main() == 1
     report = json.loads(report_path.read_text(encoding="utf-8"))
     state = report["sync_remediation"]["repo_states"]["owner/repo"]
-    expected_iso = old_change_40h.strftime("%Y-%m-%dT%H:%M:%SZ")
+    expected_iso = old_change_112h.strftime("%Y-%m-%dT%H:%M:%SZ")
     assert report["status"] == "drift"
     assert state["state"] == "untracked_drift"
     assert state["blocking"] is True

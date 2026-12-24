@@ -1277,7 +1277,7 @@ delivery covers it. Once Maint 68 has delivered the current plan, uncovered drif
 when Maint 68 first delivered that plan (read from Maint 68's own run history) and is
 blocking only past the lease; an unreadable history makes it blocking at once. An open
 sync PR covers drift only when it matches the current compiled plan and is within the
-36-hour coverage lease. Configured canaries use the stable `sync/workflows-candidate`
+108-hour coverage lease. Configured canaries use the stable `sync/workflows-candidate`
 branch; promoted non-canaries use the stable `sync/workflows-delivery` branch. Fully covered drift
 exits zero and does not append a durable-tracker comment; stale (including expired
 coverage), blocked (including global/lookup failures), and untracked states past the lease
