@@ -278,10 +278,56 @@ def _guide_path(repo_root: Path | None) -> str:
     return _CONSUMER_GUIDE.as_posix()
 
 
-def _normalise_cited_path(raw: str) -> str | None:
+_KNOWN_TOP_LEVEL_DIRS = frozenset(
+    {
+        "src",
+        "lib",
+        "app",
+        "apps",
+        "packages",
+        "pkg",
+        "docs",
+        "doc",
+        "tests",
+        "test",
+        "scripts",
+        "templates",
+        "template",
+        "config",
+        "configs",
+        ".github",
+        ".gitlab",
+        "bin",
+        "cmd",
+        "tools",
+        "agents",
+        "evidence",
+        "recipes",
+        "renovate-presets",
+        "workflows",
+    }
+)
+
+
+def _has_matching_top_level_dir(first: str, repo_root: Path | None) -> bool:
+    if first in _KNOWN_TOP_LEVEL_DIRS:
+        return True
+    if repo_root is not None:
+        try:
+            return (repo_root / first).is_dir()
+        except OSError:
+            return False
+    try:
+        return Path(first).is_dir()
+    except OSError:
+        return False
+
+
+def _normalise_cited_path(raw: str, repo_root: Path | None = None) -> str | None:
     """Return a safe repo-relative citation, or None for non-path text."""
     candidate = _NODE_SUFFIX.sub("", raw.strip())
     candidate = _LINE_SUFFIX.sub("", candidate)
+    candidate = candidate.strip("'\"")
     if candidate.startswith("./"):
         candidate = candidate[2:]
     if not candidate or " " in candidate:
@@ -294,8 +340,19 @@ def _normalise_cited_path(raw: str) -> str | None:
         return None
     if any(ch in candidate for ch in "*?<>|"):  # globs and placeholders
         return None
+    if "..." in candidate:
+        return None
+    if "@" in candidate:
+        base = candidate.partition("@")[0]
+        if "/" in base:
+            return None
     if "/" not in candidate and not candidate.endswith(_PATHISH_EXT):
         return None
+    segments = candidate.split("/")
+    if len(segments) == 2:
+        first, second = segments
+        if "." not in second and not _has_matching_top_level_dir(first, repo_root):
+            return None
     return candidate
 
 
