@@ -3148,27 +3148,47 @@ def test_recent_change_after_quiet_period_is_pending() -> None:
     assert report["status"] == "draining"
 
 
-def test_change_40_hours_old_still_blocks() -> None:
-    """Issue #6036: A change 40 hours old with no delivery still blocks."""
-    change_time = _ANCHOR_NOW - timedelta(hours=40)
-    expected_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+def test_change_40_hours_old_still_blocks(monkeypatch) -> None:
+    """Issue #6036: A change older than the lease with no delivery still blocks."""
+    past_lease_time = _ANCHOR_NOW - (
+        check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE + timedelta(hours=4)
+    )
+    past_lease_iso = past_lease_time.strftime("%Y-%m-%dT%H:%M:%SZ")
     report = _anchor_report_with_change(
         [],  # No deliveries
-        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_at=past_lease_time,
         oldest_undelivered_change_file="config/model_registry.json",
     )
     state = report["sync_remediation"]["repo_states"]["owner/repo"]
     assert state["state"] == "untracked_drift"
     assert state["blocking"] is True
-    assert state["uncovered_since"] == expected_iso
+    assert state["uncovered_since"] == past_lease_iso
     assert "config/model_registry.json" in state["reason"]
-    assert expected_iso in state["reason"]
+    assert past_lease_iso in state["reason"]
     assert report["status"] == "drift"
+
+    monkeypatch.setattr(check_consumer_sync_drift, "SYNC_COVERAGE_MAX_AGE", timedelta(hours=36))
+    change_time = _ANCHOR_NOW - timedelta(hours=40)
+    expected_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    legacy_report = _anchor_report_with_change(
+        [],  # No deliveries
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    legacy_state = legacy_report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert legacy_state["state"] == "untracked_drift"
+    assert legacy_state["blocking"] is True
+    assert legacy_state["uncovered_since"] == expected_iso
+    assert "config/model_registry.json" in legacy_state["reason"]
+    assert expected_iso in legacy_state["reason"]
+    assert legacy_report["status"] == "drift"
 
 
 def test_change_40_hours_old_blocks_even_if_another_plan_delivered_recently() -> None:
-    """Non-goal guard: a change older than the 36h lease is never marked pending."""
-    change_time = _ANCHOR_NOW - timedelta(hours=40)
+    """Non-goal guard: a change older than the lease is never marked pending."""
+    change_time = _ANCHOR_NOW - (
+        check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE + timedelta(hours=4)
+    )
     expected_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
     report = _anchor_report_with_change(
         [{"plan_id": _OLD_PLAN, "created_at": _iso(2)}],
@@ -3343,8 +3363,9 @@ def test_main_isolates_recent_change_from_stale_repo_drift_and_repeated_edits(
     subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
 
     now = datetime.now(UTC).replace(microsecond=0)
-    last_delivery_iso = (now - timedelta(hours=73)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    old_change_utc = now - timedelta(hours=40)
+    lease = check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE
+    last_delivery_iso = (now - (lease * 2 + timedelta(hours=1))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old_change_utc = now - (lease + timedelta(hours=4))
     re_edit_utc = now - timedelta(minutes=10)
     recent_only_utc = now - timedelta(minutes=20)
 
