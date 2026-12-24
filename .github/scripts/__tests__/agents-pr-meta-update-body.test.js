@@ -2714,6 +2714,92 @@ test('stripGeneratedBlocks matches the outer end marker of same-marker nesting',
   assert.doesNotMatch(out, /outer tail|auto-status-summary/);
 });
 
+test('stripGeneratedBlocks keeps tasks after a quoted marker', () => {
+  const tasks = '## Tasks\n- [ ] real task';
+  const acceptance = '## Acceptance Criteria\n- [ ] real criterion';
+  const trailer = [tasks, '', acceptance].join('\n');
+  const markers = [
+    'auto-status-summary',
+    'pr-preamble',
+    'Updated WORKFLOW_OUTPUTS.md context',
+  ];
+  for (const marker of markers) {
+    const start = `<!-- ${marker}:start -->`;
+    const inlineBody = [
+      '## Scope',
+      'Keep me.',
+      `Docs cite ${start} on this line.`,
+      trailer,
+    ].join('\n');
+    const fencedBody = [
+      '## Scope',
+      'Keep me.',
+      '```',
+      start,
+      '```',
+      trailer,
+    ].join('\n');
+    const backtickBody = [
+      '## Scope',
+      'Keep me.',
+      `Docs cite \`${start}\` inline.`,
+      trailer,
+    ].join('\n');
+    for (const body of [inlineBody, fencedBody, backtickBody]) {
+      const out = stripGeneratedBlocks(body);
+      assert.match(out, /## Tasks\n- \[ \] real task/, `marker ${marker}`);
+      assert.match(out, /## Acceptance Criteria\n- \[ \] real criterion/, `marker ${marker}`);
+      assert.match(out, /^## Scope\nKeep me\./m);
+    }
+  }
+});
+
+test('stripGeneratedBlocks ignores an unclosed fence inside a generated block', () => {
+  const body = [
+    '## Scope', 'Keep me.', '',
+    '<!-- pr-preamble:start -->', '```', '<!-- pr-preamble:end -->', '',
+    '<!-- auto-status-summary:start -->', 'generated', '<!-- auto-status-summary:end -->', '',
+    '## Tasks', '- [ ] real task', '',
+    '## Acceptance Criteria', '- [ ] real criterion',
+  ].join('\n');
+  const out = stripGeneratedBlocks(body);
+  assert.equal(out, '## Scope\nKeep me.\n\n## Tasks\n- [ ] real task\n\n## Acceptance Criteria\n- [ ] real criterion');
+  const sameMarker = [
+    '## Scope', 'Keep me.', '',
+    '<!-- auto-status-summary:start -->', '```', 'generated', '<!-- auto-status-summary:end -->', '',
+    '## Tasks', '- [ ] real task',
+  ].join('\n');
+  assert.equal(stripGeneratedBlocks(sameMarker), '## Scope\nKeep me.\n\n## Tasks\n- [ ] real task');
+});
+
+test('stripGeneratedBlocks tracks fences in CRLF and mixed line endings', () => {
+  for (const marker of ['auto-status-summary', 'pr-preamble', 'Updated WORKFLOW_OUTPUTS.md context']) {
+    const crlf = [
+      '## Scope', 'Keep me.', '```js', `<!-- ${marker}:start -->`, '```',
+      '## Tasks', '- [ ] real task', '',
+      '## Acceptance Criteria', '- [ ] real criterion',
+    ].join('\r\n');
+    const out = stripGeneratedBlocks(crlf);
+    assert.match(out, /## Tasks\r\n- \[ \] real task/, `marker ${marker}`);
+    assert.match(out, /## Acceptance Criteria\r\n- \[ \] real criterion/, `marker ${marker}`);
+  }
+  const mixed = '## Scope\r\nKeep me.\r\n```js\r\nexample\r\n```\n'
+    + '<!-- auto-status-summary:start -->\ngenerated\n<!-- auto-status-summary:end -->\n'
+    + '## Tasks\n- [ ] real task';
+  const mixedOut = stripGeneratedBlocks(mixed);
+  assert.doesNotMatch(mixedOut, /generated/);
+  assert.match(mixedOut, /## Tasks\n- \[ \] real task/);
+});
+
+test('stripGeneratedBlocks does not open a fence on a standalone backtick span', () => {
+  const body = [
+    '## Scope', 'Keep me.', '```example```', '',
+    '<!-- auto-status-summary:start -->', 'generated', '<!-- auto-status-summary:end -->', '',
+    '## Tasks', '- [ ] real task',
+  ].join('\n');
+  assert.equal(stripGeneratedBlocks(body), '## Scope\nKeep me.\n```example```\n\n## Tasks\n- [ ] real task');
+});
+
 test('a self-sourced PR body that already holds duplicated context blocks collapses to one', async () => {
   const ctx = (n) => `<!-- Updated WORKFLOW_OUTPUTS.md context:start -->\n## Context for Agent\n\n### Related Issues/PRs\n- [#${n}](https://github.com/octo/demo/issues/${n})\n<!-- Updated WORKFLOW_OUTPUTS.md context:end -->`;
   const pull = {
