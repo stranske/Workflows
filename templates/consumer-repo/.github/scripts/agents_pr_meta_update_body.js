@@ -228,6 +228,11 @@ function advanceCodeFenceState(line, fence) {
   }
   const token = match[1];
   if (!fence) {
+    // CommonMark: a backtick fence's info string cannot contain a backtick, so a
+    // standalone span such as ```example``` is not a fence opener.
+    if (token[0] === '`' && match[2].includes('`')) {
+      return fence;
+    }
     return token;
   }
   if (token[0] === fence[0] && token.length >= fence.length && !match[2].trim()) {
@@ -263,7 +268,7 @@ function stripGeneratedBlocks(body) {
       continue;
     }
     const wasInFence = fence !== null;
-    fence = advanceCodeFenceState(line, fence);
+    fence = advanceCodeFenceState(line.replace(/\r$/, ''), fence);
     // A marker counts only when it stands alone on a line outside a code fence;
     // the fence delimiter lines themselves are never markers.
     if (wasInFence || fence !== null) {

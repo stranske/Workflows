@@ -6,6 +6,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.workflows.node_tap import assert_named_node_test
 
 REPO = Path(__file__).resolve().parents[2]
@@ -54,15 +56,18 @@ def _run_named_node_test(name: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.mark.xdist_group("issue-6130-script-files")
 def test_named_node_test_passes_on_head() -> None:
     assert_named_node_test(_run_named_node_test(NAMED_TEST), NAMED_TEST)
 
 
+@pytest.mark.xdist_group("issue-6130-script-files")
 def test_legacy_strip_generated_blocks_regressions_still_pass() -> None:
     for name in LEGACY_STRIP_TESTS:
         assert_named_node_test(_run_named_node_test(name), name)
 
 
+@pytest.mark.xdist_group("issue-6130-script-files")
 def test_deliberate_break_indexof_search_fails_named_test() -> None:
     """Acceptance: plain indexOf marker search must fail the quoted-marker regression."""
     head_body = BODY_JS.read_text(encoding="utf-8")
