@@ -43,11 +43,10 @@ class ContractRow:
             candidate = match.strip()
             if candidate and candidate not in paths:
                 paths.append(candidate)
-        if not paths:
-            for match in _MD_LINK_RE.findall(self.owning_files_raw):
-                candidate = match.strip().split("#", 1)[0]
-                if candidate and candidate not in paths:
-                    paths.append(candidate)
+        for match in _MD_LINK_RE.findall(self.owning_files_raw):
+            candidate = match.strip().split("#", 1)[0]
+            if candidate and candidate not in paths:
+                paths.append(candidate)
         return tuple(paths)
 
 
@@ -55,9 +54,33 @@ def _split_markdown_row(line: str) -> list[str]:
     stripped = line.strip()
     if stripped.startswith("|"):
         stripped = stripped[1:]
-    if stripped.endswith("|"):
+    if stripped.endswith("|") and not stripped.endswith(r"\|"):
         stripped = stripped[:-1]
-    return [cell.strip() for cell in stripped.split("|")]
+
+    cells: list[str] = []
+    current: list[str] = []
+    in_code = False
+    idx = 0
+    while idx < len(stripped):
+        ch = stripped[idx]
+        if ch == "\\" and idx + 1 < len(stripped) and stripped[idx + 1] == "|":
+            current.append("|")
+            idx += 2
+            continue
+        if ch == "`":
+            in_code = not in_code
+            current.append(ch)
+            idx += 1
+            continue
+        if ch == "|" and not in_code:
+            cells.append("".join(current).strip())
+            current = []
+            idx += 1
+            continue
+        current.append(ch)
+        idx += 1
+    cells.append("".join(current).strip())
+    return cells
 
 
 def parse_contract_rows(markdown_text: str) -> list[ContractRow]:
@@ -99,10 +122,16 @@ def find_contract_violations(rows: list[ContractRow], repo_root: Path = ROOT) ->
     """Return human-readable validation errors across all contract rows."""
     violations: list[str] = []
     root_resolved = repo_root.resolve()
+    seen_functions: set[str] = set()
 
     for row in rows:
-        if row.function.strip().lower() in PLACEHOLDER_VALUES:
+        function_key = row.function.strip().lower()
+        if function_key in PLACEHOLDER_VALUES:
             violations.append("Contract row is missing a function name")
+        elif function_key in seen_functions:
+            violations.append(f"{row.function!r}: duplicate function row")
+        else:
+            seen_functions.add(function_key)
         if row.user.strip().lower() in PLACEHOLDER_VALUES:
             violations.append(f"{row.function!r}: missing user")
         if row.observable_result.strip().lower() in PLACEHOLDER_VALUES:
@@ -125,6 +154,11 @@ def find_contract_violations(rows: list[ContractRow], repo_root: Path = ROOT) ->
             if not target.is_relative_to(root_resolved):
                 violations.append(
                     f"{row.function!r}: owning path escapes repository root: {rel_path!r}"
+                )
+                continue
+            if target == root_resolved:
+                violations.append(
+                    f"{row.function!r}: owning path must name a file or subdirectory, got {rel_path!r}"
                 )
                 continue
             if not target.exists():
@@ -161,3 +195,48 @@ def test_validator_rejects_missing_file_and_missing_command() -> None:
     violations = find_contract_violations(rows, repo_root=ROOT)
     assert any("missing command or run" in msg for msg in violations)
     assert any("scripts/does_not_exist_for_test.py" in msg for msg in violations)
+
+
+def test_mutating_contract_owning_path_triggers_violation() -> None:
+    original = CONTRACT.read_text(encoding="utf-8")
+    mutated = original.replace(
+        "`scripts/sync_manifest_compiler.py`",
+        "`scripts/does_not_exist_sync_manifest_compiler.py`",
+        1,
+    )
+    assert mutated != original
+    rows = parse_contract_rows(mutated)
+    violations = find_contract_violations(rows, repo_root=ROOT)
+    assert any("scripts/does_not_exist_sync_manifest_compiler.py" in msg for msg in violations)
+
+
+def test_validator_rejects_repo_root_and_duplicate_functions() -> None:
+    rows = [
+        ContractRow(
+            function="Compile the sync manifest",
+            user="Maintainer",
+            observable_result="Deterministic plan",
+            command_or_run="`python scripts/sync_manifest_compiler.py`",
+            owning_files_raw="`.`",
+        ),
+        ContractRow(
+            function="compile the sync manifest",
+            user="Maintainer",
+            observable_result="Deterministic plan",
+            command_or_run="`python scripts/sync_manifest_compiler.py`",
+            owning_files_raw="`scripts/sync_manifest_compiler.py`",
+        ),
+    ]
+    violations = find_contract_violations(rows, repo_root=ROOT)
+    assert any("must name a file or subdirectory" in msg for msg in violations)
+    assert any("duplicate function row" in msg for msg in violations)
+
+
+def test_split_markdown_row_preserves_pipes_in_code_and_escapes() -> None:
+    row = (
+        "| Run check | Maintainer | Exit 0 | "
+        r"`cmd --flag | grep ok` or `a \| b` | `scripts/sync_manifest_compiler.py` |"
+    )
+    cells = _split_markdown_row(row)
+    assert len(cells) == len(EXPECTED_HEADERS)
+    assert cells[3] == "`cmd --flag | grep ok` or `a | b`"
