@@ -381,3 +381,4 @@ def test_chunked_review_keeps_concerns_when_sibling_chunk_is_unparseable(setup, 
     assert result.concerns == ["x"]
     assert result.error is not None
     assert "Failed to parse JSON response" in result.error
+    assert verifier.comparison_verdict([result]) == "CONCERNS"
