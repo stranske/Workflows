@@ -1546,22 +1546,8 @@ async function fetchVerifierEvidence({
   const artifactSelectors = materialSelectors.filter(row => row.kind === 'artifact_member');
   const prEvidenceLines = [...typedEvidenceTexts, ...labelledEvidenceLines];
   const explicitEvidenceRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
-  // Keep legacy labelled issue-only selections when the PR supplies no proof.
-  // Bare "Evidence:" stays diagnostic, as do all issue links when the PR
-  // supplies its own proof. Selected issue-only runs still require provenance.
-  const issueOnlyEvidenceLines = explicitEvidenceRunIds.size || artifactSelectors.length
-    ? []
-    : referenceTexts.flatMap(positiveEvidenceLines).filter(line => {
-      const plain = line.trim().replace(/[`*_]/g, '').replace(/^(?:>\s*)*/, '')
-        .replace(/^(?:(?:[-+*]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?/, '');
-      const label = plain.match(/^\s*([^:\n]+):/);
-      return !label || !/^\s*Evidence\s*$/i.test(label[1].trim());
-    });
-  for (const runId of extractReferencedRunIds(issueOnlyEvidenceLines)) {
-    explicitEvidenceRunIds.add(runId);
-  }
   const explicitReferenceTexts = explicitEvidenceRunIds.size || artifactSelectors.length
-    ? [...prEvidenceLines, ...issueOnlyEvidenceLines]
+    ? prEvidenceLines
     : [...typedEvidenceTexts, ...fallbackReferenceTexts];
   const runRepositories = referencedRunRepositories(explicitReferenceTexts, owner, repo);
   for (const row of artifactSelectors) {
@@ -1709,7 +1695,7 @@ async function fetchVerifierEvidence({
       core?.warning?.(`Verifier referenced workflow-run provenance unavailable: ${error.message}`);
     }
   }
-  if (explicitEvidenceRunIds.size > 0 && allRunIds.length === referencedRunIds.length) {
+  if (allRunIds.length === referencedRunIds.length) {
     for (const [runId, repository] of referencedRunRepositories(referenceTexts, owner, repo)) {
       if (!runRepositories.has(runId)) runRepositories.set(runId, repository);
     }
