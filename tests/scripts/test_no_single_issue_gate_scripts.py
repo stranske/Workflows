@@ -45,3 +45,28 @@ def test_deliberate_break_restore_numbered_named_gate_is_forbidden(
     monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts)
     monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
     assert _violations() == ["scripts/dl240_named_gate.py"]
+
+
+def test_deliberate_break_restore_issue_clearance_is_forbidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deliberate-break guard: reintroducing issue_*_*_clearance.py is rejected."""
+    scripts = tmp_path / "scripts"
+    clearance_dir = scripts / "consumer_sync"
+    clearance_dir.mkdir(parents=True)
+    (clearance_dir / "issue_5811_dr196_sync_core_clearance.py").write_text(
+        "# stub\n", encoding="utf-8"
+    )
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts)
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
+    assert _violations() == ["scripts/consumer_sync/issue_5811_dr196_sync_core_clearance.py"]
+
+
+def test_sync_pr_named_gate_is_allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Generic sync_pr_named_gate.py must not be flagged."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "sync_pr_named_gate.py").write_text("# generic helper\n", encoding="utf-8")
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts)
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
+    assert _violations() == []
