@@ -7,7 +7,7 @@ A reusable GitHub Actions workflow system for Python projects with integrated ag
 
 For a narrative of how the repo evolved through five development phases (bootstrap → v1.1.x → Feb consolidation → production quiet → re-engagement) and where it stands today, see [`docs/HISTORY.md`](docs/HISTORY.md).
 
-See the [architecture](docs/ARCHITECTURE.md) for ownership boundaries and the [workflow dependency map](docs/ci/WORKFLOW_SYSTEM.md#topology-at-a-glance) to trace a task across workflows.
+See the [architecture](docs/ARCHITECTURE.md) for ownership boundaries, the [product contract](docs/PRODUCT_CONTRACT.md) for the core functions and how to verify them, and the [workflow dependency map](docs/ci/WORKFLOW_SYSTEM.md#topology-at-a-glance) to trace a task across workflows.
 
 ## Project Status
 
@@ -291,6 +291,7 @@ MIT License - See [LICENSE](LICENSE) for details.
 
 **Links:**
 - Documentation: docs/README.md
+- Product contract: docs/PRODUCT_CONTRACT.md
 - Glossary: docs/GLOSSARY.md
 - Quick reference: docs/QUICK_REFERENCE.md
 - Usage: docs/USAGE.md
