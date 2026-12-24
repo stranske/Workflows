@@ -24,6 +24,12 @@ AGENTS = ("codex", "claude", "cursor", "gemini", "muse")
 IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
 
 
+def _shared_script(run: str) -> str:
+    """The step runs a shared script from the .workflows-lib checkout; run this repo's copy of it."""
+    assert run.startswith("bash .workflows-lib/scripts/runner_lib/"), run
+    return run.replace(".workflows-lib/", f"{ROOT}/", 1)
+
+
 def _surface_step(agent: str) -> dict:
     workflow = yaml.safe_load((WORKFLOWS / f"reusable-{agent}-run.yml").read_text())
     steps = [
@@ -104,7 +110,7 @@ def _run_step(
         GH_TOKEN="dummy-token",
         GITHUB_REPOSITORY="stranske/demo",
     )
-    script = _surface_step(agent)["run"]
+    script = _shared_script(_surface_step(agent)["run"])
     result = subprocess.run(
         ["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True
     )

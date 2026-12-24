@@ -17,7 +17,9 @@ checkout of the target repo, Node.js setup, the API client, and the
 ``.workflows-lib`` scripts checkout — into ``.github/actions/agent-run-base``
 so it is maintained in one place.
 
-This test asserts both runners call the shared composite exactly once. The
+This test asserts every runner (found by file pattern) calls the shared composite
+exactly once. Issue #6144 moved the Cursor, Gemini and Muse runners onto it, along
+with ``agent-reference-packs`` and the shared scripts under ``scripts/runner_lib/``. The
 target checkout deliberately remains in each runner and must happen before the
 trusted local-action checkout so the root checkout cannot erase local action
 metadata needed during post-job cleanup.
@@ -34,10 +36,31 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
-REUSABLE_RUN_WORKFLOWS = [
-    ".github/workflows/reusable-codex-run.yml",
-    ".github/workflows/reusable-claude-run.yml",
-]
+# Every agent runner, found by file pattern so a new runner is covered without editing this
+# list (stranske/Workflows#6144: Cursor, Gemini and Muse were added later and skipped the base).
+REUSABLE_RUN_WORKFLOWS = sorted(
+    path.relative_to(ROOT).as_posix()
+    for path in (ROOT / ".github/workflows").glob("reusable-*-run.yml")
+)
+# Runners whose target checkout keeps its token persisted for authenticated pre-run fetches
+# ("Surface merge conflicts" fetches from origin); Cursor removes it before the agent starts.
+PERSISTED_TARGET_CREDENTIALS = {
+    ".github/workflows/reusable-cursor-run.yml",
+    ".github/workflows/reusable-gemini-run.yml",
+    ".github/workflows/reusable-muse-run.yml",
+}
+REFPACK_USE_BASES = {
+    "./.workflows-lib/.github/actions/agent-reference-packs",
+    "stranske/Workflows/.github/actions/agent-reference-packs",
+}
+REFPACK_STEP_NAME = "Validate and materialize reference packs"
+# Steps moved to scripts under scripts/runner_lib/ and called from every runner.
+SHARED_SCRIPT_STEPS = {
+    "Install Python dependencies": "bash .workflows-lib/scripts/runner_lib/install_python_deps.sh",
+    "Surface merge conflicts": "bash .workflows-lib/scripts/runner_lib/surface_merge_conflicts.sh",
+}
+# The only checkouts a runner may keep inline; everything else is in agent-run-base.
+RUNNER_OWNED_CHECKOUTS = {"Checkout target repository", "Checkout Workflows run-base action"}
 RUN_BASE_ACTION = ".github/actions/agent-run-base/action.yml"
 RUN_BASE_CHECKOUT_PATH = ".workflows-actions"
 RUN_BASE_USE_BASES = {
@@ -141,6 +164,62 @@ def test_run_base_auth_token_step_validates_environment_variable_names(
     assert expected_error in result.stderr
 
 
+def test_runner_discovery_finds_every_agent_runner() -> None:
+    # A glob that silently matched nothing would make every parametrized check vacuous.
+    names = {Path(rel).name for rel in REUSABLE_RUN_WORKFLOWS}
+    assert {
+        "reusable-claude-run.yml",
+        "reusable-codex-run.yml",
+        "reusable-cursor-run.yml",
+        "reusable-gemini-run.yml",
+        "reusable-muse-run.yml",
+    } <= names
+
+
+@pytest.mark.parametrize("workflow_rel", REUSABLE_RUN_WORKFLOWS)
+def test_every_runner_calls_the_shared_base(workflow_rel: str) -> None:
+    """Each runner calls agent-run-base and agent-reference-packs exactly once, and does not
+    carry the steps those actions own inline beside them (stranske/Workflows#6144)."""
+    steps = _workflow_steps(workflow_rel)
+    run_base_calls = [step for step in steps if _uses_base(step) in RUN_BASE_USE_BASES]
+    refpack_calls = [step for step in steps if _uses_base(step) in REFPACK_USE_BASES]
+    assert len(run_base_calls) == 1, f"{workflow_rel}: must call agent-run-base exactly once"
+    assert len(refpack_calls) == 1, f"{workflow_rel}: must call agent-reference-packs exactly once"
+    assert run_base_calls[0]["with"]["target_checkout_ready"] is True
+    assert (
+        refpack_calls[0]["with"]["checkout_token"] == "${{ steps.run_base.outputs.checkout_token }}"
+    )
+
+    inline_checkouts = [
+        step.get("name")
+        for step in steps
+        if _uses_base(step) == "actions/checkout" and step.get("name") not in RUNNER_OWNED_CHECKOUTS
+    ]
+    assert not inline_checkouts, (
+        f"{workflow_rel}: checkout steps {inline_checkouts} duplicate agent-run-base; "
+        "the runner may only own the target and run-base-action checkouts"
+    )
+    inline_named = [
+        step.get("name")
+        for step in steps
+        if step.get("name") in EXPECTED_STEP_NAMES
+        or (step.get("name") == REFPACK_STEP_NAME and "run" in step)
+    ]
+    assert not inline_named, f"{workflow_rel}: shared steps carried inline: {inline_named}"
+    assert steps.index(run_base_calls[0]) < steps.index(refpack_calls[0])
+
+
+@pytest.mark.parametrize("workflow_rel", REUSABLE_RUN_WORKFLOWS)
+@pytest.mark.parametrize("step_name", sorted(SHARED_SCRIPT_STEPS))
+def test_every_runner_calls_the_shared_scripts(workflow_rel: str, step_name: str) -> None:
+    matches = [step for step in _workflow_steps(workflow_rel) if step.get("name") == step_name]
+    assert len(matches) == 1, f"{workflow_rel}: expected one '{step_name}' step"
+    command = SHARED_SCRIPT_STEPS[step_name]
+    assert matches[0]["run"].strip() == command, f"{workflow_rel}: '{step_name}' is not shared"
+    script = ROOT / command.split(" ", 1)[1].replace(".workflows-lib/", "", 1)
+    assert script.is_file(), f"missing shared script: {script}"
+
+
 @pytest.mark.parametrize("workflow_rel", REUSABLE_RUN_WORKFLOWS)
 def test_reusable_runners_use_shared_run_base(workflow_rel: str) -> None:
     path = ROOT / workflow_rel
@@ -178,7 +257,10 @@ def test_extracted_setup_steps_not_duplicated_in_runners(workflow_rel: str) -> N
     assert target_with["fetch-depth"] == 0
     assert target_with["ref"] == "${{ inputs.pr_ref || github.ref }}"
     assert target_with["token"] == "${{ steps.bootstrap_app_token.outputs.token || github.token }}"
-    assert target_with["persist-credentials"] is False
+    if workflow_rel in PERSISTED_TARGET_CREDENTIALS:
+        assert target_with.get("persist-credentials", True) is not False
+    else:
+        assert target_with["persist-credentials"] is False
     assert target_with["clean"] is False
     assert steps.index(target_checkout) < steps.index(run_base_checkout_steps[0]), (
         f"{workflow_rel}: target checkout must precede the nested local-action "

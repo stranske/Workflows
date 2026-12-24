@@ -23,6 +23,12 @@ ALWAYS_RUN = ("claude", "cursor", "gemini", "muse")
 PIP_ERROR = "ERROR: Package 'demo' requires a different Python: 3.14.10 not in '<3.16,>=3.15'"
 
 
+def _shared_script(run: str) -> str:
+    """The step runs a shared script from the .workflows-lib checkout; run this repo's copy of it."""
+    assert run.startswith("bash .workflows-lib/scripts/runner_lib/"), run
+    return run.replace(".workflows-lib/", f"{ROOT}/", 1)
+
+
 def _job(agent: str) -> dict:
     workflow = yaml.safe_load((WORKFLOWS / f"reusable-{agent}-run.yml").read_text())
     return workflow["jobs"][agent]
@@ -36,7 +42,7 @@ def _step_index(job: dict, step_id: str) -> int:
 
 def _run_install_step(agent: str, tmp_path: Path, failing: bool) -> tuple[int, str]:
     job = _job(agent)
-    script = job["steps"][_step_index(job, "install_python")]["run"]
+    script = _shared_script(job["steps"][_step_index(job, "install_python")]["run"])
     repo = tmp_path / "repo"
     shim = tmp_path / "bin"
     repo.mkdir()

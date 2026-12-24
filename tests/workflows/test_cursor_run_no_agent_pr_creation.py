@@ -296,15 +296,20 @@ def test_persisted_checkout_credentials_are_unusable_by_cursor(tmp_path):
     ids = [step.get("id") for step in steps]
     isolation = ids.index("credential_isolation")
     assert ids.index("cursor_base") < isolation < ids.index("run_cursor")
-    # Authenticated pre-run fetches keep the persisted checkout token.
+    # Authenticated pre-run fetches keep the persisted checkout token. The .workflows-lib checkout
+    # runs inside agent-run-base (persisting by default); the sparse .workflows-actions checkout that
+    # loads it never persists a token.
     checkouts = [s for s in steps[:isolation] if s.get("uses", "").startswith("actions/checkout@")]
-    assert len(checkouts) == 2
-    assert all(s["with"].get("persist-credentials", True) is not False for s in checkouts)
+    target = [s for s in checkouts if s["with"].get("path") != ".workflows-actions"]
+    assert [s["name"] for s in target] == ["Checkout target repository"]
+    assert target[0]["with"].get("persist-credentials", True) is not False
+    run_base = [s for s in steps[:isolation] if s.get("id") == "run_base"]
+    assert len(run_base) == 1
     # Post-run pushes keep their explicit-token URL.
     pushes = [s for s in steps[isolation:] if "git push " in s.get("run", "")]
     assert pushes
     for push in pushes:
-        assert push["env"]["PUSH_TOKEN"].startswith("${{ steps.auth_token.outputs.push_token")
+        assert push["env"]["PUSH_TOKEN"].startswith("${{ steps.run_base.outputs.push_token")
         assert 'REMOTE_URL="https://x-access-token:${PUSH_TOKEN}@github.com/' in push["run"]
         assert "git push origin" not in push["run"]
 
