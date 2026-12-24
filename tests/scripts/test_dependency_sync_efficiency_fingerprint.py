@@ -1,5 +1,6 @@
 """Fingerprint stability for dependency-sync efficiency reports (#6043)."""
 
+import copy
 import importlib.util
 from datetime import UTC, datetime
 
@@ -46,6 +47,27 @@ def test_same_result_in_a_later_window_has_the_same_fingerprint():
     assert first["metrics"]["period"] != second["metrics"]["period"]
     assert first["generated_at"] != second["generated_at"]
     assert metrics.fingerprint(first) == metrics.fingerprint(second)
+
+
+def test_fingerprint_ignores_window_bounds_and_generation_time_only():
+    # Pin the deliberate-break contract directly on fingerprint(): hashing the
+    # window bounds or the generation timestamp again must change nothing,
+    # while a changed collection status must change the fingerprint.
+    report = _report(
+        "2026-01-03T00:00:00Z", "2026-01-10T00:00:00Z", datetime(2026, 1, 10, tzinfo=UTC)
+    )
+    shifted = copy.deepcopy(report)
+    shifted["generated_at"] = "2026-01-17T00:00:00Z"
+    shifted["metrics"]["period"] = {
+        "kind": "trailing-7-day-window",
+        "start": "2026-01-10T00:00:00Z",
+        "end": "2026-01-17T00:00:00Z",
+    }
+
+    assert metrics.fingerprint(shifted) == metrics.fingerprint(report)
+
+    shifted["collection"]["window_complete"] = False
+    assert metrics.fingerprint(shifted) != metrics.fingerprint(report)
 
 
 def test_changed_collection_limitations_change_the_fingerprint():
