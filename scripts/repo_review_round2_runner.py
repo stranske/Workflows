@@ -58,6 +58,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 try:
     from scripts.repo_review_evaluator import load_registry
     from scripts.repo_review_round2_schema import (
+        EXTEND_SCOPE,
         validate_converged_set,
         validate_turn_output,
     )
@@ -72,6 +73,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - direct script execution
     from repo_review_evaluator import load_registry  # type: ignore[no-redef]
     from repo_review_round2_schema import (  # type: ignore[no-redef]
+        EXTEND_SCOPE,
         validate_converged_set,
         validate_turn_output,
     )
@@ -1359,6 +1361,30 @@ def index_round1_candidates(
     return index
 
 
+def candidate_scope_from_round1(
+    key: CandidateKey,
+    round1_index: dict[CandidateKey, dict[str, Any]] | None,
+) -> str:
+    if not round1_index:
+        return "fix"
+    base = round1_index.get(key) or {}
+    scope = str(base.get("scope") or "fix").strip()
+    return scope if scope in {"fix", "audit", EXTEND_SCOPE} else "fix"
+
+
+def extend_counterpart_confirmed(
+    key: CandidateKey,
+    latest_per_agent: dict[str, dict[str, Any]],
+) -> bool:
+    """True when a non-source agent explicitly endorsed the extend proposal."""
+    for agent, entry in latest_per_agent.items():
+        if agent == key.source_agent:
+            continue
+        if entry.get("mark") in ("agree-keep", "agree-merge"):
+            return True
+    return False
+
+
 def collect_marks_per_candidate(
     turn_outputs: list[dict[str, Any]],
 ) -> dict[CandidateKey, list[dict[str, Any]]]:
@@ -1384,6 +1410,7 @@ def compute_convergence(
     candidate_keys: list[CandidateKey],
     marks_by_candidate: dict[CandidateKey, list[dict[str, Any]]],
     expected_marker_agents: set[str],
+    round1_index: dict[CandidateKey, dict[str, Any]] | None = None,
 ) -> dict[CandidateKey, CandidateResolution]:
     """Decide each candidate's negotiation state from the latest marks.
 
@@ -1434,6 +1461,25 @@ def compute_convergence(
                 "revision_proposal": None,
             }
 
+        scope = candidate_scope_from_round1(key, round1_index)
+        if scope == EXTEND_SCOPE:
+            drop_from_counterpart = [
+                entry
+                for agent, entry in latest_per_agent.items()
+                if agent != key.source_agent and entry.get("mark") == "disagree-drop"
+            ]
+            if drop_from_counterpart:
+                reason = "; ".join(
+                    str(entry.get("reason", "")).strip() for entry in drop_from_counterpart
+                )
+                resolutions[key] = CandidateResolution(
+                    key=key,
+                    status="converged-drop",
+                    marks_history=history,
+                    drop_reason=reason or "Counterpart rejected the extend proposal.",
+                )
+                continue
+
         missing = expected_marker_agents - set(latest_per_agent.keys())
         if missing:
             resolutions[key] = CandidateResolution(key=key, status="pending", marks_history=history)
@@ -1441,8 +1487,16 @@ def compute_convergence(
 
         marks = {a: entry["mark"] for a, entry in latest_per_agent.items()}
         unique = set(marks.values())
+        extend_needs_counterpart = scope == EXTEND_SCOPE and not extend_counterpart_confirmed(
+            key, latest_per_agent
+        )
 
         if unique == {"agree-keep"}:
+            if extend_needs_counterpart:
+                resolutions[key] = CandidateResolution(
+                    key=key, status="pending", marks_history=history
+                )
+                continue
             resolutions[key] = CandidateResolution(
                 key=key, status="converged-keep", marks_history=history
             )
@@ -1451,6 +1505,11 @@ def compute_convergence(
             merge_a = next(
                 e["merge_proposal"] for e in latest_per_agent.values() if e.get("merge_proposal")
             )
+            if extend_needs_counterpart:
+                resolutions[key] = CandidateResolution(
+                    key=key, status="pending", marks_history=history
+                )
+                continue
             resolutions[key] = CandidateResolution(
                 key=key,
                 status="converged-merge",
@@ -1463,6 +1522,11 @@ def compute_convergence(
                 (e["merge_proposal"] for e in latest_per_agent.values() if e.get("merge_proposal")),
                 None,
             )
+            if extend_needs_counterpart:
+                resolutions[key] = CandidateResolution(
+                    key=key, status="pending", marks_history=history
+                )
+                continue
             resolutions[key] = CandidateResolution(
                 key=key,
                 status="converged-merge",
@@ -1604,7 +1668,7 @@ def candidate_for_resolution(
         # Should not happen — every key comes from a round-1 finding.
         raise SystemExit(f"BUG: round-1 candidate {resolution.key} missing from index")
     cand = dict(base)
-    cand["scope"] = "fix"
+    cand["scope"] = candidate_scope_from_round1(resolution.key, round1_index)
     cand["origin"] = {
         "source_agent": resolution.key.source_agent,
         "round1_index": resolution.key.candidate_index,
@@ -1913,7 +1977,8 @@ def run(args: argparse.Namespace) -> int:
     )
 
     turn_outputs: list[dict[str, Any]] = []
-    candidate_keys = list(index_round1_candidates(round1_paths).keys())
+    round1_index = index_round1_candidates(round1_paths)
+    candidate_keys = list(round1_index.keys())
     final_resolutions: dict[CandidateKey, CandidateResolution] = {}
     turns_completed = 0
     fully_converged = False
@@ -1981,7 +2046,10 @@ def run(args: argparse.Namespace) -> int:
 
         marks_by_candidate = collect_marks_per_candidate(turn_outputs)
         final_resolutions = compute_convergence(
-            candidate_keys, marks_by_candidate, expected_marker_agents
+            candidate_keys,
+            marks_by_candidate,
+            expected_marker_agents,
+            round1_index=round1_index,
         )
         meta_by_agent = meta_proposals(turn_outputs)
         meta_proposal, meta_status = converge_meta(meta_by_agent, expected_marker_agents)
