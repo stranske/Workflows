@@ -545,7 +545,8 @@ async function recoverAuditedNoJudgeAttempt({github,event,assessment,comments,cu
       || !sameAssessment(assessment,DEFAULT_COMPARE)) return null;
   const prefix = `https://github.com/${event.repo}/pull/${event.pr}#issuecomment-`;
   const sourceRecords = [];
-  const recoveryPending = [];
+  const recoveryPending = new Map();
+  const recoveryAttempts = new Set();
   const recoveryKey = digest({schema:'retained-revalidation-key/v1',event_id:event.event_id,
     assessment,selector:audit.selector});
   for (const comment of comments) {
@@ -559,7 +560,14 @@ async function recoverAuditedNoJudgeAttempt({github,event,assessment,comments,cu
         throw new Error('Audited no-judge history is incomplete or inconsistent');
       }
       if (String(row.run_id) === String(audit.selector.run_id)) sourceRecords.push({row,type:match[1]});
-      if (row.status === 'pending' && row.retained_revalidation?.recovery_key === recoveryKey) recoveryPending.push(row);
+      if (row.retained_revalidation?.recovery_key === recoveryKey) {
+        const attempt = `${row.run_id}:${row.run_attempt}`;
+        recoveryAttempts.add(attempt);
+        if (row.status === 'pending') {
+          if (recoveryPending.has(attempt)) throw new Error('Duplicate retained recovery pending marker');
+          recoveryPending.set(attempt,row);
+        }
+      }
     }
   }
   const sourceBinding = executionBinding('compare');
@@ -576,15 +584,18 @@ async function recoverAuditedNoJudgeAttempt({github,event,assessment,comments,cu
 
   const history = {event,assessment,comments,sourceRun:audit.selector.run_id,
     sourceAttempt:audit.selector.run_attempt,currentRun,currentAttempt,recoveryKey};
-  if (guardRecoveryHistory(history) !== 'ready') return null;
+  if (recoveryAttempts.size !== recoveryPending.size) {
+    throw new Error('Prior retained recovery lacks an authenticated pending marker');
+  }
   const priorRecoveries = [];
-  for (const state of recoveryPending) {
+  for (const state of recoveryPending.values()) {
     const result = await reconcilePendingExecution({github,event,assessment,state});
     if (result.retry_kind !== 'known_no_evaluation' || result.proof?.publication_conclusion !== 'skipped') {
       throw new Error('Prior retained recovery might have invoked a judge or published a result');
     }
     priorRecoveries.push(result.proof);
   }
+  if (guardRecoveryHistory({...history,reconciled:priorRecoveries}) !== 'ready') return null;
 
   const fs = require('fs');
   const path = require('path');
