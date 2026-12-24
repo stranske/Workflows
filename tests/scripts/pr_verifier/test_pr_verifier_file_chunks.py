@@ -352,6 +352,18 @@ def test_unparseable_reply_without_concerns_stays_unverifiable():
     )
 
 
+def test_concerns_verdict_without_listed_concerns_counts_when_no_parse_error():
+    assert (
+        verifier.comparison_verdict(
+            [
+                verifier.EvaluationResult(verdict="CONCERNS", concerns=[], used_llm=True),
+                verifier.EvaluationResult(verdict="PASS", used_llm=True),
+            ]
+        )
+        == "CONCERNS"
+    )
+
+
 def test_chunked_review_keeps_concerns_when_sibling_chunk_is_unparseable(setup, monkeypatch):
     class MixedChunkClient:
         def __init__(self):
