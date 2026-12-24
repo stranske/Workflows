@@ -605,6 +605,11 @@ function maint68ReconciliationSuppressed(jobs) {
   return !maint68ReconciliationDispatched(jobs);
 }
 
+function maint68HasSyncJob(jobs) {
+  if (!Array.isArray(jobs)) return false;
+  return jobs.some((job) => typeof job?.name === 'string' && /^Sync \S+$/.test(job.name));
+}
+
 function maint68SyncedNonCanaryRepository(jobs, candidates) {
   if (!Array.isArray(jobs)) return false;
   const canarySet = new Set(candidates);
@@ -615,9 +620,23 @@ function maint68SyncedNonCanaryRepository(jobs, candidates) {
   });
 }
 
-function maint68DispatchedCandidateOnly(jobs, candidates) {
-  if (!maint68ReconciliationDispatched(jobs)) return false;
-  return !maint68SyncedNonCanaryRepository(jobs, candidates);
+function maint68SyncedAllRepositories(jobs, expectedRepositories) {
+  if (!Array.isArray(jobs) || !Array.isArray(expectedRepositories) || !expectedRepositories.length) {
+    return false;
+  }
+  const synced = new Set();
+  for (const job of jobs) {
+    if (typeof job?.name !== 'string' || job.conclusion !== 'success') continue;
+    const match = job.name.match(/^Sync (\S+)$/);
+    if (match) synced.add(match[1]);
+  }
+  return expectedRepositories.every((repo) => synced.has(repo));
+}
+
+function maint68SyncedCanaryOnly(jobs, candidates) {
+  if (!Array.isArray(jobs)) return false;
+  if (maint68SyncedNonCanaryRepository(jobs, candidates)) return false;
+  return maint68ReconciliationDispatched(jobs) || maint68HasSyncJob(jobs);
 }
 
 function maint68FullPromotionMatchesSource(run, sourceCommit, defaultBranch, expectedPlanId = '') {
@@ -625,8 +644,8 @@ function maint68FullPromotionMatchesSource(run, sourceCommit, defaultBranch, exp
   if (run.head_branch !== defaultBranch || !/^[a-f0-9]{40}$/.test(run.head_sha || '')) return false;
   if (run.event && run.event !== 'workflow_dispatch') return false;
   const title = String(run.display_title || '').trim().replace(/\s+/g, ' ');
-  const match = title.match(/^Maint 68 promote (?:full|auto) (\S+) ([a-f0-9]{40})$/);
-  if (!match || match[1].startsWith('repos=') || match[2] !== sourceCommit) return false;
+  const match = title.match(/^Maint 68 promote (?:full|auto) (sha256:[a-f0-9]{64}) ([a-f0-9]{40})$/);
+  if (!match || match[2] !== sourceCommit) return false;
   if (expectedPlanId && /^sha256:[a-f0-9]{64}$/.test(expectedPlanId) && match[1] !== expectedPlanId) {
     return false;
   }
@@ -953,7 +972,10 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
   }
   const sortedHistory = history.sort(newestRefreshExecution);
   const canarySet = new Set(candidates);
-  const hasNonCanaryTargets = registeredRepositories.some((repo) => !canarySet.has(repo));
+  const nonCanaryTargets = registeredRepositories.filter(
+    (repo) => !canarySet.has(repo) && repo.toLowerCase() !== 'stranske/collab-admin',
+  );
+  const hasNonCanaryTargets = nonCanaryTargets.length > 0;
   const promoteJobsCache = new Map();
   async function hasSucceededFleetPromotion(canaryRun, sourceCommit) {
     const expectedPlanId = sourceCommit === source.sha ? planId : '';
@@ -970,7 +992,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
       }
       const promoteJobs = promoteJobsCache.get(promoteRun.id);
       if (!maint68ReconciliationDispatched(promoteJobs)) continue;
-      if (!maint68SyncedNonCanaryRepository(promoteJobs, candidates)) continue;
+      if (!maint68SyncedAllRepositories(promoteJobs, nonCanaryTargets)) continue;
       return true;
     }
     return false;
@@ -1064,7 +1086,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
         if (run.conclusion === 'success') continue;
       }
       if (run.conclusion === 'success' && (maint68ReconciliationSuppressed(jobs)
-        || (hasNonCanaryTargets && maint68DispatchedCandidateOnly(jobs, candidates)
+        || (hasNonCanaryTargets && maint68SyncedCanaryOnly(jobs, candidates)
           && !(await hasSucceededFleetPromotion(run, match[1]))))) {
         // A legacy hold, skipped reconciliation job, or canary-only run that
         // dispatched Maint 71 in candidate mode without a subsequent succeeded

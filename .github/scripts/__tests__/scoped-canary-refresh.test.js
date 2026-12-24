@@ -2546,10 +2546,98 @@ test('Maint 71 candidate-mode dispatch does not count as fleet delivery when pro
       905: promoteSuccessJobs,
     },
   });
-  const narrowedPromoteState = await narrowedPromoteHarness.read();
+  const narrowedPromoteState = await narrowedPromoteHarness.read({ planId });
   assert.equal(narrowedPromoteState.eligible, true);
   assert.equal(narrowedPromoteState.producer_succeeded, false);
   assert.equal(narrowedPromoteState.prior_delivered_source, base);
+
+  // 4b. Promotion that misses a registered non-canary repo cannot credit full-fleet delivery.
+  const partialPromoteRun = {
+    ...suppressedPromoteRun,
+    id: 907,
+    display_title: `Maint 68 promote auto  ${planId} ${source}`,
+  };
+  const partialPromoteHarness = fullScopeRefreshHarness(t, {
+    runs: [partialPromoteRun, canaryFallbackRun, baselineRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+    jobsByRunId: {
+      902: canaryFallbackJobs,
+      907: [promoteSuccessJobs[0], promoteSuccessJobs[2], promoteSuccessJobs[3]],
+    },
+  });
+  const partialPromoteState = await partialPromoteHarness.read({ planId });
+  assert.equal(partialPromoteState.eligible, true);
+  assert.equal(partialPromoteState.producer_succeeded, false);
+  assert.equal(partialPromoteState.prior_delivered_source, base);
+
+  // 4c. Promotion for a different plan_id (e.g. source-delta on same source SHA) cannot credit full-fleet delivery.
+  const mismatchedPlanPromoteRun = {
+    ...partialPromoteRun,
+    id: 908,
+    display_title: `Maint 68 promote auto  ${`sha256:${'8'.repeat(64)}`} ${source}`,
+  };
+  const mismatchedPlanPromoteHarness = fullScopeRefreshHarness(t, {
+    runs: [mismatchedPlanPromoteRun, canaryFallbackRun, baselineRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+    jobsByRunId: {
+      902: canaryFallbackJobs,
+      908: promoteSuccessJobs,
+    },
+  });
+  const mismatchedPlanPromoteState = await mismatchedPlanPromoteHarness.read({ planId });
+  assert.equal(mismatchedPlanPromoteState.eligible, true);
+  assert.equal(mismatchedPlanPromoteState.producer_succeeded, false);
+  assert.equal(mismatchedPlanPromoteState.prior_delivered_source, base);
+
+  // 4d. Dry-run promotion (reconciliation skipped) or stale promote predating the canary run cannot credit delivery.
+  const dryRunPromoteRun = {
+    ...partialPromoteRun,
+    id: 909,
+  };
+  const olderPromoteRun = {
+    ...partialPromoteRun,
+    id: 910,
+    run_started_at: '2026-12-23T04:50:00Z',
+    created_at: '2026-12-23T04:50:00Z',
+    updated_at: '2026-12-23T04:55:00Z',
+  };
+  const invalidPromoteHarness = fullScopeRefreshHarness(t, {
+    runs: [dryRunPromoteRun, canaryFallbackRun, olderPromoteRun, baselineRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+    jobsByRunId: {
+      902: canaryFallbackJobs,
+      909: [
+        promoteSuccessJobs[0],
+        promoteSuccessJobs[1],
+        promoteSuccessJobs[2],
+        { name: 'Start generated delivery reconciliation', status: 'completed', conclusion: 'skipped' },
+      ],
+      910: promoteSuccessJobs,
+    },
+  });
+  const invalidPromoteState = await invalidPromoteHarness.read({ planId });
+  assert.equal(invalidPromoteState.eligible, true);
+  assert.equal(invalidPromoteState.producer_succeeded, false);
+  assert.equal(invalidPromoteState.prior_delivered_source, base);
+
+  // 4e. Canary-only run without a reconciliation job still cannot credit full-fleet delivery.
+  const noContinueCanaryHarness = fullScopeRefreshHarness(t, {
+    runs: [canaryFallbackRun, baselineRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+    jobsByRunId: { 902: canaryFallbackJobs.slice(0, 3) },
+  });
+  const noContinueCanaryState = await noContinueCanaryHarness.read({ planId });
+  assert.equal(noContinueCanaryState.eligible, true);
+  assert.equal(noContinueCanaryState.producer_succeeded, false);
+  assert.equal(noContinueCanaryState.prior_delivered_source, base);
 
   // 5. SHA fallback still does not credit an unpromoted candidate-mode dispatch.
   const shaFallbackHarness = fullScopeRefreshHarness(t, {
@@ -2559,7 +2647,7 @@ test('Maint 71 candidate-mode dispatch does not count as fleet delivery when pro
     payloadBySha: {},
     jobsByRunId: { 902: canaryFallbackJobs },
   });
-  const shaFallbackState = await shaFallbackHarness.read();
+  const shaFallbackState = await shaFallbackHarness.read({ planId });
   assert.equal(shaFallbackState.eligible, true);
   assert.equal(shaFallbackState.producer_succeeded, false);
 
@@ -2579,7 +2667,7 @@ test('Maint 71 candidate-mode dispatch does not count as fleet delivery when pro
     },
     jobsByRunId: { 902: canaryFallbackJobs },
   });
-  const canaryOnlyState = await canaryOnlyHarness.read({ registeredRepositories: [] });
+  const canaryOnlyState = await canaryOnlyHarness.read({ registeredRepositories: [], planId });
   assert.equal(canaryOnlyState.eligible, false);
   assert.equal(canaryOnlyState.producer_succeeded, true);
   assert.equal(canaryOnlyState.unchanged_since, source);
@@ -2603,7 +2691,7 @@ test('Maint 71 candidate-mode dispatch does not count as fleet delivery when pro
       906: promoteSuccessJobs,
     },
   });
-  const promotedState = await promotedHarness.read();
+  const promotedState = await promotedHarness.read({ planId });
   assert.equal(promotedState.eligible, false);
   assert.equal(promotedState.producer_succeeded, true);
   assert.equal(promotedState.unchanged_since, source);
