@@ -219,6 +219,21 @@ def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
         "route",
         _event("someone-else", "NONE", sender="stranske", action="labeled"),
     )
+    assert _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event(
+            "someone-else",
+            "NONE",
+            sender="stranske-automation-bot",
+            action="labeled",
+        ),
+    )
+    assert _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "CONTRIBUTOR", sender="repo-maintainer", action="labeled"),
+    )
     assert _runs(CONSUMER_INTAKE, "route", _event("stranske", "OWNER"))
     assert _evaluate(_condition(CONSUMER_INTAKE, "route"), _dispatch_event())
     assert _evaluate(_condition(CONSUMER_INTAKE, "route"), _dispatch_event(mode="chatgpt_sync"))
