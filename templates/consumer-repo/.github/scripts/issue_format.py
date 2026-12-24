@@ -349,7 +349,13 @@ def _normalise_cited_path(raw: str, repo_root: Path | None = None) -> str | None
     segments = candidate.split("/")
     if len(segments) == 2:
         first, second = segments
-        if "." not in second and not _has_matching_top_level_dir(first, repo_root):
+        # A dot alone is not a file extension: repository names such as
+        # `stranske/Workflows.github.io` carry one too. Only a recognised
+        # path extension (or a matching top-level directory) makes a
+        # two-segment token a cited file instead of an owner/name pair.
+        if not second.lower().endswith(_PATHISH_EXT) and not _has_matching_top_level_dir(
+            first, repo_root
+        ):
             return None
     return candidate
 

@@ -1461,6 +1461,14 @@ def test_action_and_repository_names_are_not_cited_paths(
     assert validator._cited_paths("`stranske/Workflows@main`") == []
     assert validator._cited_paths("`peter-evans/create-pull-request@v7`") == []
     assert validator._cited_paths("`src/app.py@main`") == []
+    # A dot in the second segment is not a file extension: dotted repository
+    # names are owner/name pairs, not cited files.
+    assert validator._cited_paths("`stranske/Workflows.github.io`") == []
+    assert validator._cited_paths("`peter-evans/some.action`") == []
+    # Genuine two-segment files keep being cited, at a known top-level
+    # directory or by recognised file extension alone.
+    assert validator._cited_paths("`src/app.py`") == ["src/app.py"]
+    assert validator._cited_paths("`collect/quality.py`") == ["collect/quality.py"]
     fixture_cited = validator._cited_paths(WORKFLOWS_5979_BODY)
     assert not any(
         cited.startswith(("stranske/", "peter-evans/")) for cited in fixture_cited
@@ -1478,3 +1486,7 @@ def test_action_and_repository_names_are_not_cited_paths(
     report = validator.validate(bad, repo_root=tmp_path)
     assert not report.ok
     assert "None of the 3 paths" in report.as_markdown()
+    # Both absent src/ files are named in the refusal, not filtered away as
+    # owner/name pairs.
+    assert "`src/missing_a.py`" in report.as_markdown()
+    assert "`src/missing_b.py`" in report.as_markdown()
