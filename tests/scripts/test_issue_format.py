@@ -1460,6 +1460,8 @@ def test_action_and_repository_names_are_not_cited_paths(
     assert validator._cited_paths("`stranske/Workflows` `peter-evans/...abc`") == []
     assert validator._cited_paths("`stranske/Workflows@main`") == []
     assert validator._cited_paths("`peter-evans/create-pull-request@v7`") == []
+    assert validator._cited_paths("`actions/checkout@v4`") == []
+    assert validator._cited_paths("`stranske/Workflows:123`") == []
     assert validator._cited_paths("`src/app.py@main`") == []
     # A dot in the second segment is not a file extension: dotted repository
     # names are owner/name pairs, not cited files.
