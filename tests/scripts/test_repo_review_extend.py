@@ -135,13 +135,13 @@ def test_extend_dropped_when_counterpart_rejects_gap() -> None:
 
 
 def test_write_improvements_catalog_one_page(tmp_path: Path) -> None:
+    from scripts.repo_review_publication.approval_ledger import finding_id
     from scripts.repo_review_publication.improvements_catalog import (
         MAX_SUMMARY_WORDS,
         build_improvements_catalog,
-        write_improvements_catalog,
         word_count,
+        write_improvements_catalog,
     )
-    from scripts.repo_review_publication.approval_ledger import finding_id
 
     repo = "stranske/Counter_Risk"
     candidate = _extend_round1_candidate()
