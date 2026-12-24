@@ -13,22 +13,27 @@ run-name: >-
 # All sync targets are declared in .github/sync-manifest.yml
 # DO NOT add hardcoded file lists here - update the manifest instead
 #
-# Triggered by one daily coalescing run or an explicit operator dispatch.
+# Triggered by a twice-weekly coalescing run (Monday and Thursday) or an explicit operator dispatch.
 
 on:
   schedule:
-    # Debounced sync: coalesce template changes into ONE daily run rather than a
-    # per-push PR wave across the consumer fleet (the dominant sync-PR-volume driver,
-    # per docs/review-2026-05-29/sync-system/). The prepare job hash-compares before
-    # creating any PR, so a scheduled run with nothing to sync is a ~30s no-op (zero
-    # PRs). Runtime behavior already reaches consumers instantly via @main; only the
-    # synced file COPIES wait for this run. For an immediate sync, use the manual
-    # workflow_dispatch below. Release publication deliberately does not create
-    # a second delivery cycle. Daily ordering:
+    # Debounced sync: coalesce template changes into two weekly runs (Monday and
+    # Thursday at 05:00 UTC) rather than a daily or per-push PR wave across the
+    # consumer fleet (the dominant sync-PR-volume driver, per
+    # docs/review-2026-05-29/sync-system/ and the 2026-12-23 owner decision).
+    # The prepare job hash-compares before creating any PR, so a scheduled run
+    # with nothing to sync is a ~30s no-op (zero PRs). Runtime behavior already
+    # reaches consumers instantly via @main; only the synced file COPIES wait
+    # for Monday or Thursday (longest scheduled gap: Thursday 05:00 to Monday
+    # 05:00 = 96h). For an urgent new-source canary outside the schedule, use
+    # workflow_dispatch below with urgent_reason set; actions on an open
+    # campaign and previews do not need a reason. Release publication
+    # deliberately does not create a second delivery cycle. Scheduled ordering
+    # (Monday and Thursday):
     #   05:00 maint-68 sync  ->  05:30 maint-71 janitor  ->  Health 68 drift scan after that
     #   janitor pass completes, and again at 06:15.
     # (Removing the push trigger also moots the G2 push-allowlist-vs-manifest drift.)
-    - cron: '0 5 * * *'
+    - cron: '0 5 * * 1,4'
   workflow_dispatch:
     inputs:
       repos:
@@ -87,6 +92,10 @@ on:
         required: false
       scope_head_sha:
         description: 'Exact source-range head commit (defaults to this workflow source)'
+        type: string
+        required: false
+      urgent_reason:
+        description: 'Reason for an urgent new-source canary outside the Mon/Thu schedule (not needed for open campaigns or previews)'
         type: string
         required: false
 
@@ -212,6 +221,7 @@ jobs:
     timeout-minutes: ${{ inputs.no_impact_preview && 8 || 360 }}
     outputs:
       refresh_allowed: ${{ steps.refresh.outputs.allowed }}
+      cadence_allowed: ${{ steps.cadence.outputs.allowed }}
       repos: ${{ steps.repos.outputs.matrix }}
       template_hash: ${{ steps.manifest.outputs.template_hash }}
       plan_id: ${{ steps.manifest.outputs.plan_id }}
@@ -453,7 +463,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       - name: Checkout delivery guard at workflow ref
-        if: inputs.no_impact_preview || ((inputs.phase || 'canary') == 'canary' && inputs.dry_run != true) || (steps.manifest.outputs.plan_id == env.LMS_GUARD_PLAN && inputs.phase == 'promote')
+        if: github.event_name == 'workflow_dispatch' || inputs.no_impact_preview || ((inputs.phase || 'canary') == 'canary' && inputs.dry_run != true) || (steps.manifest.outputs.plan_id == env.LMS_GUARD_PLAN && inputs.phase == 'promote')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -461,6 +471,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts
+            .github/workflows/maint-68-sync-consumer-repos.yml
             config/consumer_sync_canaries.json
             config/consumer_sync_no_impact.json
             scripts
@@ -506,9 +517,42 @@ jobs:
             core.setOutput('qualified', 'true');
             core.setOutput('peers', JSON.stringify(qualification.peerEvidence));
 
+      - name: Enforce twice-weekly cadence for new-source canary dispatches
+        id: cadence
+        if: github.event_name == 'workflow_dispatch' && !inputs.no_impact_preview
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_PHASE: ${{ inputs.phase || 'canary' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          NO_IMPACT_PREVIEW: ${{ inputs.no_impact_preview || false }}
+          NATIVE_SCOPE_RUN_ID: ${{ inputs.native_scope_run_id || '' }}
+          URGENT_REASON: ${{ inputs.urgent_reason || '' }}
+          EXPECTED_PLAN_ID: ${{ inputs.expected_plan_id || '' }}
+          REFRESH_KEY: ${{ inputs.refresh_key || '' }}
+          SOURCE_COMMIT: ${{ steps.scope_request.outputs.source_commit }}
+          PLAN_ID: ${{ steps.manifest.outputs.plan_id }}
+        with:
+          github-token: ${{ secrets.OWNER_PR_PAT }}
+          script: |
+            const { runCadenceGuard } = require('./.delivery-tools/.github/scripts/consumer_sync/maint68_cadence_guard');
+            const { createTokenAwareRetry } = require('./.delivery-tools/.github/scripts/github-api-with-retry');
+            const { canaries } = require('./.delivery-tools/config/consumer_sync_canaries.json');
+            const { withRetry } = await createTokenAwareRetry({
+              github, core, env: {}, tokenRegistry: { isInitialized: () => false },
+              task: 'maint68-cadence-guard',
+            });
+            await runCadenceGuard({
+              env: process.env,
+              core,
+              withRetry,
+              expectedCanaries: canaries.map((row) => row.repo),
+              workflowPath: './.delivery-tools/.github/workflows/maint-68-sync-consumer-repos.yml',
+            });
+
       - name: Check content refresh guard
         id: refresh
-        if: (inputs.phase || 'canary') == 'canary' && inputs.dry_run != true
+        if: (inputs.phase || 'canary') == 'canary' && inputs.dry_run != true && steps.cadence.outputs.allowed != 'false'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           SOURCE_COMMIT: ${{ steps.scope_request.outputs.source_commit }}
@@ -840,7 +884,7 @@ jobs:
   sync:
     name: Sync ${{ matrix.repo }}
     needs: [prepare, validate]
-    if: ${{ !inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.prepare.outputs.phase != 'preview' && needs.prepare.outputs.has_plan_items == 'true' && needs.prepare.outputs.refresh_allowed != 'false' }}
+    if: ${{ !inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.prepare.outputs.phase != 'preview' && needs.prepare.outputs.has_plan_items == 'true' && needs.prepare.outputs.refresh_allowed != 'false' && needs.prepare.outputs.cadence_allowed != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -2764,9 +2808,11 @@ jobs:
           ### Resolution Steps
           1. Check the [failed workflow run](${RUN_URL}) for specific error messages
           2. Fix the underlying issue (lint errors, syntax errors, etc.)
-           3. The sync will automatically retry on next push to \`templates/consumer-repo/\`
-             or \`sync-manifest.yml\`
-          4. Or manually trigger: \`gh workflow run 'Maint 68 Sync Consumer Repos'\`
+          3. For routine template copies, wait for the next scheduled Maint 68 run
+             (Monday or Thursday at 05:00 UTC)
+          4. For an urgent new-source canary that cannot wait, trigger manually with a
+             reason: \`gh workflow run 'Maint 68 Sync Consumer Repos' -f urgent_reason='<why this cannot wait>'\`
+             (open-campaign repairs, refreshes, promotions, and previews do not need \`urgent_reason\`)
 
           ### Prevention
           Run \`ruff check scripts/\` locally before pushing changes to synced scripts.
@@ -2837,7 +2883,8 @@ jobs:
       && needs.validate.result != 'failure' && needs.validate.result != 'cancelled'
       && (needs.sync.result == 'success'
           || (needs.sync.result == 'skipped' && needs.prepare.outputs.has_plan_items != 'true'))
-      && inputs.dry_run != true && (inputs.phase || 'canary') != 'preview' }}
+      && inputs.dry_run != true && (inputs.phase || 'canary') != 'preview'
+      && needs.prepare.outputs.cadence_allowed != 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
