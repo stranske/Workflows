@@ -159,7 +159,27 @@ pass.
 
 ## Consumer sync entry points
 
-To preview or stage a delivery, use [Maint 68 Consumer Sync](../../.github/workflows/maint-68-sync-consumer-repos.yml).
+Maint 68 ([Maint 68 Consumer Sync](../../.github/workflows/maint-68-sync-consumer-repos.yml)) delivers
+template copies on a twice-weekly schedule: **Monday and Thursday at 05:00 UTC** (`0 5 * * 1,4`).
+Routine changes to copied files wait for the next Monday or Thursday run; shared reusable workflows
+called at `@main` take effect immediately without waiting for Maint 68. Health 68's drift coverage
+lease is 108 hours (the 96-hour Thursday-to-Monday gap plus 12 hours).
+
+To send an urgent new-source canary outside the Monday/Thursday schedule, dispatch Maint 68 with an
+explicit `urgent_reason`:
+
+```bash
+gh workflow run maint-68-sync-consumer-repos.yml \
+  --repo stranske/Workflows --ref main \
+  -f urgent_reason="<why this cannot wait for Monday/Thursday 05:00 UTC>"
+```
+
+A dispatched canary for a source commit with no open campaign stops with a notice naming the next
+scheduled run unless `urgent_reason` is set, and urgent dispatches print the reason in the run
+summary. Promotion, repair, refresh, and recovery of an already-open campaign (including Maint 71's
+candidate refreshes and promotion replays) and preview/dry-run dispatches do not require
+`urgent_reason`.
+
 [Maint 71 Merge Sync PRs](../../.github/workflows/maint-71-merge-sync-prs.yml) checks the plan and reconciles its PRs.
 If a delivery is waiting, inspect the campaign issue and [Maint 82 Sync/Dependency Campaign](../../.github/workflows/maint-82-sync-dependency-campaign.yml) for its recorded reason and next action.
 

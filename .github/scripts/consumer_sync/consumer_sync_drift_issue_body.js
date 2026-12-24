@@ -42,7 +42,7 @@ function formatPrefixCounts(report, limit = 8) {
   return lines.length ? lines : ['- No path-prefix details were reported.'];
 }
 
-const DEFAULT_LEASE_HOURS = 36;
+const DEFAULT_LEASE_HOURS = 108;
 const MAINT_68_RUNS_URL =
   'https://github.com/stranske/Workflows/actions/workflows/maint-68-sync-consumer-repos.yml';
 
@@ -171,7 +171,7 @@ function blockingActionLine(item) {
       'Read the latest Health 68 run log for this repo.';
   }
   return `- \`${item.repo}\`: drift with no delivery PR for the current plan for ${age}, ` +
-    `although Maint 68 runs daily. Read its latest run for this repo: ${MAINT_68_RUNS_URL}`;
+    `although Maint 68 runs twice weekly (Monday and Thursday). Read its latest run for this repo: ${MAINT_68_RUNS_URL}`;
 }
 
 function requiredActionLines(ledger) {
@@ -182,7 +182,7 @@ function requiredActionLines(ledger) {
     ];
   }
   if (ledger.blocking.length === 0) {
-    return ['- None. Uncovered drift younger than the lease is still being delivered by the daily Maint 68 run.'];
+    return ['- None. Uncovered drift younger than the lease is still being delivered by the scheduled Monday/Thursday Maint 68 run.'];
   }
   return ledger.blocking.map(blockingActionLine);
 }

@@ -257,8 +257,8 @@ jobs:
              - YAML syntax errors in templates
              - Missing files in manifest
           4. Fix the issue and either:
-             - Push a change to \`templates/consumer-repo/\` or \`.github/sync-manifest.yml\`
-             - Manually trigger: \`gh workflow run 'Maint 68 Sync Consumer Repos'\`
+             - Wait for the next scheduled Maint 68 run (Monday or Thursday at 05:00 UTC) for routine template copies
+             - Or, if urgent and unable to wait for Monday/Thursday, trigger manually with a reason: \`gh workflow run 'Maint 68 Sync Consumer Repos' -f urgent_reason='<why this cannot wait>'\` (open-campaign repairs, refreshes, promotions, and previews do not need \`urgent_reason\`)
 
           ### Prevention
           - Run \`ruff check scripts/\` before pushing
