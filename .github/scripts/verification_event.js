@@ -667,14 +667,18 @@ function guardExistingEvent(event, comments, assessmentIdentity) {
   // continue it; ordinary dispatch must never turn this into generation retry.
   if (!terminal && current.some(row => row.state?.retained_revalidation
       || row.state?.execution_binding?.retained_revalidation === true)) {
-    throw new Error('Current retained verification is incomplete; recover retained execution before another evaluation');
+    const error = new Error('Current retained verification is incomplete; recover retained execution before another evaluation');
+    error.code = 'VERIFIER_INCOMPLETE_EXECUTION';
+    throw error;
   }
   if (incomplete.length) {
     // An incomplete marker contradicting a terminal never authorizes another
     // provider call. Preserve the original cause rather than rewriting history.
     if (!terminal && incomplete.every(row => row.state.retry_kind === 'known_no_evaluation'
         && row.state.retryable === true)) return 'retry';
-    throw new Error('Current verification event is incomplete; recover retained execution before another evaluation');
+    const error = new Error('Current verification event is incomplete; recover retained execution before another evaluation');
+    error.code = 'VERIFIER_INCOMPLETE_EXECUTION';
+    throw error;
   }
   if (!terminal && current.some(row => row.kind === 'pending')) {
     const error = new Error('Current verification event is pending; recover existing execution before another evaluation');
