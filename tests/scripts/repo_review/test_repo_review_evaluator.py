@@ -1625,6 +1625,75 @@ def test_feedback_covers_converged_cycle_binding() -> None:
     assert evaluator.feedback_covers_converged({}, "not-a-date", converged) is False
 
 
+def test_packet_labels_feedback_from_an_earlier_cycle(tmp_path: Path) -> None:
+    state = _tiering_state(tmp_path)
+    synth = state["round2_converged"]["synthesized_at"]
+    output_dir = tmp_path / "out"
+
+    stale_feedback = {"decision": "approve", "priority": "high"}
+    stale_state = evaluator.collect_repo_state(
+        tmp_path,
+        evaluator.RepoConfig(
+            repo=state["repo"],
+            local_path="Trend_Model_Project",
+            status="active",
+            cadence="weekly",
+            decision_anchor="trend model workflow",
+        ),
+        review_profile=state["review_profile"],
+        feedback_decision=stale_feedback,
+        round2_converged=state["round2_converged"],
+        remote_progress={},
+    )
+    evaluator.write_packet(output_dir, [stale_state], generated_on="2026-06-01")
+    stale_packet = (output_dir / "human-decision-packet.md").read_text(encoding="utf-8")
+    assert "Recorded feedback for this cycle: none" in stale_packet
+    assert "Earlier cycle recorded feedback: `approve` / priority `high`" in stale_packet
+
+    pinned_feedback = {
+        "decision": "approve",
+        "priority": "high",
+        "approved_converged_synthesized_at": synth,
+    }
+    pinned_state = evaluator.collect_repo_state(
+        tmp_path,
+        evaluator.RepoConfig(
+            repo=state["repo"],
+            local_path="Trend_Model_Project",
+            status="active",
+            cadence="weekly",
+            decision_anchor="trend model workflow",
+        ),
+        review_profile=state["review_profile"],
+        feedback_decision=pinned_feedback,
+        round2_converged=state["round2_converged"],
+        remote_progress={},
+    )
+    evaluator.write_packet(output_dir / "pinned", [pinned_state], generated_on="2026-06-01")
+    pinned_packet = (output_dir / "pinned" / "human-decision-packet.md").read_text(encoding="utf-8")
+    assert "Recorded feedback for this cycle: `approve` / priority `high`" in pinned_packet
+    assert "Recorded feedback for this cycle: none" not in pinned_packet
+
+    auto_feedback = {"decision": "approve", "priority": "normal", "auto_approve_new": True}
+    auto_state = evaluator.collect_repo_state(
+        tmp_path,
+        evaluator.RepoConfig(
+            repo=state["repo"],
+            local_path="Trend_Model_Project",
+            status="active",
+            cadence="weekly",
+            decision_anchor="trend model workflow",
+        ),
+        review_profile=state["review_profile"],
+        feedback_decision=auto_feedback,
+        round2_converged=state["round2_converged"],
+        remote_progress={},
+    )
+    evaluator.write_packet(output_dir / "auto", [auto_state], generated_on="2026-06-01")
+    auto_packet = (output_dir / "auto" / "human-decision-packet.md").read_text(encoding="utf-8")
+    assert "This approval applies to new cycles (`auto_approve_new`)." in auto_packet
+
+
 def test_build_approved_issue_queue_includes_approved_scorecard_findings() -> None:
     from scripts.repo_review_scorecard import SCHEMA
 
