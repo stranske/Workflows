@@ -7,7 +7,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.workflows.node_tap import assert_named_node_test
+
+# Deliberate-break rewrites keepalive_loop.js in the checkout; keep the module on one xdist worker.
+pytestmark = [pytest.mark.serial, pytest.mark.xdist_group(name="issue_6039_keepalive")]
 
 _RATE_LIMIT_NOTICE_TEST = "recent rate-limit notice is found after many comments"
 _KEEPALIVE_LOOP_JS = Path(__file__).resolve().parents[2] / ".github/scripts/keepalive_loop.js"
