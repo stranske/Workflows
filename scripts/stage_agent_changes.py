@@ -117,8 +117,8 @@ def find_conflict_marker_line(content: bytes, marker_size: int) -> int | None:
     # exact-length `<` marker followed by whitespace or line end, while pytest
     # headings and longer `=` heading underlines are not matched.
     marker = re.compile(rb"(?:<{%d}|>{%d}|\|{%d})(?:[ \t].*)?" % ((marker_size,) * 3))
-    for lineno, line in enumerate(content.splitlines(), start=1):
-        if marker.fullmatch(line):
+    for lineno, line in enumerate(content.split(b"\n"), start=1):
+        if marker.fullmatch(line.removesuffix(b"\r")):
             return lineno
     return None
 

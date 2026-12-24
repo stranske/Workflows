@@ -165,6 +165,25 @@ def test_pytest_headings_are_not_conflict_markers(repo, name, content):
             "line 1\n" "incoming\n" ">>>>>>>\n",
             3,
         ),
+        (
+            "=================================== FAILURES ===================================\n"
+            "details\n"
+            "<<<<<<< HEAD\n"
+            "ours\n"
+            "=======\n"
+            "incoming\n"
+            ">>>>>>> incoming\n",
+            3,
+        ),
+        (
+            "collecting ...\rcollecting 0 items\n"
+            "<<<<<<< HEAD\n"
+            "ours\n"
+            "=======\n"
+            "incoming\n"
+            ">>>>>>> incoming\n",
+            2,
+        ),
     ],
     ids=[
         "full-block",
@@ -172,6 +191,8 @@ def test_pytest_headings_are_not_conflict_markers(repo, name, content):
         "lone-closing-marker",
         "bare-opening-marker",
         "bare-closing-marker",
+        "pytest-heading-before-conflict-block",
+        "cr-progress-line-before-conflict-block",
     ],
 )
 def test_real_conflict_block_is_refused(repo, content, expected_line):
