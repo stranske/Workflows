@@ -2105,8 +2105,15 @@ def test_code_fences_do_not_change_sections_or_json() -> None:
 - [ ] Example criterion inside fence
 ```
 """
-    data = followup_issue_generator.extract_original_issue_data(body)
+    sections = followup_issue_generator._parse_sections(body)
+    assert followup_issue_generator._parse_checklist(sections["tasks"]) == [
+        "Ship fence-aware parsing"
+    ]
+    assert followup_issue_generator._parse_checklist(sections["acceptance"]) == [
+        "Named regression test passes"
+    ]
 
+    data = followup_issue_generator.extract_original_issue_data(body)
     assert data.tasks == ["Ship fence-aware parsing"]
     assert data.acceptance_criteria == ["Named regression test passes"]
 
