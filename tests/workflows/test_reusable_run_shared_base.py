@@ -258,9 +258,11 @@ def test_extracted_setup_steps_not_duplicated_in_runners(workflow_rel: str) -> N
     assert target_with["ref"] == "${{ inputs.pr_ref || github.ref }}"
     assert target_with["token"] == "${{ steps.bootstrap_app_token.outputs.token || github.token }}"
     if workflow_rel in PERSISTED_TARGET_CREDENTIALS:
-        assert target_with.get("persist-credentials", True) is not False
-    else:
-        assert target_with["persist-credentials"] is False
+        # Documented exception: these runners keep the checkout default (persisted). Every
+        # other runner must still set persist-credentials: false explicitly.
+        assert "persist-credentials" not in target_with
+        target_with = {**target_with, "persist-credentials": False}
+    assert target_with["persist-credentials"] is False
     assert target_with["clean"] is False
     assert steps.index(target_checkout) < steps.index(run_base_checkout_steps[0]), (
         f"{workflow_rel}: target checkout must precede the nested local-action "

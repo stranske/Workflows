@@ -618,8 +618,8 @@ def test_every_runner_calls_shared_contract_and_checkout_includes_scripts():
             2 if agent == "codex" else 1
         )
         assert "git reset HEAD --" not in text
-        if agent in ("cursor", "gemini"):
-            assert "            scripts\n" in text
+        # The scripts sparse-checkout lives in agent-run-base, asserted below.
+        assert "/.github/actions/agent-run-base" in text
     action = (ROOT / ".github/actions/agent-run-base/action.yml").read_text()
     assert "          scripts\n" in action
     codex = (ROOT / ".github/workflows/reusable-codex-run.yml").read_text()

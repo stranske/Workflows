@@ -312,7 +312,7 @@ def test_octokit_restore_precedes_both_install_surfaces(agent: str) -> None:
         (
             "workspace",
             ".github/scripts",
-            "Agent run base setup" if agent in ("codex", "claude") else "Setup API client",
+            "Agent run base setup",
         ),
         ("Workflows", ".workflows-lib/.github/scripts", "Ensure Workflows script deps"),
     ):
