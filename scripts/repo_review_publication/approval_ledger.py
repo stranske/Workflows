@@ -1,8 +1,8 @@
 """Preserve reviewed approval snapshots across weekly queue regeneration.
 
-The ledger is local review state, not a source of new approvals. Every entry must
-match an item in its hash-bound original approved queue. Related or expanded
-findings belong in the backlog, not in the preserved approval's scope.
+The ledger is local review state, not a source of new approvals. Historical
+approval entries match items in a hash-bound original queue. Top-up filings
+record the current approval and its issue URL independently of that queue.
 """
 
 from __future__ import annotations
@@ -184,19 +184,33 @@ def merge_approval_ledger(
     ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
     if ledger.get("schema") != SCHEMA:
         raise ValueError("Unsupported repo-review approval ledger schema")
-    source_path = Path(ledger["source_queue_path"])
-    if not source_path.is_absolute():
-        source_path = ledger_path.parent / source_path
-    raw = source_path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != ledger.get("source_queue_sha256"):
-        raise ValueError("Original approved queue digest differs from approval ledger")
-    source = json.loads(raw)["issues"]
-    originals = {finding_id(item["repo"], item["title"]): item for item in source}
-    if len(originals) != len(source):
-        raise ValueError("Original approved queue contains duplicate finding identities")
     entries = ledger.get("entries")
     if not isinstance(entries, list):
         raise ValueError("Approval ledger entries must be a list")
+    filings = ledger.get("top_up_filings", {})
+    if not isinstance(filings, dict):
+        raise ValueError("Top-up filings must be keyed by finding identity")
+    filed_top_up = set()
+    for identity, filing in filings.items():
+        if identity != finding_id(filing["repo"], filing["title"]) or not filing.get("issue_urls"):
+            raise ValueError("Top-up filing lacks matching issue evidence")
+        if filing["repo"] in allowed_repos:
+            filed_top_up.add(identity)
+
+    source = []
+    if "source_queue_path" in ledger:
+        source_path = Path(ledger["source_queue_path"])
+        if not source_path.is_absolute():
+            source_path = ledger_path.parent / source_path
+        raw = source_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != ledger.get("source_queue_sha256"):
+            raise ValueError("Original approved queue digest differs from approval ledger")
+        source = json.loads(raw)["issues"]
+    elif entries or not filings:
+        raise ValueError("Approval ledger is missing its original approved queue")
+    originals = {finding_id(item["repo"], item["title"]): item for item in source}
+    if len(originals) != len(source):
+        raise ValueError("Original approved queue contains duplicate finding identities")
     result = copy.deepcopy(queue)
     identities: set[str] = set()
     preserved: dict[str, dict[str, Any]] = {}
@@ -266,8 +280,15 @@ def merge_approval_ledger(
         for entry in entries
         if entry.get("repo") in allowed_repos
     }
+    for identity in filed_top_up:
+        if identity in suppressed:
+            counts[filing_by_id[identity]] -= 1
+        counts["filed"] += 1
+        preserved.pop(identity, None)
     for item in result["issues"]:
         identity = finding_id(item["repo"], item["title"])
+        if identity in filed_top_up:
+            continue
         if identity not in suppressed:
             current.append(item)
         elif scope_digest(item) != scope_digest(originals[identity]):
@@ -308,61 +329,49 @@ def merge_approval_ledger(
     return result
 
 
-def record_top_up_filings(
+def record_top_up_filing(
     ledger_path: Path,
     *,
-    filings: list[dict[str, Any]],
+    identity: str,
+    issue_url: str,
     source_queue_path: Path,
     source_cycle: str,
     authority: str,
 ) -> None:
     """Record top-up issues only after GitHub filing succeeds."""
-    if not filings:
-        return
     raw = source_queue_path.read_bytes()
-    queue_digest = hashlib.sha256(raw).hexdigest()
-    source_issues = json.loads(raw).get("issues", [])
-    originals = {finding_id(item["repo"], item["title"]): item for item in source_issues}
-    if ledger_path.exists():
-        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    original = next(
+        (
+            item
+            for item in json.loads(raw)["issues"]
+            if finding_id(item["repo"], item["title"]) == identity
+        ),
+        None,
+    )
+    if original is None:
+        raise ValueError("Top-up filing does not match a queue item")
+    filing = {
+        "repo": original["repo"],
+        "title": original["title"],
+        "approved_item_sha256": item_digest(original),
+        "source_queue_sha256": hashlib.sha256(raw).hexdigest(),
+        "source_cycle": source_cycle,
+        "authority": authority,
+        "issue_urls": [issue_url],
+    }
+    with ledger_path.with_suffix(".lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ledger = (
+            json.loads(ledger_path.read_text(encoding="utf-8"))
+            if ledger_path.exists()
+            else {"schema": SCHEMA, "intake_hold": {"active": False}, "entries": []}
+        )
         if ledger.get("schema") != SCHEMA:
             raise ValueError("Unsupported repo-review approval ledger schema")
-        if ledger.get("source_queue_sha256") != queue_digest:
-            raise ValueError("Top-up ledger source queue digest differs from the current queue")
-        entries = ledger.get("entries")
-        if not isinstance(entries, list):
-            raise ValueError("Approval ledger entries must be a list")
-    else:
-        ledger = {
-            "schema": SCHEMA,
-            "source_queue_path": str(source_queue_path),
-            "source_queue_sha256": queue_digest,
-            "authority": authority,
-            "source_cycle": source_cycle,
-            "intake_hold": {"active": False},
-            "entries": [],
-        }
-        entries = ledger["entries"]
-    by_id = {entry["finding_id"]: entry for entry in entries}
-    for row in filings:
-        identity = row["finding_id"]
-        original = originals.get(identity)
-        if original is None:
-            raise ValueError("Top-up filing does not match a queue item")
-        digest = item_digest(original)
-        entry = by_id.get(identity)
-        if entry is None:
-            entry = {
-                "repo": original["repo"],
-                "title": original["title"],
-                "finding_id": identity,
-                "approved_item_sha256": digest,
-                "filing": {"status": "filed", "issues": []},
-            }
-            entries.append(entry)
-            by_id[identity] = entry
-        entry["approved_item_sha256"] = digest
-        entry["filing"] = {"status": "filed", "issues": list(row["issue_urls"])}
-    temporary = ledger_path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(ledger_path)
+        existing = ledger.setdefault("top_up_filings", {})
+        if not isinstance(existing, dict):
+            raise ValueError("Top-up filings must be keyed by finding identity")
+        existing.setdefault(identity, filing)
+        temporary = ledger_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(ledger_path)

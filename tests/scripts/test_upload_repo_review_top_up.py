@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 from scripts import upload_repo_review_issues as uploader
@@ -268,6 +269,25 @@ def test_similar_wording_is_reported_not_skipped(tmp_path: Path, monkeypatch, ca
 def test_second_run_files_nothing(tmp_path: Path, monkeypatch) -> None:
     stored = top_up_patches(monkeypatch, tmp_path)
     issues = [queue_issue("Only eligible item", priority="high")]
+    queue = tmp_path / "approved-issue-queue.json"
+    queue.write_text(json.dumps({"issues": issues}), encoding="utf-8")
+    feedback = tmp_path / "feedback.json"
+    feedback.write_text(json.dumps({"top_up": TOP_UP}), encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upload_repo_review_issues.py",
+            "--top-up",
+            "--apply",
+            "--queue",
+            str(queue),
+            "--feedback",
+            str(feedback),
+            "--authoring-dir",
+            str(tmp_path / "evidence"),
+        ],
+    )
 
     def create(item, prefix):
         stored.append(
@@ -283,20 +303,26 @@ def test_second_run_files_nothing(tmp_path: Path, monkeypatch) -> None:
         return "https://github.test/issues/9"
 
     monkeypatch.setattr(uploader, "create_issue", create)
-    first = uploader.upload_top_up_issues(
-        issues, prefix=["gh"], apply=True, top_up=TOP_UP, authoring_dir=tmp_path / "evidence"
+    assert uploader.main() == 0
+    assert len(stored) == 1
+    assert uploader.main() == 0
+    assert len(stored) == 1
+
+    queue.write_text(json.dumps({"issues": []}), encoding="utf-8")
+    regenerated = ledger.merge_approval_ledger(
+        {"issues": issues},
+        queue.with_name("approval-ledger.json"),
+        allowed_repos={REPO},
+        top_up_repos={REPO},
     )
-    assert len(first["created"]) == 1
-    second = uploader.upload_top_up_issues(
-        issues, prefix=["gh"], apply=True, top_up=TOP_UP, authoring_dir=tmp_path / "evidence"
-    )
-    assert second["created"] == []
+    assert regenerated["issues"] == []
+    assert regenerated["approval_ledger"]["counts"]["filed"] == 1
 
 
 def test_changed_unfiled_item_does_not_block(tmp_path: Path, monkeypatch) -> None:
     original = queue_issue("Shared title", priority="high", candidate_index=1)
     changed = dict(original, body=original["body"] + "\nExpanded scope paragraph.\n")
-    source = tmp_path / "queue.json"
+    source = tmp_path / "original-queue.json"
     source.write_text(json.dumps({"issues": [original]}), encoding="utf-8")
     ledger_path = tmp_path / "approval-ledger.json"
     ledger_path.write_text(
@@ -329,10 +355,8 @@ def test_changed_unfiled_item_does_not_block(tmp_path: Path, monkeypatch) -> Non
     )
     assert merged["issues"]
     assert not merged.get("approval_scope_conflicts")
-    source.write_text(json.dumps({"issues": [changed]}), encoding="utf-8")
-    ledger_data = json.loads(ledger_path.read_text(encoding="utf-8"))
-    ledger_data["source_queue_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
-    ledger_path.write_text(json.dumps(ledger_data), encoding="utf-8")
+    queue = tmp_path / "approved-issue-queue.json"
+    queue.write_text(json.dumps(merged), encoding="utf-8")
     top_up_patches(monkeypatch, tmp_path)
     created: list[str] = []
     monkeypatch.setattr(
@@ -346,11 +370,18 @@ def test_changed_unfiled_item_does_not_block(tmp_path: Path, monkeypatch) -> Non
         apply=True,
         top_up=TOP_UP,
         ledger_path=ledger_path,
-        queue_path=source,
+        queue_path=queue,
         authoring_dir=tmp_path / "evidence",
     )
     assert created == ["Shared title"]
     assert summary["created"]
+    queue.write_text(json.dumps({"issues": []}), encoding="utf-8")
+    regenerated = ledger.merge_approval_ledger(
+        {"issues": [changed]}, ledger_path, allowed_repos={REPO}, top_up_repos={REPO}
+    )
+    assert regenerated["issues"] == []
+    assert not regenerated.get("approval_scope_conflicts")
+    assert regenerated["approval_ledger"]["counts"] == {"unfiled": 0, "filed": 1, "unknown": 0}
 
 
 def test_empty_repository_reports_zero_left(tmp_path: Path, monkeypatch, capsys) -> None:

@@ -800,12 +800,12 @@ def upload_top_up_issues(
     try:
         from scripts.repo_review_publication.approval_ledger import (
             finding_id,
-            record_top_up_filings,
+            record_top_up_filing,
         )
     except ModuleNotFoundError:  # pragma: no cover
         from repo_review_publication.approval_ledger import (  # type: ignore[no-redef]
             finding_id,
-            record_top_up_filings,
+            record_top_up_filing,
         )
 
     target = int(top_up["target"])
@@ -840,7 +840,6 @@ def upload_top_up_issues(
         "semantic_reports": [],
     }
     pending: list[dict[str, Any]] = []
-    pending_meta: list[str] = []
 
     for repo in repo_list:
         eligible = sorted(
@@ -889,7 +888,6 @@ def upload_top_up_issues(
                 filed_now += 1
                 continue
             pending.append(issue)
-            pending_meta.append(finding_id(repo, title))
             filed_now += 1
             existing_issues.append(
                 {"title": title, "body": body_with_item_marker(repo, title, str(issue["body"]))}
@@ -912,21 +910,20 @@ def upload_top_up_issues(
             pending, output_root=authoring_dir or Path("docs/reports/repo-review/prompt-authoring")
         )
         summary["authoring"] = receipt
-        filings: list[dict[str, Any]] = []
         for index, issue in enumerate(authored):
             url = create_issue(issue, prefix)
             summary["created"].append({"repo": issue["repo"], "title": issue["title"], "url": url})
+            if ledger_path is not None and queue_path is not None:
+                record_top_up_filing(
+                    ledger_path,
+                    identity=finding_id(issue["repo"], issue["title"]),
+                    issue_url=url,
+                    source_queue_path=queue_path,
+                    source_cycle=source_cycle,
+                    authority="repo-review top-up upload",
+                )
+                summary["ledger_updated"] = True
             record_authoring_delivery(receipt, index, url)
-            filings.append({"finding_id": pending_meta[index], "issue_urls": [url]})
-        if ledger_path is not None and queue_path is not None:
-            record_top_up_filings(
-                ledger_path,
-                filings=filings,
-                source_queue_path=queue_path,
-                source_cycle=source_cycle,
-                authority="repo-review top-up upload",
-            )
-            summary["ledger_updated"] = True
     return summary
 
 
@@ -1067,7 +1064,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--ledger",
         type=Path,
-        help="Approval ledger path to update after a successful --top-up --apply run.",
+        help="Approval ledger for --top-up --apply (default: approval-ledger.json beside the queue).",
     )
     parser.add_argument(
         "--top-up",
@@ -1112,7 +1109,7 @@ def main() -> int:
                 prefix=shlex.split(args.gh_prefix),
                 apply=args.apply,
                 top_up=top_up,
-                ledger_path=args.ledger,
+                ledger_path=args.ledger or args.queue.with_name("approval-ledger.json"),
                 queue_path=args.queue,
                 source_cycle=str(metadata.get("generated_on") or "top-up"),
                 authoring_dir=getattr(args, "authoring_dir", None),
