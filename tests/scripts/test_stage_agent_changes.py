@@ -94,7 +94,7 @@ def test_resolved_merge_stages_content_and_deletion_preserving_partial_index(rep
     assert b"codex-session-merge.jsonl" not in git(repo, "ls-tree", "--name-only", "HEAD")
 
 
-@pytest.mark.parametrize("marker_size,crlf", [(7, False), (5, False), (7, True)])
+@pytest.mark.parametrize("marker_size,crlf", [(7, False), (5, False), (9, False), (7, True)])
 def test_unresolved_markers_refuse_without_changing_index(repo, marker_size, crlf):
     write(repo, ".gitattributes", f"source.py conflict-marker-size={marker_size}\n")
     make_conflicts(repo, ["source.py"])
@@ -105,6 +105,83 @@ def test_unresolved_markers_refuse_without_changing_index(repo, marker_size, crl
     result = subprocess.run([sys.executable, str(HELPER)], cwd=repo, capture_output=True)
     assert result.returncode != 0
     assert b"Unresolved conflict markers" in result.stderr
+    assert b"line 1" in result.stderr
+    assert index_bytes(repo) == before
+    assert git(repo, "ls-files", "--unmerged", "-z")
+
+
+@pytest.mark.parametrize(
+    "name,content",
+    [
+        (
+            "red.stdout",
+            "F                                                                        [100%]\n"
+            "=================================== FAILURES ===================================\n"
+            "=========================== short test summary info ============================\n"
+            "1 failed in 0.14s\n",
+        ),
+        (
+            "notes.rst",
+            "Section Heading\n" "===============\n" "\n" "Eight Eq\n" "========\n",
+        ),
+    ],
+    ids=["pytest-headings", "equals-heading-underline"],
+)
+def test_pytest_headings_are_not_conflict_markers(repo, name, content):
+    make_conflicts(repo, [name])
+    write(repo, name, content)
+    result = subprocess.run([sys.executable, str(HELPER)], cwd=repo, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert git(repo, "ls-files", "--unmerged", "-z") == b""
+    assert git(repo, "show", f":{name}") == content.encode()
+
+
+@pytest.mark.parametrize(
+    "content,expected_line",
+    [
+        (
+            "before\n"
+            "<<<<<<< HEAD\n"
+            "ours\n"
+            "=======\n"
+            "incoming\n"
+            ">>>>>>> incoming\n"
+            "after\n",
+            2,
+        ),
+        (
+            "line 1\n" "line 2\n" "<<<<<<< HEAD\n" "ours\n",
+            3,
+        ),
+        (
+            "line 1\n" "line 2\n" "incoming\n" ">>>>>>> incoming\n",
+            4,
+        ),
+        (
+            "line 1\n" "<<<<<<<\n" "ours\n",
+            2,
+        ),
+        (
+            "line 1\n" "incoming\n" ">>>>>>>\n",
+            3,
+        ),
+    ],
+    ids=[
+        "full-block",
+        "lone-opening-marker",
+        "lone-closing-marker",
+        "bare-opening-marker",
+        "bare-closing-marker",
+    ],
+)
+def test_real_conflict_block_is_refused(repo, content, expected_line):
+    make_conflicts(repo, ["source.py"])
+    write(repo, "source.py", content)
+    before = index_bytes(repo)
+    result = subprocess.run([sys.executable, str(HELPER)], cwd=repo, capture_output=True)
+    assert result.returncode != 0
+    assert b"Unresolved conflict markers" in result.stderr
+    assert f"line {expected_line}".encode() in result.stderr
     assert index_bytes(repo) == before
     assert git(repo, "ls-files", "--unmerged", "-z")
 
