@@ -2496,6 +2496,39 @@ test('Maint 71 candidate-mode dispatch does not count as fleet delivery when pro
   assert.equal(failedPromoteState.non_canary_promote, true);
   assert.deepEqual(failedPromoteState.delivery_repositories, [changedNonCanary]);
 
+  // 2b. On the next source that modifies another non-canary repo, the unpromoted canary fallback
+  // must not become the baseline and omit the earlier undelivered change.
+  const nextSource = 'e'.repeat(40);
+  const nextPayload = {
+    digest: `sha256:${'4'.repeat(64)}`,
+    files: {
+      ...currentPayload.files,
+      [unchangedNonCanary]: { '.github/workflows/ci.yml': { content: 'ci-v2' } },
+    },
+  };
+  for (const runs of [
+    [canaryFallbackRun, baselineRun],
+    [failedPromoteRun, canaryFallbackRun, baselineRun],
+  ]) {
+    const nextSourceHarness = fullScopeRefreshHarness(t, {
+      runs,
+      expectedCanaries: canaries,
+      registeredRepositories,
+      sourceSha: nextSource,
+      payloadBySha: { [base]: baselinePayload, [source]: currentPayload, [nextSource]: nextPayload },
+      jobsByRunId: { 902: canaryFallbackJobs },
+    });
+    const nextSourceState = await nextSourceHarness.read();
+    assert.equal(nextSourceState.eligible, true);
+    assert.equal(nextSourceState.producer_succeeded, false);
+    assert.equal(nextSourceState.unchanged_since, undefined);
+    assert.equal(nextSourceState.prior_delivered_source, base);
+    assert.equal(nextSourceState.non_canary_promote, true);
+    assert.deepEqual(nextSourceState.delivery_repositories, [changedNonCanary, unchangedNonCanary]);
+    assert.equal(nextSourceState.changed_repository_count, 2);
+    assert.equal(nextSourceState.delivery_repository_count, 2);
+  }
+
   // 3. Promotion finishes green but suppresses Maint 71 reconciliation (e.g. legacy hold / dry run).
   const suppressedPromoteRun = {
     ...failedPromoteRun,
@@ -2529,6 +2562,32 @@ test('Maint 71 candidate-mode dispatch does not count as fleet delivery when pro
   assert.equal(suppressedPromoteState.eligible, true);
   assert.equal(suppressedPromoteState.producer_succeeded, false);
   assert.equal(suppressedPromoteState.prior_delivered_source, base);
+
+  // 3b. Promotion whose reconciliation job omits step details fails closed instead of crediting delivery.
+  const missingStepsPromoteHarness = fullScopeRefreshHarness(t, {
+    runs: [suppressedPromoteRun, canaryFallbackRun, baselineRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+    jobsByRunId: {
+      902: canaryFallbackJobs,
+      904: [
+        promoteSuccessJobs[0],
+        promoteSuccessJobs[1],
+        promoteSuccessJobs[2],
+        {
+          name: 'Start generated delivery reconciliation',
+          status: 'completed',
+          conclusion: 'success',
+          steps: [],
+        },
+      ],
+    },
+  });
+  const missingStepsPromoteState = await missingStepsPromoteHarness.read({ planId });
+  assert.equal(missingStepsPromoteState.eligible, true);
+  assert.equal(missingStepsPromoteState.producer_succeeded, false);
+  assert.equal(missingStepsPromoteState.prior_delivered_source, base);
 
   // 4. Narrowed subset promotion (repos=...) cannot credit full-fleet delivery.
   const narrowedPromoteRun = {

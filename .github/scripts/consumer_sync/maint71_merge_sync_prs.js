@@ -590,12 +590,12 @@ async function attachCanaryRefreshFailureEvidence({ runs, withRetry, location, n
 function maint68ReconciliationDispatched(jobs) {
   if (!Array.isArray(jobs)) return false;
   const continueJobs = jobs.filter((job) => job?.name === 'Start generated delivery reconciliation');
-  return continueJobs.some((job) => {
-    if (job.conclusion !== 'success') return false;
-    if (!Array.isArray(job.steps) || job.steps.length === 0) return true;
-    return job.steps.some((step) =>
-      step?.name === 'Dispatch Maint 71 for the generated lane' && step.conclusion === 'success');
-  });
+  return continueJobs.some((job) => (
+    job.conclusion === 'success'
+    && Array.isArray(job.steps)
+    && job.steps.some((step) =>
+      step?.name === 'Dispatch Maint 71 for the generated lane' && step.conclusion === 'success')
+  ));
 }
 
 function maint68ReconciliationSuppressed(jobs) {
