@@ -956,7 +956,7 @@ _REQUIRED_PROPERTY_RE = re.compile(r"^'([^']+)' is a required property$")
 def _consumer_ingest_diagnostic_keyword(err: Any) -> str:
     """Return a schema keyword label safe for CLI and report output.
 
-      Required-property messages are synthesized from declared schema property names
+    Required-property messages are synthesized from declared schema property names
     only. Other validators may embed rejected instances in ``err.message``.
     """
     if err.validator == "required":
