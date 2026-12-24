@@ -1386,6 +1386,52 @@ def test_rejected_ingest_diagnostics_omit_values(
         assert f'"{path}"' in report_blob
 
 
+def test_deliberate_break_consumer_ingest_restoring_e_message_leaks_marker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys
+) -> None:
+    """Deliberate-break guard: jsonschema ``e.message`` echoes rejected instance values."""
+    monkeypatch.setattr(vrc, "_consumer_ingest_diagnostic_keyword", lambda err: err.message)
+    document = {
+        "schema_version": "capability-bundle/v1",
+        "capability_id": "keepalive/test-bundle",
+        "version": _INGEST_DIAGNOSTIC_MARKER,
+        "content_hash": "sha256:" + ("a" * 64),
+        "selector": {"repo": "stranske/Workflows", "agent": "codex"},
+        "owner": "stranske/Workflows",
+        "fragments": {"task": "t", "acceptance": "a"},
+        "gates": ["frontend_verify@1"],
+        "rollback": "Remove bundle from registry.",
+        _INGEST_DIAGNOSTIC_MARKER: "unexpected-extra",
+    }
+    repo = "stranske/Ingest-Diagnostic-Consumer"
+    run_json = tmp_path / "ingest.json"
+    run_json.write_text(json.dumps(document), encoding="utf-8")
+    registry = _consumer_registry_file(tmp_path, repo, ["capability-bundle/v1"])
+    report_path = tmp_path / "report.json"
+
+    assert (
+        vrc.main(
+            [
+                str(run_json),
+                "--registry",
+                str(registry),
+                "--repo",
+                repo,
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--report-json",
+                str(report_path),
+            ]
+        )
+        == 1
+    )
+
+    captured = capsys.readouterr()
+    report_blob = report_path.read_text(encoding="utf-8")
+    combined = captured.out + captured.err + report_blob
+    assert _INGEST_DIAGNOSTIC_MARKER in combined
+
+
 @pytest.mark.parametrize("failure", ["missing", "directory", "invalid-json"])
 def test_main_rejects_unreadable_artifact_manifest(tmp_path, capsys, failure) -> None:
     manifest = tmp_path / "manifest.json"
