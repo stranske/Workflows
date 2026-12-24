@@ -188,7 +188,6 @@ def test_langchain_workflows_and_canonical_requirements_share_delivery_plan() ->
 
     for name in (
         "agents-auto-label.yml",
-        "agents-capability-check.yml",
         "agents-dedup.yml",
         "backplane-conformance.yml",
     ):
@@ -207,6 +206,34 @@ def test_langchain_workflows_and_canonical_requirements_share_delivery_plan() ->
     assert requirements.source_tree == "root"
     assert requirements.template_sync is None  # root-only since cohesion C1: no template copy
     assert requirements.delivery == "copy"
+
+
+def test_retired_capability_check_is_removed_and_nothing_loads_it() -> None:
+    root = Path(__file__).parents[2]
+    planned = compile_manifest(root / ".github" / "sync-manifest.yml", repo_root=root).to_plan()
+    entries = {item["target"] for item in planned["entries"]}
+    removals = {item["target"] for item in planned["removals"]}
+    for retired in (
+        ".github/workflows/agents-capability-check.yml",
+        "scripts/langchain/capability_check.py",
+    ):
+        assert retired not in entries
+        assert retired in removals
+        assert not (root / retired).exists()
+        assert not (root / "templates/consumer-repo" / retired).exists()
+
+    users = [
+        str(path.relative_to(root))
+        for folder in (".github/workflows", ".github/scripts", "scripts", "templates", "tools")
+        for path in (root / folder).rglob("*")
+        if path.suffix in {".yml", ".yaml", ".js", ".py", ".sh"}
+        and "node_modules" not in path.parts
+        and any(
+            name in path.read_text(encoding="utf-8", errors="ignore")
+            for name in ("capability_check", "agents-capability-check")
+        )
+    ]
+    assert users == []
 
 
 def test_retired_decompose_workflow_is_removed_without_losing_issue_shaping() -> None:

@@ -155,14 +155,14 @@ must not carry this label.
 
 ### Whose issues start agent work
 
-An issue wakes the labelling, duplicate, format, capability-check, optimizer and intake workflows only when one of
+An issue wakes the labelling, duplicate, format, optimizer and intake workflows only when one of
 these holds:
 
 - its author is the repository owner, a member or a collaborator;
 - its author is a fleet app (`github-actions[bot]`, `agents-workflows-bot[bot]`, `stranske-keepalive[bot]`,
   `renovate[bot]`, `dependabot[bot]`);
 - the repository owner caused the event, for example by adding a label to someone else's issue;
-- for the capability check and the optimizer, which react only to a label: anyone but the issue's author added it,
+- for the optimizer, which reacts only to a label: anyone but the issue's author added it,
   which takes triage rights.
 
 Any other issue stays open and unprocessed until the repository owner adds a label (that `labeled` event is
@@ -292,7 +292,7 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 
 **Lifecycle:** Applied at PR creation by the opener lane, alongside the concrete `agent:<name>` label that records which seat opened the PR, or manually or by the closer when a PR is capacity-stuck. The delegation policy reads it on keepalive ticks and either keeps the current runner choice or switches the runner decision for that dispatch.
 
-**Workflow:** `agents-auto-label.yml`, `agents-keepalive-loop.yml`, `agents-81-gate-followups.yml`, `reusable-pr-context.yml`, `agents-capability-check.yml`, `agents-guard.yml`; policy implementation is `.github/scripts/agent_delegation_policy.js`.
+**Workflow:** `agents-auto-label.yml`, `agents-keepalive-loop.yml`, `agents-81-gate-followups.yml`, `reusable-pr-context.yml`, `agents-guard.yml`; policy implementation is `.github/scripts/agent_delegation_policy.js`.
 
 ---
 
@@ -708,15 +708,14 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 1. Stops automation until a human removes the label.
 2. Marks an independently confirmed policy, product, or external authority
    blocker; automation failure or exhausted retries alone are insufficient.
-3. May be applied by verifier follow-up policy, and
-   capability checks only after they record the exact human action. Keepalive
+3. May be applied by verifier follow-up policy, only after it records the exact
+   human action. Keepalive
    failures use automation-owned retry state or `agent:needs-attention` (only a
    confirmed signed authority challenge escalates to `needs-human`), not
    failure-count inference.
 
 **Consumers:** `.github/scripts/keepalive_loop.js`,
-`.github/workflows/agents-verify-to-new-pr.yml`,
-`.github/workflows/agents-capability-check.yml`.
+`.github/workflows/agents-verify-to-new-pr.yml`.
 
 **Issue intake holds:** issue intake does not start the agent bridge while `needs-human`,
 `agents:paused`, `agents:pause`, `agents:auto-pilot-pause` or `intake:held` is on the issue
