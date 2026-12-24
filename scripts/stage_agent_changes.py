@@ -112,38 +112,15 @@ def require_text(content: bytes, name: str) -> None:
 
 def find_conflict_marker_line(content: bytes, marker_size: int) -> int | None:
     """Return the 1-based line number of an unresolved conflict marker, or None."""
-    open_marker = re.compile(rb"<{%d}(?:[ \t].*)?" % marker_size)
-    sep_marker = re.compile(rb"={%d}" % marker_size)
-    close_marker = re.compile(rb">{%d}(?:[ \t].*)?" % marker_size)
-    block_close_marker = re.compile(rb">{%d}(?!>)" % marker_size)
-    base_marker = re.compile(rb"\|{%d}(?:[ \t].*)?" % marker_size)
-
-    block_line: int | None = None
-    open_line: int | None = None
-    saw_sep = False
-    lone_line: int | None = None
-
+    # Reject full conflict blocks as well as lone opening, closing, or diff3 base
+    # markers of the exact configured length. Every conflict block starts with an
+    # exact-length `<` marker followed by whitespace or line end, while pytest
+    # headings and longer `=` heading underlines are not matched.
+    marker = re.compile(rb"(?:<{%d}|>{%d}|\|{%d})(?:[ \t].*)?" % ((marker_size,) * 3))
     for lineno, line in enumerate(content.splitlines(), start=1):
-        if open_line is None:
-            if open_marker.fullmatch(line):
-                open_line = lineno
-        elif not saw_sep:
-            if sep_marker.fullmatch(line):
-                saw_sep = True
-        elif block_close_marker.match(line):
-            block_line = open_line
-            break
-
-        if lone_line is None and (
-            open_marker.fullmatch(line)
-            or close_marker.fullmatch(line)
-            or base_marker.fullmatch(line)
-        ):
-            lone_line = lineno
-
-    if block_line is not None and lone_line is not None:
-        return min(block_line, lone_line)
-    return block_line if block_line is not None else lone_line
+        if marker.fullmatch(line):
+            return lineno
+    return None
 
 
 def validate_resolutions(names: set[str]) -> None:
