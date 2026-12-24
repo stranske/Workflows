@@ -14,7 +14,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agent:muse` | Issue or PR labeled | Routes consumer Gate-followup keepalive and autofix to the Muse runner (subscription login key)
 | `agent:gemini` | Issue or PR labeled | Routes consumer Gate-followup keepalive to the Gemini runner
 | `agent:auto` | Issue or PR labeled | Delegates routing to the auto-delegation policy; may sit alongside one concrete `agent:<name>` label, which keepalive routing overrides
-| `agent:retry` | PR labeled | Consolidated consumers require a manual Gate-followups dispatch; the root/non-consolidated keepalive workflow forces a retry and clears recovery labels
+| `agent:retry` | PR labeled | Forces a bounded keepalive retry and clears recovery labels when `agents:keepalive` is present
 | `agent:rate-limited` | Auto-applied | Marks a PR as backing off from a rate-limit failure
 | ~~`agent:codex-invite`~~ | *(deprecated)* | No workflow, script, or tool references this label by name; the generic `agent:<name>-invite` mechanism in `reusable-agents-issue-bridge.yml` still works but this specific label is unmaintained — see detail section below
 | `agent:needs-attention` | Auto-applied | Indicates agent needs human intervention
@@ -217,19 +217,20 @@ This document describes all labels that trigger automated workflows or affect CI
 
 **Applies to:** Pull Requests
 
-**Trigger:** Recovery marker only; applying the label does not trigger a retry by itself
+**Trigger:** When applied to a PR with `agents:keepalive`, a `pull_request_target` `labeled` event for `agent:retry` starts a forced keepalive evaluation.
 
 **Effect:**
-1. Records that a retry was requested
-2. Does not set `force_retry` or remove recovery labels merely by being applied
+1. Sets `force_retry=true` for the evaluation path so iteration/failure guards and deferred Gate handling can be bypassed within normal policy limits
+2. Attempts to remove both `agent:retry` and `agent:rate-limited` after consumption
+3. Does not bypass `needs-human`, `agents:paused`, or other human/operator stop labels
 
 **Prerequisites:**
-- PR has a concrete `agent:codex` or `agent:claude` label so a runner can be re-dispatched
+- PR has a concrete registry-backed `agent:<name>` label (`agent:codex`, `agent:claude`, `agent:cursor`, `agent:muse`, or `agent:gemini`) so a runner can be re-dispatched
 - PR has `agents:keepalive`
 
-**Recovery:** Force a bounded retry by manually dispatching `agents-81-gate-followups.yml` with `pr_number=<PR>` and `force_retry=true`; after the run is confirmed, remove stale recovery labels manually if they remain.
+**Recovery:** Add `agent:retry` to the PR, or manually dispatch `agents-81-gate-followups.yml` with `pr_number=<PR>` and `force_retry=true`.
 
-**Workflow:** `agents-81-gate-followups.yml` accepts the explicit `force_retry` dispatch input; no Workflows-local fallback is attempted.
+**Workflow:** `agents-81-gate-followups.yml` implements label-driven retry and cleanup and accepts an explicit `force_retry` `workflow_dispatch` input.
 
 ---
 

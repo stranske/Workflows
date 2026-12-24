@@ -231,6 +231,7 @@ jobs:
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
               github.event.inputs.sweep_recheck == 'true' }}
+          EXPLICIT_RETRY_LABEL: ${{ steps.retry_label.outputs.force_retry || 'false' }}
         run: |
           if [ -z "${PR_NUMBER:-}" ]; then
             {
@@ -250,6 +251,16 @@ jobs:
               else
                 echo "reason=scheduled-sweep-recheck"
               fi
+              echo "current_hash="
+              echo "prior_hash="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${EXPLICIT_RETRY_LABEL:-false}" = "true" ]; then
+            {
+              echo "should_run=true"
+              echo "reason=explicit-retry-label"
               echo "current_hash="
               echo "prior_hash="
             } >> "$GITHUB_OUTPUT"
