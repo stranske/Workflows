@@ -2083,6 +2083,32 @@ def test_json_and_markdown_helpers_preserve_machine_and_human_output() -> None:
     assert followup_issue_generator._strip_markdown_fence("body") == "body"
 
 
+def test_code_fences_do_not_change_sections_or_json() -> None:
+    body = """## Tasks
+```markdown
+## Summary
+- [ ] Example task inside fence
+```
+- [ ] Ship fence-aware parsing
+
+## Acceptance Criteria
+- [ ] Named regression test passes
+
+```markdown
+- [ ] Example criterion inside fence
+```
+"""
+    data = followup_issue_generator.extract_original_issue_data(body)
+
+    assert data.tasks == ["Ship fence-aware parsing"]
+    assert data.acceptance_criteria == ["Named regression test passes"]
+
+    json_text = '```json\n{"msg": "value with ``` fence chars"}\n```'
+    assert followup_issue_generator._extract_json(json_text) == {
+        "msg": "value with ``` fence chars"
+    }
+
+
 def test_append_advisory_notes_only_adds_a_single_notes_section() -> None:
     body = followup_issue_generator._append_advisory_notes("## Why\nbody", ["Consider docs"])
 

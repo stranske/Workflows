@@ -918,10 +918,17 @@ def _parse_sections(body: str) -> dict[str, list[str]]:
     """
     sections: dict[str, list[str]] = {key: [] for key in SECTION_TITLES}
     current: str | None = None
+    in_fence = False
     for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            if current:
+                sections[current].append(line)
+            continue
         # Match section headings (#, ##, ###) - GitHub issue forms use ### for fields
         # Deeper headings (####, #####) are kept as content within the current section
-        heading_match = re.match(r"^\s*#{1,3}\s+(.*)$", line)
+        heading_match = None if in_fence else re.match(r"^\s*#{1,3}\s+(.*)$", line)
         if heading_match:
             section_key = _resolve_section(heading_match.group(1))
             # Update current - set to None for unrecognized headings
@@ -955,8 +962,14 @@ def _strip_checkbox(line: str, list_match: re.Match[str] | None = None) -> str:
 def _parse_checklist(lines: list[str]) -> list[str]:
     """Extract checklist items from lines, handling both checkbox and plain list formats."""
     items: list[str] = []
+    in_fence = False
     for line in lines:
         stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
         if not stripped:
             continue
         # First try direct checkbox at start of line (rare but possible)
@@ -1219,23 +1232,22 @@ def _invoke_llm(
 
 def _extract_json(text: str) -> dict[str, Any]:
     """Extract JSON from LLM response, handling markdown code blocks."""
-    # Try to find JSON in code block
-    json_match = re.search(r"```(?:json)?\s*\n?([\s\S]*?)\n?```", text)
-    if json_match:
-        text = json_match.group(1)
-
-    # Clean up common issues
-    text = text.strip()
-    if not text.startswith("{"):
-        # Find the start of JSON
-        start = text.find("{")
-        if start >= 0:
-            text = text[start:]
-
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
+    start = text.find("{")
+    if start < 0:
+        LOGGER.warning("No JSON object found in LLM response")
         return {}
+
+    decoder = json.JSONDecoder()
+    try:
+        obj, _end = decoder.raw_decode(text, start)
+    except json.JSONDecodeError as exc:
+        LOGGER.warning("Failed to parse JSON from LLM response: %s", exc)
+        return {}
+
+    if not isinstance(obj, dict):
+        LOGGER.warning("JSON value from LLM response is not an object")
+        return {}
+    return obj
 
 
 def _strip_markdown_fence(text: str) -> str:
