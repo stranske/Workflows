@@ -83,6 +83,7 @@ def _scan_acceptance(markdown: str, item: re.Pattern[str]) -> tuple[list[Command
     heading_level = 0
     criterion = -1
     active_checkbox = False
+    named_test_line = False
     fence = None
     for line in markdown.splitlines():
         if fence:
@@ -105,8 +106,10 @@ def _scan_acceptance(markdown: str, item: re.Pattern[str]) -> tuple[list[Command
                     heading_level = len(heading[1])
                     criterion = -1
                     active_checkbox = False
+                    named_test_line = False
                 elif in_acceptance and len(heading[1]) <= heading_level:
                     in_acceptance = False
+                    named_test_line = False
                 continue
         if not in_acceptance:
             continue
@@ -116,9 +119,11 @@ def _scan_acceptance(markdown: str, item: re.Pattern[str]) -> tuple[list[Command
             criterion += 1
             active_checkbox = True
             line = checkbox[1]
+            named_test_line = bool(re.search(r"(?i)named\s+test\s*:", line))
         elif not fence and line.strip() and not line[0].isspace():
             # A separate paragraph is not part of the previous checkbox.
             active_checkbox = False
+            named_test_line = False
             continue
         if not active_checkbox:
             continue
@@ -128,7 +133,11 @@ def _scan_acceptance(markdown: str, item: re.Pattern[str]) -> tuple[list[Command
             original_command = candidate if pinned else None
             if pinned:
                 candidate = "python3 -m pytest" + candidate[pinned.end() :]
-            elif ".py::test_" in candidate and not COMMAND_PREFIX.match(candidate):
+            elif (
+                named_test_line
+                and ".py::test_" in candidate
+                and not COMMAND_PREFIX.match(candidate)
+            ):
                 candidate = f'python3 -m pytest {candidate} -m "not slow" -q'
             if COMMAND_PREFIX.match(candidate):
                 command = Command(criterion, candidate, original_command)
