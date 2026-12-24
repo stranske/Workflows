@@ -2663,3 +2663,31 @@ test('mergeContinuationAcknowledgments keeps the newest receipt so a fresh run s
   assert.deepEqual(mergeContinuationAcknowledgments(newer, [run(2, '2026-11-18T05:54:00Z')], intents)
     .map((r) => r.run_id), [3]);
 });
+
+test('compact body names the stored state when the queue is empty', () => {
+  const filler = 'x'.repeat(500);
+  const state = {
+    updated_at: '2026-12-23T18:27:00Z',
+    stats: {
+      repos_checked: 1,
+      repos_requested: 1,
+      sync_prs_open: 0,
+      dependabot_prs_open: 0,
+      active_review_threads: 0,
+      items_needing_local_codex: 0,
+      items_claimable_local_codex: 0,
+    },
+    items: [],
+    handoff_reassessments: Array.from({ length: 160 }, (_, index) => ({ id: `r-${index}`, note: filler })),
+  };
+  const marker = formatCampaignMarker(state);
+  assert.ok(marker.length > 60000, `expected a large marker, got ${marker.length}`);
+
+  const body = formatCampaignBody(state);
+
+  assert.equal(body.includes('more review-thread work than fits'), false);
+  assert.match(body, /exceeds the 60000-character limit/);
+  assert.ok(body.includes(`stored state marker alone is ${marker.length} characters`));
+  assert.match(body, /Queued: 0 review threads, 0 items needing local Codex; drainable: 0 claimable/);
+  assert.ok(body.includes(marker));
+});
