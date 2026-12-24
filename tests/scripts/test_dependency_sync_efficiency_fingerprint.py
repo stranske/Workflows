@@ -24,6 +24,8 @@ def _report(start: str, end: str, now: datetime):
                 "head_ref": "sync/workflows-a",
                 "state": "merged",
                 "source_commit": "a",
+                "created_at": "2026-01-07T00:00:00Z",
+                "merged_at": "2026-01-08T00:00:00Z",
             }
         ],
     }
@@ -31,21 +33,23 @@ def _report(start: str, end: str, now: datetime):
 
 
 def test_same_result_in_a_later_window_has_the_same_fingerprint():
-    now = datetime(2026, 1, 17, tzinfo=UTC)
+    now = datetime(2026, 1, 11, tzinfo=UTC)
     first_start = "2026-01-03T00:00:00Z"
-    second_start = "2026-01-10T00:00:00Z"
-    second_end = "2026-01-17T00:00:00Z"
-    first = _report(first_start, second_start, now)
+    first_end = "2026-01-10T00:00:00Z"
+    second_start = "2026-01-04T00:00:00Z"
+    second_end = "2026-01-11T00:00:00Z"
+    first = _report(first_start, first_end, now)
     second = _report(second_start, second_end, now)
 
     # Include collection-level dates to exercise the collection status filter.
-    first["collection"].update(window_start=first_start, window_end=second_start)
+    first["collection"].update(window_start=first_start, window_end=first_end)
     second["collection"].update(window_start=second_start, window_end=second_end)
 
     expected = copy.deepcopy(first)
     expected["metrics"]["period"].update(start=second_start, end=second_end)
     expected["collection"].update(window_start=second_start, window_end=second_end)
     assert second == expected
+    assert first["metrics"]["merged"]["sync-generated"] == 1
     assert first["advisory_slo"]["state"] == "baseline-pass"
     assert len(metrics.fingerprint(first)) == 16
     assert metrics.fingerprint(first) == metrics.fingerprint(second)
