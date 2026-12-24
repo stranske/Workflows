@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = ROOT / "docs/PRODUCT_CONTRACT.md"
 
@@ -100,6 +102,11 @@ def parse_contract_rows(markdown_text: str) -> list[ContractRow]:
         headers == EXPECTED_HEADERS
     ), f"Unexpected contract table headers: {headers!r}; expected {EXPECTED_HEADERS!r}"
 
+    separator = _split_markdown_row(table_lines[1])
+    assert len(separator) == len(headers) and all(
+        re.fullmatch(r":?-+:?", cell) for cell in separator
+    ), "Core functions table has an invalid separator"
+
     rows: list[ContractRow] = []
     for line in table_lines[2:]:
         cells = _split_markdown_row(line)
@@ -173,6 +180,22 @@ def test_contract_rows_name_existing_files() -> None:
     assert len(rows) >= 11, f"Expected at least 11 core function rows, found {len(rows)}"
     violations = find_contract_violations(rows, repo_root=ROOT)
     assert violations == [], "Product contract validation failed:\n- " + "\n- ".join(violations)
+
+
+@pytest.mark.parametrize("separator", ["", "| --- | --- | --- | --- |"])
+def test_parse_contract_rejects_missing_or_malformed_separator(separator: str) -> None:
+    markdown = "\n".join(
+        [
+            "## Core functions",
+            "| Function | User | Observable result | Command or run | Owning files |",
+            separator,
+            "| Compile | Maintainer | Plan | `compile` | `scripts/compiler.py` |",
+            "| Validate | Producer | Verdict | `validate` | `scripts/validator.py` |",
+        ]
+    )
+
+    with pytest.raises(AssertionError, match="Core functions table has an invalid separator"):
+        parse_contract_rows(markdown)
 
 
 def test_readme_and_docs_index_link_product_contract() -> None:
