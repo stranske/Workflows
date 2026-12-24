@@ -5895,10 +5895,10 @@ test('optional bot filter cannot hide a selected PR proof changed after GET', as
   });
 });
 
-test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on main (#6111)', () => {
-  const repoRoot = path.resolve(__dirname, '../../..');
-  const contextPath = path.join(__dirname, '../agents_verifier_context.js');
-  const branchSource = fs.readFileSync(contextPath, 'utf8');
+const issueOnlyEvidenceLinesMainPromotion =
+  /const issueOnlyEvidenceLines = explicitEvidenceRunIds\.size \|\| artifactSelectors\.length[\s\S]*?explicitEvidenceRunIds\.add\(runId\)/;
+
+const readOriginMainVerifierContextSource = (repoRoot) => {
   const fetchMain = () => {
     execFileSync(
       'git',
@@ -5906,26 +5906,92 @@ test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on m
       { cwd: repoRoot, stdio: 'pipe' },
     );
   };
-  let mainSource;
   try {
-    mainSource = execFileSync(
+    return execFileSync(
       'git',
       ['show', 'origin/main:.github/scripts/agents_verifier_context.js'],
       { cwd: repoRoot, encoding: 'utf8' },
     );
   } catch {
     fetchMain();
-    mainSource = execFileSync(
+    return execFileSync(
       'git',
       ['show', 'origin/main:.github/scripts/agents_verifier_context.js'],
       { cwd: repoRoot, encoding: 'utf8' },
     );
   }
-  const mainPromotion = /const issueOnlyEvidenceLines = explicitEvidenceRunIds\.size \|\| artifactSelectors\.length[\s\S]*?explicitEvidenceRunIds\.add\(runId\)/;
-  if (mainPromotion.test(mainSource)) {
+};
+
+const loadIsolatedVerifierContextFromSource = (source) => {
+  const scriptsDir = path.join(__dirname, '..');
+  const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'verifier-context-isolated-'));
+  const modulePath = path.join(isolatedDir, 'agents_verifier_context.js');
+  fs.writeFileSync(modulePath, source);
+  for (const entry of fs.readdirSync(scriptsDir)) {
+    if (entry === 'agents_verifier_context.js' || entry === '__tests__' || entry === 'node_modules') {
+      continue;
+    }
+    const target = path.join(isolatedDir, entry);
+    if (!fs.existsSync(target)) {
+      fs.symlinkSync(path.join(scriptsDir, entry), target);
+    }
+  }
+  delete require.cache[modulePath];
+  const impl = require(modulePath);
+  return {
+  impl,
+  cleanup: () => {
+    delete require.cache[modulePath];
+    fs.rmSync(isolatedDir, { recursive: true, force: true });
+  },
+};
+};
+
+const staleIssueOnlyEvidenceScenario = () => {
+  const prHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const mergeSha = 'cccccccccccccccccccccccccccccccccccccccc';
+  const staleHead = 'dddddddddddddddddddddddddddddddddddddddd';
+  const staleRunId = 99001;
+  const freshRunId = 99002;
+  const staleUrl = `https://github.com/octo/workflows/actions/runs/${staleRunId}`;
+  const issueBody = `## Acceptance Criteria\n- [ ] CI passes\n\nValidation evidence: ${staleUrl}`;
+  return {
+    prHead,
+    mergeSha,
+    staleHead,
+    staleRunId,
+    freshRunId,
+    issueBody,
+    fetchOptions: {
+      github: buildGithubStub({
+        prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+        workflowRunsById: {
+          [staleRunId]: { id: staleRunId, head_sha: staleHead },
+          [freshRunId]: { id: freshRunId, head_sha: prHead },
+        },
+        runsForRepo: { [prHead]: [{ id: freshRunId, head_sha: prHead }] },
+        artifactsByRun: { [freshRunId]: [{ id: 91, name: 'validation', size_in_bytes: 10 }] },
+        artifactDownloads: { 91: Buffer.from('zip') },
+      }),
+      core: buildCore(),
+      owner: 'octo',
+      repo: 'workflows',
+      pullNumber: 700,
+      pullRequestBody: '## Acceptance Criteria\n- [ ] fix applied',
+      extractArtifactText: () => ({ text: 'RED then GREEN', truncated: false }),
+    },
+  };
+};
+
+test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on main (#6111)', () => {
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const contextPath = path.join(__dirname, '../agents_verifier_context.js');
+  const branchSource = fs.readFileSync(contextPath, 'utf8');
+  const mainSource = readOriginMainVerifierContextSource(repoRoot);
+  if (issueOnlyEvidenceLinesMainPromotion.test(mainSource)) {
     assert.match(
       mainSource,
-      mainPromotion,
+      issueOnlyEvidenceLinesMainPromotion,
       'origin/main promotes labelled source-issue runs into explicit proof when the PR names no run URL',
     );
     assert.doesNotMatch(
@@ -5940,6 +6006,37 @@ test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on m
     /issueOnlyEvidenceLines/,
     'managed verifier context stays free of issueOnlyEvidenceLines promotion after main fix',
   );
+});
+
+test('issueOnlyEvidenceLines deliberate-break: origin/main promotes issue-labelled run to explicit proof', async () => {
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const mainSource = readOriginMainVerifierContextSource(repoRoot);
+  if (!issueOnlyEvidenceLinesMainPromotion.test(mainSource)) {
+    return;
+  }
+  const { impl, cleanup } = loadIsolatedVerifierContextFromSource(mainSource);
+  try {
+    const { staleRunId, staleHead, prHead, mergeSha, issueBody, fetchOptions } =
+      staleIssueOnlyEvidenceScenario();
+    const evidence = await impl.fetchVerifierEvidence({
+      ...fetchOptions,
+      referenceTexts: [issueBody],
+      associatedCommitShas: [prHead, mergeSha],
+    });
+    assert.ok(
+      evidence.diagnostics.references.explicit_run_ids.includes(staleRunId),
+      'pre-#6111 main must treat issue-only labelled runs as explicit proof',
+    );
+    assert.ok(
+      evidence.diagnostics.counters.provenance_failures > 0,
+      'pre-#6111 main must fail provenance for stale explicit issue-only runs',
+    );
+    assert.notDeepEqual(evidence.diagnostics.references.excluded_incidental_runs, [
+      { run_id: staleRunId, head_sha: staleHead, reason: 'source_issue_history' },
+    ]);
+  } finally {
+    cleanup();
+  }
 });
 
 // Regression for issueOnlyEvidenceLines on origin/main (pre-#6111): labelled
