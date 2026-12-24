@@ -396,3 +396,68 @@ def test_extend_item_needs_live_check() -> None:
     errors = extend_pick_validation_errors(entry, candidate)
 
     assert any("live_check" in error for error in errors)
+
+
+def test_deliberate_break_forcing_fix_scope_fails_round_two_extend(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Acceptance deliberate-break: `cand['scope'] = 'fix'` must break extend survival."""
+    repo = "stranske/Counter_Risk"
+    output_dir = tmp_path / "review"
+    codex_path = output_dir / "round1" / "codex" / "stranske__Counter_Risk" / "findings.json"
+    claude_path = output_dir / "round1" / "claude" / "stranske__Counter_Risk" / "findings.json"
+    _write_round1_findings(codex_path, agent="codex", repo=repo)
+    _write_round1_findings(claude_path, agent="claude", repo=repo)
+
+    key = runner.CandidateKey("codex", 1)
+    round1_index = runner.index_round1_candidates({"codex": codex_path, "claude": claude_path})
+    marks_by_candidate = {
+        key: [
+            {
+                "from_agent": "claude",
+                "turn": 1,
+                "mark": "agree-keep",
+                "reason": (
+                    "Missing_searches and live_check show the capability is absent; "
+                    "closest_existing_code stops short of operator-facing output."
+                ),
+                "merge_proposal": None,
+                "revision_proposal": None,
+            }
+        ]
+    }
+    resolutions = runner.compute_convergence(
+        [key],
+        marks_by_candidate,
+        expected_marker_agents={"codex", "claude"},
+        round1_index=round1_index,
+    )
+
+    def synthesize_scope() -> str:
+        payload = runner.synthesize_converged(
+            repo=repo,
+            output_dir=output_dir,
+            round1_paths={"codex": codex_path, "claude": claude_path},
+            turn_outputs=[],
+            turns_completed=1,
+            final_resolutions=resolutions,
+            meta_proposal=None,
+            meta_status="absent",
+            deadlocked_reason_max_turns_exhausted=False,
+        )
+        return str(payload["converged_candidates"][0]["scope"])
+
+    real_candidate_for_resolution = runner.candidate_for_resolution
+
+    def broken_candidate_for_resolution(*args: object, **kwargs: object) -> dict[str, object]:
+        cand = real_candidate_for_resolution(*args, **kwargs)  # type: ignore[arg-type]
+        cand["scope"] = "fix"
+        return cand
+
+    with monkeypatch.context() as broken:
+        broken.setattr(runner, "candidate_for_resolution", broken_candidate_for_resolution)
+        assert synthesize_scope() == "fix"
+
+    assert synthesize_scope() == "extend"
+    test_extend_scope_survives_round_two(tmp_path)
