@@ -1473,9 +1473,7 @@ def test_action_and_repository_names_are_not_cited_paths(
     # also makes a two-segment token a cited file; without that directory the
     # same shape stays an owner/name pair.
     (tmp_path / "custompkg").mkdir()
-    assert validator._cited_paths("`custompkg/module`", repo_root=tmp_path) == [
-        "custompkg/module"
-    ]
+    assert validator._cited_paths("`custompkg/module`", repo_root=tmp_path) == ["custompkg/module"]
     assert validator._cited_paths("`otherpkg/module`", repo_root=tmp_path) == []
     # Genuine two-segment files keep being cited, at a known top-level
     # directory or by recognised file extension alone.
