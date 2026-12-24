@@ -5906,7 +5906,7 @@ test('failing run linked from the source issue is history, not proof', async t =
   const staleRunId = 99001;
   const freshRunId = 99002;
   const staleUrl = `https://github.com/octo/workflows/actions/runs/${staleRunId}`;
-  const issueBody = `## Acceptance Criteria\n- [ ] CI passes\n\nEvidence: ${staleUrl}`;
+  const issueBody = `## Acceptance Criteria\n- [ ] CI passes\n\nValidation evidence: ${staleUrl}`;
   for (const fetchEvidence of implementations) {
     await t.test(fetchEvidence.name || 'fetchVerifierEvidence', async () => {
       const evidence = await fetchEvidence({
@@ -5935,6 +5935,43 @@ test('failing run linked from the source issue is history, not proof', async t =
         { run_id: staleRunId, head_sha: staleHead, reason: 'source_issue_history' },
       ]);
       assert.deepEqual(evidence.diagnostics.references.explicit_run_ids, []);
+      assert.deepEqual(evidence.referencedRunIds, [freshRunId]);
+    });
+  }
+});
+
+test('source-issue labelled run on the merge commit promotes to explicit proof', async t => {
+  const implementations = [
+    fetchVerifierEvidence,
+    require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js').fetchVerifierEvidence,
+  ];
+  const prHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const mergeSha = 'cccccccccccccccccccccccccccccccccccccccc';
+  const runId = 99010;
+  const runUrl = `https://github.com/octo/workflows/actions/runs/${runId}`;
+  const issueBody = `Validation evidence: ${runUrl}`;
+  for (const fetchEvidence of implementations) {
+    await t.test(fetchEvidence.name || 'fetchVerifierEvidence', async () => {
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+          workflowRunsById: { [runId]: { id: runId, head_sha: mergeSha } },
+          artifactsByRun: { [runId]: [{ id: 96, name: 'validation', size_in_bytes: 10 }] },
+          artifactDownloads: { 96: Buffer.from('zip') },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber: 700,
+        pullRequestBody: '',
+        referenceTexts: [issueBody],
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'RED then GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      assert.equal(evidence.diagnostics.counters.provenance_failures, 0);
+      assert.deepEqual(evidence.diagnostics.references.explicit_run_ids, [runId]);
+      assert.deepEqual(evidence.referencedRunIds, [runId]);
     });
   }
 });
