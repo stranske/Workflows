@@ -5899,11 +5899,28 @@ test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on m
   const repoRoot = path.resolve(__dirname, '../../..');
   const contextPath = path.join(__dirname, '../agents_verifier_context.js');
   const branchSource = fs.readFileSync(contextPath, 'utf8');
-  const mainSource = execFileSync(
-    'git',
-    ['show', 'origin/main:.github/scripts/agents_verifier_context.js'],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
+  const fetchMain = () => {
+    execFileSync(
+      'git',
+      ['fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main', '--depth', '1'],
+      { cwd: repoRoot, stdio: 'pipe' },
+    );
+  };
+  let mainSource;
+  try {
+    mainSource = execFileSync(
+      'git',
+      ['show', 'origin/main:.github/scripts/agents_verifier_context.js'],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+  } catch {
+    fetchMain();
+    mainSource = execFileSync(
+      'git',
+      ['show', 'origin/main:.github/scripts/agents_verifier_context.js'],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+  }
   const mainPromotion = /const issueOnlyEvidenceLines = explicitEvidenceRunIds\.size \|\| artifactSelectors\.length[\s\S]*?explicitEvidenceRunIds\.add\(runId\)/;
   if (mainPromotion.test(mainSource)) {
     assert.match(
