@@ -2185,6 +2185,8 @@ def test_main_filters_statuses_and_reports_generated_queue_counts(
             "active",
             "--date",
             "2026-10-22",
+            "--output-dir",
+            str(tmp_path),
             "--skip-gitnexus-preflight",
         ],
     )
@@ -2217,11 +2219,17 @@ def test_main_filters_statuses_and_reports_generated_queue_counts(
         evaluator, "write_repo_artifacts", lambda *_args, **_kwargs: calls.append("artifacts")
     )
     monkeypatch.setattr(evaluator, "write_packet", lambda *_args, **_kwargs: calls.append("packet"))
-    monkeypatch.setattr(
-        evaluator,
-        "write_approved_issue_queue",
-        lambda *_args, **_kwargs: {"issues": [object()], "deeper_review": [object(), object()]},
-    )
+    def fake_write_approved_issue_queue(
+        output_dir: Path, *_args: object, **_kwargs: object
+    ) -> dict[str, object]:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "improvements.json").write_text(
+            json.dumps({"schema": "repo-review-improvements/v1", "entries": []}),
+            encoding="utf-8",
+        )
+        return {"issues": [object()], "deeper_review": [object(), object()]}
+
+    monkeypatch.setattr(evaluator, "write_approved_issue_queue", fake_write_approved_issue_queue)
 
     evaluator.main()
 
@@ -2230,6 +2238,7 @@ def test_main_filters_statuses_and_reports_generated_queue_counts(
     assert report["repo_count"] == 1
     assert report["active_count"] == 1
     assert report["approved_issue_count"] == 1
+    assert report["extend_improvement_count"] == 0
     assert report["deeper_review_count"] == 2
 
 

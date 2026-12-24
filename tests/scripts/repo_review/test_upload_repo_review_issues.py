@@ -665,7 +665,7 @@ def test_post_authoring_snapshot_excludes_created_siblings(tmp_path, monkeypatch
             **item,
             "number": 100 + len(created),
             "labels": [{"name": "repo-review-approved"}],
-            "url": f"https://github.test/owner/repo/issues/{100+len(created)}",
+            "url": f"https://github.test/owner/repo/issues/{100 + len(created)}",
         }
         created.append(row)
         return row["url"]
