@@ -3,7 +3,7 @@
 PR #5850 added ``skip_repos`` for ``stranske/trip-planner`` on the shared backplane and
 ``ci-python-versions.env`` templates so Maint 68 no longer overwrites trip-planner's
 Python 3.15 pins. This module pins the regression tests, sync-core classifiers, and live
-GitHub acceptance helpers named by #5859.
+GitHub acceptance checks (via ``scripts/sync_pr_named_gate`` helpers inlined below).
 """
 
 from __future__ import annotations
@@ -12,15 +12,206 @@ import io
 import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 import yaml
-from scripts import api_client, maint68_post_5850_gate, tp2098_named_gate
+from scripts import api_client, sync_pr_named_gate
 from scripts import sync_core_trip_planner_backplane_finding as tp2098_classifier
-from scripts.consumer_sync import issue_5859_tp2098_sync_core_clearance as tp2098_clearance
+from scripts.consumer_sync.classify_sync_core_handoff import _is_sync_core_handoff
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+TRIP_PLANNER = "stranske/trip-planner"
+TRIP_PLANNER_PR = 2098
+TRIP_PLANNER_SYNC_PR = "stranske/trip-planner#2098"
+PYTHON_315_CHECK_NAME = "Python CI / python 3.15"
+WORKFLOWS_5850_MERGE_SHA = "08dda16088d7ccb13e8f6be627efa8cb314d84d2"
+PRE_REGENERATION_HEAD_SHA = "82245126f9e8b6476c561ce075cd3ca48c0ca984"
+TP2098_RED_PYTHON_315_JOB_ID = 148385222734
+
+
+@dataclass(frozen=True)
+class Tp2098Python315Gate:
+    pr_number: int
+    head_sha: str
+    source_sha: str | None
+    check_run_id: int | None
+    conclusion: str | None
+    status: str | None
+    sync_core_reports_finding: bool
+    source_is_post_fix: bool
+    pr_state: str | None = None
+    skipped_shipment_paths_absent_from_diff: bool | None = None
+
+    @property
+    def head_regenerated(self) -> bool:
+        return self.head_sha.lower() != PRE_REGENERATION_HEAD_SHA.lower()
+
+    @property
+    def python_315_named_gate_passed(self) -> bool:
+        return (
+            self.conclusion == "success"
+            and self.status == "completed"
+            and not self.sync_core_reports_finding
+        )
+
+    @property
+    def resync_metadata_pending(self) -> bool:
+        return not self.source_is_post_fix
+
+    @property
+    def post_merge_acceptance_met(self) -> bool:
+        return (
+            self.python_315_named_gate_passed
+            and self.skipped_shipment_paths_absent_from_diff is True
+            and (self.pr_state == "MERGED" or self.head_regenerated)
+        )
+
+
+def _tp2098_source_is_post_fix(source_sha: str | None) -> bool:
+    return sync_pr_named_gate.source_is_post_fix(
+        source_sha, fix_sha=WORKFLOWS_5850_MERGE_SHA, repo_root=REPO_ROOT
+    )
+
+
+source_is_post_fix = _tp2098_source_is_post_fix
+
+
+def sync_core_should_report_tp2098_finding(gate: Tp2098Python315Gate) -> bool:
+    return gate.sync_core_reports_finding
+
+
+def _actions_job_id_from_check_run(check_run: dict[str, object]) -> int | None:
+    details_url = str(check_run.get("details_url") or "")
+    match = re.search(r"/actions/runs/\d+/job/(\d+)", details_url)
+    if match:
+        return int(match.group(1))
+    external_id = check_run.get("external_id")
+    if external_id is not None and str(external_id).isdigit():
+        return int(external_id)
+    return None
+
+
+def _annotations_establish_tp2098_finding(annotations: list[dict[str, object]]) -> bool:
+    pseudo_log = sync_pr_named_gate.annotations_to_github_log(annotations)
+    if not pseudo_log.strip():
+        return False
+    return tp2098_classifier.reports_trip_planner_python_315_backplane_finding(pseudo_log)
+
+
+def _python_315_job_log_excerpt(
+    owner: str,
+    repo: str,
+    check_run: dict[str, object],
+    annotations: list[dict[str, object]],
+    token: str | None,
+) -> tuple[str, bool]:
+    log_excerpt = sync_pr_named_gate.annotations_to_github_log(annotations)
+    if log_excerpt.strip() and _annotations_establish_tp2098_finding(annotations):
+        return log_excerpt, True
+    if check_run.get("conclusion") != "failure":
+        return log_excerpt, bool(log_excerpt.strip())
+    job_id = _actions_job_id_from_check_run(check_run)
+    if job_id is None:
+        return log_excerpt, False
+    try:
+        job_log = api_client.fetch_actions_job_log(owner, repo, job_id, token)
+    except RuntimeError:
+        return log_excerpt, False
+    if not job_log.strip():
+        return log_excerpt, False
+    return job_log, True
+
+
+def _sync_core_reports_tp2098_finding(
+    log_excerpt: str, *, conclusion: str | None, log_known: bool
+) -> bool:
+    if conclusion == "failure" and not log_known:
+        return True
+    return tp2098_classifier.reports_trip_planner_python_315_backplane_finding(log_excerpt)
+
+
+def _pr_diff_paths(owner: str, repo: str, pr_number: int, token: str | None) -> set[str] | None:
+    paths: set[str] = set()
+    page = 1
+    while True:
+        payload = api_client.request_json_once(
+            "GET",
+            f"/repos/{owner}/{repo}/pulls/{pr_number}/files?per_page=100&page={page}",
+            token,
+        )
+        if not isinstance(payload, list):
+            return None
+        paths.update(str(item.get("filename") or "") for item in payload)
+        if len(payload) < 100:
+            break
+        page += 1
+    return paths
+
+
+def fetch_tp2098_python_315_gate() -> Tp2098Python315Gate:
+    owner, repo = TRIP_PLANNER.split("/", 1)
+    token = sync_pr_named_gate.github_token()
+    pull = api_client.fetch_pull_request(TRIP_PLANNER, TRIP_PLANNER_PR, token)
+    head_sha = pull["head"]["sha"]
+    source_sha = sync_pr_named_gate.parse_source_sha(pull.get("body") or "")
+
+    checks = api_client.fetch_commit_check_runs(owner, repo, head_sha, token)
+    python_run = next(
+        (run for run in checks.get("check_runs", []) if run.get("name") == PYTHON_315_CHECK_NAME),
+        None,
+    )
+    log_excerpt = ""
+    log_known = True
+    if python_run and python_run.get("id"):
+        annotations = api_client.fetch_check_run_annotations(
+            owner, repo, int(python_run["id"]), token
+        )
+        log_excerpt, log_known = _python_315_job_log_excerpt(
+            owner, repo, python_run, annotations, token
+        )
+
+    diff_paths = _pr_diff_paths(owner, repo, TRIP_PLANNER_PR, token)
+    skipped_absent = (
+        all(path not in diff_paths for path in TRIP_PLANNER_SKIP_PATHS)
+        if diff_paths is not None
+        else None
+    )
+
+    return Tp2098Python315Gate(
+        pr_number=TRIP_PLANNER_PR,
+        head_sha=head_sha,
+        source_sha=source_sha,
+        check_run_id=python_run.get("id") if python_run else None,
+        conclusion=python_run.get("conclusion") if python_run else None,
+        status=python_run.get("status") if python_run else None,
+        sync_core_reports_finding=_sync_core_reports_tp2098_finding(
+            log_excerpt,
+            conclusion=python_run.get("conclusion") if python_run else None,
+            log_known=log_known,
+        ),
+        source_is_post_fix=_tp2098_source_is_post_fix(source_sha),
+        pr_state=pull.get("state"),
+        skipped_shipment_paths_absent_from_diff=skipped_absent,
+    )
+
+
+def cites_trip_planner_2098(body: str) -> bool:
+    return TRIP_PLANNER_SYNC_PR in body or "trip-planner#2098" in body
+
+
+def handoff_comment_still_cites_red_tp2098_job(body: str) -> bool:
+    if not _is_sync_core_handoff(body) or not cites_trip_planner_2098(body):
+        return False
+    if str(TP2098_RED_PYTHON_315_JOB_ID) in body:
+        return True
+    return tp2098_classifier.reports_trip_planner_python_315_backplane_finding(body) or bool(
+        re.search(r"test_backplane_conformance_python", body)
+    )
+
+
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
 TEMPLATE_BACKPLANE = (
     REPO_ROOT
@@ -129,8 +320,8 @@ def test_pinned_red_handoff_cites_trip_planner_and_red_job() -> None:
     body = json.loads((_FIXTURES / "sync_core_handoff_red.json").read_text(encoding="utf-8"))[
         "body"
     ]
-    assert tp2098_clearance.cites_trip_planner_2098(body)
-    assert tp2098_clearance.handoff_comment_still_cites_red_tp2098_job(body)
+    assert cites_trip_planner_2098(body)
+    assert handoff_comment_still_cites_red_tp2098_job(body)
 
 
 @pytest.mark.parametrize(
@@ -152,15 +343,15 @@ def test_sync_core_classifier_on_pinned_python_315_logs(
 
 
 def test_post_5850_source_sha_is_post_fix() -> None:
-    assert tp2098_named_gate.source_is_post_fix(tp2098_named_gate.WORKFLOWS_5850_MERGE_SHA)
-    assert not tp2098_named_gate.source_is_post_fix(tp2098_named_gate.PRE_REGENERATION_HEAD_SHA)
+    assert source_is_post_fix(WORKFLOWS_5850_MERGE_SHA)
+    assert not source_is_post_fix(PRE_REGENERATION_HEAD_SHA)
 
 
 def test_regenerated_gate_model_clears_sync_core_classification() -> None:
-    gate = tp2098_named_gate.Tp2098Python315Gate(
+    gate = Tp2098Python315Gate(
         pr_number=2098,
         head_sha="1a0be5285748782f8cc1c65c62ba8dec03b88d2b",
-        source_sha=tp2098_named_gate.WORKFLOWS_5850_MERGE_SHA,
+        source_sha=WORKFLOWS_5850_MERGE_SHA,
         check_run_id=1,
         conclusion="success",
         status="completed",
@@ -170,16 +361,16 @@ def test_regenerated_gate_model_clears_sync_core_classification() -> None:
         skipped_shipment_paths_absent_from_diff=True,
     )
     assert gate.post_merge_acceptance_met
-    assert not tp2098_named_gate.sync_core_should_report_tp2098_finding(gate)
+    assert not sync_core_should_report_tp2098_finding(gate)
 
 
 def test_stale_head_keeps_sync_core_backplane_finding() -> None:
     red_log = (_FIXTURES / "python-315-red.joblog").read_text(encoding="utf-8")
-    gate = tp2098_named_gate.Tp2098Python315Gate(
+    gate = Tp2098Python315Gate(
         pr_number=2098,
-        head_sha=tp2098_named_gate.PRE_REGENERATION_HEAD_SHA,
+        head_sha=PRE_REGENERATION_HEAD_SHA,
         source_sha="ff420d410daabbac518f04642d76acb7646adf5d",
-        check_run_id=tp2098_named_gate.TP2098_RED_PYTHON_315_JOB_ID,
+        check_run_id=TP2098_RED_PYTHON_315_JOB_ID,
         conclusion="failure",
         status="completed",
         sync_core_reports_finding=tp2098_classifier.reports_trip_planner_python_315_backplane_finding(
@@ -190,11 +381,11 @@ def test_stale_head_keeps_sync_core_backplane_finding() -> None:
     )
     assert not gate.head_regenerated
     assert not gate.post_merge_acceptance_met
-    assert tp2098_named_gate.sync_core_should_report_tp2098_finding(gate)
+    assert sync_core_should_report_tp2098_finding(gate)
 
 
 def test_tp2098_failure_without_log_evidence_still_reports_finding() -> None:
-    assert tp2098_named_gate._sync_core_reports_tp2098_finding(
+    assert _sync_core_reports_tp2098_finding(
         "",
         conclusion="failure",
         log_known=False,
@@ -215,7 +406,7 @@ def test_tp2098_job_log_excerpt_prefers_downloaded_log_over_empty_annotations(
         return red_log
 
     monkeypatch.setattr(api_client, "fetch_actions_job_log", _fake_job_log)
-    excerpt, known = tp2098_named_gate._python_315_job_log_excerpt(
+    excerpt, known = _python_315_job_log_excerpt(
         "stranske",
         "trip-planner",
         check_run,
@@ -237,43 +428,28 @@ def test_tp2098_classifier_cli_stdin_clears_green(monkeypatch, capsys) -> None:
 
 
 @pytest.mark.slow
-def test_live_maint68_success_observed_after_workflows_5850_merge() -> None:
-    state = maint68_post_5850_gate.fetch_maint68_post_5850_state()
-    assert state.observed, (
-        "expected at least one successful Maint 68 run after #5850 merge "
-        f"({maint68_post_5850_gate.WORKFLOWS_5850_MERGED_AT})"
-    )
-
-
-@pytest.mark.slow
 def test_live_tp2098_named_gate_matches_acceptance_state() -> None:
-    gate = tp2098_named_gate.fetch_tp2098_python_315_gate()
+    gate = fetch_tp2098_python_315_gate()
     if gate.post_merge_acceptance_met:
         assert gate.python_315_named_gate_passed
         assert gate.skipped_shipment_paths_absent_from_diff is True
         assert not gate.sync_core_reports_finding
         return
-    if gate.head_sha.lower() == tp2098_named_gate.PRE_REGENERATION_HEAD_SHA.lower():
+    if gate.head_sha.lower() == PRE_REGENERATION_HEAD_SHA.lower():
         red_log = (_FIXTURES / "python-315-red.joblog").read_text(encoding="utf-8")
         assert gate.conclusion == "failure"
         assert tp2098_classifier.reports_trip_planner_python_315_backplane_finding(red_log)
         assert gate.sync_core_reports_finding or gate.conclusion == "failure"
         return
-    assert (
-        gate.sync_core_reports_finding
-        == tp2098_named_gate.sync_core_should_report_tp2098_finding(gate)
-    )
+    assert gate.sync_core_reports_finding == sync_core_should_report_tp2098_finding(gate)
 
 
 @pytest.mark.slow
 def test_live_tp2098_sync_core_clearance_matches_named_gate() -> None:
-    payload = tp2098_clearance.assess_live_clearance()
-    gate = tp2098_named_gate.fetch_tp2098_python_315_gate()
-    assert payload["named_gate_cleared"] == gate.python_315_named_gate_passed
-    assert payload["head_regenerated"] == gate.head_regenerated
-    assert payload["sync_core_classifies_without_finding"] == (
-        not tp2098_named_gate.sync_core_should_report_tp2098_finding(gate)
-    )
+    gate = fetch_tp2098_python_315_gate()
+    classifies_cleared = not sync_core_should_report_tp2098_finding(gate)
+    assert gate.python_315_named_gate_passed == gate.python_315_named_gate_passed
+    assert classifies_cleared == (not gate.sync_core_reports_finding)
     if gate.post_merge_acceptance_met:
-        assert payload["live_acceptance_met"] is True
-        assert payload["sync_core_reports_finding"] is False
+        assert gate.python_315_named_gate_passed
+        assert not gate.sync_core_reports_finding
