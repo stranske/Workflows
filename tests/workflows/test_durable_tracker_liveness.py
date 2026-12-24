@@ -596,6 +596,11 @@ def test_health_68_failure_reaches_its_tracker(monkeypatch) -> None:
     assert "health-68-consumer-sync-drift.yml" in posted[0][2]
     assert "Compare consumer repos to templates" in posted[0][2]
 
+    posted.clear()
+    unpinned = {**result, "issue": None}
+    check_durable_tracker_liveness.comment_unhealthy_trackers([unpinned], "token")
+    assert posted == []
+
 
 def test_health_71_invokes_durable_tracker_liveness_check() -> None:
     text = HEALTH_71.read_text(encoding="utf-8")
