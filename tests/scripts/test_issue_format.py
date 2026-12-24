@@ -1458,10 +1458,14 @@ def test_action_and_repository_names_are_not_cited_paths(
 ) -> None:
     validator = _validator(validator_path)
     assert validator._cited_paths("`stranske/Workflows` `peter-evans/...abc`") == []
+    assert validator._cited_paths("`stranske/Workflows@main`") == []
+    assert validator._cited_paths("`peter-evans/create-pull-request@v7`") == []
     assert validator._cited_paths("`src/app.py@main`") == []
     fixture_report = validator.validate(WORKFLOWS_5979_BODY, repo_root=tmp_path)
     assert fixture_report.ok, fixture_report.as_markdown()
-    bad = _body_citing("src/missing_a.py", "src/missing_b.py", "src/missing_c.py")
+    # Two absent src/ files plus a third absent citation still cross the
+    # three-citation threshold, so the body is refused as unaddressable.
+    bad = _body_citing("src/missing_a.py", "src/missing_b.py", "tests/missing_c.py")
     report = validator.validate(bad, repo_root=tmp_path)
     assert not report.ok
     assert "None of the 3 paths" in report.as_markdown()
