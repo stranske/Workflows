@@ -221,36 +221,95 @@ const GENERATED_BLOCK_MARKERS = [
   'Updated WORKFLOW_OUTPUTS.md context',
 ];
 
+function advanceCodeFenceState(line, fence) {
+  const match = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+  if (!match) {
+    return fence;
+  }
+  const token = match[1];
+  if (!fence) {
+    return token;
+  }
+  if (token[0] === fence[0] && token.length >= fence.length && !match[2].trim()) {
+    return null;
+  }
+  return fence;
+}
+
+function collectRealGeneratedMarkerEvents(text, startToken, endToken, fromIndex, trackFences) {
+  const events = [];
+  let offset = 0;
+  let fence = null;
+  const body = String(text);
+  const lines = body.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineStart = offset;
+    offset += line.length + (i < lines.length - 1 ? 1 : 0);
+    if (trackFences) {
+      fence = advanceCodeFenceState(line, fence);
+    }
+    if (lineStart + line.length <= fromIndex) {
+      continue;
+    }
+    const inFence = trackFences && fence !== null;
+    if (inFence) {
+      continue;
+    }
+    const trimmed = line.trim();
+    if (trimmed === startToken) {
+      const markerStart = lineStart + Math.max(0, line.indexOf(trimmed));
+      if (markerStart >= fromIndex) {
+        events.push({ index: markerStart, kind: 'start', length: trimmed.length });
+      }
+    } else if (trimmed === endToken) {
+      const markerStart = lineStart + Math.max(0, line.indexOf(trimmed));
+      if (markerStart >= fromIndex) {
+        events.push({ index: markerStart, kind: 'end', length: trimmed.length });
+      }
+    }
+  }
+  return events;
+}
+
 function stripGeneratedBlocks(body) {
   let text = String(body || '');
   for (const marker of GENERATED_BLOCK_MARKERS) {
     const start = `<!-- ${marker}:start -->`;
     const end = `<!-- ${marker}:end -->`;
     for (;;) {
-      const startIndex = text.indexOf(start);
-      if (startIndex === -1) break;
+      const starts = collectRealGeneratedMarkerEvents(text, start, end, 0, true);
+      const firstStart = starts.find((event) => event.kind === 'start');
+      if (!firstStart) break;
+      const startIndex = firstStart.index;
       // Match the OUTER end marker: same-marker blocks can nest, and the inner end would leave
       // the outer block's tail behind as source text.
       let depth = 1;
-      let cursor = startIndex + start.length;
       let endIndex = -1;
-      while (depth > 0) {
-        const nextStart = text.indexOf(start, cursor);
-        const nextEnd = text.indexOf(end, cursor);
-        if (nextEnd === -1) break;
-        if (nextStart !== -1 && nextStart < nextEnd) {
+      let endLength = end.length;
+      const innerEvents = collectRealGeneratedMarkerEvents(
+        text,
+        start,
+        end,
+        startIndex + firstStart.length,
+        false,
+      );
+      for (const event of innerEvents) {
+        if (event.kind === 'start') {
           depth += 1;
-          cursor = nextStart + start.length;
         } else {
           depth -= 1;
-          cursor = nextEnd + end.length;
-          if (depth === 0) endIndex = nextEnd;
+          if (depth === 0) {
+            endIndex = event.index;
+            endLength = event.length;
+            break;
+          }
         }
       }
       // An unterminated block runs to the end of the body: drop it rather than parse it.
       text = endIndex === -1
         ? text.slice(0, startIndex)
-        : text.slice(0, startIndex) + text.slice(endIndex + end.length);
+        : text.slice(0, startIndex) + text.slice(endIndex + endLength);
     }
   }
   return text.replace(/\n{3,}/g, '\n\n').trim();

@@ -2714,6 +2714,40 @@ test('stripGeneratedBlocks matches the outer end marker of same-marker nesting',
   assert.doesNotMatch(out, /outer tail|auto-status-summary/);
 });
 
+test('stripGeneratedBlocks keeps tasks after a quoted marker', () => {
+  const tasks = '## Tasks\n- [ ] real task';
+  const acceptance = '## Acceptance Criteria\n- [ ] real criterion';
+  const trailer = [tasks, '', acceptance].join('\n');
+  const markers = [
+    'auto-status-summary',
+    'pr-preamble',
+    'Updated WORKFLOW_OUTPUTS.md context',
+  ];
+  for (const marker of markers) {
+    const start = `<!-- ${marker}:start -->`;
+    const inlineBody = [
+      '## Scope',
+      'Keep me.',
+      `Docs cite ${start} on this line.`,
+      trailer,
+    ].join('\n');
+    const fencedBody = [
+      '## Scope',
+      'Keep me.',
+      '```',
+      start,
+      '```',
+      trailer,
+    ].join('\n');
+    for (const body of [inlineBody, fencedBody]) {
+      const out = stripGeneratedBlocks(body);
+      assert.match(out, /## Tasks\n- \[ \] real task/, `marker ${marker}`);
+      assert.match(out, /## Acceptance Criteria\n- \[ \] real criterion/, `marker ${marker}`);
+      assert.match(out, /^## Scope\nKeep me\./m);
+    }
+  }
+});
+
 test('a self-sourced PR body that already holds duplicated context blocks collapses to one', async () => {
   const ctx = (n) => `<!-- Updated WORKFLOW_OUTPUTS.md context:start -->\n## Context for Agent\n\n### Related Issues/PRs\n- [#${n}](https://github.com/octo/demo/issues/${n})\n<!-- Updated WORKFLOW_OUTPUTS.md context:end -->`;
   const pull = {
