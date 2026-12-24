@@ -94,21 +94,22 @@ def parse_contract_rows(markdown_text: str) -> list[ContractRow]:
     if "\n## " in section:
         section = section.split("\n## ", 1)[0]
 
-    table_lines = [line.strip() for line in section.splitlines() if line.strip().startswith("|")]
-    assert len(table_lines) >= 3, "Core functions table must have header, separator, and rows"
-
-    headers = tuple(_split_markdown_row(table_lines[0]))
+    lines = iter(section.splitlines())
+    header = next((line for line in lines if "|" in line), "")
+    headers = tuple(_split_markdown_row(header))
     assert (
         headers == EXPECTED_HEADERS
     ), f"Unexpected contract table headers: {headers!r}; expected {EXPECTED_HEADERS!r}"
 
-    separator = _split_markdown_row(table_lines[1])
+    separator = _split_markdown_row(next(lines, ""))
     assert len(separator) == len(headers) and all(
         re.fullmatch(r":?-+:?", cell) for cell in separator
     ), "Core functions table has an invalid separator"
 
     rows: list[ContractRow] = []
-    for line in table_lines[2:]:
+    for line in lines:
+        if not line.strip():
+            break
         cells = _split_markdown_row(line)
         assert len(cells) == len(EXPECTED_HEADERS), (
             f"Malformed contract table row ({len(cells)} cells, expected {len(EXPECTED_HEADERS)}): "
@@ -123,6 +124,7 @@ def parse_contract_rows(markdown_text: str) -> list[ContractRow]:
                 owning_files_raw=cells[4],
             )
         )
+    assert rows, "Core functions table must have at least one row"
     return rows
 
 
@@ -196,6 +198,20 @@ def test_parse_contract_rejects_missing_or_malformed_separator(separator: str) -
 
     with pytest.raises(AssertionError, match="Core functions table has an invalid separator"):
         parse_contract_rows(markdown)
+
+
+def test_parse_contract_includes_rows_without_outer_pipes() -> None:
+    markdown = "\n".join(
+        [
+            "## Core functions",
+            "| Function | User | Observable result | Command or run | Owning files |",
+            "| --- | --- | --- | --- | --- |",
+            "| Compile | Maintainer | Plan | `compile` | `scripts/compiler.py` |",
+            "Validate | Producer | Verdict | | `scripts/missing.py`",
+        ]
+    )
+
+    assert [row.function for row in parse_contract_rows(markdown)] == ["Compile", "Validate"]
 
 
 def test_readme_and_docs_index_link_product_contract() -> None:
