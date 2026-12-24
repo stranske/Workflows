@@ -157,10 +157,15 @@ def _is_product_contract_line_ref(value: Any) -> bool:
     return bool(re.search(r"docs/product_contract\.md:\d+", normalized))
 
 
-def validate_extend_scope_fields(candidate: dict[str, Any], index: int) -> list[str]:
-    """Validate extend-only substance fields on a converged candidate."""
+def validate_extend_scope_fields(
+    candidate: dict[str, Any],
+    index: int,
+    *,
+    field_prefix: str = "converged_candidates",
+) -> list[str]:
+    """Validate extend-only substance fields on a converged or round-1 candidate."""
     errors: list[str] = []
-    prefix = f"converged_candidates[{index}]"
+    prefix = f"{field_prefix}[{index}]"
 
     if not _is_product_contract_line_ref(candidate.get("product_contract_line")):
         errors.append(

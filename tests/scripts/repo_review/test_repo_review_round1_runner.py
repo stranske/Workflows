@@ -1608,6 +1608,35 @@ def test_build_agent_prompt_uses_template_file(tmp_path: Path) -> None:
     )
     assert "CANONICAL PROCEDURE" in prompt
     assert "org/repo" in prompt
+    assert 'scope: "extend"' not in prompt
+
+
+def test_build_agent_prompt_appends_extend_instructions_when_enabled(tmp_path: Path) -> None:
+    template = tmp_path / "prompt.md"
+    template.write_text("BASE\n", encoding="utf-8")
+    prompt = runner.build_agent_prompt(
+        agent="claude",
+        repo="stranske/Counter_Risk",
+        repo_path=tmp_path / "repo",
+        review_inputs=tmp_path / "inputs.md",
+        findings_out=tmp_path / "findings.json",
+        template_path=template,
+        workflows_steward_root=tmp_path,
+        extend=True,
+    )
+    assert "BASE" in prompt
+    assert runner.EXTEND_ROUND1_INSTRUCTIONS.strip() in prompt
+    assert "at most one" in prompt
+    assert "two weeks" in prompt
+
+
+def test_is_product_repository_requires_product_contract(tmp_path: Path) -> None:
+    repo_path = tmp_path / "product"
+    repo_path.mkdir()
+    assert runner.is_product_repository(repo_path) is False
+    (repo_path / "docs").mkdir()
+    (repo_path / "docs" / "PRODUCT_CONTRACT.md").write_text("# contract\n", encoding="utf-8")
+    assert runner.is_product_repository(repo_path) is True
 
 
 def test_validate_findings_file_reports_unreadable_json(tmp_path: Path) -> None:

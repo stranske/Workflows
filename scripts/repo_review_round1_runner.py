@@ -84,6 +84,39 @@ except ModuleNotFoundError:  # pragma: no cover - direct script execution
 PRODUCTION_AGENTS: tuple[str, ...] = ("codex", "claude")
 DEFAULT_TURN_TIMEOUT_SECONDS = 90 * 60  # 90 min hard ceiling per agent
 
+EXTEND_ROUND1_INSTRUCTIONS = """
+## Monthly capability proposal (`scope: "extend"`)
+
+This run was started with `--extend`. In addition to your normal repair-oriented
+`candidates` (omit `scope` or use `"scope": "fix"`), propose **at most one** candidate
+with `"scope": "extend"` for a **new capability** this product repository almost
+implements already.
+
+Rules (2026-12-23 trial):
+1. **Finish something the code almost does** — cite logic that already computes,
+   filters, or stages data but stops short of user-visible value.
+2. **Not a bug fix, test-only change, or documentation-only work** — extend adds
+   capability; repairs stay in ordinary fix candidates.
+3. **Small enough for two weeks** — one increment a coding agent can land without
+   a multi-month epic.
+
+Required on the extend candidate (in addition to the normal candidate schema):
+- `"scope": "extend"`
+- `"product_contract_line"`: `docs/PRODUCT_CONTRACT.md:<line>` for the commitment served
+- `"closest_existing_code"`: repo-relative `file:line` nearest to the capability
+- `"missing_searches"`: searches/commands showing the capability is still missing
+- `"live_check"`: `{"input": "...", "expected_output": "..."}` proving the gap today
+- `"reason_not_to_build"`: strongest argument against building it (≥30 characters)
+
+If no genuine extend opportunity exists, omit the extend candidate entirely.
+"""
+
+
+def is_product_repository(repo_path: Path) -> bool:
+    """Product repos anchor monthly extend proposals in docs/PRODUCT_CONTRACT.md."""
+    contract = repo_path / "docs" / "PRODUCT_CONTRACT.md"
+    return contract.is_file()
+
 
 @dataclass
 class AgentResult:
@@ -495,6 +528,7 @@ def build_agent_prompt(
     findings_out: Path,
     template_path: Path,
     workflows_steward_root: Path,
+    extend: bool = False,
 ) -> str:
     """Render the round-1 prompt by appending the per-run variables.
 
@@ -533,7 +567,10 @@ def build_agent_prompt(
         "and the path written to.\n\n"
         "---\n\n"
     )
-    return header + template
+    body = header + template
+    if extend:
+        body += "\n" + EXTEND_ROUND1_INSTRUCTIONS.strip() + "\n"
+    return body
 
 
 # ---------------------------------------------------------------------------
@@ -554,6 +591,7 @@ def invoke_round1_agent(
     retries: int,
     workflows_steward_root: Path,
     source_commit: str,
+    extend: bool = False,
 ) -> AgentResult:
     findings_path = round1_findings_path(output_dir, agent, repo)
     findings_path.parent.mkdir(parents=True, exist_ok=True)
@@ -568,6 +606,7 @@ def invoke_round1_agent(
         findings_out=findings_path,
         template_path=template_path,
         workflows_steward_root=workflows_steward_root,
+        extend=extend,
     )
     prompt = (
         f"Runner-attested review source commit for `{repo_path.resolve()}`: `{source_commit}`. "
@@ -589,7 +628,7 @@ def invoke_round1_agent(
             # before reusing — a stale or malformed findings.json should not
             # be silently accepted.
             errors = [
-                *_validate_findings_file(findings_path, expected_repo=repo),
+                *_validate_findings_file(findings_path, expected_repo=repo, extend_mode=extend),
                 *validate_findings_provenance(
                     findings_path,
                     repo=repo,
@@ -630,7 +669,9 @@ def invoke_round1_agent(
         if not ok:
             last_error = f"attempt {attempt + 1}: {message}"
             if findings_path.is_file():
-                errors = _validate_findings_file(findings_path, expected_repo=repo)
+                errors = _validate_findings_file(
+                    findings_path, expected_repo=repo, extend_mode=extend
+                )
                 if not errors:
                     try:
                         write_findings_provenance(
@@ -658,7 +699,7 @@ def invoke_round1_agent(
             )
             continue
 
-        errors = _validate_findings_file(findings_path, expected_repo=repo)
+        errors = _validate_findings_file(findings_path, expected_repo=repo, extend_mode=extend)
         if errors:
             last_error = (
                 f"attempt {attempt + 1}: findings.json failed schema validation: "
@@ -699,12 +740,14 @@ def invoke_round1_agent(
     )
 
 
-def _validate_findings_file(path: Path, *, expected_repo: str) -> list[str]:
+def _validate_findings_file(
+    path: Path, *, expected_repo: str, extend_mode: bool = False
+) -> list[str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return [f"cannot parse JSON: {exc}"]
-    return validate_findings(data, expected_repo=expected_repo)
+    return validate_findings(data, expected_repo=expected_repo, extend_mode=extend_mode)
 
 
 # ---------------------------------------------------------------------------
@@ -731,6 +774,13 @@ def run(args: argparse.Namespace) -> int:
     if not repo_path.is_dir():
         print(
             f"[round1] {args.repo}: local path {repo_path} not found; cannot review",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.extend and not is_product_repository(repo_path):
+        print(
+            f"[round1] {args.repo}: --extend requires docs/PRODUCT_CONTRACT.md " f"in {repo_path}",
             file=sys.stderr,
         )
         return 2
@@ -848,9 +898,10 @@ def run(args: argparse.Namespace) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
 
     agents = list(args.agents)
+    extend_label = ", extend=on" if args.extend else ""
     print(
         f"[round1] {args.repo}: spawning {len(agents)} agent(s) in parallel: "
-        f"{', '.join(agents)} (timeout={args.turn_timeout}s)"
+        f"{', '.join(agents)} (timeout={args.turn_timeout}s{extend_label})"
     )
 
     results: dict[str, AgentResult] = {}
@@ -869,6 +920,7 @@ def run(args: argparse.Namespace) -> int:
                 retries=args.retries,
                 workflows_steward_root=workflows_steward_root,
                 source_commit=source_commit,
+                extend=args.extend,
             )
             for agent in agents
         }
@@ -982,6 +1034,14 @@ def main() -> int:
         type=int,
         default=1,
         help="retry budget per agent on validation/timeout failure (default: 1)",
+    )
+    parser.add_argument(
+        "--extend",
+        action="store_true",
+        help=(
+            "ask reviewers for at most one scope=extend monthly capability proposal "
+            "(product repos with docs/PRODUCT_CONTRACT.md only)"
+        ),
     )
     args = parser.parse_args()
     return run(args)
