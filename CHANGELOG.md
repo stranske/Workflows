@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.56.3](https://github.com/stranske/Workflows/compare/v1.56.2...v1.56.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **workflows:** stop autofix and bot-comment dispatch when agents:paused is set ([#6149](https://github.com/stranske/Workflows/issues/6149)) ([921adde](https://github.com/stranske/Workflows/commit/921addeca75279461bc3141e7218cfdeed3d422a))
+
 ## [1.56.2](https://github.com/stranske/Workflows/compare/v1.56.1...v1.56.2) (2026-12-24)
 
 

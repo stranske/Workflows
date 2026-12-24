@@ -499,8 +499,14 @@ def test_build_report_returns_machine_readable_counts() -> None:
     }
     assert report["follow_up"] == {
         "workflow": "maint-68-sync-consumer-repos.yml",
+        "cadence_note": (
+            "Routine template copies wait for the Monday/Thursday 05:00 UTC Maint 68 run. "
+            "For an urgent new-source canary outside the schedule, pass "
+            "-f urgent_reason=<reason>; open-campaign actions and previews do not need a reason."
+        ),
         "all_repos_command": (
-            "gh workflow run maint-68-sync-consumer-repos.yml --repo stranske/Workflows --ref main"
+            "gh workflow run maint-68-sync-consumer-repos.yml --repo stranske/Workflows --ref main "
+            '-f urgent_reason="<why this cannot wait for Monday/Thursday 05:00 UTC>"'
         ),
         "targeted_repos_command": (
             "gh workflow run maint-68-sync-consumer-repos.yml "
@@ -1415,7 +1421,7 @@ def test_build_report_rejects_stale_or_untrusted_coverage() -> None:
         missing=set(),
         errors=set(),
         obsolete=set(),
-        open_sync_prs=[{**base_pr, "updated_at": "2026-04-24T01:00:00Z"}],
+        open_sync_prs=[{**base_pr, "updated_at": "2026-04-21T01:00:00Z"}],
         current_plan_id="sha256:" + "a" * 64,
         now=datetime(2026, 4, 26, 2, 0, tzinfo=UTC),
     )
@@ -1463,8 +1469,8 @@ def test_build_report_sync_pr_coverage_lease_boundary(
         "plan_id": "sha256:" + "a" * 64,
         "updated_at": "2026-04-25T00:00:00Z",
     }
-    # Pin the public 36-hour lease independently of the implementation constant.
-    now = datetime(2026, 4, 26, 12, tzinfo=UTC) + timedelta(microseconds=offset_microseconds)
+    # Pin the public 108-hour lease independently of the implementation constant.
+    now = datetime(2026, 4, 29, 12, tzinfo=UTC) + timedelta(microseconds=offset_microseconds)
 
     report = check_consumer_sync_drift.build_report(
         repos=["owner/repo"],
@@ -2947,7 +2953,7 @@ def test_main_moved_after_last_delivery_is_pending_not_drift() -> None:
 
 @pytest.mark.parametrize(
     ("delivered_hours_ago", "blocking", "status"),
-    [(10, False, "draining"), (36, False, "draining"), (36.01, True, "drift")],
+    [(10, False, "draining"), (108, False, "draining"), (108.01, True, "drift")],
 )
 def test_delivered_plan_without_pr_blocks_only_past_the_lease(
     delivered_hours_ago, blocking, status
@@ -2970,7 +2976,7 @@ def test_delivered_plan_without_pr_blocks_only_past_the_lease(
     [
         pytest.param(None, id="history-unreadable"),
         pytest.param([], id="history-empty"),
-        pytest.param([{"plan_id": _OLD_PLAN, "created_at": _iso(40)}], id="drain-idle-past-lease"),
+        pytest.param([{"plan_id": _OLD_PLAN, "created_at": _iso(112)}], id="drain-idle-past-lease"),
     ],
 )
 def test_no_evidence_the_drain_is_running_blocks_at_once(deliveries) -> None:
@@ -2986,7 +2992,7 @@ def test_gate_line_prints_blocking_and_drainable_including_fully_drained() -> No
     assert drained["status"] == "converged"
     # The drained state must be reachable and say so, not read as an unmeasured gate.
     assert check_consumer_sync_drift.gate_line(drained) == (
-        "Gate: blocking 0 repo(s) (stale, blocked, or uncovered past the 36h lease); "
+        "Gate: blocking 0 repo(s) (stale, blocked, or uncovered past the 108h lease); "
         "drainable 0 (none); status converged"
     )
     mixed = _anchor_report(
@@ -3058,20 +3064,20 @@ def _clock_report(deliveries, first_seen, repos=("owner/repo",)):
 
 def test_repeated_promotions_cannot_renew_pending_past_the_lease() -> None:
     # A promotion 1 h ago (scoped or not) would make this pending forever; the clock
-    # says the repo has been uncovered for 40 h, so it blocks.
+    # says the repo has been uncovered for 112 h, so it blocks.
     report = _clock_report(
-        [{"plan_id": _OLD_PLAN, "created_at": _iso(1)}], {"owner/repo": _iso(40)}
+        [{"plan_id": _OLD_PLAN, "created_at": _iso(1)}], {"owner/repo": _iso(112)}
     )
     state = report["sync_remediation"]["repo_states"]["owner/repo"]
     assert state["state"] == "pending_delivery"
     assert state["blocking"] is True
-    assert state["uncovered_since"] == _iso(40)
+    assert state["uncovered_since"] == _iso(112)
     assert report["status"] == "drift"
 
 
 def test_history_paging_cannot_reset_the_age_of_a_delivered_plan() -> None:
-    # Only a 10 h re-delivery is visible; the clock remembers 40 h.
-    report = _clock_report([{"plan_id": _PLAN, "created_at": _iso(10)}], {"owner/repo": _iso(40)})
+    # Only a 10 h re-delivery is visible; the clock remembers 112 h.
+    report = _clock_report([{"plan_id": _PLAN, "created_at": _iso(10)}], {"owner/repo": _iso(112)})
     state = report["sync_remediation"]["repo_states"]["owner/repo"]
     assert state["blocking"] is True
     assert report["status"] == "drift"

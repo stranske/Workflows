@@ -110,6 +110,19 @@ def require_text(content: bytes, name: str) -> None:
         raise SystemExit(f"Refusing non-text conflict resolution: {name!r}")
 
 
+def find_conflict_marker_line(content: bytes, marker_size: int) -> int | None:
+    """Return the 1-based line number of an unresolved conflict marker, or None."""
+    # Reject full conflict blocks as well as lone opening, closing, or diff3 base
+    # markers of the exact configured length. Every conflict block starts with an
+    # exact-length `<` marker followed by whitespace or line end, while pytest
+    # headings and longer `=` heading underlines are not matched.
+    marker = re.compile(rb"(?:<{%d}|>{%d}|\|{%d})(?:[ \t].*)?" % ((marker_size,) * 3))
+    for lineno, line in enumerate(content.split(b"\n"), start=1):
+        if marker.fullmatch(line.removesuffix(b"\r")):
+            return lineno
+    return None
+
+
 def validate_resolutions(names: set[str]) -> None:
     for name in sorted(names):
         if (
@@ -153,10 +166,11 @@ def validate_resolutions(names: set[str]) -> None:
                 marker_size = int(attributes[8])
             except ValueError:
                 marker_size = 7
-            minimum = min(7, marker_size) if marker_size > 0 else 7
-            marker = re.compile(rb"(?:<{%d,}|={%d,}|>{%d,}|\|{%d,})(?:[ \t].*)?" % ((minimum,) * 4))
-            if any(marker.fullmatch(line) for line in content.splitlines()):
-                raise SystemExit(f"Unresolved conflict markers: {name!r}")
+            if marker_size <= 0:
+                marker_size = 7
+            marker_line = find_conflict_marker_line(content, marker_size)
+            if marker_line is not None:
+                raise SystemExit(f"Unresolved conflict markers: {name!r} (line {marker_line})")
         # Missing working files are explicit deletion resolutions, staged by add -A.
     if names:
         # Git also honors conflict-marker-size attributes and detects whitespace errors.

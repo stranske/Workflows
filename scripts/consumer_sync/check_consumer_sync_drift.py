@@ -49,7 +49,9 @@ CONTENT_ERROR_THRESHOLD = 5
 SYNC_BRANCH_PREFIX = "sync/workflows-"
 SYNC_CANDIDATE_BRANCH = "sync/workflows-candidate"
 SYNC_DELIVERY_BRANCH = "sync/workflows-delivery"
-SYNC_COVERAGE_MAX_AGE = timedelta(hours=36)
+# Longest scheduled gap between Monday 05:00 UTC and Thursday 05:00 UTC Maint 68
+# runs is 96 hours (Thursday to Monday), plus 12 hours delivery margin = 108 hours.
+SYNC_COVERAGE_MAX_AGE = timedelta(hours=108)
 # "draining": pending delivery or uncovered within the lease; Maint 68 is still the drain.
 PASSING_STATUSES = frozenset({"converged", "covered", "draining"})
 TOKEN_ENV_ORDER = (
@@ -1420,9 +1422,15 @@ def build_report(
         },
         "follow_up": {
             "workflow": "maint-68-sync-consumer-repos.yml",
+            "cadence_note": (
+                "Routine template copies wait for the Monday/Thursday 05:00 UTC Maint 68 run. "
+                "For an urgent new-source canary outside the schedule, pass "
+                "-f urgent_reason=<reason>; open-campaign actions and previews do not need a reason."
+            ),
             "all_repos_command": (
                 "gh workflow run maint-68-sync-consumer-repos.yml "
-                "--repo stranske/Workflows --ref main"
+                "--repo stranske/Workflows --ref main "
+                '-f urgent_reason="<why this cannot wait for Monday/Thursday 05:00 UTC>"'
             ),
             "targeted_repos_command": (
                 "gh workflow run maint-68-sync-consumer-repos.yml "
@@ -1571,10 +1579,13 @@ def write_summary_markdown(path: str, report: dict[str, object]) -> None:
 
         follow_up = report.get("follow_up", {})
         if isinstance(follow_up, dict):
+            cadence_note = str(follow_up.get("cadence_note", "")).strip()
             all_repos_command = str(follow_up.get("all_repos_command", "")).strip()
             targeted_repos_command = str(follow_up.get("targeted_repos_command", "")).strip()
-            if all_repos_command or targeted_repos_command:
+            if cadence_note or all_repos_command or targeted_repos_command:
                 handle.write("### Follow-up commands\n")
+                if cadence_note:
+                    handle.write(f"- Cadence: {cadence_note}\n")
                 if all_repos_command:
                     handle.write(f"- All repos: `{all_repos_command}`\n")
                 if targeted_repos_command:
