@@ -188,10 +188,28 @@ jobs:
               return;
             }
             const marker = `dependency-sync-efficiency:v1 fingerprint=${process.env.FINGERPRINT}`;
+            const newBody = `<!-- ${marker} -->\n${fs.readFileSync('dependency-sync-efficiency.md', 'utf8')}`;
             const comments = await paginateWithRetry(github.rest.issues.listComments, {owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, per_page: 100});
             const latestHealth83 = [...comments].reverse().find((comment) => comment.body.includes('dependency-sync-efficiency:v1 fingerprint='));
-            if (!latestHealth83?.body.includes(marker)) {
-              await withRetry((client) => client.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: `<!-- ${marker} -->\n${fs.readFileSync('dependency-sync-efficiency.md', 'utf8')}`}));
+            if (latestHealth83?.body.includes(marker)) {
+              // Identical objective evidence: nothing to report.
+            } else if (latestHealth83) {
+              // Edit the latest report in place when only the numbers inside
+              // the same result moved; post a new comment when the result
+              // itself changed (for example met -> missed), so that change
+              // stays visible (#6043).
+              const sloState = (body) => {
+                const match = String(body || '').match(/Advisory SLO state: \*\*([^*]+)\*\*/);
+                return match ? match[1] : null;
+              };
+              const previousState = sloState(latestHealth83.body);
+              if (previousState !== null && previousState === sloState(newBody)) {
+                await withRetry((client) => client.rest.issues.updateComment({owner: context.repo.owner, repo: context.repo.repo, comment_id: latestHealth83.id, body: newBody}));
+              } else {
+                await withRetry((client) => client.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: newBody}));
+              }
+            } else {
+              await withRetry((client) => client.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: newBody}));
             }
 
       - name: Upload report artifacts
