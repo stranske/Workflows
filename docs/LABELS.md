@@ -15,6 +15,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agent:cursor` | Issue or PR labeled | Routes keepalive (`agents-keepalive-loop.yml` / `agents-81-gate-followups.yml`) and autofix to the Cursor runner
 | `agent:muse` | Issue or PR labeled | Routes keepalive (`agents-keepalive-loop.yml` / `agents-81-gate-followups.yml`) and autofix to the Muse runner (subscription login key)
 | `agent:gemini` | Issue or PR labeled | Routes keepalive (`agents-keepalive-loop.yml` / `agents-81-gate-followups.yml`) to the Gemini runner
+| `agent:vibe` | Issue or PR labeled | Local opener/closer lanes (`stranske/Orchestrator`) recognize the family; no hosted keepalive runner exists in `.github/agents/registry.yml`, so hosted keepalive and autofix refuse the label
 | `agent:copilot` | Issue labeled | Assigns GitHub Copilot (synced via `.github/labels-core.yml`)
 | `agent:auto` | Issue or PR labeled | Delegates routing to the auto-delegation policy; may sit alongside one concrete `agent:<name>` label, which keepalive routing overrides
 | `agent:retry` | PR labeled | Consolidated consumers require a manual Gate-followups dispatch; the root/non-consolidated keepalive workflow forces a retry and clears recovery labels
@@ -31,6 +32,16 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agents:auto-pilot-pause` | Issue labeled | Format-guard hold: the issue body does not validate against AGENT_ISSUE_FORMAT; the opener lane rewrites it and clears the label (name kept from the retired Auto-Pilot)
 | `agents:pause` | Issue or PR labeled | Pauses agent work (synced via `.github/labels-core.yml`)
 | `agents:paused` | PR labeled | Pauses keepalive loop on PR
+| `agent:paused` | PR labeled (local automation) | Closer-core hold: the local closer skips the PR until the label clears (`docs/ops/LOCAL_LANES.md`)
+| `intake:held` | Issue labeled (local automation) | Opener-core hold: the opener and range-lane rollout skip intake (`OPENER_HOLD_LABELS` in `stranske/Orchestrator`)
+| `do-not-merge` | Issue or PR labeled (local automation) | Opener-core skips starting the issue; closer-core skips driving the PR (`docs/ops/LOCAL_LANES.md`)
+| `hold` | PR labeled (local automation) | Closer-core hold alongside other pause labels (`docs/ops/LOCAL_LANES.md`)
+| `goal-drift` | Issue labeled (local automation) | Feature-goals ledger owns drift and recovery; closer-core and keepalive supervisor refuse to close the issue as delivered from a mentioning PR (`stranske/Orchestrator` `feature_goals.py`, `keepalive_supervisor.py`; hosted PR-meta preamble rules in `.github/scripts/agents_pr_meta_update_body.js`)
+| `tracker:durable` | Issue labeled | Marks a permanently open tracker excluded from backlog counts (detail under Routing Labels below)
+| `instrument-finding` | Issue labeled (local automation) | Instrument-findings ledger owns lifecycle; closer-core and keepalive supervisor hold closure (`stranske/Orchestrator` `instrument_findings.py`)
+| `agents:auto-pilot` | Issue labeled | Retired Auto-Pilot family marker; excluded from campaign-trial and research feeds (`stranske/Orchestrator`)
+| `agents:tried-<agent>` | Auto-applied | `agent:auto` rotation records a runner already attempted on the PR or issue (`stranske/Orchestrator` / keepalive delegation policy)
+| `runtime-ac:reopened` | Issue auto-applied | Post-merge runtime AC failed and reopened the linked issue; closer-core stub-repair path (`stranske/Orchestrator` `durability_sweep.py`, `docs/ops/LOCAL_LANES.md`)
 | `agents:keepalive` | PR labeled | Enables keepalive loop on PR
 | `agents:local-loop` | PR labeled (local automation) | The local Orchestrator keepalive loop owns the PR; hosted keepalive stays off it
 | `agents:max-runs:<K>` | PR labeled | Caps keepalive run count; `agents:max-runs:0` is an explicit hold
@@ -51,6 +62,33 @@ This document describes all labels that trigger automated workflows or affect CI
 | `verify:compare` | PR labeled | Runs verifier comparison mode after merge
 | `verify:create-issue` | PR labeled | Creates follow-up issue from verification
 | `verify:create-new-pr` | PR labeled | Creates follow-up issue and PR from verification
+
+## Labels read by the local lanes
+
+`agent:auto`
+`agent:claude`
+`agent:codex`
+`agent:copilot`
+`agent:cursor`
+`agent:gemini`
+`agent:muse`
+`agent:paused`
+`agent:vibe`
+`agents:auto-pilot`
+`agents:auto-pilot-pause`
+`agents:keepalive`
+`agents:local-loop`
+`agents:paused`
+`agents:tried-<agent>`
+`automerge`
+`do-not-merge`
+`goal-drift`
+`hold`
+`instrument-finding`
+`intake:held`
+`needs-human`
+`runtime-ac:reopened`
+`tracker:durable`
 
 ---
 
