@@ -13,6 +13,10 @@ BODY_JS = REPO / ".github/scripts/agents_pr_meta_update_body.js"
 TEMPLATE_BODY_JS = REPO / "templates/consumer-repo/.github/scripts/agents_pr_meta_update_body.js"
 NODE_TEST = REPO / ".github/scripts/__tests__/agents-pr-meta-update-body.test.js"
 NAMED_TEST = "stripGeneratedBlocks keeps tasks after a quoted marker"
+LEGACY_STRIP_TESTS = (
+    "stripGeneratedBlocks removes nested, repeated and unterminated generated blocks",
+    "stripGeneratedBlocks matches the outer end marker of same-marker nesting",
+)
 INDEXOF_PARENT = "aca8daa6:.github/scripts/agents_pr_meta_update_body.js"
 
 REQUIRED_MARKERS = (
@@ -34,13 +38,13 @@ def test_named_test_covers_inline_fenced_and_backtick_quotes_for_each_start_mark
     assert re.search(r"assert\.match\(out,\s*/## Acceptance Criteria", source)
 
 
-def _run_named_strip_generated_blocks_test() -> subprocess.CompletedProcess[str]:
+def _run_named_node_test(name: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             "node",
             "--test",
             "--test-reporter=tap",
-            f"--test-name-pattern=^{re.escape(NAMED_TEST)}$",
+            f"--test-name-pattern=^{re.escape(name)}$",
             str(NODE_TEST.relative_to(REPO)),
         ],
         cwd=REPO,
@@ -51,7 +55,12 @@ def _run_named_strip_generated_blocks_test() -> subprocess.CompletedProcess[str]
 
 
 def test_named_node_test_passes_on_head() -> None:
-    assert_named_node_test(_run_named_strip_generated_blocks_test(), NAMED_TEST)
+    assert_named_node_test(_run_named_node_test(NAMED_TEST), NAMED_TEST)
+
+
+def test_legacy_strip_generated_blocks_regressions_still_pass() -> None:
+    for name in LEGACY_STRIP_TESTS:
+        assert_named_node_test(_run_named_node_test(name), name)
 
 
 def test_deliberate_break_indexof_search_fails_named_test() -> None:
@@ -66,10 +75,10 @@ def test_deliberate_break_indexof_search_fails_named_test() -> None:
     BODY_JS.write_text(indexof_body, encoding="utf-8")
     TEMPLATE_BODY_JS.write_text(indexof_body, encoding="utf-8")
     try:
-        result = _run_named_strip_generated_blocks_test()
+        result = _run_named_node_test(NAMED_TEST)
         assert result.returncode != 0, result.stdout + result.stderr
     finally:
         BODY_JS.write_text(head_body, encoding="utf-8")
         TEMPLATE_BODY_JS.write_text(head_template, encoding="utf-8")
 
-    assert_named_node_test(_run_named_strip_generated_blocks_test(), NAMED_TEST)
+    assert_named_node_test(_run_named_node_test(NAMED_TEST), NAMED_TEST)
