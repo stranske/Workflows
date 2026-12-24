@@ -5947,6 +5947,16 @@ const loadIsolatedVerifierContextFromSource = (source) => {
 };
 };
 
+const assertIssueOnlyEvidenceRegressionGreen = (evidence, staleRunId, staleHead, freshRunId) => {
+  assert.equal(evidence.artifacts.complete, true);
+  assert.equal(evidence.diagnostics.counters.provenance_failures, 0);
+  assert.deepEqual(evidence.diagnostics.references.excluded_incidental_runs, [
+    { run_id: staleRunId, head_sha: staleHead, reason: 'source_issue_history' },
+  ]);
+  assert.deepEqual(evidence.diagnostics.references.explicit_run_ids, []);
+  assert.deepEqual(evidence.referencedRunIds, [freshRunId]);
+};
+
 const staleIssueOnlyEvidenceScenario = () => {
   const prHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   const mergeSha = 'cccccccccccccccccccccccccccccccccccccccc';
@@ -6006,6 +6016,37 @@ test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on m
     /issueOnlyEvidenceLines/,
     'managed verifier context stays free of issueOnlyEvidenceLines promotion after main fix',
   );
+});
+
+test('issueOnlyEvidenceLines regression fails on origin/main and passes on fixed verifier context (#6111)', async () => {
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const mainSource = readOriginMainVerifierContextSource(repoRoot);
+  if (!issueOnlyEvidenceLinesMainPromotion.test(mainSource)) {
+    return;
+  }
+  const { prHead, mergeSha, staleRunId, staleHead, freshRunId, issueBody, fetchOptions } =
+    staleIssueOnlyEvidenceScenario();
+  const { impl, cleanup } = loadIsolatedVerifierContextFromSource(mainSource);
+  try {
+    const mainEvidence = await impl.fetchVerifierEvidence({
+      ...fetchOptions,
+      referenceTexts: [issueBody],
+      associatedCommitShas: [prHead, mergeSha],
+    });
+    assert.throws(
+      () => assertIssueOnlyEvidenceRegressionGreen(mainEvidence, staleRunId, staleHead, freshRunId),
+      /AssertionError|equal|deepEqual/,
+      'regression must fail on origin/main before #6111 fix',
+    );
+  } finally {
+    cleanup();
+  }
+  const fixedEvidence = await fetchVerifierEvidence({
+    ...fetchOptions,
+    referenceTexts: [issueBody],
+    associatedCommitShas: [prHead, mergeSha],
+  });
+  assertIssueOnlyEvidenceRegressionGreen(fixedEvidence, staleRunId, staleHead, freshRunId);
 });
 
 test('issueOnlyEvidenceLines deliberate-break: origin/main promotes issue-labelled run to explicit proof', async () => {
@@ -6078,13 +6119,7 @@ test('issueOnlyEvidenceLines: stale source-issue run is history when PR lacks ru
         associatedCommitShas: [prHead, mergeSha],
         extractArtifactText: () => ({ text: 'RED then GREEN', truncated: false }),
       });
-      assert.equal(evidence.artifacts.complete, true);
-      assert.equal(evidence.diagnostics.counters.provenance_failures, 0);
-      assert.deepEqual(evidence.diagnostics.references.excluded_incidental_runs, [
-        { run_id: staleRunId, head_sha: staleHead, reason: 'source_issue_history' },
-      ]);
-      assert.deepEqual(evidence.diagnostics.references.explicit_run_ids, []);
-      assert.deepEqual(evidence.referencedRunIds, [freshRunId]);
+      assertIssueOnlyEvidenceRegressionGreen(evidence, staleRunId, staleHead, freshRunId);
     });
   }
 });
