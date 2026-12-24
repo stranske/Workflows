@@ -263,6 +263,30 @@ def fetch_open_issues(repo: str, prefix: list[str]) -> list[dict[str, Any]]:
     return json.loads(result.stdout or "[]")
 
 
+def fetch_top_up_issues(repo: str, prefix: list[str]) -> list[dict[str, Any]]:
+    """Keep recent closed matches and fetch every open issue for the cap."""
+    issues_by_number = {
+        issue["number"]: issue
+        for issue in fetch_open_issues(repo, prefix)
+        if issue["state"] == "CLOSED"
+    }
+    result = run_command_with_retry(
+        gh_command(
+            prefix,
+            "api",
+            f"repos/{repo}/issues?state=open&per_page=100",
+            "--paginate",
+            "--slurp",
+        ),
+        label=f"open-issue-list[{repo}]",
+    )
+    for page in json.loads(result.stdout):
+        for issue in page:
+            if "pull_request" not in issue:
+                issues_by_number[issue["number"]] = dict(issue, url=issue["html_url"])
+    return list(issues_by_number.values())
+
+
 def issue_labels(issue: dict[str, Any]) -> set[str]:
     return {str(label.get("name")) for label in issue.get("labels", []) if isinstance(label, dict)}
 
@@ -829,7 +853,7 @@ def upload_top_up_issues(
     for repo in repo_list:
         eligible = [item for item in by_repo.get(repo, []) if top_up_item_eligible(item)]
         eligible.sort(key=top_up_sort_key)
-        existing_issues = fetch_open_issues(repo, prefix)
+        existing_issues = fetch_top_up_issues(repo, prefix)
         open_count = count_open_repo_review_markers(existing_issues)
         open_by_title = {
             item.get("title"): item

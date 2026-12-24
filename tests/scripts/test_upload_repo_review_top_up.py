@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 from scripts import upload_repo_review_issues as uploader
@@ -90,7 +91,7 @@ def top_up_patches(monkeypatch, tmp_path: Path, *, open_issues: list | None = No
         assert repo == REPO
         return list(stored)
 
-    monkeypatch.setattr(uploader, "fetch_open_issues", fetch)
+    monkeypatch.setattr(uploader, "fetch_top_up_issues", fetch)
     monkeypatch.setattr(uploader, "ensure_labels", lambda *args: None)
     return stored
 
@@ -114,6 +115,7 @@ def test_top_up_stops_at_target(tmp_path: Path, monkeypatch, capsys) -> None:
         "state": "OPEN",
         "body": uploader.body_with_item_marker(REPO, "Already open", PRODUCTION_BODY),
         "labels": [{"name": "repo-review-approved"}],
+        "html_url": f"https://github.test/{REPO}/issues/1",
     }
     closed_marked = {
         "number": 2,
@@ -122,7 +124,27 @@ def test_top_up_stops_at_target(tmp_path: Path, monkeypatch, capsys) -> None:
         "body": uploader.body_with_item_marker(REPO, "Closed earlier cycle", PRODUCTION_BODY),
         "labels": [{"name": "repo-review-approved"}],
     }
-    stored = top_up_patches(monkeypatch, tmp_path, open_issues=[open_issue, closed_marked])
+    from tests.scripts.repo_review.test_upload_repo_review_issues import authoring_tools
+
+    authoring_tools(tmp_path, monkeypatch)
+    monkeypatch.setattr(uploader, "ensure_labels", lambda *args: None)
+
+    def list_issues(args, *, label):
+        if args[1:3] == ["issue", "list"]:
+            # The existing review issue predates the bounded recent-issue lookup.
+            result = [closed_marked]
+        else:
+            assert args[1:] == [
+                "api",
+                f"repos/{REPO}/issues?state=open&per_page=100",
+                "--paginate",
+                "--slurp",
+            ]
+            pull_request = dict(open_issue, number=3, pull_request={})
+            result = [[pull_request], [dict(open_issue, state="open")]]
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(result))
+
+    monkeypatch.setattr(uploader, "run_command_with_retry", list_issues)
     issues = [
         queue_issue("Low priority later", priority="normal", candidate_index=2),
         queue_issue("High priority first", priority="high", candidate_index=1),
@@ -134,18 +156,7 @@ def test_top_up_stops_at_target(tmp_path: Path, monkeypatch, capsys) -> None:
 
     def create(item, prefix):
         created.append(item["title"])
-        url = f"https://github.test/{REPO}/issues/{10 + len(created)}"
-        stored.append(
-            {
-                "number": 10 + len(created),
-                "title": item["title"],
-                "state": "OPEN",
-                "body": uploader.body_with_item_marker(REPO, item["title"], item["body"]),
-                "labels": [{"name": "repo-review-approved"}],
-                "url": url,
-            }
-        )
-        return url
+        return f"https://github.test/{REPO}/issues/{10 + len(created)}"
 
     monkeypatch.setattr(uploader, "create_issue", create)
     summary = uploader.upload_top_up_issues(
