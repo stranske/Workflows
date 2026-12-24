@@ -950,6 +950,22 @@ def _find_entry(registry: dict[str, Any], repo: str) -> dict[str, Any] | None:
     return None
 
 
+_REQUIRED_PROPERTY_RE = re.compile(r"^'([^']+)' is a required property$")
+
+
+def _consumer_ingest_diagnostic_keyword(err: Any) -> str:
+    """Return a schema keyword label safe for CLI and report output.
+
+      Required-property messages are synthesized from declared schema property names
+    only. Other validators may embed rejected instances in ``err.message``.
+    """
+    if err.validator == "required":
+        match = _REQUIRED_PROPERTY_RE.match(err.message)
+        if match:
+            return f"required:{match.group(1)}"
+    return str(err.validator)
+
+
 def _scan_unsafe(obj: Any, report: Report, prefix: str = "") -> None:
     """Reject inline raw payloads anywhere in the envelope."""
     if isinstance(obj, dict):
@@ -1009,8 +1025,8 @@ def _validate_consumer(
             pointer = "/".join(str(p) for p in err.absolute_path) or "/"
             # jsonschema error messages may echo rejected instances (including
             # confidential evidence excerpts). Report only the validator keyword
-            # and JSON pointer, matching validate_evidence_objects.
-            errs.append((err.validator, pointer))
+            # (plus safe required-property names) and JSON pointer.
+            errs.append((_consumer_ingest_diagnostic_keyword(err), pointer))
         if not errs:
             # Matched an ingested schema -> conformant.
             _scan_unsafe(document, report)
