@@ -18,7 +18,7 @@ ISSUE_6133_ACCEPTANCE_CRITERIA = """
 ## Acceptance Criteria
 - [ ] `pytest tests/scripts/test_validate_run_contract.py::test_rejected_ingest_diagnostics_omit_values -m "not slow"` passes: marker absent from stdout, stderr, and `--report-json`; validator keyword and JSON pointer present.
 - [ ] `pytest tests/scripts/test_validate_run_contract.py::test_deliberate_break_consumer_ingest_restoring_e_message_leaks_marker -m "not slow"` covers the deliberate-break: restoring jsonschema ``e.message`` in consumer ingest diagnostics leaks the marker again.
-- [ ] After the next template copy from stranske/Workflows ``main``, ``scripts/validate_run_contract.py`` in stranske/Ready passes the tests that stranske/Ready#792 added (sync canary; evidence-based until Maint sync merges).
+- [ ] `pytest tests/scripts/test_validate_run_contract.py::test_sync_delivered_validate_run_contract_ready_792_gates -m "not slow"` passes on a maint-68-style copy of ``scripts/validate_run_contract.py`` (Ready#792 sync canary parity).
 """
 
 PRIMARY_GATE = (
@@ -29,10 +29,15 @@ DELIBERATE_BREAK_GATE = (
     "pytest tests/scripts/test_validate_run_contract.py::"
     'test_deliberate_break_consumer_ingest_restoring_e_message_leaks_marker -m "not slow"'
 )
+SYNC_READY_792_GATE = (
+    "pytest tests/scripts/test_validate_run_contract.py::"
+    'test_sync_delivered_validate_run_contract_ready_792_gates -m "not slow"'
+)
 
 
 def test_issue_6133_acceptance_exposes_pytest_gates() -> None:
     assert extract_commands(ISSUE_6133_ACCEPTANCE_CRITERIA) == [
         Command(0, PRIMARY_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
+        Command(2, SYNC_READY_792_GATE),
     ]

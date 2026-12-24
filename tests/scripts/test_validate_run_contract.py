@@ -8,7 +8,10 @@ registries and inline envelopes only — no network or schema edits.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
+import shutil
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -1431,6 +1434,172 @@ def test_deliberate_break_consumer_ingest_restoring_e_message_leaks_marker(
     report_blob = report_path.read_text(encoding="utf-8")
     combined = captured.out + captured.err + report_blob
     assert _INGEST_DIAGNOSTIC_MARKER in combined
+
+
+_READY_792_CANARY_RAW_PROMPT = "CANARY_RAW_PROMPT_XYZ791"
+_READY_792_CANARY_CREDENTIALS = "CANARY_CREDENTIALS_XYZ791"
+_READY_792_CANARY_BAD_CONTENT_HASH = "CANARY_BAD_CONTENT_HASH_XYZ791"
+
+
+def _ready_792_valid_capability_bundle() -> dict[str, object]:
+    return {
+        "schema_version": "capability-bundle/v1",
+        "capability_id": "test.capability",
+        "version": "1",
+        "content_hash": ("sha256:" + ("a" * 64)),
+        "selector": {},
+        "owner": "test-owner",
+        "fragments": {"task": "validate capability-bundle consumer path"},
+        "gates": ["gate1"],
+        "rollback": "revert",
+    }
+
+
+def _ready_792_capability_bundle_registry() -> dict[str, object]:
+    return {
+        "participants": [
+            {
+                "repo": "stranske/Ready",
+                "role": "consumer",
+                "status": "emitting",
+                "ingests": ["capability-bundle/v1"],
+            }
+        ]
+    }
+
+
+def _load_sync_delivered_validate_run_contract(tmp_path: Path):
+    """Mirror maint-68 copy of scripts/validate_run_contract.py into a consumer tree."""
+    scripts_dir = tmp_path / "consumer" / "scripts"
+    scripts_dir.mkdir(parents=True)
+    delivered = scripts_dir / "validate_run_contract.py"
+    shutil.copy(ROOT / "scripts" / "validate_run_contract.py", delivered)
+    spec = importlib.util.spec_from_file_location("sync_delivered_validate_run_contract", delivered)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module, delivered
+
+
+@pytest.mark.parametrize(
+    ("mutator", "expected_keyword", "expected_path"),
+    [
+        (
+            lambda bundle: {**bundle, "raw_prompt": _READY_792_CANARY_RAW_PROMPT},
+            "not",
+            "",
+        ),
+        (
+            lambda bundle: {**bundle, "credentials": _READY_792_CANARY_CREDENTIALS},
+            "not",
+            "",
+        ),
+        (
+            lambda bundle: {
+                **bundle,
+                "content_hash": f"sha256:{_READY_792_CANARY_BAD_CONTENT_HASH}",
+            },
+            "pattern",
+            "/content_hash",
+        ),
+    ],
+    ids=["raw_prompt", "credentials", "content_hash"],
+)
+def test_sync_delivered_validate_run_contract_ready_792_gates(
+    tmp_path: Path,
+    capsys,
+    monkeypatch: pytest.MonkeyPatch,
+    mutator: Callable[[dict[str, object]], dict[str, object]],
+    expected_keyword: str,
+    expected_path: str,
+) -> None:
+    """Copied validator must satisfy stranske/Ready#792 ingest disclosure gates."""
+    delivered_mod, delivered_path = _load_sync_delivered_validate_run_contract(tmp_path)
+    source = delivered_path.read_text(encoding="utf-8")
+    start = source.index("def _validate_consumer(")
+    end = source.index("\ndef _sha256_file(", start)
+    consumer_block = source[start:end]
+    assert "e.message" not in consumer_block
+    assert "err.message" not in consumer_block
+
+    envelope = mutator(_ready_792_valid_capability_bundle())
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps(_ready_792_capability_bundle_registry()), encoding="utf-8")
+    envelope_path = tmp_path / "capability-bundle.json"
+    envelope_path.write_text(json.dumps(envelope), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    canaries = (
+        _READY_792_CANARY_RAW_PROMPT,
+        _READY_792_CANARY_CREDENTIALS,
+        _READY_792_CANARY_BAD_CONTENT_HASH,
+    )
+
+    exit_code = delivered_mod.main(
+        [
+            str(envelope_path),
+            "--registry",
+            str(registry_path),
+            "--repo",
+            "stranske/Ready",
+            "--schema-dir",
+            str(SCHEMA_DIR),
+            "--report-json",
+            str(report_path),
+        ]
+    )
+    captured = capsys.readouterr()
+    report_text = report_path.read_text(encoding="utf-8")
+    report = json.loads(report_text)
+    combined = captured.out + captured.err + report_text
+
+    assert "ingested-as-capability-bundle/v1" in captured.err
+    for canary in canaries:
+        assert canary not in combined
+
+    assert exit_code == 1
+    assert not report["conformant"]
+    assert report["violations"]
+    matching = [
+        violation
+        for violation in report["violations"]
+        if violation["path"] == expected_path and f"({expected_keyword})" in violation["message"]
+    ]
+    assert matching, report["violations"]
+    for violation in report["violations"]:
+        message = violation["message"]
+        assert message.startswith("ingested-as-capability-bundle/v1: (")
+        assert message.endswith(")")
+        assert set(violation.keys()) == {"path", "message"}
+        for canary in canaries:
+            assert canary not in violation["message"]
+            assert canary not in violation["path"]
+
+    class FakeError:
+        message = f"instance echoed forbidden value {_READY_792_CANARY_RAW_PROMPT}"
+        validator = "not"
+        absolute_path = ["raw_prompt"]
+
+    class FakeValidator:
+        def iter_errors(self, document: object):
+            return [FakeError()]
+
+    monkeypatch.setattr(
+        delivered_mod,
+        "_validator_for_schema",
+        lambda schema_dir, schema_file: FakeValidator(),
+    )
+    fake_report = delivered_mod.validate_envelope(
+        envelope=_ready_792_valid_capability_bundle(),
+        schema_dir=SCHEMA_DIR,
+        registry=_ready_792_capability_bundle_registry(),
+        repo="stranske/Ready",
+        manifest=None,
+    )
+    fake_combined = " ".join(f"{v.path} {v.message}" for v in fake_report.violations)
+    assert _READY_792_CANARY_RAW_PROMPT not in fake_combined
+    assert all("(not)" in v.message for v in fake_report.violations)
+    assert all(v.path == "/raw_prompt" for v in fake_report.violations)
 
 
 @pytest.mark.parametrize("failure", ["missing", "directory", "invalid-json"])
