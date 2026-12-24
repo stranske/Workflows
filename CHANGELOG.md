@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.57.1](https://github.com/stranske/Workflows/compare/v1.57.0...v1.57.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6108](https://github.com/stranske/Workflows/issues/6108) (closer repair) ([#6176](https://github.com/stranske/Workflows/issues/6176)) ([0caa3b5](https://github.com/stranske/Workflows/commit/0caa3b5f973ec2e9856a5f6df8543d4de690093b))
+
+## [1.57.0](https://github.com/stranske/Workflows/compare/v1.56.3...v1.57.0) (2026-12-24)
+
+
+### Features
+
+* **maint-68:** twice-weekly template sync cadence, urgent_reason guard, and 108h drift lease ([#6150](https://github.com/stranske/Workflows/issues/6150)) ([deaf705](https://github.com/stranske/Workflows/commit/deaf705e2b0379ef44ef33118e85258c4d9047f8))
+
+
+### Bug Fixes
+
+* **keepalive:** guard cancelled-gate recovery lease retry on tasks remaining ([#6152](https://github.com/stranske/Workflows/issues/6152)) ([4d118c3](https://github.com/stranske/Workflows/commit/4d118c3756f59505419685cedd61b77d3c53a528))
+* **repo-review:** bind packet feedback lines to the current converged set ([#6151](https://github.com/stranske/Workflows/issues/6151)) ([35fdf40](https://github.com/stranske/Workflows/commit/35fdf4033e8f444c2c7e2c7d920a4e75b6326b14))
+
 ## [1.56.3](https://github.com/stranske/Workflows/compare/v1.56.2...v1.56.3) (2026-12-24)
 
 
