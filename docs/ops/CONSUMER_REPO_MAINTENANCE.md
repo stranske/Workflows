@@ -1310,7 +1310,6 @@ test that fails when the repo is missing from that surface):
 | Surface | Path | Guard test |
 |---------|------|------------|
 | Consumer sync registry | `.github/workflows/maint-68-sync-consumer-repos.yml` | `tests/scripts/test_fleet_list_single_source.py` |
-| LangSmith managed set | `scripts/langsmith_fleet.py` (`MANAGED_CONSUMER_REPOS`) | `tests/scripts/test_langsmith_fleet.py` |
 | LangSmith classification | `config/langsmith_fleet_registry.json` **or** `config/langsmith_fleet_allowlist.json` | `tests/scripts/test_langsmith_fleet.py` |
 | Model-pin fleet coverage | `config/fleet_model_pins.json` | `tests/tools/test_check_model_pins.py` |
 | Source-of-truth doc index | `config/source_of_truth_docs.yml` | `tests/workflows/test_target_work_environment_template.py` |
@@ -1320,8 +1319,9 @@ test that fails when the repo is missing from that surface):
 | Optional context skip | `.github/sync-manifest.yml` (`skip_repos` on `CLAUDE.md` / `AGENTS.md`) | setup checklist §11.7 |
 | Explicit LangSmith dashboard allowlist | `tests/workflows/test_langsmith_metrics_dashboard.py` | only when adding a deliberate non-traced exemption (§11.4) |
 
-`scripts/cleanup_labels.py` already reads maint-68 via `extract_repos`; do not
-add a second literal list there.
+`scripts/cleanup_labels.py` and `scripts/langsmith_fleet.py` already read
+maint-68 via `extract_repos` (`MANAGED_CONSUMER_REPOS` is derived); do not add a
+second literal list in either script (`tests/scripts/test_fleet_list_single_source.py`).
 
 #### Priority labels are an opener reachability contract
 
