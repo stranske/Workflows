@@ -5993,6 +5993,26 @@ const staleIssueOnlyEvidenceScenario = () => {
   };
 };
 
+test('issueOnlyEvidenceLines finding is a defect; not-planned issue closure does not apply (#6111)', () => {
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const contextPath = path.join(__dirname, '../agents_verifier_context.js');
+  const branchSource = fs.readFileSync(contextPath, 'utf8');
+  const mainSource = readOriginMainVerifierContextSource(repoRoot);
+  assert.doesNotMatch(
+    branchSource,
+    /issueOnlyEvidenceLines/,
+    'managed verifier context must not reintroduce issueOnlyEvidenceLines promotion',
+  );
+  if (!issueOnlyEvidenceLinesMainPromotion.test(mainSource)) {
+    return;
+  }
+  assert.match(
+    mainSource,
+    issueOnlyEvidenceLinesMainPromotion,
+    'advisory finding reproduces on origin/main; close #6111 via this PR (Closes #6111), not as not planned',
+  );
+});
+
 test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on main (#6111)', () => {
   const repoRoot = path.resolve(__dirname, '../../..');
   const contextPath = path.join(__dirname, '../agents_verifier_context.js');
