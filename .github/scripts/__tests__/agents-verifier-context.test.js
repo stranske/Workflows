@@ -5895,7 +5895,12 @@ test('optional bot filter cannot hide a selected PR proof changed after GET', as
   });
 });
 
-test('failing run linked from the source issue is history, not proof', async t => {
+// Regression for issueOnlyEvidenceLines on origin/main (pre-#6111): labelled
+// source-issue lines such as "Validation evidence: <run URL>" were merged into
+// explicitEvidenceRunIds when the PR body/comments named no run URL, so stale
+// failing runs failed provenance instead of excluded_incidental_runs with reason
+// source_issue_history. See removed block at agents_verifier_context.js ~1552.
+test('issueOnlyEvidenceLines: stale source-issue run is history when PR lacks run URL', async t => {
   const implementations = [
     fetchVerifierEvidence,
     require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js').fetchVerifierEvidence,
