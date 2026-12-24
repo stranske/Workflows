@@ -6649,7 +6649,9 @@ def comparison_verdict(results: list[EvaluationResult]) -> str:
     }
     if any(result.verdict == "FAIL" and id(result) not in retrieval_failures for result in results):
         return "FAIL"
-    if any(result.verdict == "CONCERNS" and result.concerns for result in results):
+    if any(
+        result.verdict == "CONCERNS" and (result.concerns or not result.error) for result in results
+    ):
         return "CONCERNS"
     if (
         retrieval_failures
