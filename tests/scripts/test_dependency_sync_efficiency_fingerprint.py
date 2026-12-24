@@ -31,28 +31,27 @@ def _report(start: str, end: str, now: datetime):
 
 
 def test_same_result_in_a_later_window_has_the_same_fingerprint():
-    first = _report(
-        "2026-01-03T00:00:00Z", "2026-01-10T00:00:00Z", datetime(2026, 1, 10, tzinfo=UTC)
-    )
-    second = _report(
-        "2026-01-10T00:00:00Z", "2026-01-17T00:00:00Z", datetime(2026, 1, 17, tzinfo=UTC)
-    )
+    now = datetime(2026, 1, 17, tzinfo=UTC)
+    first = _report("2026-01-03T00:00:00Z", "2026-01-10T00:00:00Z", now)
+    second = _report("2026-01-10T00:00:00Z", "2026-01-17T00:00:00Z", now)
+
+    # calculate() keeps window bounds in metrics.period. Also exercise reports
+    # with sampling dates in collection so hashing that entire block fails here.
+    for report in (first, second):
+        period = report["metrics"]["period"]
+        report["collection"].update(window_start=period["start"], window_end=period["end"])
 
     assert first["metrics"]["period"]["start"] == "2026-01-03T00:00:00Z"
     assert second["metrics"]["period"]["start"] == "2026-01-10T00:00:00Z"
-    assert first["generated_at"] == "2026-01-10T00:00:00Z"
-    assert second["generated_at"] == "2026-01-17T00:00:00Z"
+    assert first["generated_at"] == second["generated_at"] == "2026-01-17T00:00:00Z"
     assert first["advisory_slo"]["state"] == "baseline-pass"
     assert len(metrics.fingerprint(first)) == 16
-    assert first["metrics"]["period"] != second["metrics"]["period"]
-    assert first["generated_at"] != second["generated_at"]
     assert metrics.fingerprint(first) == metrics.fingerprint(second)
 
 
 def test_fingerprint_ignores_window_bounds_and_generation_time_only():
-    # Pin the deliberate-break contract directly on fingerprint(): hashing the
-    # window bounds or the generation timestamp again must change nothing,
-    # while a changed collection status must change the fingerprint.
+    # Window bounds and generation timestamps leave the fingerprint unchanged.
+    # Collection status changes must still affect it.
     report = _report(
         "2026-01-03T00:00:00Z", "2026-01-10T00:00:00Z", datetime(2026, 1, 10, tzinfo=UTC)
     )
