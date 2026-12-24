@@ -108,9 +108,14 @@ def test_unknown_repo_surface_is_rejected() -> None:
 
 def test_dashboard_markdown_counts_distinct_unmatched_artifact_observations() -> None:
     registry = langsmith_fleet.load_registry(REGISTRY)
+    registry = copy.deepcopy(registry)
+    trip_registry = next(
+        entry for entry in registry["repos"] if entry["repo"] == "stranske/trip-planner"
+    )
+    trip_registry.pop("aliases", None)
     records, _ = langsmith_fleet.load_ndjson(FIXTURES / "valid.ndjson")
     trip = next(row for row in records if row["repo"] == "stranske/trip-planner")
-    unknown = {**trip, "surface": "planner-unregistered-surface"}
+    unknown = {**trip, "surface": "planner-conversation"}
     same_session = {**unknown, "recorded_at": "2026-05-24T02:02:00Z"}
     unrelated = {**unknown, "repo": "not/registered"}
     direct = next(row for row in registry["repos"] if row["evidence_mode"] == "langsmith-direct")
@@ -123,7 +128,7 @@ def test_dashboard_markdown_counts_distinct_unmatched_artifact_observations() ->
     baseline = langsmith_fleet.summarize_fleet_records(records, registry=registry)
     decorated = [*records, unknown, dict(reversed(unknown.items())), same_session, unrelated]
     diagnostic = langsmith_fleet.format_unmatched_surfaces(decorated, registry)
-    assert diagnostic.count("| stranske/trip-planner | 2 | planner-unregistered-surface (2) |") == 1
+    assert diagnostic.count("| stranske/trip-planner | 2 | planner-conversation (2) |") == 1
     assert langsmith_fleet.summarize_fleet_records(decorated, registry=registry) == baseline
 
 
