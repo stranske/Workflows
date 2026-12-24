@@ -443,6 +443,9 @@ def fingerprint(report: dict[str, Any]) -> str:
             "history_complete": bool(collection.get("history_complete", False)),
             "window_complete": bool(collection.get("window_complete", False)),
             "failures": sorted(str(failure) for failure in collection.get("failures", [])),
+            "limitations": sorted(
+                str(limitation) for limitation in collection.get("limitations", [])
+            ),
         },
         "metrics": {key: value for key, value in report["metrics"].items() if key != "period"},
         "advisory_slo": report["advisory_slo"],

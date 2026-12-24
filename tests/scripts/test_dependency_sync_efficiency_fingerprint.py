@@ -42,6 +42,18 @@ def test_same_result_in_a_later_window_has_the_same_fingerprint():
     assert metrics.fingerprint(first) == metrics.fingerprint(second)
 
 
+def test_changed_collection_limitations_change_the_fingerprint():
+    first = _report(
+        "2026-01-03T00:00:00Z", "2026-01-10T00:00:00Z", datetime(2026, 1, 10, tzinfo=UTC)
+    )
+    limited = _report(
+        "2026-01-03T00:00:00Z", "2026-01-10T00:00:00Z", datetime(2026, 1, 10, tzinfo=UTC)
+    )
+    limited["collection"]["limitations"] = ["workflow-run history truncated"]
+
+    assert metrics.fingerprint(limited) != metrics.fingerprint(first)
+
+
 def test_changed_objective_result_has_a_different_fingerprint():
     first = _report(
         "2026-01-03T00:00:00Z", "2026-01-10T00:00:00Z", datetime(2026, 1, 10, tzinfo=UTC)
