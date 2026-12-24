@@ -587,16 +587,70 @@ async function attachCanaryRefreshFailureEvidence({ runs, withRetry, location, n
   }
 }
 
+function maint68ReconciliationDispatched(jobs) {
+  if (!Array.isArray(jobs)) return false;
+  const continueJobs = jobs.filter((job) => job?.name === 'Start generated delivery reconciliation');
+  return continueJobs.some((job) => (
+    job.conclusion === 'success'
+    && Array.isArray(job.steps)
+    && job.steps.some((step) =>
+      step?.name === 'Dispatch Maint 71 for the generated lane' && step.conclusion === 'success')
+  ));
+}
+
 function maint68ReconciliationSuppressed(jobs) {
   if (!Array.isArray(jobs)) return false;
   const continueJobs = jobs.filter((job) => job?.name === 'Start generated delivery reconciliation');
   if (!continueJobs.length) return false;
-  return !continueJobs.some((job) => {
-    if (job.conclusion !== 'success') return false;
-    if (!Array.isArray(job.steps) || job.steps.length === 0) return true;
-    return job.steps.some((step) =>
-      step?.name === 'Dispatch Maint 71 for the generated lane' && step.conclusion === 'success');
+  return !maint68ReconciliationDispatched(jobs);
+}
+
+function maint68HasSyncJob(jobs) {
+  if (!Array.isArray(jobs)) return false;
+  return jobs.some((job) => typeof job?.name === 'string' && /^Sync \S+$/.test(job.name));
+}
+
+function maint68SyncedNonCanaryRepository(jobs, candidates) {
+  if (!Array.isArray(jobs)) return false;
+  const canarySet = new Set(candidates);
+  return jobs.some((job) => {
+    if (typeof job?.name !== 'string' || job.conclusion !== 'success') return false;
+    const match = job.name.match(/^Sync (\S+)$/);
+    return Boolean(match) && !canarySet.has(match[1])
+      && match[1].toLowerCase() !== 'stranske/collab-admin';
   });
+}
+
+function maint68SyncedAllRepositories(jobs, expectedRepositories) {
+  if (!Array.isArray(jobs) || !Array.isArray(expectedRepositories) || !expectedRepositories.length) {
+    return false;
+  }
+  const synced = new Set();
+  for (const job of jobs) {
+    if (typeof job?.name !== 'string' || job.conclusion !== 'success') continue;
+    const match = job.name.match(/^Sync (\S+)$/);
+    if (match) synced.add(match[1]);
+  }
+  return expectedRepositories.every((repo) => synced.has(repo));
+}
+
+function maint68SyncedCanaryOnly(jobs, candidates) {
+  if (!Array.isArray(jobs)) return false;
+  if (maint68SyncedNonCanaryRepository(jobs, candidates)) return false;
+  return maint68ReconciliationDispatched(jobs) || maint68HasSyncJob(jobs);
+}
+
+function maint68FullPromotionMatchesSource(run, sourceCommit, defaultBranch, expectedPlanId = '') {
+  if (!run || run.status !== 'completed' || run.conclusion !== 'success') return false;
+  if (run.head_branch !== defaultBranch || !/^[a-f0-9]{40}$/.test(run.head_sha || '')) return false;
+  if (run.event && run.event !== 'workflow_dispatch') return false;
+  const title = String(run.display_title || '').trim().replace(/\s+/g, ' ');
+  const match = title.match(/^Maint 68 promote (?:full|auto) (sha256:[a-f0-9]{64}) ([a-f0-9]{40})$/);
+  if (!match || match[2] !== sourceCommit) return false;
+  if (expectedPlanId && /^sha256:[a-f0-9]{64}$/.test(expectedPlanId) && match[1] !== expectedPlanId) {
+    return false;
+  }
+  return true;
 }
 
 function refreshDigestRepositories({ refreshPlan, candidates, registeredRepositories }) {
@@ -917,7 +971,35 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
     if (data.workflow_runs.length < 100) break;
     if (page === 100) throw new Error('canary_refresh_history_truncated');
   }
-  for (const original of history.sort(newestRefreshExecution)) {
+  const sortedHistory = history.sort(newestRefreshExecution);
+  const canarySet = new Set(candidates);
+  const nonCanaryTargets = registeredRepositories.filter(
+    (repo) => !canarySet.has(repo) && repo.toLowerCase() !== 'stranske/collab-admin',
+  );
+  const hasNonCanaryTargets = nonCanaryTargets.length > 0;
+  const requireFleetPromotion = hasNonCanaryTargets && !driftKey;
+  const promoteJobsCache = new Map();
+  async function hasSucceededFleetPromotion(canaryRun, sourceCommit) {
+    const expectedPlanId = sourceCommit === source.sha ? planId : '';
+    const matchingPromotes = sortedHistory.filter((candidate) =>
+      Number(candidate.id) !== Number(ignoreRunId)
+      && newestRefreshExecution(candidate, canaryRun) < 0
+      && maint68FullPromotionMatchesSource(candidate, sourceCommit, branch, expectedPlanId));
+    for (const promoteRun of matchingPromotes) {
+      if (!promoteJobsCache.has(promoteRun.id)) {
+        promoteJobsCache.set(promoteRun.id, await withRetry((client) =>
+          client.paginate(client.rest.actions.listJobsForWorkflowRun, {
+            ...location, run_id: promoteRun.id, per_page: 100,
+          })));
+      }
+      const promoteJobs = promoteJobsCache.get(promoteRun.id);
+      if (!maint68ReconciliationDispatched(promoteJobs)) continue;
+      if (!maint68SyncedAllRepositories(promoteJobs, nonCanaryTargets)) continue;
+      return true;
+    }
+    return false;
+  }
+  for (const original of sortedHistory) {
     if (Number(original.id) === Number(ignoreRunId)) {
       if (refreshPlan.plan_scope === 'source-delta' && (Number(original.run_attempt || 1) > 1
         || Number(original.run_attempt || 1) !== ignoreRunAttempt)) {
@@ -1005,11 +1087,15 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
         run.refresh_not_started = true;
         if (run.conclusion === 'success') continue;
       }
-      if (run.conclusion === 'success' && maint68ReconciliationSuppressed(jobs)) {
-        // A legacy hold or skipped reconciliation job can leave a canary-only
-        // run green without dispatching Maint 71 or updating non-canary targets.
-        // Exclude it from fleet-delivery credit, but keep its source identity so
-        // partial writes remain an overwrite barrier against older deliveries.
+      if (run.conclusion === 'success' && (maint68ReconciliationSuppressed(jobs)
+        || (requireFleetPromotion && maint68SyncedCanaryOnly(jobs, candidates)
+          && !(await hasSucceededFleetPromotion(run, match[1]))))) {
+        // A legacy hold, skipped reconciliation job, or canary-only run that
+        // dispatched Maint 71 in candidate mode without a subsequent succeeded
+        // fleet promotion can leave a run green without updating non-canary
+        // targets. Exclude it from fleet-delivery credit, but keep its source
+        // identity so partial writes remain an overwrite barrier against older
+        // deliveries.
         run.refresh_reconciliation_suppressed = true;
         run.source_commit = match[1];
         continue;
