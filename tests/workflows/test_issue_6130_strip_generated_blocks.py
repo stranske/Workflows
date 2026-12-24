@@ -19,7 +19,7 @@ LEGACY_STRIP_TESTS = (
     "stripGeneratedBlocks removes nested, repeated and unterminated generated blocks",
     "stripGeneratedBlocks matches the outer end marker of same-marker nesting",
 )
-INDEXOF_PARENT = "aca8daa6:.github/scripts/agents_pr_meta_update_body.js"
+INDEXOF_PARENT = "47d707814:.github/scripts/agents_pr_meta_update_body.js"
 
 REQUIRED_MARKERS = (
     "auto-status-summary",
@@ -70,6 +70,16 @@ def test_legacy_strip_generated_blocks_regressions_still_pass() -> None:
 @pytest.mark.xdist_group("issue-6130-script-files")
 def test_deliberate_break_indexof_search_fails_named_test() -> None:
     """Acceptance: plain indexOf marker search must fail the quoted-marker regression."""
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", INDEXOF_PARENT],
+        cwd=REPO,
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip(
+            f"{INDEXOF_PARENT} is not reachable in this checkout (squashed or shallow history)"
+        )
     head_body = BODY_JS.read_text(encoding="utf-8")
     head_template = TEMPLATE_BODY_JS.read_text(encoding="utf-8")
     indexof_body = subprocess.check_output(
