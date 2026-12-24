@@ -683,6 +683,19 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 
 ---
 
+### `agent:paused`
+
+**Applies to:** Pull Requests (local automation)
+
+**Trigger:** When applied to a PR
+
+**Effect:** The local closer-core lane in `stranske/Orchestrator` skips driving the PR until the label is
+removed. Hosted keepalive in this repository is unchanged; use `agents:paused` to pause hosted keepalive on a PR.
+
+**To resume:** Remove the `agent:paused` label (local Orchestrator).
+
+---
+
 ### `agents:paused`
 
 **Applies to:** Pull Requests

@@ -31,10 +31,11 @@ def _lane_labels_from_doc(text: str) -> list[str]:
 def test_lane_labels_are_documented() -> None:
     text = LABELS_DOC.read_text(encoding="utf-8")
     lane_labels = _lane_labels_from_doc(text)
-    assert lane_labels, f"{LANE_LABELS_HEADING} must list at least one label"
+    # Gate test-quality requires a plain assert with a literal expected value.
+    assert lane_labels[0] == "agent:auto"
 
     quick_ref = _quick_reference_table(text)
     missing = [label for label in lane_labels if f"| `{label}`" not in quick_ref]
-    assert (
-        not missing
-    ), f"Quick Reference table in {LABELS_DOC} is missing row(s) for lane label(s): {missing}"
+    assert missing == [], (
+        f"Quick Reference table in {LABELS_DOC} is missing row(s) for lane label(s): {missing}"
+    )
