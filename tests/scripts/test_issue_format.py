@@ -1465,6 +1465,16 @@ def test_action_and_repository_names_are_not_cited_paths(
     # names are owner/name pairs, not cited files.
     assert validator._cited_paths("`stranske/Workflows.github.io`") == []
     assert validator._cited_paths("`peter-evans/some.action`") == []
+    # Owner/name tokens followed by an @ref stay filtered even when the name
+    # carries a dot, and an elided segment stays filtered at any depth.
+    assert validator._cited_paths("`some-owner/some.repo@v2`") == []
+    assert validator._cited_paths("`peter-evans/actions/.../setup`") == []
+    # A top-level directory that exists on disk (but is not a well-known name)
+    # also makes a two-segment token a cited file; without that directory the
+    # same shape stays an owner/name pair.
+    (tmp_path / "custompkg").mkdir()
+    assert validator._cited_paths("`custompkg/module`", repo_root=tmp_path) == ["custompkg/module"]
+    assert validator._cited_paths("`otherpkg/module`", repo_root=tmp_path) == []
     # Genuine two-segment files keep being cited, at a known top-level
     # directory or by recognised file extension alone.
     assert validator._cited_paths("`src/app.py`") == ["src/app.py"]
