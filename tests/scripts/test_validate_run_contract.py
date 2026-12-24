@@ -1370,15 +1370,21 @@ def test_rejected_ingest_diagnostics_omit_values(
 
     captured = capsys.readouterr()
     report_blob = report_path.read_text(encoding="utf-8")
-    combined = captured.out + captured.err + report_blob
-    assert _INGEST_DIAGNOSTIC_MARKER not in combined
+    assert _INGEST_DIAGNOSTIC_MARKER not in captured.out
+    assert _INGEST_DIAGNOSTIC_MARKER not in captured.err
+    assert _INGEST_DIAGNOSTIC_MARKER not in report_blob
 
     report = json.loads(report_blob)
     assert report["conformant"] is False
     assert report["violations"]
     diagnostic_keywords = ("enum", "pattern", "additionalProperties")
-    assert any(f"({kw})" in combined for kw in diagnostic_keywords)
-    assert all(v["path"] for v in report["violations"])
+    stderr_and_report = captured.err + report_blob
+    assert any(f"({kw})" in stderr_and_report for kw in diagnostic_keywords)
+    for violation in report["violations"]:
+        path = violation["path"]
+        assert path
+        assert f"[{path}]" in captured.err
+        assert f'"{path}"' in report_blob or path in report_blob
 
 
 @pytest.mark.parametrize("failure", ["missing", "directory", "invalid-json"])
