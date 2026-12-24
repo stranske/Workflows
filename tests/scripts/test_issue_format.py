@@ -1453,12 +1453,12 @@ WORKFLOWS_5979_BODY = "## Why\n\nWorkflow `Gate` run `50794103288` (attempt 1, h
     ],
 )
 def test_action_and_repository_names_are_not_cited_paths(
-    validator_path: Path, tmp_path: Path
+    validator_path: Path,
+    tmp_path: Path,
 ) -> None:
     validator = _validator(validator_path)
-    assert validator._cited_paths(
-        "See `stranske/Workflows`, `peter-evans/...abc`, and `src/app.py@main`."
-    ) == []
+    assert validator._cited_paths("`stranske/Workflows` `peter-evans/...abc`") == []
+    assert validator._cited_paths("`src/app.py@main`") == []
     fixture_report = validator.validate(WORKFLOWS_5979_BODY, repo_root=tmp_path)
     assert fixture_report.ok, fixture_report.as_markdown()
     bad = _body_citing("src/missing_a.py", "src/missing_b.py", "src/missing_c.py")

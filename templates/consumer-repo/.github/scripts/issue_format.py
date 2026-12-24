@@ -278,35 +278,33 @@ def _guide_path(repo_root: Path | None) -> str:
     return _CONSUMER_GUIDE.as_posix()
 
 
-_KNOWN_TOP_LEVEL_DIRS = frozenset(
-    {
-        "src",
-        "lib",
-        "app",
-        "apps",
-        "packages",
-        "pkg",
-        "docs",
-        "doc",
-        "tests",
-        "test",
-        "scripts",
-        "templates",
-        "template",
-        "config",
-        "configs",
-        ".github",
-        ".gitlab",
-        "bin",
-        "cmd",
-        "tools",
-        "agents",
-        "evidence",
-        "recipes",
-        "renovate-presets",
-        "workflows",
-    }
-)
+_KNOWN_TOP_LEVEL_DIRS = {
+    "src",
+    "lib",
+    "app",
+    "apps",
+    "packages",
+    "pkg",
+    "docs",
+    "doc",
+    "tests",
+    "test",
+    "scripts",
+    "templates",
+    "template",
+    "config",
+    "configs",
+    ".github",
+    ".gitlab",
+    "bin",
+    "cmd",
+    "tools",
+    "agents",
+    "evidence",
+    "recipes",
+    "renovate-presets",
+    "workflows",
+}
 
 
 def _has_matching_top_level_dir(first: str, repo_root: Path | None) -> bool:
