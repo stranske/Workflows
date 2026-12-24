@@ -591,8 +591,8 @@ def test_health_68_failure_reaches_its_tracker(monkeypatch) -> None:
     assert result["issue"] == 3249
 
     check_durable_tracker_liveness.comment_unhealthy_trackers([result], "token")
-    assert len(posted) == 1
-    assert posted[0][:2] == ("stranske/Workflows", 3249)
+    assert len(posted) == 1, "stale execution must produce exactly one tracker comment"
+    assert posted[0][:2] == ("stranske/Workflows", entry["issue"])
     assert "health-68-consumer-sync-drift.yml" in posted[0][2]
     assert "Compare consumer repos to templates" in posted[0][2]
 
