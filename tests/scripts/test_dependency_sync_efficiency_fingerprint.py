@@ -32,18 +32,20 @@ def _report(start: str, end: str, now: datetime):
 
 def test_same_result_in_a_later_window_has_the_same_fingerprint():
     now = datetime(2026, 1, 17, tzinfo=UTC)
-    first = _report("2026-01-03T00:00:00Z", "2026-01-10T00:00:00Z", now)
-    second = _report("2026-01-10T00:00:00Z", "2026-01-17T00:00:00Z", now)
+    first_start = "2026-01-03T00:00:00Z"
+    second_start = "2026-01-10T00:00:00Z"
+    second_end = "2026-01-17T00:00:00Z"
+    first = _report(first_start, second_start, now)
+    second = _report(second_start, second_end, now)
 
-    # calculate() keeps window bounds in metrics.period. Also exercise reports
-    # with sampling dates in collection so hashing that entire block fails here.
-    for report in (first, second):
-        period = report["metrics"]["period"]
-        report["collection"].update(window_start=period["start"], window_end=period["end"])
+    # Include collection-level dates to exercise the collection status filter.
+    first["collection"].update(window_start=first_start, window_end=second_start)
+    second["collection"].update(window_start=second_start, window_end=second_end)
 
-    assert first["metrics"]["period"]["start"] == "2026-01-03T00:00:00Z"
-    assert second["metrics"]["period"]["start"] == "2026-01-10T00:00:00Z"
-    assert first["generated_at"] == second["generated_at"] == "2026-01-17T00:00:00Z"
+    expected = copy.deepcopy(first)
+    expected["metrics"]["period"].update(start=second_start, end=second_end)
+    expected["collection"].update(window_start=second_start, window_end=second_end)
+    assert second == expected
     assert first["advisory_slo"]["state"] == "baseline-pass"
     assert len(metrics.fingerprint(first)) == 16
     assert metrics.fingerprint(first) == metrics.fingerprint(second)
