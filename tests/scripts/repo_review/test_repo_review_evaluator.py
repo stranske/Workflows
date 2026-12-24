@@ -2219,6 +2219,7 @@ def test_main_filters_statuses_and_reports_generated_queue_counts(
         evaluator, "write_repo_artifacts", lambda *_args, **_kwargs: calls.append("artifacts")
     )
     monkeypatch.setattr(evaluator, "write_packet", lambda *_args, **_kwargs: calls.append("packet"))
+
     def fake_write_approved_issue_queue(
         output_dir: Path, *_args: object, **_kwargs: object
     ) -> dict[str, object]:
