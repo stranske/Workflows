@@ -843,6 +843,7 @@ def test_production_config_declares_the_recipes_measure() -> None:
         "stranske/Deliverable-Render",
         "stranske/Pension-Data",
         "stranske/Trend_Model_Project",
+        "stranske/Portable-Alpha-Extension-Model",
     ]
 
 
