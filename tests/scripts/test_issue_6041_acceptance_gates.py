@@ -1,0 +1,46 @@
+"""Issue #6041 acceptance criteria must expose extractable deterministic gates.
+
+Keepalive only runs checkbox backticks that match acceptance_gate.COMMAND_PREFIX.
+A bare node-id backtick yields 0/0 gates, so the regression and deliberate-break
+criteria name runnable pytest commands (see Issue #4260).
+"""
+
+from __future__ import annotations
+
+from scripts.runner_lib.acceptance_gate import Command, extract_commands
+
+ISSUE_6041_ACCEPTANCE_CRITERIA = """
+## Acceptance Criteria
+- [ ] `python -m pytest tests/langchain/test_followup_issue_generator.py::test_code_fences_do_not_change_sections_or_json -m "not slow"` passes (Tasks/AC fence examples and JSON with embedded fence markers).
+- [ ] `python -m pytest tests/langchain/test_followup_issue_generator.py::test_deliberate_break_removing_fence_handling_fails_named_test -m "not slow"` passes (reverting fence handling fails the named regression test).
+"""
+
+REGRESSION_GATE = (
+    "python -m pytest "
+    "tests/langchain/test_followup_issue_generator.py::"
+    'test_code_fences_do_not_change_sections_or_json -m "not slow"'
+)
+DELIBERATE_BREAK_GATE = (
+    "python -m pytest "
+    "tests/langchain/test_followup_issue_generator.py::"
+    'test_deliberate_break_removing_fence_handling_fails_named_test -m "not slow"'
+)
+
+# Legacy issue wording (node-id backticks only) — keepalive cannot run these as gates.
+ISSUE_6041_LEGACY_ACCEPTANCE_CRITERIA = """
+## Acceptance Criteria
+- [ ] Named test: `tests/langchain/test_followup_issue_generator.py::test_code_fences_do_not_change_sections_or_json` covers the three inputs above.
+- [ ] Deliberate break and revert — remove the fence handling; the named test fails; restore it and the test passes.
+"""
+
+
+def test_issue_6041_acceptance_exposes_pytest_gates() -> None:
+    assert extract_commands(ISSUE_6041_ACCEPTANCE_CRITERIA) == [
+        Command(0, REGRESSION_GATE),
+        Command(1, DELIBERATE_BREAK_GATE),
+    ]
+
+
+def test_issue_6041_legacy_acceptance_yields_no_deterministic_gates() -> None:
+    """Regression: node-id-only backticks are not deterministic gates."""
+    assert extract_commands(ISSUE_6041_LEGACY_ACCEPTANCE_CRITERIA) == []
