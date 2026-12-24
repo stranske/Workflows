@@ -860,6 +860,35 @@ def delivery_anchor(
     }
 
 
+def _run_git_lookup(
+    cwd: Path,
+    args: list[str],
+    *,
+    operation: str,
+    target: str,
+) -> str | None:
+    """Run a read-only git lookup, emitting a warning before returning None on failure."""
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(cwd), *args],
+            text=True,
+            stderr=subprocess.PIPE,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = ""
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            stderr_lines = [line.strip() for line in exc.stderr.splitlines() if line.strip()]
+            if stderr_lines:
+                detail = stderr_lines[0]
+        if not detail:
+            detail = str(exc) or type(exc).__name__
+        print(
+            f"::warning::Git lookup failed ({operation}) for {target}: {detail}; "
+            "falling back to Maint 68 delivery timestamps"
+        )
+        return None
+
+
 def _resolve_git_repo_root(
     path: Path,
     *,
@@ -872,37 +901,35 @@ def _resolve_git_repo_root(
     if directory in root_cache:
         return root_cache[directory]
 
-    try:
-        toplevel = subprocess.check_output(
-            ["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-    except (OSError, subprocess.CalledProcessError):
-        root_cache[directory] = None
-        return None
-
+    toplevel_output = _run_git_lookup(
+        directory,
+        ["rev-parse", "--show-toplevel"],
+        operation="rev-parse --show-toplevel",
+        target=str(directory),
+    )
+    toplevel = toplevel_output.strip() if toplevel_output is not None else ""
     if not toplevel:
         root_cache[directory] = None
         return None
 
     root = Path(toplevel).resolve()
     if root not in shallow_cache:
-        try:
-            shallow_output = subprocess.check_output(
-                ["git", "-C", str(root), "rev-parse", "--is-shallow-repository"],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            ).strip()
-            is_shallow = shallow_output.lower() == "true"
-        except (OSError, subprocess.CalledProcessError):
-            is_shallow = True
-        shallow_cache[root] = is_shallow
-        if is_shallow:
-            print(
-                "::warning::Git checkout is shallow; skipping source-change commit timestamps "
-                "and falling back to Maint 68 delivery timestamps"
-            )
+        shallow_output = _run_git_lookup(
+            root,
+            ["rev-parse", "--is-shallow-repository"],
+            operation="rev-parse --is-shallow-repository",
+            target=str(root),
+        )
+        if shallow_output is None:
+            shallow_cache[root] = True
+        else:
+            is_shallow = shallow_output.strip().lower() == "true"
+            shallow_cache[root] = is_shallow
+            if is_shallow:
+                print(
+                    "::warning::Git checkout is shallow; skipping source-change commit timestamps "
+                    "and falling back to Maint 68 delivery timestamps"
+                )
 
     if shallow_cache[root]:
         root_cache[directory] = None
@@ -929,6 +956,30 @@ def _escape_git_ere(value: str) -> str:
     return re.sub(r"([\\.^$*+?()|{}\[\]])", r"\\\1", value)
 
 
+def _select_undelivered_commit_time(
+    commits: list[datetime],
+    last_delivered_at: datetime | None,
+) -> datetime | None:
+    """Select the oldest undelivered commit time from complete first-parent history.
+
+    - When ``last_delivered_at`` is known, picks the oldest commit strictly after that
+      delivery (filtering over the full traversal so backdated commits cannot truncate
+      history). If no commit landed after ``last_delivered_at`` (consumer-side drift or
+      an older missed sync), falls back to the latest commit touching the item.
+    - When ``last_delivered_at`` is None (no delivery baseline), returns the oldest
+      commit touching the item so repeated edits cannot postpone an undelivered change.
+    """
+    if not commits:
+        return None
+    if last_delivered_at is not None:
+        last_utc = _normalize_utc(last_delivered_at)
+        after_commits = [ts for ts in commits if ts > last_utc]
+        if after_commits:
+            return min(after_commits)
+        return commits[0]
+    return min(commits)
+
+
 def _git_oldest_undelivered_file_time(
     file_path: Path,
     repo_root: Path,
@@ -936,62 +987,30 @@ def _git_oldest_undelivered_file_time(
 ) -> datetime | None:
     """Return the commit time of the oldest undelivered change to ``file_path``.
 
-    Follows ``--first-parent`` so merge commits age from when the change landed on the
-    target branch rather than an older topic-branch commit. When ``last_delivered_at`` is
-    known, returns the oldest commit strictly after that delivery so repeated edits cannot
-    reset an expired lease. If no commit landed after ``last_delivered_at`` (for example
-    consumer-side drift or an older missed sync), falls back to the file's latest commit.
+    Follows ``--first-parent`` across the full file history (without ``--after`` so
+    backdated commits cannot truncate traversal) so merge commits age from when the
+    change landed on the target branch. With a known ``last_delivered_at``, returns the
+    oldest commit strictly after that delivery (falling back to the latest commit when no
+    later commit exists). With no delivery baseline, returns the oldest commit touching
+    the file so repeated edits cannot reset an expired lease.
     """
     try:
         rel = file_path.resolve().relative_to(repo_root).as_posix()
     except ValueError:
         return None
 
-    if last_delivered_at is not None:
-        last_utc = _normalize_utc(last_delivered_at)
-        cutoff = (last_utc - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        try:
-            after_output = subprocess.check_output(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "log",
-                    "--first-parent",
-                    "--format=%cI",
-                    f"--after={cutoff}",
-                    "--",
-                    rel,
-                ],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            )
-        except (OSError, subprocess.CalledProcessError):
-            return None
-        after_commits = [ts for ts in _parse_git_commit_timestamps(after_output) if ts > last_utc]
-        if after_commits:
-            return min(after_commits)
-
-    try:
-        latest_output = subprocess.check_output(
-            [
-                "git",
-                "-C",
-                str(repo_root),
-                "log",
-                "-1",
-                "--first-parent",
-                "--format=%cI",
-                "--",
-                rel,
-            ],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.CalledProcessError):
+    output = _run_git_lookup(
+        repo_root,
+        ["log", "--first-parent", "--format=%cI", "--", rel],
+        operation="git log file history",
+        target=rel,
+    )
+    if output is None:
         return None
-    latest_commits = _parse_git_commit_timestamps(latest_output)
-    return latest_commits[0] if latest_commits else None
+    return _select_undelivered_commit_time(
+        _parse_git_commit_timestamps(output),
+        last_delivered_at,
+    )
 
 
 def _git_oldest_undelivered_removal_time(
@@ -1002,9 +1021,10 @@ def _git_oldest_undelivered_removal_time(
 ) -> datetime | None:
     """Return the commit time for an undelivered manifest removal entry.
 
-    Uses ``-G`` rather than ``-S`` so moving an existing target from a copy-synced
-    section into ``removals`` (where the string occurrence count stays unchanged) still
-    resolves to the retirement commit instead of the older commit that added the file.
+    Uses ``-G`` over the full ``--first-parent`` history (without ``--after`` so backdated
+    commits cannot truncate traversal) so moving an existing target from a copy-synced
+    section into ``removals`` resolves to the retirement commit when a delivery baseline
+    exists, and fails closed to the oldest matching commit when no baseline exists.
     """
     try:
         rel = manifest_path.resolve().relative_to(repo_root).as_posix()
@@ -1012,59 +1032,17 @@ def _git_oldest_undelivered_removal_time(
         return None
 
     pattern = f"(^|[^A-Za-z0-9_./-]){_escape_git_ere(removal_target)}([^A-Za-z0-9_./-]|$)"
-
-    if last_delivered_at is not None:
-        last_utc = _normalize_utc(last_delivered_at)
-        cutoff = (last_utc - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        try:
-            after_output = subprocess.check_output(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "log",
-                    "--first-parent",
-                    "-m",
-                    "--format=%cI",
-                    f"--after={cutoff}",
-                    "-G",
-                    pattern,
-                    "--",
-                    rel,
-                ],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            )
-        except (OSError, subprocess.CalledProcessError):
-            return None
-        after_commits = [ts for ts in _parse_git_commit_timestamps(after_output) if ts > last_utc]
-        if after_commits:
-            return min(after_commits)
-
-    try:
-        latest_output = subprocess.check_output(
-            [
-                "git",
-                "-C",
-                str(repo_root),
-                "log",
-                "-1",
-                "--first-parent",
-                "-m",
-                "--format=%cI",
-                "-G",
-                pattern,
-                "--",
-                rel,
-            ],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.CalledProcessError):
+    output = _run_git_lookup(
+        repo_root,
+        ["log", "--first-parent", "-m", "--format=%cI", "-G", pattern, "--", rel],
+        operation="git log removal history",
+        target=f"{rel} ({removal_target})",
+    )
+    if output is None:
         return None
-    latest_commits = _parse_git_commit_timestamps(latest_output)
-    if latest_commits:
-        return latest_commits[0]
+    commits = _parse_git_commit_timestamps(output)
+    if commits:
+        return _select_undelivered_commit_time(commits, last_delivered_at)
     return _git_oldest_undelivered_file_time(manifest_path, repo_root, last_delivered_at)
 
 
