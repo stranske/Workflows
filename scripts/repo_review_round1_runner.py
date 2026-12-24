@@ -778,7 +778,9 @@ def run(args: argparse.Namespace) -> int:
         )
         return 2
 
-    if args.extend and not is_product_repository(repo_path):
+    extend = bool(getattr(args, "extend", False))
+
+    if extend and not is_product_repository(repo_path):
         print(
             f"[round1] {args.repo}: --extend requires docs/PRODUCT_CONTRACT.md " f"in {repo_path}",
             file=sys.stderr,
@@ -898,7 +900,7 @@ def run(args: argparse.Namespace) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
 
     agents = list(args.agents)
-    extend_label = ", extend=on" if args.extend else ""
+    extend_label = ", extend=on" if extend else ""
     print(
         f"[round1] {args.repo}: spawning {len(agents)} agent(s) in parallel: "
         f"{', '.join(agents)} (timeout={args.turn_timeout}s{extend_label})"
@@ -920,7 +922,7 @@ def run(args: argparse.Namespace) -> int:
                 retries=args.retries,
                 workflows_steward_root=workflows_steward_root,
                 source_commit=source_commit,
-                extend=args.extend,
+                extend=extend,
             )
             for agent in agents
         }

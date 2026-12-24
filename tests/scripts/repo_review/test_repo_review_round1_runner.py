@@ -2019,7 +2019,9 @@ def test_validate_findings_file_delegates_to_schema_validator(
     path = tmp_path / "findings.json"
     path.write_text('{"repo": "org/repo", "findings": []}\n', encoding="utf-8")
     monkeypatch.setattr(
-        runner, "validate_findings", lambda data, *, expected_repo: [f"checked:{expected_repo}"]
+        runner,
+        "validate_findings",
+        lambda data, *, expected_repo, extend_mode=False: [f"checked:{expected_repo}"],
     )
     assert runner._validate_findings_file(path, expected_repo="org/repo") == ["checked:org/repo"]
 
