@@ -3655,7 +3655,9 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     if (failurePause.atThreshold) {
       const wouldExecute = ['run', 'fix', 'review', 'conflict'].includes(action);
       const transientGateWait =
-        action === 'wait' && reason === 'gate-cancelled-transient';
+        action === 'wait' &&
+        reason === 'gate-cancelled-transient' &&
+        tasksRemaining;
       if (wouldExecute || transientGateWait) {
         action = 'wait';
         reason = 'failure-threshold';
@@ -4434,6 +4436,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const deferredFailureLeaseRetryReason =
       baseReason === 'failure-threshold' ||
       (baseReason === 'gate-cancelled-transient' &&
+        tasksUnchecked > 0 &&
         failurePauseOnSummary.atThreshold);
     const shouldRetryDeferredFailureLease =
       !isForceRetry &&
