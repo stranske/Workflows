@@ -1473,7 +1473,9 @@ def test_action_and_repository_names_are_not_cited_paths(
     # also makes a two-segment token a cited file; without that directory the
     # same shape stays an owner/name pair.
     (tmp_path / "custompkg").mkdir()
-    assert validator._cited_paths("`custompkg/module`", repo_root=tmp_path) == ["custompkg/module"]
+    assert validator._cited_paths("`custompkg/module`", repo_root=tmp_path) == [
+        "custompkg/module"
+    ]
     assert validator._cited_paths("`otherpkg/module`", repo_root=tmp_path) == []
     # Genuine two-segment files keep being cited, at a known top-level
     # directory or by recognised file extension alone.
@@ -1527,3 +1529,27 @@ def test_action_and_repository_names_are_not_cited_paths(
     assert "`src/missing_a.py`" in unquoted_report.as_markdown()
     assert "`src/missing_b.py`" in unquoted_report.as_markdown()
     assert "stranske/Workflows" not in unquoted_report.as_markdown()
+    # Backticked repo/action names inside the same tasks as the absent src/
+    # files must not inflate the count either: the body citing the two absent
+    # src/ files (plus a third absent path) is still refused, and the refusal
+    # names both src/ files rather than the repo or action names.
+    mixed = (
+        VALID_CONTEXT
+        + "## Tasks\n"
+        + "- [ ] Update `src/missing_a.py` for `stranske/Workflows`\n"
+        + "- [ ] Update `src/missing_b.py` via `peter-evans/create-pull-request@v7`\n"
+        + "- [ ] Update `tests/missing_c.py`\n\n"
+        + "## Acceptance Criteria\n- pytest tests/test_x.py passes\n"
+    )
+    assert validator._cited_paths(mixed, repo_root=tmp_path) == [
+        "src/missing_a.py",
+        "src/missing_b.py",
+        "tests/missing_c.py",
+    ]
+    mixed_report = validator.validate(mixed, repo_root=tmp_path)
+    assert not mixed_report.ok
+    assert "None of the 3 paths" in mixed_report.as_markdown()
+    assert "`src/missing_a.py`" in mixed_report.as_markdown()
+    assert "`src/missing_b.py`" in mixed_report.as_markdown()
+    assert "stranske/Workflows" not in mixed_report.as_markdown()
+    assert "peter-evans" not in mixed_report.as_markdown()
