@@ -2672,6 +2672,35 @@ test('Maint 71 candidate-mode dispatch does not count as fleet delivery when pro
   assert.equal(canaryOnlyState.producer_succeeded, true);
   assert.equal(canaryOnlyState.unchanged_since, source);
 
+  // 6b. Keyed canary recovery (driftKey set in Maint 68 with registered non-canary repos)
+  // still consumes its own drift key so duplicate queued canary recoveries do not overwrite
+  // the candidate PRs before promotion completes, while an unkeyed fleet run still stays eligible.
+  const driftKey = 'd'.repeat(64);
+  const keyedCanaryRun = fullScopeRun(source, {
+    id: 911,
+    run_started_at: '2026-12-23T05:10:00Z',
+    created_at: '2026-12-23T05:10:00Z',
+    updated_at: '2026-12-23T05:12:00Z',
+    display_title:
+      `Maint 68 canary full source=${source} candidates=${canaries.join(',')} dry=false drift=${driftKey} guard=delivery-v1`,
+  });
+  const keyedRecoveryHarness = fullScopeRefreshHarness(t, {
+    runs: [keyedCanaryRun, baselineRun],
+    expectedCanaries: canaries,
+    registeredRepositories,
+    payloadBySha: { [base]: baselinePayload, [source]: currentPayload },
+    jobsByRunId: { 911: canaryFallbackJobs },
+  });
+  const keyedRecoveryState = await keyedRecoveryHarness.read({ driftKey, planId });
+  assert.equal(keyedRecoveryState.eligible, false);
+  assert.equal(keyedRecoveryState.producer_succeeded, true);
+  assert.equal(keyedRecoveryState.unchanged_since, source);
+
+  const unkeyedAfterKeyedState = await keyedRecoveryHarness.read({ planId });
+  assert.equal(unkeyedAfterKeyedState.eligible, true);
+  assert.equal(unkeyedAfterKeyedState.producer_succeeded, false);
+  assert.equal(unkeyedAfterKeyedState.prior_delivered_source, base);
+
   // 7. Once a matching full-fleet Maint 68 promote succeeds after the canary run, fleet delivery deduplicates.
   const succeededPromoteRun = {
     ...suppressedPromoteRun,

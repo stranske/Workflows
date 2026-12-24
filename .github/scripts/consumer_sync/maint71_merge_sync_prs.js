@@ -616,7 +616,8 @@ function maint68SyncedNonCanaryRepository(jobs, candidates) {
   return jobs.some((job) => {
     if (typeof job?.name !== 'string' || job.conclusion !== 'success') return false;
     const match = job.name.match(/^Sync (\S+)$/);
-    return Boolean(match) && !canarySet.has(match[1]);
+    return Boolean(match) && !canarySet.has(match[1])
+      && match[1].toLowerCase() !== 'stranske/collab-admin';
   });
 }
 
@@ -976,6 +977,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
     (repo) => !canarySet.has(repo) && repo.toLowerCase() !== 'stranske/collab-admin',
   );
   const hasNonCanaryTargets = nonCanaryTargets.length > 0;
+  const requireFleetPromotion = hasNonCanaryTargets && !driftKey;
   const promoteJobsCache = new Map();
   async function hasSucceededFleetPromotion(canaryRun, sourceCommit) {
     const expectedPlanId = sourceCommit === source.sha ? planId : '';
@@ -1086,7 +1088,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, re
         if (run.conclusion === 'success') continue;
       }
       if (run.conclusion === 'success' && (maint68ReconciliationSuppressed(jobs)
-        || (hasNonCanaryTargets && maint68SyncedCanaryOnly(jobs, candidates)
+        || (requireFleetPromotion && maint68SyncedCanaryOnly(jobs, candidates)
           && !(await hasSucceededFleetPromotion(run, match[1]))))) {
         // A legacy hold, skipped reconciliation job, or canary-only run that
         // dispatched Maint 71 in candidate mode without a subsequent succeeded
