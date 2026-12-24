@@ -10,7 +10,6 @@ import shlex
 import subprocess
 
 import pytest
-
 from scripts.runner_lib import issue_6053_acceptance as acceptance
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
 
