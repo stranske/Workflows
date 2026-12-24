@@ -344,6 +344,25 @@ def test_issue_3007_acceptance_wording_is_supported() -> None:
     assert spec.break_file == ".github/workflows/maint-69-sync-labels.yml"
 
 
+def test_issue_6067_acceptance_wording_is_supported() -> None:
+    spec = parse_deliberate_break_spec(
+        "## Scope\n"
+        "- `scripts/langchain/pr_verifier.py:6652` (`comparison_verdict`)\n\n"
+        "## Acceptance Criteria\n\n"
+        "- [ ] Named test: "
+        "`tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::"
+        "test_recorded_concern_survives_an_unparseable_sibling_reply` asserts `CONCERNS`.\n"
+        "- [ ] Deliberate break and revert — require `not result.error` again; "
+        "the first named test fails; restore the change and it passes.\n"
+    )
+    assert spec is not None
+    assert (
+        spec.test_id == "tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::"
+        "test_recorded_concern_survives_an_unparseable_sibling_reply"
+    )
+    assert spec.break_file == "scripts/langchain/pr_verifier.py"
+
+
 def test_break_line_target_beats_unrelated_workflow_path() -> None:
     spec = parse_deliberate_break_spec(
         "## Scope\n- [ ] Update `.github/workflows/ci.yml`.\n\n"
