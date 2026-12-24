@@ -25,6 +25,14 @@ COMPLETED_TASKS_SECTION = """## Tasks
 - [x] Update the lists in `tests/test_consumer_sync_ruff_naming.py` and `tests/test_backplane_conformance_python.py`.
 """
 
+PR_ACCEPTANCE_CRITERIA_SECTION = """### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] `pytest tests/scripts/test_no_single_issue_gate_scripts.py::test_no_script_is_named_for_one_pull_request` passes: no file under `scripts/` matches `*_named_gate.py` with a digit or `issue_<number>_*_clearance.py`.
+- [ ] `pytest tests/scripts/test_no_single_issue_gate_scripts.py::test_deliberate_break_restore_numbered_named_gate_is_forbidden` covers deliberate break: restoring a numbered `*_named_gate.py` is rejected.
+- [ ] `pytest tests/scripts/test_no_single_issue_gate_scripts.py::test_deliberate_break_restore_issue_clearance_is_forbidden` covers deliberate break: restoring `issue_<number>_*_clearance.py` is rejected.
+"""
+
 
 def _replace_section(body: str, heading_prefix: str, replacement: str) -> str:
     """Replace a `## Heading` section up to the next `##` heading of the same or higher level."""
@@ -56,3 +64,8 @@ def issue_body_with_keepalive_gates(body: str) -> str:
     """Return issue body with completed tasks and pytest-backed acceptance criteria."""
     updated = _replace_section(body, "Tasks", COMPLETED_TASKS_SECTION.strip())
     return _replace_section(updated, "Acceptance Criteria", ACCEPTANCE_CRITERIA_SECTION.strip())
+
+
+def pr_body_with_keepalive_gates(body: str) -> str:
+    """Return PR body with pytest-backed ``### Acceptance Criteria`` checkboxes."""
+    return _replace_section(body, "Acceptance Criteria", PR_ACCEPTANCE_CRITERIA_SECTION.strip())

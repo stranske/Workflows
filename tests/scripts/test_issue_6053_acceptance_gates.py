@@ -60,3 +60,27 @@ Still here.
     assert PRIMARY_GATE in patched
     assert "Named test only" not in patched
     assert "## Non-Goals" in patched
+
+
+def test_issue_6053_pr_body_patch_replaces_acceptance_section() -> None:
+    legacy = """
+### Tasks
+- [x] Delete old scripts.
+
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: `tests/scripts/test_no_single_issue_gate_scripts.py::test_no_script_is_named_for_one_pull_request` asserts forbidden patterns.
+- [ ] Deliberate break and revert — restore one of the files; the named test fails; delete it and the test passes.
+
+### Recently Attempted Tasks
+- noop
+"""
+    patched = acceptance.pr_body_with_keepalive_gates(legacy)
+    assert extract_commands(patched) == [
+        Command(0, PRIMARY_GATE),
+        Command(1, NAMED_GATE_BREAK),
+        Command(2, CLEARANCE_BREAK),
+    ]
+    assert "Deliberate break and revert" not in patched
+    assert "### Recently Attempted Tasks" in patched
