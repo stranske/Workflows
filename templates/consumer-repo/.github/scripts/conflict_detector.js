@@ -132,12 +132,16 @@ async function checkGitHubMergeability(github, context, prNumber) {
  */
 async function getConflictFiles(github, context, prNumber) {
   try {
-    const { data: files } = await github.rest.pulls.listFiles({
+    const params = {
       owner: context.repo.owner,
       repo: context.repo.repo,
       pull_number: prNumber,
       per_page: 100,
-    });
+    };
+    const files =
+      typeof github.paginate === 'function'
+        ? await github.paginate(github.rest.pulls.listFiles, params)
+        : (await github.rest.pulls.listFiles(params)).data || [];
 
     // Filter out files that have special merge strategies or should be ignored
     const relevantFiles = files
@@ -250,12 +254,16 @@ async function checkCILogsForConflicts(github, context, prNumber, headSha) {
  */
 async function checkCommentsForConflicts(github, context, prNumber) {
   try {
-    const { data: comments } = await github.rest.issues.listComments({
+    const listParams = {
       owner: context.repo.owner,
       repo: context.repo.repo,
       issue_number: prNumber,
-      per_page: 20,
-    });
+      per_page: 100,
+    };
+    const comments =
+      typeof github.paginate === 'function'
+        ? await github.paginate(github.rest.issues.listComments, listParams)
+        : (await github.rest.issues.listComments(listParams)).data || [];
 
     // Check recent comments (last 10) and ignore bot/system noise
     const recentComments = comments
