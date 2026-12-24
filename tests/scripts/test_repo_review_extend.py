@@ -181,6 +181,26 @@ def test_write_improvements_catalog_one_page(tmp_path: Path) -> None:
     assert empty["entries"] == []
 
 
+def test_build_improvements_catalog_one_extend_entry_per_repo() -> None:
+    from scripts.repo_review_publication.improvements_catalog import build_improvements_catalog
+
+    repo = "stranske/Counter_Risk"
+    first = _extend_round1_candidate()
+    second = {**_extend_round1_candidate(), "title": "Second extend proposal should not appear"}
+
+    def _state(candidate: dict[str, object]) -> dict[str, object]:
+        return {
+            "repo": repo,
+            "round2_converged": {"converged_candidates": [candidate]},
+        }
+
+    catalog = build_improvements_catalog([_state(first), _state(second)], "2026-12-24")
+
+    assert len(catalog["entries"]) == 1
+    assert catalog["entries"][0]["title"] == first["title"]
+    assert any("keeping the first only" in warning for warning in catalog["warnings"])
+
+
 AGENT_READY_ISSUE_BODY = """## Why
 
 Counter Risk needs operator-facing over-limit rows so limit checks are actionable.
