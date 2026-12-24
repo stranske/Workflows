@@ -42,10 +42,6 @@ def test_deliberate_break_restore_numbered_named_gate_is_forbidden(
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     (scripts / "dl240_named_gate.py").write_text("# clearance stub\n", encoding="utf-8")
-    monkeypatch.setattr(
-        "tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts
-    )
-    monkeypatch.setattr(
-        "tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path
-    )
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts)
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
     assert _violations() == ["scripts/dl240_named_gate.py"]
