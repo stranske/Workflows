@@ -17,26 +17,23 @@ GATED = [
     (SELF / "agents-dedup.yml", "dedup"),
     (SELF / "agents-issue-format-guard.yml", "check"),
     (SELF / "agents-63-issue-intake.yml", "normalize_inputs"),
-    (SELF / "agents-capability-check.yml", "capability-check"),
     (SELF / "agents-issue-optimizer.yml", "optimize_issue"),
     (SELF / "maint-71-auto-fix-integration.yml", "detect-and-fix"),
     (CONSUMER / "agents-auto-label.yml", "auto-label"),
     (CONSUMER / "agents-dedup.yml", "dedup"),
     (CONSUMER / "agents-issue-format-guard.yml", "check"),
     (CONSUMER / "agents-issue-intake.yml", "route"),
-    (CONSUMER / "agents-capability-check.yml", "capability-check"),
     (CONSUMER / "agents-issue-optimizer.yml", "optimize_issue"),
 ]
 IDS = [f"{'self' if SELF in p.parents else 'consumer'}-{p.stem}" for p, _ in GATED]
-# The label each workflow that reacts to labels accepts. The last two react to nothing else.
+# The label each workflow that reacts to labels accepts. The last one reacts to nothing else.
 LABELS = {
     "agents-63-issue-intake": "agent:codex",
     "agents-issue-intake": "agent:codex",
     "agents-issue-format-guard": "needs-human",
-    "agents-capability-check": "agent:codex",
     "agents-issue-optimizer": "agents:format",
 }
-LABEL_ONLY = ("agents-capability-check", "agents-issue-optimizer")
+LABEL_ONLY = ("agents-issue-optimizer",)
 LABELLED = [row for row in GATED if row[0].stem in LABELS]
 LABELLED_IDS = [name for row, name in zip(GATED, IDS, strict=True) if row[0].stem in LABELS]
 LISTED = re.compile(r"contains\(fromJSON\('(\[[^']*\])'\), ([\w.]+)\)")
