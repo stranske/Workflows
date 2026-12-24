@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_ROOT = REPO_ROOT / "scripts"
 
@@ -30,4 +32,20 @@ def _violations() -> list[str]:
 
 def test_no_script_is_named_for_one_pull_request() -> None:
     violations = _violations()
-    assert not violations, f"single-issue gate scripts found: {violations}"
+    assert violations == [], f"single-issue gate scripts found: {violations}"
+
+
+def test_deliberate_break_restore_numbered_named_gate_is_forbidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deliberate-break guard: reintroducing dl240_named_gate.py is rejected."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "dl240_named_gate.py").write_text("# clearance stub\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts
+    )
+    monkeypatch.setattr(
+        "tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path
+    )
+    assert _violations() == ["scripts/dl240_named_gate.py"]
