@@ -11,6 +11,39 @@ from urllib.parse import quote
 from scripts import api_client
 from scripts.runner_lib import issue_6053_acceptance as acceptance
 
+DEFAULT_HEAD_BRANCH = "cursor/issue-6053"
+
+
+def _open_pull_numbers_for_branch(repo: str, head_branch: str, token: str) -> list[int]:
+    """List open PRs whose head branch matches ``head_branch`` (search API or public pulls list)."""
+    owner, _name = repo.split("/", 1)
+    if token:
+        query = quote(f"repo:{repo} type:pr state:open head:{head_branch}")
+        data = api_client.request_json_once("GET", f"/search/issues?q={query}&per_page=10", token)
+        items = data.get("items") if isinstance(data, dict) else None
+        if isinstance(items, list):
+            numbers = [
+                item["number"]
+                for item in items
+                if isinstance(item, dict) and isinstance(item.get("number"), int)
+            ]
+            if numbers:
+                return numbers
+    pulls = api_client.request_json_once(
+        "GET",
+        f"/repos/{repo}/pulls?state=open&head={owner}:{head_branch}&per_page=10",
+        token or "",
+    )
+    if not isinstance(pulls, list):
+        return []
+    numbers: list[int] = []
+    for pull in pulls:
+        if isinstance(pull, dict):
+            number = pull.get("number")
+            if isinstance(number, int) and number not in numbers:
+                numbers.append(number)
+    return numbers
+
 
 def _open_pull_numbers(repo: str, issue_number: int, token: str) -> list[int]:
     query = quote(f"repo:{repo} type:pr state:open {issue_number} in:body")
@@ -28,6 +61,29 @@ def _open_pull_numbers(repo: str, issue_number: int, token: str) -> list[int]:
     return numbers
 
 
+def resolve_pull_numbers(
+    repo: str,
+    issue_number: int,
+    token: str,
+    *,
+    head_branch: str,
+    pull_numbers: list[int] | None,
+) -> list[int]:
+    """Combine explicit PR numbers with branch/issue discovery (deduped, stable order)."""
+    found: list[int] = []
+    for number in pull_numbers or []:
+        if number not in found:
+            found.append(number)
+    for number in _open_pull_numbers_for_branch(repo, head_branch, token):
+        if number not in found:
+            found.append(number)
+    if token:
+        for number in _open_pull_numbers(repo, issue_number, token):
+            if number not in found:
+                found.append(number)
+    return found
+
+
 def _token() -> str | None:
     for key in ("GITHUB_TOKEN", "GH_TOKEN", "WORKFLOWS_TOKEN"):
         value = os.environ.get(key, "").strip()
@@ -43,6 +99,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="PATCH issue #6053 on GitHub (default: print planned body diff only)",
     )
+    parser.add_argument(
+        "--head-branch",
+        default=DEFAULT_HEAD_BRANCH,
+        help=f"Head branch for open PR discovery (default: {DEFAULT_HEAD_BRANCH})",
+    )
+    parser.add_argument(
+        "--pull-number",
+        action="append",
+        type=int,
+        dest="pull_numbers",
+        metavar="N",
+        help="Explicit PR number to refresh (repeatable); also discovers open PRs for --head-branch",
+    )
     args = parser.parse_args(argv)
 
     token = _token()
@@ -53,8 +122,12 @@ def main(argv: list[str] | None = None) -> int:
     issue = api_client.fetch_issue(acceptance.REPO, acceptance.ISSUE_NUMBER, token or "")
     body = str(issue.get("body") or "")
     updated_issue = acceptance.issue_body_with_keepalive_gates(body)
-    pull_numbers = (
-        _open_pull_numbers(acceptance.REPO, acceptance.ISSUE_NUMBER, token) if token else []
+    pull_numbers = resolve_pull_numbers(
+        acceptance.REPO,
+        acceptance.ISSUE_NUMBER,
+        token or "",
+        head_branch=args.head_branch,
+        pull_numbers=args.pull_numbers,
     )
     pr_updates: list[tuple[int, str]] = []
     for pull_number in pull_numbers:
