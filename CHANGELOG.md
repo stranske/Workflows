@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.58.0](https://github.com/stranske/Workflows/compare/v1.57.2...v1.58.0) (2026-12-24)
+
+
+### Features
+
+* **agents:** retire the pre-agent capability check ([#6180](https://github.com/stranske/Workflows/issues/6180)) ([6dc51e8](https://github.com/stranske/Workflows/commit/6dc51e8e138d7fb05183147a95efd8c7f13c3a4d))
+
+
+### Bug Fixes
+
+* **verifier:** authenticate the retained PR 10 no-judge result ([#6181](https://github.com/stranske/Workflows/issues/6181)) ([ecfc7d8](https://github.com/stranske/Workflows/commit/ecfc7d8e58fcd78bd0b6fef87788fd3655ced6b4))
+
 ## [1.57.2](https://github.com/stranske/Workflows/compare/v1.57.1...v1.57.2) (2026-12-24)
 
 
