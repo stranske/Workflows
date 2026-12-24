@@ -2739,7 +2739,13 @@ test('stripGeneratedBlocks keeps tasks after a quoted marker', () => {
       '```',
       trailer,
     ].join('\n');
-    for (const body of [inlineBody, fencedBody]) {
+    const backtickBody = [
+      '## Scope',
+      'Keep me.',
+      `Docs cite \`${start}\` inline.`,
+      trailer,
+    ].join('\n');
+    for (const body of [inlineBody, fencedBody, backtickBody]) {
       const out = stripGeneratedBlocks(body);
       assert.match(out, /## Tasks\n- \[ \] real task/, `marker ${marker}`);
       assert.match(out, /## Acceptance Criteria\n- \[ \] real criterion/, `marker ${marker}`);
