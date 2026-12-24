@@ -3097,3 +3097,60 @@ def test_uncovered_clock_round_trips_and_missing_is_none(tmp_path) -> None:
     assert check_consumer_sync_drift.read_uncovered_clock(str(path)) == (
         report["sync_remediation"]["uncovered_first_seen"]
     )
+
+
+# --- Oldest undelivered source change: issue #6036 ---
+
+
+def _anchor_report_with_change(
+    deliveries,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
+    repos=("owner/repo",),
+    drift=True,
+):
+    """Helper to create a report with oldest undelivered change info for issue #6036."""
+    return check_consumer_sync_drift.build_report(
+        repos=list(repos),
+        drift={f"{repo}: README.md" for repo in repos} if drift else set(),
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[],
+        current_plan_id=_PLAN,
+        deliveries=deliveries,
+        now=_ANCHOR_NOW,
+        oldest_undelivered_change_at=oldest_undelivered_change_at,
+        oldest_undelivered_change_file=oldest_undelivered_change_file,
+    )
+
+
+def test_recent_change_after_quiet_period_is_pending() -> None:
+    """Issue #6036: A change 20 minutes ago with last delivery 73 hours ago is pending, not blocking."""
+    change_time = _ANCHOR_NOW - timedelta(minutes=20)
+    report = _anchor_report_with_change(
+        [{"plan_id": _OLD_PLAN, "created_at": _iso(73)}],
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "pending_delivery"
+    assert state["blocking"] is False
+    assert state["uncovered_since"] == change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert "tools/requirements-llm.txt" in state["reason"]
+    assert change_time.strftime("%Y-%m-%dT%H:%M:%SZ") in state["reason"]
+    assert report["status"] == "draining"
+
+
+def test_change_40_hours_old_still_blocks() -> None:
+    """Issue #6036: A change 40 hours old with no delivery still blocks."""
+    change_time = _ANCHOR_NOW - timedelta(hours=40)
+    report = _anchor_report_with_change(
+        [],  # No deliveries
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert report["status"] == "drift"

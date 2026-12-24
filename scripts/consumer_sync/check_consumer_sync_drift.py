@@ -659,15 +659,24 @@ def build_remediation_states(
     global_errors: list[str] | None = None,
     deliveries: list[dict[str, object]] | None = None,
     now: datetime | None = None,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
 ) -> dict[str, dict[str, object]]:
     """Classify drift using the current compiler-plan branch, not PR presence alone.
 
     Every non-converged state carries ``blocking``. The measuring window is the draining
     window: Maint 68 is the drain, and uncovered drift asks for action only once the
     drain has had ``SYNC_COVERAGE_MAX_AGE`` to cover it (see ``delivery_anchor``).
+    If an oldest undelivered source change is provided, the lease is measured from that
+    change rather than from the last delivery.
     """
     current_time = now or datetime.now(UTC)
     anchor = delivery_anchor(deliveries, current_plan_id)
+    # Add oldest undelivered change info to anchor if provided
+    if oldest_undelivered_change_at is not None:
+        anchor["oldest_undelivered_change_at"] = oldest_undelivered_change_at
+    if oldest_undelivered_change_file is not None:
+        anchor["oldest_undelivered_change_file"] = oldest_undelivered_change_file
     candidate_repos = candidate_repos or set()
     gaps_by_repo: dict[str, list[str]] = {repo: [] for repo in repos}
     for category, items in (
@@ -845,6 +854,8 @@ def uncovered_state(anchor: dict[str, object], now: datetime) -> dict[str, objec
     - The current plan has not been through Maint 68 yet, and Maint 68 delivered within
       the lease: main moved after the last delivery, and the next run delivers it
       (``pending_delivery``, not blocking).
+    - The oldest undelivered source change is within the lease: main moved after that
+      change, and the next run delivers it (``pending_delivery``, not blocking).
     - Maint 68 delivered the current plan and still no PR covers the repo: uncovered
       since that first delivery; blocking once that is older than the lease.
     - The delivery history is unreadable, empty, or older than the lease: blocking now,
@@ -863,6 +874,25 @@ def uncovered_state(anchor: dict[str, object], now: datetime) -> dict[str, objec
         }
     first = anchor.get("current_plan_first_delivered_at")
     last = anchor.get("last_delivered_at")
+    oldest_undelivered_change_at = anchor.get("oldest_undelivered_change_at")
+    oldest_undelivered_change_file = anchor.get("oldest_undelivered_change_file")
+    
+    # If we have info about the oldest undelivered source change, use it to determine state
+    if isinstance(oldest_undelivered_change_at, datetime):
+        if now - oldest_undelivered_change_at <= SYNC_COVERAGE_MAX_AGE:
+            # Change is within the lease: pending delivery (not blocking)
+            file_info = f" ({oldest_undelivered_change_file})" if oldest_undelivered_change_file else ""
+            return {
+                "state": "pending_delivery",
+                "blocking": False,
+                "uncovered_since": oldest_undelivered_change_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "reason": (
+                    f"source change{file_info} at {oldest_undelivered_change_at.strftime('%Y-%m-%dT%H:%M:%SZ')}; "
+                    "the next Maint 68 run will deliver it"
+                ),
+            }
+        # Change is older than the lease: will be tracked as untracked_drift below
+    
     if isinstance(first, datetime):
         return {
             "state": "untracked_drift",
@@ -936,6 +966,8 @@ def build_report(
     deliveries: list[dict[str, object]] | None = None,
     uncovered_first_seen: dict[str, str] | None = None,
     now: datetime | None = None,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
 ) -> dict[str, object]:
     unmeasured_create_only = unmeasured_create_only or set()
     skipped = skipped or set()
@@ -971,6 +1003,8 @@ def build_report(
         global_errors=global_errors,
         deliveries=deliveries,
         now=now,
+        oldest_undelivered_change_at=oldest_undelivered_change_at,
+        oldest_undelivered_change_file=oldest_undelivered_change_file,
     )
     first_seen = apply_uncovered_clock(
         remediation_states, uncovered_first_seen, now or datetime.now(UTC)
