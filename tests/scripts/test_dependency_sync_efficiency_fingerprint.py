@@ -37,6 +37,12 @@ def test_same_result_in_a_later_window_has_the_same_fingerprint():
         "2026-01-10T00:00:00Z", "2026-01-17T00:00:00Z", datetime(2026, 1, 17, tzinfo=UTC)
     )
 
+    assert first["metrics"]["period"]["start"] == "2026-01-03T00:00:00Z"
+    assert second["metrics"]["period"]["start"] == "2026-01-10T00:00:00Z"
+    assert first["generated_at"] == "2026-01-10T00:00:00Z"
+    assert second["generated_at"] == "2026-01-17T00:00:00Z"
+    assert first["advisory_slo"]["state"] == "baseline-pass"
+    assert len(metrics.fingerprint(first)) == 16
     assert first["metrics"]["period"] != second["metrics"]["period"]
     assert first["generated_at"] != second["generated_at"]
     assert metrics.fingerprint(first) == metrics.fingerprint(second)
@@ -51,6 +57,7 @@ def test_changed_collection_limitations_change_the_fingerprint():
     )
     limited["collection"]["limitations"] = ["workflow-run history truncated"]
 
+    assert limited["collection"]["limitations"] == ["workflow-run history truncated"]
     assert metrics.fingerprint(limited) != metrics.fingerprint(first)
 
 
@@ -77,5 +84,6 @@ def test_changed_objective_result_has_a_different_fingerprint():
     }
     changed = metrics.calculate(changed_snapshot, datetime(2026, 1, 10, tzinfo=UTC))
 
+    assert changed["advisory_slo"]["state"] == "unknown"
     assert changed["advisory_slo"]["state"] != first["advisory_slo"]["state"]
     assert metrics.fingerprint(changed) != metrics.fingerprint(first)
