@@ -39,10 +39,16 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
     )
 
 try:
-    from scripts.repo_review_publication.improvements_catalog import EXTEND_SCOPE
+    from scripts.repo_review_publication.improvements_catalog import (
+        EXTEND_SCOPE,
+        write_improvements_catalog,
+    )
     from scripts.repo_review_scorecard import approved_scorecard_issue_items, load_scorecard_scan
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
-    from repo_review_publication.improvements_catalog import EXTEND_SCOPE  # type: ignore[no-redef]
+    from repo_review_publication.improvements_catalog import (  # type: ignore[no-redef]
+        EXTEND_SCOPE,
+        write_improvements_catalog,
+    )
     from repo_review_scorecard import (  # type: ignore[no-redef]
         approved_scorecard_issue_items,
         load_scorecard_scan,
@@ -3452,6 +3458,7 @@ def write_approved_issue_queue(
     if queue["warnings"]:
         lines.extend(["", "## Warnings", "", markdown_bullets(queue["warnings"]), ""])
     (output_dir / "approved-issue-queue.md").write_text("\n".join(lines), encoding="utf-8")
+    write_improvements_catalog(output_dir, states, generated_on)
     return queue
 
 
@@ -4377,16 +4384,7 @@ def main() -> None:
         write_repo_artifacts(output_dir, state, max_drafts=args.max_drafts_per_repo)
     write_packet(output_dir, states, generated_on, preflight_result)
     approved_queue = write_approved_issue_queue(output_dir, states, feedback_config, generated_on)
-    try:
-        from scripts.repo_review_publication.improvements_catalog import (
-            write_improvements_catalog,
-        )
-    except ModuleNotFoundError:  # pragma: no cover - direct script execution
-        from repo_review_publication.improvements_catalog import (  # type: ignore[no-redef]
-            write_improvements_catalog,
-        )
-
-    improvements = write_improvements_catalog(output_dir, states, generated_on)
+    improvements = json.loads((output_dir / "improvements.json").read_text(encoding="utf-8"))
 
     print(
         json.dumps(

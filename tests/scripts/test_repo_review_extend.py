@@ -277,6 +277,36 @@ def _counter_risk_state(tmp_path: Path) -> dict[str, object]:
     )
 
 
+def test_write_approved_issue_queue_writes_improvements_catalog(tmp_path: Path) -> None:
+    state = _counter_risk_state(tmp_path)
+    generated_on = "2026-12-24"
+    feedback = {
+        "generated_on": generated_on,
+        "defaults": {"approved_candidates": "all"},
+        "decisions": {
+            "stranske/Counter_Risk": {
+                "decision": "approve",
+                "priority": "normal",
+                "approved_candidates": "all",
+                "approved_converged_synthesized_at": state["round2_converged"]["synthesized_at"],
+            }
+        },
+    }
+
+    evaluator.write_approved_issue_queue(tmp_path, [state], feedback, generated_on)
+
+    json_path = tmp_path / "improvements.json"
+    md_path = tmp_path / "improvements.md"
+    assert json_path.is_file()
+    assert md_path.is_file()
+    catalog = json.loads(json_path.read_text(encoding="utf-8"))
+    assert catalog["schema"] == "repo-review-improvements/v1"
+    assert len(catalog["entries"]) == 1
+    assert catalog["entries"][0]["scope"] == "extend"
+    assert catalog["entries"][0]["expires_after"] == "2027-01-24"
+    assert "Monthly capability proposals" in md_path.read_text(encoding="utf-8")
+
+
 def test_unpicked_extend_item_is_never_queued(tmp_path: Path) -> None:
     state = _counter_risk_state(tmp_path)
     feedback = {
