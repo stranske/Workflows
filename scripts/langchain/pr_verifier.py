@@ -6641,7 +6641,12 @@ def _retrieval_only_failure(result: EvaluationResult) -> bool:
 
 
 def comparison_verdict(results: list[EvaluationResult]) -> str:
-    """Findings dominate incomplete input; unavailable judges never establish PASS."""
+    """Findings dominate incomplete input; unavailable judges never establish PASS.
+
+    CONCERNS results count when they list at least one concern, even if ``error`` is set
+    from a partial or malformed sibling chunk reply. CONCERNS with an error and no concerns
+    remain incomplete input.
+    """
     retrieval_failures = {
         id(result)
         for result in results
