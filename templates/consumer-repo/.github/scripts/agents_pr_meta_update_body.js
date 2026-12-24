@@ -236,83 +236,67 @@ function advanceCodeFenceState(line, fence) {
   return fence;
 }
 
-function collectRealGeneratedMarkerEvents(text, startToken, endToken, fromIndex, trackFences) {
-  const events = [];
+function stripGeneratedBlocks(body) {
+  const text = String(body || '');
+  const lines = text.split('\n');
+  const spans = [];
   let offset = 0;
   let fence = null;
-  const body = String(text);
-  const lines = body.split('\n');
+  let block = null;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const lineStart = offset;
     offset += line.length + (i < lines.length - 1 ? 1 : 0);
-    if (trackFences) {
-      fence = advanceCodeFenceState(line, fence);
-    }
-    if (lineStart + line.length <= fromIndex) {
-      continue;
-    }
-    const inFence = trackFences && fence !== null;
-    if (inFence) {
-      continue;
-    }
     const trimmed = line.trim();
-    if (trimmed === startToken) {
-      const markerStart = lineStart + Math.max(0, line.indexOf(trimmed));
-      if (markerStart >= fromIndex) {
-        events.push({ index: markerStart, kind: 'start', length: trimmed.length });
-      }
-    } else if (trimmed === endToken) {
-      const markerStart = lineStart + Math.max(0, line.indexOf(trimmed));
-      if (markerStart >= fromIndex) {
-        events.push({ index: markerStart, kind: 'end', length: trimmed.length });
-      }
-    }
-  }
-  return events;
-}
-
-function stripGeneratedBlocks(body) {
-  let text = String(body || '');
-  for (const marker of GENERATED_BLOCK_MARKERS) {
-    const start = `<!-- ${marker}:start -->`;
-    const end = `<!-- ${marker}:end -->`;
-    for (;;) {
-      const starts = collectRealGeneratedMarkerEvents(text, start, end, 0, true);
-      const firstStart = starts.find((event) => event.kind === 'start');
-      if (!firstStart) break;
-      const startIndex = firstStart.index;
-      // Match the OUTER end marker: same-marker blocks can nest, and the inner end would leave
-      // the outer block's tail behind as source text.
-      let depth = 1;
-      let endIndex = -1;
-      let endLength = end.length;
-      const innerEvents = collectRealGeneratedMarkerEvents(
-        text,
-        start,
-        end,
-        startIndex + firstStart.length,
-        false,
-      );
-      for (const event of innerEvents) {
-        if (event.kind === 'start') {
-          depth += 1;
-        } else {
-          depth -= 1;
-          if (depth === 0) {
-            endIndex = event.index;
-            endLength = event.length;
-            break;
-          }
+    if (block) {
+      // Fences are not tracked inside a real generated block, so an unclosed fence
+      // in one block cannot hide its own end marker or protect a later block.
+      if (trimmed === block.start) {
+        block.depth += 1;
+      } else if (trimmed === block.end) {
+        block.depth -= 1;
+        if (block.depth === 0) {
+          spans.push([block.startIndex, lineStart + line.indexOf(trimmed) + trimmed.length]);
+          block = null;
         }
       }
-      // An unterminated block runs to the end of the body: drop it rather than parse it.
-      text = endIndex === -1
-        ? text.slice(0, startIndex)
-        : text.slice(0, startIndex) + text.slice(endIndex + endLength);
+      continue;
+    }
+    const wasInFence = fence !== null;
+    fence = advanceCodeFenceState(line, fence);
+    // A marker counts only when it stands alone on a line outside a code fence;
+    // the fence delimiter lines themselves are never markers.
+    if (wasInFence || fence !== null) {
+      continue;
+    }
+    for (const marker of GENERATED_BLOCK_MARKERS) {
+      const start = `<!-- ${marker}:start -->`;
+      if (trimmed === start) {
+        block = {
+          start,
+          end: `<!-- ${marker}:end -->`,
+          depth: 1,
+          startIndex: lineStart + Math.max(0, line.indexOf(trimmed)),
+        };
+        break;
+      }
     }
   }
-  return text.replace(/\n{3,}/g, '\n\n').trim();
+  // An unterminated block runs to the end of the body: drop it rather than parse it.
+  if (block) {
+    spans.push([block.startIndex, text.length]);
+  }
+  if (!spans.length) {
+    return text.replace(/\n{3,}/g, '\n\n').trim();
+  }
+  let out = '';
+  let cursor = 0;
+  for (const [startIndex, endIndex] of spans) {
+    out += text.slice(cursor, startIndex);
+    cursor = endIndex;
+  }
+  out += text.slice(cursor);
+  return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function extractBlock(body, marker) {

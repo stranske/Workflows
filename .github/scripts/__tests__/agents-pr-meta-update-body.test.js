@@ -2754,6 +2754,24 @@ test('stripGeneratedBlocks keeps tasks after a quoted marker', () => {
   }
 });
 
+test('stripGeneratedBlocks ignores an unclosed fence inside a generated block', () => {
+  const body = [
+    '## Scope', 'Keep me.', '',
+    '<!-- pr-preamble:start -->', '```', '<!-- pr-preamble:end -->', '',
+    '<!-- auto-status-summary:start -->', 'generated', '<!-- auto-status-summary:end -->', '',
+    '## Tasks', '- [ ] real task', '',
+    '## Acceptance Criteria', '- [ ] real criterion',
+  ].join('\n');
+  const out = stripGeneratedBlocks(body);
+  assert.equal(out, '## Scope\nKeep me.\n\n## Tasks\n- [ ] real task\n\n## Acceptance Criteria\n- [ ] real criterion');
+  const sameMarker = [
+    '## Scope', 'Keep me.', '',
+    '<!-- auto-status-summary:start -->', '```', 'generated', '<!-- auto-status-summary:end -->', '',
+    '## Tasks', '- [ ] real task',
+  ].join('\n');
+  assert.equal(stripGeneratedBlocks(sameMarker), '## Scope\nKeep me.\n\n## Tasks\n- [ ] real task');
+});
+
 test('a self-sourced PR body that already holds duplicated context blocks collapses to one', async () => {
   const ctx = (n) => `<!-- Updated WORKFLOW_OUTPUTS.md context:start -->\n## Context for Agent\n\n### Related Issues/PRs\n- [#${n}](https://github.com/octo/demo/issues/${n})\n<!-- Updated WORKFLOW_OUTPUTS.md context:end -->`;
   const pull = {
