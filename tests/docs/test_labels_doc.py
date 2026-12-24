@@ -36,6 +36,6 @@ def test_lane_labels_are_documented() -> None:
 
     quick_ref = _quick_reference_table(text)
     missing = [label for label in lane_labels if f"| `{label}`" not in quick_ref]
-    assert missing == [], (
-        f"Quick Reference table in {LABELS_DOC} is missing row(s) for lane label(s): {missing}"
-    )
+    assert (
+        missing == []
+    ), f"Quick Reference table in {LABELS_DOC} is missing row(s) for lane label(s): {missing}"
