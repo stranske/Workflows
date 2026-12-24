@@ -1290,12 +1290,95 @@ def test_consumer_mirror_enforces_catalog_timestamp(valid_timestamp) -> None:
         registry=_registry(_participant(repo, role="consumer", ingests=["document-mirror/v1"])),
     )
     expected = (
-        []
-        if valid_timestamp
-        else [("", "ingested-as-document-mirror/v1: 'not-a-timestamp' is not a 'date-time'")]
+        [] if valid_timestamp else [("created_at", "ingested-as-document-mirror/v1: (format)")]
     )
     assert report.conformant is valid_timestamp
     assert [(v.path, v.message) for v in report.violations] == expected
+
+
+_INGEST_DIAGNOSTIC_MARKER = "diagnostic-marker-issue-6133"
+
+
+def _consumer_registry_file(tmp_path: Path, repo: str, ingests: list[str]) -> Path:
+    registry = tmp_path / "registry.json"
+    registry.write_text(
+        json.dumps(
+            _registry(_participant(repo, role="consumer", status="conformant", ingests=ingests))
+        ),
+        encoding="utf-8",
+    )
+    return registry
+
+
+@pytest.mark.parametrize(
+    "document,ingests",
+    [
+        pytest.param(
+            {
+                "schema_version": "capability-bundle/v1",
+                "capability_id": "keepalive/test-bundle",
+                "version": _INGEST_DIAGNOSTIC_MARKER,
+                "content_hash": "sha256:" + ("a" * 64),
+                "selector": {"repo": "stranske/Workflows", "agent": "codex"},
+                "owner": "stranske/Workflows",
+                "fragments": {"task": "t", "acceptance": "a"},
+                "gates": ["frontend_verify@1"],
+                "rollback": "Remove bundle from registry.",
+                _INGEST_DIAGNOSTIC_MARKER: "unexpected-extra",
+            },
+            ["capability-bundle/v1"],
+            id="capability-bundle",
+        ),
+        pytest.param(
+            {
+                **json.loads(
+                    (FIXTURES / "valid_native_document_evidence.json").read_text(encoding="utf-8")
+                ),
+                _INGEST_DIAGNOSTIC_MARKER: "must-not-leak",
+                "method": _INGEST_DIAGNOSTIC_MARKER,
+            },
+            ["evidence-object/v1"],
+            id="evidence-object",
+        ),
+    ],
+)
+def test_rejected_ingest_diagnostics_omit_values(
+    tmp_path: Path, capsys, document: dict, ingests: list[str]
+) -> None:
+    repo = "stranske/Ingest-Diagnostic-Consumer"
+    run_json = tmp_path / "ingest.json"
+    run_json.write_text(json.dumps(document), encoding="utf-8")
+    registry = _consumer_registry_file(tmp_path, repo, ingests)
+    report_path = tmp_path / "report.json"
+
+    assert (
+        vrc.main(
+            [
+                str(run_json),
+                "--registry",
+                str(registry),
+                "--repo",
+                repo,
+                "--schema-dir",
+                str(SCHEMA_DIR),
+                "--report-json",
+                str(report_path),
+            ]
+        )
+        == 1
+    )
+
+    captured = capsys.readouterr()
+    report_blob = report_path.read_text(encoding="utf-8")
+    combined = captured.out + captured.err + report_blob
+    assert _INGEST_DIAGNOSTIC_MARKER not in combined
+
+    report = json.loads(report_blob)
+    assert report["conformant"] is False
+    assert report["violations"]
+    diagnostic_keywords = ("enum", "pattern", "additionalProperties")
+    assert any(f"({kw})" in combined for kw in diagnostic_keywords)
+    assert all(v["path"] for v in report["violations"])
 
 
 @pytest.mark.parametrize("failure", ["missing", "directory", "invalid-json"])

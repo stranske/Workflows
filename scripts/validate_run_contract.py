@@ -998,10 +998,19 @@ def _validate_consumer(
         # to schema-validate; presence of a declared ingest is enough.
         return report
 
-    per_schema_errors: dict[str, list[str]] = {}
+    per_schema_errors: dict[str, list[tuple[str, str]]] = {}
     for token in schema_tokens:
         validator = _validator_for_schema(schema_dir, INGEST_SCHEMA_FILES[token])
-        errs = [e.message for e in validator.iter_errors(document)]
+        errs: list[tuple[str, str]] = []
+        for err in sorted(
+            validator.iter_errors(document),
+            key=lambda e: list(e.absolute_path),
+        ):
+            pointer = "/".join(str(p) for p in err.absolute_path) or "/"
+            # jsonschema error messages may echo rejected instances (including
+            # confidential evidence excerpts). Report only the validator keyword
+            # and JSON pointer, matching validate_evidence_objects.
+            errs.append((err.validator, pointer))
         if not errs:
             # Matched an ingested schema -> conformant.
             _scan_unsafe(document, report)
@@ -1018,8 +1027,8 @@ def _validate_consumer(
 
     # Matched none of the ingested schemas: report the closest (fewest errors).
     best = min(per_schema_errors.items(), key=lambda kv: len(kv[1]))
-    for msg in best[1]:
-        report.fail(f"ingested-as-{best[0]}: {msg}")
+    for validator_kw, pointer in best[1]:
+        report.fail(f"ingested-as-{best[0]}: ({validator_kw})", pointer)
     return report
 
 
