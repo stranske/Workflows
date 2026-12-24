@@ -127,7 +127,10 @@ def test_top_up_stops_at_target(tmp_path: Path, monkeypatch, capsys) -> None:
     from tests.scripts.repo_review.test_upload_repo_review_issues import authoring_tools
 
     authoring_tools(tmp_path, monkeypatch)
-    monkeypatch.setattr(uploader, "ensure_labels", lambda *args: None)
+    ensured_labels: list[str] = []
+    monkeypatch.setattr(
+        uploader, "ensure_labels", lambda repo, labels, prefix: ensured_labels.extend(labels)
+    )
 
     def list_issues(args, *, label):
         if args[1:3] == ["issue", "list"]:
@@ -146,23 +149,28 @@ def test_top_up_stops_at_target(tmp_path: Path, monkeypatch, capsys) -> None:
 
     monkeypatch.setattr(uploader, "run_command_with_retry", list_issues)
     issues = [
-        queue_issue("Low priority later", priority="normal", candidate_index=2),
-        queue_issue("High priority first", priority="high", candidate_index=1),
+        queue_issue("Normal priority", candidate_index=1),
+        queue_issue(
+            "High priority first",
+            round1_candidate={"priority": "high", "scope": "fix"},
+            candidate_index=2,
+        ),
         queue_issue("Another normal", priority="normal", candidate_index=3),
         queue_issue("Third normal", priority="normal", candidate_index=4),
         queue_issue("Fourth normal", priority="normal", candidate_index=5),
     ]
-    created: list[str] = []
+    created: list[tuple[str, list[str]]] = []
 
     def create(item, prefix):
-        created.append(item["title"])
+        created.append((item["title"], item["labels"]))
         return f"https://github.test/{REPO}/issues/{10 + len(created)}"
 
     monkeypatch.setattr(uploader, "create_issue", create)
     summary = uploader.upload_top_up_issues(
         issues, prefix=["gh"], apply=True, top_up=TOP_UP, authoring_dir=tmp_path / "evidence"
     )
-    assert created == ["High priority first"]
+    assert created == [("High priority first", ["repo-review-approved", "priority:high"])]
+    assert "priority:high" in ensured_labels
     assert len(summary["created"]) == 1
     output = capsys.readouterr().out
     assert "open=1" in output

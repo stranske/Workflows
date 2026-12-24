@@ -24,11 +24,21 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from scripts.repo_review_evaluator import (
+        PRIORITY_ORDER,
+        candidate_is_deadlock_derived,
+        candidate_priority,
+    )
     from scripts.repo_review_publication.issue_quality import (
         issue_body_quality_errors,
         review_evidence_trace_errors,
     )
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
+    from repo_review_evaluator import (  # type: ignore[no-redef]
+        PRIORITY_ORDER,
+        candidate_is_deadlock_derived,
+        candidate_priority,
+    )
     from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
         issue_body_quality_errors,
         review_evidence_trace_errors,
@@ -384,45 +394,15 @@ def tasks_name_only_docs_tests_or_md(body: str) -> bool:
     return all(_path_is_docs_tests_or_md(path) for path in paths)
 
 
-def top_up_item_eligible(issue: dict[str, Any]) -> bool:
+def top_up_item_eligible(issue: dict[str, Any], priority: str) -> bool:
     """Apply top-up exclusion rules before filing."""
-    try:
-        from scripts.repo_review_evaluator import (
-            candidate_is_deadlock_derived,
-            normalize_priority,
-        )
-    except ModuleNotFoundError:  # pragma: no cover
-        from repo_review_evaluator import (  # type: ignore[no-redef]
-            candidate_is_deadlock_derived,
-            normalize_priority,
-        )
-    priority = normalize_priority(issue.get("priority"))
     if priority == "low":
         return False
     if str(issue.get("candidate_scope") or "").strip().lower() == "audit":
         return False
-    candidate = issue.get("round1_candidate")
-    if isinstance(candidate, dict) and candidate_is_deadlock_derived(
-        {"round1_candidate": candidate}
-    ):
+    if candidate_is_deadlock_derived(issue):
         return False
     return not tasks_name_only_docs_tests_or_md(str(issue.get("body") or ""))
-
-
-def top_up_sort_key(issue: dict[str, Any]) -> tuple[int, str, int]:
-    try:
-        from scripts.repo_review_evaluator import PRIORITY_ORDER, candidate_priority
-    except ModuleNotFoundError:  # pragma: no cover
-        from repo_review_evaluator import PRIORITY_ORDER, candidate_priority  # type: ignore[no-redef]
-    candidate = issue.get("round1_candidate")
-    if isinstance(candidate, dict):
-        priority = candidate_priority(
-            {"round1_candidate": candidate, "priority": issue.get("priority")}
-        )
-    else:
-        priority = str(issue.get("priority") or "normal")
-    rank = PRIORITY_ORDER.get(priority, 1)
-    return (rank, str(issue.get("repo", "")).lower(), int(issue.get("candidate_index", 0)))
 
 
 def format_top_up_repo_line(
@@ -834,8 +814,20 @@ def upload_top_up_issues(
     by_repo: dict[str, list[dict[str, Any]]] = {repo: [] for repo in repo_list}
     for issue in issues:
         repo = str(issue.get("repo", ""))
-        if repo in by_repo:
-            by_repo[repo].append(issue)
+        if repo not in by_repo:
+            continue
+        priority = candidate_priority(issue)
+        if not top_up_item_eligible(issue, priority):
+            continue
+        labels = [label for label in issue.get("labels", []) if not label.startswith("priority:")]
+        by_repo[repo].append(
+            dict(
+                issue,
+                priority=priority,
+                priority_rank=PRIORITY_ORDER[priority],
+                labels=[*labels, f"priority:{priority}"],
+            )
+        )
 
     summary: dict[str, Any] = {
         "mode": "top-up",
@@ -851,8 +843,10 @@ def upload_top_up_issues(
     pending_meta: list[str] = []
 
     for repo in repo_list:
-        eligible = [item for item in by_repo.get(repo, []) if top_up_item_eligible(item)]
-        eligible.sort(key=top_up_sort_key)
+        eligible = sorted(
+            by_repo[repo],
+            key=lambda item: (item["priority_rank"], int(item.get("candidate_index", 0))),
+        )
         existing_issues = fetch_top_up_issues(repo, prefix)
         open_count = count_open_repo_review_markers(existing_issues)
         open_by_title = {
