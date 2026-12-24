@@ -175,6 +175,26 @@ def test_unmatched_surface_is_not_reported_missing() -> None:
     assert summary["status_counts"].get("missing", 0) == 0
     assert summary["status_counts"].get("surface name mismatch", 0) == 1
 
+    registry_without_aliases = copy.deepcopy(registry)
+    manager_entry = next(
+        entry
+        for entry in registry_without_aliases["repos"]
+        if entry["repo"] == "stranske/Manager-Database"
+    )
+    manager_entry.pop("aliases", None)
+    summary_without_alias = langsmith_fleet.summarize_fleet_records(
+        [chat_api],
+        registry=registry_without_aliases,
+        now=datetime(2026, 5, 24, 3, 0, tzinfo=UTC),
+    )
+    row_without_alias = next(
+        item
+        for item in summary_without_alias["rows"]
+        if item["repo"] == "stranske/Manager-Database" and item["surface"] == "ai-api"
+    )
+    assert row_without_alias["status"] == "surface name mismatch"
+    assert row_without_alias["record_count"] == 0
+
 
 def test_summary_distinguishes_valid_missing_and_invalid() -> None:
     registry = langsmith_fleet.load_registry(REGISTRY)
