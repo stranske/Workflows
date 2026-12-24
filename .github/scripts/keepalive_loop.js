@@ -2254,9 +2254,21 @@ async function resolveGateConclusion({ github, context, pr, eventName, payload, 
 
 async function resolveGateRun({ github, context, pr, eventName, payload, core }) {
   if (eventName === 'workflow_run') {
+    const run = payload?.workflow_run;
+    const runId = Number(run?.id) || 0;
+    const runHeadSha = normalise(run?.head_sha);
+    const prHeadSha = normalise(pr?.head?.sha);
+    if (!runHeadSha || !prHeadSha || runHeadSha !== prHeadSha) {
+      if (core?.info) {
+        core.info(
+          `[keepalive] Gate run ${runId} is for commit ${runHeadSha || 'unknown'}, not PR head ${prHeadSha || 'unknown'}; treating Gate as pending.`,
+        );
+      }
+      return { conclusion: '', runId: 0 };
+    }
     return {
-      conclusion: normalise(payload?.workflow_run?.conclusion),
-      runId: payload?.workflow_run?.id ? Number(payload.workflow_run.id) : 0,
+      conclusion: normalise(run?.conclusion),
+      runId,
     };
   }
 
