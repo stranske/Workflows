@@ -3678,16 +3678,16 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
-      "bytes": 46557
+      "sha256": "159b62c68caf382b5b9904ba66aa5f4dce26608d7d35abca90aa785d22f0cd0a",
+      "bytes": 47528
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
-      "bytes": 46557
+      "sha256": "159b62c68caf382b5b9904ba66aa5f4dce26608d7d35abca90aa785d22f0cd0a",
+      "bytes": 47528
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "89ff4b415f60dd925701a9fe5c32ec6b8cc6aa793a723c30b84c8de0f82f5c06",
-      "bytes": 102197
+      "sha256": "9f61758c201b3a86bb5d555290a7432305b0aafef25588352364b4980b03f82b",
+      "bytes": 103063
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -3807,9 +3807,13 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "c36d336c66baf4e34e8aa00c3874e7337ae367628d11e43c4681731e15350330",
-    "bytes": 44073,
-    "verified_manifest_members": 19,
-    "manifest_sha256": "e32c6442c069780a877d62da66068cf0b42d08eba0334ec3a8ee9c548a2f7474"
+    "sha256": "114f76ffbafa8de44a6d89827529be1e956e5c2f26676b84174f1f01940ed8c8",
+    "bytes": 44262,
+    "verified_manifest_members": 20,
+    "manifest_sha256": "bd3f7210c98a2f0b89eee71a2b64bc8e7ae5e83841a66406529b96ccc809209c"
+  },
+  "binding_refresh": {
+    "check_date": "2026-12-24",
+    "scope": "Refresh current bindings after check_deliberate_break.py changes for issue #6067."
   }
 }
