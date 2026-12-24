@@ -420,3 +420,30 @@ def test_top_up_reports_only_unfiled_agreements(
 
     assert summary["would_create"] == would_create
     assert summary["repo_lines"] == [f"{REPO}: open=1 target={target} filed_now=0 agreed_left=1"]
+
+
+def test_deliberate_break_count_closed_as_open_zeroes_top_up_slots() -> None:
+    """Acceptance deliberate-break: test_top_up_stops_at_target fails if closed markers count as open."""
+    marked_issues = [
+        {
+            "state": "OPEN",
+            "body": uploader.body_with_item_marker(REPO, "Open item", PRODUCTION_BODY),
+        },
+        {
+            "state": "CLOSED",
+            "body": uploader.body_with_item_marker(REPO, "Closed item", PRODUCTION_BODY),
+        },
+    ]
+    target = TOP_UP["target"]
+
+    def count_markers_ignoring_state(issues: list[dict]) -> int:
+        return sum(
+            1 for issue in issues if uploader.ITEM_MARKER_RE.search(str(issue.get("body") or ""))
+        )
+
+    open_count = uploader.count_open_repo_review_markers(marked_issues)
+    broken_open_count = count_markers_ignoring_state(marked_issues)
+    assert open_count == 1
+    assert broken_open_count == 2
+    assert max(0, target - open_count) == 1
+    assert max(0, target - broken_open_count) == 0
