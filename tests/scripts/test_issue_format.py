@@ -1506,6 +1506,20 @@ def test_action_and_repository_names_are_not_cited_paths(
     # owner/name pairs.
     assert "`src/missing_a.py`" in report.as_markdown()
     assert "`src/missing_b.py`" in report.as_markdown()
+    # The two absent src/ files are refused in their own right too: with one
+    # further absent src/ citation the body crosses the three-citation
+    # threshold, and the refusal still names both of them.
+    two_src_refused = _body_citing("src/missing_a.py", "src/missing_b.py", "src/missing_c.py")
+    assert validator._cited_paths(two_src_refused) == [
+        "src/missing_a.py",
+        "src/missing_b.py",
+        "src/missing_c.py",
+    ]
+    two_src_report = validator.validate(two_src_refused, repo_root=tmp_path)
+    assert not two_src_report.ok
+    assert "None of the 3 paths" in two_src_report.as_markdown()
+    assert "`src/missing_a.py`" in two_src_report.as_markdown()
+    assert "`src/missing_b.py`" in two_src_report.as_markdown()
     # The same refusal holds when the repository name appears unquoted in a
     # task (the `_UNQUOTED_PATH` route, not only backticked spans): the
     # owner/name token must not inflate the citation count, and the two
