@@ -4076,3 +4076,31 @@ def test_git_lookup_failures_emit_warnings_before_fallback(
     assert "::warning::Git lookup failed (git log removal history)" in out
     assert ".github/sync-manifest.yml (old.js)" in out
     assert "fatal: bad git log" in out
+
+
+def test_recent_source_change_cannot_reset_expired_uncovered_clock() -> None:
+    """A new 20m-old source change must not clear a repo already past the 108h uncovered clock."""
+    change_time = _ANCHOR_NOW - timedelta(minutes=20)
+    change_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: tools/requirements-llm.txt"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[],
+        current_plan_id=_PLAN,
+        deliveries=[{"plan_id": _OLD_PLAN, "created_at": _iso(145)}],
+        uncovered_first_seen={"owner/repo": _iso(112)},
+        now=_ANCHOR_NOW,
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "pending_delivery"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == _iso(112)
+    assert "tools/requirements-llm.txt" in state["reason"]
+    assert change_iso in state["reason"]
+    assert "past the coverage lease" in state["reason"]
+    assert report["status"] == "drift"
