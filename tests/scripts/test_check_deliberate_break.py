@@ -197,6 +197,23 @@ def test_issue_acceptance_named_test_precedes_harness_description() -> None:
     assert spec.test_id == "tests/workflows/test_keepalive_post_work.py::test_virtual_poll_budget"
 
 
+def test_issue_acceptance_pytest_node_id_in_one_backtick() -> None:
+    """Issue #6056: Named test cites `path::test_name` in one backtick pair."""
+
+    spec = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n\n"
+        "- [ ] Named test: `tests/docs/test_labels_doc.py::test_lane_labels_are_documented` "
+        "asserts that each label in the list has a row.\n"
+        "- [ ] Deliberate-break → revert: delete the `do-not-merge` row, confirm "
+        "`test_lane_labels_are_documented` FAILS, then revert.\n"
+    )
+
+    assert spec is not None
+    assert spec.test_id == "tests/docs/test_labels_doc.py::test_lane_labels_are_documented"
+    assert spec.test_file == "tests/docs/test_labels_doc.py"
+    assert spec.break_file == "docs/LABELS.md"
+
+
 def test_fallback_ignores_english_with_a_phrase() -> None:
     """Do not treat 'with a …' as a pytest node id (Gate false FAIL_BROKEN)."""
     spec = parse_deliberate_break_spec(
