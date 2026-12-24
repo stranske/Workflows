@@ -1924,7 +1924,7 @@ function formatCampaignBody(state, { registeredRepos = [] } = {}) {
   if (body.length <= MAX_ISSUE_BODY_LENGTH) {
     return body;
   }
-  return formatCompactCampaignBody(state, deliveryBlockers);
+  return formatCompactCampaignBody(state, deliveryBlockers, { fullBodyLength: body.length });
 }
 
 function formatItemDetails(items = []) {
@@ -2032,8 +2032,9 @@ function formatSupersededSyncCandidateDetails(items = []) {
   return lines.length ? lines : ['No superseded sync candidates retained.'];
 }
 
-function formatCompactCampaignBody(state, deliveryBlockers = []) {
+function formatCompactCampaignBody(state, deliveryBlockers = [], { fullBodyLength = 0 } = {}) {
   const stats = state.stats || {};
+  const markerLength = formatCampaignMarker(state).length;
   const claims = stats.local_codex_claims || localCodexClaimSummary(state.items);
   const queueItems = cleanArray(state.items)
     .filter(isVisibleQueueItem)
@@ -2047,7 +2048,11 @@ function formatCompactCampaignBody(state, deliveryBlockers = []) {
   return [
     '# Sync/Dependency Campaign Queue',
     '',
-    'Remote discovery found more review-thread work than fits in a full GitHub issue body. The marker below retains the compact machine-readable queue for the local watcher.',
+    `The full issue body (${fullBodyLength} characters) exceeds the ${MAX_ISSUE_BODY_LENGTH}-character limit; ` +
+      `the stored state marker alone is ${markerLength} characters. ` +
+      `Queued: ${stats.active_review_threads || 0} review threads, ${stats.items_needing_local_codex || 0} items needing local Codex; ` +
+      `drainable: ${stats.items_claimable_local_codex || 0} claimable local Codex items. ` +
+      'The marker below retains the compact machine-readable queue for the local watcher.',
     '',
     `- Updated: ${state.updated_at}`,
     `- Current sync hash: ${state.current_sync_hash || '-'}`,
