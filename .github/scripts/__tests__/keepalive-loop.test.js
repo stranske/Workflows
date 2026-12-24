@@ -1821,6 +1821,131 @@ test('gate run of another commit is not the result for the head', async () => {
   assert.equal(completedResult.gateConclusion, '');
 });
 
+for (const loopPath of [
+  '../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+]) {
+  test(`workflow_run webhook rejects stale Gate completion for prior commit (${loopPath})`, async () => {
+    const loop = require(loopPath);
+    const commitA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const commitB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const pr = {
+      number: 6116,
+      head: { ref: 'feature/head-b', sha: commitB },
+      labels: [{ name: 'agent:codex' }],
+      body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+    };
+    const stalePayload = {
+      workflow_run: {
+        id: 4201,
+        head_sha: commitA,
+        conclusion: 'success',
+        pull_requests: [{ number: pr.number }],
+      },
+    };
+    const staleContext = buildContext(pr.number, 9116, {
+      eventName: 'workflow_run',
+      payload: stalePayload,
+    });
+
+    const directLogs = [];
+    const directCore = { ...buildCore(), info: (msg) => directLogs.push(String(msg)) };
+    const resolvedStale = await loop.resolveGateRun({
+      github: buildGithubStub({ pr }),
+      context: staleContext,
+      pr,
+      eventName: 'workflow_run',
+      payload: stalePayload,
+      core: directCore,
+    });
+    assert.deepEqual(resolvedStale, { conclusion: '', runId: 0 });
+    assert.ok(
+      directLogs.some((line) => line.includes(commitA) && line.includes(commitB)),
+      `Expected stale webhook log to include ${commitA} and ${commitB}, got: ${JSON.stringify(directLogs)}`,
+    );
+
+    const missingShaResolved = await loop.resolveGateRun({
+      github: buildGithubStub({ pr }),
+      context: staleContext,
+      pr,
+      eventName: 'workflow_run',
+      payload: { workflow_run: { id: 4202, conclusion: 'success', pull_requests: [{ number: pr.number }] } },
+      core: buildCore(),
+    });
+    assert.deepEqual(missingShaResolved, { conclusion: '', runId: 0 });
+
+    const loopLogs = [];
+    const loopCore = { ...buildCore(), info: (msg) => loopLogs.push(String(msg)) };
+    const loopResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({
+        pr,
+        workflowRuns: [{ id: 4201, head_sha: commitA, conclusion: 'success' }],
+      }),
+      context: staleContext,
+      core: loopCore,
+    });
+    assert.equal(loopResult.action, 'wait');
+    assert.equal(loopResult.reason, 'gate-pending');
+    assert.equal(loopResult.gateConclusion, '');
+    assert.ok(
+      loopLogs.some((line) => line.includes(commitA) && line.includes(commitB)),
+      `Expected keepalive loop log to include ${commitA} and ${commitB}, got: ${JSON.stringify(loopLogs)}`,
+    );
+
+    const completedPr = {
+      ...pr,
+      body: '## Tasks\n- [x] one\n## Acceptance Criteria\n- [x] a',
+    };
+    const verifiedState = formatStateComment({
+      trace: 'trace-6116',
+      verification: { status: 'done' },
+    });
+    const completedResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({
+        pr: completedPr,
+        comments: [{ id: 6116, body: verifiedState, html_url: 'https://example.com/6116' }],
+        workflowRuns: [{ id: 4201, head_sha: commitA, conclusion: 'success' }],
+      }),
+      context: staleContext,
+      core: buildCore(),
+    });
+    assert.equal(completedResult.action, 'wait');
+    assert.equal(completedResult.reason, 'gate-pending');
+    assert.equal(completedResult.gateConclusion, '');
+
+    const matchingPayload = {
+      workflow_run: {
+        id: 4203,
+        head_sha: commitB,
+        conclusion: 'success',
+        pull_requests: [{ number: pr.number }],
+      },
+    };
+    const matchingContext = buildContext(pr.number, 9117, {
+      eventName: 'workflow_run',
+      payload: matchingPayload,
+    });
+    const matchingResolved = await loop.resolveGateRun({
+      github: buildGithubStub({ pr }),
+      context: matchingContext,
+      pr,
+      eventName: 'workflow_run',
+      payload: matchingPayload,
+      core: buildCore(),
+    });
+    assert.deepEqual(matchingResolved, { conclusion: 'success', runId: 4203 });
+
+    const matchingLoopResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({ pr }),
+      context: matchingContext,
+      core: buildCore(),
+    });
+    assert.equal(matchingLoopResult.action, 'run');
+    assert.equal(matchingLoopResult.reason, 'ready');
+    assert.equal(matchingLoopResult.gateConclusion, 'success');
+  });
+}
+
 test('evaluateKeepaliveLoop treats cancelled gate as transient wait', async () => {
   const pr = {
     number: 508,
