@@ -1741,7 +1741,7 @@ def test_consumer_reports_closest_schema_errors_when_no_ingest_matches() -> None
     assert not report.conformant
     assert len(report.violations) == 1
     assert report.violations[0].message == "ingested-as-evidence-object/v1: (enum)"
-    assert report.violations[0].path == "method"
+    assert report.violations[0].path == "/method"
 
 
 def test_unsafe_raw_payload_fields_rejected_via_cli(tmp_path, capsys) -> None:

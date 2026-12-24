@@ -1290,7 +1290,7 @@ def test_consumer_mirror_enforces_catalog_timestamp(valid_timestamp) -> None:
         registry=_registry(_participant(repo, role="consumer", ingests=["document-mirror/v1"])),
     )
     expected = (
-        [] if valid_timestamp else [("created_at", "ingested-as-document-mirror/v1: (format)")]
+        [] if valid_timestamp else [("/created_at", "ingested-as-document-mirror/v1: (format)")]
     )
     assert report.conformant is valid_timestamp
     assert [(v.path, v.message) for v in report.violations] == expected
@@ -1382,9 +1382,8 @@ def test_rejected_ingest_diagnostics_omit_values(
     assert any(f"({kw})" in stderr_and_report for kw in diagnostic_keywords)
     for violation in report["violations"]:
         path = violation["path"]
-        assert path
         assert f"[{path}]" in captured.err
-        assert f'"{path}"' in report_blob or path in report_blob
+        assert f'"{path}"' in report_blob
 
 
 @pytest.mark.parametrize("failure", ["missing", "directory", "invalid-json"])

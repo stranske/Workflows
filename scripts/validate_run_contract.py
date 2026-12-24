@@ -1022,7 +1022,7 @@ def _validate_consumer(
             validator.iter_errors(document),
             key=lambda e: list(e.absolute_path),
         ):
-            pointer = "/".join(str(p) for p in err.absolute_path) or "/"
+            pointer = "/".join(str(p) for p in err.absolute_path)
             # jsonschema error messages may echo rejected instances (including
             # confidential evidence excerpts). Report only the validator keyword
             # (plus safe required-property names) and JSON pointer.
@@ -1044,7 +1044,8 @@ def _validate_consumer(
     # Matched none of the ingested schemas: report the closest (fewest errors).
     best = min(per_schema_errors.items(), key=lambda kv: len(kv[1]))
     for validator_kw, pointer in best[1]:
-        report.fail(f"ingested-as-{best[0]}: ({validator_kw})", pointer)
+        loc = f"/{pointer}" if pointer else ""
+        report.fail(f"ingested-as-{best[0]}: ({validator_kw})", loc)
     return report
 
 
