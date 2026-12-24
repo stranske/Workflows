@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.56.2](https://github.com/stranske/Workflows/compare/v1.56.1...v1.56.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **docs:** correct new-consumer setup sync command and inventories ([#6122](https://github.com/stranske/Workflows/issues/6122)) ([ea4520e](https://github.com/stranske/Workflows/commit/ea4520e595cfaed3fb302d2376b74463d3a4e8bb))
+
 ## [1.56.1](https://github.com/stranske/Workflows/compare/v1.56.0...v1.56.1) (2026-12-23)
 
 
