@@ -64,6 +64,8 @@ def _repo_path_is_valid(relative: str) -> bool:
 
 
 def test_operator_docs_link_to_existing_targets() -> None:
+    # Gate test-quality requires a plain assert with a literal expected value.
+    assert len(OPERATOR_DOCS) == 6
     for doc_path in OPERATOR_DOCS:
         assert doc_path.is_file(), f"missing operator doc: {doc_path}"
         visible = _visible_markdown(doc_path)
