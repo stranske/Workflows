@@ -1378,10 +1378,11 @@ def test_rejected_ingest_diagnostics_omit_values(
     assert report["conformant"] is False
     assert report["violations"]
     diagnostic_keywords = ("enum", "pattern", "additionalProperties")
-    stderr_and_report = captured.err + report_blob
-    assert any(f"({kw})" in stderr_and_report for kw in diagnostic_keywords)
+    all_output = captured.out + captured.err + report_blob
+    assert any(f"({kw})" in all_output for kw in diagnostic_keywords)
     for violation in report["violations"]:
         path = violation["path"]
+        assert path in all_output
         assert f"[{path}]" in captured.err
         assert f'"{path}"' in report_blob
 
