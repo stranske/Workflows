@@ -886,7 +886,12 @@ def upload_top_up_issues(
                 agreed_left += 1
             selected += 1
             existing_issues.append(
-                {"title": title, "body": body_with_item_marker(repo, title, str(issue["body"]))}
+                {
+                    "title": title,
+                    "body": body_with_item_marker(repo, title, str(issue["body"])),
+                    "labels": [{"name": label} for label in issue["labels"]],
+                    "review_evidence_trace": issue.get("review_evidence_trace"),
+                }
             )
             existing_by_title[title] = existing_issues[-1]
 

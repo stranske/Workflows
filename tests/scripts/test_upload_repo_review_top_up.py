@@ -229,15 +229,7 @@ def test_top_up_leaves_out_ineligible_items(tmp_path: Path, monkeypatch) -> None
 
 
 def test_similar_wording_is_reported_not_skipped(tmp_path: Path, monkeypatch, capsys) -> None:
-    open_issue = {
-        "number": 5,
-        "title": "Existing similar issue",
-        "state": "OPEN",
-        "body": PRODUCTION_BODY,
-        "labels": [{"name": "repo-review-approved"}],
-        "review_evidence_trace": VALID_TRACE,
-    }
-    top_up_patches(monkeypatch, tmp_path, open_issues=[open_issue])
+    top_up_patches(monkeypatch, tmp_path)
     trace = dict(
         VALID_TRACE,
         gap="Missing workflow smoke for the reviewed path in production usage.",
@@ -263,8 +255,7 @@ def test_similar_wording_is_reported_not_skipped(tmp_path: Path, monkeypatch, ca
     assert created == ["First new title", "Second new title"]
     assert len(summary["created"]) == 2
     output = capsys.readouterr().out
-    assert "semantic-duplicate" in output
-    assert "Existing similar issue" in output
+    assert "semantic-duplicate: candidate='Second new title' existing='First new title'" in output
 
 
 def test_second_run_files_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
