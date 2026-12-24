@@ -307,6 +307,40 @@ test('countCheckboxes handles numbered lists with parentheses', () => {
   assert.deepEqual(counts, { total: 3, checked: 1, unchecked: 2 });
 });
 
+test('fenced comment does not end the acceptance section', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] First `node --test first.test.js` passes',
+    '',
+    '```sh',
+    '# setup comment',
+    'echo setup',
+    '```',
+    '',
+    '- [x] Second `node --test second.test.js` passes',
+    '- [x] Human observation',
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'node --test first.test.js', original_command: 'node --test first.test.js' },
+      { criterion: 1, command: 'node --test second.test.js', original_command: 'node --test second.test.js' },
+    ],
+    results: [
+      { criterion: 0, command: 'node --test first.test.js', original_command: 'node --test first.test.js', exit_code: 0, output: '' },
+      { criterion: 1, command: 'node --test second.test.js', original_command: 'node --test second.test.js', exit_code: 1, output: '' },
+    ],
+  };
+
+  const rendered = renderDeterministicGates(body, gates);
+
+  assert.match(rendered, /- \[x\] First `node --test first\.test\.js` passes/);
+  assert.match(rendered, /- \[ \] Second `node --test second\.test\.js` passes/);
+  assert.match(rendered, /- \[x\] Human observation/);
+  assert.match(rendered, /Deterministic gates: 1\/2 passed/);
+  assert.match(rendered, /Criterion 2: FAIL/);
+});
+
 test('parseConfig reads JSON config snippets and normalizes values', () => {
   const body = `
 <!-- keepalive-config:start -->
