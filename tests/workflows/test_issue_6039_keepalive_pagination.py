@@ -90,9 +90,7 @@ def test_issue_6039_deliberate_break_first_page_scan_misses_recent_notice() -> N
     try:
         _KEEPALIVE_LOOP_JS.write_text(broken, encoding="utf-8")
         failed = subprocess.run(command, capture_output=True, text=True, cwd=repo_root)
-        assert (
-            failed.returncode != 0
-        ), "pre-fix first-page scan should fail the named keepalive regression test"
+        assert failed.returncode != 0, "pre-fix first-page scan should fail the named keepalive regression test"  # fmt: skip
     finally:
         _KEEPALIVE_LOOP_JS.write_text(source, encoding="utf-8")
 
