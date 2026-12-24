@@ -39,15 +39,16 @@ class ContractRow:
     @property
     def owning_files(self) -> tuple[str, ...]:
         paths: list[str] = []
-        for match in _BACKTICK_RE.findall(self.owning_files_raw):
-            candidate = match.strip()
-            if candidate and candidate not in paths:
-                paths.append(candidate)
-        for match in _MD_LINK_RE.findall(self.owning_files_raw):
-            candidate = match.strip().split("#", 1)[0]
-            if candidate and candidate not in paths:
-                paths.append(candidate)
-        return tuple(paths)
+        for entry in self.owning_files_raw.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            if match := _BACKTICK_RE.fullmatch(entry):
+                entry = match[1].strip()
+            elif match := _MD_LINK_RE.fullmatch(entry):
+                entry = match[1].split("#", 1)[0].strip()
+            paths.append(entry)
+        return tuple(dict.fromkeys(paths))
 
 
 def _split_markdown_row(line: str) -> list[str]:
@@ -156,12 +157,11 @@ def find_contract_violations(rows: list[ContractRow], repo_root: Path = ROOT) ->
                     f"{row.function!r}: owning path escapes repository root: {rel_path!r}"
                 )
                 continue
-            if target == root_resolved:
-                violations.append(
-                    f"{row.function!r}: owning path must name a file or subdirectory, got {rel_path!r}"
-                )
+            if target.is_file():
                 continue
-            if not target.exists():
+            if target.exists():
+                violations.append(f"{row.function!r}: owning path must name a file: {rel_path!r}")
+            else:
                 violations.append(f"{row.function!r}: owning file does not exist: {rel_path!r}")
 
     return violations
@@ -197,6 +197,28 @@ def test_validator_rejects_missing_file_and_missing_command() -> None:
     assert any("scripts/does_not_exist_for_test.py" in msg for msg in violations)
 
 
+def test_validator_checks_each_owning_path(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "compiler.py").touch()
+    (scripts / "validator.py").touch()
+    row = ContractRow(
+        function="Compile the sync manifest",
+        user="Maintainer",
+        observable_result="Deterministic plan",
+        command_or_run="`python scripts/compiler.py`",
+        owning_files_raw=(
+            "`scripts/compiler.py`, [validator](scripts/validator.py#entry), "
+            "scripts/missing.py, `scripts/`"
+        ),
+    )
+
+    assert find_contract_violations([row], repo_root=tmp_path) == [
+        "'Compile the sync manifest': owning file does not exist: 'scripts/missing.py'",
+        "'Compile the sync manifest': owning path must name a file: 'scripts/'",
+    ]
+
+
 def test_mutating_contract_owning_path_triggers_violation() -> None:
     original = CONTRACT.read_text(encoding="utf-8")
     mutated = original.replace(
@@ -228,7 +250,7 @@ def test_validator_rejects_repo_root_and_duplicate_functions() -> None:
         ),
     ]
     violations = find_contract_violations(rows, repo_root=ROOT)
-    assert any("must name a file or subdirectory" in msg for msg in violations)
+    assert any("must name a file" in msg for msg in violations)
     assert any("duplicate function row" in msg for msg in violations)
 
 
