@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.56.1](https://github.com/stranske/Workflows/compare/v1.56.0...v1.56.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **#6026:** Dispatch bot-comment handler pull_requests write scope ([#6062](https://github.com/stranske/Workflows/issues/6062)) ([a88997b](https://github.com/stranske/Workflows/commit/a88997b5820781ffa9d1fd0b8c8d6bdcfecd606a))
+* **#6094:** fetch bot-comment installation grants from Workflows source ([#6096](https://github.com/stranske/Workflows/issues/6096)) ([3792a79](https://github.com/stranske/Workflows/commit/3792a79a9bde20ef4e81a5fe9df23c01f26d02e9))
+* **gate:** retry consumer commit status after token-balancer refusal ([#6061](https://github.com/stranske/Workflows/issues/6061)) ([1ad46c2](https://github.com/stranske/Workflows/commit/1ad46c288ff3c7388f4e140c3ca23b9d985c7bba))
+* **health-46:** escalate open Codex auth alerts on status change ([#6077](https://github.com/stranske/Workflows/issues/6077)) ([60a32c9](https://github.com/stranske/Workflows/commit/60a32c977fae9340b0141703aa2c8d7386f86fa8))
+* **keepalive:** count delegation cooldown from recorded attempts and exit on 3 consecutive failures ([#6021](https://github.com/stranske/Workflows/issues/6021)) ([#6063](https://github.com/stranske/Workflows/issues/6063)) ([037a447](https://github.com/stranske/Workflows/commit/037a447e260d1a04d6259de368030382b3ab1604))
+* **keepalive:** pause evaluate at agent failure threshold until release ([#6070](https://github.com/stranske/Workflows/issues/6070)) ([6c45022](https://github.com/stranske/Workflows/commit/6c45022b311af58457eb39c35eb781c8d2ddef98))
+* **keepalive:** preserve threshold pause on deferred transient preflight ([#6099](https://github.com/stranske/Workflows/issues/6099)) ([3e7bf20](https://github.com/stranske/Workflows/commit/3e7bf20ae9b4ed7d2ef4c0c1fb33c9fd71022735))
+* **keepalive:** reset attempts_since_switch on explicit agent change ([#6087](https://github.com/stranske/Workflows/issues/6087)) ([ce2c026](https://github.com/stranske/Workflows/commit/ce2c0269241f82ca9fd2a546a403e1dd7b8c8555))
+* **keepalive:** retry deferred recovery lease when gate is cancelled at failure threshold ([#6092](https://github.com/stranske/Workflows/issues/6092)) ([69ea939](https://github.com/stranske/Workflows/commit/69ea9395e1abdabd957f1ccdeb8e2983042a2464))
+* **maint-52:** order and pair cross-repo dev-pin waves via config ([#6033](https://github.com/stranske/Workflows/issues/6033)) ([#6088](https://github.com/stranske/Workflows/issues/6088)) ([029950b](https://github.com/stranske/Workflows/commit/029950b403d1c6ffab50269bcb32903cc6478f32))
+* **maint-52:** use separate artifact for paired wave assets ([#6110](https://github.com/stranske/Workflows/issues/6110)) ([43d41d3](https://github.com/stranske/Workflows/commit/43d41d38b143e7ba8b74af9436af4ac9dde9d2dd)), refs [#6033](https://github.com/stranske/Workflows/issues/6033)
+* **maint-82:** carry campaign no-change evidence into prepared commits (closes [#6027](https://github.com/stranske/Workflows/issues/6027)) ([#6057](https://github.com/stranske/Workflows/issues/6057)) ([2958822](https://github.com/stranske/Workflows/commit/29588223fd6f1878fa62ec3a79a6eba8ad55346a))
+* **maint-94:** publish interop refresh PRs without invalid gh --ready ([#6059](https://github.com/stranske/Workflows/issues/6059)) ([2f38b4d](https://github.com/stranske/Workflows/commit/2f38b4d6b6c93ca2eed7397e315230bfb6c1964a))
+* **maint-94:** use valid gh --jq for merge-step PR body (closes [#6093](https://github.com/stranske/Workflows/issues/6093)) ([#6095](https://github.com/stranske/Workflows/issues/6095)) ([b7831db](https://github.com/stranske/Workflows/commit/b7831db70ffa74fa7413422d3f4492eb2056090e))
+* **maint68:** do not credit suppressed reconciliation runs as fleet delivery ([#6091](https://github.com/stranske/Workflows/issues/6091)) ([#6100](https://github.com/stranske/Workflows/issues/6100)) ([a76e6e0](https://github.com/stranske/Workflows/commit/a76e6e0c43b8d24a5b14167da5feb1a72de2477d))
+* **maint68:** refresh digest over all registered consumers ([#6024](https://github.com/stranske/Workflows/issues/6024)) ([#6058](https://github.com/stranske/Workflows/issues/6058)) ([f1ae177](https://github.com/stranske/Workflows/commit/f1ae177ed22f6aa7cff2a3a617b4a8bd1bf2ca35))
+* **verifier:** recognise agents-workflows-bot Gate status comments ([#6105](https://github.com/stranske/Workflows/issues/6105)) ([5043b9a](https://github.com/stranske/Workflows/commit/5043b9a9448603713d5f9e58b0ca32e79039cefe))
+
 ## [1.56.0](https://github.com/stranske/Workflows/compare/v1.55.9...v1.56.0) (2026-12-23)
 
 
