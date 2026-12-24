@@ -49,7 +49,22 @@ RENDER_JOINS = {
     ]
 }
 
+PORTABLE_ALPHA_JOINS = {
+    "joins": [
+        {
+            "id": "PR1R",
+            "stage": "real_documents",
+            "upstream": "stranske/Inv-Man-Intake",
+            "test": (
+                "tests/test_join_inv_man_intake_real_documents.py::"
+                "test_real_documents_give_published_c_fund_index_returns"
+            ),
+        }
+    ]
+}
+
 READERS = ["stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
+PORTABLE_ALPHA_READER = "stranske/Portable-Alpha-Extension-Model"
 STATUS_OID = "abc123deadbeef"
 
 
@@ -844,6 +859,44 @@ def test_production_config_declares_the_recipes_measure() -> None:
         "stranske/Pension-Data",
         "stranske/Trend_Model_Project",
         "stranske/Portable-Alpha-Extension-Model",
+    ]
+
+
+def test_portable_alpha_pr1r_real_documents_join_passes_on_green_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _join_only_args(tmp_path, [PORTABLE_ALPHA_READER])
+
+    def fake_read_joins(repo: str) -> dict[str, Any] | None:
+        if repo == PORTABLE_ALPHA_READER:
+            return PORTABLE_ALPHA_JOINS
+        return None
+
+    def fake_main_state(repo: str) -> tuple[str, str]:
+        assert repo == PORTABLE_ALPHA_READER
+        return "SUCCESS", STATUS_OID
+
+    def fake_path_exists(repo: str, path: str, *, ref: str | None = None) -> bool:
+        assert repo == PORTABLE_ALPHA_READER
+        assert ref == STATUS_OID
+        assert path == ("tests/test_join_inv_man_intake_real_documents.py")
+        return True
+
+    monkeypatch.setattr(is_, "read_joins", fake_read_joins)
+    monkeypatch.setattr(is_, "main_state", fake_main_state)
+    monkeypatch.setattr(is_, "path_exists", fake_path_exists)
+
+    assert is_.main(["--json", *args]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["real_documents"] == {"declared": 1, "passing": 1}
+    assert report["readers"] == [
+        {
+            "repo": PORTABLE_ALPHA_READER,
+            "kind": "ok",
+            "declared": 1,
+            "passing": 1,
+            "main": "SUCCESS",
+        }
     ]
 
 
