@@ -1494,3 +1494,26 @@ def test_action_and_repository_names_are_not_cited_paths(
     # owner/name pairs.
     assert "`src/missing_a.py`" in report.as_markdown()
     assert "`src/missing_b.py`" in report.as_markdown()
+    # The same refusal holds when the repository name appears unquoted in a
+    # task (the `_UNQUOTED_PATH` route, not only backticked spans): the
+    # owner/name token must not inflate the citation count, and the two
+    # absent src/ files must still be counted and named.
+    unquoted = (
+        VALID_CONTEXT
+        + "## Tasks\n"
+        + "- [ ] Update src/missing_a.py for stranske/Workflows\n"
+        + "- [ ] Update src/missing_b.py\n"
+        + "- [ ] Update tests/missing_c.py\n\n"
+        + "## Acceptance Criteria\n- pytest tests/test_x.py passes\n"
+    )
+    assert validator._cited_paths(unquoted) == [
+        "src/missing_a.py",
+        "src/missing_b.py",
+        "tests/missing_c.py",
+    ]
+    unquoted_report = validator.validate(unquoted, repo_root=tmp_path)
+    assert not unquoted_report.ok
+    assert "None of the 3 paths" in unquoted_report.as_markdown()
+    assert "`src/missing_a.py`" in unquoted_report.as_markdown()
+    assert "`src/missing_b.py`" in unquoted_report.as_markdown()
+    assert "stranske/Workflows" not in unquoted_report.as_markdown()
