@@ -3131,9 +3131,30 @@ def _anchor_report_with_change(
     )
 
 
-def test_recent_change_after_quiet_period_is_pending() -> None:
-    """Issue #6036: A change 20 minutes ago with last delivery 73 hours ago is pending, not blocking."""
+def test_recent_change_after_quiet_period_is_pending(monkeypatch) -> None:
+    """Issue #6036: A change 20 minutes ago after a quiet period is pending, not blocking."""
     change_time = _ANCHOR_NOW - timedelta(minutes=20)
+    change_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Quiet period strictly past the current lease (e.g. 145h > 108h): measuring from
+    # last delivery would block, while measuring from the 20m-old change stays pending.
+    past_lease_hours = (
+        int(check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE.total_seconds() // 3600) + 37
+    )
+    past_lease_report = _anchor_report_with_change(
+        [{"plan_id": _OLD_PLAN, "created_at": _iso(past_lease_hours)}],
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    past_lease_state = past_lease_report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert past_lease_state["state"] == "pending_delivery"
+    assert past_lease_state["blocking"] is False
+    assert past_lease_state["uncovered_since"] == change_iso
+    assert "tools/requirements-llm.txt" in past_lease_state["reason"]
+    assert change_iso in past_lease_state["reason"]
+    assert past_lease_report["status"] == "draining"
+
+    # Exact issue scenario: last delivery 73h ago, change 20m ago (current lease and legacy 36h).
     report = _anchor_report_with_change(
         [{"plan_id": _OLD_PLAN, "created_at": _iso(73)}],
         oldest_undelivered_change_at=change_time,
@@ -3142,10 +3163,24 @@ def test_recent_change_after_quiet_period_is_pending() -> None:
     state = report["sync_remediation"]["repo_states"]["owner/repo"]
     assert state["state"] == "pending_delivery"
     assert state["blocking"] is False
-    assert state["uncovered_since"] == change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert state["uncovered_since"] == change_iso
     assert "tools/requirements-llm.txt" in state["reason"]
-    assert change_time.strftime("%Y-%m-%dT%H:%M:%SZ") in state["reason"]
+    assert change_iso in state["reason"]
     assert report["status"] == "draining"
+
+    monkeypatch.setattr(check_consumer_sync_drift, "SYNC_COVERAGE_MAX_AGE", timedelta(hours=36))
+    legacy_report = _anchor_report_with_change(
+        [{"plan_id": _OLD_PLAN, "created_at": _iso(73)}],
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    legacy_state = legacy_report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert legacy_state["state"] == "pending_delivery"
+    assert legacy_state["blocking"] is False
+    assert legacy_state["uncovered_since"] == change_iso
+    assert "tools/requirements-llm.txt" in legacy_state["reason"]
+    assert change_iso in legacy_state["reason"]
+    assert legacy_report["status"] == "draining"
 
 
 def test_change_40_hours_old_still_blocks(monkeypatch) -> None:
@@ -3274,7 +3309,11 @@ def test_main_wires_oldest_undelivered_source_change_into_report(
     recent_change_minus_6 = (recent_change_utc - timedelta(hours=6)).strftime(
         "%Y-%m-%dT%H:%M:%S-06:00"
     )
-    last_delivery_iso = (now - timedelta(hours=73)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Use a last delivery strictly past the current lease so main() == 0 proves the
+    # source-change timestamp (not last delivery) kept the repo in pending_delivery.
+    last_delivery_iso = (
+        now - (check_consumer_sync_drift.SYNC_COVERAGE_MAX_AGE + timedelta(hours=37))
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     old_file = repo_dir / "AGENTS.md"
     old_file.write_text("stable instructions\n", encoding="utf-8")
@@ -3706,3 +3745,48 @@ def test_main_skips_git_source_lookup_when_deliveries_unreadable_or_plan_deliver
     monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args_delivered)
     assert check_consumer_sync_drift.main() == 0
     assert lookup_spy.call_count == 0
+
+
+def test_find_oldest_undelivered_source_change_handles_pre_delivery_drift_and_untracked_files(
+    tmp_path: Path,
+) -> None:
+    """Pre-delivery drift falls back to latest commit; untracked files fail closed."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_commit_at = now - timedelta(days=10)
+    last_delivery = now - timedelta(hours=2)
+    recent_commit_at = now - timedelta(minutes=15)
+
+    old_file = repo_dir / "config" / "model_registry.json"
+    old_file.parent.mkdir(parents=True)
+    old_file.write_text('{"version": 1}\n', encoding="utf-8")
+    _git_commit(repo_dir, "old source commit", old_commit_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    recent_file = repo_dir / "tools" / "requirements-llm.txt"
+    recent_file.parent.mkdir(parents=True)
+    recent_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "recent source commit", recent_commit_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # File with no commit after last_delivered_at (e.g. consumer-side drift or missed sync)
+    # falls back to its latest commit before last_delivered_at.
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [old_file],
+        last_delivered_at=last_delivery,
+    ) == (old_commit_at, "config/model_registry.json")
+
+    # Without a prior delivery timestamp, resolves the file's latest commit.
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [recent_file],
+        last_delivered_at=None,
+    ) == (recent_commit_at, "tools/requirements-llm.txt")
+
+    # An untracked file must fail closed even when paired with a tracked recent file.
+    untracked_file = repo_dir / "tools" / "untracked.txt"
+    untracked_file.write_text("local only\n", encoding="utf-8")
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [recent_file, untracked_file],
+        last_delivered_at=last_delivery,
+    ) == (None, None)
