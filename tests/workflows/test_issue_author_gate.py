@@ -12,6 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 SELF = ROOT / ".github/workflows"
 CONSUMER = ROOT / "templates/consumer-repo/.github/workflows"
+ROOT_INTAKE = SELF / "agents-63-issue-intake.yml"
 GATED = [
     (SELF / "agents-auto-label.yml", "auto-label"),
     (SELF / "agents-dedup.yml", "dedup"),
@@ -204,6 +205,31 @@ def test_every_workflow_that_reacts_to_issues_is_listed_here() -> None:
             if issues is not None:
                 waking.add(path)
     assert waking == {path for path, _ in GATED}
+
+
+def test_root_intake_normalize_inputs_honors_trusted_labelers_on_labeled_events() -> None:
+    job = "normalize_inputs"
+    assert not _runs(ROOT_INTAKE, job, _event("someone-else", "NONE", action="labeled"))
+    assert _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "NONE", sender="stranske", action="labeled"),
+    )
+    assert _runs(
+        ROOT_INTAKE,
+        job,
+        _event(
+            "someone-else",
+            "NONE",
+            sender="stranske-automation-bot",
+            action="labeled",
+        ),
+    )
+    assert _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "CONTRIBUTOR", sender="repo-maintainer", action="labeled"),
+    )
 
 
 def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
