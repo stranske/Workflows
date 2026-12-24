@@ -266,6 +266,24 @@ changed-input admission still has to collect sufficient, demonstrably changed ma
 
 ## Provider-free retained-output recovery
 
+### Audited PR #10 comparison startup failure
+
+The standard manual compare for Manager-Diagnostics PR #10 can recover attempt 1
+of run 51610538841 on the same verification event. The hosted collector
+reacquires artifact 17778530848 and checks the original run, exact attempt, job,
+canonical helper revision, archive digest, assessment and execution receipt.
+The audited producer returned its single no-clients diagnostic before entering
+the comparison judge loop. The prior provider-free recovery must also have
+skipped both judge execution and report publication. The resulting manifest
+records which comparison was proven unevaluated. Earlier checkbox diagnostics
+are separate from the comparison judges.
+
+Dispatch the ordinary compare with the same PR head and the default judges
+after the reviewed change is deployed. An archive mismatch, changed event,
+different assessment, expired artifact or superseding execution keeps the
+normal retry block in place. Recovery evidence gives no acceptance credit.
+
+
 `verification_recovery` is an optional JSON string containing exactly positive
 integer `run_id`, `run_attempt`, and `artifact_id` selectors. It accepts no
 caller-supplied digests or verdict. Its presence disables all provider, native
