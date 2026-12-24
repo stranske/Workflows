@@ -117,6 +117,58 @@ def test_extend_scope_survives_round_two(tmp_path: Path) -> None:
     assert payload["converged_candidates"][0]["scope"] == "extend"
 
 
+def test_extend_scope_survives_round_two_merge(tmp_path: Path) -> None:
+    repo = "stranske/Counter_Risk"
+    output_dir = tmp_path / "review"
+    codex_path = output_dir / "round1" / "codex" / "stranske__Counter_Risk" / "findings.json"
+    claude_path = output_dir / "round1" / "claude" / "stranske__Counter_Risk" / "findings.json"
+    _write_round1_findings(codex_path, agent="codex", repo=repo)
+    _write_round1_findings(claude_path, agent="claude", repo=repo)
+
+    key = runner.CandidateKey("codex", 1)
+    round1_index = runner.index_round1_candidates({"codex": codex_path, "claude": claude_path})
+    marks_by_candidate = {
+        key: [
+            {
+                "from_agent": "claude",
+                "turn": 1,
+                "mark": "agree-merge",
+                "reason": (
+                    "Missing_searches and live_check show the capability is absent; "
+                    "closest_existing_code stops short of operator-facing output."
+                ),
+                "merge_proposal": {
+                    "title": "Surface over-limit exposures as an actionable feed",
+                    "scope": "fix",
+                },
+                "revision_proposal": None,
+            }
+        ]
+    }
+    resolutions = runner.compute_convergence(
+        [key],
+        marks_by_candidate,
+        expected_marker_agents={"codex", "claude"},
+        round1_index=round1_index,
+    )
+    assert resolutions[key].status == "converged-merge"
+
+    payload = runner.synthesize_converged(
+        repo=repo,
+        output_dir=output_dir,
+        round1_paths={"codex": codex_path, "claude": claude_path},
+        turn_outputs=[],
+        turns_completed=1,
+        final_resolutions=resolutions,
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+
+    assert len(payload["converged_candidates"]) == 1
+    assert payload["converged_candidates"][0]["scope"] == "extend"
+
+
 def test_extend_dropped_when_counterpart_rejects_gap() -> None:
     key = runner.CandidateKey("codex", 1)
     round1_index = {key: _extend_round1_candidate()}

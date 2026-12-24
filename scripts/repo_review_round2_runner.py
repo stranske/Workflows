@@ -1678,6 +1678,10 @@ def candidate_for_resolution(
         # Apply the merge proposal on top of the base — preserves design refs
         # etc. while letting the merged framing override title/gap/etc.
         cand.update({k: v for k, v in resolution.merge_proposal.items() if v is not None})
+        # A merge proposal must not rewrite the scope the item arrived with:
+        # an ``extend`` item confirmed by the counterpart stays ``extend``
+        # even when the merged framing carries a default ``fix`` scope.
+        cand["scope"] = candidate_scope_from_round1(resolution.key, round1_index)
         cand["origin"]["merged_from"] = [resolution.merge_proposal.get("source", "")]
     return cand
 
