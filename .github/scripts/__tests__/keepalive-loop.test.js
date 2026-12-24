@@ -1913,6 +1913,85 @@ for (const loopPath of [
     assert.equal(completedResult.reason, 'gate-pending');
     assert.equal(completedResult.gateConclusion, '');
 
+    // Unverified completed PR must also wait instead of dispatching verify-acceptance for commit B.
+    const unverifiedCompletedResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({
+        pr: completedPr,
+        workflowRuns: [{ id: 4201, head_sha: commitA, conclusion: 'success' }],
+      }),
+      context: staleContext,
+      core: buildCore(),
+    });
+    assert.equal(unverifiedCompletedResult.action, 'wait');
+    assert.equal(unverifiedCompletedResult.reason, 'gate-pending');
+    assert.equal(unverifiedCompletedResult.gateConclusion, '');
+
+    // Empty pull_requests association resolved via commit A must still reject commit A when PR head is commit B.
+    const unassociatedPayload = {
+      workflow_run: {
+        id: 4204,
+        head_sha: commitA,
+        conclusion: 'success',
+        pull_requests: [],
+      },
+    };
+    const unassociatedContext = buildContext(0, 9118, {
+      eventName: 'workflow_run',
+      payload: unassociatedPayload,
+    });
+    const unassociatedGithub = buildGithubStub({
+      pr: completedPr,
+      comments: [{ id: 6116, body: verifiedState, html_url: 'https://example.com/6116' }],
+      workflowRuns: [{ id: 4204, head_sha: commitA, conclusion: 'success' }],
+    });
+    const commitLookupRequests = [];
+    unassociatedGithub.rest.repos = {
+      ...(unassociatedGithub.rest.repos || {}),
+      async listPullRequestsAssociatedWithCommit(request) {
+        commitLookupRequests.push(request);
+        return { data: [{ number: pr.number }] };
+      },
+    };
+    const unassociatedResult = await loop.evaluateKeepaliveLoop({
+      github: unassociatedGithub,
+      context: unassociatedContext,
+      core: buildCore(),
+    });
+    assert.equal(unassociatedResult.prNumber, pr.number);
+    assert.equal(unassociatedResult.action, 'wait');
+    assert.equal(unassociatedResult.reason, 'gate-pending');
+    assert.equal(unassociatedResult.gateConclusion, '');
+    assert.deepEqual(commitLookupRequests, [{
+      owner: 'octo',
+      repo: 'workflows',
+      commit_sha: commitA,
+    }]);
+
+    // Stale failure webhook for commit A must also be rejected as pending rather than dispatching fix mode for commit B.
+    const staleFailurePayload = {
+      workflow_run: {
+        id: 4205,
+        head_sha: commitA,
+        conclusion: 'failure',
+        pull_requests: [{ number: pr.number }],
+      },
+    };
+    const staleFailureContext = buildContext(pr.number, 9119, {
+      eventName: 'workflow_run',
+      payload: staleFailurePayload,
+    });
+    const staleFailureResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({
+        pr,
+        workflowRuns: [{ id: 4205, head_sha: commitA, conclusion: 'failure' }],
+      }),
+      context: staleFailureContext,
+      core: buildCore(),
+    });
+    assert.equal(staleFailureResult.action, 'wait');
+    assert.equal(staleFailureResult.reason, 'gate-pending');
+    assert.equal(staleFailureResult.gateConclusion, '');
+
     const matchingPayload = {
       workflow_run: {
         id: 4203,
