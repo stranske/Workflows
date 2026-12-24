@@ -3097,3 +3097,371 @@ def test_uncovered_clock_round_trips_and_missing_is_none(tmp_path) -> None:
     assert check_consumer_sync_drift.read_uncovered_clock(str(path)) == (
         report["sync_remediation"]["uncovered_first_seen"]
     )
+
+
+# --- Oldest undelivered source change: issue #6036 ---
+
+
+def _anchor_report_with_change(
+    deliveries,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
+    repos=("owner/repo",),
+    drift=True,
+):
+    """Helper to create a report with oldest undelivered change info for issue #6036."""
+    return check_consumer_sync_drift.build_report(
+        repos=list(repos),
+        drift={f"{repo}: README.md" for repo in repos} if drift else set(),
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[],
+        current_plan_id=_PLAN,
+        deliveries=deliveries,
+        now=_ANCHOR_NOW,
+        oldest_undelivered_change_at=oldest_undelivered_change_at,
+        oldest_undelivered_change_file=oldest_undelivered_change_file,
+    )
+
+
+def test_recent_change_after_quiet_period_is_pending() -> None:
+    """Issue #6036: A change 20 minutes ago with last delivery 73 hours ago is pending, not blocking."""
+    change_time = _ANCHOR_NOW - timedelta(minutes=20)
+    report = _anchor_report_with_change(
+        [{"plan_id": _OLD_PLAN, "created_at": _iso(73)}],
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "pending_delivery"
+    assert state["blocking"] is False
+    assert state["uncovered_since"] == change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert "tools/requirements-llm.txt" in state["reason"]
+    assert change_time.strftime("%Y-%m-%dT%H:%M:%SZ") in state["reason"]
+    assert report["status"] == "draining"
+
+
+def test_change_40_hours_old_still_blocks() -> None:
+    """Issue #6036: A change 40 hours old with no delivery still blocks."""
+    change_time = _ANCHOR_NOW - timedelta(hours=40)
+    expected_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    report = _anchor_report_with_change(
+        [],  # No deliveries
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == expected_iso
+    assert "config/model_registry.json" in state["reason"]
+    assert expected_iso in state["reason"]
+    assert report["status"] == "drift"
+
+
+def test_change_40_hours_old_blocks_even_if_another_plan_delivered_recently() -> None:
+    """Non-goal guard: a change older than the 36h lease is never marked pending."""
+    change_time = _ANCHOR_NOW - timedelta(hours=40)
+    expected_iso = change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    report = _anchor_report_with_change(
+        [{"plan_id": _OLD_PLAN, "created_at": _iso(2)}],
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == expected_iso
+    assert "config/model_registry.json" in state["reason"]
+    assert expected_iso in state["reason"]
+    assert report["status"] == "drift"
+
+
+def test_uncovered_state_direct_args_and_delivered_plan_precedence() -> None:
+    """uncovered_state accepts change timing directly and keeps delivered-plan semantics."""
+    change_time = _ANCHOR_NOW - timedelta(minutes=20)
+    pending = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": _ANCHOR_NOW - timedelta(hours=73),
+        },
+        _ANCHOR_NOW,
+        oldest_undelivered_change_at=change_time,
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    assert pending["state"] == "pending_delivery"
+    assert pending["blocking"] is False
+    assert pending["uncovered_since"] == change_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert "tools/requirements-llm.txt" in str(pending["reason"])
+
+    # Once Maint 68 HAS delivered the current plan, missing PRs remain untracked_drift.
+    first_delivered = _ANCHOR_NOW - timedelta(hours=10)
+    delivered = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": first_delivered,
+            "last_delivered_at": first_delivered,
+        },
+        _ANCHOR_NOW,
+        oldest_undelivered_change_at=_ANCHOR_NOW - timedelta(hours=12),
+        oldest_undelivered_change_file="tools/requirements-llm.txt",
+    )
+    assert delivered["state"] == "untracked_drift"
+    assert delivered["blocking"] is False
+    assert delivered["uncovered_since"] == first_delivered.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _git_commit(repo_dir: Path, message: str, commit_date: str) -> None:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test Bot",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test Bot",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "GIT_AUTHOR_DATE": commit_date,
+        "GIT_COMMITTER_DATE": commit_date,
+    }
+    subprocess.run(["git", "-C", str(repo_dir), "add", "-A"], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "commit", "-m", message],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def test_main_wires_oldest_undelivered_source_change_into_report(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Integration test: main() resolves git commit time for only the undelivered file."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_converged_time = now - timedelta(days=90)
+    recent_change_utc = now - timedelta(minutes=20)
+    # Use a non-UTC offset to verify timezone conversion (not .replace(tzinfo=UTC)).
+    recent_change_minus_6 = (recent_change_utc - timedelta(hours=6)).strftime(
+        "%Y-%m-%dT%H:%M:%S-06:00"
+    )
+    last_delivery_iso = (now - timedelta(hours=73)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    old_file = repo_dir / "AGENTS.md"
+    old_file.write_text("stable instructions\n", encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    _git_commit(repo_dir, "initial stable file", old_converged_time.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    changed_file = repo_dir / "tools" / "requirements-llm.txt"
+    changed_file.parent.mkdir(parents=True)
+    changed_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "bump llm reqs", recent_change_minus_6)
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps([{"plan_id": _OLD_PLAN, "created_at": last_delivery_iso}]),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+
+    stable_entry = _make_entry(source=str(old_file), target="AGENTS.md")
+    changed_entry = _make_entry(source=str(changed_file), target="tools/requirements-llm.txt")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": _PLAN},
+        section=lambda section: (stable_entry, changed_entry) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda _session, _repo: (
+            {
+                "AGENTS.md": {
+                    "type": "blob",
+                    "sha": check_consumer_sync_drift.git_blob_hash(old_file.read_bytes()),
+                },
+                "tools/requirements-llm.txt": {
+                    "type": "blob",
+                    "sha": "stale-remote-sha",
+                },
+            },
+            None,
+        ),
+    )
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "remote_blob_text", lambda *_args: "openai==1.0.0\n"
+    )
+
+    assert check_consumer_sync_drift.main() == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    expected_iso = recent_change_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert report["status"] == "draining"
+    assert state["state"] == "pending_delivery"
+    assert state["blocking"] is False
+    assert state["uncovered_since"] == expected_iso
+    assert "tools/requirements-llm.txt" in state["reason"]
+    assert expected_iso in state["reason"]
+
+
+def test_main_isolates_recent_change_from_stale_repo_drift_and_repeated_edits(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Per-repo source aging keeps recent-only repos pending while old/re-edited drift blocks."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    last_delivery_iso = (now - timedelta(hours=73)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old_change_utc = now - timedelta(hours=40)
+    re_edit_utc = now - timedelta(minutes=10)
+    recent_only_utc = now - timedelta(minutes=20)
+
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    stale_file = repo_dir / "config" / "model_registry.json"
+    stale_file.parent.mkdir(parents=True)
+    stale_file.write_text('{"version": 1}\n', encoding="utf-8")
+    _git_commit(repo_dir, "initial old change", old_change_utc.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    recent_file = repo_dir / "tools" / "requirements-llm.txt"
+    recent_file.parent.mkdir(parents=True)
+    recent_file.write_text("openai==2.0.0\n", encoding="utf-8")
+    _git_commit(repo_dir, "recent change", recent_only_utc.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # A second edit to stale_file after last_delivered_at must NOT reset the 40h-old lease.
+    stale_file.write_text('{"version": 2}\n', encoding="utf-8")
+    _git_commit(
+        repo_dir, "follow-up edit to stale file", re_edit_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps([{"plan_id": _OLD_PLAN, "created_at": last_delivery_iso}]),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+
+    stale_entry = _make_entry(source=str(stale_file), target="config/model_registry.json")
+    recent_entry = _make_entry(source=str(recent_file), target="tools/requirements-llm.txt")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": _PLAN},
+        section=lambda section: (stale_entry, recent_entry) if section == "workflows" else (),
+        removals=(),
+    )
+    args = SimpleNamespace(
+        repos="owner/recent-only,owner/has-old-drift",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+
+    stale_sha = check_consumer_sync_drift.git_blob_hash(stale_file.read_bytes())
+
+    def _remote_tree(_session, repo: str):
+        if repo == "owner/recent-only":
+            return (
+                {
+                    "config/model_registry.json": {"type": "blob", "sha": stale_sha},
+                    "tools/requirements-llm.txt": {"type": "blob", "sha": "old-req-sha"},
+                },
+                None,
+            )
+        return (
+            {
+                "config/model_registry.json": {"type": "blob", "sha": "old-reg-sha"},
+                "tools/requirements-llm.txt": {"type": "blob", "sha": "old-req-sha"},
+            },
+            None,
+        )
+
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", _remote_tree)
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", lambda *_args: "stale\n")
+
+    assert check_consumer_sync_drift.main() == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["status"] == "drift"
+
+    recent_state = report["sync_remediation"]["repo_states"]["owner/recent-only"]
+    recent_iso = recent_only_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert recent_state["state"] == "pending_delivery"
+    assert recent_state["blocking"] is False
+    assert recent_state["uncovered_since"] == recent_iso
+    assert "tools/requirements-llm.txt" in recent_state["reason"]
+    assert recent_iso in recent_state["reason"]
+
+    old_state = report["sync_remediation"]["repo_states"]["owner/has-old-drift"]
+    old_iso = old_change_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert old_state["state"] == "untracked_drift"
+    assert old_state["blocking"] is True
+    assert old_state["uncovered_since"] == old_iso
+    assert "config/model_registry.json" in old_state["reason"]
+    assert old_iso in old_state["reason"]
+
+
+def test_find_oldest_undelivered_source_change_fails_closed_on_shallow_repo(
+    tmp_path: Path,
+) -> None:
+    """A shallow checkout cannot prove file commit ages and must fail closed to (None, None)."""
+    origin_dir = tmp_path / "origin"
+    origin_dir.mkdir()
+    subprocess.run(["git", "-C", str(origin_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    old_file = origin_dir / "old.txt"
+    old_file.write_text("old\n", encoding="utf-8")
+    _git_commit(origin_dir, "old commit", (now - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    other_file = origin_dir / "other.txt"
+    other_file.write_text("new\n", encoding="utf-8")
+    _git_commit(origin_dir, "recent unrelated commit", now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    shallow_dir = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "--depth=1", f"file://{origin_dir}", str(shallow_dir)],
+        check=True,
+        capture_output=True,
+    )
+
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [shallow_dir / "old.txt"]
+    ) == (None, None)
