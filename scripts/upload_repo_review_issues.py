@@ -848,33 +848,29 @@ def upload_top_up_issues(
         )
         existing_issues = fetch_top_up_issues(repo, prefix)
         open_count = count_open_repo_review_markers(existing_issues)
-        open_by_title = {
-            item.get("title"): item
-            for item in existing_issues
-            if str(item.get("state") or "OPEN").upper() == "OPEN"
-        }
+        existing_by_title = {item.get("title"): item for item in existing_issues}
         slots = max(0, target - open_count)
-        filed_now = 0
+        selected = 0
+        agreed_left = 0
         labels = sorted({label for issue in eligible for label in issue.get("labels", [])})
         if apply and slots:
             ensure_labels(repo, labels, prefix)
 
         for issue in eligible:
-            if filed_now >= slots:
-                break
             title = str(issue["title"])
-            marker_dup = find_marker_duplicate(issue, existing_issues)
-            title_dup = open_by_title.get(title)
-            if marker_dup or title_dup:
-                existing = marker_dup or title_dup
+            existing = find_marker_duplicate(issue, existing_issues) or existing_by_title.get(title)
+            if existing:
                 summary["skipped_duplicates"].append(
                     {
                         "repo": repo,
                         "title": title,
-                        "number": existing.get("number") if existing else None,
-                        "url": existing.get("url") if existing else None,
+                        "number": existing.get("number"),
+                        "url": existing.get("url"),
                     }
                 )
+                continue
+            if selected >= slots:
+                agreed_left += 1
                 continue
             semantic = find_semantic_duplicate(issue, existing_issues)
             if semantic:
@@ -883,27 +879,25 @@ def upload_top_up_issues(
                 )
                 summary["semantic_reports"].append(report)
                 print(report)
-            if not apply:
+            if apply:
+                pending.append(issue)
+            else:
                 summary["would_create"].append({"repo": repo, "title": title})
-                filed_now += 1
-                continue
-            pending.append(issue)
-            filed_now += 1
+                agreed_left += 1
+            selected += 1
             existing_issues.append(
                 {"title": title, "body": body_with_item_marker(repo, title, str(issue["body"]))}
             )
-            open_by_title[title] = existing_issues[-1]
+            existing_by_title[title] = existing_issues[-1]
 
-        agreed_left = len(eligible) - filed_now
         line = format_top_up_repo_line(
             repo,
             open_count=open_count,
             target=target,
-            filed_now=filed_now,
+            filed_now=selected if apply else 0,
             agreed_left=agreed_left,
         )
         summary["repo_lines"].append(line)
-        print(line)
 
     if pending and apply:
         authored, receipt = author_issue_batch(
@@ -924,6 +918,8 @@ def upload_top_up_issues(
                 )
                 summary["ledger_updated"] = True
             record_authoring_delivery(receipt, index, url)
+    for line in summary["repo_lines"]:
+        print(line)
     return summary
 
 

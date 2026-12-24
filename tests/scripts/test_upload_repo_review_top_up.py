@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from scripts import upload_repo_review_issues as uploader
 from scripts.repo_review_publication import approval_ledger as ledger
 
@@ -266,7 +267,7 @@ def test_similar_wording_is_reported_not_skipped(tmp_path: Path, monkeypatch, ca
     assert "Existing similar issue" in output
 
 
-def test_second_run_files_nothing(tmp_path: Path, monkeypatch) -> None:
+def test_second_run_files_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
     stored = top_up_patches(monkeypatch, tmp_path)
     issues = [queue_issue("Only eligible item", priority="high")]
     queue = tmp_path / "approved-issue-queue.json"
@@ -305,8 +306,13 @@ def test_second_run_files_nothing(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(uploader, "create_issue", create)
     assert uploader.main() == 0
     assert len(stored) == 1
+    capsys.readouterr()
     assert uploader.main() == 0
     assert len(stored) == 1
+    assert (
+        f"{REPO}: open=1 target=2 filed_now=0; 0 agreed items left to file"
+        in capsys.readouterr().out
+    )
 
     queue.write_text(json.dumps({"issues": []}), encoding="utf-8")
     regenerated = ledger.merge_approval_ledger(
@@ -390,3 +396,36 @@ def test_empty_repository_reports_zero_left(tmp_path: Path, monkeypatch, capsys)
     output = capsys.readouterr().out
     assert "0 agreed items left to file" in output
     assert summary["repo_lines"][0].endswith("0 agreed items left to file")
+
+
+@pytest.mark.parametrize(
+    ("target", "would_create"),
+    [(1, []), (2, [{"repo": REPO, "title": "Waiting item"}])],
+)
+def test_top_up_reports_only_unfiled_agreements(
+    tmp_path: Path, monkeypatch, target, would_create
+) -> None:
+    top_up_patches(
+        monkeypatch,
+        tmp_path,
+        open_issues=[
+            {
+                "title": "Renamed after filing",
+                "state": "OPEN",
+                "body": uploader.body_with_item_marker(REPO, "Original title", PRODUCTION_BODY),
+            },
+            {"title": "Already handled", "state": "CLOSED", "body": PRODUCTION_BODY},
+        ],
+    )
+    issues = [
+        queue_issue("Original title", candidate_index=1),
+        queue_issue("Already handled", candidate_index=2),
+        queue_issue("Waiting item", candidate_index=3),
+    ]
+
+    summary = uploader.upload_top_up_issues(
+        issues, prefix=["gh"], apply=False, top_up={**TOP_UP, "target": target}
+    )
+
+    assert summary["would_create"] == would_create
+    assert summary["repo_lines"] == [f"{REPO}: open=1 target={target} filed_now=0 agreed_left=1"]
