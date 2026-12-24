@@ -169,7 +169,11 @@ def test_unmatched_surface_is_not_reported_missing() -> None:
 
     assert row["status"] == "surface name mismatch"
     assert row["record_count"] == 1
+    assert row["issue"] == "stranske/Manager-Database#1048"
+    assert row["evidence_mode"] == "artifact"
+    assert row["first_error"] is None
     assert summary["status_counts"].get("missing", 0) == 0
+    assert summary["status_counts"].get("surface name mismatch", 0) == 1
 
 
 def test_summary_distinguishes_valid_missing_and_invalid() -> None:
