@@ -3583,3 +3583,99 @@ def test_find_oldest_undelivered_source_change_uses_merge_time_on_first_parent(
     )
     assert change_at == merge_at
     assert change_file == "tools/requirements-llm.txt"
+
+
+def test_uncovered_state_normalizes_naive_and_offset_timestamps() -> None:
+    """Naive or non-UTC datetimes passed directly to uncovered_state normalize cleanly."""
+    from datetime import timezone
+
+    naive_now = datetime(2026, 12, 21, 12, 0, 0)
+    offset_minus_6 = timezone(timedelta(hours=-6))
+    change_minus_6 = datetime(2026, 12, 21, 5, 40, 0, tzinfo=offset_minus_6)
+
+    pending = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": datetime(2026, 12, 18, 5, 0, 0, tzinfo=offset_minus_6),
+        },
+        naive_now,
+        oldest_undelivered_change_at=change_minus_6,
+        oldest_undelivered_change_file="config/model_registry.json",
+    )
+    assert pending["state"] == "pending_delivery"
+    assert pending["blocking"] is False
+    assert pending["uncovered_since"] == "2026-12-21T11:40:00Z"
+    assert "config/model_registry.json" in str(pending["reason"])
+    assert "2026-12-21T11:40:00Z" in str(pending["reason"])
+
+
+def test_main_skips_git_source_lookup_when_deliveries_unreadable_or_plan_delivered(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Avoid unnecessary git lookups when delivery history is unreadable or plan already delivered."""
+    source = tmp_path / "managed.yml"
+    source.write_text("name: managed\n", encoding="utf-8")
+    manifest = tmp_path / "sync-manifest.yml"
+    manifest.write_text("version: 1\n", encoding="utf-8")
+    entry = _make_entry(source=str(source), target="managed.yml")
+    compiled = SimpleNamespace(
+        to_plan=lambda: {"plan_id": _PLAN},
+        section=lambda section: (entry,) if section == "workflows" else (),
+        removals=(),
+    )
+    lookup_spy = Mock(return_value={})
+    monkeypatch.setattr(check_consumer_sync_drift, "COPY_SYNCED_SECTIONS", ("workflows",))
+    monkeypatch.setattr(check_consumer_sync_drift, "compile_manifest", lambda _path: compiled)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "fetch_remote_tree",
+        lambda *_args: ({"managed.yml": {"type": "blob", "sha": "stale"}}, None),
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "remote_blob_text", lambda *_args: "old\n")
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "find_oldest_undelivered_changes_by_repo",
+        lookup_spy,
+    )
+
+    # Case 1: unreadable deliveries_json
+    args_unreadable = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json="",
+        uncovered_clock="",
+        report_json=str(tmp_path / "report1.json"),
+        summary="",
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args_unreadable)
+    assert check_consumer_sync_drift.main() == 1
+    assert lookup_spy.call_count == 0
+
+    # Case 2: current plan already delivered
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _PLAN, "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    args_delivered = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(tmp_path / "report2.json"),
+        summary="",
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args_delivered)
+    assert check_consumer_sync_drift.main() == 0
+    assert lookup_spy.call_count == 0

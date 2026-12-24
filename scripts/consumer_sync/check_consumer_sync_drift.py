@@ -1193,6 +1193,7 @@ def uncovered_state(
       ``pending_delivery`` if Maint 68 delivered within the lease, otherwise blocking.
     - Unreadable delivery history always blocks at once.
     """
+    now_utc = _normalize_utc(now)
     lease_hours = int(SYNC_COVERAGE_MAX_AGE.total_seconds() // 3600)
     if not anchor.get("readable"):
         return {
@@ -1206,13 +1207,15 @@ def uncovered_state(
         }
     first = anchor.get("current_plan_first_delivered_at")
     if isinstance(first, datetime):
+        first_utc = _normalize_utc(first)
+        first_iso = first_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         return {
             "state": "untracked_drift",
-            "blocking": now - first > SYNC_COVERAGE_MAX_AGE,
-            "uncovered_since": first.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "blocking": now_utc - first_utc > SYNC_COVERAGE_MAX_AGE,
+            "uncovered_since": first_iso,
             "reason": (
                 "no open sync PR matches the current compiler plan, which Maint 68 "
-                f"first delivered at {first.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+                f"first delivered at {first_iso}"
             ),
         }
 
@@ -1231,7 +1234,7 @@ def uncovered_state(
         change_utc = _normalize_utc(change_at)
         change_iso = change_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         file_info = f" ({change_file})" if change_file else ""
-        if now - change_utc <= SYNC_COVERAGE_MAX_AGE:
+        if now_utc - change_utc <= SYNC_COVERAGE_MAX_AGE:
             return {
                 "state": "pending_delivery",
                 "blocking": False,
@@ -1252,22 +1255,32 @@ def uncovered_state(
         }
 
     last = anchor.get("last_delivered_at")
-    if isinstance(last, datetime) and now - last <= SYNC_COVERAGE_MAX_AGE:
+    if isinstance(last, datetime):
+        last_utc = _normalize_utc(last)
+        last_iso = last_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if now_utc - last_utc <= SYNC_COVERAGE_MAX_AGE:
+            return {
+                "state": "pending_delivery",
+                "blocking": False,
+                "uncovered_since": None,
+                "reason": (
+                    f"main moved after the last Maint 68 delivery ({last_iso}); "
+                    "the next run delivers the current plan"
+                ),
+            }
         return {
-            "state": "pending_delivery",
-            "blocking": False,
-            "uncovered_since": None,
+            "state": "untracked_drift",
+            "blocking": True,
+            "uncovered_since": last_iso,
             "reason": (
-                "main moved after the last Maint 68 delivery "
-                f"({last.strftime('%Y-%m-%dT%H:%M:%SZ')}); the next run delivers the current plan"
+                "the current compiler plan was never delivered, and Maint 68 has not delivered "
+                f"anything within the {lease_hours}h lease"
             ),
         }
     return {
         "state": "untracked_drift",
         "blocking": True,
-        "uncovered_since": (
-            last.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(last, datetime) else None
-        ),
+        "uncovered_since": None,
         "reason": (
             "the current compiler plan was never delivered, and Maint 68 has not delivered "
             f"anything within the {lease_hours}h lease"
@@ -1968,14 +1981,18 @@ def main() -> int:
                 undelivered_removals_by_repo[repo].add(removal.target)
 
     deliveries = read_deliveries(getattr(args, "deliveries_json", ""))
-    raw_last_delivered = delivery_anchor(deliveries, current_plan_id).get("last_delivered_at")
-    last_delivered_at = raw_last_delivered if isinstance(raw_last_delivered, datetime) else None
-    oldest_undelivered_changes = find_oldest_undelivered_changes_by_repo(
-        undelivered_sources_by_repo,
-        undelivered_removals_by_repo,
-        last_delivered_at=last_delivered_at,
-        manifest_path=manifest_path,
-    )
+    anchor = delivery_anchor(deliveries, current_plan_id)
+    if anchor.get("readable") and anchor.get("current_plan_first_delivered_at") is None:
+        raw_last_delivered = anchor.get("last_delivered_at")
+        last_delivered_at = raw_last_delivered if isinstance(raw_last_delivered, datetime) else None
+        oldest_undelivered_changes = find_oldest_undelivered_changes_by_repo(
+            undelivered_sources_by_repo,
+            undelivered_removals_by_repo,
+            last_delivered_at=last_delivered_at,
+            manifest_path=manifest_path,
+        )
+    else:
+        oldest_undelivered_changes = {}
 
     report = build_report(
         repos=repos,
