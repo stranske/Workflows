@@ -19,7 +19,7 @@ LEGACY_STRIP_TESTS = (
     "stripGeneratedBlocks removes nested, repeated and unterminated generated blocks",
     "stripGeneratedBlocks matches the outer end marker of same-marker nesting",
 )
-INDEXOF_PARENT = "deaf705e:.github/scripts/agents_pr_meta_update_body.js"
+INDEXOF_PARENT = "92c4795f:.github/scripts/agents_pr_meta_update_body.js"
 
 REQUIRED_MARKERS = (
     "auto-status-summary",
