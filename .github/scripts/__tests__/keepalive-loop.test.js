@@ -792,6 +792,32 @@ test('deterministic gate failure unchecks only its acceptance criterion', () => 
   assert.match(rendered, /- \[x\] `ruff check .`/);
 });
 
+test('fenced comment does not end the acceptance section', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] `make lint` passes',
+    '```bash',
+    '# setup comment',
+    'make lint',
+    '```',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'make lint' },
+      { criterion: 1, command: 'make test' },
+    ],
+    results: [
+      { criterion: 0, command: 'make lint', exit_code: 0 },
+      { criterion: 1, command: 'make test', exit_code: 1 },
+    ],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[x\] `make lint`/);
+  assert.match(rendered, /- \[ \] `make test`/);
+  assert.match(rendered, /Criterion 2: FAIL/);
+});
+
 // The consumer copy of keepalive_loop.js is byte-identical (exact template sync) and resolves
 // scripts/runner_lib/acceptance_gate.py beside itself; consumers receive that script from the
 // root (no template copy since cohesion C1), so these gate-execution cases run on the source.
