@@ -3696,6 +3696,33 @@ def test_uncovered_state_normalizes_naive_and_offset_timestamps() -> None:
     assert "config/model_registry.json" in str(pending["reason"])
     assert "2026-12-21T11:40:00Z" in str(pending["reason"])
 
+    # build_report + apply_uncovered_clock must also normalize naive and non-UTC `now`
+    # values so uncovered_since comparisons never raise TypeError and saved first-seen
+    # timestamps are serialized in true UTC rather than stamping a local offset with Z.
+    offset_now = datetime(2026, 12, 21, 6, 0, 0, tzinfo=offset_minus_6)
+    for test_now in (naive_now, offset_now):
+        report = check_consumer_sync_drift.build_report(
+            repos=["owner/repo"],
+            drift={"owner/repo: config/model_registry.json"},
+            missing=set(),
+            errors=set(),
+            obsolete=set(),
+            open_sync_prs=[],
+            current_plan_id=_PLAN,
+            deliveries=[{"plan_id": _OLD_PLAN, "created_at": "2026-12-10T00:00:00Z"}],
+            now=test_now,
+            oldest_undelivered_change_at=change_minus_6,
+            oldest_undelivered_change_file="config/model_registry.json",
+        )
+        state = report["sync_remediation"]["repo_states"]["owner/repo"]
+        assert report["status"] == "draining"
+        assert state["state"] == "pending_delivery"
+        assert state["blocking"] is False
+        assert state["uncovered_since"] == "2026-12-21T11:40:00Z"
+        assert report["sync_remediation"]["uncovered_first_seen"] == {
+            "owner/repo": "2026-12-21T12:00:00Z"
+        }
+
 
 def test_main_skips_git_source_lookup_when_deliveries_unreadable_or_plan_delivered(
     tmp_path: Path, monkeypatch

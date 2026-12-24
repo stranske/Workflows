@@ -674,7 +674,7 @@ def build_remediation_states(
     If an oldest undelivered source change is provided (globally or per repo), the
     lease is measured from that change rather than from the last delivery.
     """
-    current_time = now or datetime.now(UTC)
+    current_time = _normalize_utc(now) if now is not None else datetime.now(UTC)
     anchor = delivery_anchor(deliveries, current_plan_id)
     candidate_repos = candidate_repos or set()
     gaps_by_repo: dict[str, list[str]] = {repo: [] for repo in repos}
@@ -791,19 +791,20 @@ def apply_uncovered_clock(
     for longer than the lease is blocking whatever the delivery history says.
     ``previous`` None means no saved clock: every uncovered repo starts now.
     """
+    now_utc = _normalize_utc(now)
     previous = previous or {}
     first_seen: dict[str, str] = {}
     for repo, item in states.items():
         if item.get("state") not in UNCOVERED_STATES:
             continue
-        seen = parse_github_timestamp(previous.get(repo)) or now
-        if seen > now:
-            seen = now
+        seen = parse_github_timestamp(previous.get(repo)) or now_utc
+        if seen > now_utc:
+            seen = now_utc
         anchor = parse_github_timestamp(item.get("uncovered_since"))
         since = min(seen, anchor) if anchor is not None else seen
         first_seen[repo] = seen.strftime("%Y-%m-%dT%H:%M:%SZ")
         item["uncovered_since"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
-        if now - since > SYNC_COVERAGE_MAX_AGE and item.get("blocking") is not True:
+        if now_utc - since > SYNC_COVERAGE_MAX_AGE and item.get("blocking") is not True:
             item["blocking"] = True
             item["reason"] = (
                 f"{item.get('reason', '')}; uncovered since {item['uncovered_since']}, "
