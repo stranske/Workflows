@@ -262,17 +262,45 @@ def test_validator_checks_each_owning_path(tmp_path: Path) -> None:
     ]
 
 
-def test_mutating_contract_owning_path_triggers_violation() -> None:
-    original = CONTRACT.read_text(encoding="utf-8")
-    mutated = original.replace(
-        "`scripts/sync_manifest_compiler.py`",
-        "`scripts/does_not_exist_sync_manifest_compiler.py`",
-        1,
+@pytest.mark.parametrize(
+    ("command", "owning_file", "diagnostic"),
+    [
+        ("", "`README.md`", "missing command or run"),
+        (
+            "`check`",
+            "`scripts/does_not_exist_sync_manifest_compiler.py`",
+            "owning file does not exist: 'scripts/does_not_exist_sync_manifest_compiler.py'",
+        ),
+    ],
+    ids=["missing-command", "missing-owning-file"],
+)
+def test_named_contract_check_rejects_invalid_last_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, owning_file: str, diagnostic: str
+) -> None:
+    contract = tmp_path / CONTRACT.name
+    monkeypatch.setitem(globals(), "CONTRACT", contract)
+    document = (
+        "## Core functions\n\n"
+        "| Function | User | Observable result | Command or run | Owning files |\n"
+        "| --- | --- | --- | --- | --- |\n"
     )
-    assert mutated != original
-    rows = parse_contract_rows(mutated)
-    violations = find_contract_violations(rows, repo_root=ROOT)
-    assert any("scripts/does_not_exist_sync_manifest_compiler.py" in msg for msg in violations)
+    document += "".join(
+        f"| Function {index} | Maintainer | Report | `check` | `README.md` |\n"
+        for index in range(1, 11)
+    )
+    contract.write_text(
+        document + f"| Last function | Maintainer | Report | {command} | {owning_file} |\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AssertionError, match=re.escape(diagnostic)):
+        test_contract_rows_name_existing_files()
+
+    contract.write_text(
+        document + "| Last function | Maintainer | Report | `check` | `README.md` |\n",
+        encoding="utf-8",
+    )
+    test_contract_rows_name_existing_files()
 
 
 def test_validator_rejects_repo_root_and_duplicate_functions() -> None:
