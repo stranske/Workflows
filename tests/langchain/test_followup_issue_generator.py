@@ -2084,6 +2084,13 @@ def test_json_and_markdown_helpers_preserve_machine_and_human_output() -> None:
 
 
 def test_code_fences_do_not_change_sections_or_json() -> None:
+    """Regression for #6041: fenced examples must not alter section or JSON parsing.
+
+    Covers (1) a ``## Summary`` heading inside a Tasks fence must not end the Tasks
+    section, (2) a fenced checkbox under Acceptance Criteria must not become a
+    criterion, and (3) ``_extract_json`` must decode JSON whose string values contain
+    literal fence markers.
+    """
     body = """## Tasks
 ```markdown
 ## Summary
