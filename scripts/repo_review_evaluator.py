@@ -3225,12 +3225,9 @@ def build_approved_issue_queue(
                     }
                 )
                 continue
-            candidate_pri = candidate_priority(candidate)
-            item_priority = (
-                candidate_pri
-                if PRIORITY_ORDER[candidate_pri] < PRIORITY_ORDER[priority]
-                else priority
-            )
+            item_priority = candidate_priority(candidate)
+            if not isinstance(converged, dict):
+                item_priority = min(item_priority, priority, key=PRIORITY_ORDER.__getitem__)
             issues.append(
                 {
                     "repo": state["repo"],

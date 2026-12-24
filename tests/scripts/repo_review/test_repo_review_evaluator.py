@@ -1387,9 +1387,13 @@ def test_priority_tiering_respects_explicit_naming_and_opt_in(tmp_path: Path) ->
         },
     }
     queue_named = evaluator.build_approved_issue_queue([state], feedback_named, "2026-05-01")
-    named_titles = {item["title"] for item in queue_named["issues"]}
-    assert "Add high-priority release gate" in named_titles
-    assert "Audit duplicate-dedup pattern across modules" not in named_titles
+    assert [
+        (item["title"], item["priority"], item["labels"]) for item in queue_named["issues"]
+    ] == [
+        ("Add high-priority release gate", "high", ["repo-review-approved", "priority:high"]),
+        ("Add normal-priority smoke gate", "normal", ["repo-review-approved", "priority:normal"]),
+        ("Add low-priority cleanup gate", "low", ["repo-review-approved", "priority:low"]),
+    ]
 
     # (b) auto_approve_high opts the repo into unattended high-stakes approval:
     #     all four candidates (incl. high + meta) materialize.
