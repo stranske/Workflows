@@ -4362,6 +4362,16 @@ def main() -> None:
         write_repo_artifacts(output_dir, state, max_drafts=args.max_drafts_per_repo)
     write_packet(output_dir, states, generated_on, preflight_result)
     approved_queue = write_approved_issue_queue(output_dir, states, feedback_config, generated_on)
+    try:
+        from scripts.repo_review_publication.improvements_catalog import (
+            write_improvements_catalog,
+        )
+    except ModuleNotFoundError:  # pragma: no cover - direct script execution
+        from repo_review_publication.improvements_catalog import (  # type: ignore[no-redef]
+            write_improvements_catalog,
+        )
+
+    improvements = write_improvements_catalog(output_dir, states, generated_on)
 
     print(
         json.dumps(
@@ -4396,6 +4406,7 @@ def main() -> None:
                     if state["status"] == "active" and state["review_execution"]["gap_count"] > 0
                 ),
                 "approved_issue_count": len(approved_queue["issues"]),
+                "extend_improvement_count": len(improvements.get("entries", [])),
                 "deeper_review_count": len(approved_queue["deeper_review"]),
                 "gitnexus_preflight_warning_count": len(preflight_result.get("warnings", [])),
                 "gitnexus_refreshed_count": len(preflight_result.get("refreshed", [])),

@@ -132,3 +132,44 @@ def test_extend_dropped_when_counterpart_rejects_gap() -> None:
         round1_index=round1_index,
     )
     assert resolutions[key].status == "converged-drop"
+
+
+def test_write_improvements_catalog_one_page(tmp_path: Path) -> None:
+    from scripts.repo_review_publication.improvements_catalog import (
+        MAX_SUMMARY_WORDS,
+        build_improvements_catalog,
+        write_improvements_catalog,
+        word_count,
+    )
+    from scripts.repo_review_publication.approval_ledger import finding_id
+
+    repo = "stranske/Counter_Risk"
+    candidate = _extend_round1_candidate()
+    state = {
+        "repo": repo,
+        "round2_converged": {
+            "synthesized_at": "2026-12-24T00:00:00Z",
+            "converged_candidates": [candidate],
+        },
+    }
+    generated_on = "2026-12-24"
+    catalog = write_improvements_catalog(tmp_path, [state], generated_on)
+
+    assert len(catalog["entries"]) == 1
+    entry = catalog["entries"][0]
+    assert entry["repo"] == repo
+    assert entry["id"] == finding_id(repo, str(candidate["title"]))
+    assert entry["expires_after"] == "2027-01-24"
+    assert word_count(entry["summary"]) <= MAX_SUMMARY_WORDS
+
+    json_path = tmp_path / "improvements.json"
+    md_path = tmp_path / "improvements.md"
+    assert json_path.is_file()
+    assert md_path.is_file()
+    md_text = md_path.read_text(encoding="utf-8")
+    assert entry["expires_after"] in md_text
+    assert entry["id"] in md_text
+    assert "# Monthly capability proposals" in md_text
+
+    empty = build_improvements_catalog([{"repo": repo, "round2_converged": {}}], generated_on)
+    assert empty["entries"] == []
