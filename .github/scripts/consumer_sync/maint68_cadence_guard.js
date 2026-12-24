@@ -176,6 +176,7 @@ async function hasOpenCampaignForSource({ withRetry, expectedCanaries = [], sour
     for (const pr of prs) {
       if (
         pr.state !== 'open'
+        || pr.draft === true
         || pr.head?.ref !== 'sync/workflows-candidate'
         || pr.head?.repo?.full_name !== repository
         || pr.base?.repo?.full_name !== repository

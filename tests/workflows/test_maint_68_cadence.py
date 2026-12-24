@@ -289,6 +289,7 @@ def test_new_source_canary_waits_without_reason() -> None:
     refresh_step = next(step for step in prepare["steps"] if step.get("id") == "refresh")
     assert "steps.cadence.outputs.allowed != 'false'" in refresh_step["if"]
     assert "needs.prepare.outputs.cadence_allowed != 'false'" in doc["jobs"]["sync"]["if"]
+    assert "needs.prepare.outputs.cadence_allowed != 'false'" in doc["jobs"]["resolve-alert"]["if"]
 
     new_sha = "2f87464b" + "0" * 32
     new_plan = "sha256:" + "9" * 64
@@ -313,6 +314,51 @@ def test_new_source_canary_waits_without_reason() -> None:
     assert wait_tue["outputs"]["next_scheduled_run"] == "2026-12-24T05:00:00Z"
     assert any("Thursday 2026-12-24 05:00 UTC" in line for line in wait_tue["notices"])
     assert any("urgent_reason" in line for line in wait_tue["notices"])
+    assert any("Thursday 2026-12-24 05:00 UTC" in summary for summary in wait_tue["summaries"])
+
+    # Draft or untrusted candidate PRs carrying the same source commit must not bypass cadence.
+    untrusted_pr = {
+        **_candidate_pr(
+            "stranske/Travel-Plan-Permission",
+            102,
+            source_commit=new_sha,
+            plan_id=new_plan,
+        ),
+        "user": {"login": "external-contributor"},
+    }
+    draft_pr = {
+        **_candidate_pr(
+            "stranske/Portable-Alpha-Extension-Model",
+            103,
+            source_commit=new_sha,
+            plan_id=new_plan,
+        ),
+        "draft": True,
+    }
+    wait_untrusted_and_draft = _run_cadence_step(
+        env_overrides={
+            "EVENT_NAME": "workflow_dispatch",
+            "REQUESTED_PHASE": "canary",
+            "DRY_RUN": "false",
+            "NO_IMPACT_PREVIEW": "false",
+            "NATIVE_SCOPE_RUN_ID": "",
+            "URGENT_REASON": "",
+            "EXPECTED_PLAN_ID": "",
+            "REFRESH_KEY": "",
+            "SOURCE_COMMIT": new_sha,
+            "PLAN_ID": new_plan,
+        },
+        now_iso="2026-12-24T05:00:00Z",
+        open_prs_by_repo={
+            "stranske/Travel-Plan-Permission": [untrusted_pr],
+            "stranske/Portable-Alpha-Extension-Model": [draft_pr],
+        },
+    )
+    assert wait_untrusted_and_draft["outputs"]["allowed"] == "false"
+    assert wait_untrusted_and_draft["outputs"]["next_scheduled_run"] == "2026-12-28T05:00:00Z"
+    assert any(
+        "Monday 2026-12-28 05:00 UTC" in line for line in wait_untrusted_and_draft["notices"]
+    )
 
     # Friday morning with whitespace-only reason and only an older open PR -> waits for Monday 05:00 UTC.
     older_pr = _candidate_pr(
@@ -452,3 +498,33 @@ def test_open_campaign_actions_do_not_need_a_reason() -> None:
     assert repair["outputs"]["allowed"] == "true"
     assert repair["outputs"]["reason"] == "open-campaign-pr"
     assert any(call["repo"] == "stranske/trip-planner" for call in repair["listCalls"])
+
+    # 7. Open candidate PR matching source_commit alone (e.g. scoped repair) or plan_id alone
+    #    (frozen-plan replay) also runs without requiring urgent_reason.
+    same_source_pr = _candidate_pr(
+        "stranske/Portable-Alpha-Extension-Model",
+        89,
+        source_commit=source_sha,
+        plan_id="sha256:" + "c" * 64,
+    )
+    by_source = _run_cadence_step(
+        env_overrides=base_env,
+        now_iso="2026-12-22T16:52:00Z",
+        open_prs_by_repo={"stranske/Portable-Alpha-Extension-Model": [same_source_pr]},
+    )
+    assert by_source["outputs"]["allowed"] == "true"
+    assert by_source["outputs"]["reason"] == "open-campaign-pr"
+
+    same_plan_pr = _candidate_pr(
+        "stranske/Travel-Plan-Permission",
+        90,
+        source_commit="e" * 40,
+        plan_id=plan_id,
+    )
+    by_plan = _run_cadence_step(
+        env_overrides=base_env,
+        now_iso="2026-12-22T16:52:00Z",
+        open_prs_by_repo={"stranske/Travel-Plan-Permission": [same_plan_pr]},
+    )
+    assert by_plan["outputs"]["allowed"] == "true"
+    assert by_plan["outputs"]["reason"] == "open-campaign-pr"
