@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -848,6 +849,77 @@ def delivery_anchor(
     }
 
 
+def find_oldest_undelivered_source_change(
+    compiled: CompiledManifest | object,
+) -> tuple[datetime | None, str | None]:
+    """Find the oldest commit that modified a synced file.
+
+    Returns (oldest_commit_time, oldest_commit_file) for the oldest commit among
+    all synced files in the manifest. This represents when the first undelivered
+    change was made, allowing the lease to be measured from the source change
+    rather than from the last delivery.
+
+    Accepts either a CompiledManifest or a test mock with section() method.
+    """
+    # Get all entries from the manifest
+    if hasattr(compiled, "all_entries"):
+        entries = compiled.all_entries()
+    else:
+        # For test mocks that don't have all_entries, compute from sections
+        sections = getattr(compiled, "_sections", {})
+        if sections:
+            entries = [
+                entry for section in COPY_SYNCED_SECTIONS for entry in sections.get(section, ())
+            ]
+        else:
+            # Fallback: try to get from section() method
+            entries_list = []
+            for section in COPY_SYNCED_SECTIONS:
+                if hasattr(compiled, "section"):
+                    entries_list.extend(compiled.section(section))
+            entries = entries_list
+
+    oldest_time: datetime | None = None
+    oldest_file: str | None = None
+
+    for entry in entries:
+        source_path = Path(entry.resolved_source)
+        if not source_path.exists():
+            continue
+
+        # For directories, check all files within
+        if entry.is_directory or source_path.is_dir():
+            files_to_check = list(source_path.rglob("*"))
+        else:
+            files_to_check = [source_path]
+
+        for file_path in files_to_check:
+            if not file_path.is_file():
+                continue
+
+            try:
+                result = subprocess.check_output(
+                    ["git", "log", "-1", "--format=%ai", "--", str(file_path)],
+                    cwd=".",
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+                commit_time_str = result.strip()
+                if commit_time_str:
+                    # Parse ISO 8601 format: "2026-12-23 18:08:00 -0600"
+                    commit_time = datetime.strptime(
+                        commit_time_str, "%Y-%m-%d %H:%M:%S %z"
+                    ).replace(tzinfo=UTC)
+                    if oldest_time is None or commit_time < oldest_time:
+                        oldest_time = commit_time
+                        oldest_file = str(file_path)
+            except (subprocess.CalledProcessError, ValueError):
+                # File not tracked by git or error parsing
+                continue
+
+    return oldest_time, oldest_file
+
+
 def uncovered_state(anchor: dict[str, object], now: datetime) -> dict[str, object]:
     """Classify drift that no open current-plan sync PR covers.
 
@@ -876,23 +948,25 @@ def uncovered_state(anchor: dict[str, object], now: datetime) -> dict[str, objec
     last = anchor.get("last_delivered_at")
     oldest_undelivered_change_at = anchor.get("oldest_undelivered_change_at")
     oldest_undelivered_change_file = anchor.get("oldest_undelivered_change_file")
-    
+
     # If we have info about the oldest undelivered source change, use it to determine state
-    if isinstance(oldest_undelivered_change_at, datetime):
-        if now - oldest_undelivered_change_at <= SYNC_COVERAGE_MAX_AGE:
-            # Change is within the lease: pending delivery (not blocking)
-            file_info = f" ({oldest_undelivered_change_file})" if oldest_undelivered_change_file else ""
-            return {
-                "state": "pending_delivery",
-                "blocking": False,
-                "uncovered_since": oldest_undelivered_change_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "reason": (
-                    f"source change{file_info} at {oldest_undelivered_change_at.strftime('%Y-%m-%dT%H:%M:%SZ')}; "
-                    "the next Maint 68 run will deliver it"
-                ),
-            }
-        # Change is older than the lease: will be tracked as untracked_drift below
-    
+    if (
+        isinstance(oldest_undelivered_change_at, datetime)
+        and now - oldest_undelivered_change_at <= SYNC_COVERAGE_MAX_AGE
+    ):
+        # Change is within the lease: pending delivery (not blocking)
+        file_info = f" ({oldest_undelivered_change_file})" if oldest_undelivered_change_file else ""
+        return {
+            "state": "pending_delivery",
+            "blocking": False,
+            "uncovered_since": oldest_undelivered_change_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "reason": (
+                f"source change{file_info} at {oldest_undelivered_change_at.strftime('%Y-%m-%dT%H:%M:%SZ')}; "
+                "the next Maint 68 run will deliver it"
+            ),
+        }
+    # Change is older than the lease: will be tracked as untracked_drift below
+
     if isinstance(first, datetime):
         return {
             "state": "untracked_drift",
@@ -1610,6 +1684,11 @@ def main() -> int:
             if repo not in skip_repos and removal.target in remote_tree:
                 obsolete.add(f"{repo}: {removal.target}")
 
+    # Find the oldest undelivered source change
+    oldest_undelivered_change_at, oldest_undelivered_change_file = (
+        find_oldest_undelivered_source_change(compiled)
+    )
+
     report = build_report(
         repos=repos,
         drift=drift,
@@ -1625,6 +1704,8 @@ def main() -> int:
         candidate_repos=candidate_repos,
         deliveries=read_deliveries(getattr(args, "deliveries_json", "")),
         uncovered_first_seen=read_uncovered_clock(getattr(args, "uncovered_clock", "")),
+        oldest_undelivered_change_at=oldest_undelivered_change_at,
+        oldest_undelivered_change_file=oldest_undelivered_change_file,
     )
     if gate_entry is not None:
         gate_lines = gate_trigger_lines(repos, gate_entry, remote_trees, read_blob)
