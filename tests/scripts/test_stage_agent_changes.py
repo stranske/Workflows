@@ -184,6 +184,19 @@ def test_pytest_headings_are_not_conflict_markers(repo, name, content):
             ">>>>>>> incoming\n",
             2,
         ),
+        (
+            b"before\r\n"
+            b"<<<<<<< HEAD\r\n"
+            b"ours\r\n"
+            b"=======\r\n"
+            b"incoming\r\n"
+            b">>>>>>> incoming\r\n",
+            2,
+        ),
+        (
+            "line 1\nincoming\n>>>>>>> incoming",
+            3,
+        ),
     ],
     ids=[
         "full-block",
@@ -193,6 +206,8 @@ def test_pytest_headings_are_not_conflict_markers(repo, name, content):
         "bare-closing-marker",
         "pytest-heading-before-conflict-block",
         "cr-progress-line-before-conflict-block",
+        "crlf-full-block",
+        "eof-closing-marker-no-newline",
     ],
 )
 def test_real_conflict_block_is_refused(repo, content, expected_line):
@@ -248,6 +263,20 @@ def test_non_matching_marker_lengths_are_allowed(repo, marker_size, content):
     assert result.returncode == 0, result.stdout + result.stderr
     assert git(repo, "ls-files", "--unmerged", "-z") == b""
     assert git(repo, "show", ":source.py") == content.encode()
+
+
+@pytest.mark.parametrize("raw_size", ["0", "-5", "bogus"])
+def test_invalid_conflict_marker_size_falls_back_to_default(repo, raw_size):
+    write(repo, ".gitattributes", f"source.py conflict-marker-size={raw_size}\n")
+    make_conflicts(repo, ["source.py"])
+    write(repo, "source.py", "ok\n<<<<<<< HEAD\nours\n")
+    before = index_bytes(repo)
+    result = subprocess.run([sys.executable, str(HELPER)], cwd=repo, capture_output=True)
+    assert result.returncode != 0
+    assert b"Unresolved conflict markers" in result.stderr
+    assert b"line 2" in result.stderr
+    assert index_bytes(repo) == before
+    assert git(repo, "ls-files", "--unmerged", "-z")
 
 
 @pytest.mark.parametrize(
@@ -390,6 +419,7 @@ def test_diff3_base_marker_refuses_without_changing_index(repo):
     result = subprocess.run([sys.executable, str(HELPER)], cwd=repo, capture_output=True)
     assert result.returncode != 0
     assert b"Unresolved conflict markers" in result.stderr
+    assert b"line 2" in result.stderr
     assert index_bytes(repo) == before
 
 
