@@ -278,7 +278,6 @@ EXPECTED_NAMES = {
     "agents-autofix-loop.yml": "Agents 67 Autofix Loop",
     "agents-auto-label.yml": "Auto-Label Issues",
     "agents-bot-comment-handler.yml": "Agents Bot Comment Handler",
-    "agents-capability-check.yml": "Capability Check",
     "agents-dedup.yml": "Duplicate Detection",
     "agents-guard.yml": "Health 45 Agents Guard",
     "agents-guard-fork-status.yml": "Agents Guard Fork Status Publisher",
