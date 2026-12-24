@@ -128,6 +128,8 @@ def _scan_acceptance(markdown: str, item: re.Pattern[str]) -> tuple[list[Command
             original_command = candidate if pinned else None
             if pinned:
                 candidate = "python3 -m pytest" + candidate[pinned.end() :]
+            elif ".py::test_" in candidate and not COMMAND_PREFIX.match(candidate):
+                candidate = f'python3 -m pytest {candidate} -m "not slow" -q'
             if COMMAND_PREFIX.match(candidate):
                 command = Command(criterion, candidate, original_command)
                 if command not in commands:

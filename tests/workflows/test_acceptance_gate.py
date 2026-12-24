@@ -57,6 +57,20 @@ Unrelated `pytest ignored_paragraph.py`
     ]
 
 
+def test_extract_commands_pytest_node_id_in_named_test_line():
+    markdown = """
+## Acceptance Criteria
+- [ ] Named test: `tests/scripts/test_langsmith_fleet.py::test_unmatched_surface_is_not_reported_missing` supplies chat-api records.
+"""
+    assert extract_commands(markdown) == [
+        Command(
+            0,
+            "python3 -m pytest tests/scripts/test_langsmith_fleet.py::"
+            'test_unmatched_surface_is_not_reported_missing -m "not slow" -q',
+        ),
+    ]
+
+
 def test_ignore_fenced_markdown_examples_outside_acceptance():
     assert extract_commands("```md\n## Acceptance Criteria\n- [ ] `pytest fake.py`\n```") == []
 

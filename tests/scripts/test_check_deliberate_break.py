@@ -183,6 +183,24 @@ def test_issue_acceptance_wording_is_supported() -> None:
     assert spec.break_file == "scripts/check_deliberate_break.py"
 
 
+def test_langsmith_fleet_issue_acceptance_parses_pytest_node_id() -> None:
+    spec = parse_deliberate_break_spec(
+        "### Tasks\n"
+        "- [x] In `scripts/langsmith_fleet.py`, show a row as surface name mismatch.\n"
+        "### Acceptance Criteria\n"
+        "- [ ] Named test: `tests/scripts/test_langsmith_fleet.py::"
+        "test_unmatched_surface_is_not_reported_missing` supplies `chat-api` records.\n"
+        "- [ ] Deliberate break and revert — remove the mismatch state; "
+        "the named test fails; restore it and the test passes.\n"
+    )
+
+    assert spec is not None
+    assert spec.test_id == (
+        "tests/scripts/test_langsmith_fleet.py::test_unmatched_surface_is_not_reported_missing"
+    )
+    assert spec.break_file == "scripts/langsmith_fleet.py"
+
+
 def test_issue_acceptance_named_test_precedes_harness_description() -> None:
     spec = parse_deliberate_break_spec(
         "## Acceptance Criteria\n\n"
