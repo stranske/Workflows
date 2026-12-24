@@ -310,13 +310,14 @@ _KNOWN_TOP_LEVEL_DIRS = {
 def _has_matching_top_level_dir(first: str, repo_root: Path | None) -> bool:
     if first in _KNOWN_TOP_LEVEL_DIRS:
         return True
-    if repo_root is not None:
-        try:
-            return (repo_root / first).is_dir()
-        except OSError:
-            return False
+    if repo_root is None:
+        # Without a checkout there is no directory to match against. Falling
+        # back to the process working directory made citation results depend
+        # on where the caller happened to run (repo root in CI, a temp dir
+        # under pytest-xdist), so the same body could cite different paths.
+        return False
     try:
-        return Path(first).is_dir()
+        return (repo_root / first).is_dir()
     except OSError:
         return False
 

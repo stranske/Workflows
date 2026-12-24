@@ -1591,3 +1591,38 @@ def test_action_and_repository_names_are_not_cited_paths(
     assert "`src/missing_b.py`" in unquoted_names_report.as_markdown()
     assert "stranske/Workflows" not in unquoted_names_report.as_markdown()
     assert "peter-evans" not in unquoted_names_report.as_markdown()
+
+
+@pytest.mark.parametrize(
+    "validator_path",
+    [
+        Path(".github/scripts/issue_format.py"),
+        Path("templates/consumer-repo/.github/scripts/issue_format.py"),
+    ],
+)
+def test_cited_paths_without_repo_root_do_not_depend_on_working_directory(
+    validator_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No-repo-root citation checks must not consult the process CWD.
+
+    Regression cover for the Gate failure on PR #6120 (run 51619589156):
+    `_has_matching_top_level_dir` fell back to `Path(first).is_dir()` when
+    `repo_root` was None, so a two-segment token was cited whenever a
+    same-named directory happened to exist in the caller's working
+    directory (the repo root in CI, a temp checkout under pytest-xdist).
+    The same body therefore cited different paths in different runners.
+    """
+    validator = _validator(validator_path)
+    (tmp_path / "otherpkg").mkdir()
+    monkeypatch.chdir(tmp_path)
+    # `otherpkg/` exists in the CWD but is not a known top-level directory
+    # and no repo_root was given, so the token stays an owner/name pair.
+    assert validator._cited_paths("`otherpkg/module`") == []
+    # A matching directory only counts when it is in the given repo_root.
+    assert validator._cited_paths("`otherpkg/module`", repo_root=tmp_path) == [
+        "otherpkg/module"
+    ]
+    # Known top-level directories are cited with or without a repo_root.
+    assert validator._cited_paths("`src/app.py`") == ["src/app.py"]
