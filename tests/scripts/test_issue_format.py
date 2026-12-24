@@ -1553,3 +1553,27 @@ def test_action_and_repository_names_are_not_cited_paths(
     assert "`src/missing_b.py`" in mixed_report.as_markdown()
     assert "stranske/Workflows" not in mixed_report.as_markdown()
     assert "peter-evans" not in mixed_report.as_markdown()
+    # The same filtering holds on the unquoted task route: an elided action
+    # token, an owner/name@ref token and a plain owner/name token in prose
+    # tasks must not inflate the citation count, so the two absent src/
+    # files (plus the third absent path) are still the refused citations.
+    unquoted_names = (
+        VALID_CONTEXT
+        + "## Tasks\n"
+        + "- [ ] Update src/missing_a.py for stranske/Workflows@main\n"
+        + "- [ ] Update src/missing_b.py via peter-evans/...d627c0b8cf2d1\n"
+        + "- [ ] Update tests/missing_c.py\n\n"
+        + "## Acceptance Criteria\n- pytest tests/test_x.py passes\n"
+    )
+    assert validator._cited_paths(unquoted_names, repo_root=tmp_path) == [
+        "src/missing_a.py",
+        "src/missing_b.py",
+        "tests/missing_c.py",
+    ]
+    unquoted_names_report = validator.validate(unquoted_names, repo_root=tmp_path)
+    assert not unquoted_names_report.ok
+    assert "None of the 3 paths" in unquoted_names_report.as_markdown()
+    assert "`src/missing_a.py`" in unquoted_names_report.as_markdown()
+    assert "`src/missing_b.py`" in unquoted_names_report.as_markdown()
+    assert "stranske/Workflows" not in unquoted_names_report.as_markdown()
+    assert "peter-evans" not in unquoted_names_report.as_markdown()
