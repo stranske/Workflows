@@ -187,6 +187,27 @@ def test_contract_rows_name_existing_files() -> None:
     assert violations == [], "Product contract validation failed:\n- " + "\n- ".join(violations)
 
 
+_DELIBERATE_BREAK_PATH = "scripts/__product_contract_gate_deliberate_break__.py"
+
+
+def test_product_contract_deliberate_break_and_revert() -> None:
+    """Acceptance gate: break one owning path, named check fails, revert restores pass."""
+    original = CONTRACT.read_text(encoding="utf-8")
+    broken = original.replace(
+        "`scripts/sync_manifest_compiler.py`",
+        f"`{_DELIBERATE_BREAK_PATH}`",
+        1,
+    )
+    assert broken != original
+    try:
+        CONTRACT.write_text(broken, encoding="utf-8")
+        with pytest.raises(AssertionError, match=_DELIBERATE_BREAK_PATH):
+            test_contract_rows_name_existing_files()
+    finally:
+        CONTRACT.write_text(original, encoding="utf-8")
+    test_contract_rows_name_existing_files()
+
+
 @pytest.mark.parametrize("separator", ["", "| --- | --- | --- | --- |"])
 def test_parse_contract_rejects_missing_or_malformed_separator(separator: str) -> None:
     markdown = "\n".join(
