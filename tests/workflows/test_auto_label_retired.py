@@ -44,8 +44,11 @@ def _manifest_lines_outside_removals(manifest_text: str) -> list[tuple[int, str]
     return outside
 
 
-def _guard_lines_outside_legacy_allow_removed(guard_text: str) -> list[tuple[int, str]]:
-    """Return ``(line_number, text)`` pairs outside ``LEGACY_ALLOW_REMOVED_PATHS``."""
+def _split_guard_legacy_allow_removed(
+    guard_text: str,
+) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """Split ``agents-guard.js`` lines into inside and outside ``LEGACY_ALLOW_REMOVED_PATHS``."""
+    inside: list[tuple[int, str]] = []
     outside: list[tuple[int, str]] = []
     in_allowlist = False
     saw_open = False
@@ -59,21 +62,27 @@ def _guard_lines_outside_legacy_allow_removed(guard_text: str) -> list[tuple[int
             if line.strip() == "];":
                 in_allowlist = False
                 saw_close = True
+            else:
+                inside.append((line_no, line))
             continue
         outside.append((line_no, line))
     assert (
         saw_open and saw_close and not in_allowlist
     ), "Expected closed LEGACY_ALLOW_REMOVED_PATHS block in agents-guard.js"
-    return outside
+    return inside, outside
 
 
 def test_no_label_suggester_is_delivered() -> None:
     """Neither workflow nor label matcher files exist or are delivered; all are in removals."""
     for target in RETIRED_TARGETS:
-        assert not (REPO_ROOT / target).exists(), f"Retired root file still exists: {target}"
-        assert not (
-            REPO_ROOT / "templates" / "consumer-repo" / target
-        ).exists(), f"Retired consumer template file still exists: {target}"
+        root_path = REPO_ROOT / target
+        assert (
+            not root_path.exists() and not root_path.is_symlink()
+        ), f"Retired root file still exists: {target}"
+        template_path = REPO_ROOT / "templates" / "consumer-repo" / target
+        assert (
+            not template_path.exists() and not template_path.is_symlink()
+        ), f"Retired consumer template file still exists: {target}"
 
     assert (
         REPO_ROOT / "scripts" / "langchain" / "semantic_matcher.py"
@@ -149,24 +158,38 @@ def test_nothing_references_the_retired_files() -> None:
     ]
     assert non_removal_line_hits == []
 
+    removal_entries = [entry for entry in manifest.get("removals", []) if isinstance(entry, dict)]
     removal_targets = {
-        entry["target"]
-        for entry in manifest.get("removals", [])
-        if isinstance(entry, dict) and isinstance(entry.get("target"), str)
+        entry["target"] for entry in removal_entries if isinstance(entry.get("target"), str)
     }
     assert set(RETIRED_TARGETS) <= removal_targets
+
+    unexpected_removal_hits = [
+        entry.get("target")
+        for entry in removal_entries
+        if entry.get("target") not in RETIRED_TARGETS
+        and any(token in yaml.safe_dump(entry) for token in RETIRED_TOKENS)
+    ]
+    assert unexpected_removal_hits == []
 
     for guard_path in GUARD_ALLOWLIST_PATHS:
         guard_text = guard_path.read_text(encoding="utf-8")
         rel_guard = guard_path.relative_to(REPO_ROOT).as_posix()
         for token in ("label_matcher", "integration_layer"):
             assert token not in guard_text, f"Found retired token {token!r} in {rel_guard}"
+        inside_allowlist, outside_allowlist = _split_guard_legacy_allow_removed(guard_text)
         guard_outside_hits = [
             f"{rel_guard}:{line_no}: {line.strip()}"
-            for line_no, line in _guard_lines_outside_legacy_allow_removed(guard_text)
+            for line_no, line in outside_allowlist
             if any(token in line for token in RETIRED_TOKENS)
         ]
         assert guard_outside_hits == []
+        guard_inside_code_hits = [
+            line.strip()
+            for _, line in inside_allowlist
+            if not line.lstrip().startswith("//") and any(token in line for token in RETIRED_TOKENS)
+        ]
+        assert guard_inside_code_hits == ["'.github/workflows/agents-auto-label.yml',"]
 
     allowed_paths = {MANIFEST_PATH, *GUARD_ALLOWLIST_PATHS}
     stray_references: list[str] = []
