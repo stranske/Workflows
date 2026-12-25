@@ -196,12 +196,15 @@ def test_product_contract_deliberate_break_and_revert(
     monkeypatch.setitem(globals(), "CONTRACT", contract_copy)
 
     missing_file = "scripts/__product_contract_gate_deliberate_break__.py"
-    broken = original.replace(
-        "`scripts/sync_manifest_compiler.py`",
-        f"`{missing_file}`",
-        1,
+    owning_files = parse_contract_rows(original)[0].owning_files_raw
+    broken, replacements = re.subn(
+        rf"(\|[ \t]*){re.escape(owning_files)}([ \t]*\|?[ \t]*)$",
+        rf"\g<1>`{missing_file}`\g<2>",
+        original,
+        count=1,
+        flags=re.MULTILINE,
     )
-    assert broken != original
+    assert replacements == 1, "Could not replace the contract row's owning-files cell"
     contract_copy.write_text(broken, encoding="utf-8")
     diagnostic = f"owning file does not exist: {missing_file!r}"
     with pytest.raises(AssertionError, match=re.escape(diagnostic)):
