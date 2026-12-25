@@ -657,6 +657,7 @@ def write_desktop_reminder(
     held_count = queue_summary.get("held_count", 0)
     conflict_count = queue_summary.get("scope_conflict_count", 0)
     candidate_label = f"{undecided_count} agreed candidate{'s' if undecided_count != 1 else ''}"
+    waiting_suffix = f" · {candidate_label} awaiting decision" if undecided_count else ""
     repo_count = len(undecided_by_repo)
     repository_label = f"{repo_count} repositor{'ies' if repo_count != 1 else 'y'}"
     undecided_repo_lines = "\n".join(
@@ -665,13 +666,16 @@ def write_desktop_reminder(
     if held_count or conflict_count:
         headline = (
             f"## Review approvals remain held: {held_count} approval(s), "
-            f"{conflict_count} unresolved scope conflict(s)\n\n"
+            f"{conflict_count} unresolved scope conflict(s){waiting_suffix}\n\n"
             "Review the packet and reconcile scope conflicts before releasing intake. "
             "Preserve original approvals; do not upload while the queue is held.\n"
         )
     elif total > 0:
         repo_lines = "\n".join(f"- **{r}**: {n}" for r, n in sorted(by_repo.items()))
-        headline = f"## {total} issue{'s' if total != 1 else ''} ready to upload\n\n{repo_lines}\n"
+        headline = (
+            f"## {total} issue{'s' if total != 1 else ''} ready to upload{waiting_suffix}\n\n"
+            f"{repo_lines}\n"
+        )
     elif undecided_count > 0:
         headline = (
             f"## {candidate_label} waiting for your decision across {repository_label}\n\n"
@@ -795,7 +799,7 @@ def write_desktop_reminder(
     if held_count or conflict_count or total > 0:
         if undecided_count > 0:
             headline += (
-                f"\n### {candidate_label} still awaiting decision across {repository_label}\n\n"
+                "\n### Agreed candidates awaiting decision by repository\n\n"
                 f"{undecided_repo_lines}\n"
             )
         if not undecided_readable:
@@ -1001,7 +1005,7 @@ def main() -> int:
         if held_count or conflict_count:
             subtitle = f"{held_count} held approval(s), {conflict_count} scope conflict(s)"
             if undecided_count:
-                subtitle += f" · {waiting_text}"
+                subtitle += f" · {waiting_text} · {undecided_by_repo_str}"
             if not undecided_readable:
                 subtitle += f" · {len(undecided_unreadable)} unreadable"
             display_notification(

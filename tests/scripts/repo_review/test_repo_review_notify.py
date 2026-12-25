@@ -241,13 +241,14 @@ def test_held_approval_state_requires_review_on_both_surfaces(
     )
     assert notify.main() == 0
     assert notifications[0]["title"] == "Repo-review: approvals remain held"
-    assert "1 agreed candidate awaiting decision" in notifications[0]["subtitle"]
+    assert "1 agreed candidate awaiting decision · Workflows (1)" in notifications[0]["subtitle"]
     assert str(packet_path.resolve()) in notifications[0]["message"]
     assert "do not upload" in notifications[0]["message"].lower()
     desktop = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text()
-    assert "Review approvals remain held" in desktop
-    assert f"{held} approval(s), {conflicts} unresolved scope conflict(s)" in desktop
-    assert "1 agreed candidate still awaiting decision" in desktop
+    assert (
+        f"## Review approvals remain held: {held} approval(s), "
+        f"{conflicts} unresolved scope conflict(s) · 1 agreed candidate awaiting decision\n"
+    ) in desktop
     assert "**stranske/Workflows**: 1" in desktop
     assert str(packet_path.resolve()) in desktop.split("## When you're done", 1)[0]
     assert "Clean week" not in desktop
@@ -455,9 +456,9 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
 
     note = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text(encoding="utf-8")
     headline, upload_titles = note.split("### Titles", 1)
-    assert "## 1 issue ready to upload" in headline
+    assert "## 1 issue ready to upload · 2 agreed candidates awaiting decision\n" in headline
     assert f"- Decision packet: `{packet_path.resolve()}`" in note.splitlines()[:5]
-    assert "### 2 agreed candidates still awaiting decision" in headline
+    assert "### Agreed candidates awaiting decision by repository" in headline
     assert "**stranske/Alpha**: 2" in headline
     assert approved_title in upload_titles
     assert "1 issue to upload" in notifications[0]["title"]
