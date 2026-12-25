@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -246,6 +247,33 @@ EXPECTED_RESERVATION_WORKFLOW_PATHS = (
     TEMPLATE / ".github/workflows/autofix.yml",
     TEMPLATE / ".github/workflows/agents-81-gate-followups.yml",
 )
+RESERVATION_COMMAND = re.compile(
+    r"(?<!\S)-m[ \t]+(?P<module_quote>['\"]?)scripts\.runner_lib(?P=module_quote)"
+    r"[ \t]+(?P<command_quote>['\"]?)should-dispatch(?P=command_quote)(?=[ \t\r\n;&|()<>]|$)"
+)
+
+
+def _runs_reservation_command(script: str) -> bool:
+    return any(
+        RESERVATION_COMMAND.search(line)
+        for line in script.replace("\\\n", "").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("python -m scripts.runner_lib should-dispatch --storage auto", True),
+        ("python -m 'scripts.runner_lib' \\\n  \"should-dispatch\" --storage auto", True),
+        ("python -m scripts.runner_lib should-\\\ndispatch", True),
+        ("python -m scripts.runner_lib\nshould-dispatch", False),
+        ("python -m scripts.runner_lib should-dispatch-other", False),
+        ("# python -m scripts.runner_lib should-dispatch", False),
+    ],
+)
+def test_reservation_command_discovery(script: str, expected: bool) -> None:
+    assert _runs_reservation_command(script) is expected
 
 
 def _workflow_files_in_scope() -> list[Path]:
@@ -257,7 +285,7 @@ def _workflow_files_in_scope() -> list[Path]:
 
 def _reservation_steps(path: Path) -> list[dict[str, object]]:
     text = path.read_text()
-    if "should-dispatch" not in text:
+    if "scripts.runner_lib" not in text:
         return []
     workflow = yaml.safe_load(text)
     if not isinstance(workflow, dict):
@@ -270,10 +298,7 @@ def _reservation_steps(path: Path) -> list[dict[str, object]]:
             if not isinstance(step, dict):
                 continue
             run = step.get("run")
-            if not isinstance(run, str):
-                continue
-            normalized_run = " ".join(run.replace("\\\n", " ").split())
-            if "scripts.runner_lib should-dispatch" in normalized_run:
+            if isinstance(run, str) and _runs_reservation_command(run):
                 steps.append(step)
     return steps
 
@@ -301,9 +326,11 @@ def test_every_reservation_caller_uses_the_service_bot_token(path: Path) -> None
         assert isinstance(env, dict), f"{path}: step {step.get('name')!r} has non-mapping env"
         for alias in ("GH_TOKEN", "GITHUB_TOKEN"):
             actual = " ".join(str(env.get(alias, "")).split())
-            assert (
-                actual == expected
-            ), f"{path}: step {step.get('name')!r} {alias}={actual!r} != {expected!r}"
+            if actual != expected:
+                pytest.fail(
+                    f"{path}: step {step.get('name')!r} uses an unexpected expression for {alias}",
+                    pytrace=False,
+                )
 
 
 def test_runner_reservation_uses_service_bot_token_without_weakening_storage(
