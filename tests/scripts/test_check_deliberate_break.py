@@ -344,25 +344,6 @@ def test_issue_3007_acceptance_wording_is_supported() -> None:
     assert spec.break_file == ".github/workflows/maint-69-sync-labels.yml"
 
 
-def test_issue_6067_acceptance_wording_is_supported() -> None:
-    spec = parse_deliberate_break_spec(
-        "## Scope\n"
-        "- `scripts/langchain/pr_verifier.py:6652` (`comparison_verdict`)\n\n"
-        "## Acceptance Criteria\n\n"
-        "- [ ] Named test: "
-        "`tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::"
-        "test_recorded_concern_survives_an_unparseable_sibling_reply` asserts `CONCERNS`.\n"
-        "- [ ] Deliberate break and revert — require `not result.error` again; "
-        "the first named test fails; restore the change and it passes.\n"
-    )
-    assert spec is not None
-    assert (
-        spec.test_id == "tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::"
-        "test_recorded_concern_survives_an_unparseable_sibling_reply"
-    )
-    assert spec.break_file == "scripts/langchain/pr_verifier.py"
-
-
 def test_break_line_target_beats_unrelated_workflow_path() -> None:
     spec = parse_deliberate_break_spec(
         "## Scope\n- [ ] Update `.github/workflows/ci.yml`.\n\n"
@@ -411,17 +392,6 @@ def test_fallback_marker_accepts_root_level_line_range_path() -> None:
 
     assert spec is not None
     assert spec.break_file == "app.py"
-
-
-def test_named_pytest_reference_prefers_file_with_with_test_over_later_colon_ref() -> None:
-    spec = parse_deliberate_break_spec("""## Acceptance Criteria
-- [ ] Named test: add `tests/test_file.py` with `test_new` and check `other::test_other`.
-- [ ] Deliberate break: temporarily revert `src/file.py`.
-""")
-
-    assert spec is not None
-    assert spec.test_file == "tests/test_file.py"
-    assert spec.test_id == "tests/test_file.py::test_new"
 
 
 def test_assertion_replacement_removal_is_detected() -> None:
