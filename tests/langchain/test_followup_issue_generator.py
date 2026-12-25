@@ -2920,6 +2920,7 @@ def test_select_followup_acceptance_criteria_falls_back_when_mixed_filter_emptie
     ]
 
 
+@pytest.mark.xdist_group("followup-issue-generator-module-file")
 def test_module_main_entrypoint_invokes_main(
     tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

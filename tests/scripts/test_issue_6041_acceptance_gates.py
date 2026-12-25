@@ -10,6 +10,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +53,7 @@ def test_issue_6041_legacy_acceptance_yields_no_deterministic_gates() -> None:
     assert extract_commands(ISSUE_6041_LEGACY_ACCEPTANCE_CRITERIA) == []
 
 
+@pytest.mark.xdist_group("followup-issue-generator-module-file")
 def test_issue_6041_documented_gate_commands_pass() -> None:
     """Keepalive runs the same pytest commands named in ISSUE_6041_ACCEPTANCE_CRITERIA."""
     for gate in (REGRESSION_GATE, DELIBERATE_BREAK_GATE):
