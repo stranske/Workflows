@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -57,17 +58,16 @@ def test_f3_names_the_refresh_workflow() -> None:
         )
 
 
-def test_deliberate_break_f3_without_workflow_name_fails_named_test() -> None:
+def test_deliberate_break_f3_without_workflow_name_fails_named_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Deliberate-break: removing the Maint 94 workflow name from F3 fails the primary gate."""
-    original = STANDARDS.read_text(encoding="utf-8")
-    broken = original.replace(WORKFLOW, "missing-maint-94-workflow.yml", 1)
-    STANDARDS.write_text(broken, encoding="utf-8")
-    try:
-        with pytest.raises(AssertionError):
-            test_f3_names_the_refresh_workflow()
-    finally:
-        STANDARDS.write_text(original, encoding="utf-8")
+    broken_f3 = _f3_body().replace(WORKFLOW, "missing-maint-94-workflow.yml", 1)
+    monkeypatch.setattr(sys.modules[__name__], "_f3_body", lambda: broken_f3)
+    with pytest.raises(AssertionError):
+        test_f3_names_the_refresh_workflow()
 
+    monkeypatch.undo()
     test_f3_names_the_refresh_workflow()
 
 
