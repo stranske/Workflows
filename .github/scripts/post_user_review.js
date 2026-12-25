@@ -1,5 +1,7 @@
 'use strict';
 
+const { ensureRateLimitWrapped } = require('./github-rate-limited-wrapper.js');
+
 const USER_REVIEW_MARKER = '<!-- user-review:v1 -->';
 const MAX_POINTS = 5;
 
@@ -184,10 +186,18 @@ async function listAll(github, method, params) {
   return Array.isArray(response) ? response : (response && response.data) || [];
 }
 
-async function hasExistingReviewForHead({ github, owner, repo, pullNumber, headSha }) {
+async function hasExistingReviewForHead({
+  github: rawGithub,
+  core,
+  owner,
+  repo,
+  pullNumber,
+  headSha,
+}) {
   if (!headSha) {
     return false;
   }
+  const github = await ensureRateLimitWrapped({ github: rawGithub, core, env: process.env });
   const expectedHeadTag = headMarker(headSha);
 
   const reviews = await listAll(github, github.rest.pulls.listReviews, {
@@ -241,7 +251,8 @@ async function hasExistingReviewForHead({ github, owner, repo, pullNumber, headS
 }
 
 async function postUserReview({
-  github,
+  github: rawGithub,
+  core,
   owner,
   repo,
   pullNumber,
@@ -250,8 +261,10 @@ async function postUserReview({
   files = [],
   log = console.log,
 }) {
+  const github = await ensureRateLimitWrapped({ github: rawGithub, core, env: process.env });
   const alreadyReviewed = await hasExistingReviewForHead({
     github,
+    core,
     owner,
     repo,
     pullNumber,

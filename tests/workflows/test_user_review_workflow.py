@@ -291,6 +291,12 @@ def test_review_job_cannot_write() -> None:
     for blocked_tool in ("Bash", "Edit", "Write"):
         assert blocked_tool in claude_args.split("--disallowedTools", 1)[1]
 
+    # Fork PRs are blocked in `prepare` before `review` runs, so `review` skips the
+    # action's redundant pulls.get lookup and remains strictly `contents: read` on private repos.
+    assert review_job.get("needs") == ["prepare"]
+    assert "needs.prepare.outputs.should_run == 'true'" in str(review_job.get("if", ""))
+    assert str(claude_step.get("with", {}).get("allow_fork_prs", "")).lower() == "true"
+
 
 def test_prepare_job_enforces_coderabbit_sync_labels_and_switch() -> None:
     """Prepare job honors USER_REVIEW_ENABLED and every sync label from .coderabbit.yaml."""
@@ -306,3 +312,28 @@ def test_prepare_job_enforces_coderabbit_sync_labels_and_switch() -> None:
     assert "USER_REVIEW_ENABLED" in workflow_text
     for sync_label in sorted(expected_sync_labels):
         assert f"'{sync_label}'" in workflow_text, f"Missing sync label guard: {sync_label}"
+
+
+def test_prepare_job_binds_collected_diff_to_selected_head() -> None:
+    """Prepare job aborts upload/review if PR head or base moves during context collection."""
+    workflow = _load_workflow()
+    prepare_job = workflow["jobs"]["prepare"]
+    outputs = prepare_job.get("outputs") or {}
+    assert "steps.collect.outputs.ready == 'true'" in str(outputs.get("should_run", ""))
+
+    steps_by_id = {
+        step.get("id"): step
+        for step in prepare_job.get("steps") or []
+        if isinstance(step, dict) and step.get("id")
+    }
+    collect_script = str(steps_by_id["collect"]["with"]["script"])
+    assert "head_changed" in collect_script
+    assert "afterHeadSha !== headSha" in collect_script
+    assert "afterBaseSha !== baseSha" in collect_script
+
+    upload_step = next(
+        step
+        for step in prepare_job.get("steps") or []
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    )
+    assert "steps.collect.outputs.ready == 'true'" in str(upload_step.get("if", ""))

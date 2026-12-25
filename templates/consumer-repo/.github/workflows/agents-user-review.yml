@@ -27,11 +27,31 @@ jobs:
       pull-requests: read
       issues: read
     outputs:
-      should_run: ${{ steps.eligibility.outputs.should_run }}
-      reason: ${{ steps.eligibility.outputs.reason }}
+      should_run: ${{ steps.eligibility.outputs.should_run == 'true' && steps.collect.outputs.ready == 'true' }}
+      reason: ${{ steps.collect.outputs.reason || steps.eligibility.outputs.reason }}
       pr_number: ${{ steps.eligibility.outputs.pr_number }}
       head_sha: ${{ steps.eligibility.outputs.head_sha }}
     steps:
+      - name: Checkout trusted wrappers and prompt from default branch
+        if: vars.USER_REVIEW_ENABLED != 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/actions/setup-api-client
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
+            .github/codex/prompts/user_review.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Setup API client
+        if: vars.USER_REVIEW_ENABLED != 'false'
+        uses: ./.github/actions/setup-api-client # zizmor: ignore[self-repository]
+        with:
+          github_token: ${{ github.token }}
+
       - name: Check eligibility
         id: eligibility
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
@@ -77,9 +97,12 @@ jobs:
               return;
             }
 
+            const { ensureRateLimitWrapped } = require('./.github/scripts/github-rate-limited-wrapper.js');
+            const api = await ensureRateLimitWrapped({ github, core, env: process.env });
+
             const { owner, repo } = context.repo;
             const pullNumber = context.payload.issue.number;
-            const { data: pr } = await github.rest.pulls.get({
+            const { data: pr } = await api.rest.pulls.get({
               owner,
               repo,
               pull_number: pullNumber,
@@ -124,7 +147,7 @@ jobs:
             const headSha = pr.head.sha;
             const headTag = `<!-- user-review-head:${headSha} -->`;
 
-            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+            const reviews = await api.paginate(api.rest.pulls.listReviews, {
               owner,
               repo,
               pull_number: pullNumber,
@@ -137,7 +160,7 @@ jobs:
 
             const reviewComments = hasReview
               ? []
-              : await github.paginate(github.rest.pulls.listReviewComments, {
+              : await api.paginate(api.rest.pulls.listReviewComments, {
                   owner,
                   repo,
                   pull_number: pullNumber,
@@ -154,7 +177,7 @@ jobs:
             const issueComments =
               hasReview || hasReviewComment
                 ? []
-                : await github.paginate(github.rest.issues.listComments, {
+                : await api.paginate(api.rest.issues.listComments, {
                     owner,
                     repo,
                     issue_number: pullNumber,
@@ -179,16 +202,8 @@ jobs:
             core.setOutput('pr_number', String(pullNumber));
             core.setOutput('head_sha', headSha);
 
-      - name: Checkout trusted prompt from default branch
-        if: steps.eligibility.outputs.should_run == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            .github/codex/prompts/user_review.md
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
       - name: Collect review context
+        id: collect
         if: steps.eligibility.outputs.should_run == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
@@ -199,18 +214,33 @@ jobs:
           script: |
             const fs = require('node:fs');
             const path = require('node:path');
+            const { ensureRateLimitWrapped } = require('./.github/scripts/github-rate-limited-wrapper.js');
+            const api = await ensureRateLimitWrapped({ github, core, env: process.env });
 
             const { owner, repo } = context.repo;
             const pullNumber = Number.parseInt(process.env.PR_NUMBER, 10);
             const headSha = process.env.HEAD_SHA;
             const outDir = process.env.OUT_DIR;
-            fs.mkdirSync(outDir, { recursive: true });
 
-            const { data: pr } = await github.rest.pulls.get({
+            const abortCollection = (reason, message) => {
+              core.info(`Stopped user review: ${message}`);
+              core.setOutput('ready', 'false');
+              core.setOutput('reason', reason);
+            };
+
+            const { data: pr } = await api.rest.pulls.get({
               owner,
               repo,
               pull_number: pullNumber,
             });
+            const baseSha = (pr.base && pr.base.sha) || '';
+            if (!pr.head || pr.head.sha !== headSha) {
+              abortCollection(
+                'head_changed',
+                `pull request #${pullNumber} head moved from ${headSha} to ${(pr.head && pr.head.sha) || 'unknown'} before context collection`,
+              );
+              return;
+            }
 
             const issueNumbers = new Set();
             const linkRe = /\b(?:closes?|fixes?|resolves?)\s+#(\d+)\b/gi;
@@ -222,7 +252,7 @@ jobs:
             const linkedIssues = [];
             for (const num of Array.from(issueNumbers).slice(0, 3)) {
               try {
-                const { data: issue } = await github.rest.issues.get({
+                const { data: issue } = await api.rest.issues.get({
                   owner,
                   repo,
                   issue_number: num,
@@ -237,7 +267,7 @@ jobs:
               }
             }
 
-            const files = await github.paginate(github.rest.pulls.listFiles, {
+            const files = await api.paginate(api.rest.pulls.listFiles, {
               owner,
               repo,
               pull_number: pullNumber,
@@ -249,16 +279,30 @@ jobs:
               patch: file.patch || '',
             }));
 
-            const diffResponse = await github.rest.pulls.get({
+            const diffResponse = await api.rest.pulls.get({
               owner,
               repo,
               pull_number: pullNumber,
               mediaType: { format: 'diff' },
             });
             const diffText = typeof diffResponse.data === 'string' ? diffResponse.data : '';
-            fs.writeFileSync(path.join(outDir, 'pr.diff'), diffText, 'utf8');
 
-            const reviewComments = await github.paginate(github.rest.pulls.listReviewComments, {
+            const { data: prAfter } = await api.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullNumber,
+            });
+            const afterHeadSha = (prAfter.head && prAfter.head.sha) || '';
+            const afterBaseSha = (prAfter.base && prAfter.base.sha) || '';
+            if (afterHeadSha !== headSha || afterBaseSha !== baseSha) {
+              abortCollection(
+                'head_changed',
+                `pull request #${pullNumber} changed during context collection (head ${headSha} -> ${afterHeadSha || 'unknown'}, base ${baseSha} -> ${afterBaseSha || 'unknown'})`,
+              );
+              return;
+            }
+
+            const reviewComments = await api.paginate(api.rest.pulls.listReviewComments, {
               owner,
               repo,
               pull_number: pullNumber,
@@ -267,6 +311,9 @@ jobs:
             const coderabbitPoints = reviewComments
               .filter((c) => c.user && c.user.login === 'coderabbitai[bot]')
               .map((c) => `- ${c.path}:${c.line || c.original_line || '?'}: ${(c.body || '').slice(0, 500)}`);
+
+            fs.mkdirSync(outDir, { recursive: true });
+            fs.writeFileSync(path.join(outDir, 'pr.diff'), diffText, 'utf8');
 
             const promptTemplate = fs.readFileSync('.github/codex/prompts/user_review.md', 'utf8');
             const issueSection = linkedIssues.length
@@ -311,9 +358,11 @@ jobs:
               JSON.stringify({ pr_number: pullNumber, head_sha: headSha, files: compactFiles }, null, 2),
               'utf8',
             );
+            core.setOutput('ready', 'true');
+            core.setOutput('reason', 'eligible');
 
       - name: Upload review context
-        if: steps.eligibility.outputs.should_run == 'true'
+        if: steps.eligibility.outputs.should_run == 'true' && steps.collect.outputs.ready == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: user-review-context
@@ -365,6 +414,9 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
           allowed_bots: coderabbitai[bot]
+          # prepare already rejects fork PRs before this job starts; skipping the action's
+          # redundant pulls.get lookup keeps this job strictly contents: read on private repos.
+          allow_fork_prs: 'true'
           claude_args: >-
             --max-turns 12
             --allowedTools Read,Grep,Glob
@@ -420,13 +472,23 @@ jobs:
       pull-requests: write
       issues: write
     steps:
-      - name: Checkout trusted poster script from default branch
+      - name: Checkout trusted poster script and API wrappers from default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
+            .github/actions/setup-api-client
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/token_load_balancer.js
             .github/scripts/post_user_review.js
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - name: Setup API client
+        uses: ./.github/actions/setup-api-client # zizmor: ignore[self-repository]
+        with:
+          github_token: ${{ github.token }}
 
       - name: Download review context
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -458,6 +520,7 @@ jobs:
 
             const result = await postUserReview({
               github,
+              core,
               owner: context.repo.owner,
               repo: context.repo.repo,
               pullNumber: reviewContext.pr_number,

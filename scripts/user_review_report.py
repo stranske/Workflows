@@ -54,6 +54,22 @@ _WRONG_REPLY_RE = re.compile(
     re.IGNORECASE,
 )
 
+_FIX_REPLY_RE = re.compile(
+    r"\b("
+    r"fixed|"
+    r"fix(?:ed)?\s+in|"
+    r"addressed|"
+    r"repaired|"
+    r"patched|"
+    r"updated|"
+    r"changed|"
+    r"handled|"
+    r"guarded|"
+    r"resolved\s+in"
+    r")\b",
+    re.IGNORECASE,
+)
+
 _PULLS_GRAPHQL_QUERY = """
 query($owner: String!, $repo: String!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
@@ -196,7 +212,13 @@ def classify_thread(
     is_resolved = bool(thread.get("isResolved"))
     is_outdated = bool(thread.get("isOutdated"))
 
-    has_wrong_reply = any(_WRONG_REPLY_RE.search(reply) is not None for reply in replies)
+    last_disposition: str | None = None
+    for reply in replies:
+        if _WRONG_REPLY_RE.search(reply) is not None:
+            last_disposition = "wrong"
+        elif _FIX_REPLY_RE.search(reply) is not None:
+            last_disposition = "fix"
+
     has_commit_after = False
     if root_created is not None:
         for commit_dt in commit_times:
@@ -204,9 +226,9 @@ def classify_thread(
                 has_commit_after = True
                 break
 
-    answered_as_wrong = has_wrong_reply and not is_outdated
-    answered_with_code_change = (not answered_as_wrong) and (
-        is_outdated or (is_resolved and has_commit_after)
+    answered_as_wrong = last_disposition == "wrong"
+    answered_with_code_change = (
+        not answered_as_wrong and has_commit_after and (is_outdated or last_disposition == "fix")
     )
     open_on_merged = (pr_state.upper() == "MERGED") and (not is_resolved)
     return answered_with_code_change, answered_as_wrong, open_on_merged
@@ -314,7 +336,7 @@ def fetch_reviewed_prs(
     max_pages: int = 20,
     runner: Callable[[list[str]], str] = _run_gh,
 ) -> list[dict[str, Any]]:
-    """Page through repository PRs via ``gh api graphql`` until ``limit`` reviewed PRs are found."""
+    """Page through repository PRs via GraphQL through the ``gh`` CLI until ``limit`` reviewed PRs are found."""
     reviewed: list[dict[str, Any]] = []
     cursor: str | None = None
 

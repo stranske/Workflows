@@ -151,3 +151,89 @@ def test_collect_review_stats_classifies_threads_and_caps_at_limit() -> None:
     capped = user_review_report.collect_review_stats(pr_nodes, limit=1)
     assert capped.reviewed_prs == 1
     assert capped.points == 4
+
+
+def test_classify_thread_preserves_false_positive_on_outdated_and_requires_fix_evidence() -> None:
+    """Outdated locations do not erase explicit rejections or invent fixes."""
+    marker = user_review_report.USER_REVIEW_MARKER
+    merged_at = user_review_report._parse_iso("2026-12-20T12:00:00Z")
+    commit_times = [dt for dt in [user_review_report._parse_iso("2026-12-20T10:30:00Z")] if dt]
+
+    # Explicit false positive later outdated by another edit stays answered_as_wrong.
+    outdated_false_positive = {
+        "id": "t-fp-outdated",
+        "isResolved": True,
+        "isOutdated": True,
+        "comments": {
+            "nodes": [
+                {"body": f"{marker}\nPoint A", "createdAt": "2026-12-20T10:00:00Z"},
+                {
+                    "body": "False positive: this is intended behavior.",
+                    "createdAt": "2026-12-20T10:15:00Z",
+                },
+            ]
+        },
+    }
+    assert user_review_report.classify_thread(
+        outdated_false_positive,
+        pr_state="MERGED",
+        merged_at=merged_at,
+        commit_times=commit_times,
+    ) == (False, True, False)
+
+    # Silent resolution on a non-outdated thread with an unrelated follow-up commit
+    # is not counted as answered_with_code_change without affirmative fix evidence.
+    silent_resolve = {
+        "id": "t-silent",
+        "isResolved": True,
+        "isOutdated": False,
+        "comments": {
+            "nodes": [
+                {"body": f"{marker}\nPoint B", "createdAt": "2026-12-20T10:00:00Z"},
+            ]
+        },
+    }
+    assert user_review_report.classify_thread(
+        silent_resolve,
+        pr_state="MERGED",
+        merged_at=merged_at,
+        commit_times=commit_times,
+    ) == (False, False, False)
+
+    # Outdated thread with no commit before merge does not count as code change before merge.
+    outdated_no_commit = {
+        "id": "t-no-commit",
+        "isResolved": True,
+        "isOutdated": True,
+        "comments": {
+            "nodes": [
+                {"body": f"{marker}\nPoint C", "createdAt": "2026-12-20T10:00:00Z"},
+            ]
+        },
+    }
+    assert user_review_report.classify_thread(
+        outdated_no_commit,
+        pr_state="MERGED",
+        merged_at=merged_at,
+        commit_times=[],
+    ) == (False, False, False)
+
+    # Earlier pushback superseded by an explicit fix reply and follow-up commit counts as fixed.
+    reversed_to_fix = {
+        "id": "t-reversed",
+        "isResolved": True,
+        "isOutdated": False,
+        "comments": {
+            "nodes": [
+                {"body": f"{marker}\nPoint D", "createdAt": "2026-12-20T10:00:00Z"},
+                {"body": "False positive at first glance.", "createdAt": "2026-12-20T10:10:00Z"},
+                {"body": "Actually fixed in commit abc1234.", "createdAt": "2026-12-20T10:35:00Z"},
+            ]
+        },
+    }
+    assert user_review_report.classify_thread(
+        reversed_to_fix,
+        pr_state="MERGED",
+        merged_at=merged_at,
+        commit_times=commit_times,
+    ) == (True, False, False)
