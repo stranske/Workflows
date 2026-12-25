@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 344,
-  "candidate_nodes": 352,
-  "baseline_pass": 344,
-  "candidate_pass": 352,
+  "baseline_nodes": 342,
+  "candidate_nodes": 350,
+  "baseline_pass": 342,
+  "candidate_pass": 350,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -52,26 +52,26 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 648,
-      "candidate_statements": 648,
-      "baseline_branches": 294,
-      "candidate_branches": 294,
-      "statement_universe": 648,
-      "candidate_statement_universe": 648,
-      "branch_universe": 294,
-      "candidate_branch_universe": 294,
+      "baseline_statements": 631,
+      "candidate_statements": 631,
+      "baseline_branches": 280,
+      "candidate_branches": 280,
+      "statement_universe": 631,
+      "candidate_statement_universe": 631,
+      "branch_universe": 280,
+      "candidate_branch_universe": 280,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 648,
-      "candidate_statements": 648,
-      "baseline_branches": 294,
-      "candidate_branches": 294,
-      "statement_universe": 648,
-      "candidate_statement_universe": 648,
-      "branch_universe": 294,
-      "candidate_branch_universe": 294,
+      "baseline_statements": 631,
+      "candidate_statements": 631,
+      "baseline_branches": 280,
+      "candidate_branches": 280,
+      "statement_universe": 631,
+      "candidate_statement_universe": 631,
+      "branch_universe": 280,
+      "candidate_branch_universe": 280,
       "statements_identical": true,
       "branches_identical": true
     }
@@ -85,76 +85,76 @@
       "removed_lines": [],
       "added_branches": [
         [
-          762,
-          769
+          732,
+          739
         ]
       ],
       "removed_branches": []
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "added_lines": [
-        702,
-        703,
-        705,
-        708,
-        709,
-        715,
-        761,
-        762
+        672,
+        673,
+        675,
+        678,
+        679,
+        685,
+        731,
+        732
       ],
       "removed_lines": [],
       "added_branches": [
         [
-          704,
-          705
+          674,
+          675
         ],
         [
-          714,
-          715
+          684,
+          685
         ],
         [
-          760,
-          761
+          730,
+          731
         ],
         [
-          762,
-          769
+          732,
+          739
         ]
       ],
       "removed_branches": []
     }
   },
   "baseline_totals": {
-    "covered_lines": 1119,
-    "num_statements": 1296,
-    "percent_covered": 84.44798301486199,
-    "percent_covered_display": "84",
-    "missing_lines": 177,
+    "covered_lines": 1096,
+    "num_statements": 1262,
+    "percent_covered": 85.29088913282108,
+    "percent_covered_display": "85",
+    "missing_lines": 166,
     "excluded_lines": 0,
-    "percent_statements_covered": 86.3425925925926,
-    "percent_statements_covered_display": "86",
-    "num_branches": 588,
-    "num_partial_branches": 60,
-    "covered_branches": 472,
-    "missing_branches": 116,
-    "percent_branches_covered": 80.27210884353741,
-    "percent_branches_covered_display": "80"
+    "percent_statements_covered": 86.84627575277338,
+    "percent_statements_covered_display": "87",
+    "num_branches": 560,
+    "num_partial_branches": 56,
+    "covered_branches": 458,
+    "missing_branches": 102,
+    "percent_branches_covered": 81.78571428571429,
+    "percent_branches_covered_display": "82"
   },
   "candidate_totals": {
-    "covered_lines": 1127,
-    "num_statements": 1296,
-    "percent_covered": 85.1380042462845,
-    "percent_covered_display": "85",
-    "missing_lines": 169,
+    "covered_lines": 1104,
+    "num_statements": 1262,
+    "percent_covered": 86.00439077936333,
+    "percent_covered_display": "86",
+    "missing_lines": 158,
     "excluded_lines": 0,
-    "percent_statements_covered": 86.95987654320987,
+    "percent_statements_covered": 87.48019017432647,
     "percent_statements_covered_display": "87",
-    "num_branches": 588,
-    "num_partial_branches": 57,
-    "covered_branches": 477,
-    "missing_branches": 111,
-    "percent_branches_covered": 81.12244897959184,
-    "percent_branches_covered_display": "81"
+    "num_branches": 560,
+    "num_partial_branches": 53,
+    "covered_branches": 463,
+    "missing_branches": 97,
+    "percent_branches_covered": 82.67857142857143,
+    "percent_branches_covered_display": "83"
   },
   "expected_added_nodes": [
     [
@@ -794,11 +794,6 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
-        "test_issue_6067_acceptance_wording_is_supported",
-        "passed"
-      ],
-      [
-        "tests.scripts.test_check_deliberate_break",
         "test_issue_acceptance_named_test_precedes_harness_description",
         "passed"
       ],
@@ -845,11 +840,6 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_named_pytest_command_ignores_suite_wide_addopts[templates/consumer-repo/]",
-        "passed"
-      ],
-      [
-        "tests.scripts.test_check_deliberate_break",
-        "test_named_pytest_reference_prefers_file_with_with_test_over_later_colon_ref",
         "passed"
       ],
       [
@@ -2516,11 +2506,6 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
-        "test_issue_6067_acceptance_wording_is_supported",
-        "passed"
-      ],
-      [
-        "tests.scripts.test_check_deliberate_break",
         "test_issue_acceptance_named_test_precedes_harness_description",
         "passed"
       ],
@@ -2567,11 +2552,6 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_named_pytest_command_ignores_suite_wide_addopts[templates/consumer-repo/]",
-        "passed"
-      ],
-      [
-        "tests.scripts.test_check_deliberate_break",
-        "test_named_pytest_reference_prefers_file_with_with_test_over_later_colon_ref",
         "passed"
       ],
       [

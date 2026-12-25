@@ -159,27 +159,6 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
     return None
 
 
-def _parse_named_pytest_reference(named_line: str) -> tuple[str, str] | None:
-    """Resolve test file and function from acceptance ``Named test`` prose."""
-
-    # First, check for explicit file.py with with test_name pattern
-    test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-    test_name = _extract_fallback_test_name(named_line)
-    if test_file_match and test_name:
-        return test_file_match.group(1), test_name
-
-    # Then, check for backticked path::test references
-    for match in re.finditer(r"`([^`]+)`", named_line):
-        token = match.group(1).strip()
-        if "::" not in token:
-            continue
-        test_file, test_name = token.split("::", 1)
-        if test_file.endswith(".py") and test_name.startswith("test_"):
-            return test_file, test_name
-
-    return None
-
-
 def _extract_fallback_test_name(named_line: str) -> str | None:
     """Extract a pytest test name from acceptance-criteria prose."""
 
@@ -220,12 +199,13 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
     if not named_line or not break_line:
         return None
 
-    parsed = _parse_named_pytest_reference(named_line)
+    test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
+    test_name = _extract_fallback_test_name(named_line)
     break_file = _infer_break_file(break_line, named_line, markdown)
-    if not parsed or not break_file:
+    if not test_file_match or not test_name or not break_file:
         return None
 
-    test_file, test_name = parsed
+    test_file = test_file_match.group(1)
     test_id = f"{test_file}::{test_name}"
     return DeliberateBreakSpec(test_id, test_file, break_file, _pytest_command(test_id))
 
@@ -267,17 +247,7 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     for text in (named_line, markdown):
         ordered_paths.extend(_candidate_paths(text))
 
-    snippet_break = (
-        "result.error" in break_line.lower() or "comparison_verdict" in break_line.lower()
-    )
-    if snippet_break and "pr_verifier" in named_line:
-        for path in ordered_paths:
-            if path.startswith("scripts/") and path.endswith(".py") and "pr_verifier" in path:
-                return path
-
-    github_workflow_paths = [
-        path for path in ordered_paths if ".github/workflows/" in path and not path.endswith("/")
-    ]
+    github_workflow_paths = [path for path in ordered_paths if ".github/workflows/" in path]
     if github_workflow_paths:
         return github_workflow_paths[0]
 
