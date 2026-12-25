@@ -1938,6 +1938,17 @@ function validateScopeCompliance(filesChanged, scopePatterns) {
 }
 
 /**
+ * When deterministic gates canonicalise acceptance criteria, surface that wording
+ * in the agent appendix instead of legacy PR prose that yields zero extractable gates.
+ */
+function mergeCanonicalAcceptanceSections(sections, deterministicGates) {
+  if (!sections || !deterministicGates?.markdown) return sections;
+  const gated = parseKeepaliveChecklistSections(deterministicGates.markdown);
+  if (!gated?.acceptance) return sections;
+  return { ...sections, acceptance: gated.acceptance };
+}
+
+/**
  * Build the task appendix that gets passed to the agent prompt.
  * This provides explicit, structured tasks and acceptance criteria.
  * @param {object} sections - Parsed scope/tasks/acceptance sections
@@ -3492,9 +3503,10 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const shouldStopForMaxIterations = reachedMaxIterations && !forceRetry;
 
     // Build task appendix for the agent prompt (after state load for reconciliation info)
+    const appendixSections = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
     const taskAppendix = [
       deterministicGatePrompt(deterministicGates),
-      buildTaskAppendix(normalisedSections, checkboxCounts, state, { prBody: pr.body }),
+      buildTaskAppendix(appendixSections, checkboxCounts, state, { prBody: pr.body }),
     ].filter(Boolean).join('\n\n');
 
     // Check for merge conflicts - this takes priority over other work
@@ -6790,6 +6802,7 @@ module.exports = {
   cascadeParentCheckboxes,
   parseConfig,
   buildTaskAppendix,
+  mergeCanonicalAcceptanceSections,
   buildTaskProgressSnapshot,
   extractSourceSection,
   resolvePrNumber,

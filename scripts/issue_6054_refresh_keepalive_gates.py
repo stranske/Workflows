@@ -6,10 +6,15 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from pathlib import Path
 from urllib.parse import quote
 
-from scripts import api_client
-from scripts import issue_6054_acceptance as acceptance
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts import api_client  # noqa: E402
+from scripts import issue_6054_acceptance as acceptance  # noqa: E402
 
 DEFAULT_HEAD_BRANCH = "orch/issue-6054"
 
