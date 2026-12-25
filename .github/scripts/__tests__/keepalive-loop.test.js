@@ -1821,6 +1821,210 @@ test('gate run of another commit is not the result for the head', async () => {
   assert.equal(completedResult.gateConclusion, '');
 });
 
+for (const loopPath of [
+  '../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+]) {
+  test(`workflow_run webhook rejects stale Gate completion for prior commit (${loopPath})`, async () => {
+    const loop = require(loopPath);
+    const commitA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const commitB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const pr = {
+      number: 6116,
+      head: { ref: 'feature/head-b', sha: commitB },
+      labels: [{ name: 'agent:codex' }],
+      body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+    };
+    const stalePayload = {
+      workflow_run: {
+        id: 4201,
+        head_sha: commitA,
+        conclusion: 'success',
+        pull_requests: [{ number: pr.number }],
+      },
+    };
+    const staleContext = buildContext(pr.number, 9116, {
+      eventName: 'workflow_run',
+      payload: stalePayload,
+    });
+
+    const directLogs = [];
+    const directCore = { ...buildCore(), info: (msg) => directLogs.push(String(msg)) };
+    const resolvedStale = await loop.resolveGateRun({
+      github: buildGithubStub({ pr }),
+      context: staleContext,
+      pr,
+      eventName: 'workflow_run',
+      payload: stalePayload,
+      core: directCore,
+    });
+    assert.deepEqual(resolvedStale, { conclusion: '', runId: 0 });
+    assert.ok(
+      directLogs.some((line) => line.includes(commitA) && line.includes(commitB)),
+      `Expected stale webhook log to include ${commitA} and ${commitB}, got: ${JSON.stringify(directLogs)}`,
+    );
+
+    const missingShaResolved = await loop.resolveGateRun({
+      github: buildGithubStub({ pr }),
+      context: staleContext,
+      pr,
+      eventName: 'workflow_run',
+      payload: { workflow_run: { id: 4202, conclusion: 'success', pull_requests: [{ number: pr.number }] } },
+      core: buildCore(),
+    });
+    assert.deepEqual(missingShaResolved, { conclusion: '', runId: 0 });
+
+    const loopLogs = [];
+    const loopCore = { ...buildCore(), info: (msg) => loopLogs.push(String(msg)) };
+    const loopResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({
+        pr,
+        workflowRuns: [{ id: 4201, head_sha: commitA, conclusion: 'success' }],
+      }),
+      context: staleContext,
+      core: loopCore,
+    });
+    assert.equal(loopResult.action, 'wait');
+    assert.equal(loopResult.reason, 'gate-pending');
+    assert.equal(loopResult.gateConclusion, '');
+    assert.ok(
+      loopLogs.some((line) => line.includes(commitA) && line.includes(commitB)),
+      `Expected keepalive loop log to include ${commitA} and ${commitB}, got: ${JSON.stringify(loopLogs)}`,
+    );
+
+    const completedPr = {
+      ...pr,
+      body: '## Tasks\n- [x] one\n## Acceptance Criteria\n- [x] a',
+    };
+    const verifiedState = formatStateComment({
+      trace: 'trace-6116',
+      verification: { status: 'done' },
+    });
+    const completedResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({
+        pr: completedPr,
+        comments: [{ id: 6116, body: verifiedState, html_url: 'https://example.com/6116' }],
+        workflowRuns: [{ id: 4201, head_sha: commitA, conclusion: 'success' }],
+      }),
+      context: staleContext,
+      core: buildCore(),
+    });
+    assert.equal(completedResult.action, 'wait');
+    assert.equal(completedResult.reason, 'gate-pending');
+    assert.equal(completedResult.gateConclusion, '');
+
+    // Unverified completed PR must also wait instead of dispatching verify-acceptance for commit B.
+    const unverifiedCompletedResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({
+        pr: completedPr,
+        workflowRuns: [{ id: 4201, head_sha: commitA, conclusion: 'success' }],
+      }),
+      context: staleContext,
+      core: buildCore(),
+    });
+    assert.equal(unverifiedCompletedResult.action, 'wait');
+    assert.equal(unverifiedCompletedResult.reason, 'gate-pending');
+    assert.equal(unverifiedCompletedResult.gateConclusion, '');
+
+    // Empty pull_requests association resolved via commit A must still reject commit A when PR head is commit B.
+    const unassociatedPayload = {
+      workflow_run: {
+        id: 4204,
+        head_sha: commitA,
+        conclusion: 'success',
+        pull_requests: [],
+      },
+    };
+    const unassociatedContext = buildContext(0, 9118, {
+      eventName: 'workflow_run',
+      payload: unassociatedPayload,
+    });
+    const unassociatedGithub = buildGithubStub({
+      pr: completedPr,
+      comments: [{ id: 6116, body: verifiedState, html_url: 'https://example.com/6116' }],
+      workflowRuns: [{ id: 4204, head_sha: commitA, conclusion: 'success' }],
+    });
+    const commitLookupRequests = [];
+    unassociatedGithub.rest.repos = {
+      ...(unassociatedGithub.rest.repos || {}),
+      async listPullRequestsAssociatedWithCommit(request) {
+        commitLookupRequests.push(request);
+        return { data: [{ number: pr.number }] };
+      },
+    };
+    const unassociatedResult = await loop.evaluateKeepaliveLoop({
+      github: unassociatedGithub,
+      context: unassociatedContext,
+      core: buildCore(),
+    });
+    assert.equal(unassociatedResult.prNumber, pr.number);
+    assert.equal(unassociatedResult.action, 'wait');
+    assert.equal(unassociatedResult.reason, 'gate-pending');
+    assert.equal(unassociatedResult.gateConclusion, '');
+    assert.deepEqual(commitLookupRequests, [{
+      owner: 'octo',
+      repo: 'workflows',
+      commit_sha: commitA,
+    }]);
+
+    // Stale failure webhook for commit A must also be rejected as pending rather than dispatching fix mode for commit B.
+    const staleFailurePayload = {
+      workflow_run: {
+        id: 4205,
+        head_sha: commitA,
+        conclusion: 'failure',
+        pull_requests: [{ number: pr.number }],
+      },
+    };
+    const staleFailureContext = buildContext(pr.number, 9119, {
+      eventName: 'workflow_run',
+      payload: staleFailurePayload,
+    });
+    const staleFailureResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({
+        pr,
+        workflowRuns: [{ id: 4205, head_sha: commitA, conclusion: 'failure' }],
+      }),
+      context: staleFailureContext,
+      core: buildCore(),
+    });
+    assert.equal(staleFailureResult.action, 'wait');
+    assert.equal(staleFailureResult.reason, 'gate-pending');
+    assert.equal(staleFailureResult.gateConclusion, '');
+
+    const matchingPayload = {
+      workflow_run: {
+        id: 4203,
+        head_sha: commitB,
+        conclusion: 'success',
+        pull_requests: [{ number: pr.number }],
+      },
+    };
+    const matchingContext = buildContext(pr.number, 9117, {
+      eventName: 'workflow_run',
+      payload: matchingPayload,
+    });
+    const matchingResolved = await loop.resolveGateRun({
+      github: buildGithubStub({ pr }),
+      context: matchingContext,
+      pr,
+      eventName: 'workflow_run',
+      payload: matchingPayload,
+      core: buildCore(),
+    });
+    assert.deepEqual(matchingResolved, { conclusion: 'success', runId: 4203 });
+
+    const matchingLoopResult = await loop.evaluateKeepaliveLoop({
+      github: buildGithubStub({ pr }),
+      context: matchingContext,
+      core: buildCore(),
+    });
+    assert.equal(matchingLoopResult.action, 'run');
+    assert.equal(matchingLoopResult.reason, 'ready');
+    assert.equal(matchingLoopResult.gateConclusion, 'success');
+  });
+}
+
 test('evaluateKeepaliveLoop treats cancelled gate as transient wait', async () => {
   const pr = {
     number: 508,
@@ -4054,6 +4258,568 @@ test('2026-12-23 deferred agent-run-failed recovery lease retries hourly sweep w
   assert.equal(dispatches.length, 1, 'hourly sweep must re-issue one forced recovery dispatch');
   assert.equal(dispatches[0].inputs.force_retry, 'true');
 });
+
+for (const loopPath of [
+  '../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+]) {
+  test(`deferred agent-run-failed recovery lease does not redispatch on cancelled gate when all tasks are checked (${loopPath})`, async () => {
+    const loop = require(loopPath);
+    const headSha = 'sha-6103-cancelled-gate-all-checked';
+    const allCheckedBody = [
+      '## Scope',
+      '- `src/app.js`',
+      '',
+      '## Tasks',
+      '- [x] Complete task one',
+      '',
+      '## Acceptance Criteria',
+      '- [x] Verified behavior',
+    ].join('\n');
+    const deferredBody = formatStateComment({
+      trace: 'fixture-trace',
+      head_sha: headSha,
+      current_agent: 'codex',
+      iteration: 1,
+      max_iterations: 5,
+      failure_threshold: 3,
+      tasks: { total: 2, unchecked: 0 },
+      verification: { status: 'done', iteration: 1, attempt_count: 1 },
+      failure: { reason: 'agent-run-failed', count: 3, head_sha: headSha, agent: 'codex' },
+      recovery_lease: {
+        key: 'agent-run-failed:max-iterations=5',
+        reason: 'agent-run-failed',
+        status: 'deferred',
+        deferred_reason: 'workflow-dispatch-failed',
+        dispatch_attempt: 1,
+        max_iterations: 5,
+      },
+    });
+    const buildPrGithub = ({ comments, workflowRuns, body = allCheckedBody }) => {
+      const github = buildGithubStub({
+        pr: {
+          number: 6103,
+          head: { ref: 'feature/6103', sha: headSha },
+          labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+          body,
+        },
+        comments,
+        workflowRuns,
+      });
+      github.rest.pulls.listFiles = async () => ({ data: [{ filename: 'outside/unscoped.js' }] });
+      return github;
+    };
+
+    // 1. Hourly sweep evaluates cancelled Gate with all tasks checked: must stay wait/gate-cancelled-transient.
+    const sweepEvalGithub = buildPrGithub({
+      comments: [{ id: 6103, body: deferredBody, html_url: 'https://example.com/6103' }],
+      workflowRuns: [{ id: 61031, head_sha: headSha, conclusion: 'cancelled' }],
+    });
+    const sweepEval = await loop.evaluateKeepaliveLoop({
+      github: sweepEvalGithub,
+      context: buildContext(6103),
+      core: buildCore(),
+      forceRetry: false,
+    });
+    assert.equal(sweepEval.action, 'wait');
+    assert.equal(
+      sweepEval.reason,
+      'gate-cancelled-transient',
+      'cancelled Gate with all tasks checked must not promote to failure-threshold because force_retry cannot bypass Gate',
+    );
+
+    // Even with forceRetry=true, a cancelled Gate with all tasks checked cannot bypass Gate.
+    const forcedEval = await loop.evaluateKeepaliveLoop({
+      github: buildPrGithub({
+        comments: [{ id: 6103, body: deferredBody, html_url: 'https://example.com/6103' }],
+        workflowRuns: [{ id: 61031, head_sha: headSha, conclusion: 'cancelled' }],
+      }),
+      context: buildContext(6103),
+      core: buildCore(),
+      forceRetry: true,
+    });
+    assert.equal(forcedEval.action, 'wait');
+    assert.equal(forcedEval.reason, 'gate-cancelled-transient');
+
+    // 2. Summary for wait/gate-cancelled-transient with all tasks checked must NOT redispatch the deferred lease.
+    const sweepSummaryGithub = buildPrGithub({
+      comments: [{ id: 6103, body: deferredBody, html_url: 'https://example.com/6103' }],
+      workflowRuns: [{ id: 61031, head_sha: headSha, conclusion: 'cancelled' }],
+    });
+    await loop.updateKeepaliveLoopSummary({
+      github: sweepSummaryGithub,
+      context: buildContext(6103),
+      core: buildCore(),
+      inputs: {
+        prNumber: 6103,
+        head_sha: headSha,
+        action: 'wait',
+        reason: 'gate-cancelled-transient',
+        agent_type: 'codex',
+        gateConclusion: 'cancelled',
+        tasksTotal: 2,
+        tasksUnchecked: 0,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 1,
+        maxIterations: 5,
+        failureThreshold: 3,
+        trace: 'fixture-trace',
+        forceRetry: false,
+        retry_workflow_id: 'agents-81-gate-followups.yml',
+      },
+    });
+    const cancelledDispatches = sweepSummaryGithub.actions.filter(
+      (a) => a.type === 'workflow-dispatch',
+    );
+    assert.equal(
+      cancelledDispatches.length,
+      0,
+      'summary must not dispatch a wasted force_retry on gate-cancelled-transient when all tasks are checked',
+    );
+    const afterCancelledBody = sweepSummaryGithub.actions
+      .filter((a) => a.type === 'update')
+      .at(-1).body;
+    const afterCancelledState = parseStateComment(afterCancelledBody).data;
+    assert.equal(afterCancelledState.recovery_lease.status, 'deferred');
+    assert.equal(afterCancelledState.recovery_lease.dispatch_attempt, 1);
+    assert.equal(afterCancelledState.failure.reason, 'agent-run-failed');
+    assert.equal(afterCancelledState.failure.count, 3);
+
+    // 2a. A second consecutive hourly sweep while Gate stays cancelled must also remain a no-op
+    // so recovery_lease.dispatch_attempt never grows unboundedly across sweeps.
+    const secondSweepEval = await loop.evaluateKeepaliveLoop({
+      github: buildPrGithub({
+        comments: [{ id: 6103, body: afterCancelledBody, html_url: 'https://example.com/6103' }],
+        workflowRuns: [{ id: 61031, head_sha: headSha, conclusion: 'cancelled' }],
+      }),
+      context: buildContext(6103),
+      core: buildCore(),
+      forceRetry: false,
+    });
+    assert.equal(secondSweepEval.action, 'wait');
+    assert.equal(secondSweepEval.reason, 'gate-cancelled-transient');
+
+    const secondSweepSummaryGithub = buildPrGithub({
+      comments: [{ id: 6103, body: afterCancelledBody, html_url: 'https://example.com/6103' }],
+      workflowRuns: [{ id: 61031, head_sha: headSha, conclusion: 'cancelled' }],
+    });
+    await loop.updateKeepaliveLoopSummary({
+      github: secondSweepSummaryGithub,
+      context: buildContext(6103),
+      core: buildCore(),
+      inputs: {
+        prNumber: 6103,
+        head_sha: headSha,
+        action: secondSweepEval.action,
+        reason: secondSweepEval.reason,
+        agent_type: 'codex',
+        gateConclusion: 'cancelled',
+        tasksTotal: 2,
+        tasksUnchecked: 0,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 1,
+        maxIterations: 5,
+        failureThreshold: 3,
+        trace: 'fixture-trace',
+        forceRetry: false,
+        retry_workflow_id: 'agents-81-gate-followups.yml',
+      },
+    });
+    assert.equal(
+      secondSweepSummaryGithub.actions.filter((a) => a.type === 'workflow-dispatch').length,
+      0,
+      'repeated hourly sweeps on cancelled Gate with all tasks checked must not redispatch',
+    );
+    const afterSecondSweepState = parseStateComment(
+      secondSweepSummaryGithub.actions.filter((a) => a.type === 'update').at(-1).body,
+    ).data;
+    assert.equal(afterSecondSweepState.recovery_lease.status, 'deferred');
+    assert.equal(afterSecondSweepState.recovery_lease.dispatch_attempt, 1);
+
+    // 2b. A forced run arriving with an issued lease on cancelled Gate + all tasks checked defers without losing failure state.
+    const issuedBody = formatStateComment({
+      trace: 'fixture-trace',
+      head_sha: headSha,
+      current_agent: 'codex',
+      iteration: 1,
+      max_iterations: 5,
+      failure_threshold: 3,
+      tasks: { total: 2, unchecked: 0 },
+      verification: { status: 'done', iteration: 1, attempt_count: 1 },
+      failure: { reason: 'agent-run-failed', count: 3, head_sha: headSha, agent: 'codex' },
+      recovery_lease: {
+        key: 'agent-run-failed:max-iterations=5',
+        reason: 'agent-run-failed',
+        status: 'issued',
+        dispatch_attempt: 1,
+        max_iterations: 5,
+      },
+    });
+    const forcedCancelledSummaryGithub = buildPrGithub({
+      comments: [{ id: 6103, body: issuedBody, html_url: 'https://example.com/6103' }],
+      workflowRuns: [{ id: 61031, head_sha: headSha, conclusion: 'cancelled' }],
+    });
+    await loop.updateKeepaliveLoopSummary({
+      github: forcedCancelledSummaryGithub,
+      context: buildContext(6103),
+      core: buildCore(),
+      inputs: {
+        prNumber: 6103,
+        head_sha: headSha,
+        action: 'wait',
+        reason: 'gate-cancelled-transient',
+        agent_type: 'codex',
+        gateConclusion: 'cancelled',
+        tasksTotal: 2,
+        tasksUnchecked: 0,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 1,
+        maxIterations: 5,
+        failureThreshold: 3,
+        trace: 'fixture-trace',
+        forceRetry: true,
+        retry_workflow_id: 'agents-81-gate-followups.yml',
+      },
+    });
+    assert.equal(
+      forcedCancelledSummaryGithub.actions.filter((a) => a.type === 'workflow-dispatch').length,
+      0,
+    );
+    const deferredFromForcedBody = forcedCancelledSummaryGithub.actions
+      .filter((a) => a.type === 'update')
+      .at(-1).body;
+    const deferredFromForcedState = parseStateComment(deferredFromForcedBody).data;
+    assert.equal(deferredFromForcedState.recovery_lease.status, 'deferred');
+    assert.equal(deferredFromForcedState.failure.reason, 'agent-run-failed');
+    assert.equal(deferredFromForcedState.failure.count, 3);
+
+    // 2c. Direct summary call for wait/gate-cancelled-transient WITH unchecked tasks still redispatches the deferred lease.
+    const openTasksSummaryGithub = buildPrGithub({
+      body: prBodyFixture,
+      comments: [{ id: 6103, body: deferredBody, html_url: 'https://example.com/6103' }],
+      workflowRuns: [{ id: 61031, head_sha: headSha, conclusion: 'cancelled' }],
+    });
+    await loop.updateKeepaliveLoopSummary({
+      github: openTasksSummaryGithub,
+      context: buildContext(6103),
+      core: buildCore(),
+      inputs: {
+        prNumber: 6103,
+        head_sha: headSha,
+        action: 'wait',
+        reason: 'gate-cancelled-transient',
+        agent_type: 'codex',
+        gateConclusion: 'cancelled',
+        tasksTotal: 2,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 1,
+        maxIterations: 5,
+        failureThreshold: 3,
+        trace: 'fixture-trace',
+        forceRetry: false,
+        retry_workflow_id: 'agents-81-gate-followups.yml',
+      },
+    });
+    const openTasksDispatches = openTasksSummaryGithub.actions.filter(
+      (a) => a.type === 'workflow-dispatch',
+    );
+    assert.equal(
+      openTasksDispatches.length,
+      1,
+      'summary must still redispatch deferred lease on gate-cancelled-transient when tasks remain unchecked',
+    );
+    assert.equal(openTasksDispatches[0].inputs.force_retry, 'true');
+
+    // 3. Once Gate later succeeds on the same head_sha, automatic recovery still proceeds.
+    const greenEval = await loop.evaluateKeepaliveLoop({
+      github: buildPrGithub({
+        comments: [{ id: 6103, body: afterCancelledBody, html_url: 'https://example.com/6103' }],
+        workflowRuns: [{ id: 61032, head_sha: headSha, conclusion: 'success' }],
+      }),
+      context: buildContext(6103),
+      core: buildCore(),
+      forceRetry: false,
+    });
+    assert.equal(greenEval.action, 'wait');
+    assert.equal(greenEval.reason, 'failure-threshold');
+
+    const greenSummaryGithub = buildPrGithub({
+      comments: [{ id: 6103, body: afterCancelledBody, html_url: 'https://example.com/6103' }],
+      workflowRuns: [{ id: 61032, head_sha: headSha, conclusion: 'success' }],
+    });
+    await loop.updateKeepaliveLoopSummary({
+      github: greenSummaryGithub,
+      context: buildContext(6103),
+      core: buildCore(),
+      inputs: {
+        prNumber: 6103,
+        head_sha: headSha,
+        action: greenEval.action,
+        reason: greenEval.reason,
+        agent_type: greenEval.agentType,
+        gateConclusion: 'success',
+        tasksTotal: 2,
+        tasksUnchecked: 0,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 1,
+        maxIterations: 5,
+        failureThreshold: 3,
+        trace: 'fixture-trace',
+        forceRetry: false,
+        retry_workflow_id: 'agents-81-gate-followups.yml',
+      },
+    });
+    const greenDispatches = greenSummaryGithub.actions.filter(
+      (a) => a.type === 'workflow-dispatch',
+    );
+    assert.equal(greenDispatches.length, 1, 'deferred lease must redispatch once Gate succeeds');
+    assert.equal(greenDispatches[0].inputs.force_retry, 'true');
+    const reissuedBody = greenSummaryGithub.actions.filter((a) => a.type === 'update').at(-1).body;
+    const reissuedState = parseStateComment(reissuedBody).data;
+    assert.equal(reissuedState.recovery_lease.status, 'issued');
+    assert.equal(reissuedState.recovery_lease.dispatch_attempt, 2);
+
+    const greenForcedEval = await loop.evaluateKeepaliveLoop({
+      github: buildPrGithub({
+        comments: [{ id: 6103, body: reissuedBody, html_url: 'https://example.com/6103' }],
+        workflowRuns: [{ id: 61032, head_sha: headSha, conclusion: 'success' }],
+      }),
+      context: buildContext(6103),
+      core: buildCore(),
+      forceRetry: true,
+    });
+    assert.equal(greenForcedEval.action, 'run');
+    assert.equal(greenForcedEval.reason, 'scope-violation');
+  });
+
+  test(`deferred agent-run-failed recovery lease waits on cancelled gate and recovers across all-tasks-checked paths (${loopPath})`, async () => {
+    const loop = require(loopPath);
+    const scenarios = [
+      {
+        name: 'verify-acceptance',
+        prNumber: 6104,
+        headSha: 'sha-6103-verify-acceptance',
+        verification: {},
+        resolvedConclusion: 'success',
+        expectedForcedAction: 'run',
+        expectedForcedReason: 'verify-acceptance',
+      },
+      {
+        name: 'fix-verification-gaps',
+        prNumber: 6105,
+        headSha: 'sha-6103-fix-verification-gaps',
+        verification: { status: 'failed', iteration: 1, attempt_count: 1 },
+        resolvedConclusion: 'success',
+        expectedForcedAction: 'run',
+        expectedForcedReason: 'fix-verification-gaps',
+      },
+      {
+        name: 'fix-lint',
+        prNumber: 6106,
+        headSha: 'sha-6103-fix-lint',
+        verification: { status: 'done', iteration: 1, attempt_count: 1 },
+        resolvedConclusion: 'failure',
+        failingJobs: [{ name: 'lint (ruff)', status: 'completed', conclusion: 'failure' }],
+        expectedForcedAction: 'fix',
+        expectedForcedReason: 'force-retry-fix-lint',
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const prBody = [
+        '<!-- keepalive-config:start -->',
+        JSON.stringify({ verifier_agent: 'codex' }),
+        '<!-- keepalive-config:end -->',
+        '',
+        '## Tasks',
+        '- [x] Complete task one',
+        '',
+        '## Acceptance Criteria',
+        '- [x] Verified behavior',
+      ].join('\n');
+      const deferredBody = formatStateComment({
+        trace: 'fixture-trace',
+        head_sha: scenario.headSha,
+        current_agent: 'codex',
+        iteration: 1,
+        max_iterations: 5,
+        failure_threshold: 3,
+        tasks: { total: 2, unchecked: 0 },
+        verification: scenario.verification,
+        failure: {
+          reason: 'agent-run-failed',
+          count: 3,
+          head_sha: scenario.headSha,
+          agent: 'codex',
+        },
+        recovery_lease: {
+          key: 'agent-run-failed:max-iterations=5',
+          reason: 'agent-run-failed',
+          status: 'deferred',
+          deferred_reason: 'workflow-dispatch-failed',
+          dispatch_attempt: 1,
+          max_iterations: 5,
+        },
+      });
+      const buildScenarioGithub = ({ comments, workflowRuns }) => {
+        const github = buildGithubStub({
+          pr: {
+            number: scenario.prNumber,
+            head: { ref: `feature/${scenario.prNumber}`, sha: scenario.headSha },
+            labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+            body: prBody,
+          },
+          comments,
+          workflowRuns,
+        });
+        if (scenario.failingJobs) {
+          github.rest.actions.listJobsForWorkflowRun = async () => ({
+            data: { jobs: scenario.failingJobs },
+          });
+        }
+        return github;
+      };
+
+      // While Gate is cancelled with all tasks checked, sweep stays wait/gate-cancelled-transient and does not redispatch.
+      const cancelledEval = await loop.evaluateKeepaliveLoop({
+        github: buildScenarioGithub({
+          comments: [
+            { id: scenario.prNumber, body: deferredBody, html_url: `https://example.com/${scenario.prNumber}` },
+          ],
+          workflowRuns: [{ id: scenario.prNumber * 10 + 1, head_sha: scenario.headSha, conclusion: 'cancelled' }],
+        }),
+        context: buildContext(scenario.prNumber),
+        core: buildCore(),
+        forceRetry: false,
+      });
+      assert.equal(cancelledEval.action, 'wait', `${scenario.name}: cancelled Gate must wait`);
+      assert.equal(
+        cancelledEval.reason,
+        'gate-cancelled-transient',
+        `${scenario.name}: cancelled Gate must not promote to failure-threshold when all tasks are checked`,
+      );
+
+      const cancelledSummaryGithub = buildScenarioGithub({
+        comments: [
+          { id: scenario.prNumber, body: deferredBody, html_url: `https://example.com/${scenario.prNumber}` },
+        ],
+        workflowRuns: [{ id: scenario.prNumber * 10 + 1, head_sha: scenario.headSha, conclusion: 'cancelled' }],
+      });
+      await loop.updateKeepaliveLoopSummary({
+        github: cancelledSummaryGithub,
+        context: buildContext(scenario.prNumber),
+        core: buildCore(),
+        inputs: {
+          prNumber: scenario.prNumber,
+          head_sha: scenario.headSha,
+          action: cancelledEval.action,
+          reason: cancelledEval.reason,
+          agent_type: 'codex',
+          gateConclusion: 'cancelled',
+          tasksTotal: 2,
+          tasksUnchecked: 0,
+          keepaliveEnabled: true,
+          autofixEnabled: false,
+          iteration: 1,
+          maxIterations: 5,
+          failureThreshold: 3,
+          trace: 'fixture-trace',
+          forceRetry: false,
+          retry_workflow_id: 'agents-81-gate-followups.yml',
+        },
+      });
+      assert.equal(
+        cancelledSummaryGithub.actions.filter((a) => a.type === 'workflow-dispatch').length,
+        0,
+        `${scenario.name}: summary must not redispatch on cancelled Gate when all tasks are checked`,
+      );
+      const afterCancelledBody = cancelledSummaryGithub.actions
+        .filter((a) => a.type === 'update')
+        .at(-1).body;
+      assert.equal(parseStateComment(afterCancelledBody).data.recovery_lease.dispatch_attempt, 1);
+
+      // Once Gate reaches a runnable conclusion on the same head_sha, recovery re-issues and executes.
+      const resolvedEval = await loop.evaluateKeepaliveLoop({
+        github: buildScenarioGithub({
+          comments: [
+            { id: scenario.prNumber, body: afterCancelledBody, html_url: `https://example.com/${scenario.prNumber}` },
+          ],
+          workflowRuns: [
+            { id: scenario.prNumber * 10 + 2, head_sha: scenario.headSha, conclusion: scenario.resolvedConclusion },
+          ],
+        }),
+        context: buildContext(scenario.prNumber),
+        core: buildCore(),
+        forceRetry: false,
+      });
+      assert.equal(resolvedEval.action, 'wait', `${scenario.name}: resolved Gate at threshold pauses before redispatch`);
+      assert.equal(resolvedEval.reason, 'failure-threshold', `${scenario.name}: resolved Gate promotes to failure-threshold`);
+
+      const resolvedSummaryGithub = buildScenarioGithub({
+        comments: [
+          { id: scenario.prNumber, body: afterCancelledBody, html_url: `https://example.com/${scenario.prNumber}` },
+        ],
+        workflowRuns: [
+          { id: scenario.prNumber * 10 + 2, head_sha: scenario.headSha, conclusion: scenario.resolvedConclusion },
+        ],
+      });
+      await loop.updateKeepaliveLoopSummary({
+        github: resolvedSummaryGithub,
+        context: buildContext(scenario.prNumber),
+        core: buildCore(),
+        inputs: {
+          prNumber: scenario.prNumber,
+          head_sha: scenario.headSha,
+          action: resolvedEval.action,
+          reason: resolvedEval.reason,
+          agent_type: resolvedEval.agentType,
+          gateConclusion: scenario.resolvedConclusion,
+          tasksTotal: 2,
+          tasksUnchecked: 0,
+          keepaliveEnabled: true,
+          autofixEnabled: false,
+          iteration: 1,
+          maxIterations: 5,
+          failureThreshold: 3,
+          trace: 'fixture-trace',
+          forceRetry: false,
+          retry_workflow_id: 'agents-81-gate-followups.yml',
+        },
+      });
+      const resolvedDispatches = resolvedSummaryGithub.actions.filter(
+        (a) => a.type === 'workflow-dispatch',
+      );
+      assert.equal(resolvedDispatches.length, 1, `${scenario.name}: deferred lease must redispatch once Gate resolves`);
+      assert.equal(resolvedDispatches[0].inputs.force_retry, 'true');
+      const reissuedBody = resolvedSummaryGithub.actions.filter((a) => a.type === 'update').at(-1).body;
+      const reissuedState = parseStateComment(reissuedBody).data;
+      assert.equal(reissuedState.recovery_lease.status, 'issued');
+      assert.equal(reissuedState.recovery_lease.dispatch_attempt, 2);
+
+      const forcedEval = await loop.evaluateKeepaliveLoop({
+        github: buildScenarioGithub({
+          comments: [
+            { id: scenario.prNumber, body: reissuedBody, html_url: `https://example.com/${scenario.prNumber}` },
+          ],
+          workflowRuns: [
+            { id: scenario.prNumber * 10 + 2, head_sha: scenario.headSha, conclusion: scenario.resolvedConclusion },
+          ],
+        }),
+        context: buildContext(scenario.prNumber),
+        core: buildCore(),
+        forceRetry: true,
+      });
+      assert.equal(forcedEval.action, scenario.expectedForcedAction, `${scenario.name}: forced recovery action`);
+      assert.equal(forcedEval.reason, scenario.expectedForcedReason, `${scenario.name}: forced recovery reason`);
+    }
+  });
+}
 
 test('failure threshold pause applies to scope-violation and resolved independent-verifier execution without weakening hard gates', async () => {
   const headSha = 'sha-scope-and-verifier';

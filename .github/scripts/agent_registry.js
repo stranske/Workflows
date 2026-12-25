@@ -306,6 +306,15 @@ function isLocalLoopOwned(labels) {
   return labelList.map(normalizeLabel).includes(LOCAL_LOOP_LABEL);
 }
 
+// Operator pause labels (docs/LABELS.md `agents:paused`; `agents:pause` is the accepted alias).
+// Keepalive, Agents PR Health, issue intake, hosted autofix and bot-comment handling read this list.
+const PAUSE_LABELS = Object.freeze(['agents:paused', 'agents:pause']);
+
+function isAgentsPaused(labels) {
+  const labelList = Array.isArray(labels) ? labels : [];
+  return labelList.map(normalizeLabel).some((label) => PAUSE_LABELS.includes(label));
+}
+
 // `agent:<key>` labels that report a state or ask for a retry and never ask for agent work
 // (docs/LABELS.md). The one list every label reader uses. Readers that only ask "is this PR
 // agent work" (keepalive evaluation, the keepalive sweeps, Agents PR Health, Gate Followups'
@@ -316,10 +325,6 @@ const CONTROL_AGENT_KEYS = Object.freeze(['needs-attention', 'rate-limited', 're
 // delegation policy to choose one. Readers that need the concrete agent (hosted autofix
 // routing, delegation, intake) use this set.
 const NON_ROUTING_AGENT_KEYS = new Set(['auto', ...CONTROL_AGENT_KEYS]);
-
-// Operator pause labels (docs/LABELS.md `agents:paused`; `agents:pause` is the accepted alias).
-// Keepalive, Agents PR Health and issue intake all read this list.
-const PAUSE_LABELS = Object.freeze(['agents:paused', 'agents:pause']);
 
 // Suffixes after `agent:` / `agents:` that are control or metadata labels, never an agent
 // assignment (docs/LABELS.md). The one list read by issue intake (consumer check_labels, root
@@ -574,6 +579,7 @@ module.exports = {
   getReadinessCandidates,
   getRunnerWorkflow,
   INTAKE_HOLD_LABELS,
+  isAgentsPaused,
   isLocalLoopOwned,
   LOCAL_LOOP_LABEL,
   loadAgentRegistry,

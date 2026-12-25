@@ -17,7 +17,7 @@ const {
 const { queryVerifierCiResults } = require('./verifier_ci_query.js');
 const { resolvePrSourceContext } = require('./source_context.js');
 const { requestBasis, terminalCorrelation, buildVerificationEvent, completedEvent, completedLegacyEvent, guardExistingEvent, assessmentIdentity, parseRecoverySelector, digest } = require('./verification_event.js');
-const { executionBinding, reconcilePendingExecution, acquireRetainedExecution, guardRetainedRecoveryHistory } = require('./verifier_pending_execution.js');
+const { executionBinding, reconcilePendingExecution, acquireRetainedExecution, guardRetainedRecoveryHistory, recoverAuditedNoJudgeAttempt } = require('./verifier_pending_execution.js');
 
 const DEFAULT_BRANCH = process.env.DEFAULT_BRANCH || 'main';
 const DEFAULT_DIFF_SUMMARY_PATH = 'verifier-diff-summary.md';
@@ -3171,22 +3171,34 @@ async function buildVerifierContext({
       retryKnownNoEvaluation = recoverySelector ? true : guardExistingEvent(verificationManifest.verification_event,
         verifierEvidence.event_history.records, verificationManifest.assessment_identity) === 'retry';
     } catch (error) {
-      if (error.code !== 'VERIFIER_PENDING_EXECUTION') throw error;
-      const recovery = await reconcilePendingExecution({github,event:verificationManifest.verification_event,
-        assessment:verificationManifest.assessment_identity,state:error.pendingState,
-        currentExecution:{run_id:String(context.runId),run_attempt:String(process.env.GITHUB_RUN_ATTEMPT || ''),
-          repo:`${context.repo.owner}/${context.repo.repo}`,workflow_ref:process.env.GITHUB_WORKFLOW_REF || ''}});
-      if (recovery.retry_kind !== 'known_no_evaluation') {
-        verificationManifest.pending_execution_recovery = recovery;
-        fs.writeFileSync('verification-event-manifest.json', JSON.stringify(verificationManifest,null,2) + '\n');
-        core?.setOutput?.('should_run','false');
-        core?.setOutput?.('skip_reason','Existing verification execution requires targeted recovery');
-        core?.setOutput?.('retrieval_pending','verification_existing_execution');
-        return {shouldRun:false,reason:'verification-existing-execution-retrieval-pending',
-          verificationManifest,retrievalPending:{requirement:'verification_existing_execution',...recovery}};
+      if (error.code === 'VERIFIER_INCOMPLETE_EXECUTION' && context.eventName === 'workflow_dispatch'
+          && process.env.VERIFIER_SEMANTIC_MODE === '0' && verifierEvidence.event_history.complete) {
+        const proof = await recoverAuditedNoJudgeAttempt({
+          github, event:verificationManifest.verification_event,
+          assessment:verificationManifest.assessment_identity, comments:verifierEvidence.event_history.records,
+          currentRun:Number(context.runId), currentAttempt:Number(process.env.GITHUB_RUN_ATTEMPT || 1),
+        });
+        if (!proof) throw error;
+        verificationManifest.audited_no_judge_recovery = proof;
+        retryKnownNoEvaluation = true;
+      } else {
+        if (error.code !== 'VERIFIER_PENDING_EXECUTION') throw error;
+        const recovery = await reconcilePendingExecution({github,event:verificationManifest.verification_event,
+          assessment:verificationManifest.assessment_identity,state:error.pendingState,
+          currentExecution:{run_id:String(context.runId),run_attempt:String(process.env.GITHUB_RUN_ATTEMPT || ''),
+            repo:`${context.repo.owner}/${context.repo.repo}`,workflow_ref:process.env.GITHUB_WORKFLOW_REF || ''}});
+        if (recovery.retry_kind !== 'known_no_evaluation') {
+          verificationManifest.pending_execution_recovery = recovery;
+          fs.writeFileSync('verification-event-manifest.json', JSON.stringify(verificationManifest,null,2) + '\n');
+          core?.setOutput?.('should_run','false');
+          core?.setOutput?.('skip_reason','Existing verification execution requires targeted recovery');
+          core?.setOutput?.('retrieval_pending','verification_existing_execution');
+          return {shouldRun:false,reason:'verification-existing-execution-retrieval-pending',
+            verificationManifest,retrievalPending:{requirement:'verification_existing_execution',...recovery}};
+        }
+        verificationManifest.pending_no_evaluation = recovery.proof;
+        retryKnownNoEvaluation = true;
       }
-      verificationManifest.pending_no_evaluation = recovery.proof;
-      retryKnownNoEvaluation = true;
     }
     if (launchBasis) verificationManifest.verification_request_basis = launchBasis;
     fs.writeFileSync('verification-event-manifest.json', JSON.stringify(verificationManifest, null, 2) + '\n');

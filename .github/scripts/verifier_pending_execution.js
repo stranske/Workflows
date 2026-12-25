@@ -486,6 +486,129 @@ function readRetainedArchive(archive,{maxEntries=80,maxBytes=33554432}={}) {
   }
 }
 
+// Audited legacy result: the pinned standard compare producer returned the
+// no-clients diagnostic before the runner.run_single loop. This binds one
+// immutable historical result, not a general exception for errored rows.
+const PR10_NO_JUDGES = Object.freeze({
+  repo:'stranske/manager-diagnostics',
+  pr:'10',
+  eventId:'c224be238cdd04e26bdcf09414d569c03d48b2aef2fa3bc03e635eed560c0e20',
+  selector:Object.freeze({run_id:51610538841,run_attempt:1,artifact_id:17778530848}),
+  revision:'958b19e556d2f508ed3bc42d0c0f46a724430cf9',
+  validator:'45d26e02e9956471b279bf2b905d5f4e3c87c3f6c772650e37c08268c123ea28',
+  archive:'862cf7879630ca963ad78390995b9cc870b57c5cc22b8e50b933ac65c2a8935c',
+});
+const DEFAULT_COMPARE = Object.freeze({mode:'compare',provider:'',model:'',model2:'',canonical:true});
+
+function verifyAuditedNoJudgeArchive(origin, bytes, event, assessment) {
+  const {createHash} = require('crypto');
+  const sha = content => createHash('sha256').update(content).digest('hex');
+  const audit = PR10_NO_JUDGES;
+  if (event.repo !== audit.repo || event.pr !== audit.pr || validateEvent(event).event_id !== audit.eventId
+      || !sameAssessment(assessment,DEFAULT_COMPARE) || origin.schema !== 'workflows-retained-origin/v1'
+      || origin.repository !== audit.repo || origin.source_run_id !== String(audit.selector.run_id)
+      || origin.source_run_attempt !== String(audit.selector.run_attempt) || origin.artifact_id !== audit.selector.artifact_id
+      || origin.source_run_head_sha !== event.evaluated_sha || origin.workflow_path !== executionBinding('compare').workflow_path
+      || origin.reusable_sha !== audit.revision || origin.helper_sha !== audit.revision
+      || origin.validator_sha256 !== audit.validator || origin.archive_sha256 !== audit.archive
+      || origin.archive_bytes !== bytes.length || sha(bytes) !== audit.archive
+      || canonical(origin.verification_event) !== canonical(event)
+      || !sameAssessment(origin.assessment_identity,assessment)) {
+    throw new Error('Audited no-judge origin does not match the retained attempt');
+  }
+  const files = readRetainedArchive(bytes);
+  const manifest = JSON.parse(files.get('verification-event-manifest.json'));
+  const receipt = JSON.parse(files.get('comparison-execution.json'));
+  const result = files.get('comparison.json');
+  const rows = JSON.parse(result).results;
+  const output = receipt.outputs?.['comparison.json'];
+  if (canonical(manifest.verification_event) !== canonical(event)
+      || !sameAssessment(manifest.assessment_identity,assessment)
+      || receipt.schema !== 'workflows-verifier-comparison-execution/v1' || receipt.mode !== 'compare'
+      || String(receipt.repository).toLowerCase() !== audit.repo || receipt.source_run_id !== origin.source_run_id
+      || receipt.source_run_attempt !== origin.source_run_attempt || receipt.exit_code !== 0
+      || receipt.status !== 'result_unavailable' || receipt.verdict !== 'UNVERIFIABLE_INPUT'
+      || receipt.decision_available !== false || receipt.acceptance_authority !== false
+      || output?.sha256 !== sha(result) || output.bytes !== result.length || rows?.length !== 1
+      || rows[0].used_llm !== false || rows[0].model !== null || rows[0].provider_used !== null
+      || rows[0].raw_content !== null || rows[0].verdict !== 'CONCERNS'
+      || rows[0].error !== 'unverified: compare mode requires two cross-family verifier judges; available families: none.') {
+    throw new Error('Audited no-judge archive does not prove a pre-invocation return');
+  }
+  return {schema:'verifier-audited-no-judge-recovery/v1',origin,compare_judge_generation_performed:false,
+    comparison_sha256:output.sha256};
+}
+
+async function recoverAuditedNoJudgeAttempt({github,event,assessment,comments,currentRun,currentAttempt}) {
+  const audit = PR10_NO_JUDGES;
+  if (event.repo !== audit.repo || event.pr !== audit.pr || event.event_id !== audit.eventId
+      || !sameAssessment(assessment,DEFAULT_COMPARE)) return null;
+  const prefix = `https://github.com/${event.repo}/pull/${event.pr}#issuecomment-`;
+  const sourceRecords = [];
+  const recoveryPending = new Map();
+  const recoveryAttempts = new Set();
+  const recoveryKey = digest({schema:'retained-revalidation-key/v1',event_id:event.event_id,
+    assessment,selector:audit.selector});
+  for (const comment of comments) {
+    if (!TRUSTED_AUTHORS.includes(comment.author) || !String(comment.url).toLowerCase().startsWith(prefix)) continue;
+    const body = String(comment.body);
+    for (const match of body.matchAll(/<!-- (verifier-event-state\/v1|verifier-corpus-decision\/v1) (\{[^\n]+\}) -->/g)) {
+      const row = JSON.parse(match[2]);
+      if (row.verification_event?.event_id !== event.event_id) continue;
+      if (comment.truncated || canonical(row.verification_event) !== canonical(event)
+          || ['repo','pr','head_sha','evaluated_sha'].some(key => row[key] !== event[key])) {
+        throw new Error('Audited no-judge history is incomplete or inconsistent');
+      }
+      if (String(row.run_id) === String(audit.selector.run_id)) sourceRecords.push({row,type:match[1]});
+      if (row.retained_revalidation?.recovery_key === recoveryKey) {
+        const attempt = `${row.run_id}:${row.run_attempt}`;
+        recoveryAttempts.add(attempt);
+        if (row.status === 'pending') {
+          if (recoveryPending.has(attempt)) throw new Error('Duplicate retained recovery pending marker');
+          recoveryPending.set(attempt,row);
+        }
+      }
+    }
+  }
+  const sourceBinding = executionBinding('compare');
+  if (sourceRecords.length !== 2 || sourceRecords.some(({row,type}) =>
+    type !== 'verifier-event-state/v1' || row.schema !== type || row.run_attempt !== '1'
+    || !sameAssessment(row.assessment_identity,assessment) || row.retained_revalidation)
+      || !sourceRecords.some(({row}) => row.status === 'pending'
+        && canonical(row.execution_binding) === canonical(sourceBinding))
+      || !sourceRecords.some(({row}) => row.status === 'incomplete'
+        && row.retry_kind === 'uncertain_execution' && row.retryable === false
+        && row.failure_cause === 'errored_or_contradictory_no_evaluation_payload')) {
+    throw new Error('Audited no-judge attempt does not have the expected authenticated history');
+  }
+
+  const history = {event,assessment,comments,sourceRun:audit.selector.run_id,
+    sourceAttempt:audit.selector.run_attempt,currentRun,currentAttempt,recoveryKey};
+  if (recoveryAttempts.size !== recoveryPending.size) {
+    throw new Error('Prior retained recovery lacks an authenticated pending marker');
+  }
+  const priorRecoveries = [];
+  for (const state of recoveryPending.values()) {
+    const result = await reconcilePendingExecution({github,event,assessment,state});
+    if (result.retry_kind !== 'known_no_evaluation' || result.proof?.publication_conclusion !== 'skipped') {
+      throw new Error('Prior retained recovery might have invoked a judge or published a result');
+    }
+    priorRecoveries.push(result.proof);
+  }
+  if (guardRecoveryHistory({...history,reconciled:priorRecoveries}) !== 'ready') return null;
+
+  const fs = require('fs');
+  const path = require('path');
+  const directory = fs.mkdtempSync(path.join(require('os').tmpdir(),'audited-no-judge-'));
+  try {
+    const origin = await acquireRetainedExecution({github,event,assessment,selector:audit.selector,currentRun,directory});
+    const bytes = fs.readFileSync(path.join(directory,'verification-recovery-source.zip'));
+    return {...verifyAuditedNoJudgeArchive(origin,bytes,event,assessment),prior_recoveries:priorRecoveries};
+  } finally {
+    fs.rmSync(directory,{recursive:true,force:true});
+  }
+}
+
 const REPAIR_MARKER=/<!-- verifier-input-repair\/v1 (\{[^\n]+\}) -->/g;
 const TRUSTED_AUTHORS=['github-actions','github-actions[bot]'];
 const BAD_RECEIPT_STATUS=['process_failed','retention_failed','output_truncated','invalid_output'];
@@ -616,4 +739,4 @@ async function publishInputRepairProvenance({github,owner,repo,prNumber,assessme
   }
 }
 
-module.exports = {executionBinding,reconcilePendingExecution,acquireRetainedExecution,guardRecoveryHistory,guardRetainedRecoveryHistory,publishRetainedReport,readRetainedArchive,publishInputRepairProvenance};
+module.exports = {executionBinding,reconcilePendingExecution,acquireRetainedExecution,guardRecoveryHistory,guardRetainedRecoveryHistory,publishRetainedReport,readRetainedArchive,publishInputRepairProvenance,recoverAuditedNoJudgeAttempt,verifyAuditedNoJudgeArchive};

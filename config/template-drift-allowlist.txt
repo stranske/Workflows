@@ -25,15 +25,6 @@ divergence = Trusted issue authors 2026-12-23: both surfaces run on an issue eve
 divergence_reviewed = 2026-11-23
 fingerprint_refreshed = 2026-12-23
 
-[pair.7]
-main = .github/workflows/agents-capability-check.yml
-template = templates/consumer-repo/.github/workflows/agents-capability-check.yml
-main_sha256 = a1adb7c005e2ce7cc1c2adac2c1f29203fe803e884d012193f609a36b2cb8e3b
-template_sha256 = 22bdb5d6d4b200c3465473cf2b68dd38a253a1586d02b218cf38b432b3301d23
-divergence = Trusted issue authors 2026-12-23: both surfaces run on an issue event only for a trusted author or labeller (docs/LABELS.md); the same condition was applied to root and consumer, existing divergence unchanged and not re-reviewed. Prior: Named-secrets rollout 2026-08-23: both surfaces now pass named setup-api-client secret inputs instead of the whole-secrets-context blob, applied identically to root and consumer, and scoped to each workflow's DECLARED workflow_call secrets where that context is a closed set. Removing that handoff is the demonstrated remedy for GitHub's suspicious-workflow hold (agents-dedup then ran at run_attempt 1 with nothing approved after 22 days held). Prior divergence unchanged: Intentional divergence re-baselined 2026-08-22 after both surfaces migrated from the retired check_capability alias to classify_capabilities. The consumer template retains SHA-pinned actions and LangSmith tracing while the root workflow retains in-repo concurrency and sparse-checkout plumbing; do not align wholesale because that would strip the consumer security contract.
-divergence_reviewed = 2026-08-22
-fingerprint_refreshed = 2026-12-23
-
 [pair.9]
 main = .github/workflows/agents-dedup.yml
 template = templates/consumer-repo/.github/workflows/agents-dedup.yml

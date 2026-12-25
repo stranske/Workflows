@@ -2254,9 +2254,21 @@ async function resolveGateConclusion({ github, context, pr, eventName, payload, 
 
 async function resolveGateRun({ github, context, pr, eventName, payload, core }) {
   if (eventName === 'workflow_run') {
+    const run = payload?.workflow_run;
+    const runId = Number(run?.id) || 0;
+    const runHeadSha = normalise(run?.head_sha);
+    const prHeadSha = normalise(pr?.head?.sha);
+    if (!runHeadSha || !prHeadSha || runHeadSha !== prHeadSha) {
+      if (core?.info) {
+        core.info(
+          `[keepalive] Gate run ${runId} is for commit ${runHeadSha || 'unknown'}, not PR head ${prHeadSha || 'unknown'}; treating Gate as pending.`,
+        );
+      }
+      return { conclusion: '', runId: 0 };
+    }
     return {
-      conclusion: normalise(payload?.workflow_run?.conclusion),
-      runId: payload?.workflow_run?.id ? Number(payload.workflow_run.id) : 0,
+      conclusion: normalise(run?.conclusion),
+      runId,
     };
   }
 
@@ -3643,7 +3655,9 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     if (failurePause.atThreshold) {
       const wouldExecute = ['run', 'fix', 'review', 'conflict'].includes(action);
       const transientGateWait =
-        action === 'wait' && reason === 'gate-cancelled-transient';
+        action === 'wait' &&
+        reason === 'gate-cancelled-transient' &&
+        tasksRemaining;
       if (wouldExecute || transientGateWait) {
         action = 'wait';
         reason = 'failure-threshold';
@@ -4422,6 +4436,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const deferredFailureLeaseRetryReason =
       baseReason === 'failure-threshold' ||
       (baseReason === 'gate-cancelled-transient' &&
+        tasksUnchecked > 0 &&
         failurePauseOnSummary.atThreshold);
     const shouldRetryDeferredFailureLease =
       !isForceRetry &&
