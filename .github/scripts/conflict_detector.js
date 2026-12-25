@@ -245,17 +245,15 @@ async function checkCILogsForConflicts(github, context, prNumber, headSha) {
   }
 }
 
-// Page size and page cap for the comment tail read in checkCommentsForConflicts.
 const COMMENT_PAGE_SIZE = 100;
-const MAX_COMMENT_TAIL_PAGES = 3;
 const RECENT_COMMENT_COUNT = 10;
 
 /**
  * Read the newest issue/PR comments without walking the whole thread.
  * issues.listComments returns oldest-first and ignores sort/direction, so the
  * tail is located from the thread's comment count and read back-to-front,
- * stopping once enough non-ignored comments are collected or the page cap is hit.
- * Returned comments are in chronological order.
+ * stopping once enough non-ignored comments are collected or the thread is exhausted.
+ * Returned comments exclude bot and system noise and are in chronological order.
  */
 async function listRecentComments(github, context, prNumber) {
   const baseParams = {
@@ -266,25 +264,26 @@ async function listRecentComments(github, context, prNumber) {
 
   if (typeof github.rest.issues.get !== 'function') {
     // Minimal clients without issues.get: a single bounded request.
-    return (
-      (await github.rest.issues.listComments({ ...baseParams, per_page: COMMENT_PAGE_SIZE })).data || []
-    );
+    const { data } = await github.rest.issues.listComments({
+      ...baseParams,
+      per_page: COMMENT_PAGE_SIZE,
+    });
+    return (data || []).filter((comment) => !isIgnoredComment(comment));
   }
 
   const issue = (await github.rest.issues.get(baseParams)).data || {};
   const totalComments = Number(issue.comments) || 0;
   const lastPage = Math.max(1, Math.ceil(totalComments / COMMENT_PAGE_SIZE));
-  const firstPage = Math.max(1, lastPage - MAX_COMMENT_TAIL_PAGES + 1);
 
   let comments = [];
-  for (let page = lastPage; page >= firstPage; page--) {
+  for (let page = lastPage; page >= 1; page--) {
     const { data } = await github.rest.issues.listComments({
       ...baseParams,
       per_page: COMMENT_PAGE_SIZE,
       page,
     });
-    comments = (data || []).concat(comments);
-    if (comments.filter((comment) => !isIgnoredComment(comment)).length >= RECENT_COMMENT_COUNT) {
+    comments = (data || []).filter((comment) => !isIgnoredComment(comment)).concat(comments);
+    if (comments.length >= RECENT_COMMENT_COUNT) {
       break;
     }
   }
@@ -303,9 +302,7 @@ async function checkCommentsForConflicts(github, context, prNumber) {
     const comments = await listRecentComments(github, context, prNumber);
 
     // Check recent comments (last 10) and ignore bot/system noise
-    const recentComments = comments
-      .filter((comment) => !isIgnoredComment(comment))
-      .slice(-RECENT_COMMENT_COUNT);
+    const recentComments = comments.slice(-RECENT_COMMENT_COUNT);
 
     for (const comment of recentComments) {
       for (const pattern of CONFLICT_PATTERNS) {

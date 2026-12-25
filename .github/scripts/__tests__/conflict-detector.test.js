@@ -310,9 +310,9 @@ test('checkCommentsForConflicts ignores a conflict that is older than the last 1
   assert.deepEqual(requestedPages, [3]);
 });
 
-test('checkCommentsForConflicts reads back a page when the newest page is mostly ignored comments', async () => {
-  const comments = buildThread(250, { 195: CONFLICT_BODY });
-  for (let id = 201; id <= 250; id++) {
+test('checkCommentsForConflicts reads back past three pages of ignored comments', async () => {
+  const comments = buildThread(550, { 195: CONFLICT_BODY });
+  for (let id = 201; id <= 550; id++) {
     comments[id - 1].user = { login: 'github-actions[bot]', type: 'Bot' };
   }
   const requestedPages = [];
@@ -325,5 +325,5 @@ test('checkCommentsForConflicts reads back a page when the newest page is mostly
 
   assert.equal(result.hasConflict, true);
   assert.equal(result.commentId, 195);
-  assert.deepEqual(requestedPages, [3, 2]);
+  assert.deepEqual(requestedPages, [6, 5, 4, 3, 2]);
 });

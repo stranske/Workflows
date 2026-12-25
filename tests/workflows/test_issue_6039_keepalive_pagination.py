@@ -12,7 +12,7 @@ from tests.workflows.node_tap import assert_named_node_test
 _RATE_LIMIT_NOTICE_TEST = "recent rate-limit notice is found after many comments"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _KEEPALIVE_LOOP_JS = _REPO_ROOT / ".github/scripts/keepalive_loop.js"
-# Directories the deliberate-break run copies; everything else is symlinked read-only.
+# Directories the deliberate-break run copies; other paths are symlinked.
 _SCRATCH_COPY_DIRS = (
     Path(".github/scripts"),
     Path("templates/consumer-repo/.github/scripts"),
@@ -118,31 +118,26 @@ def _run_first_page_scan_break(scratch_root: Path) -> subprocess.CompletedProces
 def test_issue_6039_deliberate_break_first_page_scan_misses_recent_notice(tmp_path: Path) -> None:
     """Acceptance deliberate-break: single-page comment fetch misses comment 25."""
     _require_node()
-    scratch_root = _build_scratch_checkout(tmp_path / "checkout")
-    failed = _run_first_page_scan_break(scratch_root)
-    assert failed.returncode != 0, "pre-fix first-page scan should fail the named keepalive regression test"  # fmt: skip
-
-    test_file = _REPO_ROOT / ".github/scripts/__tests__/keepalive-loop.test.js"
-    _run_named_test(test_file, _RATE_LIMIT_NOTICE_TEST)
-
-
-def test_issue_6233_deliberate_break_never_writes_the_checked_in_scripts(tmp_path: Path) -> None:
-    """Concurrent xdist readers hash/import the checked-in loop scripts; never rewrite them."""
-    _require_node()
     watched = (
         _KEEPALIVE_LOOP_JS,
         _REPO_ROOT / "templates/consumer-repo/.github/scripts/keepalive_loop.js",
     )
-    before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in watched]
+    original_mtimes = [path.stat().st_mtime_ns for path in watched]
 
     scratch_root = _build_scratch_checkout(tmp_path / "checkout")
     failed = _run_first_page_scan_break(scratch_root)
+    assert [path.stat().st_mtime_ns for path in watched] == original_mtimes
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert re.search(
+        rf"^not ok [0-9]+ - {re.escape(_RATE_LIMIT_NOTICE_TEST)}$",
+        failed.stdout,
+        re.MULTILINE,
+    ), (
+        failed.stdout + failed.stderr
+    )
 
-    assert failed.returncode != 0
-    assert (scratch_root / ".github/scripts/keepalive_loop.js").read_text(
-        encoding="utf-8"
-    ) != _KEEPALIVE_LOOP_JS.read_text(encoding="utf-8")
-    assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in watched] == before
+    test_file = _REPO_ROOT / ".github/scripts/__tests__/keepalive-loop.test.js"
+    _run_named_test(test_file, _RATE_LIMIT_NOTICE_TEST)
 
 
 def test_issue_6039_conflict_detector_lists_101_pr_files() -> None:
