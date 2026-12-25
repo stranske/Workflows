@@ -57,14 +57,16 @@ def _local_table_paths() -> list[str]:
 def test_boundary_table_paths_exist() -> None:
     local_paths = _local_table_paths()
     missing_required = REQUIRED_LOCAL_PATHS - set(local_paths)
-    assert not missing_required, (
-        f"boundary table must name each local boundary file; missing: {sorted(missing_required)}"
-    )
+    assert (
+        missing_required == set()
+    ), f"boundary table must name each local boundary file; missing: {sorted(missing_required)}"
     missing = [path for path in local_paths if not (REPO_ROOT / path).exists()]
-    assert not missing, f"boundary table names local path(s) that do not exist: {missing}"
+    assert missing == [], f"boundary table names local path(s) that do not exist: {missing}"
 
 
 def test_hosted_seat_is_documented() -> None:
     text = LOCAL_LANES.read_text(encoding="utf-8")
-    assert "lane-seat.yml" in text, "LOCAL_LANES.md must name the hosted seat workflow"
-    assert "stranske/lanes" in text, "LOCAL_LANES.md must name where hosted seat state is kept"
+    assert text.count("lane-seat.yml") >= 1, "LOCAL_LANES.md must name the hosted seat workflow"
+    assert (
+        text.count("stranske/lanes") >= 1
+    ), "LOCAL_LANES.md must name where hosted seat state is kept"
