@@ -9,12 +9,17 @@ from scripts.runner_lib.acceptance_gate import extract_commands
 
 def test_resolve_pull_numbers_discovers_head_branch_without_token(monkeypatch) -> None:
     """Without a token, discovery uses the public pulls list endpoint only."""
+    owner, _repo_name = acceptance.REPO.split("/", 1)
+    expected_path = (
+        f"/repos/{acceptance.REPO}/pulls?state=open&head={owner}:{refresh.DEFAULT_HEAD_BRANCH}&per_page=10"
+    )
 
     def fake_request(method: str, path: str, token: str, *args, **kwargs):
         assert method == "GET"
         assert token == ""
-        assert "/pulls?state=open&head=" in path
-        return [{"number": 6167}]
+        if path == expected_path:
+            return [{"number": 6167}]
+        return []
 
     monkeypatch.setattr(refresh.api_client, "request_json_once", fake_request)
     numbers = refresh.resolve_pull_numbers(

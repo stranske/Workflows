@@ -5151,15 +5151,25 @@ test('legacy count-only failure records stay paused until baseline head changes 
 test('recovery text names a step that works in this topology', async () => {
   const { buildKeepaliveRecoveryText } = require('../keepalive_loop.js');
   const rootCopy = buildKeepaliveRecoveryText('root');
-  const consumerCopy = buildKeepaliveRecoveryText('consumer');
+  const consumerConsolidated = buildKeepaliveRecoveryText('consumer', { labelWakeupSupported: true });
+  const consumerNonConsolidated = buildKeepaliveRecoveryText('consumer', { labelWakeupSupported: false });
   assert.match(rootCopy.immediateRetryBullet, /`agent:retry`/);
   assert.match(rootCopy.immediateRetryBullet, /agents-keepalive-loop\.yml/);
-  assert.match(consumerCopy.immediateRetryBullet, /`agent:retry`/);
-  assert.match(consumerCopy.immediateRetryBullet, /agents-81-gate-followups\.yml/);
-  assert.doesNotMatch(consumerCopy.pauseClearEvents, /does not wake consumer keepalive/);
+  assert.match(consumerConsolidated.immediateRetryBullet, /`agent:retry`/);
+  assert.match(consumerConsolidated.immediateRetryBullet, /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.immediateRetryBullet, /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.immediateRetryBullet, /force_retry=true/);
+  assert.doesNotMatch(consumerNonConsolidated.immediateRetryBullet, /`agent:retry`/);
+  assert.match(consumerConsolidated.skippedRetryLines.join('\n'), /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.skippedRetryLines.join('\n'), /force_retry=true/);
+  assert.match(consumerConsolidated.cancelledRetryLines.join('\n'), /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.deferImmediateRetry, /force_retry=true/);
+  assert.doesNotMatch(consumerConsolidated.pauseClearEvents, /does not wake consumer keepalive/);
   assert.match(rootCopy.rateLimitRestartStep2, /keepalive loop/);
-  assert.match(consumerCopy.rateLimitRestartStep2, /Gate followups keepalive evaluation/);
-  assert.doesNotMatch(consumerCopy.rateLimitRestartStep2, /keepalive loop to retry/);
+  assert.match(consumerConsolidated.rateLimitRestartStep2, /Gate followups keepalive evaluation/);
+  assert.match(consumerNonConsolidated.rateLimitRestartStep2, /force_retry=true/);
+  assert.doesNotMatch(consumerConsolidated.rateLimitRestartStep2, /keepalive loop to retry/);
+  const consumerCopy = consumerConsolidated;
   const headSha = 'sha-lane-text';
   const renderSummaryForLane = async ({ retryWorkflowId, action, reason, runResult }) => {
     const github = buildGithubStub({
@@ -5225,7 +5235,8 @@ test('recovery text names a step that works in this topology', async () => {
     assert.match(consumerBody, /Pause clears on.*`agent:retry`/);
     assert.match(consumerBody, /agents-81-gate-followups\.yml/);
     if (variant.runResult === 'failure') {
-      assert.match(consumerBody, /- Add the `agent:retry` label to this PR/);
+      assert.match(consumerBody, /agents-81-gate-followups\.yml/);
+      assert.match(consumerBody, /force_retry=true/);
     }
     assert.match(consumerBody, /Paused at failure threshold \(3\/3\)/);
   }

@@ -2353,46 +2353,73 @@ function normaliseKeepaliveTopology(retryWorkflowId) {
   return id === 'agents-keepalive-loop.yml' ? 'root' : 'consumer';
 }
 
+function consumerLabelWakeupSupported(options = {}) {
+  if (typeof options.labelWakeupSupported === 'boolean') {
+    return options.labelWakeupSupported;
+  }
+  return process.env.USE_CONSOLIDATED_WORKFLOWS === 'true';
+}
+
 /**
  * Build operator-facing recovery copy for a keepalive topology.
  * @param {'root'|'consumer'} topology
+ * @param {{ labelWakeupSupported?: boolean }} [options]
  */
-function buildKeepaliveRecoveryText(topology) {
+function buildKeepaliveRecoveryText(topology, options = {}) {
   const resolved = topology === 'root' ? 'root' : 'consumer';
   const dispatchWorkflow = resolved === 'root'
     ? 'agents-keepalive-loop.yml'
     : 'agents-81-gate-followups.yml';
   const labelStep = 'Add the `agent:retry` label to this PR';
-  const immediateRetryStep =
-    `${labelStep} (or dispatch \`${dispatchWorkflow}\` with \`force_retry=true\`)`;
+  const dispatchRetryStep = `Dispatch \`${dispatchWorkflow}\` with \`force_retry=true\``;
+  const labelWakeupSupported = resolved === 'root' || consumerLabelWakeupSupported(options);
+  const immediateRetryStep = resolved === 'root' || labelWakeupSupported
+    ? `${labelStep} (or ${dispatchRetryStep})`
+    : dispatchRetryStep;
   const immediateRetryBullet = `- ${immediateRetryStep}`;
   const immediateRetryShort = `- ${labelStep}`;
+  const consumerRetryBullet = immediateRetryBullet;
   const pauseClearEvents =
     `\`agent:retry\` (or \`workflow_dispatch\` of \`${dispatchWorkflow}\` with \`force_retry=true\`), ` +
     'the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
   const retryTriggerNoun = resolved === 'root'
     ? 'keepalive loop'
     : 'Gate followups keepalive evaluation';
-  const rateLimitRestartStep2 =
-    `2. **Add** the \`agent:retry\` label to this PR\n` +
-    `   - This will trigger the ${retryTriggerNoun} to retry\n` +
-    '   - The `agent:rate-limited` label will be automatically removed';
+  const rateLimitRestartStep2 = resolved === 'root'
+    ? (
+      `2. **Add** the \`agent:retry\` label to this PR\n` +
+      `   - This will trigger the ${retryTriggerNoun} to retry\n` +
+      '   - The `agent:rate-limited` label will be automatically removed'
+    )
+    : (
+      `2. **Retry** via ${dispatchRetryStep}\n` +
+      `   - This will trigger the ${retryTriggerNoun} to retry\n` +
+      (labelWakeupSupported
+        ? '   - Consolidated repos (`USE_CONSOLIDATED_WORKFLOWS==\'true\'`) may also use the `agent:retry` label when `agents:keepalive` is present\n'
+        : '')
+      + '   - The `agent:rate-limited` label will be automatically removed'
+    );
+  const skippedLeadLine = resolved === 'consumer'
+    ? `${consumerRetryBullet}, OR`
+    : `${immediateRetryShort}, OR`;
+  const cancelledLeadLine = resolved === 'consumer' ? consumerRetryBullet : immediateRetryShort;
   return {
     immediateRetryBullet,
     immediateRetryShort,
     skippedRetryLines: [
       '**To retry:**',
-      `${immediateRetryShort}, OR`,
+      skippedLeadLine,
       '- Wait for conditions to resolve (e.g., Gate success, labels present)',
     ],
     cancelledRetryLines: [
       '**To retry:**',
-      immediateRetryShort,
+      cancelledLeadLine,
     ],
     pauseClearEvents,
     rateLimitRestartStep2,
-    deferImmediateRetry: `**To retry immediately:** ${labelStep}`,
+    deferImmediateRetry: `**To retry immediately:** ${immediateRetryStep}`,
     dispatchWorkflow,
+    labelWakeupSupported,
   };
 }
 
