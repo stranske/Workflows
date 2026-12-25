@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const {
   buildCanaryPromotionEvidence, dispatchCanaryPromotion, dispatchDeliveryRefresh,
-  canaryRefreshDecision, dispatchCanaryRefresh,
+  canaryRefreshDecision, dispatchCanaryRefresh, readCanaryRefreshState,
   CANARY_REFRESH_DEBOUNCE_MS,
   sealedPromotionHealth, reportSealedPromotionHealth, publishPromotionHealthCheck,
 } = require('../consumer_sync/maint71_merge_sync_prs');
@@ -836,3 +836,61 @@ for (const phase of ['canary', 'promote']) {
     });
   }
 }
+
+// Reads the refresh decision as seen from Maint 68 run 1 (or a non-run caller when
+// `ignoreRunId` is omitted) with one other Maint 68 run in `otherStatus`.
+async function readRefreshWithOtherRun(otherStatus, extra = {}) {
+  const newSource = 'a'.repeat(40);
+  const queuedSource = 'b'.repeat(40);
+  const other = {
+    id: 2, status: otherStatus, conclusion: null, head_branch: 'main', head_sha: queuedSource,
+    created_at: '2026-12-25T18:44:23Z', updated_at: '2026-12-25T18:44:23Z',
+    display_title: `Maint 68 canary full source=${queuedSource} candidates=${expectedCanaries.join(',')} dry=false guard=delivery-v1`,
+  };
+  const api = harness((params) => (params.status && params.status !== otherStatus ? [] : [other]));
+  api.client.rest.repos.getCommit = async () => ({ data: {
+    sha: newSource, commit: { committer: { date: '2026-12-25T18:39:00Z' } },
+  } });
+  api.client.rest.repos.getContent = async () => ({ data: {
+    content: Buffer.from(JSON.stringify({
+      canaries: expectedCanaries.map((repo) => ({ repo })),
+    })).toString('base64'),
+  } });
+  // Keep the read hermetic: no git fetch for the delivery digest; the decision
+  // falls back to the source-sha key.
+  const digestModule = require('../consumer_sync/consumer_delivery_digest');
+  const originalRead = digestModule.readDeliveryPayload;
+  const originalLog = console.log;
+  digestModule.readDeliveryPayload = async () => { throw new Error('digest unavailable in test'); };
+  console.log = () => {};
+  try {
+    return await readCanaryRefreshState({
+      ...api, expectedCanaries, sourceSha: newSource, now: Date.parse('2026-12-25T18:52:18Z'), ...extra,
+    });
+  } finally {
+    digestModule.readDeliveryPayload = originalRead;
+    console.log = originalLog;
+  }
+}
+
+test('a running delivery does not yield to a queued delivery', async () => {
+  // Inside a running Maint 68 (ignoreRunId set), only an in_progress run writes.
+  // The shared concurrency group means a queued or pending run is waiting for this run.
+  for (const status of ['pending', 'queued']) {
+    const state = await readRefreshWithOtherRun(status, { ignoreRunId: 1 });
+    assert.equal(state.eligible, true, `${status} run must not block the running delivery`);
+    assert.notEqual(state.state, 'writer-active');
+  }
+  const running = await readRefreshWithOtherRun('in_progress', { ignoreRunId: 1 });
+  assert.equal(running.eligible, false);
+  assert.equal(running.state, 'writer-active');
+  assert.equal(running.run_id, 2);
+
+  // A caller that decides whether to start a run still counts a queued run as a
+  // writer so it does not queue a duplicate.
+  for (const status of ['queued', 'pending']) {
+    const caller = await readRefreshWithOtherRun(status);
+    assert.equal(caller.eligible, false);
+    assert.equal(caller.state, 'writer-active');
+  }
+});
