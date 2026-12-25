@@ -62,6 +62,9 @@ def test_every_uv_install_retries_once_after_failure() -> None:
         assert (
             retry.get("continue-on-error", False) is False
         ), f"{job_name}: a second failure must fail the job"
+        assert (
+            job.get("continue-on-error", False) is False
+        ), f"{job_name}: the workflow must report the failed job after the retry is exhausted"
         assert (first.get("with") or {}).get("enable-cache") is False, job_name
         assert retry.get("with") == first.get("with"), f"{job_name}: retry must use the same inputs"
 
