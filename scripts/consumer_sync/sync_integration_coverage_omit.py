@@ -33,12 +33,25 @@ DEFAULT_TEMPLATE = (
 )
 
 _OMIT_BLOCK_RE = re.compile(
-    # Quote-aware body: a ``]`` inside a quoted pattern must not end the array.
-    r"(?P<prefix>^omit\s*=\s*)(?P<body>\[(?:\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'|[^\]\"'])*\])",
-    re.MULTILINE | re.DOTALL,
+    # Quote- and comment-aware body: a ``]`` inside a quoted pattern or ``#`` comment
+    # must not end the array, and quotes inside ``#`` comments must not open strings.
+    r"(?P<prefix>^[ \t]*omit[ \t]*=[ \t]*)"
+    r"(?P<body>\[(?:"
+    r'"""(?:[^"\\]|\\[\s\S]|"(?!""))*"{0,2}"""'
+    r"|'''(?:[^']|'(?!''))*'{0,2}'''"
+    r'|"(?:[^"\\\n]|\\[^\n])*"'
+    r"|'[^'\n]*'"
+    r"|#[^\n]*"
+    r"|[^\]\"'#]"
+    r")*\])",
+    re.MULTILINE,
 )
-_COVERAGE_RUN_HEADER_RE = re.compile(r"^\[tool\.coverage\.run\]\s*$", re.MULTILINE)
-_TABLE_HEADER_RE = re.compile(r"^\[", re.MULTILINE)
+_COVERAGE_RUN_HEADER_RE = re.compile(
+    r"^[ \t]*\[[ \t]*tool[ \t]*\.[ \t]*coverage[ \t]*\.[ \t]*run[ \t]*\]"
+    r"[ \t]*(?:#[^\r\n]*)?(?=\r?\n|\Z)",
+    re.MULTILINE,
+)
+_TABLE_HEADER_RE = re.compile(r"^[ \t]*\[", re.MULTILINE)
 
 
 def _coverage_omit(document: dict[str, Any]) -> list[str]:
