@@ -279,3 +279,152 @@ def test_omit_array_with_multiline_strings(tmp_path: Path) -> None:
 
     run = tomllib.loads(target.read_text(encoding="utf-8"))["tool"]["coverage"]["run"]
     assert run == {"omit": [*existing, "tools/*"], "branch": True}
+
+
+def test_multiline_string_with_table_like_line_inside_omit_array(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        "[tool.coverage.run]\n"
+        'omit = ["""\n'
+        '[generated/*""",\n'
+        "'''\n"
+        "[vendor/*''',\n"
+        "]\n"
+        "branch = true\n"
+        "\n"
+        "[tool.coverage.report]\n"
+        'omit = ["legacy/*"]\n',
+        encoding="utf-8",
+    )
+    existing = ["[generated/*", "[vendor/*"]
+    assert (
+        tomllib.loads(target.read_text(encoding="utf-8"))["tool"]["coverage"]["run"]["omit"]
+        == existing
+    )
+
+    assert sync_omit.apply_coverage_omit(target, ["tools/*"], apply=True) == ["tools/*"]
+
+    data = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert data["tool"]["coverage"]["run"] == {"omit": [*existing, "tools/*"], "branch": True}
+    assert data["tool"]["coverage"]["report"] == {"omit": ["legacy/*"]}
+
+
+def test_multiline_string_before_omit_with_fake_header_and_fake_omit(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        "[tool.coverage.run]\n"
+        'note = """\n'
+        "[tool.coverage.report]\n"
+        'omit = ["fake/*"]\n'
+        '"""\n'
+        'omit = ["tests/*"]\n'
+        "branch = true\n"
+        "\n"
+        "[tool.coverage.report]\n"
+        'omit = ["legacy/*"]\n',
+        encoding="utf-8",
+    )
+
+    assert sync_omit.apply_coverage_omit(target, ["tools/*"], apply=True) == ["tools/*"]
+
+    data = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert data["tool"]["coverage"]["run"]["omit"] == ["tests/*", "tools/*"]
+    assert data["tool"]["coverage"]["run"]["note"] == '[tool.coverage.report]\nomit = ["fake/*"]\n'
+    assert data["tool"]["coverage"]["run"]["branch"] is True
+    assert data["tool"]["coverage"]["report"] == {"omit": ["legacy/*"]}
+
+
+def test_multiline_string_in_earlier_table_containing_run_header(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        "[tool.example]\n"
+        'snippet = """\n'
+        "[tool.coverage.run]\n"
+        'omit = ["fake/*"]\n'
+        '"""\n'
+        "\n"
+        "[tool.coverage.run]\n"
+        'omit = ["tests/*"]\n'
+        "branch = true\n",
+        encoding="utf-8",
+    )
+
+    assert sync_omit.apply_coverage_omit(target, ["tools/*"], apply=True) == ["tools/*"]
+
+    data = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert data["tool"]["example"]["snippet"] == '[tool.coverage.run]\nomit = ["fake/*"]\n'
+    assert data["tool"]["coverage"]["run"] == {"omit": ["tests/*", "tools/*"], "branch": True}
+
+
+def test_nested_multiline_array_before_omit_in_run_table(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        "[tool.coverage.run]\n"
+        "extra = [\n"
+        '    ["a"],\n'
+        "]\n"
+        'omit = ["tests/*"]\n'
+        "branch = true\n"
+        "\n"
+        "[tool.coverage.report]\n"
+        'omit = ["legacy/*"]\n',
+        encoding="utf-8",
+    )
+
+    assert sync_omit.apply_coverage_omit(target, ["tools/*"], apply=True) == ["tools/*"]
+
+    data = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert data["tool"]["coverage"]["run"] == {
+        "extra": [["a"]],
+        "omit": ["tests/*", "tools/*"],
+        "branch": True,
+    }
+    assert data["tool"]["coverage"]["report"] == {"omit": ["legacy/*"]}
+
+
+def test_multiline_strings_with_trailing_quotes_in_omit_array(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        "[tool.coverage.run]\n"
+        "omit = [\n"
+        '    """\n[gen/""""",\n'
+        "    '''\n[vendor/''''',\n"
+        "]\n"
+        "branch = true\n",
+        encoding="utf-8",
+    )
+    existing = ['[gen/""', "[vendor/''"]
+    assert (
+        tomllib.loads(target.read_text(encoding="utf-8"))["tool"]["coverage"]["run"]["omit"]
+        == existing
+    )
+
+    assert sync_omit.apply_coverage_omit(target, ["tools/*"], apply=True) == ["tools/*"]
+
+    run = tomllib.loads(target.read_text(encoding="utf-8"))["tool"]["coverage"]["run"]
+    assert run == {"omit": [*existing, "tools/*"], "branch": True}
+
+
+def test_inline_table_and_crlf_do_not_confuse_omit_scan(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    target.write_bytes(
+        b"[tool.coverage.run] # crlf header\r\n"
+        b'meta = { omit = ["inside/*"] }\r\n'
+        b'omit = ["tests/*"] # keep comment\r\n'
+        b"branch = true\r\n"
+        b"\r\n"
+        b"[tool.coverage.report]\r\n"
+        b'omit = ["legacy/*"]\r\n'
+    )
+
+    assert sync_omit.apply_coverage_omit(target, ["tools/*"], apply=True) == ["tools/*"]
+
+    updated = target.read_text(encoding="utf-8")
+    assert "# keep comment" in updated
+    data = tomllib.loads(updated)
+    assert data["tool"]["coverage"]["run"] == {
+        "meta": {"omit": ["inside/*"]},
+        "omit": ["tests/*", "tools/*"],
+        "branch": True,
+    }
+    assert data["tool"]["coverage"]["report"] == {"omit": ["legacy/*"]}
