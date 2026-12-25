@@ -27,7 +27,7 @@ EXPECTED_HEADERS = (
 PLACEHOLDER_VALUES = {"", "-", "--", "n/a", "na", "tbd", "todo", "none"}
 
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
-_MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+_MD_LINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\(([^)\n]+)\)")
 
 
 @dataclass(frozen=True)
@@ -241,11 +241,12 @@ def test_parse_contract_includes_rows_without_outer_pipes() -> None:
     assert [row.function for row in parse_contract_rows(markdown)] == ["Compile", "Validate"]
 
 
-def test_readme_and_docs_index_link_product_contract() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    docs_index = (ROOT / "docs/README.md").read_text(encoding="utf-8")
-    assert "docs/PRODUCT_CONTRACT.md" in readme
-    assert "PRODUCT_CONTRACT.md" in docs_index
+@pytest.mark.parametrize("index_path", ["README.md", "docs/README.md"])
+def test_readme_and_docs_index_link_product_contract(index_path: str) -> None:
+    index = ROOT / index_path
+    destination = CONTRACT.relative_to(index.parent).as_posix()
+    links = _MD_LINK_RE.findall(index.read_text(encoding="utf-8"))
+    assert destination in links, f"{index_path} needs a Markdown link to {destination}"
 
 
 @pytest.mark.parametrize("command_or_run", ["", "TBD", "` TBD `", "`n/a`"])
