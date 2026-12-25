@@ -60,3 +60,14 @@ def test_every_uv_install_retries_once_after_failure() -> None:
         assert retry.get("with") == first.get("with"), f"{job_name}: retry must use the same inputs"
 
     assert {"lint-format", "lint-ruff", "typecheck-mypy", "tests"} <= jobs_with_uv
+
+
+def test_uv_retry_finishes_before_dependency_installation() -> None:
+    jobs = _jobs()
+    for job_name in ("lint-format", "lint-ruff", "typecheck-mypy", "tests"):
+        steps = jobs[job_name]["steps"]
+        retry_index, _ = _setup_uv_steps(steps)[-1]
+        dependency_index = next(
+            index for index, step in enumerate(steps) if step.get("name") == "Install dependencies"
+        )
+        assert retry_index < dependency_index, f"{job_name}: dependencies require uv first"
