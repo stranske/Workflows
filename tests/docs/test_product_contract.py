@@ -24,7 +24,7 @@ EXPECTED_HEADERS = (
     "Owning files",
 )
 
-PLACEHOLDER_VALUES = {"", "-", "--", "n/a", "na", "tbd", "todo", "none"}
+PLACEHOLDER_VALUES = {"", "-", "--", "–", "—", "n/a", "na", "tbd", "todo", "none"}
 
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
 _MD_LINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\(([^)\n]+)\)")
@@ -291,13 +291,15 @@ def test_validator_checks_each_owning_path(tmp_path: Path) -> None:
     ("command", "owning_file", "diagnostic"),
     [
         ("", "`README.md`", "missing command or run"),
+        ("—", "`README.md`", "missing command or run"),
+        ("`–`", "`README.md`", "missing command or run"),
         (
             "`check`",
             "`scripts/does_not_exist_sync_manifest_compiler.py`",
             "owning file does not exist: 'scripts/does_not_exist_sync_manifest_compiler.py'",
         ),
     ],
-    ids=["missing-command", "missing-owning-file"],
+    ids=["missing-command", "em-dash-command", "en-dash-command", "missing-owning-file"],
 )
 def test_named_contract_check_rejects_invalid_last_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, owning_file: str, diagnostic: str
