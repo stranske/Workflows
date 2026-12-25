@@ -232,6 +232,8 @@ def test_held_approval_state_requires_review_on_both_surfaces(
             }
         )
     )
+    _write_converged(tmp_path, "stranske/Workflows", [{"title": "Review proposal"}])
+    packet_path = tmp_path / "human-decision-packet.md"
     notifications = []
     monkeypatch.setattr(notify, "display_notification", lambda **kw: notifications.append(kw))
     monkeypatch.setattr(
@@ -239,10 +241,15 @@ def test_held_approval_state_requires_review_on_both_surfaces(
     )
     assert notify.main() == 0
     assert notifications[0]["title"] == "Repo-review: approvals remain held"
-    assert "do not upload" in notifications[0]["message"]
+    assert "1 agreed candidate awaiting decision" in notifications[0]["subtitle"]
+    assert str(packet_path.resolve()) in notifications[0]["message"]
+    assert "do not upload" in notifications[0]["message"].lower()
     desktop = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text()
     assert "Review approvals remain held" in desktop
     assert f"{held} approval(s), {conflicts} unresolved scope conflict(s)" in desktop
+    assert "1 agreed candidate still awaiting decision" in desktop
+    assert "**stranske/Workflows**: 1" in desktop
+    assert str(packet_path.resolve()) in desktop.split("## When you're done", 1)[0]
     assert "Clean week" not in desktop
     assert "--apply" not in desktop
 
@@ -527,7 +534,7 @@ def test_undecided_agreed_candidates_change_the_headline(
     packet_waiting = str((out_waiting / "human-decision-packet.md").resolve())
     headline_section = waiting_note.split("## When you're done", 1)[0]
     assert "2 agreed candidates waiting for your decision" in headline_section
-    assert packet_waiting in headline_section
+    assert f"- Decision packet: `{packet_waiting}`" in waiting_note.splitlines()[:5]
     assert "**stranske/Alpha**: 1" in headline_section
     assert "**stranske/Beta**: 1" in headline_section
     assert "Clean week" not in waiting_note
@@ -539,8 +546,11 @@ def test_undecided_agreed_candidates_change_the_headline(
     assert notifications_clean[0]["title"] == "Repo-review: clean week"
 
 
+@pytest.mark.parametrize(
+    "contents", [b"{not valid json", bytes([255])], ids=["invalid-json", "invalid-utf8"]
+)
 def test_unreadable_converged_file_is_not_reported_as_zero(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: bytes
 ) -> None:
     from scripts import repo_review_notify as notify
 
@@ -560,7 +570,7 @@ def test_unreadable_converged_file_is_not_reported_as_zero(
     malformed_dir = tmp_path / "malformed_round2"
     bad_file = malformed_dir / "round2" / "stranske__Broken" / "converged.json"
     bad_file.parent.mkdir(parents=True)
-    bad_file.write_text("{not valid json", encoding="utf-8")
+    bad_file.write_bytes(contents)
     malformed_queue = malformed_dir / "approved-issue-queue.json"
     malformed_queue.write_text(json.dumps({"issues": [], "skipped": []}), encoding="utf-8")
 

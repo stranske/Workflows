@@ -161,7 +161,7 @@ def summarize_undecided_candidates(
         try:
             raw_text = converged_path.read_text(encoding="utf-8")
             data = json.loads(raw_text)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             unreadable.append(
                 {
                     "repo": inferred_repo,
@@ -663,49 +663,31 @@ def write_desktop_reminder(
 
     held_count = queue_summary.get("held_count", 0)
     conflict_count = queue_summary.get("scope_conflict_count", 0)
+    candidate_label = f"{undecided_count} agreed candidate{'s' if undecided_count != 1 else ''}"
+    repo_count = len(undecided_by_repo)
+    repository_label = f"{repo_count} repositor{'ies' if repo_count != 1 else 'y'}"
+    undecided_repo_lines = "\n".join(
+        f"- **{r}**: {n}" for r, n in sorted(undecided_by_repo.items())
+    )
     if held_count or conflict_count:
         headline = (
             f"## Review approvals remain held: {held_count} approval(s), "
             f"{conflict_count} unresolved scope conflict(s)\n\n"
             "Review the packet and reconcile scope conflicts before releasing intake. "
-            "Preserve original approvals; do not upload while the queue is held."
+            "Preserve original approvals; do not upload while the queue is held.\n"
         )
     elif total > 0:
         repo_lines = "\n".join(f"- **{r}**: {n}" for r, n in sorted(by_repo.items()))
         title_lines = "\n".join(f"  - {t}" for t in titles)
         headline = (
             f"## {total} issue{'s' if total != 1 else ''} ready to upload\n\n"
-            f"- Decision packet: `{packet_path}`\n\n"
             f"{repo_lines}\n\n"
             "### Titles\n"
             f"{title_lines}\n"
         )
-        if undecided_count > 0:
-            undecided_repo_lines = "\n".join(
-                f"- **{r}**: {n}" for r, n in sorted(undecided_by_repo.items())
-            )
-            cand_plural = "s" if undecided_count != 1 else ""
-            repo_plural = "ies" if len(undecided_by_repo) != 1 else "y"
-            headline += (
-                f"\n### {undecided_count} agreed candidate{cand_plural} still awaiting decision "
-                f"across {len(undecided_by_repo)} repositor{repo_plural}\n\n"
-                f"{undecided_repo_lines}\n"
-            )
-        if not undecided_readable:
-            headline += (
-                f"\n> Warning: could not read {len(undecided_unreadable)} converged file(s); "
-                "undecided candidate total could not be verified.\n"
-            )
     elif undecided_count > 0:
-        undecided_repo_lines = "\n".join(
-            f"- **{r}**: {n}" for r, n in sorted(undecided_by_repo.items())
-        )
-        cand_plural = "s" if undecided_count != 1 else ""
-        repo_plural = "ies" if len(undecided_by_repo) != 1 else "y"
         headline = (
-            f"## {undecided_count} agreed candidate{cand_plural} waiting for your decision "
-            f"across {len(undecided_by_repo)} repositor{repo_plural}\n\n"
-            f"- Decision packet: `{packet_path}`\n\n"
+            f"## {candidate_label} waiting for your decision across {repository_label}\n\n"
             f"{undecided_repo_lines}\n"
         )
         if not undecided_readable:
@@ -724,7 +706,6 @@ def write_desktop_reminder(
         if needs_human_count == 0 and docs_drift_signal_count == 0 and scorecard_signal_count == 0:
             headline = (
                 "## Could not read agreed candidates — review required\n\n"
-                f"- Decision packet: `{packet_path}`\n\n"
                 "Unable to verify whether agreed candidates are waiting because "
                 "`round2/*/converged.json` could not be read (not reported as zero):\n\n"
                 f"{unreadable_lines}\n"
@@ -734,7 +715,6 @@ def write_desktop_reminder(
                 f"## {docs_drift_signal_count} doc-drift item"
                 f"{'s' if docs_drift_signal_count != 1 else ''} need review "
                 "(agreed candidates unreadable)\n\n"
-                f"- Decision packet: `{packet_path}`\n\n"
                 "Could not read `round2/*/converged.json` to verify agreed candidates "
                 "(not reported as zero). Review the packet and the doc-drift section below:\n\n"
                 f"{unreadable_lines}\n"
@@ -758,7 +738,6 @@ def write_desktop_reminder(
             detail = " and ".join(detail_parts)
             headline = (
                 f"## {detail} need your decision\n\n"
-                f"- Decision packet: `{packet_path}`\n\n"
                 "Could not read `round2/*/converged.json` to verify agreed candidates "
                 "(not reported as zero). Review the packet and the sections below:\n\n"
                 f"{unreadable_lines}\n"
@@ -826,6 +805,18 @@ def write_desktop_reminder(
             "backlog and doc-drift sections below."
         )
 
+    if held_count or conflict_count or total > 0:
+        if undecided_count > 0:
+            headline += (
+                f"\n### {candidate_label} still awaiting decision across {repository_label}\n\n"
+                f"{undecided_repo_lines}\n"
+            )
+        if not undecided_readable:
+            headline += (
+                f"\n> Warning: could not read {len(undecided_unreadable)} converged file(s). "
+                "The waiting count could be higher.\n"
+            )
+
     skipped_note = (
         f"\n_{skipped_count} repo decision(s) skipped uploading (defer / no-new-work / sync failure)._\n"
         if skipped_count
@@ -863,6 +854,8 @@ def write_desktop_reminder(
     )
 
     body = f"""# Weekly repo-review packet ready — {today}
+
+- Decision packet: `{packet_path}`
 
 {headline}
 {skipped_note}{next_action}{backlog_section}{docs_drift_section}{scorecard_section}
@@ -1011,11 +1004,20 @@ def main() -> int:
     )
 
     if not args.skip_notification:
+        waiting_text = (
+            f"{undecided_count} agreed candidate"
+            f"{'s' if undecided_count != 1 else ''} awaiting decision"
+        )
         if held_count or conflict_count:
+            subtitle = f"{held_count} held approval(s), {conflict_count} scope conflict(s)"
+            if undecided_count:
+                subtitle += f" · {waiting_text}"
+            if not undecided_readable:
+                subtitle += f" · {len(undecided_unreadable)} unreadable"
             display_notification(
                 title="Repo-review: approvals remain held",
-                subtitle=f"{held_count} held approval(s); {conflict_count} scope conflict(s)",
-                message="Review the packet before releasing intake; do not upload held approvals.",
+                subtitle=subtitle,
+                message=f"Review {packet_path} before releasing intake. Do not upload held approvals.",
             )
         elif not action_required and undecided_verified_zero and backlog_count == 0:
             display_notification(
@@ -1039,10 +1041,7 @@ def main() -> int:
                 extras.append(f"{auto_labeled_count} auto-labeled")
             suffix = f" (+{', '.join(extras)})" if extras else ""
             display_notification(
-                title=(
-                    f"Repo-review: {undecided_count} agreed candidate"
-                    f"{'s' if undecided_count != 1 else ''} awaiting decision{suffix}"
-                ),
+                title=f"Repo-review: {waiting_text}{suffix}",
                 subtitle=undecided_by_repo_str or "Review packet for details",
                 message=f"Action required — review {packet_path} and ~/Desktop/{DESKTOP_FILENAME}",
             )
