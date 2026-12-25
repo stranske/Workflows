@@ -1241,3 +1241,446 @@ run({ setOutput: (key, value) => { outputs[key] = value; } }, async () => input)
     assert assessment["state"] == "success" and assessment["eligible"] is True
     assert assessment["previous"]["id"] == 60404692789
     assert json.loads(out["evidence"])["head"] == out["head_sha"]
+
+
+GUARD_WORKFLOW_COPIES = [
+    pytest.param(".github/workflows/agents-guard.yml", id="source"),
+    pytest.param("templates/consumer-repo/.github/workflows/agents-guard.yml", id="template-lms"),
+    pytest.param(
+        "templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml",
+        id="template-pr46-legacy",
+    ),
+]
+
+
+def _run_publisher_sequence(workflow_rel_path: str, runs: list[dict]) -> dict:
+    """Execute one or more guard publisher runs sequentially against shared commit status state."""
+    workflow = yaml.safe_load((ROOT / workflow_rel_path).read_text())
+    script = next(
+        step["with"]["script"]
+        for step in workflow["jobs"]["guard"]["steps"]
+        if step.get("name") == "Report agents guard commit status"
+    )
+    harness = r"""
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+global.crypto = require('crypto').webcrypto;
+const registryYaml = [
+  'agents:',
+  '  codex:',
+  '    enabled: true',
+  '  claude:',
+  '    enabled: true',
+  '  cursor:',
+  '    enabled: true',
+  '  gemini:',
+  '    enabled: true',
+  '  aider:',
+  '    enabled: false',
+].join('\n') + '\n';
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const execute = new AsyncFunction('github', 'context', 'core', input.script);
+
+(async () => {
+  const history = [];
+  let statuses = [...(input.initialStatuses || [])];
+  for (const run of input.runs) {
+    const savedEnv = { ...process.env };
+    for (const key of [
+      'ELIGIBLE', 'EVALUATE_OUTCOME', 'JOB_STATUS', 'BLOCKED',
+      'EVALUATED_LABELS', 'SUMMARY', 'TARGET_URL',
+    ]) {
+      delete process.env[key];
+    }
+    Object.assign(process.env, run.env || {});
+    const writes = [];
+    const infos = [];
+    const failures = [];
+    let labelReadCount = 0;
+    const labelReads = run.labelReads || [run.currentLabels || []];
+    const headSha = run.headSha || 'a'.repeat(40);
+    const baseSha = run.baseSha || 'b'.repeat(40);
+    const prNumber = run.prNumber;
+    const prFiles = run.files || [];
+    const prReviews = run.reviews || [];
+    const codeowners = run.codeowners || '';
+    const freshPr = {
+      number: prNumber,
+      state: run.prState || 'open',
+      changed_files: prFiles.length,
+      user: { login: run.authorLogin || 'renovate[bot]' },
+      author_association: run.authorAssociation || 'NONE',
+      head: { sha: run.freshHeadSha || headSha },
+      base: { sha: run.freshBaseSha || baseSha },
+    };
+    const github = {
+      rest: {
+        repos: {
+          createCommitStatus: async (record) => {
+            writes.push(record);
+            statuses = [record, ...statuses];
+            return { data: { id: 1000 + statuses.length } };
+          },
+          listCommitStatusesForRef() {},
+          getContent: async (params) => {
+            if (params.ref !== baseSha) throw Error('untrusted ref: ' + params.ref);
+            if (params.path === '.github/agents/registry.yml') {
+              return {
+                data: {
+                  type: 'file',
+                  encoding: 'base64',
+                  content: Buffer.from(registryYaml).toString('base64'),
+                },
+              };
+            }
+            if (params.path === '.github/CODEOWNERS') {
+              if (!codeowners) {
+                throw Object.assign(Error('Not Found'), { status: 404 });
+              }
+              return {
+                data: {
+                  type: 'file',
+                  encoding: 'base64',
+                  content: Buffer.from(codeowners).toString('base64'),
+                },
+              };
+            }
+            throw Object.assign(Error('Unexpected path: ' + params.path), { status: 404 });
+          },
+        },
+        issues: { listLabelsOnIssue() {} },
+        pulls: {
+          get: async () => ({ data: freshPr }),
+          listFiles() {},
+          listReviews() {},
+        },
+      },
+      paginate: async (method, params) => {
+        if (method === github.rest.issues.listLabelsOnIssue) {
+          const idx = Math.min(labelReadCount, labelReads.length - 1);
+          labelReadCount += 1;
+          return labelReads[idx];
+        }
+        if (method === github.rest.repos.listCommitStatusesForRef) {
+          if (params.ref !== headSha) throw Error('wrong status lookup head');
+          return statuses;
+        }
+        if (method === github.rest.pulls.listFiles) return prFiles;
+        if (method === github.rest.pulls.listReviews) return prReviews;
+        throw Error('unexpected paginate method');
+      },
+    };
+    const context = {
+      repo: { owner: 'stranske', repo: run.repoName || 'Deliverable-Render' },
+      eventName: run.eventName,
+      runId: run.runId || 50747598130,
+      serverUrl: 'https://github.com',
+      sha: baseSha,
+      payload: {
+        action: run.action,
+        pull_request: {
+          number: prNumber,
+          changed_files: prFiles.length,
+          labels: run.snapshotLabels || [],
+          user: { login: run.authorLogin || 'renovate[bot]' },
+          author_association: run.authorAssociation || 'NONE',
+          head: { sha: headSha },
+          base: { sha: baseSha },
+        },
+      },
+    };
+    const core = {
+      info: (msg) => infos.push(msg),
+      warning() {},
+      error() {},
+      setFailed: (msg) => failures.push(msg),
+    };
+    await execute(github, context, core);
+    history.push({ writes, infos, failures, labelReadCount });
+    for (const key of Object.keys(process.env)) {
+      if (!(key in savedEnv)) delete process.env[key];
+    }
+    Object.assign(process.env, savedEnv);
+  }
+  process.stdout.write(JSON.stringify({ history, latestStatus: statuses[0] || null }));
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+"""
+    completed = subprocess.run(
+        ["node", "-e", harness],
+        input=json.dumps({"script": script, **runs}),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=15,
+    )
+    return json.loads(completed.stdout)
+
+
+@pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
+def test_ineligible_pr_with_foreign_receipt_is_not_left_red(workflow_path):
+    """Replay Case A (Deliverable-Render#225): foreign receipt and stale fresh-eval failure."""
+    empty_fp = hashlib.sha256(b"").hexdigest()
+    foreign_status = {
+        "context": "Health 45 Agents Guard / guard",
+        "state": "success",
+        "description": (
+            f"[guard-pr:214] Health 45 Agents Guard passed. [guard-policy-sha256:{empty_fp}]"
+        ),
+    }
+
+    # Case A exact event order: pull_request_target (labeled) sees PR #214's receipt on
+    # PR #225 (only requirements.lock, ELIGIBLE=false), followed by pull_request (opened).
+    replayed = _run_publisher_sequence(
+        workflow_path,
+        {
+            "initialStatuses": [foreign_status],
+            "runs": [
+                {
+                    "prNumber": 225,
+                    "eventName": "pull_request_target",
+                    "action": "labeled",
+                    "snapshotLabels": [{"name": "dependencies"}],
+                    "currentLabels": [{"name": "dependencies"}],
+                    "files": [{"filename": "requirements.lock", "status": "modified"}],
+                    "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                },
+                {
+                    "prNumber": 225,
+                    "eventName": "pull_request",
+                    "action": "opened",
+                    "snapshotLabels": [{"name": "dependencies"}],
+                    "currentLabels": [{"name": "dependencies"}],
+                    "files": [{"filename": "requirements.lock", "status": "modified"}],
+                    "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                },
+            ],
+        },
+    )
+    first_run, second_run = replayed["history"]
+    assert first_run["failures"] == []
+    assert len(first_run["writes"]) == 1
+    published = first_run["writes"][0]
+    assert published["state"] == "success"
+    assert published["description"].startswith("[guard-pr:225] not applicable: no protected files")
+    assert published["description"].endswith(f" [guard-policy-sha256:{empty_fp}]")
+    assert len(published["description"]) <= 140
+    # The follow-up pull_request event preserves the new PR #225 green status.
+    assert second_run["writes"] == []
+    assert replayed["latestStatus"]["state"] == "success"
+    assert replayed["latestStatus"]["description"].startswith("[guard-pr:225] ")
+
+    # Same recovery applies when the existing status is already a "fresh evaluation required" failure.
+    stuck_failure = {
+        "context": "Health 45 Agents Guard / guard",
+        "state": "failure",
+        "description": (
+            "[guard-pr:225] Health 45 Agents Guard policy changed; fresh evaluation required."
+        ),
+    }
+    recovered = _run_publisher_sequence(
+        workflow_path,
+        {
+            "initialStatuses": [stuck_failure],
+            "runs": [
+                {
+                    "prNumber": 225,
+                    "eventName": "pull_request",
+                    "action": "synchronize",
+                    "snapshotLabels": [{"name": "dependencies"}],
+                    "currentLabels": [{"name": "dependencies"}],
+                    "files": [{"filename": "requirements.lock", "status": "modified"}],
+                    "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                },
+            ],
+        },
+    )
+    assert len(recovered["history"][0]["writes"]) == 1
+    cleared = recovered["history"][0]["writes"][0]
+    assert cleared["state"] == "success"
+    assert cleared["description"].startswith("[guard-pr:225] not applicable: no protected files")
+    assert cleared["description"].endswith(f" [guard-policy-sha256:{empty_fp}]")
+
+    # Non-goal guardrail: an ineligible PR that changes a protected file must NOT turn green.
+    protected = _run_publisher_sequence(
+        workflow_path,
+        {
+            "initialStatuses": [foreign_status],
+            "runs": [
+                {
+                    "prNumber": 225,
+                    "eventName": "pull_request_target",
+                    "action": "labeled",
+                    "snapshotLabels": [{"name": "dependencies"}],
+                    "currentLabels": [{"name": "dependencies"}],
+                    "files": [
+                        {
+                            "filename": ".github/workflows/agents-keepalive.yml",
+                            "status": "modified",
+                        }
+                    ],
+                    "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                },
+            ],
+        },
+    )
+    assert len(protected["history"][0]["writes"]) == 1
+    assert protected["history"][0]["writes"][0]["state"] == "failure"
+
+
+@pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
+def test_label_added_during_evaluation_is_reevaluated(workflow_path):
+    """Replay Case B (#5978): label added mid-flight is re-evaluated once with current labels."""
+    allow_fp = hashlib.sha256(b"agents:allow-change").hexdigest()
+    codex_allow_fp = hashlib.sha256(b"agent:codex\nagents:allow-change").hexdigest()
+
+    # Exact recorded Case B (#5978) event sequence:
+    # 11:51:14 pull_request passes without agents:allow-change;
+    # 11:51:17 maint-auto-lock-deps adds agents:allow-change with GITHUB_TOKEN;
+    # 11:51:58 queued pull_request_target label run sees the added label and re-evaluates.
+    case_b_ineligible = _run_publisher_sequence(
+        workflow_path,
+        {
+            "runs": [
+                {
+                    "prNumber": 5978,
+                    "repoName": "Workflows",
+                    "eventName": "pull_request",
+                    "action": "opened",
+                    "snapshotLabels": [{"name": "dependencies"}],
+                    "currentLabels": [{"name": "dependencies"}],
+                    "files": [{"filename": "requirements.lock", "status": "modified"}],
+                    "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                },
+                {
+                    "prNumber": 5978,
+                    "repoName": "Workflows",
+                    "eventName": "pull_request_target",
+                    "action": "labeled",
+                    "snapshotLabels": [{"name": "dependencies"}],
+                    "labelReads": [
+                        [{"name": "dependencies"}, {"name": "agents:allow-change"}],
+                        [{"name": "dependencies"}, {"name": "agents:allow-change"}],
+                    ],
+                    "files": [{"filename": "requirements.lock", "status": "modified"}],
+                    "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                },
+            ],
+        },
+    )
+    second_run = case_b_ineligible["history"][1]
+    assert second_run["failures"] == []
+    assert second_run["labelReadCount"] == 2
+    assert len(second_run["writes"]) == 1
+    assert second_run["writes"][0]["state"] == "success"
+    assert second_run["writes"][0]["description"].startswith("[guard-pr:5978] ")
+    assert second_run["writes"][0]["description"].endswith(f" [guard-policy-sha256:{allow_fp}]")
+
+    # Eligible run where agents:allow-change is added between evaluation and publication.
+    case_b_eligible = _run_publisher_sequence(
+        workflow_path,
+        {
+            "runs": [
+                {
+                    "prNumber": 5978,
+                    "repoName": "Workflows",
+                    "eventName": "pull_request_target",
+                    "action": "labeled",
+                    "snapshotLabels": [{"name": "agent:codex"}],
+                    "labelReads": [
+                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                    ],
+                    "files": [{"filename": "requirements.lock", "status": "modified"}],
+                    "env": {
+                        "ELIGIBLE": "true",
+                        "EVALUATE_OUTCOME": "success",
+                        "BLOCKED": "false",
+                        "JOB_STATUS": "success",
+                        "EVALUATED_LABELS": json.dumps([{"name": "agent:codex"}]),
+                    },
+                },
+            ],
+        },
+    )
+    eligible_run = case_b_eligible["history"][0]
+    assert eligible_run["failures"] == []
+    assert eligible_run["labelReadCount"] == 2
+    assert len(eligible_run["writes"]) == 1
+    assert eligible_run["writes"][0]["state"] == "success"
+    assert eligible_run["writes"][0]["description"].startswith("[guard-pr:5978] ")
+    assert eligible_run["writes"][0]["description"].endswith(
+        f" [guard-policy-sha256:{codex_allow_fp}]"
+    )
+
+    # Protected-file PR whose agents:allow-change label is removed during evaluation must block.
+    protected_revoked = _run_publisher_sequence(
+        workflow_path,
+        {
+            "runs": [
+                {
+                    "prNumber": 5978,
+                    "repoName": "Workflows",
+                    "eventName": "pull_request_target",
+                    "action": "unlabeled",
+                    "authorLogin": "contributor",
+                    "snapshotLabels": [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                    "labelReads": [[{"name": "agent:codex"}], [{"name": "agent:codex"}]],
+                    "files": [
+                        {
+                            "filename": ".github/workflows/agents-keepalive.yml",
+                            "status": "modified",
+                            "patch": "@@ -1 +1 @@\n-  - run: old\n+  - run: new",
+                        }
+                    ],
+                    "reviews": [],
+                    "codeowners": "/.github/workflows/** @stranske\n",
+                    "env": {
+                        "ELIGIBLE": "true",
+                        "EVALUATE_OUTCOME": "success",
+                        "BLOCKED": "false",
+                        "JOB_STATUS": "success",
+                        "EVALUATED_LABELS": json.dumps(
+                            [{"name": "agent:codex"}, {"name": "agents:allow-change"}]
+                        ),
+                    },
+                },
+            ],
+        },
+    )
+    assert len(protected_revoked["history"][0]["writes"]) == 1
+    assert protected_revoked["history"][0]["writes"][0]["state"] == "failure"
+    assert "blocked this PR" in protected_revoked["history"][0]["writes"][0]["description"]
+
+    # If labels change AGAIN during that second evaluation, publish a failure.
+    changed_again = _run_publisher_sequence(
+        workflow_path,
+        {
+            "runs": [
+                {
+                    "prNumber": 5978,
+                    "repoName": "Workflows",
+                    "eventName": "pull_request_target",
+                    "action": "labeled",
+                    "snapshotLabels": [{"name": "agent:codex"}],
+                    "labelReads": [
+                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                        [{"name": "agent:codex"}],
+                    ],
+                    "files": [{"filename": "requirements.lock", "status": "modified"}],
+                    "env": {
+                        "ELIGIBLE": "true",
+                        "EVALUATE_OUTCOME": "success",
+                        "BLOCKED": "false",
+                        "JOB_STATUS": "success",
+                        "EVALUATED_LABELS": json.dumps([{"name": "agent:codex"}]),
+                    },
+                },
+            ],
+        },
+    )
+    assert changed_again["history"][0]["labelReadCount"] == 2
+    assert len(changed_again["history"][0]["writes"]) == 1
+    assert changed_again["history"][0]["writes"][0]["state"] == "failure"
+    assert "labels changed again" in changed_again["history"][0]["writes"][0]["description"]

@@ -1250,6 +1250,318 @@ jobs:
                 description = `${prefix}${description}${receipt}`;
               }
 
+              const isProtectedFilePath = (filePath) => {
+                const normalized = String(filePath || '').replace(/^\/+/, '');
+                if (!normalized || normalized.endsWith('agents-64-verify-agent-assignment.yml')) {
+                  return false;
+                }
+                return /^\.github\/workflows\/agents-[^/]*\.yml$/.test(normalized);
+              };
+              const legacyAllowRemovedPaths = new Set([
+                '.github/workflows/agents-75-keepalive-on-gate.yml',
+                '.github/workflows/agents-keepalive-pr.yml',
+                '.github/workflows/agents-63-chatgpt-issue-sync.yml',
+                '.github/workflows/agents-63-issue-intake.yml',
+                '.github/workflows/agents-64-pr-comment-commands.yml',
+                '.github/workflows/agents-74-pr-body-writer.yml',
+                '.github/workflows/agents-pr-meta.yml',
+                '.github/workflows/agents-pr-meta-v2.yml',
+                '.github/workflows/agents-pr-meta-v3.yml',
+                '.github/workflows/agents-verify-to-issue.yml',
+                '.github/workflows/agents-belt-dispatcher.yml',
+                '.github/workflows/agents-belt-worker.yml',
+                '.github/workflows/agents-belt-conveyor.yml',
+              ]);
+              const consumerOnlyAllowRemovedPaths = new Set([
+                '.github/workflows/agents-autofix-loop.yml',
+                '.github/workflows/agents-bot-comment-handler.yml',
+                '.github/workflows/agents-keepalive-loop.yml',
+                '.github/workflows/agents-verify-to-issue-v2.yml',
+                '.github/workflows/agents-verify-to-new-pr-autopilot.yml',
+                '.github/workflows/agents-orchestrator.yml',
+              ]);
+              const isAllowlistedRemovalPath = (filePath) => {
+                const normalized = String(filePath || '').replace(/^\/+/, '').toLowerCase();
+                if (legacyAllowRemovedPaths.has(normalized)) return true;
+                return consumerOnlyAllowRemovedPaths.has(normalized)
+                  && `${owner}/${repo}`.toLowerCase() !== 'stranske/workflows';
+              };
+              const isArchiveTargetPath = (filePath) => {
+                const normalized = String(filePath || '').replace(/^\/+/, '').toLowerCase();
+                return normalized.startsWith('archives/')
+                  || normalized.startsWith('.github/workflows/archive/')
+                  || normalized.startsWith('.github/workflows-archive/');
+              };
+              const patchChangesOnlyActionRefs = (patch) => {
+                if (!patch || typeof patch !== 'string') return false;
+                const removedRefs = [];
+                const addedRefs = [];
+                for (const rawLine of patch.split(/\r?\n/)) {
+                  if (!rawLine || rawLine.startsWith('+++') || rawLine.startsWith('---')) continue;
+                  const marker = rawLine[0];
+                  if (marker !== '+' && marker !== '-') continue;
+                  const match = rawLine.slice(1).match(
+                    /^\s*(?:-\s*)?uses:\s*["']?([^@\s#'"]+)@([^\s#'"]+)["']?(?:\s*(?:#.*)?)?$/i,
+                  );
+                  if (!match) return false;
+                  const parsed = { action: match[1].toLowerCase(), ref: match[2] };
+                  if (marker === '-') removedRefs.push(parsed);
+                  else addedRefs.push(parsed);
+                }
+                if (!removedRefs.length || removedRefs.length !== addedRefs.length) return false;
+                const sameActions = removedRefs.every((item, idx) => item.action === addedRefs[idx].action);
+                const sameRefs = removedRefs.every((item, idx) => item.ref === addedRefs[idx].ref);
+                return sameActions && !sameRefs;
+              };
+              const globPatternToRegExp = (glob) => {
+                let regex = '';
+                for (let idx = 0; idx < glob.length; idx += 1) {
+                  const ch = glob[idx];
+                  if (ch === '*') {
+                    if (glob[idx + 1] === '*') {
+                      regex += '.*';
+                      idx += 1;
+                    } else {
+                      regex += '[^/]*';
+                    }
+                  } else if (ch === '?') {
+                    regex += '[^/]';
+                  } else {
+                    regex += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+                  }
+                }
+                return new RegExp(`^${regex}$`);
+              };
+              const parseCodeownersLogins = (content, paths) => {
+                const entries = [];
+                for (const rawLine of String(content || '').split(/\r?\n/)) {
+                  const line = rawLine.trim();
+                  if (!line || line.startsWith('#')) continue;
+                  const parts = line.split(/\s+/).filter(Boolean);
+                  if (parts.length < 2) continue;
+                  entries.push({
+                    regex: globPatternToRegExp(parts[0].replace(/^\/+/, '')),
+                    owners: parts.slice(1),
+                  });
+                }
+                const logins = new Set();
+                for (const filePath of paths) {
+                  const normalized = String(filePath || '').replace(/^\/+/, '');
+                  let owners = [];
+                  for (const entry of entries) {
+                    if (entry.regex.test(normalized)) owners = entry.owners;
+                  }
+                  for (const slug of owners) {
+                    if (typeof slug === 'string' && slug.startsWith('@')) {
+                      const name = slug.slice(1).trim();
+                      if (name && !name.includes('/')) logins.add(name.toLowerCase());
+                    }
+                  }
+                }
+                return logins;
+              };
+              const listCurrentPrFiles = async (expectedCount) => {
+                if (typeof github.rest?.pulls?.listFiles !== 'function') return null;
+                const files = await withApiRetry(
+                  (client) => client.paginate(client.rest.pulls.listFiles, {
+                    owner, repo, pull_number: pullRequest.number, per_page: 100,
+                  }),
+                  { label: 'list PR files for guard verification' },
+                );
+                if (!Array.isArray(files)) return null;
+                if (Number.isInteger(expectedCount) && files.length !== expectedCount) return null;
+                return files;
+              };
+              const hasNoProtectedFileChanges = async () => {
+                let expectedCount = Number.isInteger(pullRequest?.changed_files)
+                  ? pullRequest.changed_files
+                  : undefined;
+                if (typeof github.rest?.pulls?.get === 'function') {
+                  const freshPr = (await withApiRetry(
+                    (client) => client.rest.pulls.get({
+                      owner, repo, pull_number: pullRequest.number,
+                    }),
+                    { label: 'verify PR head before clearing ineligible guard status' },
+                  )).data;
+                  if (freshPr?.state !== 'open'
+                      || (freshPr.number !== undefined && Number(freshPr.number) !== pullRequest.number)
+                      || freshPr.head?.sha !== sha
+                      || freshPr.base?.sha !== pullRequest.base?.sha) {
+                    return false;
+                  }
+                  if (Number.isInteger(freshPr.changed_files)) {
+                    expectedCount = freshPr.changed_files;
+                  }
+                }
+                const files = await listCurrentPrFiles(expectedCount);
+                if (!files) return false;
+                return files.every(
+                  (file) => file && typeof file.filename === 'string'
+                    && !isProtectedFilePath(file.filename)
+                    && !isProtectedFilePath(file.previous_filename),
+                );
+              };
+              const reevaluateCurrentPr = async (labelsForEval) => {
+                if (typeof github.rest?.pulls?.get !== 'function'
+                    || typeof github.rest?.pulls?.listFiles !== 'function') {
+                  return {
+                    ok: false,
+                    reason: 'PR labels changed after guard evaluation; push a commit or toggle a label to re-run.',
+                  };
+                }
+                const freshPr = (await withApiRetry(
+                  (client) => client.rest.pulls.get({
+                    owner, repo, pull_number: pullRequest.number,
+                  }),
+                  { label: 'read current PR metadata for guard re-evaluation' },
+                )).data;
+                if (freshPr?.state !== 'open'
+                    || (freshPr.number !== undefined && Number(freshPr.number) !== pullRequest.number)
+                    || freshPr.head?.sha !== sha
+                    || freshPr.base?.sha !== pullRequest.base?.sha) {
+                  return {
+                    ok: false,
+                    reason: 'PR labels changed after guard evaluation; push a commit or toggle a label to re-run.',
+                  };
+                }
+                const expectedCount = Number.isInteger(freshPr.changed_files)
+                  ? freshPr.changed_files
+                  : undefined;
+                const files = await listCurrentPrFiles(expectedCount);
+                if (!files) {
+                  return {
+                    ok: false,
+                    reason: 'PR labels changed after guard evaluation; push a commit or toggle a label to re-run.',
+                  };
+                }
+                const touchedProtected = [];
+                const fatalViolations = [];
+                const modifiedProtected = [];
+                for (const file of files) {
+                  if (!file || typeof file.filename !== 'string') {
+                    return {
+                      ok: false,
+                      reason: 'PR labels changed after guard evaluation; push a commit or toggle a label to re-run.',
+                    };
+                  }
+                  const currentPath = file.filename;
+                  const previousPath = file.previous_filename || '';
+                  const protectedPath = isProtectedFilePath(currentPath)
+                    ? currentPath
+                    : (isProtectedFilePath(previousPath) ? previousPath : null);
+                  if (!protectedPath) continue;
+                  touchedProtected.push(protectedPath);
+                  const fileStatus = file.status || '';
+                  if (fileStatus === 'removed') {
+                    if (!isAllowlistedRemovalPath(currentPath || previousPath)) {
+                      fatalViolations.push(`${currentPath} was deleted.`);
+                    }
+                  } else if (fileStatus === 'renamed' && previousPath) {
+                    if (!(isArchiveTargetPath(currentPath) && isAllowlistedRemovalPath(previousPath))) {
+                      fatalViolations.push(`${previousPath} was renamed to ${currentPath}.`);
+                    }
+                  } else if (fileStatus === 'modified') {
+                    modifiedProtected.push(file);
+                  }
+                }
+                let reevalBlocked = false;
+                let reevalSummary = 'Health 45 Agents Guard passed.';
+                if (fatalViolations.length > 0 || modifiedProtected.length > 0) {
+                  if (typeof github.rest?.pulls?.listReviews !== 'function') {
+                    return {
+                      ok: false,
+                      reason: 'PR labels changed after guard evaluation; push a commit or toggle a label to re-run.',
+                    };
+                  }
+                  const reviews = await withApiRetry(
+                    (client) => client.paginate(client.rest.pulls.listReviews, {
+                      owner, repo, pull_number: pullRequest.number, per_page: 100,
+                    }),
+                    { label: 'list PR reviews for guard re-evaluation' },
+                  );
+                  if (!Array.isArray(reviews)) {
+                    return {
+                      ok: false,
+                      reason: 'PR labels changed after guard evaluation; push a commit or toggle a label to re-run.',
+                    };
+                  }
+                  let codeownersContent = '';
+                  try {
+                    const codeowners = (await readTrustedRegistry({
+                      owner, repo, path: '.github/CODEOWNERS', ref: pullRequest.base.sha,
+                    })).data;
+                    if (!Array.isArray(codeowners) && codeowners?.type === 'file') {
+                      const encoding = codeowners.encoding || 'utf-8';
+                      codeownersContent = Buffer.from(codeowners.content || '', encoding).toString('utf8');
+                    }
+                  } catch (error) {
+                    const status = error?.status || error?.response?.status;
+                    if (status !== 404) {
+                      core.warning(`Failed to load CODEOWNERS during guard re-evaluation: ${error.message}`);
+                    }
+                  }
+                  const latestReviews = new Map();
+                  for (const review of reviews) {
+                    const login = typeof review?.user?.login === 'string'
+                      ? review.user.login.toLowerCase()
+                      : '';
+                    const reviewState = typeof review?.state === 'string'
+                      ? review.state.toUpperCase()
+                      : '';
+                    if (login && reviewState) latestReviews.set(login, reviewState);
+                  }
+                  const approvedLogins = new Set(
+                    [...latestReviews.entries()]
+                      .filter(([, reviewState]) => reviewState === 'APPROVED')
+                      .map(([login]) => login),
+                  );
+                  const codeownerLogins = parseCodeownersLogins(codeownersContent, touchedProtected);
+                  const authorLogin = String(freshPr.user?.login || pullRequest.user?.login || '').toLowerCase();
+                  const authorAssociation = String(
+                    freshPr.author_association || pullRequest.author_association || '',
+                  ).toUpperCase();
+                  const hasCodeownerApproval = Boolean(
+                    (authorLogin && codeownerLogins.has(authorLogin))
+                    || [...codeownerLogins].some((login) => approvedLogins.has(login)),
+                  );
+                  const hasAllowLabel = labelsForEval.some(
+                    (label) => typeof label?.name === 'string' && label.name.toLowerCase() === permissionLabel,
+                  );
+                  const dependencyOnly = modifiedProtected.length > 0
+                    && modifiedProtected.every((file) => patchChangesOnlyActionRefs(file.patch || ''));
+                  const canUseDepBypass = new Set(['dependabot[bot]', 'renovate[bot]']).has(authorLogin)
+                    || new Set(['OWNER', 'MEMBER', 'COLLABORATOR']).has(authorAssociation);
+                  const hasDepBypass = Boolean(hasAllowLabel && canUseDepBypass && dependencyOnly);
+                  const needsApproval = modifiedProtected.length > 0 && !hasCodeownerApproval && !hasDepBypass;
+                  const needsLabel = modifiedProtected.length > 0 && !hasAllowLabel && !hasCodeownerApproval;
+                  const reasons = [...fatalViolations];
+                  if (modifiedProtected.length > 0 && (needsLabel || needsApproval)) {
+                    reasons.push(`Protected workflows modified: ${modifiedProtected.map((file) => file.filename).join(', ')}`);
+                  }
+                  if (reasons.length > 0) {
+                    reevalBlocked = true;
+                    reevalSummary = `Health 45 Agents Guard blocked this PR: ${reasons[0]}`;
+                  }
+                }
+                const recheckedLabels = await withApiRetry(
+                  (client) => client.paginate(client.rest.issues.listLabelsOnIssue, {
+                    owner, repo, issue_number: pullRequest.number, per_page: 100,
+                  }),
+                  { label: 'recheck PR labels after guard re-evaluation' },
+                );
+                if (!Array.isArray(recheckedLabels)) {
+                  throw new Error('Rechecked PR label evidence is incomplete.');
+                }
+                const recheckedLabelNames = policyLabelNames(recheckedLabels);
+                if (JSON.stringify(recheckedLabelNames) !== JSON.stringify(currentLabelNames)) {
+                  return {
+                    ok: false,
+                    reason: 'PR labels changed again during guard re-evaluation; push a commit or toggle a label to re-run.',
+                  };
+                }
+                return { ok: true, blocked: reevalBlocked, summary: reevalSummary };
+              };
+
               const currentLabels = await withApiRetry(
                 (client) => client.paginate(client.rest.issues.listLabelsOnIssue, {
                   owner, repo, issue_number: pullRequest.number, per_page: 100,
@@ -1263,23 +1575,47 @@ jobs:
               const currentPolicyFingerprint = await policyFingerprint(currentLabelNames);
               const labelsChanged =
                 JSON.stringify(currentLabelNames) !== JSON.stringify(snapshotLabels);
+              let evaluatedLabelsMalformed = false;
+              let evaluatedLabelsChanged = false;
               if (evaluated && state === 'success') {
                 let evaluatedLabelNames;
                 try {
                   const evaluatedLabels = JSON.parse(process.env.EVALUATED_LABELS || '');
                   evaluatedLabelNames = policyLabelNames(evaluatedLabels);
                 } catch (error) {
-                  setFailure('Agents Guard evaluated label evidence is missing or malformed; fresh evaluation required.');
+                  evaluatedLabelsMalformed = true;
+                  setFailure('Agents Guard evaluated label evidence is missing or malformed; push a commit or re-run.');
                 }
                 if (evaluatedLabelNames &&
                     JSON.stringify(evaluatedLabelNames) !== JSON.stringify(currentLabelNames)) {
-                  setFailure('PR labels changed after guard evaluation; fresh evaluation required.');
+                  evaluatedLabelsChanged = true;
+                }
+              } else if (process.env.ELIGIBLE === 'true'
+                  && process.env.EVALUATE_OUTCOME === 'success'
+                  && process.env.EVALUATED_LABELS) {
+                try {
+                  const evaluatedLabelNames = policyLabelNames(JSON.parse(process.env.EVALUATED_LABELS));
+                  if (JSON.stringify(evaluatedLabelNames) !== JSON.stringify(currentLabelNames)) {
+                    evaluatedLabelsChanged = true;
+                  }
+                } catch (error) {
+                  // Ignore malformed evaluated labels on already-blocked runs unless labelsChanged.
                 }
               }
-              if (labelsChanged) {
-                // Never let a stale eligible evaluation retain a green required
-                // context after its routing labels have changed.
-                setFailure('PR labels changed after guard evaluation; fresh evaluation required.');
+              if (!evaluatedLabelsMalformed && (labelsChanged || evaluatedLabelsChanged)) {
+                const canReevaluate = process.env.JOB_STATUS === 'success'
+                  && (safelySkipped || (process.env.ELIGIBLE === 'true' && process.env.EVALUATE_OUTCOME === 'success'));
+                if (canReevaluate) {
+                  const reeval = await reevaluateCurrentPr(currentLabels);
+                  if (reeval.ok) {
+                    state = reeval.blocked ? 'failure' : 'success';
+                    description = reeval.summary;
+                  } else {
+                    setFailure(reeval.reason);
+                  }
+                } else {
+                  setFailure('PR labels changed after guard evaluation; push a commit or toggle a label to re-run.');
+                }
               }
               if (!labelsChanged && process.env.ELIGIBLE === 'false') {
                 const statuses = await withApiRetry(
@@ -1295,7 +1631,26 @@ jobs:
                   (status) => status.context === 'Health 45 Agents Guard / guard',
                 );
                 if (existing) {
-                  if (context.eventName === 'pull_request_target' && existing.state === 'success') {
+                  const existingPrMatch = typeof existing.description === 'string'
+                    ? existing.description.match(/^\[guard-pr:(\d+)\] /)
+                    : null;
+                  const foreignReceipt = Boolean(
+                    existingPrMatch && Number(existingPrMatch[1]) !== pullRequest.number,
+                  );
+                  const isFreshEvalFailure = existing.state === 'failure'
+                    && typeof existing.description === 'string'
+                    && existing.description.includes('fresh evaluation required');
+                  if (passed && (foreignReceipt || isFreshEvalFailure)) {
+                    if (await hasNoProtectedFileChanges()) {
+                      state = 'success';
+                      description = 'not applicable: no protected files changed';
+                    } else if (context.eventName === 'pull_request_target' && existing.state === 'success') {
+                      setFailure('Health 45 Agents Guard policy changed; push a commit or add a routing label.');
+                    } else {
+                      core.info('Ineligible PR event: preserving existing exact-head guard verdict because protected files changed.');
+                      return;
+                    }
+                  } else if (context.eventName === 'pull_request_target' && existing.state === 'success') {
                     if (typeof existing.description === 'string'
                         && existing.description.startsWith(`[guard-pr:${pullRequest.number}] `)
                         && existing.description.endsWith(` [guard-policy-sha256:${currentPolicyFingerprint}]`)) {
@@ -1303,8 +1658,9 @@ jobs:
                       return;
                     }
                     // A changed, missing, or malformed policy receipt cannot
-                    // retain a green context. A fresh eligible run may recover it.
-                    setFailure('Health 45 Agents Guard policy changed; fresh evaluation required.');
+                    // retain a green context. Pushing a commit or re-applying a
+                    // routing label triggers a fresh evaluation.
+                    setFailure('Health 45 Agents Guard policy changed; push a commit or add a routing label.');
                   } else {
                     core.info('Ineligible PR event: preserving existing exact-head guard verdict.');
                     return;
