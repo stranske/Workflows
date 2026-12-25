@@ -162,6 +162,13 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
 def _parse_named_pytest_reference(named_line: str) -> tuple[str, str] | None:
     """Resolve test file and function from acceptance ``Named test`` prose."""
 
+    # First, check for explicit file.py with with test_name pattern
+    test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
+    test_name = _extract_fallback_test_name(named_line)
+    if test_file_match and test_name:
+        return test_file_match.group(1), test_name
+
+    # Then, check for backticked path::test references
     for match in re.finditer(r"`([^`]+)`", named_line):
         token = match.group(1).strip()
         if "::" not in token:
@@ -170,10 +177,6 @@ def _parse_named_pytest_reference(named_line: str) -> tuple[str, str] | None:
         if test_file.endswith(".py") and test_name.startswith("test_"):
             return test_file, test_name
 
-    test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-    test_name = _extract_fallback_test_name(named_line)
-    if test_file_match and test_name:
-        return test_file_match.group(1), test_name
     return None
 
 
