@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 from scripts import issue_6053_refresh_keepalive_gates as refresh
 from scripts.runner_lib import issue_6053_acceptance as acceptance
 from scripts.runner_lib.acceptance_gate import extract_commands
 
 
+@pytest.mark.slow
 def test_resolve_pull_numbers_discovers_head_branch_without_token() -> None:
     numbers = refresh.resolve_pull_numbers(
         acceptance.REPO,
