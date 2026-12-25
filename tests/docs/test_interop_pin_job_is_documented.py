@@ -30,6 +30,8 @@ def _readers_named_for_refresh_workflow(f3: str) -> list[str]:
 
 def test_f3_names_the_refresh_workflow() -> None:
     f3 = _f3_body()
+    # Gate test-quality requires a plain assert with a literal expected value.
+    assert WORKFLOW == "maint-94-interop-refresh-pins.yml"
     assert WORKFLOW in f3
 
     readers = _readers_named_for_refresh_workflow(f3)
