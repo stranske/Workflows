@@ -488,3 +488,58 @@ test('the summary line reports App answers, owner-only callbacks and fallbacks',
   const line = formatAppReadStats({ app: 5, owner_only: 2, fallback: 1, fallback_reasons: { 403: 1 } });
   assert.match(line, /5 read callbacks answered by the Workflows App; 2 owner-only callbacks; 1 App fallbacks to OWNER_PR_PAT \(403=1\)/);
 });
+
+test('a rate limit without retry-after still pauses App reads', async (t) => {
+  const start = Date.parse('2026-12-12T12:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const calls = [];
+  const app = fakeClient('app', calls);
+  const owner = fakeClient('owner', calls);
+  const ownerWithRetry = t.mock.fn((fn) => fn(owner));
+  const originalGetCommit = app.rest.repos.getCommit;
+  const rateLimitedUntil = start + 60_000;
+  const rateLimited = (endpoint) => async (params) => {
+    const result = await endpoint(params);
+    if (Date.now() < rateLimitedUntil) {
+      throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+        status: 429,
+        response: { headers: {} },
+      });
+    }
+    return result;
+  };
+  t.mock.method(app.rest.repos, 'getCommit', rateLimited(originalGetCommit));
+  const router = createAppReadRouter({ ownerWithRetry, appClient: app });
+  const read = (client) => client.rest.repos.getCommit({ ref: 'abc' });
+
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  assert.deepEqual(calls, ['app:repos.getCommit', 'owner:repos.getCommit']);
+
+  t.mock.timers.setTime(start + 59_999);
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  assert.deepEqual(calls, ['app:repos.getCommit', 'owner:repos.getCommit', 'owner:repos.getCommit']);
+
+  t.mock.timers.setTime(start + 60_000);
+  assert.equal((await router.withRetry(read)).data.via, 'app');
+  assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 1 });
+});
+
+test('an ordinary 403 starts no pause', async () => {
+  const calls = [];
+  const app = fakeClient('app', calls, {
+    failWith: {
+      status: 403,
+      message: 'Forbidden',
+    },
+  });
+  const owner = fakeClient('owner', calls);
+  const router = createAppReadRouter({ ownerWithRetry: (fn) => fn(owner), appClient: app });
+  const read = (client) => client.rest.repos.getCommit({ ref: 'abc' });
+
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  assert.deepEqual(calls, ['app:repos.getCommit', 'owner:repos.getCommit']);
+
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  assert.deepEqual(calls, ['app:repos.getCommit', 'owner:repos.getCommit', 'app:repos.getCommit', 'owner:repos.getCommit']);
+  assert.deepEqual(router.stats.fallback_reasons, { 403: 2 });
+});

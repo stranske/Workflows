@@ -4512,7 +4512,17 @@ function appRetryAfterMs(error) {
   const headers = error.response?.headers || error.headers || {};
   const seconds = String(headers['retry-after'] ?? headers['Retry-After'] ?? '').trim();
   const delay = Number(seconds) * 1000;
-  return /^\d+$/.test(seconds) && Number.isSafeInteger(delay) ? delay : 0;
+  if (/^\d+$/.test(seconds) && Number.isSafeInteger(delay)) {
+    return delay;
+  }
+  // Use x-ratelimit-reset when present (Unix timestamp in seconds)
+  const resetTimestamp = Number(headers['x-ratelimit-reset'] ?? headers['X-RateLimit-Reset'] ?? '');
+  if (Number.isSafeInteger(resetTimestamp) && resetTimestamp > 0) {
+    const resetMs = resetTimestamp * 1000;
+    return Math.max(resetMs - Date.now(), 0);
+  }
+  // Otherwise use a fixed 60 second pause
+  return 60 * 1000;
 }
 
 // Same contract as the owner withRetry: (fn, options) where fn receives a client. Without an App
