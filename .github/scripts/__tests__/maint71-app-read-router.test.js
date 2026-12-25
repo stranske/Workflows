@@ -669,3 +669,88 @@ test('a rate limit with unusable retry-after or past x-ratelimit-reset pauses fo
   assert.equal((await router.withRetry(read)).data.via, 'app');
   assert.deepEqual(router.stats.fallback_reasons, { 429: 1, cooldown: 1 });
 });
+
+test('a secondary-limit 403 without wait headers pauses App reads for 60 seconds', async (t) => {
+  const start = Date.parse('2026-12-12T12:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const calls = [];
+  const app = fakeClient('app', calls);
+  const owner = fakeClient('owner', calls);
+  const originalGetCommit = app.rest.repos.getCommit;
+  t.mock.method(app.rest.repos, 'getCommit', async (params) => {
+    const result = await originalGetCommit(params);
+    if (Date.now() < start + 60_000) {
+      throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+        status: 403,
+        response: { headers: {} },
+      });
+    }
+    return result;
+  });
+  const router = createAppReadRouter({ ownerWithRetry: (fn) => fn(owner), appClient: app });
+  const read = (client) => client.rest.repos.getCommit({ ref: 'abc' });
+
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  t.mock.timers.setTime(start + 59_999);
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  assert.equal(calls.filter((call) => call.startsWith('app:')).length, 1);
+  assert.deepEqual(calls, [
+    'app:repos.getCommit',
+    'owner:repos.getCommit',
+    'owner:repos.getCommit',
+  ]);
+
+  t.mock.timers.setTime(start + 60_000);
+  assert.equal((await router.withRetry(read)).data.via, 'app');
+  assert.deepEqual(router.stats.fallback_reasons, { 403: 1, cooldown: 1 });
+});
+
+test('usable retry-after takes precedence over x-ratelimit-reset while unusable retry-after falls through', async (t) => {
+  const start = Date.parse('2026-12-12T12:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const calls = [];
+  const app = fakeClient('app', calls);
+  const owner = fakeClient('owner', calls);
+  let activeHeaders = {
+    'retry-after': '15',
+    'x-ratelimit-reset': String(Math.floor((start + 120_000) / 1000)),
+  };
+  let failUntil = start + 15_000;
+  const originalGetCommit = app.rest.repos.getCommit;
+  t.mock.method(app.rest.repos, 'getCommit', async (params) => {
+    const result = await originalGetCommit(params);
+    if (Date.now() < failUntil) {
+      throw Object.assign(new Error('You have exceeded a secondary rate limit.'), {
+        status: 429,
+        response: { headers: activeHeaders },
+      });
+    }
+    return result;
+  });
+  const router = createAppReadRouter({ ownerWithRetry: (fn) => fn(owner), appClient: app });
+  const read = (client) => client.rest.repos.getCommit({ ref: 'abc' });
+
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  t.mock.timers.setTime(start + 14_999);
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  t.mock.timers.setTime(start + 15_000);
+  assert.equal((await router.withRetry(read)).data.via, 'app');
+
+  const secondStart = start + 20_000;
+  const resetAtMs = secondStart + 90_000;
+  t.mock.timers.setTime(secondStart);
+  activeHeaders = {
+    'retry-after': 'invalid',
+    'x-ratelimit-reset': String(Math.floor(resetAtMs / 1000)),
+  };
+  failUntil = resetAtMs;
+
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  t.mock.timers.setTime(secondStart + 60_000);
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  t.mock.timers.setTime(resetAtMs - 1);
+  assert.equal((await router.withRetry(read)).data.via, 'owner');
+  t.mock.timers.setTime(resetAtMs);
+  assert.equal((await router.withRetry(read)).data.via, 'app');
+  assert.deepEqual(router.stats.fallback_reasons, { 429: 2, cooldown: 3 });
+});
