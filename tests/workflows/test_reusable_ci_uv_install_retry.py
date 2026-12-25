@@ -12,11 +12,13 @@ from __future__ import annotations
 import shlex
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "reusable-10-ci-python.yml"
 RETRY_CONDITION = "${{ steps.setup-uv.outcome == 'failure' }}"
+UV_JOBS = ("lint-format", "lint-ruff", "typecheck-mypy", "tests")
 
 
 def _jobs() -> dict:
@@ -63,19 +65,23 @@ def test_every_uv_install_retries_once_after_failure() -> None:
         assert (first.get("with") or {}).get("enable-cache") is False, job_name
         assert retry.get("with") == first.get("with"), f"{job_name}: retry must use the same inputs"
 
-    assert {"lint-format", "lint-ruff", "typecheck-mypy", "tests"} <= jobs_with_uv
+    assert set(UV_JOBS) <= jobs_with_uv
 
 
-def test_uv_retry_finishes_before_cache_restore_and_dependency_installation() -> None:
-    jobs = _jobs()
-    for job_name in ("lint-format", "lint-ruff", "typecheck-mypy", "tests"):
-        steps = jobs[job_name]["steps"]
-        retry_index, _ = _setup_uv_steps(steps)[-1]
-        cache_index = next(
-            index for index, step in enumerate(steps) if step.get("name") == "Cache uv artifacts"
-        )
-        dependency_index = next(
-            index for index, step in enumerate(steps) if step.get("name") == "Install dependencies"
-        )
-        assert retry_index < cache_index, f"{job_name}: retry must precede UV cache restoration"
-        assert cache_index < dependency_index, f"{job_name}: dependencies use the restored UV cache"
+@pytest.mark.parametrize("job_name", UV_JOBS)
+def test_uv_setup_must_succeed_before_cache_restore_and_dependency_installation(
+    job_name: str,
+) -> None:
+    steps = _jobs()[job_name]["steps"]
+    retry_index, _ = _setup_uv_steps(steps)[-1]
+    cache_index = next(
+        index for index, step in enumerate(steps) if step.get("name") == "Cache uv artifacts"
+    )
+    dependency_index = next(
+        index for index, step in enumerate(steps) if step.get("name") == "Install dependencies"
+    )
+    assert retry_index < cache_index < dependency_index
+
+    # GitHub Actions applies an implicit success() check to both of these conditions.
+    assert steps[cache_index].get("if") == "${{ inputs.cache }}"
+    assert "if" not in steps[dependency_index]
