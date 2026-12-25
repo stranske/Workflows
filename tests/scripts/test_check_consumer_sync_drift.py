@@ -4630,3 +4630,87 @@ def test_removal_skip_repos_scope_change_starts_lease_at_scope_commit(
     assert always["state"] == "untracked_drift"
     assert always["blocking"] is True
     assert always["uncovered_since"] == added_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_unreadable_remote_blob_matching_pre_header_sha_stays_pending_after_recent_body_change(
+    tmp_path: Path,
+) -> None:
+    """When remote blob text is unavailable, an exact SHA match still skips intermediate header-only commits."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    v1_at = now - timedelta(days=30)
+    header_only_at = now - timedelta(hours=160)
+    recent_body_at = now - timedelta(minutes=20)
+
+    src = repo_dir / "scripts" / "helper.py"
+    src.parent.mkdir(parents=True)
+    v1_content = "# Header v1\nvalue = 1\n"
+    src.write_text(v1_content, encoding="utf-8")
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/helper.py\n"
+        "    description: Helper\n"
+        "    include_repos: []\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir, "initial v1 with empty include_repos", v1_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    src.write_text("# Header v1 reformatted\nvalue = 1\n", encoding="utf-8")
+    manifest.write_text(
+        "version: 1\n" "scripts:\n" "  - source: scripts/helper.py\n" "    description: Helper\n",
+        encoding="utf-8",
+    )
+    _git_commit(
+        repo_dir, "header-only edit 160h ago", header_only_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+    src.write_text("# Header v1 reformatted\nvalue = 2\n", encoding="utf-8")
+    _git_commit(repo_dir, "body edit 20m ago", recent_body_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    v1_sha = check_consumer_sync_drift.git_blob_hash(v1_content.encode("utf-8"))
+    # Even when remote_text is None (blob fetch failed), exact SHA match to v1 recognizes
+    # that the 160h header-only commit did not change comparable_lines, so the lease starts
+    # at the 20m body edit.
+    item = check_consumer_sync_drift.UndeliveredSourceItem(
+        local_file=src,
+        remote_target="scripts/helper.py",
+        kind="drift",
+        entry_target="scripts/helper.py",
+        entry_resolved_source="scripts/helper.py",
+        entry_is_directory=False,
+        remote_sha=v1_sha,
+        remote_text=None,
+    )
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [item],
+        last_delivered_at=now - timedelta(hours=145),
+        manifest_path=manifest,
+        repo="owner/repo",
+    )
+    assert change_at == recent_body_at
+    assert change_file == "scripts/helper.py"
+
+    # Historical empty include_repos: [] does not mask an old missing target as newly enrolled.
+    missing_item = check_consumer_sync_drift.UndeliveredSourceItem(
+        local_file=src,
+        remote_target="scripts/helper.py",
+        kind="missing",
+        entry_target="scripts/helper.py",
+        entry_resolved_source="scripts/helper.py",
+        entry_is_directory=False,
+    )
+    missing_at, _missing_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [missing_item],
+        last_delivered_at=now - timedelta(hours=145),
+        manifest_path=manifest,
+        repo="owner/repo",
+    )
+    assert missing_at == v1_at

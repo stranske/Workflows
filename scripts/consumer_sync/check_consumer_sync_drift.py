@@ -1072,11 +1072,8 @@ def _parse_manifest_snapshot(raw_text: str) -> _ManifestSnapshot | None:
             )
             raw_mode = raw.get("sync_mode")
             sync_mode = raw_mode if isinstance(raw_mode, str) else None
-            include_repos = (
-                _parse_manifest_repo_set(raw.get("include_repos"))
-                if "include_repos" in raw and raw.get("include_repos") is not None
-                else None
-            )
+            parsed_include_repos = _parse_manifest_repo_set(raw.get("include_repos"))
+            include_repos = parsed_include_repos or None
             snapshot_entry = _ManifestEntrySnapshot(
                 target=target,
                 resolved_source=resolved_source,
@@ -1437,6 +1434,22 @@ def _find_matched_commit_index(
         if not blob_sha or set(blob_sha) == {"0"}:
             continue
         if remote_sha and blob_sha == remote_sha:
+            if remote_lines is None and idx > 1:
+                status, matched_lines = _git_blob_comparable_lines(repo_root, blob_sha, blob_cache)
+                if status == "error":
+                    return "error", None
+                if status == "ok" and matched_lines is not None:
+                    for newer_idx in range(1, idx):
+                        newer_blob = file_history[newer_idx].new_blob
+                        if not newer_blob or set(newer_blob) == {"0"}:
+                            continue
+                        newer_status, newer_lines = _git_blob_comparable_lines(
+                            repo_root, newer_blob, blob_cache
+                        )
+                        if newer_status == "error":
+                            return "error", None
+                        if newer_status == "ok" and newer_lines == matched_lines:
+                            return "ok", newer_idx
             return "ok", idx
         if remote_lines is not None:
             status, lines = _git_blob_comparable_lines(repo_root, blob_sha, blob_cache)
