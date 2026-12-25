@@ -218,6 +218,9 @@ filterwarnings = [
     # The optional plugin bundled with the shared Anaconda runtime warns before
     # collection when no async fixture loop scope is set.
     'ignore:The configuration option "asyncio_default_fixture_loop_scope" is unset[.]:pytest.PytestDeprecationWarning:pytest_asyncio[.]plugin$',
+    # Python 3.14 + pytest 8.x: some subprocess/tempfile fixtures raise during GC after the
+    # test body succeeds; treat as CI noise (Gate python 3.14 job, 2026-12-25).
+    "ignore:Exception ignored while calling deallocator <function _TemporaryFileCloser:pytest.PytestUnraisableExceptionWarning",
 ]
 
 [tool.coverage.run]
