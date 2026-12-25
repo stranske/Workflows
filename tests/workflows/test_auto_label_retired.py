@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+import pytest
 import yaml
 from scripts.sync_manifest_compiler import compile_manifest
 
@@ -88,7 +90,11 @@ def test_no_label_suggester_is_delivered() -> None:
         REPO_ROOT / "scripts" / "langchain" / "semantic_matcher.py"
     ).is_file(), "semantic_matcher.py must remain because issue_dedup.py still imports it"
 
-    manifest = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
+    _assert_retired_manifest_targets(MANIFEST_PATH)
+
+
+def _assert_retired_manifest_targets(manifest_path: Path) -> None:
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     delivered_paths: set[str] = set()
     for section, items in manifest.items():
         if section in {"removals", "excluded"} or not isinstance(items, list):
@@ -129,7 +135,7 @@ def test_no_label_suggester_is_delivered() -> None:
         assert matching, f"Removal for {target} must skip {expected_repo} while its test imports it"
         assert str(matching[0].get("reason") or "").strip()
 
-    plan = compile_manifest(MANIFEST_PATH, repo_root=REPO_ROOT).to_plan()
+    plan = compile_manifest(manifest_path, repo_root=REPO_ROOT).to_plan()
     planned_entries = {entry["target"] for entry in plan["entries"]}
     planned_removals_by_target = {entry["target"]: entry for entry in plan["removals"]}
     for target in RETIRED_TARGETS:
@@ -137,6 +143,20 @@ def test_no_label_suggester_is_delivered() -> None:
         assert target in planned_removals_by_target
     for target, expected_repo in SKIPPED_TEST_CONSUMERS.items():
         assert expected_repo in planned_removals_by_target[target].get("skip_repos", [])
+
+
+@pytest.mark.parametrize("target", RETIRED_TARGETS)
+def test_retirement_check_rejects_restored_delivery_entry(tmp_path: Path, target: str) -> None:
+    manifest = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
+    section = "workflows" if target.startswith(".github/workflows/") else "scripts"
+    manifest[section].append({"source": target})
+    modified_manifest = tmp_path / MANIFEST_PATH.name
+    modified_manifest.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    with pytest.raises(
+        AssertionError, match=rf"^Manifest still delivers retired target: {re.escape(target)}"
+    ):
+        _assert_retired_manifest_targets(modified_manifest)
 
 
 def test_nothing_references_the_retired_files() -> None:
