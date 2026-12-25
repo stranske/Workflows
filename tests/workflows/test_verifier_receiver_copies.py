@@ -75,14 +75,10 @@ def test_shared_verifier_files_are_not_delivered() -> None:
     still_delivered = sorted(
         {path for path in (*RETIRED_SHARED_VERIFIER_FILES, *removals) if path in delivered}
     )
-    assert (
-        not still_delivered
-    ), f"Removed file(s) still present in a delivered manifest section: {still_delivered}"
+    assert still_delivered == [], f"Removed file(s) still delivered: {still_delivered}"
 
     missing_removals = sorted(set(RETIRED_SHARED_VERIFIER_FILES) - removals.keys())
-    assert (
-        not missing_removals
-    ), f"Retired shared-verifier file(s) missing from manifest removals: {missing_removals}"
+    assert missing_removals == [], f"Retired file(s) missing from removals: {missing_removals}"
 
     for path in RETIRED_SHARED_VERIFIER_FILES:
         description = str(removals[path].get("description") or "")
@@ -97,12 +93,10 @@ def test_shared_verifier_files_are_not_delivered() -> None:
         ).exists(), f"Retired shared-verifier file must not keep a consumer template copy: {path}"
 
     missing_kept = sorted(set(KEPT_CONSUMER_VERIFIER_FILES) - delivered)
-    assert (
-        not missing_kept
-    ), f"Consumer-reachable verifier file(s) must remain delivered: {missing_kept}"
+    assert missing_kept == [], f"Consumer-reachable verifier file(s) missing: {missing_kept}"
 
     workflow_files = sorted(CONSUMER_WORKFLOWS_DIR.glob("*.yml"))
-    assert workflow_files, f"No consumer template workflows found under {CONSUMER_WORKFLOWS_DIR}"
+    assert len(workflow_files) > 0, f"No consumer template workflows in {CONSUMER_WORKFLOWS_DIR}"
 
     retired_tokens = {
         token
@@ -116,6 +110,4 @@ def test_shared_verifier_files_are_not_delivered() -> None:
         if hits:
             referenced[workflow.name] = hits
 
-    assert (
-        not referenced
-    ), f"Consumer template workflow(s) reference retired shared-verifier file(s): {referenced}"
+    assert referenced == {}, f"Consumer workflow(s) reference retired file(s): {referenced}"
