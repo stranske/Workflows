@@ -864,7 +864,11 @@ def test_guard_block_summary_uses_literal_environment_transport(template, tmp_pa
         for step in workflow["jobs"]["guard"]["steps"]
         if step.get("name") == "Fail when guard blocks the pull request"
     )
-    assert blocked_step["env"] == {"GUARD_SUMMARY": "${{ steps.evaluate.outputs.summary }}"}
+    assert blocked_step["env"] == {
+        "GUARD_SUMMARY": (
+            "${{ steps.publish_status.outputs.summary || steps.evaluate.outputs.summary }}"
+        )
+    }
     assert blocked_step["run"] == "printf '%s\\n' \"$GUARD_SUMMARY\"\nexit 1\n"
 
     sentinel = tmp_path / "summary-shell-executed"
@@ -1253,14 +1257,19 @@ GUARD_WORKFLOW_COPIES = [
 ]
 
 
-def _run_publisher_sequence(workflow_rel_path: str, runs: list[dict]) -> dict:
+def _run_publisher_sequence(workflow_rel_path: str, runs: dict) -> dict:
     """Execute one or more guard publisher runs sequentially against shared commit status state."""
     workflow = yaml.safe_load((ROOT / workflow_rel_path).read_text())
+    steps = workflow["jobs"]["guard"]["steps"]
     script = next(
         step["with"]["script"]
-        for step in workflow["jobs"]["guard"]["steps"]
+        for step in steps
         if step.get("name") == "Report agents guard commit status"
     )
+    fail_step = next(
+        step for step in steps if step.get("name") == "Fail when guard blocks the pull request"
+    )
+    fail_condition = fail_step["if"]
     harness = r"""
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 global.crypto = require('crypto').webcrypto;
@@ -1279,6 +1288,10 @@ const registryYaml = [
 ].join('\n') + '\n';
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const execute = new AsyncFunction('github', 'context', 'core', input.script);
+const evaluateFailCondition = (steps) => {
+  const jsExpr = input.failCondition.replace(/\.should-run\b/g, "['should-run']");
+  return Boolean(new Function('steps', `return (${jsExpr});`)(steps));
+};
 
 (async () => {
   const history = [];
@@ -1294,7 +1307,9 @@ const execute = new AsyncFunction('github', 'context', 'core', input.script);
     Object.assign(process.env, run.env || {});
     const writes = [];
     const infos = [];
+    const warnings = [];
     const failures = [];
+    const outputs = {};
     let labelReadCount = 0;
     const labelReads = run.labelReads || [run.currentLabels || []];
     const headSha = run.headSha || 'a'.repeat(40);
@@ -1303,6 +1318,7 @@ const execute = new AsyncFunction('github', 'context', 'core', input.script);
     const prFiles = run.files || [];
     const prReviews = run.reviews || [];
     const codeowners = run.codeowners || '';
+    const failOn = run.failOn || '';
     const freshPr = {
       number: prNumber,
       state: run.prState || 'open',
@@ -1349,13 +1365,21 @@ const execute = new AsyncFunction('github', 'context', 'core', input.script);
         },
         issues: { listLabelsOnIssue() {} },
         pulls: {
-          get: async () => ({ data: freshPr }),
+          get: async () => {
+            if (failOn === 'pulls.get') {
+              throw Object.assign(Error('Forbidden'), { status: 403 });
+            }
+            return { data: freshPr };
+          },
           listFiles() {},
           listReviews() {},
         },
       },
       paginate: async (method, params) => {
         if (method === github.rest.issues.listLabelsOnIssue) {
+          if (failOn === 'recheckLabels' && labelReadCount >= 1) {
+            throw Object.assign(Error('Forbidden'), { status: 403 });
+          }
           const idx = Math.min(labelReadCount, labelReads.length - 1);
           labelReadCount += 1;
           return labelReads[idx];
@@ -1364,8 +1388,18 @@ const execute = new AsyncFunction('github', 'context', 'core', input.script);
           if (params.ref !== headSha) throw Error('wrong status lookup head');
           return statuses;
         }
-        if (method === github.rest.pulls.listFiles) return prFiles;
-        if (method === github.rest.pulls.listReviews) return prReviews;
+        if (method === github.rest.pulls.listFiles) {
+          if (failOn === 'pulls.listFiles') {
+            throw Object.assign(Error('Forbidden'), { status: 403 });
+          }
+          return prFiles;
+        }
+        if (method === github.rest.pulls.listReviews) {
+          if (failOn === 'pulls.listReviews') {
+            throw Object.assign(Error('Forbidden'), { status: 403 });
+          }
+          return prReviews;
+        }
         throw Error('unexpected paginate method');
       },
     };
@@ -1390,12 +1424,20 @@ const execute = new AsyncFunction('github', 'context', 'core', input.script);
     };
     const core = {
       info: (msg) => infos.push(msg),
-      warning() {},
+      warning: (msg) => warnings.push(msg),
       error() {},
       setFailed: (msg) => failures.push(msg),
+      setOutput: (key, value) => {
+        outputs[key] = String(value);
+      },
     };
     await execute(github, context, core);
-    history.push({ writes, infos, failures, labelReadCount });
+    const finalStepRuns = failures.length === 0 && evaluateFailCondition({
+      eligibility: { outputs: { 'should-run': (run.env || {}).ELIGIBLE || '' } },
+      evaluate: { outputs: { blocked: (run.env || {}).BLOCKED || '' } },
+      publish_status: { outputs },
+    });
+    history.push({ writes, infos, warnings, failures, outputs, finalStepRuns, labelReadCount });
     for (const key of Object.keys(process.env)) {
       if (!(key in savedEnv)) delete process.env[key];
     }
@@ -1409,7 +1451,7 @@ const execute = new AsyncFunction('github', 'context', 'core', input.script);
 """
     completed = subprocess.run(
         ["node", "-e", harness],
-        input=json.dumps({"script": script, **runs}),
+        input=json.dumps({"script": script, "failCondition": fail_condition, **runs}),
         text=True,
         capture_output=True,
         check=True,
@@ -1527,6 +1569,29 @@ def test_ineligible_pr_with_foreign_receipt_is_not_left_red(workflow_path):
     )
     assert len(protected["history"][0]["writes"]) == 1
     assert protected["history"][0]["writes"][0]["state"] == "failure"
+
+    # Fail closed if file verification throws while a foreign green receipt exists.
+    read_failed = _run_publisher_sequence(
+        workflow_path,
+        {
+            "initialStatuses": [foreign_status],
+            "runs": [
+                {
+                    "prNumber": 225,
+                    "eventName": "pull_request_target",
+                    "action": "labeled",
+                    "snapshotLabels": [{"name": "dependencies"}],
+                    "currentLabels": [{"name": "dependencies"}],
+                    "failOn": "pulls.get",
+                    "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                },
+            ],
+        },
+    )
+    assert read_failed["history"][0]["failures"] == []
+    assert len(read_failed["history"][0]["writes"]) == 1
+    assert read_failed["history"][0]["writes"][0]["state"] == "failure"
+    assert read_failed["latestStatus"]["state"] == "failure"
 
 
 @pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
@@ -1652,6 +1717,118 @@ def test_label_added_during_evaluation_is_reevaluated(workflow_path):
     assert len(protected_revoked["history"][0]["writes"]) == 1
     assert protected_revoked["history"][0]["writes"][0]["state"] == "failure"
     assert "blocked this PR" in protected_revoked["history"][0]["writes"][0]["description"]
+    assert protected_revoked["history"][0]["outputs"]["reevaluated"] == "true"
+    assert protected_revoked["history"][0]["outputs"]["blocked"] == "true"
+    assert protected_revoked["history"][0]["finalStepRuns"] is True
+
+    # Initially blocked dependency-only protected workflow update unblocked when
+    # agents:allow-change is added mid-flight: commit status AND final failure step turn green.
+    unblocked_dep_update = _run_publisher_sequence(
+        workflow_path,
+        {
+            "runs": [
+                {
+                    "prNumber": 5978,
+                    "repoName": "Workflows",
+                    "eventName": "pull_request_target",
+                    "action": "labeled",
+                    "authorLogin": "renovate[bot]",
+                    "snapshotLabels": [{"name": "agent:codex"}],
+                    "labelReads": [
+                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                    ],
+                    "files": [
+                        {
+                            "filename": ".github/workflows/agents-keepalive.yml",
+                            "status": "modified",
+                            "patch": (
+                                "@@ -1 +1 @@\n"
+                                "-      - uses: actions/checkout@v6\n"
+                                "+      - uses: actions/checkout@v7"
+                            ),
+                        }
+                    ],
+                    "reviews": [],
+                    "codeowners": "/.github/workflows/** @stranske\n",
+                    "env": {
+                        "ELIGIBLE": "true",
+                        "EVALUATE_OUTCOME": "success",
+                        "BLOCKED": "true",
+                        "SUMMARY": "Health 45 Agents Guard blocked this PR: Protected workflows modified",
+                        "JOB_STATUS": "success",
+                        "EVALUATED_LABELS": json.dumps([{"name": "agent:codex"}]),
+                    },
+                },
+            ],
+        },
+    )
+    unblocked_run = unblocked_dep_update["history"][0]
+    assert unblocked_run["failures"] == []
+    assert len(unblocked_run["writes"]) == 1
+    assert unblocked_run["writes"][0]["state"] == "success"
+    assert unblocked_run["writes"][0]["description"].endswith(
+        f" [guard-policy-sha256:{codex_allow_fp}]"
+    )
+    assert unblocked_run["outputs"]["reevaluated"] == "true"
+    assert unblocked_run["outputs"]["blocked"] == "false"
+    assert unblocked_run["finalStepRuns"] is False
+
+    # Fail closed if a policy label is revoked while an earlier exact-head success exists
+    # and a re-evaluation read (pulls.get / pulls.listFiles) fails with 403.
+    prior_success = {
+        "context": "Health 45 Agents Guard / guard",
+        "state": "success",
+        "description": (
+            f"[guard-pr:5978] Health 45 Agents Guard passed. [guard-policy-sha256:{codex_allow_fp}]"
+        ),
+    }
+    for failing_api in ("pulls.get", "pulls.listFiles", "pulls.listReviews", "recheckLabels"):
+        read_error = _run_publisher_sequence(
+            workflow_path,
+            {
+                "initialStatuses": [prior_success],
+                "runs": [
+                    {
+                        "prNumber": 5978,
+                        "repoName": "Workflows",
+                        "eventName": "pull_request_target",
+                        "action": "unlabeled",
+                        "authorLogin": "contributor",
+                        "snapshotLabels": [
+                            {"name": "agent:codex"},
+                            {"name": "agents:allow-change"},
+                        ],
+                        "labelReads": [[{"name": "agent:codex"}], [{"name": "agent:codex"}]],
+                        "files": [
+                            {
+                                "filename": ".github/workflows/agents-keepalive.yml",
+                                "status": "modified",
+                                "patch": "@@ -1 +1 @@\n-  - run: old\n+  - run: new",
+                            }
+                        ],
+                        "failOn": failing_api,
+                        "env": {
+                            "ELIGIBLE": "true",
+                            "EVALUATE_OUTCOME": "success",
+                            "BLOCKED": "false",
+                            "JOB_STATUS": "success",
+                            "EVALUATED_LABELS": json.dumps(
+                                [{"name": "agent:codex"}, {"name": "agents:allow-change"}]
+                            ),
+                        },
+                    },
+                ],
+            },
+        )
+        err_run = read_error["history"][0]
+        assert err_run["failures"] == []
+        assert len(err_run["writes"]) == 1
+        assert err_run["writes"][0]["state"] == "failure"
+        assert read_error["latestStatus"]["state"] == "failure"
+        assert err_run["outputs"]["reevaluated"] == "true"
+        assert err_run["outputs"]["blocked"] == "true"
+        assert err_run["finalStepRuns"] is True
 
     # If labels change AGAIN during that second evaluation, publish a failure.
     changed_again = _run_publisher_sequence(
@@ -1684,3 +1861,6 @@ def test_label_added_during_evaluation_is_reevaluated(workflow_path):
     assert len(changed_again["history"][0]["writes"]) == 1
     assert changed_again["history"][0]["writes"][0]["state"] == "failure"
     assert "labels changed again" in changed_again["history"][0]["writes"][0]["description"]
+    assert changed_again["history"][0]["outputs"]["reevaluated"] == "true"
+    assert changed_again["history"][0]["outputs"]["blocked"] == "true"
+    assert changed_again["history"][0]["finalStepRuns"] is True
