@@ -249,12 +249,35 @@ jobs:
               issueNumbers.add(Number.parseInt(match[1], 10));
             }
 
-            const sliceUtf8 = (text, maxBytes) => {
+            const jsonByteLength = (text) =>
+              Buffer.byteLength(JSON.stringify(String(text || '')), 'utf8');
+
+            const sliceJsonUtf8 = (text, maxJsonBytes) => {
               const str = String(text || '');
-              if (Buffer.byteLength(str, 'utf8') <= maxBytes) {
+              if (maxJsonBytes <= 2) {
+                return '';
+              }
+              if (jsonByteLength(str) <= maxJsonBytes) {
                 return str;
               }
-              return Buffer.from(str, 'utf8').subarray(0, maxBytes).toString('utf8');
+              let low = 0;
+              let high = str.length;
+              while (low < high) {
+                const mid = Math.ceil((low + high) / 2);
+                if (jsonByteLength(str.slice(0, mid)) <= maxJsonBytes) {
+                  low = mid;
+                } else {
+                  high = mid - 1;
+                }
+              }
+              // Avoid leaving an unpaired UTF-16 high surrogate at the cut boundary.
+              if (low > 0) {
+                const code = str.charCodeAt(low - 1);
+                if (code >= 0xd800 && code <= 0xdbff) {
+                  low -= 1;
+                }
+              }
+              return str.slice(0, low);
             };
 
             const linkedIssues = [];
@@ -267,8 +290,8 @@ jobs:
                 });
                 linkedIssues.push({
                   number: issue.number,
-                  title: sliceUtf8(issue.title || '', 500),
-                  body: sliceUtf8(issue.body || '', 6000),
+                  title: sliceJsonUtf8(issue.title || '', 500),
+                  body: sliceJsonUtf8(issue.body || '', 6000),
                 });
               } catch (error) {
                 core.warning(`Could not fetch linked issue #${num}: ${error.message}`);
@@ -333,16 +356,16 @@ jobs:
               ? coderabbitPoints.join('\n')
               : '_None._';
             const crSection =
-              Buffer.byteLength(crSectionRaw, 'utf8') > 12000
-                ? `${sliceUtf8(crSectionRaw, 12000)}\n... (truncated)`
+              jsonByteLength(crSectionRaw) > 12000
+                ? `${sliceJsonUtf8(crSectionRaw, 12000)}\n... (truncated)`
                 : crSectionRaw;
             const diffPath = path.join(outDir, 'pr.diff');
             const promptHeader = [
               promptTemplate.trim(),
               '',
-              `## Pull Request #${pr.number}: ${sliceUtf8(pr.title || '', 500)}`,
+              `## Pull Request #${pr.number}: ${sliceJsonUtf8(pr.title || '', 500)}`,
               '',
-              sliceUtf8(pr.body || '', 4000),
+              sliceJsonUtf8(pr.body || '', 4000),
               '',
               '## Linked Issue(s)',
               '',
@@ -359,17 +382,17 @@ jobs:
             ].join('\n');
             const truncationNotice = `\n... (truncated; full diff is at ${diffPath})`;
             const promptFooter = '\n```';
-            const maxPromptBytes = 96000;
-            const fixedBytes =
-              Buffer.byteLength(promptHeader, 'utf8') +
-              Buffer.byteLength(promptFooter, 'utf8') +
-              Buffer.byteLength(truncationNotice, 'utf8');
-            const diffBudgetBytes = Math.max(0, Math.min(60000, maxPromptBytes - fixedBytes));
+            // claude-code-action passes both PROMPT and ALL_INPUTS (toJson(inputs)) via env vars;
+            // bound the JSON-encoded prompt size well below Linux MAX_ARG_STRLEN (128 KiB) to avoid E2BIG.
+            const maxJsonPromptBytes = 64000;
+            const fixedJsonBytes =
+              jsonByteLength(promptHeader) +
+              jsonByteLength(promptFooter) +
+              jsonByteLength(truncationNotice);
+            const diffBudgetJsonBytes = Math.max(0, Math.min(48000, maxJsonPromptBytes - fixedJsonBytes));
             let inlineDiff = diffText;
-            if (Buffer.byteLength(diffText, 'utf8') > diffBudgetBytes) {
-              inlineDiff =
-                Buffer.from(diffText, 'utf8').subarray(0, diffBudgetBytes).toString('utf8') +
-                truncationNotice;
+            if (jsonByteLength(diffText) > diffBudgetJsonBytes) {
+              inlineDiff = sliceJsonUtf8(diffText, diffBudgetJsonBytes) + truncationNotice;
             }
             const assembledPrompt = `${promptHeader}${inlineDiff}${promptFooter}`;
 
@@ -440,7 +463,8 @@ jobs:
           # prepare already rejects fork PRs before this job starts; skipping the action's
           # redundant pulls.get lookup keeps this job strictly contents: read on private repos.
           allow_fork_prs: 'true'
-          # Block hooks and project MCP servers from the checked-out PR so no PR code runs.
+          # Block hooks via settings and block project MCP/config loading via --setting-sources user
+          # plus --strict-mcp-config with an empty --mcp-config so no PR code runs.
           settings: '{"disableAllHooks":true,"enableAllProjectMcpServers":false}'
           claude_args: >-
             --max-turns 12
@@ -450,6 +474,7 @@ jobs:
             --setting-sources user
             --mcp-config '{"mcpServers":{}}'
             --strict-mcp-config
+            --add-dir '${{ runner.temp }}/user-review-context'
             --json-schema '{"type":"object","properties":{"points":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"input":{"type":"string"},"outcome":{"type":"string"},"rule":{"type":"string"}},"required":["path","line","input","outcome","rule"],"additionalProperties":false}}},"required":["points"],"additionalProperties":false}'
           prompt: ${{ steps.load-prompt.outputs.prompt }}
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -307,6 +308,7 @@ def test_review_job_cannot_write() -> None:
     assert "--setting-sources user" in claude_args
     assert """--mcp-config '{"mcpServers":{}}'""" in claude_args
     assert "--strict-mcp-config" in claude_args
+    assert "--add-dir '${{ runner.temp }}/user-review-context'" in claude_args
     assert "--disallowedTools" in claude_args
     disallowed_segment = claude_args.split("--disallowedTools", 1)[1].split()[0]
     disallowed_tools = set(disallowed_segment.split(","))
@@ -370,3 +372,49 @@ def test_prepare_job_binds_collected_diff_to_selected_head() -> None:
         if str(step.get("uses", "")).startswith("actions/upload-artifact@")
     )
     assert "steps.collect.outputs.ready == 'true'" in str(upload_step.get("if", ""))
+
+
+def test_prepare_job_bounds_json_encoded_prompt_below_arg_limit() -> None:
+    """Prompt assembly bounds JSON-encoded bytes so ALL_INPUTS cannot hit Linux E2BIG."""
+    workflow = _load_workflow()
+    prepare_job = workflow["jobs"]["prepare"]
+    collect_step = next(
+        step
+        for step in prepare_job.get("steps") or []
+        if isinstance(step, dict) and step.get("id") == "collect"
+    )
+    collect_script = str(collect_step["with"]["script"])
+    assert "maxJsonPromptBytes = 64000" in collect_script
+    assert "sliceJsonUtf8" in collect_script
+
+    match = re.search(
+        r"(const jsonByteLength = [\s\S]*?;\s*\n\s*const sliceJsonUtf8 = [\s\S]*?\n\s*\};)",
+        collect_script,
+    )
+    assert match is not None, "Expected jsonByteLength and sliceJsonUtf8 helpers in collect script"
+    helper_js = match.group(1)
+
+    probe = f"""
+{helper_js}
+const adversarial = "\\x01\\n\\"\\\\😀".repeat(40000);
+const sliced = sliceJsonUtf8(adversarial, 48000);
+const encodedBytes = Buffer.byteLength(JSON.stringify(sliced), "utf8");
+if (encodedBytes > 48000) {{
+  throw new Error("Exceeded JSON byte budget: " + encodedBytes);
+}}
+// Must not split a UTF-16 surrogate pair at the end of the slice.
+const lastCode = sliced.charCodeAt(sliced.length - 1);
+if (lastCode >= 0xd800 && lastCode <= 0xdbff) {{
+  throw new Error("Left dangling high surrogate");
+}}
+console.log(JSON.stringify({{ encodedBytes, length: sliced.length }}));
+"""
+    completed = subprocess.run(
+        ["node", "-e", probe],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    result = json.loads(completed.stdout.strip())
+    assert 0 < result["encodedBytes"] <= 48000
+    assert result["length"] > 0
