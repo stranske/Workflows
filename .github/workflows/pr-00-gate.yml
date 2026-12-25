@@ -827,15 +827,7 @@ jobs:
             const issue_number = Number(process.env.PR_NUMBER);
             const labelNames = (labels) =>
               labels.map((label) => (typeof label === 'string' ? label : label.name));
-            // The resolved PR payload already carries the labels; skip every API call
-            // when the label is present so the shared installation quota is not spent.
-            const resolvedLabels = JSON.parse(process.env.GATE_PR_JSON || 'null')?.labels;
-            if (
-              Array.isArray(resolvedLabels) &&
-              labelNames(resolvedLabels).includes('acceptance-criteria')
-            ) {
-              return;
-            }
+            // Read live labels because the resolved PR snapshot may predate a removal.
             const { data: issue } = await github.rest.issues.get({
               owner: context.repo.owner,
               repo: context.repo.repo,

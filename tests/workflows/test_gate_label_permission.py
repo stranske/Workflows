@@ -73,11 +73,11 @@ PERMISSION_ERROR = "Resource not accessible by integration"
 # Runs the step's inline github-script body against a mock `github` client and reports every call.
 _NODE_HARNESS = """
 const fs = require('fs');
-const { script, env, issueLabels, failWith } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const { script, env, issueLabels, failOn, failWith } = JSON.parse(fs.readFileSync(0, 'utf8'));
 Object.assign(process.env, env);
 const calls = [];
-const maybeFail = () => {
-  if (failWith) {
+const maybeFail = (operation) => {
+  if (operation === failOn) {
     throw new Error(failWith);
   }
 };
@@ -86,12 +86,12 @@ const github = {
     issues: {
       get: async (args) => {
         calls.push(['get', args]);
-        maybeFail();
+        maybeFail('get');
         return { data: { labels: issueLabels } };
       },
       addLabels: async (args) => {
         calls.push(['addLabels', args]);
-        maybeFail();
+        maybeFail('addLabels');
         return { data: {} };
       },
     },
@@ -111,7 +111,7 @@ def _label_step(path):
     return next(s for s in job["steps"] if s.get("name") == LABEL_STEP)
 
 
-def _run_label_script(path, *, pr_labels, issue_labels=(), fail_with=None):
+def _run_label_script(path, *, pr_labels, issue_labels=(), fail_on=None):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is required to execute the github-script body")
@@ -120,7 +120,8 @@ def _run_label_script(path, *, pr_labels, issue_labels=(), fail_with=None):
         "script": _label_step(path)["with"]["script"],
         "env": {"PR_NUMBER": "7", "GATE_PR_JSON": json.dumps(pr)},
         "issueLabels": list(issue_labels),
-        "failWith": fail_with,
+        "failOn": fail_on,
+        "failWith": PERMISSION_ERROR,
     }
     result = subprocess.run(
         [node, "-e", _NODE_HARNESS],
@@ -162,12 +163,10 @@ def test_label_job_mints_a_scoped_app_token_before_the_label_step(path):
 
 
 @pytest.mark.parametrize("path", FILES)
-@pytest.mark.parametrize(
-    "pr_labels", [[{"name": "acceptance-criteria"}, {"name": "x"}], ["acceptance-criteria"]]
-)
-def test_label_already_in_gate_pr_json_makes_zero_api_calls(path, pr_labels):
-    outcome = _run_label_script(path, pr_labels=pr_labels)
-    assert outcome == {"ok": True, "calls": []}
+def test_label_removed_after_pr_resolution_is_restored(path):
+    outcome = _run_label_script(path, pr_labels=[{"name": "acceptance-criteria"}])
+    assert outcome["ok"] is True
+    assert [name for name, _ in outcome["calls"]] == ["get", "addLabels"]
 
 
 @pytest.mark.parametrize("path", FILES)
@@ -186,13 +185,15 @@ def test_missing_label_in_gate_pr_json_adds_it(path, pr_labels):
 
 @pytest.mark.parametrize("path", FILES)
 def test_label_already_on_live_issue_is_not_re_added(path):
-    outcome = _run_label_script(path, pr_labels=[], issue_labels=[{"name": "acceptance-criteria"}])
+    label = {"name": "acceptance-criteria"}
+    outcome = _run_label_script(path, pr_labels=[label], issue_labels=[label])
     assert outcome["ok"] is True
     assert [name for name, _ in outcome["calls"]] == ["get"]
 
 
 @pytest.mark.parametrize("path", FILES)
-def test_permission_errors_still_reject_the_label_step(path):
-    outcome = _run_label_script(path, pr_labels=[], fail_with=PERMISSION_ERROR)
+@pytest.mark.parametrize("fail_on", ["get", "addLabels"])
+def test_permission_errors_still_reject_the_label_step(path, fail_on):
+    outcome = _run_label_script(path, pr_labels=[{"name": "acceptance-criteria"}], fail_on=fail_on)
     assert outcome["ok"] is False
     assert outcome["error"] == PERMISSION_ERROR
