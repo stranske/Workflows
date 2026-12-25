@@ -163,9 +163,6 @@ function buildSyncRunReport({
   run = {},
   generatedAt = new Date().toISOString(),
 } = {}) {
-  const targets = (targetRepos || [])
-    .map((repo) => String(repo || '').trim())
-    .filter(Boolean);
   const requireTargets = (reposRequiringResults ?? targetRepos)
     .map((repo) => String(repo || '').trim())
     .filter(Boolean);
