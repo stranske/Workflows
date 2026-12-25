@@ -3316,7 +3316,11 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         const routeWeights = await fetchRouteWeights({ url: routeWeightsUrl });
         const roundKind = resolveRoundKind({ labels, state });
         // Original-case label names, so removals target the exact label on the PR.
-        let routingLabelNames = labelObjects.map((label) => String(label?.name ?? label ?? ''));
+        // Filter labelObjects against the reconciled labels set so that cleared
+        // agents:tried-* labels are never passed back into decideNextAgent.
+        const activeLabels = new Set(labels);
+        let routingLabelNames = labelObjects.map((label) => String(label?.name ?? label ?? ''))
+          .filter((name) => activeLabels.has(normalise(name).toLowerCase()));
         const decide = () => decideNextAgent({
           // Include PR identity so empty/legacy keepalive state still seeds
           // exploration from the live PR rather than the degenerate seed 0.
@@ -3332,25 +3336,29 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         });
         let decision = decide();
         // Recover PRs left with two concrete agent labels by an earlier switch that
-        // only removed the previous agent's label. When the agent keepalive last ran
-        // is one of the labelled agents, keep its label, drop the others and evaluate
-        // again in this round. Otherwise the conflict is not ours to resolve: wait.
+        // only removed the previous agent's label. When the agent of the last switch
+        // (from delegation_log) is one of the labelled agents, keep its label, drop
+        // the others and evaluate again in this round. Otherwise the conflict is not
+        // ours to resolve: wait.
         if (decision.reason === 'multiple-agent-labels' && !decision.agent &&
           !pausedByLabel && !humanBlocked && !runCapZero) {
           const { NON_ROUTING_AGENT_KEYS } = require('./agent_registry.js');
-          const concreteKeys = new Set(Object.keys(registry.agents || {}));
-          const currentAgent = normalise(String(state.current_agent || '')).toLowerCase();
+          const concreteKeys = new Set(
+            Object.keys(registry.agents || {}).map((key) => normalise(String(key || '')).toLowerCase()),
+          );
+          const delegationLog = Array.isArray(state.delegation_log) ? state.delegation_log : [];
+          const lastChosenAgent = normalise(String(delegationLog[delegationLog.length - 1]?.chosen_agent || '')).toLowerCase();
           const labelled = Array.from(new Set(routingLabelNames
             .map((name) => normalise(name).toLowerCase())
             .filter((name) => name.startsWith('agent:'))
             .map((name) => name.slice('agent:'.length))
             .filter((key) => concreteKeys.has(key) && !NON_ROUTING_AGENT_KEYS.has(key))));
-          if (currentAgent && labelled.includes(currentAgent)) {
+          if (lastChosenAgent && labelled.includes(lastChosenAgent)) {
             core?.info?.(
-              `Recovering multiple agent labels (${labelled.join(', ')}): keeping agent:${currentAgent}`
+              `Recovering multiple agent labels (${labelled.join(', ')}): keeping agent:${lastChosenAgent}`
             );
             routingLabelNames = await removeOtherConcreteAgentLabels({
-              github, context, prNumber, labelNames: routingLabelNames, registry, keepAgent: currentAgent,
+              github, context, prNumber, labelNames: routingLabelNames, registry, keepAgent: lastChosenAgent,
             });
             decision = decide();
           }
