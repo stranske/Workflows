@@ -54,7 +54,7 @@ def test_consumer_operator_docs_match_gate_followup_topology() -> None:
     )
     jobs = gate_followups["jobs"]
 
-    assert "Root/non-consolidated: sets `force_retry=true`" in root_labels
+    assert "Sets `force_retry=true`" in root_labels
     assert ".github/workflows/agents-keepalive-loop.yml" in root_labels
     for retired_surface in (
         "agents-63-issue-intake.yml",
@@ -88,8 +88,8 @@ def test_consumer_operator_docs_match_gate_followup_topology() -> None:
         assert f"On PRs, `agents-81-gate-followups.yml` dispatches `reusable-{agent}-run.yml`" in (
             label_section
         )
-    assert "applying the label does not trigger a retry by itself" in labels
-    assert "Does not set `force_retry`" in labels
+    assert "Sets `force_retry=true`" in labels
+    assert "`labeled` event for `agent:retry`" in labels
     assert "agents-keepalive-loop.yml" not in labels
     assert "agents-pr-meta-v4.yml" not in labels
     assert "Optional recovery-request marker" in setup
