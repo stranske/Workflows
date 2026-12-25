@@ -10,9 +10,7 @@ from scripts.runner_lib.acceptance_gate import extract_commands
 def test_resolve_pull_numbers_discovers_head_branch_without_token(monkeypatch) -> None:
     """Without a token, discovery uses the public pulls list endpoint only."""
     owner, _repo_name = acceptance.REPO.split("/", 1)
-    expected_path = (
-        f"/repos/{acceptance.REPO}/pulls?state=open&head={owner}:{refresh.DEFAULT_HEAD_BRANCH}&per_page=10"
-    )
+    expected_path = f"/repos/{acceptance.REPO}/pulls?state=open&head={owner}:{refresh.DEFAULT_HEAD_BRANCH}&per_page=10"
 
     def fake_request(method: str, path: str, token: str, *args, **kwargs):
         assert method == "GET"
