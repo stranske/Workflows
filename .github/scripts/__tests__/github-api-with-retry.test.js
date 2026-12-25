@@ -127,6 +127,65 @@ test('withRetry switches tokens on primary rate limit errors', async () => {
   );
 });
 
+test('each token is tried once before failing', async () => {
+  const sourcesInOrder = ['TOKEN_A', 'TOKEN_B', 'TOKEN_C'];
+  const tokenBySource = {
+    TOKEN_A: 'token-a',
+    TOKEN_B: 'token-b',
+    TOKEN_C: 'token-c',
+  };
+  const calls = [];
+  const excludeSnapshots = [];
+
+  const tokenRegistry = {
+    async getOptimalToken(options) {
+      excludeSnapshots.push([...(options.excludeSources || [])]);
+      const excluded = new Set(options.excludeSources || []);
+      const nextSource = sourcesInOrder.find((source) => !excluded.has(source));
+      if (!nextSource || excludeSnapshots.length > sourcesInOrder.length) {
+        return null;
+      }
+      return { token: tokenBySource[nextSource], source: nextSource };
+    },
+    updateFromHeaders() {},
+  };
+
+  const primaryRateLimitError = () => {
+    const error = new Error('API rate limit exceeded');
+    error.status = 403;
+    error.response = { headers: { 'x-ratelimit-remaining': '0' } };
+    return error;
+  };
+
+  const getOctokit = (token) => ({ token });
+  const github = { token: 'token-a' };
+
+  await assert.rejects(
+    () =>
+      withRetry(
+        async (client) => {
+          calls.push(client.token);
+          throw primaryRateLimitError();
+        },
+        {
+          github,
+          tokenRegistry,
+          getOctokit,
+          tokenSource: 'TOKEN_A',
+          maxRetries: 0,
+        },
+      ),
+    (error) => isRateLimitError(error),
+  );
+
+  assert.deepEqual(calls, ['token-a', 'token-b', 'token-c']);
+  assert.deepEqual(excludeSnapshots, [
+    ['TOKEN_A'],
+    ['TOKEN_A', 'TOKEN_B'],
+    ['TOKEN_A', 'TOKEN_B', 'TOKEN_C'],
+  ]);
+});
+
 test('paginateWithRetry switches tokens on primary rate limit errors', async () => {
   const calls = [];
   const tokenRegistry = {

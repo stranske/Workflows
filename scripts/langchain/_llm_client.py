@@ -2,7 +2,7 @@
 """Shared LangChain chat-client construction for the agent scripts.
 
 The ``_get_llm_client`` helper used to be copy-pasted across the langchain
-agent scripts (``context_extractor``, ``capability_check``, ``issue_optimizer``,
+agent scripts (``context_extractor``, ``issue_optimizer``,
 ``topic_splitter``, ``issue_formatter``, ``task_decomposer``,
 ``followup_issue_generator``, ``pr_verifier``, ``task_validator``). The bodies
 were all variations on the same construction: import

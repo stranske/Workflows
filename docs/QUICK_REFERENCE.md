@@ -76,11 +76,10 @@ complete. It runs in two complementary ways:
 2. Gate for the current head SHA completed **successfully**.
 3. The PR body's Automated Status Summary has **unchecked tasks**.
 
-On a healthy Workflows PR, adding `agent:retry` invokes a forced retry and
-attempts recovery-label cleanup. In a consolidated consumer the label records a
-request. To force the retry there, dispatch `agents-81-gate-followups.yml` with
-`pr_number` and `force_retry=true`, then check whether stale recovery labels
-remain. See the [label contract](LABELS.md#agentretry).
+On a healthy Workflows PR with `USE_CONSOLIDATED_WORKFLOWS == 'true'`, adding `agent:retry`
+invokes a forced retry and attempts recovery-label cleanup when `agents:keepalive`
+is present. Non-consolidated repositories must dispatch `agents-81-gate-followups.yml`
+with `pr_number` and `force_retry=true`. See the [label contract](LABELS.md#agentretry).
 
 Each non-transient run/fix failure adds `agent:retry` and explicitly dispatches
 a bounded retry while the failure threshold remains. At the threshold (default
@@ -131,7 +130,7 @@ Canonical definitions: [`LABELS.md`](LABELS.md).
 |-------|--------------|
 | `agent:codex` / `agent:claude` | Route the issue/PR to that agent runner |
 | `agent:auto` | Delegate routing to the auto-delegation policy (capacity-stuck recovery) |
-| `agent:retry` | Forces a retry in Workflows; records a recovery request in consolidated consumers |
+| `agent:retry` | Forces a bounded keepalive retry and clears recovery labels when `agents:keepalive` is present |
 | `agents:keepalive` | Enable the keepalive loop on a PR |
 | `agents:paused` | Pause keepalive on one PR (canonical) |
 | `agents:max-runs:<K>` | Cap keepalive rounds; `:0` is an explicit hold |

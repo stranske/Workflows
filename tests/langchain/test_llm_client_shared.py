@@ -425,26 +425,19 @@ def test_chat_factory_does_not_require_subscription_auth(
     assert subscription_process.calls == []
 
 
-@pytest.mark.parametrize("consumer", ["capability", "decomposer", "optimizer", "apply"])
+@pytest.mark.parametrize("consumer", ["decomposer", "optimizer", "apply"])
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "github-models"])
 def test_consumers_keep_chat_routing_with_subscription_enabled(
     monkeypatch, subscription_process, chat_process, consumer, provider
 ):
     """Exercise consumer composition and overrides through the real shared factory."""
-    from scripts.langchain import capability_check, issue_optimizer, task_decomposer
+    from scripts.langchain import issue_optimizer, task_decomposer
 
     invocations = chat_process
     monkeypatch.setenv("LANGCHAIN_PROVIDER", provider)
     monkeypatch.setenv("LANGCHAIN_MODEL", "consumer-requested-model")
 
-    if consumer == "capability":
-        subscription_process.content = json.dumps(
-            {"actionable_tasks": ["Add parser tests"], "recommendation": "PROCEED"}
-        )
-        result = capability_check.classify_capabilities(["Add parser tests"], "Tests pass")
-        assert result.recommendation == "PROCEED"
-        assert result.provider_used == provider
-    elif consumer == "decomposer":
+    if consumer == "decomposer":
         subscription_process.content = json.dumps({"sub_tasks": ["Implement parser", "Add tests"]})
         result = task_decomposer.decompose_task("Implement a parser and add tests and update docs")
         assert result["used_llm"] is True

@@ -6,6 +6,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.59.0](https://github.com/stranske/Workflows/compare/v1.58.2...v1.59.0) (2026-12-25)
+
+
+### Features
+
+* **health-83:** refresh tracker summary block in issue body ([#6069](https://github.com/stranske/Workflows/issues/6069)) ([#6198](https://github.com/stranske/Workflows/issues/6198)) ([64e35b7](https://github.com/stranske/Workflows/commit/64e35b74696257f6e4a4d733a18e2212dce97665))
+
+## [1.58.2](https://github.com/stranske/Workflows/compare/v1.58.1...v1.58.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **keepalive:** consumer agent:retry recovery matches comments ([#6034](https://github.com/stranske/Workflows/issues/6034)) ([#6123](https://github.com/stranske/Workflows/issues/6123)) ([6dd90ff](https://github.com/stranske/Workflows/commit/6dd90ff009b0aaf7e877f430df8ba6ee312668b7))
+
+## [1.58.1](https://github.com/stranske/Workflows/compare/v1.58.0...v1.58.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#4338](https://github.com/stranske/Workflows/issues/4338) (closer repair) ([#6188](https://github.com/stranske/Workflows/issues/6188)) ([31eb5dc](https://github.com/stranske/Workflows/commit/31eb5dc8ec4acec4be775320bd0e44f8a1e32e2d))
+
+## [1.58.0](https://github.com/stranske/Workflows/compare/v1.57.2...v1.58.0) (2026-12-24)
+
+
+### Features
+
+* **agents:** retire the pre-agent capability check ([#6180](https://github.com/stranske/Workflows/issues/6180)) ([6dc51e8](https://github.com/stranske/Workflows/commit/6dc51e8e138d7fb05183147a95efd8c7f13c3a4d))
+
+
+### Bug Fixes
+
+* **verifier:** authenticate the retained PR 10 no-judge result ([#6181](https://github.com/stranske/Workflows/issues/6181)) ([ecfc7d8](https://github.com/stranske/Workflows/commit/ecfc7d8e58fcd78bd0b6fef87788fd3655ced6b4))
+
+## [1.57.2](https://github.com/stranske/Workflows/compare/v1.57.1...v1.57.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **#6106:** check out public Workflows helpers with github.token ([#6156](https://github.com/stranske/Workflows/issues/6156)) ([b049bee](https://github.com/stranske/Workflows/commit/b049bee9483ead714864c2549ade69b9951897da))
+
+## [1.57.1](https://github.com/stranske/Workflows/compare/v1.57.0...v1.57.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6108](https://github.com/stranske/Workflows/issues/6108) (closer repair) ([#6176](https://github.com/stranske/Workflows/issues/6176)) ([0caa3b5](https://github.com/stranske/Workflows/commit/0caa3b5f973ec2e9856a5f6df8543d4de690093b))
+
+## [1.57.0](https://github.com/stranske/Workflows/compare/v1.56.3...v1.57.0) (2026-12-24)
+
+
+### Features
+
+* **maint-68:** twice-weekly template sync cadence, urgent_reason guard, and 108h drift lease ([#6150](https://github.com/stranske/Workflows/issues/6150)) ([deaf705](https://github.com/stranske/Workflows/commit/deaf705e2b0379ef44ef33118e85258c4d9047f8))
+
+
+### Bug Fixes
+
+* **keepalive:** guard cancelled-gate recovery lease retry on tasks remaining ([#6152](https://github.com/stranske/Workflows/issues/6152)) ([4d118c3](https://github.com/stranske/Workflows/commit/4d118c3756f59505419685cedd61b77d3c53a528))
+* **repo-review:** bind packet feedback lines to the current converged set ([#6151](https://github.com/stranske/Workflows/issues/6151)) ([35fdf40](https://github.com/stranske/Workflows/commit/35fdf4033e8f444c2c7e2c7d920a4e75b6326b14))
+
 ## [1.56.3](https://github.com/stranske/Workflows/compare/v1.56.2...v1.56.3) (2026-12-24)
 
 

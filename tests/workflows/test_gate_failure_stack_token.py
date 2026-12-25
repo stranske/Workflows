@@ -58,7 +58,11 @@ def test_deliberate_break_receives_body_without_echoing_it(
 def test_gate_snapshot_omits_rest_link_relations(relative_root: str) -> None:
     workflow_path = ROOT / relative_root / ".github/workflows/pr-00-gate.yml"
     gate = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
-    resolver = gate["jobs"]["resolve-pr"]["steps"][0]["with"]["script"]
+    resolver = next(
+        step["with"]["script"]
+        for step in gate["jobs"]["resolve-pr"]["steps"]
+        if step.get("id") == "resolve"
+    )
     script = r"""
 const assert = require('node:assert/strict');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;

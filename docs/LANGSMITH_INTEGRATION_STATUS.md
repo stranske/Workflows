@@ -243,7 +243,7 @@ python scripts/aggregate_metrics.py metrics.ndjson --format markdown
 }
 ```
 
-**Usage:** Used by `agents-auto-pilot.yml` capability-check step to determine if issues are agent-eligible
+**Usage:** Retired 2026-12-24 with `agents-capability-check.yml`; kept here as the record of the integration.
 
 **Commit:** `46fd992`
 
@@ -315,7 +315,6 @@ This run satisfies the “live workflow” acceptance criterion from Issue #974 
    - Verify traces appear in LangSmith dashboard
    - Confirm runtime wiring (secrets, dispatch inputs, comment emission)
    - Test keepalive progress reviewer traces (8+ rounds)
-   - Test capability check traces (autopilot pipeline)
 
 2. **Weekly metrics dashboard (delivered).** Read the trace coverage and fleet results in the [dashboard issue](https://github.com/stranske/Workflows/issues/2415).
 

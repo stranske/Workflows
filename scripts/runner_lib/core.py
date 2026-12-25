@@ -1293,20 +1293,50 @@ class PrCommentRunnerStorage:
                     {"body": body},
                 )
                 return True
-        self.api.request(
-            "POST",
-            f"/repos/{self.api.repo}/issues/{pr_number}/comments",
-            {"body": body},
-        )
+        self._post_record(pr_number, body)
         return True
 
     def write_record(self, pr_number: int, provider: str, record: dict[str, Any]) -> None:
         body = _build_marker(pr_number, provider, record, marker_prefix=RESERVATION_MARKER_PREFIX)
-        self.api.request(
+        self._post_record(pr_number, body)
+
+    def _post_record(self, pr_number: int, body: str) -> None:
+        posted = self.api.request(
             "POST",
             f"/repos/{self.api.repo}/issues/{pr_number}/comments",
             {"body": body},
         )
+        self._minimize_record(posted)
+
+    def _minimize_record(self, posted: Any) -> None:
+        # Records stay append-only and readable through the API; collapsing them
+        # only keeps the machine text from burying the readable PR conversation.
+        # The record is already persisted, so a failure here never fails the run.
+        node_id = posted.get("node_id") if isinstance(posted, dict) else None
+        try:
+            if not isinstance(node_id, str) or not node_id:
+                raise RuntimeError("posted comment has no node_id")
+            response = self.api.request(
+                "POST",
+                "/graphql",
+                {
+                    "query": (
+                        "mutation($id:ID!){minimizeComment(input:{subjectId:$id,"
+                        "classifier:OUTDATED}){minimizedComment{isMinimized}}}"
+                    ),
+                    "variables": {"id": node_id},
+                },
+            )
+            if not isinstance(response, dict) or response.get("errors"):
+                raise RuntimeError("GraphQL error")
+        except Exception as exc:
+            code = getattr(exc.__cause__, "code", None)
+            status = str(code) if isinstance(code, int) else "unknown"
+            print(
+                f"warning: runner record comment was not minimized: "
+                f"error_type={type(exc).__name__} http_status={status}",
+                file=sys.stderr,
+            )
 
 
 class RepoVariableRunnerStorage:
