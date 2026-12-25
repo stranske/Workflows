@@ -16,6 +16,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS_DIR = REPO_ROOT / ".github/workflows"
+CONSUMER_WORKFLOWS_DIR = REPO_ROOT / "templates/consumer-repo/.github/workflows"
 
 # (workflow file, input name) -> reason the input is declared but not read.
 ALLOWED_UNREAD: dict[tuple[str, str], str] = {
@@ -34,10 +35,15 @@ ALLOWED_UNREAD: dict[tuple[str, str], str] = {
 }
 
 
-def _dispatch_inputs(path: Path) -> list[str]:
+def _load_workflow(path: Path) -> dict[object, object]:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return data if isinstance(data, dict) else {}
+
+
+def _dispatch_inputs(path: Path, data: dict[object, object] | None = None) -> list[str]:
+    workflow = _load_workflow(path) if data is None else data
     # PyYAML parses the bare `on` key as the boolean True.
-    triggers = data.get("on", data.get(True)) or {}
+    triggers = workflow.get("on", workflow.get(True)) or {}
     if not isinstance(triggers, dict):
         return []
     dispatch = triggers.get("workflow_dispatch") or {}
@@ -46,22 +52,49 @@ def _dispatch_inputs(path: Path) -> list[str]:
     return list((dispatch.get("inputs") or {}).keys())
 
 
+def _workflow_body_text(workflow: dict[object, object]) -> str:
+    """Return all string values outside the ``on`` trigger block.
+
+    Parsing through PyYAML excludes YAML comments and the ``on`` declaration
+    itself, so mentioning ``inputs.<name>`` in a comment or input description
+    does not count as reading the input.
+    """
+    strings: list[str] = []
+
+    def _collect(value: object) -> None:
+        if isinstance(value, str):
+            strings.append(value)
+        elif isinstance(value, list):
+            for item in value:
+                _collect(item)
+        elif isinstance(value, dict):
+            for nested in value.values():
+                _collect(nested)
+
+    for key, value in workflow.items():
+        if key in ("on", True):
+            continue
+        _collect(value)
+    return "\n".join(strings)
+
+
 def _is_referenced(text: str, name: str) -> bool:
     n = re.escape(name)
     pattern = re.compile(
-        rf"inputs\??\.{n}\b"  # ${{ inputs.x }}, github.event.inputs.x, payload.inputs?.x
-        rf"|inputs\[\s*['\"]{n}['\"]\s*\]"  # inputs['x']
-        rf"|inputs\.get\(\s*['\"]{n}['\"]"  # Python: inputs.get("x")
+        rf"(?<![A-Za-z0-9_-])inputs\??\.{n}(?![A-Za-z0-9_-])"  # ${{ inputs.x }}, payload.inputs?.x
+        rf"|(?<![A-Za-z0-9_-])inputs(?:\?\.)?\[\s*['\"]{n}['\"]\s*\]"  # inputs['x'], inputs?.['x']
+        rf"|(?<![A-Za-z0-9_-])inputs\.get\(\s*['\"]{n}['\"]"  # Python: inputs.get("x")
     )
     return bool(pattern.search(text))
 
 
-def _unread_inputs() -> list[tuple[str, str]]:
+def _unread_inputs(workflows_dir: Path = WORKFLOWS_DIR) -> list[tuple[str, str]]:
     unread = []
-    for path in sorted(WORKFLOWS_DIR.glob("*.y*ml")):
-        text = path.read_text(encoding="utf-8")
-        for name in _dispatch_inputs(path):
-            if not _is_referenced(text, name):
+    for path in sorted(workflows_dir.glob("*.y*ml")):
+        workflow = _load_workflow(path)
+        body_text = _workflow_body_text(workflow)
+        for name in _dispatch_inputs(path, workflow):
+            if not _is_referenced(body_text, name):
                 unread.append((path.name, name))
     return unread
 
@@ -86,8 +119,11 @@ def test_reference_patterns_detect_reads() -> None:
         "${{ github.event.inputs.target }}",
         "context.payload.inputs?.target",
         "inputs['target']",
+        "inputs?.['target']",
         'inputs.get("target")',
         "${{ inputs.target_extra }}",
+        "${{ inputs.target-extra }}",
+        "${{ other_inputs.target }}",
     ]
     assert [_is_referenced(text, "target") for text in samples] == [
         True,
@@ -95,7 +131,47 @@ def test_reference_patterns_detect_reads() -> None:
         True,
         True,
         True,
+        True,
         False,
+        False,
+        False,
+    ]
+
+
+def test_unread_inputs_flags_unused_comment_and_prefix_only_inputs(tmp_path: Path) -> None:
+    workflow = tmp_path / "sample.yml"
+    workflow.write_text(
+        "\n".join(
+            [
+                "name: Sample",
+                "on:",
+                "  workflow_dispatch:",
+                "    inputs:",
+                "      used_input:",
+                "        description: Used input",
+                "      dry-run:",
+                "        description: Hyphenated input",
+                "      dry:",
+                "        description: Prefix of dry-run that is never read",
+                "      comment_only:",
+                "        description: Legacy inputs.comment_only flag",
+                "      unused_input:",
+                "        description: Never referenced anywhere",
+                "jobs:",
+                "  run:",
+                "    runs-on: ubuntu-latest",
+                "    steps:",
+                "      # inputs.comment_only",
+                "      - run: echo '${{ inputs.used_input }} ${{ inputs.dry-run }}'",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _unread_inputs(tmp_path) == [
+        ("sample.yml", "dry"),
+        ("sample.yml", "comment_only"),
+        ("sample.yml", "unused_input"),
     ]
 
 
@@ -109,7 +185,15 @@ def test_issue_6046_inputs_are_removed() -> None:
     ]
     assert still_declared == []
 
-    verifier = yaml.safe_load((WORKFLOWS_DIR / "agents-verifier.yml").read_text(encoding="utf-8"))
-    triggers = verifier.get("on", verifier.get(True))
-    options = triggers["workflow_dispatch"]["inputs"]["provider"]["options"]
-    assert [option for option in options if option == "github-models"] == []
+    for verifier_path in (
+        WORKFLOWS_DIR / "agents-verifier.yml",
+        CONSUMER_WORKFLOWS_DIR / "agents-verifier.yml",
+    ):
+        verifier = _load_workflow(verifier_path)
+        triggers = verifier.get("on", verifier.get(True))
+        assert isinstance(triggers, dict)
+        options = triggers["workflow_dispatch"]["inputs"]["provider"]["options"]
+        assert [option for option in options if option == "github-models"] == []
+
+    maint_71 = (WORKFLOWS_DIR / "maint-71-merge-sync-prs.yml").read_text(encoding="utf-8")
+    assert "trigger_reason" not in maint_71
