@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Tests for followup_issue_generator.py"""
 
-import fcntl
 import io
 import json
 import logging
 import subprocess
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -22,6 +20,12 @@ from scripts.langchain.followup_issue_generator import (
     generate_disposition_comment,
     generate_followup_issue,
     generate_issue_disposition_link_comment,
+)
+
+from tests.langchain.followup_generator_file_lock import (
+    GENERATOR_PATH,
+    REPO_ROOT,
+    locked_followup_generator_module_file,
 )
 
 
@@ -2152,23 +2156,8 @@ def test_extract_json_logs_when_object_cannot_be_decoded(caplog: pytest.LogCaptu
     assert any("Failed to parse JSON" in record.message for record in caplog.records)
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 FENCE_FIX_PARENT = "67d76012b^"
-GENERATOR_PATH = REPO_ROOT / "scripts/langchain/followup_issue_generator.py"
 FENCE_NAMED_TEST = "tests/langchain/test_followup_issue_generator.py::test_code_fences_do_not_change_sections_or_json"
-_FOLLOWUP_GENERATOR_TEST_LOCK = REPO_ROOT / ".git" / "pytest-followup-generator.lock"
-
-
-@contextmanager
-def _locked_followup_generator_module_file():
-    """Serialize on-disk edits to followup_issue_generator.py across xdist workers."""
-    _FOLLOWUP_GENERATOR_TEST_LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with _FOLLOWUP_GENERATOR_TEST_LOCK.open("a+", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 @pytest.mark.xdist_group("followup-issue-generator-module-file")
@@ -2183,7 +2172,7 @@ def test_deliberate_break_removing_fence_handling_fails_named_test() -> None:
     if probe.returncode != 0:
         pytest.skip(f"{FENCE_FIX_PARENT} is not reachable in this checkout")
 
-    with _locked_followup_generator_module_file():
+    with locked_followup_generator_module_file():
         head_content = GENERATOR_PATH.read_text(encoding="utf-8")
         pre_fix = subprocess.check_output(
             ["git", "show", f"{FENCE_FIX_PARENT}:scripts/langchain/followup_issue_generator.py"],
@@ -2943,7 +2932,6 @@ def test_module_main_entrypoint_invokes_main(
 ) -> None:
     """Running the module as __main__ must call main() and exit with its return code."""
     import runpy
-    from pathlib import Path
 
     verification_path = tmp_path / "verification.md"
     verification_path.write_text("Verdict: PASS @ 100%\n", encoding="utf-8")
