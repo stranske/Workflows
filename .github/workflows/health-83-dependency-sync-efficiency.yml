@@ -13,11 +13,6 @@ on:
         required: false
         type: string
         default: ""
-      trigger_reason:
-        description: "Why this measurement was dispatched"
-        required: false
-        type: string
-        default: "manual"
 
 permissions:
   actions: read
