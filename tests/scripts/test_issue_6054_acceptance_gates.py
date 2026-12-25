@@ -10,7 +10,7 @@ import shlex
 import subprocess
 
 import pytest
-from scripts.runner_lib import issue_6054_acceptance as acceptance
+from scripts import issue_6054_acceptance as acceptance
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
 
 PRIMARY_GATE = (

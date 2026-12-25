@@ -9,8 +9,19 @@ from collections.abc import Callable
 from scripts.runner_lib.acceptance_gate import extract_commands
 
 
-def _acceptance_module_name(issue_number: int) -> str:
-    return f"scripts.runner_lib.issue_{issue_number}_acceptance"
+def _acceptance_module_names(issue_number: int) -> tuple[str, ...]:
+    """Prefer top-level scripts modules; runner_lib is a transitional fallback."""
+    stem = f"issue_{issue_number}_acceptance"
+    return (f"scripts.{stem}", f"scripts.runner_lib.{stem}")
+
+
+def _import_acceptance_module(issue_number: int):
+    for module_name in _acceptance_module_names(issue_number):
+        try:
+            return importlib.import_module(module_name)
+        except ModuleNotFoundError:
+            continue
+    return None
 
 
 def _patch_body_for_extractable_gates(
@@ -21,9 +32,8 @@ def _patch_body_for_extractable_gates(
     """Return ``body`` or a patched copy when a canonical acceptance module defines gates."""
     if extract_commands(body):
         return body
-    try:
-        mod = importlib.import_module(_acceptance_module_name(issue_number))
-    except ModuleNotFoundError:
+    mod = _import_acceptance_module(issue_number)
+    if mod is None:
         return body
     patcher: Callable[[str], str] | None = getattr(mod, patcher_name, None)
     if not callable(patcher):

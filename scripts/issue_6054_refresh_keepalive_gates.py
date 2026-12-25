@@ -9,7 +9,7 @@ import sys
 from urllib.parse import quote
 
 from scripts import api_client
-from scripts.runner_lib import issue_6054_acceptance as acceptance
+from scripts import issue_6054_acceptance as acceptance
 
 DEFAULT_HEAD_BRANCH = "orch/issue-6054"
 
