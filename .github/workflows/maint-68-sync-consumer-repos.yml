@@ -122,6 +122,7 @@ env:
     stranske/Doc-Lineage
     stranske/Deliverable-Render
     stranske/Manager-Mosaic
+    stranske/Manager-Diagnostics
 
 # Maint 68 and Maint 71 are both whole-body/head writers for the same stable
 # consumer PRs.  The shared repository-scoped group is the serialization

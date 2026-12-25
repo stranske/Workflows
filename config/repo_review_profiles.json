@@ -170,6 +170,19 @@
       "Do not mix document extraction or deliverable rendering into this model repo; those contracts belong to Doc-Lineage and Deliverable-Render."
     ]
   },
+  "stranske/Manager-Diagnostics": {
+    "progress_summary": "Manager-Diagnostics ships small allocator diagnostics from monthly returns and fee terms, each with a method note, a live-formula workbook, and an independent Python JSON calculation. Review against the worked examples, not only unit-test mocks.",
+    "readiness_summary": "Require formula-engine recalculation of the workbook to match Python output on the documented example, with input validation errors surfaced clearly and no pasted values on headline sheets.",
+    "review_focus": [
+      "Reconcile workbook formulas and Python JSON on the hand-checkable worked example for each tool.",
+      "Verify monthly-return and fee-term validation rejects malformed or incomplete inputs in one pass.",
+      "Confirm method notes state the question, source, misleading cases, and enough detail to rebuild in a spreadsheet."
+    ],
+    "concerns": [
+      "A correct number with a misleading interpretation is still a product failure; read the method note.",
+      "Do not treat the Python path as the sole deliverable; the workbook must stand alone where code cannot run."
+    ]
+  },
   "stranske/Orchestrator": {
     "progress_summary": "Orchestrator runs a multi-agent controller with routing, quota windows, feedback state, and capability lifecycle. Review actual active-tick evidence and local Brain outcomes, because built code has historically remained dormant.",
     "readiness_summary": "Require a real or synthetic active-tick trace proving matcher, invocation, artifact consumer, outcome sink, expiry, kill switch, and rollback for claimed active capabilities.",

@@ -218,3 +218,12 @@ repos:
         focus: the fact, evidence and thesis model and how it joins the document tools
       - path: docs/TARGET_WORK_ENVIRONMENT.md
         focus: confirmed work-environment delivery constraints for fleet design
+  stranske/Manager-Diagnostics:
+    local_path: Manager-Diagnostics
+    docs:
+      - path: README.md
+        focus: repository intent, tool layout, and how each diagnostic is run
+      - path: docs/DESIGN.md
+        focus: method note, formula workbook, and Python cross-check contract for every tool
+      - path: docs/TARGET_WORK_ENVIRONMENT.md
+        focus: confirmed work-environment delivery constraints for fleet design
