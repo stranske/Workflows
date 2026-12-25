@@ -239,7 +239,7 @@ def test_gate_paths_deny_invalid_claims_and_reporters_can_persist_generation() -
         assert "authority_challenge_fingerprint" in run_name
 
 
-RESERVATION_WORKFLOW_PATHS = (
+EXPECTED_RESERVATION_WORKFLOW_PATHS = (
     ROOT / ".github/workflows/autofix.yml",
     ROOT / ".github/workflows/agents-autofix-loop.yml",
     ROOT / ".github/workflows/agents-keepalive-loop.yml",
@@ -248,14 +248,43 @@ RESERVATION_WORKFLOW_PATHS = (
 )
 
 
-def _reservation_steps(path: Path) -> list[dict]:
-    workflow = yaml.safe_load(path.read_text())
-    steps = []
+def _workflow_files_in_scope() -> list[Path]:
+    """Return all root and template YAML files that may define workflow jobs."""
+    root_workflows = (ROOT / ".github/workflows").glob("*.y*ml")
+    template_workflows = (ROOT / "templates").glob("**/*.y*ml")
+    return sorted({*root_workflows, *template_workflows})
+
+
+def _reservation_steps(path: Path) -> list[dict[str, object]]:
+    text = path.read_text()
+    if "should-dispatch" not in text:
+        return []
+    workflow = yaml.safe_load(text)
+    if not isinstance(workflow, dict):
+        return []
+    steps: list[dict[str, object]] = []
     for job in (workflow.get("jobs") or {}).values():
-        for step in (job or {}).get("steps") or []:
-            if "scripts.runner_lib should-dispatch" in (step.get("run") or ""):
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            run = step.get("run")
+            if not isinstance(run, str):
+                continue
+            normalized_run = " ".join(run.replace("\\\n", " ").split())
+            if "scripts.runner_lib should-dispatch" in normalized_run:
                 steps.append(step)
     return steps
+
+
+def _discover_reservation_workflow_paths() -> tuple[Path, ...]:
+    discovered = [path for path in _workflow_files_in_scope() if _reservation_steps(path)]
+    # Keep every expected workflow in the parametrized set so dropping a caller fails loudly.
+    return tuple(sorted({*discovered, *EXPECTED_RESERVATION_WORKFLOW_PATHS}))
+
+
+RESERVATION_WORKFLOW_PATHS = _discover_reservation_workflow_paths()
 
 
 @pytest.mark.parametrize(
@@ -269,6 +298,7 @@ def test_every_reservation_caller_uses_the_service_bot_token(path: Path) -> None
     assert steps, f"no should-dispatch caller found in {path}"
     for step in steps:
         env = step.get("env") or {}
+        assert isinstance(env, dict), f"{path}: step {step.get('name')!r} has non-mapping env"
         for alias in ("GH_TOKEN", "GITHUB_TOKEN"):
             actual = " ".join(str(env.get(alias, "")).split())
             assert (
