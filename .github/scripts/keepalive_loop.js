@@ -106,11 +106,15 @@ function renderDeterministicGates(body, gates) {
   let checkboxIndex = -1;
   let fence = null;
   const stepFence = (line, openFence) => {
-    const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    const delimiter = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
     if (!delimiter) return openFence;
     const token = delimiter[1];
-    if (!openFence) return token;
-    if (token[0] === openFence[0] && token.length >= openFence.length && !delimiter[2].trim()) return null;
+    const info = delimiter[2];
+    if (!openFence) {
+      if (token[0] === '`' && info.includes('`')) return openFence;
+      return token;
+    }
+    if (token[0] === openFence[0] && token.length >= openFence.length && !info.trim()) return null;
     return openFence;
   };
   const lines = body.split('\n');

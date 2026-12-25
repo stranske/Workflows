@@ -341,6 +341,45 @@ test('fenced comment does not end the acceptance section', () => {
   assert.match(rendered, /Criterion 2: FAIL/);
 });
 
+test('list-indented fence does not skip a later acceptance criterion', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] `make lint` passes',
+    '    ```bash',
+    '    make lint',
+    '  ```',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'make lint' },
+      { criterion: 1, command: 'make test' },
+    ],
+    results: [
+      { criterion: 0, command: 'make lint', exit_code: 0 },
+      { criterion: 1, command: 'make test', exit_code: 1 },
+    ],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[x\] `make lint`/);
+  assert.match(rendered, /- \[ \] `make test`/);
+});
+
+test('inline triple-backtick span does not open a fence', () => {
+  const body = [
+    '```example```',
+    '',
+    '## Acceptance Criteria',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [{ criterion: 0, command: 'make test' }],
+    results: [{ criterion: 0, command: 'make test', exit_code: 1 }],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[ \] `make test`/);
+});
+
 test('parseConfig reads JSON config snippets and normalizes values', () => {
   const body = `
 <!-- keepalive-config:start -->
