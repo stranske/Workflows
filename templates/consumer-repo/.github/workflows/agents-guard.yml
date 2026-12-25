@@ -1568,6 +1568,19 @@ jobs:
                 if (Number.isInteger(expectedCount) && files.length !== expectedCount) return null;
                 return files;
               };
+              const prStillBoundToEvaluatedHead = async () => {
+                if (typeof github.rest?.pulls?.get !== 'function') return false;
+                const postPr = (await withApiRetry(
+                  (client) => client.rest.pulls.get({
+                    owner, repo, pull_number: pullRequest.number,
+                  }),
+                  { label: 'verify PR head after listing files for guard verification' },
+                )).data;
+                return postPr?.state === 'open'
+                  && Number(postPr.number) === pullRequest.number
+                  && postPr.head?.sha === sha
+                  && postPr.base?.sha === pullRequest.base?.sha;
+              };
               const hasNoProtectedFileChanges = async () => {
                 let expectedCount = Number.isInteger(pullRequest?.changed_files)
                   ? pullRequest.changed_files
@@ -1591,6 +1604,7 @@ jobs:
                 }
                 const files = await listCurrentPrFiles(expectedCount);
                 if (!files) return false;
+                if (!(await prStillBoundToEvaluatedHead())) return false;
                 return files.every(
                   (file) => file && typeof file.filename === 'string'
                     && !isProtectedFilePath(file.filename)
@@ -1625,6 +1639,12 @@ jobs:
                   : undefined;
                 const files = await listCurrentPrFiles(expectedCount);
                 if (!files) {
+                  return {
+                    ok: false,
+                    reason: 'PR labels changed after guard evaluation; push a commit or toggle a label to re-run.',
+                  };
+                }
+                if (!(await prStillBoundToEvaluatedHead())) {
                   return {
                     ok: false,
                     reason: 'PR labels changed after guard evaluation; push a commit or toggle a label to re-run.',

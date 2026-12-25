@@ -1334,6 +1334,7 @@ const evaluateFailCondition = (steps) => input.failConditions.some((condition) =
       head: { sha: run.freshHeadSha || headSha },
       base: { sha: run.freshBaseSha || baseSha },
     };
+    let filesListed = false;
     const github = {
       rest: {
         repos: {
@@ -1375,6 +1376,9 @@ const evaluateFailCondition = (steps) => input.failConditions.some((condition) =
             if (failOn === 'pulls.get') {
               throw Object.assign(Error('Forbidden'), { status: 403 });
             }
+            if (filesListed && run.postListHeadSha) {
+              return { data: { ...freshPr, head: { sha: run.postListHeadSha } } };
+            }
             return { data: freshPr };
           },
           listFiles() {},
@@ -1398,6 +1402,7 @@ const evaluateFailCondition = (steps) => input.failConditions.some((condition) =
           if (failOn === 'pulls.listFiles') {
             throw Object.assign(Error('Forbidden'), { status: 403 });
           }
+          filesListed = true;
           return prFiles;
         }
         if (method === github.rest.pulls.listReviews) {
@@ -1881,3 +1886,75 @@ def test_label_added_during_evaluation_is_reevaluated(workflow_path):
     assert changed_again["history"][0]["outputs"]["reevaluated"] == "true"
     assert changed_again["history"][0]["outputs"]["blocked"] == "true"
     assert changed_again["history"][0]["finalStepRuns"] is True
+
+
+@pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
+def test_head_moving_after_file_listing_fails_closed(workflow_path):
+    """The PR head must still match after listFiles returns (CodeRabbit head binding)."""
+    moved = "c" * 40
+    # Ineligible-path recovery must not clear the status if the head moved while listing files.
+    ineligible = _run_publisher_sequence(
+        workflow_path,
+        {
+            "runs": [
+                {
+                    "prNumber": 225,
+                    "eventName": "pull_request",
+                    "action": "synchronize",
+                    "snapshotLabels": [{"name": "dependencies"}],
+                    "currentLabels": [{"name": "dependencies"}],
+                    "files": [{"filename": "requirements.lock", "status": "modified"}],
+                    "postListHeadSha": moved,
+                    "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                },
+            ],
+        },
+    )
+    assert not any(
+        w["state"] == "success" and "not applicable" in w["description"]
+        for w in ineligible["history"][0]["writes"]
+    )
+
+    # Re-evaluation must not turn a blocked verdict green if the head moved while listing files.
+    reevaluated = _run_publisher_sequence(
+        workflow_path,
+        {
+            "runs": [
+                {
+                    "prNumber": 5978,
+                    "repoName": "Workflows",
+                    "eventName": "pull_request_target",
+                    "action": "labeled",
+                    "authorLogin": "renovate[bot]",
+                    "snapshotLabels": [{"name": "agent:codex"}],
+                    "labelReads": [
+                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                    ],
+                    "files": [
+                        {
+                            "filename": ".github/workflows/agents-keepalive.yml",
+                            "status": "modified",
+                            "patch": (
+                                "@@ -1 +1 @@\n"
+                                "-      - uses: actions/checkout@v6\n"
+                                "+      - uses: actions/checkout@v7"
+                            ),
+                        }
+                    ],
+                    "reviews": [],
+                    "codeowners": "/.github/workflows/** @stranske\n",
+                    "postListHeadSha": moved,
+                    "env": {
+                        "ELIGIBLE": "true",
+                        "EVALUATE_OUTCOME": "success",
+                        "BLOCKED": "true",
+                        "SUMMARY": "Health 45 Agents Guard blocked this PR: Protected workflows modified",
+                        "JOB_STATUS": "success",
+                        "EVALUATED_LABELS": json.dumps([{"name": "agent:codex"}]),
+                    },
+                },
+            ],
+        },
+    )
+    assert not any(w["state"] == "success" for w in reevaluated["history"][0]["writes"])
