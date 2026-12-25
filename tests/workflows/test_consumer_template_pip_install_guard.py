@@ -107,6 +107,9 @@ def _run_with_fake_python(script: str, tmp_path: Path, *, name: str, pyproject: 
         "INSTALL_LOG": str(log),
         "REAL_PYTHON": sys.executable,
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        # Install guards branch on event name (e.g. backplane skips on schedule
+        # without an emitter); Actions runners set GITHUB_EVENT_NAME globally.
+        "GITHUB_EVENT_NAME": "pull_request",
     }
     subprocess.run(["bash", "-eu", "-c", script], cwd=case, env=env, check=True)
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
