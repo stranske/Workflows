@@ -1644,16 +1644,29 @@ def test_identity_map_checks_timestamp_and_manager_id(
 
 
 # window_value validator coverage lives in tests/contracts (see acceptance
-# criteria); alias here so named tests resolve under this module path.
-from tests.contracts import test_validate_run_contract as _contract_vrc_tests  # noqa: E402
+# criteria); thin delegates here so named tests resolve under this module path
+# without importing contract tests at collection time (deliberate-break gate).
 
-test_annualised_window_under_one_year_fails = (
-    _contract_vrc_tests.test_annualised_window_under_one_year_fails
-)
-test_drawdown_window_under_one_year_passes = (
-    _contract_vrc_tests.test_drawdown_window_under_one_year_passes
-)
-test_one_year_window_with_basis_passes = _contract_vrc_tests.test_one_year_window_with_basis_passes
-test_window_value_without_return_basis_fails = (
-    _contract_vrc_tests.test_window_value_without_return_basis_fails
-)
+
+def test_window_value_without_return_basis_fails(tmp_path: Path) -> None:
+    from tests.contracts import test_validate_run_contract as contract_vrc_tests
+
+    contract_vrc_tests.test_window_value_without_return_basis_fails(tmp_path)
+
+
+def test_annualised_window_under_one_year_fails(tmp_path: Path) -> None:
+    from tests.contracts import test_validate_run_contract as contract_vrc_tests
+
+    contract_vrc_tests.test_annualised_window_under_one_year_fails(tmp_path)
+
+
+def test_one_year_window_with_basis_passes(tmp_path: Path) -> None:
+    from tests.contracts import test_validate_run_contract as contract_vrc_tests
+
+    contract_vrc_tests.test_one_year_window_with_basis_passes(tmp_path)
+
+
+def test_drawdown_window_under_one_year_passes(tmp_path: Path) -> None:
+    from tests.contracts import test_validate_run_contract as contract_vrc_tests
+
+    contract_vrc_tests.test_drawdown_window_under_one_year_passes(tmp_path)
