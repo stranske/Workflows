@@ -162,10 +162,6 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
 def _extract_fallback_test_name(named_line: str) -> str | None:
     """Extract a pytest test name from acceptance-criteria prose."""
 
-    node_id = re.search(r"`([^`]+\.py::(test_[^`]+))`", named_line)
-    if node_id:
-        return node_id.group(2)
-
     quoted_with = re.search(r"\bwith\s+`([^`]+)`", named_line)
     if quoted_with:
         return quoted_with.group(1).strip()
@@ -203,22 +199,14 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
     if not named_line or not break_line:
         return None
 
-    node_match = re.search(r"`([^`]+\.py)::(test_[^`]+)`", named_line)
-    if node_match:
-        test_file = node_match.group(1)
-        test_name = node_match.group(2)
-        test_id = f"{test_file}::{test_name}"
-    else:
-        test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-        test_name = _extract_fallback_test_name(named_line)
-        if not test_file_match or not test_name:
-            return None
-        test_file = test_file_match.group(1)
-        test_id = f"{test_file}::{test_name}"
-
+    test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
+    test_name = _extract_fallback_test_name(named_line)
     break_file = _infer_break_file(break_line, named_line, markdown)
-    if not break_file:
+    if not test_file_match or not test_name or not break_file:
         return None
+
+    test_file = test_file_match.group(1)
+    test_id = f"{test_file}::{test_name}"
     return DeliberateBreakSpec(test_id, test_file, break_file, _pytest_command(test_id))
 
 
@@ -266,19 +254,6 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     yaml_paths = [path for path in ordered_paths if path.endswith((".yml", ".yaml"))]
     if yaml_paths:
         return yaml_paths[0]
-
-    if ordered_paths and re.search(
-        r"\b(?:remove|restore)\b.+\b(?:state|handling|behavior)\b",
-        break_line,
-        re.IGNORECASE,
-    ):
-        script_paths = [
-            path
-            for path in ordered_paths
-            if path.startswith("scripts/") and not path.startswith("tests/")
-        ]
-        if script_paths:
-            return script_paths[0]
 
     return ordered_paths[0] if ordered_paths else None
 

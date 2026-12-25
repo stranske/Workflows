@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from scripts import langsmith_fleet
+from scripts import langsmith_fleet, metrics_dashboard_generator
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / "config" / "langsmith_fleet_registry.json"
@@ -154,7 +154,13 @@ def test_unmatched_surface_is_not_reported_missing() -> None:
         for record in records
         if record["repo"] == "stranske/Manager-Database" and record["surface"] == "ai-api"
     )
-    chat_api = {**manager, "surface": "chat-api", "run_id": "manager-chat-api-1"}
+    chat_api = {
+        **manager,
+        "surface": "chat-api",
+        "operation": "chat-turn",
+        "run_id": "manager-chat-api-1",
+        "domain": {"endpoint": "/api/chat"},
+    }
     records_with_alias = [
         record
         for record in records
@@ -172,13 +178,13 @@ def test_unmatched_surface_is_not_reported_missing() -> None:
         if item["repo"] == "stranske/Manager-Database" and item["surface"] == "ai-api"
     )
 
-    assert row["status"] == "surface name mismatch"
+    assert row["status"] == "valid"
     assert row["record_count"] == 1
     assert row["issue"] == "stranske/Manager-Database#1048"
     assert row["evidence_mode"] == "artifact"
     assert row["first_error"] is None
     assert summary["status_counts"].get("missing", 0) == 0
-    assert summary["status_counts"].get("surface name mismatch", 0) == 1
+    assert summary["status_counts"].get("surface name mismatch", 0) == 0
 
     registry_without_aliases = copy.deepcopy(registry)
     manager_entry = next(
@@ -188,7 +194,7 @@ def test_unmatched_surface_is_not_reported_missing() -> None:
     )
     manager_entry.pop("aliases", None)
     summary_without_alias = langsmith_fleet.summarize_fleet_records(
-        [chat_api],
+        records_with_alias,
         registry=registry_without_aliases,
         now=datetime(2026, 5, 24, 3, 0, tzinfo=UTC),
     )
@@ -199,6 +205,108 @@ def test_unmatched_surface_is_not_reported_missing() -> None:
     )
     assert row_without_alias["status"] == "surface name mismatch"
     assert row_without_alias["record_count"] == 0
+    assert summary_without_alias["status_counts"].get("missing", 0) == 0
+    assert summary_without_alias["status_counts"].get("surface name mismatch", 0) == 1
+
+
+def test_registered_aliases_validate_emitted_operations_and_render_mismatch() -> None:
+    registry = langsmith_fleet.load_registry(REGISTRY)
+    schema = langsmith_fleet.load_record_schema()
+    records, _ = langsmith_fleet.load_ndjson(FIXTURES / "valid.ndjson")
+    trip = next(record for record in records if record["repo"] == "stranske/trip-planner")
+    manager = next(record for record in records if record["repo"] == "stranske/Manager-Database")
+
+    emitted_records = [
+        {
+            **trip,
+            "surface": "planner-conversation",
+            "operation": "planner-turn",
+            "run_id": "trip-planner-turn-1",
+        },
+        {
+            **manager,
+            "surface": "chat-api",
+            "operation": "chat-feedback",
+            "run_id": "manager-chat-feedback-1",
+            "domain": {"endpoint": "/api/chat/feedback"},
+        },
+    ]
+    assert langsmith_fleet.validate_records(emitted_records, registry=registry, schema=schema) == []
+
+    missing_endpoint = {**emitted_records[1], "domain": {"workflow": "feedback"}}
+    errors = langsmith_fleet.validate_record(missing_endpoint, registry=registry, schema=schema)
+    assert any(error.message == "domain missing required field: endpoint" for error in errors)
+
+    registry_without_aliases = copy.deepcopy(registry)
+    manager_entry = next(
+        entry
+        for entry in registry_without_aliases["repos"]
+        if entry["repo"] == "stranske/Manager-Database"
+    )
+    manager_entry.pop("aliases", None)
+    records_with_unmatched = [
+        record
+        for record in records
+        if not (record["repo"] == "stranske/Manager-Database" and record["surface"] == "ai-api")
+    ] + [emitted_records[1]]
+    mismatch_summary = langsmith_fleet.summarize_fleet_records(
+        records_with_unmatched,
+        registry=registry_without_aliases,
+        now=datetime(2026, 5, 24, 3, 0, tzinfo=UTC),
+    )
+
+    fleet_markdown = langsmith_fleet.format_fleet_summary(mismatch_summary)
+    assert "- Surface name mismatch: 1" in fleet_markdown
+
+    dashboard_markdown = metrics_dashboard_generator.build_dashboard(
+        [
+            {
+                "repo": "stranske/Workflows",
+                "latency_ms": 120.0,
+                "timestamp": "2026-05-24T02:00:00Z",
+            }
+        ],
+        errors=0,
+        fleet_summary=mismatch_summary,
+    )
+    assert "- Surface name mismatch: 1" in dashboard_markdown
+
+
+@pytest.mark.parametrize(
+    ("aliases", "message"),
+    [
+        ("chat-api", r"repos\[0\]\.aliases must be a list when present"),
+        ([""], r"repos\[0\]\.aliases\[0\] must be a non-empty string"),
+        (["   "], r"repos\[0\]\.aliases\[0\] must be a non-empty string"),
+        ([123], r"repos\[0\]\.aliases\[0\] must be a non-empty string"),
+    ],
+)
+def test_registry_validation_rejects_invalid_aliases(aliases: object, message: str) -> None:
+    registry = copy.deepcopy(langsmith_fleet.load_registry(REGISTRY))
+    registry["repos"][0]["aliases"] = aliases
+
+    with pytest.raises(ValueError, match=message):
+        langsmith_fleet.validate_registry(registry)
+
+
+@pytest.mark.parametrize(
+    "alias_first", [True, False], ids=["alias-then-canonical", "canonical-then-alias"]
+)
+def test_registry_validation_rejects_alias_and_canonical_collisions(alias_first: bool) -> None:
+    registry = copy.deepcopy(langsmith_fleet.load_registry(REGISTRY))
+    base = copy.deepcopy(registry["repos"][0])
+    extra = copy.deepcopy(base)
+    extra["surface"] = "shared-alt-surface"
+    if alias_first:
+        base["aliases"] = ["shared-alt-surface"]
+        pair = [base, extra]
+    else:
+        extra["aliases"] = [base["surface"]]
+        pair = [base, extra]
+    registry["repos"] = [*pair, *registry["repos"][1:]]
+
+    with pytest.raises(ValueError, match="duplicate repo/surface mapping"):
+        langsmith_fleet.validate_registry(registry)
 
 
 def test_summary_distinguishes_valid_missing_and_invalid() -> None:

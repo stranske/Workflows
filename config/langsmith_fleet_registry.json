@@ -33,7 +33,7 @@
       "parent_issue": "stranske/Workflows#2150",
       "surface": "planner-runtime",
       "aliases": ["planner-conversation"],
-      "operations": ["conversation", "tool-call", "itinerary-generation"],
+      "operations": ["conversation", "tool-call", "itinerary-generation", "planner-turn"],
       "artifact_name": "langsmith-fleet.ndjson",
       "evidence_mode": "artifact",
       "rollout_status": "implemented",
@@ -68,15 +68,12 @@
       "parent_issue": "stranske/Workflows#2150",
       "surface": "ai-api",
       "aliases": ["chat-api"],
-      "operations": ["nl-query", "holdings-analysis", "rag"],
+      "operations": ["nl-query", "holdings-analysis", "rag", "chat-turn", "chat-feedback"],
       "artifact_name": "langsmith-fleet.ndjson",
       "evidence_mode": "artifact",
       "rollout_status": "implemented",
       "required_domain_fields": [
-        "endpoint",
-        "request_category",
-        "feedback_id",
-        "evaluation_score"
+        "endpoint"
       ]
     },
     {

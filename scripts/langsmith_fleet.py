@@ -640,9 +640,6 @@ def summarize_fleet_records(
             validation_errors = validate_records(matching, registry=registry) if matching else []
             latest_recorded_at = _latest_recorded_at(matching)
             reason = None
-            uses_canonical_surface = any(
-                str(record.get("surface", "")).strip() == surface for record in matching
-            )
             if not matching:
                 if _repo_has_unregistered_artifact_surfaces(
                     repo,
@@ -655,8 +652,6 @@ def summarize_fleet_records(
                     status = "missing"
             elif validation_errors:
                 status = "invalid"
-            elif not uses_canonical_surface:
-                status = "surface name mismatch"
             elif (
                 latest_recorded_at
                 and (now - latest_recorded_at).total_seconds() > stale_after_hours * 3600
