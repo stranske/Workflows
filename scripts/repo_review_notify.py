@@ -824,7 +824,15 @@ def write_desktop_reminder(
     docs_drift_section = format_docs_drift_section(docs_drift)
     scorecard_section = format_scorecard_section(scorecard)
 
-    next_action = (
+    decision_action = (
+        "\n## Next action — decide on the agreed candidates\n\n"
+        "Use the decision packet above to review the waiting proposals. Record your decisions "
+        "in `config/repo_review_feedback.json`, then rerun the evaluator to refresh the "
+        "approved queue.\n"
+        if undecided_count
+        else ""
+    )
+    upload_action = (
         ""
         if total == 0 or held_count or conflict_count
         else f"""
@@ -855,10 +863,10 @@ def write_desktop_reminder(
 - Decision packet: `{packet_path}`
 
 {headline}
-{skipped_note}{next_action}{backlog_section}{docs_drift_section}{scorecard_section}
+{skipped_note}{decision_action}{upload_action}{backlog_section}{docs_drift_section}{scorecard_section}
 ## When you're done
 
-Delete this file once you've acted on the queued issues AND the backlog:
+Delete this file once you've handled the items above:
 
 ```
 rm "{target}"
@@ -993,8 +1001,7 @@ def main() -> int:
     conflict_count = summary["scope_conflict_count"]
     action_required = (
         (total > 0)
-        or (undecided_count > 0)
-        or (not undecided_readable)
+        or (not undecided_verified_zero)
         or (needs_human_count > 0)
         or held_count > 0
         or conflict_count > 0
@@ -1041,7 +1048,7 @@ def main() -> int:
             display_notification(
                 title=f"Repo-review: {waiting_text}{suffix}",
                 subtitle=undecided_by_repo_str or "Review packet for details",
-                message=f"Action required — review {packet_path} and ~/Desktop/{DESKTOP_FILENAME}",
+                message=f"Action required — decide on the agreed candidates in {packet_path}",
             )
         elif total == 0 and not undecided_readable:
             display_notification(
@@ -1074,7 +1081,12 @@ def main() -> int:
             display_notification(
                 title=f"Repo-review: {total} issue{'s' if total != 1 else ''} to upload{suffix}",
                 subtitle=subtitle,
-                message=f"Action required — review {packet_path} and ~/Desktop/{DESKTOP_FILENAME}",
+                message=(
+                    f"Action required — review {packet_path} for candidate decisions "
+                    "and see the desktop reminder for uploads."
+                    if undecided_count
+                    else f"Action required — review {packet_path} and ~/Desktop/{DESKTOP_FILENAME}"
+                ),
             )
 
     if not args.skip_desktop:

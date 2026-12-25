@@ -465,10 +465,13 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     assert "### Agreed candidates awaiting decision by repository" in headline
     assert "**stranske/Alpha**: 2" in headline
     assert approved_title in upload_titles
+    assert "## Next action — decide on the agreed candidates" in note
+    assert "## Next action — upload the queued issues" in note
     assert "1 issue to upload" in notifications[0]["title"]
     assert notifications[0]["title"].startswith(f"Repo-review: 1 issue to upload (+{waiting_text}")
     assert notifications[0]["subtitle"] == "Beta (1) ready to upload · Alpha (2) awaiting decision"
     assert str(packet_path.resolve()) in notifications[0]["message"]
+    assert "candidate decisions" in notifications[0]["message"]
     if partial:
         assert "could not read 1 converged file" in headline
         assert "1 unreadable" in notifications[0]["title"]
@@ -541,14 +544,19 @@ def test_undecided_agreed_candidates_change_the_headline(
     assert f"- Decision packet: `{packet_waiting}`" in waiting_note.splitlines()[:5]
     assert "**stranske/Alpha**: 1" in headline_section
     assert "**stranske/Beta**: 1" in headline_section
+    assert "## Next action — decide on the agreed candidates" in headline_section
+    assert "config/repo_review_feedback.json" in headline_section
+    assert "## Next action — upload the queued issues" not in waiting_note
     assert "Clean week" not in waiting_note
     assert "No fresh design-vs-implementation gaps" not in waiting_note
     assert "2 agreed candidates awaiting decision" in notifications_waiting[0]["title"]
     assert notifications_waiting[0]["subtitle"] == "Alpha (1), Beta (1)"
     assert packet_waiting in notifications_waiting[0]["message"]
+    assert "decide on the agreed candidates" in notifications_waiting[0]["message"]
     assert "clean week" not in notifications_waiting[0]["title"].lower()
 
     assert "## ✓ Clean week — no action required" in clean_note
+    assert "## Next action — decide on the agreed candidates" not in clean_note
     assert notifications_clean[0]["title"] == "Repo-review: clean week"
 
 
