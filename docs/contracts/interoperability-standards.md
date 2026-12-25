@@ -105,10 +105,11 @@ not the join key. Two join rules follow from the dictionary entry:
 strings to be identical, Inv-Man-Intake and Counter_Risk use dates, Doc-Lineage writes no period for a fee
 (measured 2026-12-02). An agreement dated 2024 and an update dated 2026 would never be compared today.
 
-**A6. Returns.** *Checked, Stage 2.* A return is a decimal fraction for one period (0.01 means 1%), with
-`return_basis` of `net` or `gross` and a `currency`. A value is annualised only when its term says so.
+**A6. Returns.** *Checked, Stage 2.* A return, and every statistic computed from returns, carries `return_basis`
+and `currency`.
 
-**A7. Annualisation.** *Checked, Stage 2, by the vectors in F4.* Periods per year come from the frequency: D 252,
+**A7. Annualisation.** *Checked, Stage 2, by the vectors in F4.* A window shorter than one year is never
+annualised; its return is cumulative (GIPS 2020). Periods per year come from the frequency: D 252,
 W 52, M 12, Q 4, A 1, and the output records the frequency used. *Evidence:* Manager-Database fixes four periods
 a year in code, Inv-Man-Intake fixes twelve; the same 24 numbers give an annual return of 7.98% in two
 repositories and 2.59% in a third (measured 2026-12-02).
@@ -169,6 +170,8 @@ is used.
 | `risk.value_at_risk` | the (1 − level) quantile of r, linear interpolation, as a signed return | — |
 | `risk.cvar` | mean of the returns at or below that quantile | Portable-Alpha uses the lower quantile and a strict tail |
 | `conc.hhi` | sum of squared weights, weights being absolute exposures scaled to sum to 1 | Pension-Data does not rescale |
+
+`perf.annual_volatility` uses the sample deviation (N − 1), as Morningstar does; GIPS allows N or N − 1.
 
 Sign rule: a quantity named as a loss (drawdown) is a positive size; a quantity defined as a return (value at
 risk, conditional value at risk) keeps the sign of the return. The dictionary entry states the sign, so no reader
@@ -534,7 +537,6 @@ names it (A3). Candidates are not counted in the status file.
 | `fees.performance_fee_rate` | ratio | Manager-Mosaic `fees.performance_fee_rate` |
 | `fees.hurdle_rate` | ratio per year | Manager-Mosaic `fees.hurdle_rate` |
 | `operations.aum` | money | Inv-Man-Intake `operations.aum` |
-| `perf.net_return_1y` | ratio | Inv-Man-Intake `performance.net_return_1y` |
 | `perf.irr`, `perf.tvpi`, `perf.dpi`, `perf.moic` | ratio; multiples | Manager-Mosaic registry |
 | `actuarial.discount_rate` | ratio per year | Pension-Data `discount_rate` in family `actuarial` |
 | `actuarial.employee_contribution_rate`, `actuarial.employer_contribution_rate` | ratio | Pension-Data |
@@ -542,6 +544,9 @@ names it (A3). Candidates are not counted in the status file.
 | `funded.funded_ratio` | ratio | Pension-Data |
 | `funded.actuarial_accrued_liability`, `funded.actuarial_value_of_assets` | money | Pension-Data `aal_usd`, `ava_usd` |
 | The `perf.`, `risk.` and `conc.` metrics of A14 | as in A14 | Trend, Portable-Alpha, Inv-Man-Intake, Manager-Database, Pension-Data, Counter_Risk |
+
+Trailing returns of 1, 3, 5 and 10 years are `perf.annual_return` facts whose window is given by
+`window_start` and `window_end`; a term name never carries a window or a basis.
 
 ## Appendix B — Record fields
 

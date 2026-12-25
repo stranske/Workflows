@@ -28,7 +28,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -153,6 +153,17 @@ def _validate_iso_calendar_date_field(
         )
         return False
     return True
+
+
+def _add_one_calendar_year(start: date) -> date:
+    try:
+        return start.replace(year=start.year + 1)
+    except ValueError:
+        return start.replace(year=start.year + 1, month=2, day=28)
+
+
+def _min_annual_window_end(window_start: date) -> date:
+    return _add_one_calendar_year(window_start) - timedelta(days=1)
 
 
 def _validate_fact_set_evidence_locator(
@@ -615,6 +626,34 @@ def validate_fact_sets(
                         f"frequency {frequency!r} must be one of {sorted(allowed_freqs)}",
                         f"{fact_prefix}frequency",
                     )
+                return_basis = fact.get("return_basis")
+                if not isinstance(return_basis, str) or return_basis not in RETURN_BASIS_VALUES:
+                    report.fail(
+                        f"return_basis {return_basis!r} must be one of "
+                        f"{sorted(RETURN_BASIS_VALUES)}",
+                        f"{fact_prefix}return_basis",
+                    )
+                currency = fact.get("currency")
+                if not isinstance(currency, str) or not CURRENCY_RE.fullmatch(currency):
+                    report.fail(
+                        "currency must match ^[A-Z]{3}$",
+                        f"{fact_prefix}currency",
+                    )
+                if (
+                    isinstance(term, dict)
+                    and term.get("canonical_unit") == "ratio_per_year"
+                    and start_ok
+                    and end_ok
+                    and isinstance(window_start, str)
+                    and isinstance(window_end, str)
+                ):
+                    min_end = _min_annual_window_end(date.fromisoformat(window_start))
+                    if date.fromisoformat(window_end) < min_end:
+                        report.fail(
+                            "annualised window_value facts need a window of at least "
+                            f"one year (GIPS); got {window_start} to {window_end}",
+                            f"{fact_prefix}window_end",
+                        )
             elif is_simulated_value:
                 _validate_simulation_record(report, fact.get("simulation"), fact_prefix)
                 # Simulators commonly report drawdown as a negative number; the

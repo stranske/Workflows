@@ -841,10 +841,12 @@ def _window_value_fact_set_helpers(tmp_path: Path):
         ontology_key: str = "perf.annual_return",
         unit: str = "ratio_per_year",
         value: float = 0.0842,
-        window_start: str = "2025-05-31",
+        window_start: str = "2025-05-01",
         window_end: str = "2026-04-30",
         frequency: str = "M",
         fact_refs: list[str] | None = None,
+        return_basis: str = "net",
+        currency: str = "USD",
     ) -> dict:
         refs = ["var:ret-2025-05", "var:ret-2026-04"] if fact_refs is None else fact_refs
         return {
@@ -856,6 +858,8 @@ def _window_value_fact_set_helpers(tmp_path: Path):
             "window_start": window_start,
             "window_end": window_end,
             "frequency": frequency,
+            "return_basis": return_basis,
+            "currency": currency,
             "value": value,
             "unit": unit,
             "provenance": {
@@ -904,7 +908,7 @@ def test_fact_set_accepts_computed_window_value(tmp_path: Path, capsys) -> None:
             ontology_key="perf.annual_return",
             unit="ratio_per_year",
             value=0.0842,
-            window_start="2025-05-31",
+            window_start="2025-05-01",
             window_end="2026-04-30",
             frequency="M",
             fact_refs=["var:ret-2025-05", "var:ret-2026-04"],
@@ -978,15 +982,15 @@ def test_fact_set_validates_other_window_value_rules(tmp_path: Path) -> None:
     )
 
     # All three admitted window_value terms validate with their canonical units,
-    # including quarterly frequency and equal window_start == window_end.
+    # including quarterly frequency (drawdown may use a one-day window).
     all_three = _valid_window_payload(
         _make_window_fact(
             variable_id="var:ann-ret",
             ontology_key="perf.annual_return",
             unit="ratio_per_year",
             value=-0.025,
-            window_start="2026-03-31",
-            window_end="2026-03-31",
+            window_start="2025-05-01",
+            window_end="2026-04-30",
             frequency="Q",
         ),
         _make_window_fact(
@@ -1075,6 +1079,70 @@ def test_fact_set_validates_other_window_value_rules(tmp_path: Path) -> None:
             label,
             [v.message for v in report.violations],
         )
+
+
+def test_window_value_without_return_basis_fails(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(_make_window_fact())
+    payload["facts"][0].pop("return_basis")
+    report = _report_for(_write("window_no_return_basis.json", payload))
+    assert not report.conformant
+    assert any("return_basis" in v.message for v in report.violations)
+
+
+def test_annualised_window_under_one_year_fails(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            window_start="2025-06-01",
+            window_end="2026-04-30",
+        )
+    )
+    report = _report_for(_write("window_under_one_year.json", payload))
+    assert not report.conformant
+    assert any(
+        "annualised window_value facts need a window of at least one year" in v.message
+        for v in report.violations
+    )
+
+
+def test_one_year_window_with_basis_passes(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            window_start="2025-05-01",
+            window_end="2026-04-30",
+            return_basis="net",
+            currency="USD",
+        )
+    )
+    report = _report_for(_write("window_one_year_ok.json", payload))
+    assert report.conformant, [v.message for v in report.violations]
+
+
+def test_drawdown_window_under_one_year_passes(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            variable_id="var:max-dd-short",
+            ontology_key="perf.max_drawdown",
+            unit="ratio",
+            value=0.04,
+            window_start="2026-01-31",
+            window_end="2026-03-31",
+            frequency="M",
+        )
+    )
+    report = _report_for(_write("drawdown_short_window.json", payload))
+    assert report.conformant, [v.message for v in report.violations]
 
 
 def _simulated_value_fact_set_helpers(tmp_path: Path):
