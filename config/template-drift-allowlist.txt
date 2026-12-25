@@ -147,11 +147,11 @@ fingerprint_refreshed = 2026-11-29
 [pair.21]
 main = .github/workflows/pr-46-dependency-repair-contract.yml
 template = templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml
-main_sha256 = 14102ee5f1a316c2963ae36aa16c5f29144053568a4d69a15b6a90958baf3f05
-template_sha256 = 659855fb0169639e82f2ad6cf3fc94d682d4f15fe34144dfe3256f590c8348e6
-divergence = Resolver token 2026-12-08: both surfaces give the resolve job actions: read and read Gate run, attempt and workflow metadata through the authenticated client instead of unauthenticated fetch, applied identically; fingerprints refreshed only, existing divergence unchanged and not re-reviewed. Prior: Reviewed 2026-12-03 (#5670). Workflows resolves the contract in its defining repository. The LMS pilot template pins both its trusted resolver checkout and reusable contract to the same reviewed Workflows revision. Other managed receivers retain the legacy wrapper during the pilot.
+main_sha256 = 963ac775fa9ea01087b1312a82515f1fb6e3bb4e5c37b368436e74bd7c0fe91d
+template_sha256 = a6414bf13fc4e5a5ecd4494a50f23a0f1bb61d4406c0171a8004850d309516e4
+divergence = Finished Gate wakeup 2026-12-25 (#6244): both resolvers pass the same paginated head-commit PR lookup to the shared router. Prior: Resolver token 2026-12-08: both surfaces give the resolve job actions: read and read Gate run, attempt and workflow metadata through the authenticated client instead of unauthenticated fetch, applied identically; fingerprints refreshed only, existing divergence unchanged and not re-reviewed. Prior: Reviewed 2026-12-03 (#5670). Workflows resolves the contract in its defining repository. The LMS pilot template pins both its trusted resolver checkout and reusable contract to the same reviewed Workflows revision. Other managed receivers retain the legacy wrapper during the pilot.
 divergence_reviewed = 2026-12-03
-fingerprint_refreshed = 2026-12-08
+fingerprint_refreshed = 2026-12-25
 
 [pair.22]
 main = .github/workflows/agents-guard-fork-status.yml
