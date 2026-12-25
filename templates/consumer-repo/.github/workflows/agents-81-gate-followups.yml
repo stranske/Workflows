@@ -144,7 +144,8 @@ jobs:
         if: >-
           github.event_name == 'pull_request_target' &&
           github.event.action == 'labeled' &&
-          github.event.label.name == 'agent:retry'
+          github.event.label.name == 'agent:retry' &&
+          contains(github.event.pull_request.labels.*.name, 'agents:keepalive')
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -423,7 +424,8 @@ jobs:
             ${{ steps.retry_label.outputs.force_retry ||
                 (github.event_name == 'pull_request_target' &&
                  github.event.action == 'labeled' &&
-                 github.event.label.name == 'agent:retry') ||
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
                 github.event.inputs.force_retry ||
                 'false' }}
           INPUT_EXECUTION_PROFILE: ${{ github.event.inputs.execution_profile || '' }}
@@ -1436,7 +1438,8 @@ jobs:
           FORCE_RETRY: >-
             ${{ (github.event_name == 'pull_request_target' &&
                  github.event.action == 'labeled' &&
-                 github.event.label.name == 'agent:retry') ||
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
                 github.event.inputs.force_retry ||
                 'false' }}
           AUTHORITY_CHALLENGE_FINGERPRINT: >-

@@ -4473,6 +4473,10 @@ test('recovery text names a step that works in this topology', async () => {
   assert.match(rootWorkflow, /label\.name == 'agent:retry'/);
   assert.match(consumerWorkflow, /label\.name == 'agent:retry'/);
   assert.match(consumerWorkflow, /steps\.retry_label\.outputs\.force_retry/);
+  const keepaliveGatedRetries = consumerWorkflow.match(
+    /label\.name == 'agent:retry' &&\s*contains\(github\.event\.pull_request\.labels\.\*\.name, 'agents:keepalive'\)/g,
+  ) || [];
+  assert.equal(keepaliveGatedRetries.length, 3);
 });
 
 test('updateKeepaliveLoopSummary applies automerge label on tasks-complete (#2270)', async () => {
