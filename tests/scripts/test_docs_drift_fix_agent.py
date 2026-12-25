@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import shlex
 import sys
@@ -1680,9 +1681,13 @@ def test_worst_page_files_one_issue_that_passes_the_lanes_format_check(
     assert create[create.index("--title") + 1] == "[Docs Drift] Repair docs/worst.md"
     body = create[create.index("--body") + 1]
     assert body.count("<!-- docs-drift-finding:") == 3
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
-    import issue_format
-
+    # Loaded by path: an `import` of it reads as an undeclared package to the dependency check.
+    source = Path(__file__).resolve().parents[2] / ".github/scripts/issue_format.py"
+    spec = importlib.util.spec_from_file_location("issue_format", source)
+    assert spec is not None and spec.loader is not None
+    issue_format = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "issue_format", issue_format)
+    spec.loader.exec_module(issue_format)
     assert issue_format.validate(body, tmp_path).problems == []
 
 
