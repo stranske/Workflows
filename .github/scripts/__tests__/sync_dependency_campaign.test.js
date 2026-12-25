@@ -2373,6 +2373,60 @@ test('prepared campaign keeps no-change evidence from merged deliveries', () => 
   assert.equal(planMaint71Continuations(handoffs, { now, registeredRepos }).length, 1);
 });
 
+test('prepared campaign wakes once every non-candidate delivery merged without no-change evidence', () => {
+  // Workflows#6097: Maint 71 emits campaign_no_change_evidence_json only on the campaign lane, so deliveries that
+  // merged on the delivery lane carry none. A repo with a merged delivery of the plan needs no no-change evidence
+  // (the campaign run recovers it as status=merged), so the prepared commit must not wait on it.
+  const now = '2026-12-25T12:00:00.000Z';
+  const binding = {
+    schema: 'workflows-generated-delivery-handoff/v1', lane: 'sync', plan_id: 'sha256:6097-plan',
+    plan_scope: 'full', scope_base_sha: '', source_commit: 'b'.repeat(40), review_state: 'clear',
+    check_state: 'ready', observed_at: '2026-12-25T11:50:00.000Z', delivery_generation: '6097gen',
+    campaign_no_change_evidence_json: '',
+  };
+  const candidate = (repository, pr, head) => ({ ...binding, repository, pr,
+    branch: 'sync/workflows-candidate', head_sha: head, disposition: 'current',
+    blocker_owner: 'maint-71', next_command: 'merge-current-delivery',
+    continuation: { class: 'terminal', lane: 'candidate', reason: 'campaign_prepared', resume_after: '', key: `k${pr}` } });
+  const delivery = (repository, pr, reason = 'merged') => ({ ...binding, repository, pr,
+    branch: 'sync/workflows-delivery', head_sha: 'd'.repeat(40), disposition: reason,
+    blocker_owner: 'none', next_command: 'none',
+    continuation: { class: 'terminal', lane: 'delivery', reason, resume_after: '', key: `d${pr}` } });
+  const candidates = [
+    candidate('stranske/Portable-Alpha-Extension-Model', 2493, 'e'.repeat(40)),
+    candidate('stranske/Travel-Plan-Permission', 1739, 'f'.repeat(40)),
+    candidate('stranske/trip-planner', 2024, 'a'.repeat(40)),
+  ];
+  const merged = [delivery('stranske/Ready', 677), delivery('stranske/Counter_Risk', 1244)];
+  const handoffs = [...candidates, ...merged];
+  const registeredRepos = handoffs.map((record) => record.repository);
+  const { candidateCommitContinuations } = require('../consumer_sync/sync_dependency_campaign.js');
+
+  for (const options of [{ registeredRepos }, {}]) {
+    const [commit] = candidateCommitContinuations(handoffs, options);
+    assert.equal(commit.continuation.class, 'transient');
+    assert.equal(commit.continuation.reason, 'candidate_commit_ready');
+    assert.deepEqual(planMaint71Continuations(handoffs, { now, ...options }).map((row) => row.reason),
+      ['candidate_commit_ready']);
+  }
+
+  // A registered repo with no merged delivery of this plan still needs evidence.
+  const withNoPr = [...registeredRepos, 'stranske/Manager-Mosaic'];
+  assert.equal(candidateCommitContinuations(handoffs, { registeredRepos: withNoPr })[0].continuation.reason,
+    'no_change_evidence_missing');
+  // A delivery that closed without merging is not credited.
+  const closed = [...candidates, merged[0], delivery('stranske/Counter_Risk', 1244, 'closed')];
+  for (const options of [{ registeredRepos }, {}]) {
+    assert.equal(candidateCommitContinuations(closed, options)[0].continuation.reason,
+      'no_change_evidence_missing');
+  }
+  // A merged delivery of another plan is not credited.
+  const otherPlan = [...candidates, merged[0],
+    { ...delivery('stranske/Counter_Risk', 1244), source_commit: 'c'.repeat(40) }];
+  assert.equal(candidateCommitContinuations(otherPlan, { registeredRepos })[0].continuation.reason,
+    'no_change_evidence_missing');
+});
+
 test('registered no-PR consumer keeps campaign plan waiting without no-change evidence', () => {
   const now = '2026-12-23T18:00:00.000Z';
   const binding = {

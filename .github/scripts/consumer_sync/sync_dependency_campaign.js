@@ -567,20 +567,36 @@ function campaignNoChangeEvidenceForPlan(handoffs = [], planKey = '') {
   return '';
 }
 
+// A repository whose delivery of this plan already merged needs no no-change evidence: the Maint 71 campaign
+// run recovers it from the merged PR (campaign-prepare-recovery, status=merged) and the commit authorization
+// accepts that row. Maint 71 emits campaign_no_change_evidence_json only on the campaign lane, so a plan whose
+// non-candidate deliveries all merged on the delivery lane would otherwise wait on evidence nothing produces
+// (Workflows#6097).
+function isMergedPlanDelivery(record, planKey) {
+  return campaignPlanKey(record) === planKey
+    && record.branch !== 'sync/workflows-candidate'
+    && record.continuation?.lane !== 'candidate'
+    && record.continuation?.class === 'terminal'
+    && record.continuation?.reason === 'merged';
+}
+
 function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candidates = [], registeredRepos = []) {
   const candidateRepos = new Set(candidates.map((record) => record.repository));
+  const mergedRepos = new Set(handoffs
+    .filter((record) => isMergedPlanDelivery(record, planKey))
+    .map((record) => record.repository));
   const registered = cleanArray(registeredRepos)
     .map((repo) => cleanString(repo))
     .filter(Boolean);
   if (registered.length > 0) {
-    return registered.some((repo) => !candidateRepos.has(repo));
+    return registered.some((repo) => !candidateRepos.has(repo) && !mergedRepos.has(repo));
   }
   return handoffs.some((record) => {
     if (campaignPlanKey(record) !== planKey) return false;
     if (record.branch === 'sync/workflows-candidate' || record.continuation?.lane === 'candidate') {
       return false;
     }
-    return record.repository && !candidateRepos.has(record.repository);
+    return record.repository && !candidateRepos.has(record.repository) && !mergedRepos.has(record.repository);
   });
 }
 
