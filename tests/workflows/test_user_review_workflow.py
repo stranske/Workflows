@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -259,7 +260,15 @@ def test_review_job_cannot_write() -> None:
         step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
     ]
     assert len(checkout_steps) == 1
-    assert checkout_steps[0].get("with", {}).get("persist-credentials") is False
+    checkout_with = checkout_steps[0].get("with", {})
+    assert checkout_with.get("ref") == "${{ needs.prepare.outputs.head_sha }}"
+    assert checkout_with.get("persist-credentials") is False
+    assert checkout_with.get("submodules") is False
+
+    # Inline helper steps must run outside the untrusted PR checkout.
+    for step in steps:
+        if isinstance(step, dict) and "run" in step:
+            assert step.get("working-directory") == "${{ runner.temp }}"
 
     claude_step = next(
         step
@@ -284,18 +293,39 @@ def test_review_job_cannot_write() -> None:
     ):
         assert forbidden_secret not in serialized_job, f"Forbidden write token: {forbidden_secret}"
 
-    # Verify claude_args restricts the model to read-only tools and blocks execution/edits.
-    claude_args = str(claude_step.get("with", {}).get("claude_args", ""))
+    # Verify claude_args restricts the model to read-only tools and blocks PR code/hooks/MCP execution.
+    claude_with = claude_step.get("with", {})
+    claude_settings = json.loads(str(claude_with.get("settings", "{}")))
+    assert claude_settings.get("disableAllHooks") is True
+    assert claude_settings.get("enableAllProjectMcpServers") is False
+
+    claude_args = str(claude_with.get("claude_args", ""))
+    assert "--tools Read,Grep,Glob" in claude_args
     assert "--allowedTools Read,Grep,Glob" in claude_args
+    assert "--setting-sources user" in claude_args
+    assert "--strict-mcp-config" in claude_args
     assert "--disallowedTools" in claude_args
-    for blocked_tool in ("Bash", "Edit", "Write"):
-        assert blocked_tool in claude_args.split("--disallowedTools", 1)[1]
+    disallowed_segment = claude_args.split("--disallowedTools", 1)[1].split()[0]
+    disallowed_tools = set(disallowed_segment.split(","))
+    for blocked_tool in (
+        "Bash",
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch",
+        "Agent",
+        "Task",
+        "Skill",
+    ):
+        assert blocked_tool in disallowed_tools, f"Missing disallowed tool: {blocked_tool}"
 
     # Fork PRs are blocked in `prepare` before `review` runs, so `review` skips the
     # action's redundant pulls.get lookup and remains strictly `contents: read` on private repos.
     assert review_job.get("needs") == ["prepare"]
     assert "needs.prepare.outputs.should_run == 'true'" in str(review_job.get("if", ""))
-    assert str(claude_step.get("with", {}).get("allow_fork_prs", "")).lower() == "true"
+    assert str(claude_with.get("allow_fork_prs", "")).lower() == "true"
 
 
 def test_prepare_job_enforces_coderabbit_sync_labels_and_switch() -> None:

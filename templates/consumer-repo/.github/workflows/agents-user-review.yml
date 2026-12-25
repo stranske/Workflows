@@ -321,16 +321,15 @@ jobs:
                   .map((iss) => `### Issue #${iss.number}: ${iss.title}\n\n${iss.body}`)
                   .join('\n\n')
               : '_No linked issue found in PR description._';
-            const crSection = coderabbitPoints.length
+            const crSectionRaw = coderabbitPoints.length
               ? coderabbitPoints.join('\n')
               : '_None._';
-            const maxInlineDiff = 80000;
-            const inlineDiff =
-              diffText.length > maxInlineDiff
-                ? `${diffText.slice(0, maxInlineDiff)}\n... (truncated; full diff is at ${path.join(outDir, 'pr.diff')})`
-                : diffText;
-
-            const assembledPrompt = [
+            const crSection =
+              crSectionRaw.length > 12000
+                ? `${crSectionRaw.slice(0, 12000)}\n... (truncated)`
+                : crSectionRaw;
+            const diffPath = path.join(outDir, 'pr.diff');
+            const promptHeader = [
               promptTemplate.trim(),
               '',
               `## Pull Request #${pr.number}: ${pr.title}`,
@@ -348,9 +347,23 @@ jobs:
               '## Pull Request Diff',
               '',
               '```diff',
-              inlineDiff,
-              '```',
+              '',
             ].join('\n');
+            const truncationNotice = `\n... (truncated; full diff is at ${diffPath})`;
+            const promptFooter = '\n```';
+            const maxPromptBytes = 96000;
+            const fixedBytes =
+              Buffer.byteLength(promptHeader, 'utf8') +
+              Buffer.byteLength(promptFooter, 'utf8') +
+              Buffer.byteLength(truncationNotice, 'utf8');
+            const diffBudgetBytes = Math.max(0, Math.min(60000, maxPromptBytes - fixedBytes));
+            let inlineDiff = diffText;
+            if (Buffer.byteLength(diffText, 'utf8') > diffBudgetBytes) {
+              inlineDiff =
+                Buffer.from(diffText, 'utf8').subarray(0, diffBudgetBytes).toString('utf8') +
+                truncationNotice;
+            }
+            const assembledPrompt = `${promptHeader}${inlineDiff}${promptFooter}`;
 
             fs.writeFileSync(path.join(outDir, 'prompt.md'), assembledPrompt, 'utf8');
             fs.writeFileSync(
@@ -389,9 +402,11 @@ jobs:
           ref: ${{ needs.prepare.outputs.head_sha }}
           fetch-depth: 1
           persist-credentials: false
+          submodules: false
 
       - name: Load assembled prompt
         id: load-prompt
+        working-directory: ${{ runner.temp }}
         env:
           PROMPT_FILE: ${{ runner.temp }}/user-review-context/prompt.md
         run: |
@@ -417,14 +432,20 @@ jobs:
           # prepare already rejects fork PRs before this job starts; skipping the action's
           # redundant pulls.get lookup keeps this job strictly contents: read on private repos.
           allow_fork_prs: 'true'
+          # Block hooks and project MCP servers from the checked-out PR so no PR code runs.
+          settings: '{"disableAllHooks":true,"enableAllProjectMcpServers":false}'
           claude_args: >-
             --max-turns 12
+            --tools Read,Grep,Glob
             --allowedTools Read,Grep,Glob
-            --disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch
+            --disallowedTools Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent,Task,Skill
+            --setting-sources user
+            --strict-mcp-config
             --json-schema '{"type":"object","properties":{"points":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"input":{"type":"string"},"outcome":{"type":"string"},"rule":{"type":"string"}},"required":["path","line","input","outcome","rule"],"additionalProperties":false}}},"required":["points"],"additionalProperties":false}'
           prompt: ${{ steps.load-prompt.outputs.prompt }}
 
       - name: Save model output
+        working-directory: ${{ runner.temp }}
         env:
           STRUCTURED_OUTPUT: ${{ steps.claude.outputs.structured_output }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
