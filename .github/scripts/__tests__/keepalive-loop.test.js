@@ -23,6 +23,8 @@ const {
   selectEscalationDisposition,
   acceptanceGatePlan,
   renderDeterministicGates,
+  hasRecentRateLimitNotification,
+  RATE_LIMIT_COMMENT_MARKER,
 } = require('../keepalive_loop.js');
 
 test('task progress snapshot preserves actionable checklist identity across check changes', () => {
@@ -10472,4 +10474,63 @@ test('a pinned gate is bound to its own authored criterion, not a bare criterion
   const rendered = renderDeterministicGates(body, gates);
   assert.match(rendered, /^- \[x\] `python3 -m pytest tests\/test_a\.py` passes\.$/m);
   assert.match(rendered, /^- \[ \] `\/opt\/python3 -m pytest tests\/test_a\.py` passes\.$/m);
+});
+
+test('recent rate-limit notice is found after many comments', async () => {
+  const now = Date.now();
+  const recentAt = new Date(now - 5 * 60 * 1000).toISOString();
+  const olderAt = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+
+  const allComments = [];
+  for (let i = 1; i <= 24; i++) {
+    allComments.push({
+      id: i,
+      created_at: olderAt,
+      body: `discussion comment ${i}`,
+    });
+  }
+  allComments.push({
+    id: 25,
+    created_at: recentAt,
+    body: `${RATE_LIMIT_COMMENT_MARKER}\nRate limited while running keepalive.`,
+  });
+
+  const github = {
+    rest: {
+      issues: {
+        listComments: async (params) => {
+          const page = params.page || 1;
+          const perPage = params.per_page || 100;
+          const start = (page - 1) * perPage;
+          const data = allComments.slice(start, start + perPage);
+          return { data };
+        },
+      },
+    },
+    paginate: async (method, params) => {
+      const aggregated = [];
+      let page = 1;
+      while (true) {
+        const { data } = await method({ ...params, page });
+        if (!Array.isArray(data) || data.length === 0) {
+          break;
+        }
+        aggregated.push(...data);
+        if (data.length < (params.per_page || 100)) {
+          break;
+        }
+        page += 1;
+      }
+      return aggregated;
+    },
+  };
+
+  const found = await hasRecentRateLimitNotification({
+    github,
+    context: { repo: { owner: 'stranske', repo: 'Workflows' } },
+    prNumber: 42,
+    core: null,
+  });
+
+  assert.equal(found, true);
 });

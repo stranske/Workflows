@@ -924,12 +924,17 @@ async function fetchPrFilesCached({ github, context, prNumber, core }) {
   return cache.getOrSet({
     key,
     fetcher: async () => {
-      const { data } = await github.rest.pulls.listFiles({
+      const params = {
         owner,
         repo,
         pull_number: prNumber,
         per_page: 100,
-      });
+      };
+      if (typeof github.paginate === 'function') {
+        const files = await github.paginate(github.rest.pulls.listFiles, params);
+        return Array.isArray(files) ? files : [];
+      }
+      const { data } = await github.rest.pulls.listFiles(params);
       return Array.isArray(data) ? data : [];
     },
   });
@@ -2469,17 +2474,20 @@ async function hasRecentRateLimitNotification({ github: rawGithub, context, prNu
   }
 
   try {
-    const { data: comments } = await github.rest.issues.listComments({
+    const listParams = {
       owner: context.repo.owner,
       repo: context.repo.repo,
       issue_number: prNumber,
-      per_page: 20,
-      sort: 'created',
-      direction: 'desc',
-    });
+      per_page: 100,
+    };
+    const comments =
+      typeof github.paginate === 'function'
+        ? await github.paginate(github.rest.issues.listComments, listParams)
+        : (await github.rest.issues.listComments(listParams)).data || [];
 
     const now = Date.now();
-    for (const comment of comments) {
+    for (let i = comments.length - 1; i >= 0; i--) {
+      const comment = comments[i];
       if (comment.body && comment.body.includes(RATE_LIMIT_COMMENT_MARKER)) {
         const commentTime = new Date(comment.created_at).getTime();
         if (now - commentTime < RATE_LIMIT_NOTIFICATION_COOLDOWN_MS) {
