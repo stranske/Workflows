@@ -656,7 +656,10 @@ def write_desktop_reminder(
 
     held_count = queue_summary.get("held_count", 0)
     conflict_count = queue_summary.get("scope_conflict_count", 0)
-    candidate_label = f"{undecided_count} agreed candidate{'s' if undecided_count != 1 else ''}"
+    count_prefix = "" if undecided_readable else "at least "
+    candidate_label = (
+        f"{count_prefix}{undecided_count} agreed candidate{'s' if undecided_count != 1 else ''}"
+    )
     waiting_suffix = f" · {candidate_label} awaiting decision" if undecided_count else ""
     repo_count = len(undecided_by_repo)
     repository_label = f"{repo_count} repositor{'ies' if repo_count != 1 else 'y'}"
@@ -678,7 +681,7 @@ def write_desktop_reminder(
         )
     elif undecided_count > 0:
         headline = (
-            f"## {candidate_label} waiting for your decision across {repository_label}\n\n"
+            f"## {candidate_label.capitalize()} waiting for your decision across {repository_label}\n\n"
             f"{undecided_repo_lines}\n"
         )
         if not undecided_readable:
@@ -998,8 +1001,9 @@ def main() -> int:
     )
 
     if not args.skip_notification:
+        count_prefix = "" if undecided_readable else "at least "
         waiting_text = (
-            f"{undecided_count} agreed candidate"
+            f"{count_prefix}{undecided_count} agreed candidate"
             f"{'s' if undecided_count != 1 else ''} awaiting decision"
         )
         if held_count or conflict_count:

@@ -428,8 +428,9 @@ def test_scorecard_and_reminder_cover_error_and_decision_headlines(
     )
 
 
+@pytest.mark.parametrize("partial", [False, True], ids=["complete", "partial"])
 def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, partial: bool
 ) -> None:
     from scripts import repo_review_notify as notify
 
@@ -446,6 +447,8 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     _write_converged(output_dir, "stranske/Alpha", [{"title": "Review A"}, {"title": "Review B"}])
     long_title = f"{approved_title}. " + "Additional context for the repository owner. " * 5
     _write_converged(output_dir, "stranske/Beta", [{"title": long_title}])
+    if partial:
+        (output_dir / "round2" / "stranske__Missing").mkdir()
     notifications: list[dict[str, str]] = []
     monkeypatch.setattr(notify, "display_notification", lambda **kw: notifications.append(kw))
     monkeypatch.setattr(
@@ -456,15 +459,19 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
 
     note = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text(encoding="utf-8")
     headline, upload_titles = note.split("### Titles", 1)
-    assert "## 1 issue ready to upload · 2 agreed candidates awaiting decision\n" in headline
+    waiting_text = ("at least " if partial else "") + "2 agreed candidates awaiting decision"
+    assert f"## 1 issue ready to upload · {waiting_text}\n" in headline
     assert f"- Decision packet: `{packet_path.resolve()}`" in note.splitlines()[:5]
     assert "### Agreed candidates awaiting decision by repository" in headline
     assert "**stranske/Alpha**: 2" in headline
     assert approved_title in upload_titles
     assert "1 issue to upload" in notifications[0]["title"]
-    assert "2 agreed candidates awaiting decision" in notifications[0]["title"]
+    assert notifications[0]["title"].startswith(f"Repo-review: 1 issue to upload (+{waiting_text}")
     assert notifications[0]["subtitle"] == "Beta (1) ready to upload · Alpha (2) awaiting decision"
     assert str(packet_path.resolve()) in notifications[0]["message"]
+    if partial:
+        assert "could not read 1 converged file" in headline
+        assert "1 unreadable" in notifications[0]["title"]
 
 
 def _write_converged(output_dir: Path, repo: str, candidates: list[dict[str, object]]) -> Path:
