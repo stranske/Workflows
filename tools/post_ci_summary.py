@@ -873,6 +873,7 @@ GATE_STATUS_CONTEXT = "Gate / gate"
 _ERROR_LINE_PREFIXES = ("error:", "ERROR:", "FAILED ", "E  ")
 _MAX_ERROR_CHARS = 500
 _LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?")
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _FAILED_STATES = {
     "failure",
     "failed",
@@ -886,7 +887,8 @@ _WAITING_STATES = {"pending", "queued", "in_progress", "waiting", "requested", "
 
 
 def _strip_log_timestamp(line: str) -> str:
-    return _LOG_TIMESTAMP.sub("", line.rstrip("\r"), count=1)
+    without_ts = _LOG_TIMESTAMP.sub("", line.rstrip("\r"), count=1)
+    return _ANSI_ESCAPE.sub("", without_ts)
 
 
 def _first_log_error(log_text: str) -> str | None:
@@ -966,13 +968,16 @@ def _collect_blocker_section(
             elif state in _WAITING_STATES:
                 waiting_jobs.append(name)
 
+    has_gate_verdict = isinstance(gate_verdict, Mapping) and bool(
+        str(gate_verdict.get("state") or "").strip()
+    )
     statuses: list[Mapping[str, object]] = [
         status
         for status in commit_statuses or []
         if isinstance(status, Mapping)
-        and not (gate_verdict and status.get("context") == GATE_STATUS_CONTEXT)
+        and not (has_gate_verdict and status.get("context") == GATE_STATUS_CONTEXT)
     ]
-    if isinstance(gate_verdict, Mapping) and gate_verdict.get("state"):
+    if has_gate_verdict and isinstance(gate_verdict, Mapping):
         statuses.append({"context": GATE_STATUS_CONTEXT, **gate_verdict})
 
     lines: list[str] = []

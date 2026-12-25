@@ -196,6 +196,57 @@ test('discoverWorkflowRuns drops the running summary job from the inline Gate', 
   assert.equal(core.outputs.statuses, undefined);
 });
 
+test('discoverWorkflowRuns also drops the running summary job from check runs when blocker data is enabled', async () => {
+  const core = createCore();
+  const context = {
+    eventName: 'pull_request', repo: { owner: 'octo', repo: 'demo' }, runId: 5, sha: 'merge',
+    payload: { pull_request: { number: 7, head: { sha: 'abc123' } } },
+  };
+  const jobList = [
+    { id: 1, name: 'python-ci', conclusion: 'success', status: 'completed' },
+    { id: 2, name: 'summary', conclusion: null, status: 'in_progress' },
+  ];
+  const github = {
+    rest: {
+      actions: {
+        getWorkflowRunAttempt: async () => ({ data: { id: 5, run_attempt: 1, head_sha: 'abc123' } }),
+        listJobsForWorkflowRunAttempt: () => {},
+      },
+      repos: {
+        getCombinedStatusForRef: async () => ({ data: { statuses: [] } }),
+      },
+      checks: { listForRef: () => {} },
+      pulls: {
+        get: async () => ({ data: { mergeable: true, mergeable_state: 'clean', base: { ref: 'main' } } }),
+      },
+    },
+    paginate: async (fn) => {
+      if (fn === github.rest.checks.listForRef) {
+        return [
+          { id: 1, name: 'python-ci', status: 'completed', conclusion: 'success' },
+          { id: 2, name: 'summary', status: 'in_progress', conclusion: null },
+          { id: 3, name: 'CodeRabbit', status: 'completed', conclusion: 'success' },
+        ];
+      }
+      return jobList;
+    },
+  };
+  delete process.env.WORKFLOW_TARGETS_JSON;
+  process.env.GATE_BLOCKER_DATA = 'true';
+  process.env.GATE_SELF_JOB_NAME = 'summary';
+  process.env.GITHUB_RUN_ATTEMPT = '1';
+  try {
+    await discoverWorkflowRuns({ github, context, core });
+  } finally {
+    delete process.env.GATE_BLOCKER_DATA;
+    delete process.env.GATE_SELF_JOB_NAME;
+    delete process.env.GITHUB_RUN_ATTEMPT;
+  }
+  const runs = JSON.parse(core.outputs.runs);
+  assert.deepEqual(runs[0].jobs.map(job => job.name), ['python-ci']);
+  assert.deepEqual(JSON.parse(core.outputs.checks).map(check => check.name), ['CodeRabbit']);
+});
+
 test('Maint 46 binds status and jobs to the originating Gate of Workflows #5126', async () => {
   const oldHead = '4e3a046492663a9895a9f38f3ce73416b60d06eb';
   const authoredHead = 'c0b4b16ee1663308c976910c4fa3ab3a5c806a7b';

@@ -35,8 +35,11 @@ const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
 // the masked log of each failed job (written to files, referenced by
 // `log_file`), the head's commit statuses, check runs outside this Gate run,
 // and the pull request's mergeable state. Every lookup is best effort.
-async function collectBlockerData({ github, owner, repo, headSha, prNumber, collected, core, logsDir }) {
-  const gateJobIds = new Set();
+async function collectBlockerData({
+  github, owner, repo, headSha, prNumber, collected, core, logsDir,
+  excludedJobIds = null, selfJobName = '',
+}) {
+  const gateJobIds = new Set(excludedJobIds || []);
   const failedJobs = [];
   for (const entry of collected) {
     for (const job of entry.jobs || []) {
@@ -89,7 +92,11 @@ async function collectBlockerData({ github, owner, repo, headSha, prNumber, coll
         owner, repo, ref: headSha, filter: 'latest', per_page: 100,
       });
       checks = (checkRuns || [])
-        .filter(check => check && !gateJobIds.has(check.id))
+        .filter(check => {
+          if (!check || gateJobIds.has(check.id)) return false;
+          if (selfJobName && check.name === selfJobName && check.status !== 'completed') return false;
+          return true;
+        })
         .map(check => ({
           name: check.name,
           status: check.status,
@@ -308,6 +315,9 @@ async function discoverWorkflowRuns({ github: rawGithub, context, core }) {
   }
 
   const collected = [];
+  const droppedJobIds = new Set();
+  const selfJob = (process.env.GATE_SELF_JOB_NAME || '').trim();
+  let excludedSelfJobName = '';
   for (const target of workflowTargets) {
     const originatingGate = recoveringGate && target.key === 'gate';
     const currentGate = inlineHead && target.key === 'gate';
@@ -323,9 +333,13 @@ async function discoverWorkflowRuns({ github: rawGithub, context, core }) {
       let jobs = await loadJobs(run.id, originatingGate || currentGate ? run.run_attempt : undefined);
       // The job rendering this summary is still running; reporting it would
       // leave a permanent "in progress" row in the published comment.
-      const selfJob = (process.env.GATE_SELF_JOB_NAME || '').trim();
       if (currentGate && selfJob) {
-        jobs = jobs.filter(job => !(job.name === selfJob && job.status !== 'completed'));
+        excludedSelfJobName = selfJob;
+        jobs = jobs.filter(job => {
+          const isRunningSelf = job.name === selfJob && job.status !== 'completed';
+          if (isRunningSelf && job.id) droppedJobIds.add(job.id);
+          return !isRunningSelf;
+        });
       }
       collected.push({
         key: target.key,
@@ -359,6 +373,8 @@ async function discoverWorkflowRuns({ github: rawGithub, context, core }) {
     await collectBlockerData({
       github, owner, repo, headSha, prNumber: validPr, collected, core,
       logsDir: process.env.GATE_JOB_LOGS_DIR || 'gate_job_logs',
+      excludedJobIds: droppedJobIds,
+      selfJobName: excludedSelfJobName,
     });
   }
 

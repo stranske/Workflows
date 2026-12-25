@@ -1457,3 +1457,44 @@ def test_main_reads_blocker_inputs_from_environment(monkeypatch, capsys) -> None
     assert "Status **x** is error: no description" in out
     assert "Status **Gate / gate** is failure: Python CI failed" in out
     assert "The branch conflicts with `main`" in out
+
+
+def test_first_log_error_strips_ansi_and_handles_missing_matches(tmp_path: Path) -> None:
+    colored = (
+        "2026-12-25T06:48:01.889Z \x1b[1;31merror:\x1b[0m No solution found\n"
+        "2026-12-25T06:48:01.890Z \x1b[33m  cause: pkg==2.0 conflicts with pkg==1.0\x1b[0m\n"
+        "2026-12-25T06:48:01.891Z   detail: pin mismatch\n"
+    )
+    excerpt = post_ci_summary._first_log_error(colored)
+    assert excerpt == (
+        "error: No solution found\n"
+        "  cause: pkg==2.0 conflicts with pkg==1.0\n"
+        "  detail: pin mismatch"
+    )
+    assert post_ci_summary._first_log_error("2026-12-25T00:00:00Z all lines ok\n") is None
+
+    # Unreadable log file and malformed blocker inputs fall back safely.
+    missing_log = str(tmp_path / "does-not-exist.log")
+    runs: list[dict[str, object]] = [
+        {"present": True, "jobs": "not-a-sequence"},
+        {
+            "present": True,
+            "jobs": [
+                "not-a-job",
+                {"name": "Completed Without Conclusion", "status": "completed", "conclusion": None},
+                {"name": "Missing Log Job", "conclusion": "failure", "log_file": missing_log},
+            ],
+        },
+    ]
+    lines = post_ci_summary._collect_blocker_section(
+        runs,
+        commit_statuses=[
+            {"context": "Gate / gate", "state": "failure", "description": "Real failure"}
+        ],
+        check_runs=["not-a-check", {"name": "Pass", "status": "completed", "conclusion": "success"}],  # type: ignore[list-item]
+        gate_verdict={"state": "", "description": ""},
+    )
+    rendered = "\n".join(lines)
+    assert "**Missing Log Job** fails; no log line starts with" in rendered
+    assert "Status **Gate / gate** is failure: Real failure" in rendered
+    assert post_ci_summary._load_json_list_from_env("{}") == []
