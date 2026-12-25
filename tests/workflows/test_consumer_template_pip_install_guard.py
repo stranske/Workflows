@@ -102,13 +102,11 @@ def _run_with_fake_python(script: str, tmp_path: Path, *, name: str, pyproject: 
     )
     fake_python.chmod(0o755)
     log = case / "install.log"
-    env = {
-        **os.environ,
-        "GITHUB_EVENT_NAME": "pull_request",
-        "INSTALL_LOG": str(log),
-        "REAL_PYTHON": sys.executable,
-        "PATH": f"{fake_bin}:{os.environ['PATH']}",
-    }
+    env = os.environ.copy()
+    env["GITHUB_EVENT_NAME"] = "pull_request"
+    env["INSTALL_LOG"] = str(log)
+    env["REAL_PYTHON"] = sys.executable
+    env["PATH"] = f"{fake_bin}:{os.environ['PATH']}"
     subprocess.run(["bash", "-eu", "-c", script], cwd=case, env=env, check=True)
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
@@ -172,9 +170,9 @@ def test_backplane_conformance_stub_keeps_its_opt_in_promise():
 
     script = install_scripts[0]
     assert PACKAGING_GUARD.search(script), "the editable install is not guarded"
-    assert PROJECT_METADATA_GUARD.search(script), (
-        "a tool-only pyproject.toml must not trigger an editable install"
-    )
+    assert PROJECT_METADATA_GUARD.search(
+        script
+    ), "a tool-only pyproject.toml must not trigger an editable install"
     for filename in ("pyproject.toml", "setup.py", "setup.cfg"):
         assert filename in script, f"guard does not consider {filename}"
 
