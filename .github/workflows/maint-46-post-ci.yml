@@ -332,15 +332,20 @@ jobs:
             const { upsertAnchoredComment } = require('./.github/scripts/comment-dedupe.js');
             // The helper only writes for the PR's live head, read from this payload.
             context.payload.pull_request = { number: prNumber, head: { sha: headSha } };
-            await upsertAnchoredComment({
-              github,
-              context,
-              core,
-              prNumber,
-              body: `${[marker, body, ''].join('\n')}${tail}`,
-              anchorPattern,
-              fallbackMarker: '<!-- gate-summary:',
-            });
+            // The comment refresh is an optional API write: warn, never fail the step.
+            try {
+              await upsertAnchoredComment({
+                github,
+                context,
+                core,
+                prNumber,
+                body: `${[marker, body, ''].join('\n')}${tail}`,
+                anchorPattern,
+                fallbackMarker: '<!-- gate-summary:',
+              });
+            } catch (error) {
+              core.warning(`Could not refresh the Gate summary comment: ${error?.message || error}`);
+            }
 
       - name: Persist summary preview
         if: >-

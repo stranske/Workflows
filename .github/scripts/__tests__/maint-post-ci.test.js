@@ -1154,3 +1154,56 @@ test('PR-bound Gate dispatch reports its own attempt instead of the older PR run
   assert.deepEqual(JSON.parse(unrelated.outputs.runs)[0].jobs, []);
   assert.deepEqual(exactQueries, [42257890176, 42257890176]);
 });
+
+function publishSummaryWorkflowScript() {
+  const workflow = fs.readFileSync(path.join(__dirname, '../../workflows/maint-46-post-ci.yml'), 'utf8');
+  const step = workflow.split('      - name: Publish summary\n')[1];
+  assert.ok(step, 'publish step must remain wired');
+  const block = step.split('          script: |\n')[1].split('      - name:')[0];
+  return block.split('\n').filter(line => line.trim()).map(line => line.slice(12)).join('\n');
+}
+
+test('Publish summary warns and completes when the comment write is rejected', async () => {
+  const warnings = [];
+  const core = { ...createCore(), warning: message => warnings.push(message) };
+  const headSha = 'c'.repeat(40);
+  const writes = [];
+  const github = {
+    paginate: async () => [],
+    rest: {
+      issues: {
+        listComments: async () => ({ data: [] }),
+        createComment: async input => {
+          writes.push(input);
+          throw new Error('comment write rejected');
+        },
+      },
+      pulls: { get: async () => ({ data: { head: { sha: headSha } } }) },
+    },
+  };
+  const context = { repo: { owner: 'octo', repo: 'demo' }, payload: {} };
+  const names = ['SUMMARY_BODY', 'REFRESH_COMMENT', 'PR_NUMBER', 'HEAD_SHA'];
+  const previous = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  Object.assign(process.env, {
+    SUMMARY_BODY: '## Why this pull request is not merged\n- Python CI failed',
+    REFRESH_COMMENT: 'true',
+    PR_NUMBER: '5',
+    HEAD_SHA: headSha,
+  });
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const execute = new AsyncFunction('require', 'github', 'context', 'core', 'process', publishSummaryWorkflowScript());
+  try {
+    await execute(modulePath => {
+      assert.equal(modulePath, './.github/scripts/comment-dedupe.js');
+      return require('../comment-dedupe');
+    }, github, context, core, process);
+  } finally {
+    for (const name of names) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+  }
+  assert.equal(writes.length, 1, 'the comment write must have been attempted');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Could not refresh the Gate summary comment: comment write rejected/);
+});
