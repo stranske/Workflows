@@ -240,7 +240,7 @@ def test_classify_thread_preserves_false_positive_on_outdated_and_requires_fix_e
 
 
 def test_report_fails_loudly_on_graphql_errors(capsys: pytest.CaptureFixture[str]) -> None:
-    """GraphQL errors must exit non-zero instead of silently reporting zero reviews."""
+    """GraphQL errors and non-object payloads must exit non-zero instead of reporting zero."""
     error_payload = json.dumps({"errors": [{"message": "API rate limit exceeded"}]})
 
     exit_code = user_review_report.main(
@@ -252,6 +252,16 @@ def test_report_fails_loudly_on_graphql_errors(capsys: pytest.CaptureFixture[str
     assert exit_code == 1
     assert "API rate limit exceeded" in captured.err
     assert captured.out == ""
+
+    exit_code_non_object = user_review_report.main(
+        ["--repo", "stranske/Workflows"],
+        runner=lambda _args: "[]",
+    )
+    captured_non_object = capsys.readouterr()
+
+    assert exit_code_non_object == 1
+    assert "JSON object" in captured_non_object.err
+    assert captured_non_object.out == ""
 
 
 def test_user_review_stats_pass_hold_and_stop_rules() -> None:

@@ -355,13 +355,15 @@ def fetch_reviewed_prs(
             args.extend(["-F", f"cursor={cursor}"])
         raw = runner(args)
         payload = json.loads(raw) if raw.strip() else {}
+        if not isinstance(payload, dict):
+            raise RuntimeError("GitHub GraphQL query did not return a JSON object")
         errors = payload.get("errors")
         if errors:
             messages = [
                 str(err.get("message") or err) if isinstance(err, dict) else str(err)
                 for err in (errors if isinstance(errors, list) else [errors])
             ]
-            raise RuntimeError(f"gh api graphql returned errors: {'; '.join(messages)}")
+            raise RuntimeError(f"GitHub GraphQL query returned errors: {'; '.join(messages)}")
         pull_requests = ((payload.get("data") or {}).get("repository") or {}).get(
             "pullRequests"
         ) or {}
