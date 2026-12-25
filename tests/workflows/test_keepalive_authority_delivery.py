@@ -271,9 +271,9 @@ def test_every_reservation_caller_uses_the_service_bot_token(path: Path) -> None
         env = step.get("env") or {}
         for alias in ("GH_TOKEN", "GITHUB_TOKEN"):
             actual = " ".join(str(env.get(alias, "")).split())
-            assert actual == expected, (
-                f"{path}: step {step.get('name')!r} {alias}={actual!r} != {expected!r}"
-            )
+            assert (
+                actual == expected
+            ), f"{path}: step {step.get('name')!r} {alias}={actual!r} != {expected!r}"
 
 
 def test_runner_reservation_uses_service_bot_token_without_weakening_storage(
