@@ -1,0 +1,91 @@
+{
+  "schema": "product-user-sessions/v1",
+  "enabled": true,
+  "interval_days": 28,
+  "max_products_per_run": 3,
+  "stop_rule": {
+    "decided": "2026-12-24",
+    "products": [
+      "stranske/Doc-Lineage",
+      "stranske/Fine-Art-Archive",
+      "stranske/learning-management-system",
+      "stranske/Manager-Database",
+      "stranske/Ready",
+      "stranske/trip-planner"
+    ],
+    "min_new_confirmed_faults": 4,
+    "on_fail": "set enabled to false"
+  },
+  "products": [
+    {
+      "repo": "stranske/Counter_Risk",
+      "last_session": "2026-12-24",
+      "pinned_commit": null
+    },
+    {
+      "repo": "stranske/Deliverable-Render",
+      "last_session": "2026-12-24",
+      "pinned_commit": null
+    },
+    {
+      "repo": "stranske/Doc-Lineage",
+      "last_session": null,
+      "pinned_commit": "ac9f18d2d721bbd2697644032d18250afeefb99c"
+    },
+    {
+      "repo": "stranske/Fine-Art-Archive",
+      "last_session": null,
+      "pinned_commit": "39ac4461003bc625987af8befb437ca45d32a0fb"
+    },
+    {
+      "repo": "stranske/Inv-Man-Intake",
+      "last_session": "2026-12-24",
+      "pinned_commit": null
+    },
+    {
+      "repo": "stranske/learning-management-system",
+      "last_session": null,
+      "pinned_commit": "7d6a48301e54d9005c07bd46843daca26c70ac5b"
+    },
+    {
+      "repo": "stranske/Manager-Database",
+      "last_session": null,
+      "pinned_commit": "dacd14134af605a751f251761e23cd13669073ad"
+    },
+    {
+      "repo": "stranske/Manager-Mosaic",
+      "last_session": "2026-12-24",
+      "pinned_commit": null
+    },
+    {
+      "repo": "stranske/Pension-Data",
+      "last_session": "2026-12-24",
+      "pinned_commit": null
+    },
+    {
+      "repo": "stranske/Portable-Alpha-Extension-Model",
+      "last_session": "2026-12-24",
+      "pinned_commit": null
+    },
+    {
+      "repo": "stranske/Ready",
+      "last_session": null,
+      "pinned_commit": "cbd94073c0aa2b5a6cd043825c30b3a77956dcba"
+    },
+    {
+      "repo": "stranske/Travel-Plan-Permission",
+      "last_session": "2026-12-24",
+      "pinned_commit": null
+    },
+    {
+      "repo": "stranske/Trend_Model_Project",
+      "last_session": "2026-12-24",
+      "pinned_commit": null
+    },
+    {
+      "repo": "stranske/trip-planner",
+      "last_session": null,
+      "pinned_commit": "a68994b55b8cbc5acd7cc0a71524fa4a09d3684c"
+    }
+  ]
+}

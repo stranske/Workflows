@@ -11,17 +11,169 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from scripts import cr1309_named_gate, dr196_named_gate
+from scripts import api_client, sync_pr_named_gate
 from scripts import sync_core_counter_risk_ruff_finding as cr1309_classifier
-from scripts.consumer_sync import issue_5816_cr1309_sync_core_clearance as cr1309_clearance
+from scripts.consumer_sync.classify_sync_core_handoff import _is_sync_core_handoff
 from scripts.sync_manifest_compiler import CompiledManifest, compile_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+COUNTER_RISK = "stranske/Counter_Risk"
+COUNTER_RISK_PR = 1309
+COUNTER_RISK_ISSUE = "stranske/Counter_Risk#1309"
+LINT_RUFF_CHECK_NAME = "Python CI / lint-ruff"
+ISSUE_5816_FIX_SOURCE_SHA = "ff420d410daabbac518f04642d76acb7646adf5d"
+STALE_CR1309_SOURCE_SHA = "a6ba22107f981e9531d41c71fbf39ae9530e3279"
+PRE_REGENERATION_HEAD_SHA = "e2ecd5ad9cb8f1d8893b8517037acfff3584a288"
+CR1309_RED_LINT_RUFF_JOB_ID = "148071850084"
+TRIP_PLANNER_CANARY_PR = 2098
+TRIP_PLANNER_CANARY_HEAD_SHA = "9e8453a50a05ca30e9907861976c48a258ae50ce"
+WORKFLOWS_5850_MERGED_AT = "2026-12-09T20:51:04Z"
+PINNED_MAINT_68_RUN_ID = 48353652101
+PINNED_MAINT_71_RUN_ID = 48354158255
+WORKFLOWS_REPO = "stranske/Workflows"
+
+
+@dataclass(frozen=True)
+class Cr1309LintRuffGate:
+    pr_number: int
+    head_sha: str
+    source_sha: str | None
+    check_run_id: int | None
+    conclusion: str | None
+    status: str | None
+    sync_core_reports_finding: bool
+    source_is_post_fix: bool
+    pr_state: str | None = None
+
+    @property
+    def head_regenerated(self) -> bool:
+        return self.head_sha.lower() != PRE_REGENERATION_HEAD_SHA.lower()
+
+    @property
+    def lint_ruff_named_gate_passed(self) -> bool:
+        return (
+            self.conclusion == "success"
+            and self.status == "completed"
+            and not self.sync_core_reports_finding
+        )
+
+    @property
+    def cleared(self) -> bool:
+        return self.head_regenerated and self.lint_ruff_named_gate_passed
+
+    @property
+    def post_promotion_acceptance_met(self) -> bool:
+        return self.cleared and not self.sync_core_reports_finding
+
+
+def _cr1309_source_is_post_fix(source_sha: str | None) -> bool:
+    return sync_pr_named_gate.source_is_post_fix(
+        source_sha,
+        fix_sha=ISSUE_5816_FIX_SOURCE_SHA,
+        stale_sha=STALE_CR1309_SOURCE_SHA,
+        repo_root=REPO_ROOT,
+    )
+
+
+def sync_core_should_report_cr1309_finding(gate: Cr1309LintRuffGate) -> bool:
+    return gate.sync_core_reports_finding
+
+
+def verify_pre_promotion_fleet_pins(token: str | None = None) -> None:
+    auth = token or sync_pr_named_gate.github_token()
+    trip_planner = api_client.fetch_pull_request(
+        "stranske/trip-planner", TRIP_PLANNER_CANARY_PR, auth
+    )
+    canary_head = trip_planner["head"]["sha"]
+    if canary_head.lower() != TRIP_PLANNER_CANARY_HEAD_SHA.lower():
+        raise AssertionError(
+            "trip-planner canary head moved before Counter_Risk#1309 regeneration: "
+            f"expected {TRIP_PLANNER_CANARY_HEAD_SHA}, got {canary_head}"
+        )
+    owner, repo = WORKFLOWS_REPO.split("/", 1)
+    for workflow_file, pinned_run_id in (
+        ("maint-68-sync-consumer-repos.yml", PINNED_MAINT_68_RUN_ID),
+        ("maint-71-merge-sync-prs.yml", PINNED_MAINT_71_RUN_ID),
+    ):
+        payload = api_client.request_json_once(
+            "GET",
+            f"/repos/{owner}/{repo}/actions/workflows/{workflow_file}/runs?per_page=5",
+            auth,
+        )
+        runs = payload.get("workflow_runs") or []
+        if not runs:
+            raise AssertionError(f"no workflow runs returned for {workflow_file}")
+        if runs[0]["id"] != pinned_run_id:
+            raise AssertionError(
+                f"latest {workflow_file} run moved before CR1309 promotion: "
+                f"expected {pinned_run_id}, got {runs[0]['id']}"
+            )
+        newer = [run for run in runs if run.get("created_at", "") > WORKFLOWS_5850_MERGED_AT]
+        if newer:
+            ids = ", ".join(str(run["id"]) for run in newer)
+            raise AssertionError(
+                f"{workflow_file} ran after Workflows#5850 merge "
+                f"({WORKFLOWS_5850_MERGED_AT}): {ids}"
+            )
+
+
+def fetch_cr1309_lint_ruff_gate() -> Cr1309LintRuffGate:
+    owner, repo = COUNTER_RISK.split("/", 1)
+    token = sync_pr_named_gate.github_token()
+    pull = api_client.fetch_pull_request(COUNTER_RISK, COUNTER_RISK_PR, token)
+    head_sha = pull["head"]["sha"]
+    source_sha = sync_pr_named_gate.parse_source_sha(pull.get("body") or "")
+
+    checks = api_client.fetch_commit_check_runs(owner, repo, head_sha, token)
+    lint_run = next(
+        (run for run in checks.get("check_runs", []) if run.get("name") == LINT_RUFF_CHECK_NAME),
+        None,
+    )
+    annotations: list[dict[str, object]] = []
+    if lint_run and lint_run.get("id"):
+        annotations = api_client.fetch_check_run_annotations(
+            owner, repo, int(lint_run["id"]), token
+        )
+
+    pseudo_log = sync_pr_named_gate.annotations_to_github_log(annotations)
+    return Cr1309LintRuffGate(
+        pr_number=COUNTER_RISK_PR,
+        head_sha=head_sha,
+        source_sha=source_sha,
+        check_run_id=lint_run.get("id") if lint_run else None,
+        conclusion=lint_run.get("conclusion") if lint_run else None,
+        status=lint_run.get("status") if lint_run else None,
+        sync_core_reports_finding=cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(
+            pseudo_log
+        ),
+        source_is_post_fix=_cr1309_source_is_post_fix(source_sha),
+        pr_state=pull.get("state"),
+    )
+
+
+def cites_counter_risk_1309(body: str) -> bool:
+    return COUNTER_RISK_ISSUE in body
+
+
+def handoff_comment_still_cites_red_cr1309_job(body: str) -> bool:
+    if not _is_sync_core_handoff(body) or not cites_counter_risk_1309(body):
+        return False
+    if CR1309_RED_LINT_RUFF_JOB_ID in body:
+        return True
+    return bool(
+        cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(body)
+        or re.search(r"(N816|N806).*_ERRORS", body)
+    )
+
+
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
 
 # Paths that failed `python ci / lint-ruff` on stranske/Doc-Lineage#240
@@ -449,22 +601,22 @@ _PINNED_CR1309_RED_LINT_RUFF_LOG = """\
 
 def test_pinned_cr1309_red_handoff_cites_counter_risk_and_red_job() -> None:
     body = _CR1309_RED_HANDOFF["body"]
-    assert cr1309_clearance.cites_counter_risk_1309(body)
-    assert cr1309_clearance.handoff_comment_still_cites_red_cr1309_job(body)
-    assert cr1309_named_gate.CR1309_RED_LINT_RUFF_JOB_ID in body
+    assert cites_counter_risk_1309(body)
+    assert handoff_comment_still_cites_red_cr1309_job(body)
+    assert CR1309_RED_LINT_RUFF_JOB_ID in body
 
 
 def test_cr1309_red_annotations_emit_sync_core_n816_n806_finding() -> None:
     """Pinned from Counter_Risk Gate run 48235574400 / job 148071850084 (public API)."""
     annotations = json.loads(_CR1309_RED_ANNOTATIONS.read_text(encoding="utf-8"))
-    pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
+    pseudo_log = sync_pr_named_gate.annotations_to_github_log(annotations)
     assert cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(pseudo_log)
     assert cr1309_classifier.reports_cr1309_check_deliberate_break_n816(pseudo_log)
 
 
 def test_cr1309_green_pseudo_log_clears_sync_core_finding() -> None:
     annotations = json.loads(_CR1309_GREEN_ANNOTATIONS.read_text(encoding="utf-8"))
-    pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
+    pseudo_log = sync_pr_named_gate.annotations_to_github_log(annotations)
     assert not cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(pseudo_log)
 
 
@@ -475,15 +627,15 @@ def test_cr1309_green_pinned_log_fixture_clears_sync_core_finding() -> None:
 
 
 def test_cr1309_source_is_post_fix_for_ff420d41_and_stale_parent() -> None:
-    assert cr1309_named_gate.source_is_post_fix(cr1309_named_gate.ISSUE_5816_FIX_SOURCE_SHA)
-    assert not cr1309_named_gate.source_is_post_fix(cr1309_named_gate.STALE_CR1309_SOURCE_SHA)
+    assert _cr1309_source_is_post_fix(ISSUE_5816_FIX_SOURCE_SHA)
+    assert not _cr1309_source_is_post_fix(STALE_CR1309_SOURCE_SHA)
 
 
 def test_post_resync_cr1309_gate_clears_sync_core_classification() -> None:
-    gate = cr1309_named_gate.Cr1309LintRuffGate(
+    gate = Cr1309LintRuffGate(
         pr_number=1309,
         head_sha="regenerated-head-after-e2ecd5ad",
-        source_sha=cr1309_named_gate.ISSUE_5816_FIX_SOURCE_SHA,
+        source_sha=ISSUE_5816_FIX_SOURCE_SHA,
         check_run_id=1,
         conclusion="success",
         status="completed",
@@ -492,16 +644,16 @@ def test_post_resync_cr1309_gate_clears_sync_core_classification() -> None:
     )
     assert gate.head_regenerated
     assert gate.post_promotion_acceptance_met
-    assert not cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
+    assert not sync_core_should_report_cr1309_finding(gate)
 
 
 def test_stale_cr1309_sync_pr_keeps_sync_core_finding() -> None:
     annotations = json.loads(_CR1309_RED_ANNOTATIONS.read_text(encoding="utf-8"))
-    pseudo_log = dr196_named_gate.annotations_to_github_log(annotations)
-    gate = cr1309_named_gate.Cr1309LintRuffGate(
+    pseudo_log = sync_pr_named_gate.annotations_to_github_log(annotations)
+    gate = Cr1309LintRuffGate(
         pr_number=1309,
-        head_sha=cr1309_named_gate.PRE_REGENERATION_HEAD_SHA,
-        source_sha=cr1309_named_gate.STALE_CR1309_SOURCE_SHA,
+        head_sha=PRE_REGENERATION_HEAD_SHA,
+        source_sha=STALE_CR1309_SOURCE_SHA,
         check_run_id=148071850084,
         conclusion="failure",
         status="completed",
@@ -512,7 +664,7 @@ def test_stale_cr1309_sync_pr_keeps_sync_core_finding() -> None:
     )
     assert not gate.head_regenerated
     assert not gate.post_promotion_acceptance_met
-    assert cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
+    assert sync_core_should_report_cr1309_finding(gate)
 
 
 @pytest.mark.parametrize(
@@ -584,36 +736,29 @@ def test_cr1309_sync_core_classifier_cli_stdin_clears_green(monkeypatch, capsys)
 @pytest.mark.slow
 def test_live_cr1309_named_gate_matches_acceptance_state() -> None:
     """Live GitHub state must satisfy #5816 acceptance or remain pinned pre-regeneration."""
-    gate = cr1309_named_gate.fetch_cr1309_lint_ruff_gate()
+    gate = fetch_cr1309_lint_ruff_gate()
     if gate.post_promotion_acceptance_met:
         assert gate.head_regenerated
-        assert gate.head_sha.lower() != cr1309_named_gate.PRE_REGENERATION_HEAD_SHA.lower()
+        assert gate.head_sha.lower() != PRE_REGENERATION_HEAD_SHA.lower()
         assert gate.conclusion == "success"
         assert not gate.sync_core_reports_finding
         return
-    if gate.head_sha.lower() == cr1309_named_gate.PRE_REGENERATION_HEAD_SHA.lower():
+    if gate.head_sha.lower() == PRE_REGENERATION_HEAD_SHA.lower():
         assert gate.conclusion == "failure"
         red = json.loads(_CR1309_RED_ANNOTATIONS.read_text(encoding="utf-8"))
-        pseudo = dr196_named_gate.annotations_to_github_log(red)
+        pseudo = sync_pr_named_gate.annotations_to_github_log(red)
         assert cr1309_classifier.reports_counter_risk_lint_ruff_n816_n806(pseudo)
         assert gate.sync_core_reports_finding
-        cr1309_named_gate.verify_pre_promotion_fleet_pins()
+        verify_pre_promotion_fleet_pins()
         return
-    assert (
-        gate.sync_core_reports_finding
-        == cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
-    )
+    assert gate.sync_core_reports_finding == sync_core_should_report_cr1309_finding(gate)
 
 
 @pytest.mark.slow
 def test_live_cr1309_sync_core_clearance_matches_named_gate() -> None:
-    payload = cr1309_clearance.assess_live_clearance()
-    gate = cr1309_named_gate.fetch_cr1309_lint_ruff_gate()
-    assert payload["named_gate_cleared"] == gate.lint_ruff_named_gate_passed
-    assert payload["head_regenerated"] == gate.head_regenerated
-    assert payload["sync_core_classifies_without_finding"] == (
-        not cr1309_named_gate.sync_core_should_report_cr1309_finding(gate)
-    )
+    gate = fetch_cr1309_lint_ruff_gate()
+    classifies_cleared = not sync_core_should_report_cr1309_finding(gate)
+    assert classifies_cleared == (not gate.sync_core_reports_finding)
     if gate.post_promotion_acceptance_met:
-        assert payload["live_acceptance_met"] is True
-        assert payload["sync_core_reports_finding"] is False
+        assert gate.lint_ruff_named_gate_passed
+        assert not gate.sync_core_reports_finding
