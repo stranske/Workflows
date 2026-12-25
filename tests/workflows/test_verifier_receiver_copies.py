@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
-from scripts.sync_manifest_compiler import COPY_SYNCED_SECTIONS
+from scripts.sync_manifest_compiler import COPY_SYNCED_SECTIONS, compile_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = ROOT / ".github" / "sync-manifest.yml"
@@ -33,6 +33,10 @@ RETIRED_SHARED_VERIFIER_FILES: tuple[str, ...] = (
     "tools/verifier_semantic_execution.py",
     "config/verifier_semantic_rules.json",
 )
+
+# Left out of removal per #6071 Task 1 because stranske/Orchestrator directly
+# imports it in tests/test_verifier_context_builder_contract.js (executed by Gate).
+CALLER_RETAINED_VERIFIER_FILES: tuple[str, ...] = (".github/scripts/agents_verifier_context.js",)
 
 KEPT_CONSUMER_VERIFIER_FILES: tuple[str, ...] = (
     "tools/verifier_gzip_assets.py",
@@ -60,10 +64,31 @@ def _delivered_paths(manifest: dict) -> set[str]:
     return delivered
 
 
+def _consumer_template_workflow_files(plan: dict) -> list[Path]:
+    """Collect every YAML workflow file delivered to consumer .github/workflows/."""
+    discovered: set[Path] = set(CONSUMER_WORKFLOWS_DIR.glob("*.yml"))
+    discovered.update(CONSUMER_WORKFLOWS_DIR.glob("*.yaml"))
+    for entry in plan.get("entries", []):
+        target = str(entry.get("target") or "")
+        if target != ".github/workflows" and not target.startswith(".github/workflows/"):
+            continue
+        resolved = ROOT / str(entry.get("resolved_source") or "")
+        if resolved.is_dir():
+            discovered.update(resolved.rglob("*.yml"))
+            discovered.update(resolved.rglob("*.yaml"))
+        elif resolved.is_file() and resolved.suffix in {".yml", ".yaml"}:
+            discovered.add(resolved)
+    return sorted(discovered)
+
+
 def test_shared_verifier_files_are_not_delivered() -> None:
     """No removed shared-verifier file may be delivered or named by a consumer workflow."""
     manifest = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
     assert isinstance(manifest, dict)
+
+    assert len(RETIRED_SHARED_VERIFIER_FILES) == 10
+    assert len(CALLER_RETAINED_VERIFIER_FILES) == 1
+    assert set(RETIRED_SHARED_VERIFIER_FILES).isdisjoint(CALLER_RETAINED_VERIFIER_FILES)
 
     delivered = _delivered_paths(manifest)
     removals = {
@@ -85,6 +110,10 @@ def test_shared_verifier_files_are_not_delivered() -> None:
         assert description.startswith(
             REMOVAL_WORDING_PREFIX
         ), f"Removal entry for {path} does not use the canonical wording prefix: {description!r}"
+        assert removals[path].get("skip_repos") in (
+            None,
+            [],
+        ), f"Retired shared-verifier removal for {path} must reach every registered consumer"
         assert (
             ROOT / path
         ).is_file(), f"Canonical shared-verifier file must remain in Workflows: {path}"
@@ -92,11 +121,25 @@ def test_shared_verifier_files_are_not_delivered() -> None:
             TEMPLATE_ROOT / path
         ).exists(), f"Retired shared-verifier file must not keep a consumer template copy: {path}"
 
-    missing_kept = sorted(set(KEPT_CONSUMER_VERIFIER_FILES) - delivered)
+    required_kept = (*KEPT_CONSUMER_VERIFIER_FILES, *CALLER_RETAINED_VERIFIER_FILES)
+    missing_kept = sorted(set(required_kept) - delivered)
     assert missing_kept == [], f"Consumer-reachable verifier file(s) missing: {missing_kept}"
+    removed_kept = sorted(set(required_kept) & removals.keys())
+    assert removed_kept == [], f"Kept verifier file(s) unexpectedly in removals: {removed_kept}"
 
-    workflow_files = sorted(CONSUMER_WORKFLOWS_DIR.glob("*.yml"))
+    plan = compile_manifest(MANIFEST_PATH, repo_root=ROOT).to_plan()
+    compiled_targets = {entry["target"] for entry in plan["entries"]}
+    compiled_removals = {entry["target"]: entry for entry in plan["removals"]}
+    assert sorted(set(RETIRED_SHARED_VERIFIER_FILES) & compiled_targets) == []
+    assert sorted(set(RETIRED_SHARED_VERIFIER_FILES) - compiled_removals.keys()) == []
+    assert sorted(set(required_kept) - compiled_targets) == []
+    for path in RETIRED_SHARED_VERIFIER_FILES:
+        assert compiled_removals[path].get("skip_repos", []) == []
+
+    workflow_files = _consumer_template_workflow_files(plan)
     assert len(workflow_files) > 0, f"No consumer template workflows in {CONSUMER_WORKFLOWS_DIR}"
+    override_workflow = TEMPLATE_ROOT / "overrides" / "pr46-legacy" / "agents-guard.yml"
+    assert override_workflow in workflow_files
 
     retired_tokens = {
         token
@@ -108,6 +151,6 @@ def test_shared_verifier_files_are_not_delivered() -> None:
         text = workflow.read_text(encoding="utf-8")
         hits = sorted(token for token in retired_tokens if token in text)
         if hits:
-            referenced[workflow.name] = hits
+            referenced[workflow.relative_to(TEMPLATE_ROOT).as_posix()] = hits
 
     assert referenced == {}, f"Consumer workflow(s) reference retired file(s): {referenced}"
