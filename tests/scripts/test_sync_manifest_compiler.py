@@ -773,8 +773,6 @@ def test_real_manifest_compiles_every_declared_copy_entry() -> None:
         "docs/contracts/document-identity-conventions.md",
         "docs/contracts/document-mirror-v1.md",
         "docs/contracts/schemas/document-mirror-v1.schema.json",
-        "tools/verifier_proof_resource_plan.py",
-        "tools/verifier_artifact_capture.py",
     } <= {entry["target"] for entry in plan["entries"]}
     evidence_entries = [
         entry
@@ -811,6 +809,8 @@ def test_real_manifest_compiles_every_declared_copy_entry() -> None:
         ".github/scripts/verifier_correction_seed.js",
         ".github/scripts/verifier_correction_artifact_sdk/package.json",
         ".github/scripts/verifier_correction_artifact_sdk/package-lock.json",
+        "tools/verifier_proof_resource_plan.py",
+        "tools/verifier_artifact_capture.py",
         *retired_autopilot_targets,
     } <= removals
     assert retired_autopilot_targets.isdisjoint({entry["target"] for entry in plan["entries"]})

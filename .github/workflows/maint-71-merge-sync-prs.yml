@@ -871,7 +871,6 @@ jobs:
               ref: context.payload.repository?.default_branch || 'main',
               inputs: {
                 campaign_plan_id: planId,
-                trigger_reason: 'campaign-complete',
               },
             }));
             core.notice(`Dispatched Health 83 completion measurement for ${planId}`);
