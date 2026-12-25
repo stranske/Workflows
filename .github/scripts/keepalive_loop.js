@@ -2474,18 +2474,22 @@ async function hasRecentRateLimitNotification({ github: rawGithub, context, prNu
   }
 
   try {
+    // listComments returns oldest-first and ignores sort/direction, so bound the
+    // read with `since`: only comments updated within the cooldown window can
+    // satisfy the created_at check below, regardless of how long the PR thread is.
+    const now = Date.now();
     const listParams = {
       owner: context.repo.owner,
       repo: context.repo.repo,
       issue_number: prNumber,
       per_page: 100,
+      since: new Date(now - RATE_LIMIT_NOTIFICATION_COOLDOWN_MS).toISOString(),
     };
     const comments =
       typeof github.paginate === 'function'
         ? await github.paginate(github.rest.issues.listComments, listParams)
         : (await github.rest.issues.listComments(listParams)).data || [];
 
-    const now = Date.now();
     for (let i = comments.length - 1; i >= 0; i--) {
       const comment = comments[i];
       if (comment.body && comment.body.includes(RATE_LIMIT_COMMENT_MARKER)) {

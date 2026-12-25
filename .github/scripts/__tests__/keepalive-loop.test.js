@@ -10534,3 +10534,63 @@ test('recent rate-limit notice is found after many comments', async () => {
 
   assert.equal(found, true);
 });
+
+test('hasRecentRateLimitNotification bounds the comment read with a since filter', async () => {
+  const now = Date.now();
+  const staleAt = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString();
+  const recentAt = new Date(now - 5 * 60 * 1000).toISOString();
+
+  // 500 stale comments and one recent notice; the fake honors `since` like GitHub does.
+  const allComments = [];
+  for (let i = 1; i <= 500; i++) {
+    allComments.push({ id: i, created_at: staleAt, updated_at: staleAt, body: `old ${i}` });
+  }
+  allComments.push({
+    id: 501,
+    created_at: recentAt,
+    updated_at: recentAt,
+    body: `${RATE_LIMIT_COMMENT_MARKER}\nRate limited while running keepalive.`,
+  });
+
+  const requests = [];
+  const github = {
+    rest: {
+      issues: {
+        listComments: async (params) => {
+          requests.push(params);
+          const since = params.since ? new Date(params.since).getTime() : 0;
+          const matching = allComments.filter((c) => new Date(c.updated_at).getTime() >= since);
+          const page = params.page || 1;
+          const perPage = params.per_page || 30;
+          return { data: matching.slice((page - 1) * perPage, page * perPage) };
+        },
+      },
+    },
+    paginate: async (method, params) => {
+      const aggregated = [];
+      for (let page = 1; ; page++) {
+        const { data } = await method({ ...params, page });
+        if (!Array.isArray(data) || data.length === 0) break;
+        aggregated.push(...data);
+        if (data.length < (params.per_page || 100)) break;
+      }
+      return aggregated;
+    },
+  };
+
+  const found = await hasRecentRateLimitNotification({
+    github,
+    context: { repo: { owner: 'stranske', repo: 'Workflows' } },
+    prNumber: 42,
+    core: null,
+  });
+
+  assert.equal(found, true);
+  assert.ok(requests.length > 0);
+  for (const params of requests) {
+    assert.ok(params.since, 'listComments must be bounded by a since filter');
+    const windowMs = now - new Date(params.since).getTime();
+    assert.ok(windowMs >= 60 * 60 * 1000 - 5000 && windowMs <= 60 * 60 * 1000 + 60000);
+  }
+  assert.equal(requests.length, 1, 'only the bounded window should be fetched');
+});

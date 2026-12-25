@@ -246,3 +246,84 @@ test('checkGitHubMergeability lists all changed files when a PR has 101 files', 
   assert.ok(result.files.includes('src/module-100.js'));
   assert.equal(result.files.length, 101);
 });
+
+// ---------------------------------------------------------------------------
+// Issue #6233: comment scans must read the newest comments, not the whole thread.
+// issues.listComments is oldest-first and ignores sort/direction, so the tail is
+// located from issues.get().comments and read back-to-front.
+// ---------------------------------------------------------------------------
+
+function makeThreadGithub(comments, requestedPages) {
+  return {
+    paginate: async () => {
+      throw new Error('checkCommentsForConflicts must not walk the whole comment thread');
+    },
+    rest: {
+      issues: {
+        get: async () => ({ data: { comments: comments.length } }),
+        listComments: async (params) => {
+          const page = params.page || 1;
+          const perPage = params.per_page || 30;
+          requestedPages.push(page);
+          const start = (page - 1) * perPage;
+          return { data: comments.slice(start, start + perPage) };
+        },
+      },
+    },
+  };
+}
+
+function buildThread(total, overrides = {}) {
+  return Array.from({ length: total }, (_, index) => ({
+    id: index + 1,
+    user: { login: 'human', type: 'User' },
+    body: overrides[index + 1] || `discussion comment ${index + 1}`,
+  }));
+}
+
+test('checkCommentsForConflicts finds a conflict in the newest comments of a 250-comment thread by reading only the last page', async () => {
+  const comments = buildThread(250, { 248: CONFLICT_BODY });
+  const requestedPages = [];
+
+  const result = await detector.checkCommentsForConflicts(
+    makeThreadGithub(comments, requestedPages),
+    FAKE_CONTEXT,
+    1
+  );
+
+  assert.equal(result.hasConflict, true);
+  assert.equal(result.commentId, 248);
+  assert.deepEqual(requestedPages, [3]);
+});
+
+test('checkCommentsForConflicts ignores a conflict that is older than the last 10 comments without reading older pages', async () => {
+  const comments = buildThread(250, { 5: CONFLICT_BODY });
+  const requestedPages = [];
+
+  const result = await detector.checkCommentsForConflicts(
+    makeThreadGithub(comments, requestedPages),
+    FAKE_CONTEXT,
+    1
+  );
+
+  assert.equal(result.hasConflict, false);
+  assert.deepEqual(requestedPages, [3]);
+});
+
+test('checkCommentsForConflicts reads back a page when the newest page is mostly ignored comments', async () => {
+  const comments = buildThread(250, { 195: CONFLICT_BODY });
+  for (let id = 201; id <= 250; id++) {
+    comments[id - 1].user = { login: 'github-actions[bot]', type: 'Bot' };
+  }
+  const requestedPages = [];
+
+  const result = await detector.checkCommentsForConflicts(
+    makeThreadGithub(comments, requestedPages),
+    FAKE_CONTEXT,
+    1
+  );
+
+  assert.equal(result.hasConflict, true);
+  assert.equal(result.commentId, 195);
+  assert.deepEqual(requestedPages, [3, 2]);
+});

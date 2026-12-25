@@ -7,31 +7,34 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
-
 from tests.workflows.node_tap import assert_named_node_test
 
-# Deliberate-break rewrites keepalive_loop.js in the checkout; keep the module on one xdist worker.
-pytestmark = [pytest.mark.serial, pytest.mark.xdist_group(name="issue_6039_keepalive")]
-
 _RATE_LIMIT_NOTICE_TEST = "recent rate-limit notice is found after many comments"
-_KEEPALIVE_LOOP_JS = Path(__file__).resolve().parents[2] / ".github/scripts/keepalive_loop.js"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_KEEPALIVE_LOOP_JS = _REPO_ROOT / ".github/scripts/keepalive_loop.js"
+# Directories the deliberate-break run copies; everything else is symlinked read-only.
+_SCRATCH_COPY_DIRS = (
+    Path(".github/scripts"),
+    Path("templates/consumer-repo/.github/scripts"),
+)
 _PAGINATED_COMMENT_SCAN = """\
+    const now = Date.now();
     const listParams = {
       owner: context.repo.owner,
       repo: context.repo.repo,
       issue_number: prNumber,
       per_page: 100,
+      since: new Date(now - RATE_LIMIT_NOTIFICATION_COOLDOWN_MS).toISOString(),
     };
     const comments =
       typeof github.paginate === 'function'
         ? await github.paginate(github.rest.issues.listComments, listParams)
         : (await github.rest.issues.listComments(listParams)).data || [];
 
-    const now = Date.now();
     for (let i = comments.length - 1; i >= 0; i--) {
       const comment = comments[i];"""
 _FIRST_PAGE_COMMENT_SCAN = """\
+    const now = Date.now();
     const { data: comments } = await github.rest.issues.listComments({
       owner: context.repo.owner,
       repo: context.repo.repo,
@@ -41,7 +44,6 @@ _FIRST_PAGE_COMMENT_SCAN = """\
       direction: 'desc',
     });
 
-    const now = Date.now();
     for (const comment of comments) {"""
 
 
@@ -72,29 +74,75 @@ def test_issue_6039_rate_limit_notice_found_after_many_comments() -> None:
     _run_named_test(test_file, _RATE_LIMIT_NOTICE_TEST)
 
 
-def test_issue_6039_deliberate_break_first_page_scan_misses_recent_notice() -> None:
-    """Acceptance deliberate-break: single-page comment fetch misses comment 25."""
-    _require_node()
-    repo_root = Path(__file__).resolve().parents[2]
-    test_file = repo_root / ".github/scripts/__tests__/keepalive-loop.test.js"
-    source = _KEEPALIVE_LOOP_JS.read_text(encoding="utf-8")
+def _build_scratch_checkout(dest: Path) -> Path:
+    """Mirror the repo under ``dest``; only the script directories are real copies.
+
+    The deliberate-break run edits keepalive_loop.js inside this scratch tree, so the
+    checked-in file (and the template copy other tests hash) is never written.
+    """
+    copy_dirs = set(_SCRATCH_COPY_DIRS)
+
+    def mirror(rel: Path) -> None:
+        (dest / rel).mkdir(parents=True, exist_ok=True)
+        for entry in sorted((_REPO_ROOT / rel).iterdir()):
+            child = rel / entry.name
+            if child in copy_dirs:
+                shutil.copytree(entry, dest / child)
+            elif any(copy_dir.is_relative_to(child) for copy_dir in copy_dirs):
+                mirror(child)
+            else:
+                (dest / child).symlink_to(entry)
+
+    mirror(Path("."))
+    return dest
+
+
+def _run_first_page_scan_break(scratch_root: Path) -> subprocess.CompletedProcess[str]:
+    """Run the named regression test against a first-page-only comment scan."""
+    scratch_loop = scratch_root / ".github/scripts/keepalive_loop.js"
+    source = scratch_loop.read_text(encoding="utf-8")
     assert _PAGINATED_COMMENT_SCAN in source
-    broken = source.replace(_PAGINATED_COMMENT_SCAN, _FIRST_PAGE_COMMENT_SCAN)
+    scratch_loop.write_text(
+        source.replace(_PAGINATED_COMMENT_SCAN, _FIRST_PAGE_COMMENT_SCAN), encoding="utf-8"
+    )
     command = [
         "node",
         "--test",
         "--test-reporter=tap",
         f"--test-name-pattern=^{re.escape(_RATE_LIMIT_NOTICE_TEST)}$",
-        str(test_file),
+        str(scratch_root / ".github/scripts/__tests__/keepalive-loop.test.js"),
     ]
-    try:
-        _KEEPALIVE_LOOP_JS.write_text(broken, encoding="utf-8")
-        failed = subprocess.run(command, capture_output=True, text=True, cwd=repo_root)
-        assert failed.returncode != 0, "pre-fix first-page scan should fail the named keepalive regression test"  # fmt: skip
-    finally:
-        _KEEPALIVE_LOOP_JS.write_text(source, encoding="utf-8")
+    return subprocess.run(command, capture_output=True, text=True, cwd=scratch_root)
 
+
+def test_issue_6039_deliberate_break_first_page_scan_misses_recent_notice(tmp_path: Path) -> None:
+    """Acceptance deliberate-break: single-page comment fetch misses comment 25."""
+    _require_node()
+    scratch_root = _build_scratch_checkout(tmp_path / "checkout")
+    failed = _run_first_page_scan_break(scratch_root)
+    assert failed.returncode != 0, "pre-fix first-page scan should fail the named keepalive regression test"  # fmt: skip
+
+    test_file = _REPO_ROOT / ".github/scripts/__tests__/keepalive-loop.test.js"
     _run_named_test(test_file, _RATE_LIMIT_NOTICE_TEST)
+
+
+def test_issue_6233_deliberate_break_never_writes_the_checked_in_scripts(tmp_path: Path) -> None:
+    """Concurrent xdist readers hash/import the checked-in loop scripts; never rewrite them."""
+    _require_node()
+    watched = (
+        _KEEPALIVE_LOOP_JS,
+        _REPO_ROOT / "templates/consumer-repo/.github/scripts/keepalive_loop.js",
+    )
+    before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in watched]
+
+    scratch_root = _build_scratch_checkout(tmp_path / "checkout")
+    failed = _run_first_page_scan_break(scratch_root)
+
+    assert failed.returncode != 0
+    assert (scratch_root / ".github/scripts/keepalive_loop.js").read_text(
+        encoding="utf-8"
+    ) != _KEEPALIVE_LOOP_JS.read_text(encoding="utf-8")
+    assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in watched] == before
 
 
 def test_issue_6039_conflict_detector_lists_101_pr_files() -> None:
