@@ -92,7 +92,17 @@ def test_conformance_report_marks_aliased_surface_artifact_valid(tmp_path: Path)
                 "status": "success",
                 "github_issue": "stranske/Manager-Database#1048",
                 "recorded_at": "2026-05-30T00:00:00Z",
-                "domain": {"endpoint": "/api/chat"},
+                "domain": {
+                    "endpoint": "/api/chat",
+                    "chain": "nl_query",
+                    "workflow": "nl-query",
+                    "request_id_hash": "a1b2c3d4e5f60718",
+                    "latency_ms": 120,
+                    "http_status": 200,
+                    "rate_limited": False,
+                    "fallback_state": "none",
+                    "error_state": "none",
+                },
             }
         )
         + "\n",

@@ -114,7 +114,7 @@ block or reopen the original merge path.
 - artifact name,
 - evidence mode (`artifact` or `langsmith-direct`),
 - rollout status,
-- required domain fields.
+- required domain fields (and optional per-operation `operation_required_domain_fields` overrides).
 
 `config/langsmith_fleet_allowlist.json` covers registered maintenance consumers
 where runtime observability is intentionally not applicable. The current

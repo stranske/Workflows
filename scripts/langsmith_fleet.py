@@ -169,6 +169,18 @@ def entry_surface_names(entry: dict[str, Any]) -> set[str]:
     return names
 
 
+def entry_required_domain_fields(entry: dict[str, Any], operation: str) -> list[str]:
+    """Return required domain fields for a registry entry and operation."""
+    per_operation = entry.get("operation_required_domain_fields")
+    normalized_operation = operation.strip()
+    if isinstance(per_operation, dict) and normalized_operation in per_operation:
+        fields = per_operation[normalized_operation]
+        if isinstance(fields, list):
+            return [str(field) for field in fields]
+    default_fields = entry.get("required_domain_fields", [])
+    return [str(field) for field in default_fields] if isinstance(default_fields, list) else []
+
+
 def registry_surfaces(registry: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     """Index registry entries by (repo, surface)."""
     indexed: dict[tuple[str, str], dict[str, Any]] = {}
@@ -366,6 +378,36 @@ def validate_registry(
                 f"registry repos[{index}].required_domain_fields must contain non-empty strings"
             )
 
+        operation_required_domain_fields = entry.get("operation_required_domain_fields")
+        if operation_required_domain_fields is not None:
+            if not isinstance(operation_required_domain_fields, dict):
+                raise ValueError(
+                    f"registry repos[{index}].operation_required_domain_fields "
+                    "must be an object when present"
+                )
+            declared_operations = {item.strip() for item in operations}
+            for op_name, op_fields in operation_required_domain_fields.items():
+                if (
+                    not isinstance(op_name, str)
+                    or not op_name.strip()
+                    or op_name != op_name.strip()
+                    or op_name not in declared_operations
+                ):
+                    raise ValueError(
+                        f"registry repos[{index}].operation_required_domain_fields.{op_name} "
+                        "must reference a declared operation"
+                    )
+                if not isinstance(op_fields, list) or not op_fields:
+                    raise ValueError(
+                        f"registry repos[{index}].operation_required_domain_fields.{op_name} "
+                        "must be a non-empty list"
+                    )
+                if any(not isinstance(item, str) or not item.strip() for item in op_fields):
+                    raise ValueError(
+                        f"registry repos[{index}].operation_required_domain_fields.{op_name} "
+                        "must contain non-empty strings"
+                    )
+
         aliases = entry.get("aliases", [])
         if aliases is None:
             aliases = []
@@ -555,7 +597,7 @@ def validate_record(
                         f"operation must be one of registry operations for {repo}/{surface}: {allowed}",
                     )
                 )
-            for field in entry.get("required_domain_fields", []):
+            for field in entry_required_domain_fields(entry, operation):
                 if field not in domain:
                     errors.append(ValidationError(line, f"domain missing required field: {field}"))
 

@@ -159,7 +159,17 @@ def test_unmatched_surface_is_not_reported_missing() -> None:
         "surface": "chat-api",
         "operation": "chat-turn",
         "run_id": "manager-chat-api-1",
-        "domain": {"endpoint": "/api/chat"},
+        "domain": {
+            "endpoint": "/api/chat",
+            "chain": "nl_query",
+            "workflow": "nl-query",
+            "request_id_hash": "a1b2c3d4e5f60718",
+            "latency_ms": 120,
+            "http_status": 200,
+            "rate_limited": False,
+            "fallback_state": "none",
+            "error_state": "none",
+        },
     }
     records_with_alias = [
         record
@@ -228,7 +238,13 @@ def test_registered_aliases_validate_emitted_operations_and_render_mismatch() ->
             "surface": "chat-api",
             "operation": "chat-feedback",
             "run_id": "manager-chat-feedback-1",
-            "domain": {"endpoint": "/api/chat/feedback"},
+            "domain": {
+                "endpoint": "/api/chat/feedback",
+                "workflow": "feedback",
+                "feedback_id": "fb-1",
+                "rating": 5,
+                "response_id": "resp-1",
+            },
         },
     ]
     assert langsmith_fleet.validate_records(emitted_records, registry=registry, schema=schema) == []
@@ -276,7 +292,39 @@ def test_registered_aliases_validate_emitted_operations_and_render_mismatch() ->
 
     missing_endpoint = {**emitted_records[1], "domain": {"workflow": "feedback"}}
     errors = langsmith_fleet.validate_record(missing_endpoint, registry=registry, schema=schema)
-    assert any(error.message == "domain missing required field: endpoint" for error in errors)
+    error_messages = {error.message for error in errors}
+    assert "domain missing required field: endpoint" in error_messages
+    assert "domain missing required field: feedback_id" in error_messages
+    assert "domain missing required field: rating" in error_messages
+    assert "domain missing required field: response_id" in error_messages
+
+    canonical_endpoint_only = {**manager, "domain": {"endpoint": "/query"}}
+    canonical_errors = {
+        error.message
+        for error in langsmith_fleet.validate_record(
+            canonical_endpoint_only, registry=registry, schema=schema
+        )
+    }
+    assert "domain missing required field: request_category" in canonical_errors
+    assert "domain missing required field: feedback_id" in canonical_errors
+    assert "domain missing required field: evaluation_score" in canonical_errors
+
+    chat_turn_missing_fields = {
+        **manager,
+        "surface": "chat-api",
+        "operation": "chat-turn",
+        "run_id": "manager-chat-turn-incomplete",
+        "domain": {"endpoint": "/api/chat"},
+    }
+    chat_turn_errors = {
+        error.message
+        for error in langsmith_fleet.validate_record(
+            chat_turn_missing_fields, registry=registry, schema=schema
+        )
+    }
+    assert "domain missing required field: chain" in chat_turn_errors
+    assert "domain missing required field: workflow" in chat_turn_errors
+    assert "domain missing required field: request_id_hash" in chat_turn_errors
 
     registry_without_aliases = copy.deepcopy(registry)
     manager_entry = next(
@@ -311,6 +359,41 @@ def test_registered_aliases_validate_emitted_operations_and_render_mismatch() ->
         fleet_summary=mismatch_summary,
     )
     assert "- Surface name mismatch: 1" in dashboard_markdown
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        (
+            ["endpoint"],
+            r"repos\[0\]\.operation_required_domain_fields must be an object when present",
+        ),
+        (
+            {"unknown-op": ["workflow"]},
+            r"repos\[0\]\.operation_required_domain_fields\.unknown-op must reference a declared operation",
+        ),
+        (
+            {" verifier ": ["workflow"]},
+            r"repos\[0\]\.operation_required_domain_fields\. verifier  must reference a declared operation",
+        ),
+        (
+            {"verifier": []},
+            r"repos\[0\]\.operation_required_domain_fields\.verifier must be a non-empty list",
+        ),
+        (
+            {"verifier": [""]},
+            r"repos\[0\]\.operation_required_domain_fields\.verifier must contain non-empty strings",
+        ),
+    ],
+)
+def test_registry_validation_rejects_invalid_operation_required_domain_fields(
+    overrides: object, message: str
+) -> None:
+    registry = copy.deepcopy(langsmith_fleet.load_registry(REGISTRY))
+    registry["repos"][0]["operation_required_domain_fields"] = overrides
+
+    with pytest.raises(ValueError, match=message):
+        langsmith_fleet.validate_registry(registry)
 
 
 @pytest.mark.parametrize(

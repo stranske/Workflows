@@ -73,8 +73,31 @@
       "evidence_mode": "artifact",
       "rollout_status": "implemented",
       "required_domain_fields": [
-        "endpoint"
-      ]
+        "endpoint",
+        "request_category",
+        "feedback_id",
+        "evaluation_score"
+      ],
+      "operation_required_domain_fields": {
+        "chat-turn": [
+          "endpoint",
+          "chain",
+          "workflow",
+          "request_id_hash",
+          "latency_ms",
+          "http_status",
+          "rate_limited",
+          "fallback_state",
+          "error_state"
+        ],
+        "chat-feedback": [
+          "endpoint",
+          "workflow",
+          "feedback_id",
+          "rating",
+          "response_id"
+        ]
+      }
     },
     {
       "repo": "stranske/Counter_Risk",
