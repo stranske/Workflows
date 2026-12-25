@@ -7,29 +7,34 @@ criteria name runnable pytest commands (see Issue #4260).
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
+
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-ISSUE_6041_ACCEPTANCE_CRITERIA = """
+# Gate subprocesses must not inherit CI PYTEST_ADDOPTS (xdist/loadgroup); see issue #6130.
+_ISSUE_6041_GATE_ADDOPTS = "-o addopts="
+
+ISSUE_6041_ACCEPTANCE_CRITERIA = f"""
 ## Acceptance Criteria
-- [ ] `python -m pytest tests/langchain/test_followup_issue_generator.py::test_code_fences_do_not_change_sections_or_json -m "not slow"` passes (Tasks/AC fence examples and JSON with embedded fence markers).
-- [ ] `python -m pytest tests/langchain/test_followup_issue_generator.py::test_deliberate_break_removing_fence_handling_fails_named_test -m "not slow"` passes (reverting fence handling fails the named regression test).
+- [ ] `python -m pytest tests/langchain/test_followup_issue_generator.py::test_code_fences_do_not_change_sections_or_json -m "not slow" {_ISSUE_6041_GATE_ADDOPTS}` passes (Tasks/AC fence examples and JSON with embedded fence markers).
+- [ ] `python -m pytest tests/langchain/test_followup_issue_generator.py::test_deliberate_break_removing_fence_handling_fails_named_test -m "not slow" {_ISSUE_6041_GATE_ADDOPTS}` passes (reverting fence handling fails the named regression test).
 """
 
 REGRESSION_GATE = (
     "python -m pytest "
     "tests/langchain/test_followup_issue_generator.py::"
-    'test_code_fences_do_not_change_sections_or_json -m "not slow"'
+    f'test_code_fences_do_not_change_sections_or_json -m "not slow" {_ISSUE_6041_GATE_ADDOPTS}'
 )
 DELIBERATE_BREAK_GATE = (
     "python -m pytest "
     "tests/langchain/test_followup_issue_generator.py::"
-    'test_deliberate_break_removing_fence_handling_fails_named_test -m "not slow"'
+    f'test_deliberate_break_removing_fence_handling_fails_named_test -m "not slow" {_ISSUE_6041_GATE_ADDOPTS}'
 )
 
 # Legacy issue wording (node-id backticks only) — keepalive cannot run these as gates.
@@ -55,16 +60,19 @@ def test_issue_6041_legacy_acceptance_yields_no_deterministic_gates() -> None:
 @pytest.mark.xdist_group("followup-issue-generator-module-file")
 def test_issue_6041_documented_gate_commands_pass() -> None:
     """Keepalive runs the same pytest commands named in ISSUE_6041_ACCEPTANCE_CRITERIA."""
+    gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
     for gate in (REGRESSION_GATE, DELIBERATE_BREAK_GATE):
         completed = subprocess.run(
             gate,
             cwd=REPO_ROOT,
             shell=True,
             check=False,
+            env=gate_env,
         )
         assert completed.returncode == 0, gate
 
 
+@pytest.mark.xdist_group("followup-issue-generator-module-file")
 def test_issue_6041_named_test_exercises_three_scope_scenarios() -> None:
     """Named regression test must cover the three fenced-parser bugs from issue #6041."""
     from tests.langchain import test_followup_issue_generator as fence_tests

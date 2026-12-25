@@ -2123,6 +2123,7 @@ def _issue_6041_assert_extract_json_with_fence_chars_in_string() -> None:
     }
 
 
+@pytest.mark.xdist_group("followup-issue-generator-module-file")
 def test_code_fences_do_not_change_sections_or_json() -> None:
     """Regression for #6041: fenced examples must not alter section or JSON parsing.
 
