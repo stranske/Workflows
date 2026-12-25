@@ -80,6 +80,8 @@ one inexpensive delivery attempt.
 
 The dedicated durable tracker
 ([#2897](https://github.com/stranske/Workflows/issues/2897)) receives a comment
-only when the report's material-evidence fingerprint changes. For current sync
+only when the report's material-evidence fingerprint changes, while its
+marked summary block at the top of the issue body is refreshed on every run.
+For current sync
 work, use the [campaign queue in the durable tracker inventory](DURABLE_TRACKING_ISSUES.md#current-durable-trackers).
 A timestamp-only refresh does not create another tracker comment or agent handoff.
