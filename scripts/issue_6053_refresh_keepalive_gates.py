@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh GitHub issue #6053 tasks and acceptance criteria for keepalive gates."""
+"""Refresh keepalive gate tasks and acceptance criteria on GitHub."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import sys
 from urllib.parse import quote
 
 from scripts import api_client
-from scripts.runner_lib import issue_6053_acceptance as acceptance
+from scripts import issue_6053_acceptance as acceptance
 
 DEFAULT_HEAD_BRANCH = "cursor/issue-6053"
 
