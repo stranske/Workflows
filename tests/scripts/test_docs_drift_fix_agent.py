@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import shlex
 import sys
@@ -1603,3 +1604,180 @@ def test_main_all_docs_apply_preserves_batch_scoped_issue_body(
     body = create_call[create_call.index("--body") + 1]
     assert "--docs docs/guides/GUIDE.md" in body
     assert unrelated_doc not in body
+
+
+# --worst-page: one repair per page, the worst page first, one open repair at a time (2026-12-25).
+
+
+def _drift_repo(root: Path) -> Path:
+    """Removed files cited 3 times by one page, once by another, once by a dated record."""
+    for name in ("a", "b", "c"):
+        _write(root / f"scripts/{name}.py", "x = 1\n")
+    _write(root / "docs/aaa.md", "Run `scripts/a.py`.\n")
+    _write(root / "docs/worst.md", "Run `scripts/a.py`, `scripts/b.py` and `scripts/c.py`.\n")
+    _write(root / "docs/PR3429_evaluation.md", "It ran `scripts/a.py`.\n")
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "init")
+    for name in ("a", "b", "c"):
+        (root / f"scripts/{name}.py").unlink()
+    _git(root, "commit", "-q", "-am", "remove the scripts")
+    return root
+
+
+def _worst_page_plan(root: Path) -> dict:
+    return fix_agent.build_plan(
+        repo_root=root,
+        repo="stranske/example",
+        all_docs=True,
+        require_history=True,
+        worst_page=True,
+        max_per_batch=2,
+    )
+
+
+def _fake_gh(monkeypatch: pytest.MonkeyPatch, open_issues: list[dict], returncode: int = 0) -> list:
+    calls: list[list[str]] = []
+
+    class Result:
+        def __init__(self, stdout: str) -> None:
+            self.returncode, self.stdout, self.stderr = returncode, stdout, "no answer"
+
+    def fake_run(args, **_kwargs):  # noqa: ANN001
+        calls.append(list(args))
+        if args[:3] == ["gh", "issue", "list"]:
+            return Result(json.dumps(open_issues))
+        return Result("https://github.com/stranske/example/issues/9\n")
+
+    monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
+    return calls
+
+
+def test_worst_page_puts_a_whole_page_in_one_repair_and_counts_dated_records(
+    tmp_path: Path,
+) -> None:
+    plan = _worst_page_plan(_drift_repo(tmp_path))
+    pages = [(b["issue_title"], len(b["findings"])) for b in plan["batches"]]
+    # Three findings stay together although max_per_batch is 2.
+    assert pages == [
+        ("[Docs Drift] Repair docs/worst.md", 3),
+        ("[Docs Drift] Repair docs/aaa.md", 1),
+    ]
+    # The dated record stays in the total, so leaving it alone never looks like a repair.
+    assert plan["finding_count"] == 5 and plan["dated_record_count"] == 1
+    assert "docs/aaa.md" not in plan["batches"][0]["issue_body"]
+    assert "not filed: 1 finding(s)" in fix_agent.format_summary(plan)
+
+
+def test_worst_page_files_one_issue_that_passes_the_lanes_format_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = _worst_page_plan(_drift_repo(tmp_path))
+    calls = _fake_gh(monkeypatch, [{"number": 3, "title": "Other documentation work"}])
+    [filed] = fix_agent.apply_worst_page(plan, priority_label="priority:normal")
+    assert filed["returncode"] == 0
+    assert [call[:3] for call in calls] == [["gh", "issue", "list"], ["gh", "issue", "create"]]
+    create = calls[1]
+    assert create[create.index("--title") + 1] == "[Docs Drift] Repair docs/worst.md"
+    body = create[create.index("--body") + 1]
+    assert body.count("<!-- docs-drift-finding:") == 3
+    # Loaded by path: an `import` of it reads as an undeclared package to the dependency check.
+    source = Path(__file__).resolve().parents[2] / ".github/scripts/issue_format.py"
+    spec = importlib.util.spec_from_file_location("issue_format", source)
+    assert spec is not None and spec.loader is not None
+    issue_format = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "issue_format", issue_format)
+    spec.loader.exec_module(issue_format)
+    assert issue_format.validate(body, tmp_path).problems == []
+
+
+def test_worst_page_files_nothing_while_a_repair_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = _worst_page_plan(_drift_repo(tmp_path))
+    waiting = {
+        "number": 7,
+        "title": "[Docs Drift] Repair docs/old.md",
+        "url": "https://github.com/stranske/example/issues/7",
+        "createdAt": "2027-01-04T08:05:00Z",
+    }
+    calls = _fake_gh(monkeypatch, [waiting])
+    [held] = fix_agent.apply_worst_page(plan)
+    assert [call[:3] for call in calls] == [["gh", "issue", "list"]]
+    assert held["disposition"] == "waiting-for-open-repair" and held["returncode"] == 0
+    # The hold names what it waits for, since when, and how much waits behind it.
+    assert (held["stdout"], held["open_since"], held["pages_waiting"]) == (
+        waiting["url"],
+        waiting["createdAt"],
+        2,
+    )
+    said = fix_agent.format_summary({**plan, "created_issues": [held]})
+    assert (
+        f"nothing filed; {waiting['url']} is still open since 2027-01-04T08:05:00Z, 2 page" in said
+    )
+
+
+def test_worst_page_issue_checks_only_its_own_page_with_explicit_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another page cites the same missing file: repairing this page must be able to pass."""
+    plan = fix_agent.build_plan(
+        repo_root=_drift_repo(tmp_path),
+        repo="stranske/example",
+        docs=["docs/aaa.md", "docs/worst.md"],
+        worst_page=True,
+    )
+    calls = _fake_gh(monkeypatch, [])
+    fix_agent.apply_worst_page(plan)
+    body = calls[1][calls[1].index("--body") + 1]
+    assert "--docs docs/worst.md --only" in body and "docs/aaa.md" not in body
+
+
+def test_a_repair_that_could_not_be_filed_is_not_a_clean_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _drift_repo(tmp_path)
+    failed = {"batch_id": "docs-drift-01", "returncode": 1, "stdout": "", "stderr": "label missing"}
+    monkeypatch.setattr(fix_agent, "apply_worst_page", lambda *_a, **_k: [failed])
+    args = ["--repo-root", str(root), "--repo", "stranske/example", "--docs", "docs/worst.md"]
+    assert fix_agent.main([*args, "--worst-page", "--apply"]) == 2
+    assert "apply: FAILED for docs-drift-01: label missing" in capsys.readouterr().out
+
+
+def test_worst_page_never_reads_a_failed_lookup_as_none_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = _worst_page_plan(_drift_repo(tmp_path))
+    calls = _fake_gh(monkeypatch, [], returncode=1)
+    with pytest.raises(RuntimeError, match="no answer"):
+        fix_agent.apply_worst_page(plan)
+    assert not [call for call in calls if call[:3] == ["gh", "issue", "create"]]
+    assert fix_agent.apply_worst_page({**plan, "batches": []}) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "dated"),
+    [
+        ("PR3429_keepalive_evaluation.md", True),
+        ("issue-2814-plan.md", True),
+        ("coverage_round1.md", True),
+        ("regression-tracker-2025-11.md", True),
+        ("ProgressLog.md", True),
+        ("WORKFLOWS.md", False),
+        ("PR_REVIEW_PROCESS.md", False),
+        ("issue_format.md", False),
+        ("ISSUE_INTAKE.md", False),
+        ("background.md", False),
+        ("streamlit-test-improvements.md", False),
+    ],
+)
+def test_only_a_name_that_marks_one_moment_is_a_dated_record(name: str, dated: bool) -> None:
+    finding = fix_agent.Finding(
+        source="deterministic",
+        kind="dangling_reference",
+        doc_path=f"docs/{name}",
+        target="scripts/x.py",
+        detail="missing",
+    )
+    living, records = fix_agent.split_dated_records([finding])
+    assert (len(living), len(records)) == ((0, 1) if dated else (1, 0))

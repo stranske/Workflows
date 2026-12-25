@@ -87,6 +87,28 @@ function makeGithubStub(comments) {
   };
 }
 
+/**
+ * Octokit-style paginate stub that walks listComments/listFiles pages via the REST method.
+ */
+function paginateFromRest(github, method, params) {
+  return (async () => {
+    const aggregated = [];
+    let page = 1;
+    while (true) {
+      const { data } = await method({ ...params, page });
+      if (!Array.isArray(data) || data.length === 0) {
+        break;
+      }
+      aggregated.push(...data);
+      if (data.length < (params.per_page || 100)) {
+        break;
+      }
+      page += 1;
+    }
+    return aggregated;
+  })();
+}
+
 const FAKE_CONTEXT = {
   repo: { owner: 'stranske', repo: 'Workflows' },
 };
@@ -194,4 +216,33 @@ test('isIgnoredComment behavior: human comment without conflict markers is benig
     1
   );
   assert.equal(result.hasConflict, false);
+});
+
+test('checkGitHubMergeability lists all changed files when a PR has 101 files', async () => {
+  const allFiles = Array.from({ length: 101 }, (_, index) => ({
+    filename: `src/module-${index}.js`,
+  }));
+
+  const github = {
+    paginate: (method, params) => paginateFromRest(github, method, params),
+    rest: {
+      pulls: {
+        get: async () => ({
+          data: { mergeable_state: 'dirty', mergeable: false },
+        }),
+        listFiles: async (params) => {
+          const page = params.page || 1;
+          const perPage = params.per_page || 100;
+          const start = (page - 1) * perPage;
+          const data = allFiles.slice(start, start + perPage);
+          return { data };
+        },
+      },
+    },
+  };
+
+  const result = await detector.checkGitHubMergeability(github, FAKE_CONTEXT, 9);
+  assert.equal(result.hasConflict, true);
+  assert.ok(result.files.includes('src/module-100.js'));
+  assert.equal(result.files.length, 101);
 });

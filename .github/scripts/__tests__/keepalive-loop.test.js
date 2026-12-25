@@ -23,6 +23,8 @@ const {
   selectEscalationDisposition,
   acceptanceGatePlan,
   renderDeterministicGates,
+  hasRecentRateLimitNotification,
+  RATE_LIMIT_COMMENT_MARKER,
 } = require('../keepalive_loop.js');
 
 test('task progress snapshot preserves actionable checklist identity across check changes', () => {
@@ -305,6 +307,79 @@ test('countCheckboxes handles numbered lists with parentheses', () => {
   const markdown = '1) [ ] alpha\n2) [x] beta\n3) [ ] gamma';
   const counts = countCheckboxes(markdown);
   assert.deepEqual(counts, { total: 3, checked: 1, unchecked: 2 });
+});
+
+test('fenced comment does not end the acceptance section', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] First `node --test first.test.js` passes',
+    '',
+    '```sh',
+    '# setup comment',
+    'echo setup',
+    '```',
+    '',
+    '- [x] Second `node --test second.test.js` passes',
+    '- [x] Human observation',
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'node --test first.test.js', original_command: 'node --test first.test.js' },
+      { criterion: 1, command: 'node --test second.test.js', original_command: 'node --test second.test.js' },
+    ],
+    results: [
+      { criterion: 0, command: 'node --test first.test.js', original_command: 'node --test first.test.js', exit_code: 0, output: '' },
+      { criterion: 1, command: 'node --test second.test.js', original_command: 'node --test second.test.js', exit_code: 1, output: '' },
+    ],
+  };
+
+  const rendered = renderDeterministicGates(body, gates);
+
+  assert.match(rendered, /- \[x\] First `node --test first\.test\.js` passes/);
+  assert.match(rendered, /- \[ \] Second `node --test second\.test\.js` passes/);
+  assert.match(rendered, /- \[x\] Human observation/);
+  assert.match(rendered, /Deterministic gates: 1\/2 passed/);
+  assert.match(rendered, /Criterion 2: FAIL/);
+});
+
+test('list-indented fence does not skip a later acceptance criterion', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] `make lint` passes',
+    '    ```bash',
+    '    make lint',
+    '  ```',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'make lint' },
+      { criterion: 1, command: 'make test' },
+    ],
+    results: [
+      { criterion: 0, command: 'make lint', exit_code: 0 },
+      { criterion: 1, command: 'make test', exit_code: 1 },
+    ],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[x\] `make lint`/);
+  assert.match(rendered, /- \[ \] `make test`/);
+});
+
+test('inline triple-backtick span does not open a fence', () => {
+  const body = [
+    '```example```',
+    '',
+    '## Acceptance Criteria',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [{ criterion: 0, command: 'make test' }],
+    results: [{ criterion: 0, command: 'make test', exit_code: 1 }],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[ \] `make test`/);
 });
 
 test('parseConfig reads JSON config snippets and normalizes values', () => {
@@ -790,6 +865,58 @@ test('deterministic gate failure unchecks only its acceptance criterion', () => 
   assert.match(rendered, /- \[ \] `pytest tests\/fail.py`/);
   assert.match(rendered, /- \[x\] Human observation/);
   assert.match(rendered, /- \[x\] `ruff check .`/);
+});
+
+test('fenced comment does not end the acceptance section', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] `make lint` passes',
+    '```bash',
+    '# setup comment',
+    'make lint',
+    '```',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'make lint' },
+      { criterion: 1, command: 'make test' },
+    ],
+    results: [
+      { criterion: 0, command: 'make lint', exit_code: 0 },
+      { criterion: 1, command: 'make test', exit_code: 1 },
+    ],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[x\] `make lint`/);
+  assert.match(rendered, /- \[ \] `make test`/);
+  assert.match(rendered, /Criterion 2: FAIL/);
+});
+
+test('tilde fence and fenced checkbox do not shift acceptance criteria', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] `make lint` passes',
+    '~~~bash',
+    '# setup comment',
+    '- [x] `make bogus` passes',
+    '~~~',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'make lint' },
+      { criterion: 1, command: 'make test' },
+    ],
+    results: [
+      { criterion: 0, command: 'make lint', exit_code: 0 },
+      { criterion: 1, command: 'make test', exit_code: 1 },
+    ],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[x\] `make lint`/);
+  assert.match(rendered, /- \[ \] `make test`/);
+  assert.match(rendered, /Criterion 2: FAIL/);
 });
 
 // The consumer copy of keepalive_loop.js is byte-identical (exact template sync) and resolves
@@ -5148,7 +5275,31 @@ test('legacy count-only failure records stay paused until baseline head changes 
   assert.equal(nextCommitEval.reason, 'ready');
 });
 
-test('failure pause summary text and workflow surfaces distinguish root agent:retry from consumer workflow_dispatch', async () => {
+test('recovery text names a step that works in this topology', async () => {
+  const { buildKeepaliveRecoveryText } = require('../keepalive_loop.js');
+  const rootCopy = buildKeepaliveRecoveryText('root');
+  const consumerConsolidated = buildKeepaliveRecoveryText('consumer', { labelWakeupSupported: true });
+  const consumerNonConsolidated = buildKeepaliveRecoveryText('consumer', { labelWakeupSupported: false });
+  assert.match(rootCopy.immediateRetryBullet, /`agent:retry`/);
+  assert.match(rootCopy.immediateRetryBullet, /agents-keepalive-loop\.yml/);
+  assert.match(consumerConsolidated.immediateRetryBullet, /`agent:retry`/);
+  assert.match(consumerConsolidated.immediateRetryBullet, /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.immediateRetryBullet, /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.immediateRetryBullet, /force_retry=true/);
+  assert.doesNotMatch(consumerNonConsolidated.immediateRetryBullet, /`agent:retry`/);
+  assert.match(consumerConsolidated.skippedRetryLines.join('\n'), /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.skippedRetryLines.join('\n'), /force_retry=true/);
+  assert.match(consumerConsolidated.cancelledRetryLines.join('\n'), /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.deferImmediateRetry, /force_retry=true/);
+  assert.doesNotMatch(consumerConsolidated.pauseClearEvents, /does not wake consumer keepalive/);
+  assert.match(consumerConsolidated.pauseClearEvents, /`agent:retry`/);
+  assert.doesNotMatch(consumerNonConsolidated.pauseClearEvents, /`agent:retry`/);
+  assert.match(consumerNonConsolidated.pauseClearEvents, /workflow_dispatch.*force_retry=true/);
+  assert.match(rootCopy.rateLimitRestartStep2, /keepalive loop/);
+  assert.match(consumerConsolidated.rateLimitRestartStep2, /Gate followups keepalive evaluation/);
+  assert.match(consumerNonConsolidated.rateLimitRestartStep2, /force_retry=true/);
+  assert.doesNotMatch(consumerConsolidated.rateLimitRestartStep2, /keepalive loop to retry/);
+  const consumerCopy = consumerConsolidated;
   const headSha = 'sha-lane-text';
   const renderSummaryForLane = async ({ retryWorkflowId, action, reason, runResult }) => {
     const github = buildGithubStub({
@@ -5207,17 +5358,40 @@ test('failure pause summary text and workflow surfaces distinguish root agent:re
     assert.match(rootBody, /Pause clears on.*`agent:retry`/);
     assert.match(rootBody, /Paused at failure threshold \(3\/3\)/);
 
+    // Test non-consolidated consumer (USE_CONSOLIDATED_WORKFLOWS not set)
     const consumerBody = await renderSummaryForLane({
       retryWorkflowId: 'agents-81-gate-followups.yml',
       ...variant,
     });
-    assert.match(consumerBody, /Pause clears on.*`workflow_dispatch` of `agents-81-gate-followups\.yml` with `force_retry=true`/);
-    assert.match(consumerBody, /`agent:retry` alone does not wake consumer keepalive/);
-    assert.doesNotMatch(consumerBody, /- Add the `agent:retry` label to this PR/);
+    assert.doesNotMatch(consumerBody, /Pause clears on.*`agent:retry`/);
+    assert.match(consumerBody, /Pause clears on.*workflow_dispatch.*force_retry=true/);
+    assert.match(consumerBody, /agents-81-gate-followups\.yml/);
+    if (variant.runResult === 'failure') {
+      assert.match(consumerBody, /agents-81-gate-followups\.yml/);
+      assert.match(consumerBody, /force_retry=true/);
+    }
     assert.match(consumerBody, /Paused at failure threshold \(3\/3\)/);
+
+    // Test consolidated consumer (USE_CONSOLIDATED_WORKFLOWS='true')
+    const originalEnv = process.env.USE_CONSOLIDATED_WORKFLOWS;
+    process.env.USE_CONSOLIDATED_WORKFLOWS = 'true';
+    try {
+      const consumerConsolidatedBody = await renderSummaryForLane({
+        retryWorkflowId: 'agents-81-gate-followups.yml',
+        ...variant,
+      });
+      assert.match(consumerConsolidatedBody, /Pause clears on.*`agent:retry`/);
+      assert.match(consumerConsolidatedBody, /agents-81-gate-followups\.yml/);
+      assert.match(consumerConsolidatedBody, /Paused at failure threshold \(3\/3\)/);
+    } finally {
+      if (originalEnv !== undefined) {
+        process.env.USE_CONSOLIDATED_WORKFLOWS = originalEnv;
+      } else {
+        delete process.env.USE_CONSOLIDATED_WORKFLOWS;
+      }
+    }
   }
 
-  // Verify the real root vs consumer workflow files match the documented semantics
   const repoRoot = path.resolve(__dirname, '..', '..', '..');
   const rootWorkflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/agents-keepalive-loop.yml'), 'utf8');
   const consumerWorkflow = fs.readFileSync(
@@ -5225,8 +5399,12 @@ test('failure pause summary text and workflow surfaces distinguish root agent:re
     'utf8',
   );
   assert.match(rootWorkflow, /label\.name == 'agent:retry'/);
-  assert.doesNotMatch(consumerWorkflow, /agent:retry/);
-  assert.match(consumerWorkflow, /INPUT_FORCE_RETRY:\s*\$\{\{\s*github\.event\.inputs\.force_retry\s*\|\|\s*'false'\s*\}\}/);
+  assert.match(consumerWorkflow, /label\.name == 'agent:retry'/);
+  assert.match(consumerWorkflow, /steps\.retry_label\.outputs\.force_retry/);
+  const keepaliveGatedRetries = consumerWorkflow.match(
+    /label\.name == 'agent:retry' &&\s*contains\(github\.event\.pull_request\.labels\.\*\.name, 'agents:keepalive'\)/g,
+  ) || [];
+  assert.equal(keepaliveGatedRetries.length, 3);
 });
 
 test('updateKeepaliveLoopSummary applies automerge label on tasks-complete (#2270)', async () => {
@@ -6981,6 +7159,8 @@ test('updateKeepaliveLoopSummary routes resource failures to automation retry', 
 });
 
 test('updateKeepaliveLoopSummary defaults recovery dispatches to the consolidated followups workflow', async () => {
+  const priorWorkflow = process.env.GITHUB_WORKFLOW;
+  process.env.GITHUB_WORKFLOW = 'Agents Gate Followups';
   const existingState = formatStateComment({
     trace: 'trace-attention-resource-default',
     iteration: 1,
@@ -6991,6 +7171,7 @@ test('updateKeepaliveLoopSummary defaults recovery dispatches to the consolidate
     comments: [{ id: 100, body: existingState, html_url: 'https://example.com/100' }],
   });
 
+  try {
   await updateKeepaliveLoopSummary({
     github,
     context: buildContext(656),
@@ -7016,6 +7197,13 @@ test('updateKeepaliveLoopSummary defaults recovery dispatches to the consolidate
   const retryDispatch = github.actions.find((action) => action.type === 'workflow-dispatch');
   assert.equal(retryDispatch.workflow_id, 'agents-81-gate-followups.yml');
   assert.deepEqual(retryDispatch.inputs, { pr_number: '656', force_retry: 'true' });
+  } finally {
+    if (priorWorkflow === undefined) {
+      delete process.env.GITHUB_WORKFLOW;
+    } else {
+      process.env.GITHUB_WORKFLOW = priorWorkflow;
+    }
+  }
 });
 
 test('automation-owned terminal stops dispatch exactly one forced recovery lease', async () => {
@@ -10286,4 +10474,63 @@ test('a pinned gate is bound to its own authored criterion, not a bare criterion
   const rendered = renderDeterministicGates(body, gates);
   assert.match(rendered, /^- \[x\] `python3 -m pytest tests\/test_a\.py` passes\.$/m);
   assert.match(rendered, /^- \[ \] `\/opt\/python3 -m pytest tests\/test_a\.py` passes\.$/m);
+});
+
+test('recent rate-limit notice is found after many comments', async () => {
+  const now = Date.now();
+  const recentAt = new Date(now - 5 * 60 * 1000).toISOString();
+  const olderAt = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+
+  const allComments = [];
+  for (let i = 1; i <= 24; i++) {
+    allComments.push({
+      id: i,
+      created_at: olderAt,
+      body: `discussion comment ${i}`,
+    });
+  }
+  allComments.push({
+    id: 25,
+    created_at: recentAt,
+    body: `${RATE_LIMIT_COMMENT_MARKER}\nRate limited while running keepalive.`,
+  });
+
+  const github = {
+    rest: {
+      issues: {
+        listComments: async (params) => {
+          const page = params.page || 1;
+          const perPage = params.per_page || 100;
+          const start = (page - 1) * perPage;
+          const data = allComments.slice(start, start + perPage);
+          return { data };
+        },
+      },
+    },
+    paginate: async (method, params) => {
+      const aggregated = [];
+      let page = 1;
+      while (true) {
+        const { data } = await method({ ...params, page });
+        if (!Array.isArray(data) || data.length === 0) {
+          break;
+        }
+        aggregated.push(...data);
+        if (data.length < (params.per_page || 100)) {
+          break;
+        }
+        page += 1;
+      }
+      return aggregated;
+    },
+  };
+
+  const found = await hasRecentRateLimitNotification({
+    github,
+    context: { repo: { owner: 'stranske', repo: 'Workflows' } },
+    prNumber: 42,
+    core: null,
+  });
+
+  assert.equal(found, true);
 });

@@ -49,13 +49,11 @@ def _github_token() -> str:
 def _load_config() -> list[dict[str, Any]]:
     """Every monitored workflow: durable trackers first, then execution-only entries.
 
-    `execution_liveness` entries are monitored the same way but own NO durable
-    tracker issue, so they are excluded from the config-vs-doc coverage equality in
-    `main()` and are never commented on. Health 68 is the motivating case: its #2210
-    is a TRANSIENT alert that the workflow itself opens and closes (see
-    docs/ops/DURABLE_TRACKING_ISSUES.md, "Distinguishing trackers from transient
-    alerts"), so listing it under `trackers:` would assert a durable relationship
-    that does not exist — the same false machine-readable claim #3244 is about.
+    `execution_liveness` entries are monitored the same way but are kept out of
+    `trackers:` when the workflow's controller is a transient alert. They may still
+    set `issue` for Health 71 liveness comments (#3249 for Health 68). Listing
+    Health 68's #2210 drift alert under `trackers:` would assert a durable
+    relationship that does not exist — the false claim #3244 is about.
     """
     data = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
     trackers = data.get("trackers")
@@ -75,6 +73,15 @@ def _durable_tracker_workflows() -> set[tuple[str, str]]:
         (str(entry.get("repo") or "stranske/Workflows"), str(entry["workflow"]))
         for entry in _load_config()
         if entry.get("durable")
+    }
+
+
+def _documented_liveness_workflows() -> set[tuple[str, str]]:
+    """Workflow keys that must appear in docs/ops/DURABLE_TRACKING_ISSUES.md."""
+    return {
+        (str(entry.get("repo") or "stranske/Workflows"), str(entry["workflow"]))
+        for entry in _load_config()
+        if entry.get("durable") or entry.get("issue") is not None
     }
 
 
@@ -437,8 +444,8 @@ def _comment_on_tracker(repo: str, issue: int, body: str, token: str) -> None:
 def comment_unhealthy_trackers(unhealthy: list[dict[str, Any]], token: str) -> None:
     """Post each durable liveness alert in the repository that owns its tracker."""
     for item in unhealthy:
-        # An execution_liveness entry has no durable tracker to comment on. It is
-        # still reported and still fails the exit code; it just has no issue.
+        # Execution-only entries may omit `issue`; they still fail the exit code but
+        # have no destination for Health 71 liveness comments.
         if item.get("issue") is None:
             continue
         require_step = item.get("require_step")
@@ -476,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    configured = _durable_tracker_workflows()
+    configured = _documented_liveness_workflows()
     documented = tracker_doc_workflows()
     missing_from_config = sorted(documented - configured)
     extra_in_config = sorted(configured - documented)

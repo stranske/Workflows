@@ -6,6 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.60.0](https://github.com/stranske/Workflows/compare/v1.59.0...v1.60.0) (2026-12-25)
+
+
+### Features
+
+* **docs-drift:** file the worst page's repair in every repository, one at a time ([#6218](https://github.com/stranske/Workflows/issues/6218)) ([de6a9e3](https://github.com/stranske/Workflows/commit/de6a9e33d22d7c2905f3ffda5f36e287ae0e7c20))
+
+
+### Bug Fixes
+
+* **maint-71:** use x-ratelimit-reset or 60s pause for rate limits without retry-after ([#6191](https://github.com/stranske/Workflows/issues/6191)) ([b11fa5e](https://github.com/stranske/Workflows/commit/b11fa5ebfe7d2bf7417aa3ac0744d126bbe75831))
+* **maint-77:** keep the pin issue open when a catalog was not read ([#6185](https://github.com/stranske/Workflows/issues/6185)) ([#6220](https://github.com/stranske/Workflows/issues/6220)) ([664e58d](https://github.com/stranske/Workflows/commit/664e58d4c716f06fcdc64c4fcb020731d20c2a86))
+* **workflows:** drop dispatch inputs nothing reads ([#6046](https://github.com/stranske/Workflows/issues/6046)) ([#6189](https://github.com/stranske/Workflows/issues/6189)) ([1e0b7ec](https://github.com/stranske/Workflows/commit/1e0b7ec774f1c34b014081dc29417604063d0297))
+
+## [1.59.0](https://github.com/stranske/Workflows/compare/v1.58.2...v1.59.0) (2026-12-25)
+
+
+### Features
+
+* **health-83:** refresh tracker summary block in issue body ([#6069](https://github.com/stranske/Workflows/issues/6069)) ([#6198](https://github.com/stranske/Workflows/issues/6198)) ([64e35b7](https://github.com/stranske/Workflows/commit/64e35b74696257f6e4a4d733a18e2212dce97665))
+
+## [1.58.2](https://github.com/stranske/Workflows/compare/v1.58.1...v1.58.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **keepalive:** consumer agent:retry recovery matches comments ([#6034](https://github.com/stranske/Workflows/issues/6034)) ([#6123](https://github.com/stranske/Workflows/issues/6123)) ([6dd90ff](https://github.com/stranske/Workflows/commit/6dd90ff009b0aaf7e877f430df8ba6ee312668b7))
+
+## [1.58.1](https://github.com/stranske/Workflows/compare/v1.58.0...v1.58.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#4338](https://github.com/stranske/Workflows/issues/4338) (closer repair) ([#6188](https://github.com/stranske/Workflows/issues/6188)) ([31eb5dc](https://github.com/stranske/Workflows/commit/31eb5dc8ec4acec4be775320bd0e44f8a1e32e2d))
+
+## [1.58.0](https://github.com/stranske/Workflows/compare/v1.57.2...v1.58.0) (2026-12-24)
+
+
+### Features
+
+* **agents:** retire the pre-agent capability check ([#6180](https://github.com/stranske/Workflows/issues/6180)) ([6dc51e8](https://github.com/stranske/Workflows/commit/6dc51e8e138d7fb05183147a95efd8c7f13c3a4d))
+
+
+### Bug Fixes
+
+* **verifier:** authenticate the retained PR 10 no-judge result ([#6181](https://github.com/stranske/Workflows/issues/6181)) ([ecfc7d8](https://github.com/stranske/Workflows/commit/ecfc7d8e58fcd78bd0b6fef87788fd3655ced6b4))
+
+## [1.57.2](https://github.com/stranske/Workflows/compare/v1.57.1...v1.57.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **#6106:** check out public Workflows helpers with github.token ([#6156](https://github.com/stranske/Workflows/issues/6156)) ([b049bee](https://github.com/stranske/Workflows/commit/b049bee9483ead714864c2549ade69b9951897da))
+
 ## [1.57.1](https://github.com/stranske/Workflows/compare/v1.57.0...v1.57.1) (2026-12-24)
 
 
