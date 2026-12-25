@@ -9,6 +9,10 @@ from scripts.sync_manifest_compiler import compile_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
+GUARD_ALLOWLIST_PATHS = (
+    REPO_ROOT / ".github" / "scripts" / "agents-guard.js",
+    REPO_ROOT / "templates" / "consumer-repo" / ".github" / "scripts" / "agents-guard.js",
+)
 
 RETIRED_TARGETS = (
     ".github/workflows/agents-auto-label.yml",
@@ -37,6 +41,22 @@ def _manifest_lines_outside_removals(manifest_text: str) -> list[tuple[int, str]
             in_removals = line.startswith("removals:")
         if not in_removals:
             outside.append((line_no, line))
+    return outside
+
+
+def _guard_lines_outside_legacy_allow_removed(guard_text: str) -> list[tuple[int, str]]:
+    """Return ``(line_number, text)`` pairs outside ``LEGACY_ALLOW_REMOVED_PATHS``."""
+    outside: list[tuple[int, str]] = []
+    in_allowlist = False
+    for line_no, line in enumerate(guard_text.splitlines(), start=1):
+        if line.startswith("const LEGACY_ALLOW_REMOVED_PATHS = ["):
+            in_allowlist = True
+            continue
+        if in_allowlist:
+            if line.strip() == "];":
+                in_allowlist = False
+            continue
+        outside.append((line_no, line))
     return outside
 
 
@@ -122,12 +142,25 @@ def test_nothing_references_the_retired_files() -> None:
     }
     assert set(RETIRED_TARGETS) <= removal_targets
 
+    for guard_path in GUARD_ALLOWLIST_PATHS:
+        guard_text = guard_path.read_text(encoding="utf-8")
+        rel_guard = guard_path.relative_to(REPO_ROOT).as_posix()
+        for token in ("label_matcher", "integration_layer"):
+            assert token not in guard_text, f"Found retired token {token!r} in {rel_guard}"
+        guard_outside_hits = [
+            f"{rel_guard}:{line_no}: {line.strip()}"
+            for line_no, line in _guard_lines_outside_legacy_allow_removed(guard_text)
+            if any(token in line for token in RETIRED_TOKENS)
+        ]
+        assert guard_outside_hits == []
+
+    allowed_paths = {MANIFEST_PATH, *GUARD_ALLOWLIST_PATHS}
     stray_references: list[str] = []
     for folder in (".github", "templates", "scripts"):
         for path in sorted((REPO_ROOT / folder).rglob("*")):
             if not path.is_file():
                 continue
-            if path == MANIFEST_PATH:
+            if path in allowed_paths:
                 continue
             if "node_modules" in path.parts or "__pycache__" in path.parts:
                 continue
