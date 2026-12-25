@@ -4714,3 +4714,102 @@ def test_unreadable_remote_blob_matching_pre_header_sha_stays_pending_after_rece
         repo="owner/repo",
     )
     assert missing_at == v1_at
+
+
+def test_uncovered_state_anchor_dict_inputs_and_108h_lease_boundary() -> None:
+    """uncovered_state reads change metadata from anchor and enforces the exact 108h boundary."""
+    exact_boundary = _ANCHOR_NOW - timedelta(hours=108)
+    exact_iso = exact_boundary.strftime("%Y-%m-%dT%H:%M:%SZ")
+    at_boundary = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": _ANCHOR_NOW - timedelta(hours=145),
+            "oldest_undelivered_change_at": exact_boundary,
+            "oldest_undelivered_change_file": "tools/requirements-llm.txt",
+        },
+        _ANCHOR_NOW,
+    )
+    assert at_boundary["state"] == "pending_delivery"
+    assert at_boundary["blocking"] is False
+    assert at_boundary["uncovered_since"] == exact_iso
+    assert "tools/requirements-llm.txt" in str(at_boundary["reason"])
+    assert exact_iso in str(at_boundary["reason"])
+
+    just_past = _ANCHOR_NOW - timedelta(hours=108, seconds=1)
+    just_past_iso = just_past.strftime("%Y-%m-%dT%H:%M:%SZ")
+    past_boundary = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": None,
+            "oldest_undelivered_change_at": just_past,
+            "oldest_undelivered_change_file": "",
+        },
+        _ANCHOR_NOW,
+    )
+    assert past_boundary["state"] == "untracked_drift"
+    assert past_boundary["blocking"] is True
+    assert past_boundary["uncovered_since"] == just_past_iso
+    assert just_past_iso in str(past_boundary["reason"])
+    assert "exceeded the 108h lease without delivery" in str(past_boundary["reason"])
+
+
+def test_find_oldest_undelivered_source_change_binary_blob_and_cat_file_failure(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Binary exact-SHA matches age from the next commit, and git cat-file errors fail closed."""
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    v1_at = now - timedelta(days=30)
+    v2_at = now - timedelta(hours=160)
+    v3_at = now - timedelta(minutes=20)
+
+    binary_src = repo_dir / "scripts" / "asset.bin"
+    binary_src.parent.mkdir(parents=True)
+    v1_bytes = b"\x89PNG\r\n\x1a\n\x00\xffv1"
+    binary_src.write_bytes(v1_bytes)
+    _git_commit(repo_dir, "binary v1", v1_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    binary_src.write_bytes(b"\x89PNG\r\n\x1a\n\x00\xffv2")
+    _git_commit(repo_dir, "binary v2", v2_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    binary_src.write_bytes(b"\x89PNG\r\n\x1a\n\x00\xffv3")
+    _git_commit(repo_dir, "binary v3", v3_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    v1_sha = check_consumer_sync_drift.git_blob_hash(v1_bytes)
+    binary_item = check_consumer_sync_drift.UndeliveredSourceItem(
+        local_file=binary_src,
+        remote_target="scripts/asset.bin",
+        kind="drift",
+        remote_sha=v1_sha,
+        remote_text=None,
+    )
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [binary_item],
+        last_delivered_at=now - timedelta(hours=145),
+        repo="owner/repo",
+    )
+    assert change_at == v2_at
+    assert change_file == "scripts/asset.bin"
+
+    # A git cat-file failure during blob comparison emits a warning and fails closed.
+    real_check_output = subprocess.check_output
+
+    def _fail_cat_file(cmd, *args, **kwargs):
+        if "cat-file" in cmd:
+            raise subprocess.CalledProcessError(128, cmd, stderr=b"fatal: missing blob object\n")
+        return real_check_output(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(check_consumer_sync_drift.subprocess, "check_output", _fail_cat_file)
+    assert check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [binary_item],
+        last_delivered_at=now - timedelta(hours=145),
+        repo="owner/repo",
+    ) == (None, None)
+    out = capsys.readouterr().out
+    assert "::warning::Git lookup failed (git cat-file blob)" in out
+    assert "fatal: missing blob object" in out
