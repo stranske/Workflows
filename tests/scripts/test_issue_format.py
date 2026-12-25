@@ -1481,6 +1481,9 @@ def test_action_and_repository_names_are_not_cited_paths(
     # directory or by recognised file extension alone.
     assert validator._cited_paths("`src/app.py`") == ["src/app.py"]
     assert validator._cited_paths("`collect/quality.py`") == ["collect/quality.py"]
+    # C/C++ files with .c, .cc, .cpp, .h, .hpp extensions are also cited paths.
+    assert validator._normalise_cited_path("native/one.c") is not None
+    assert validator._cited_paths("`native/one.c`") == ["native/one.c"]
     fixture_cited = validator._cited_paths(WORKFLOWS_5979_BODY)
     assert not any(
         cited.startswith(("stranske/", "peter-evans/")) for cited in fixture_cited

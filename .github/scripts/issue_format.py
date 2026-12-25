@@ -253,6 +253,11 @@ _PATHISH_EXT = (
     ".txt",
     ".lock",
     ".env",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".h",
+    ".hpp",
 )
 # Below this many citations the sample is too small to conclude "wrong repo" —
 # a single path in a prose aside must not fail an otherwise sound issue.
@@ -341,6 +346,7 @@ def _normalise_cited_path(raw: str, repo_root: Path | None = None) -> str | None
         return None
     if "..." in candidate:
         return None
+    candidate = candidate.rstrip(".,;:!?")
     if "@" in candidate:
         base = candidate.partition("@")[0]
         if "/" in base:
