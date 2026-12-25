@@ -20,10 +20,12 @@ BARE_OR_EXIT = re.compile(r"\|\|\s*exit 1\b")
 BARE_AND_EXIT = re.compile(r"&&\s*exit 1\b")
 BARE_BRACE_EXIT = re.compile(r"\|\|\s*\{\s*exit 1\b")
 BARE_CASE_EXIT = re.compile(r"^\s*[^\s#][^)]*\)\s*exit 1\b")
+BARE_INLINE_BRANCH_EXIT = re.compile(r"(?:;\s*then|\belse)\s+exit 1\b")
 STANDALONE_EXIT = re.compile(r"^\s*exit 1(?:\s*;;)?\s*(?:#.*)?$")
 BRANCH_OPENERS = (
     re.compile(r"^\s*else\s*$"),
     re.compile(r"\{\s*$"),
+    re.compile(r"(?:\|\||&&)\s*$"),
     re.compile(r"^\s*[^\s#][^)]*\)\s*$"),
 )
 THEN_OPENER = re.compile(r"(?:;\s*then|^\s*then)\s*$")
@@ -40,6 +42,7 @@ def _find_bare_exits(text: str, name: str) -> list[str]:
             or BARE_AND_EXIT.search(line)
             or BARE_BRACE_EXIT.search(line)
             or BARE_CASE_EXIT.match(line)
+            or BARE_INLINE_BRANCH_EXIT.search(line)
         ):
             offenders.append(f"{name}:{lineno}")
             continue
@@ -105,7 +108,7 @@ def test_guard_failures_print_a_cause() -> None:
             assert field in body, f"{helper} does not print {field}"
 
         script = (
-            f"{full_def}\n" f'{helper} "expected-value" "observed-value" "wait for the other run"\n'
+            f'{full_def}\n{helper} "expected-value" "observed-value" "wait for the other run"\n'
         )
         result = subprocess.run(
             ["bash", "-c", script],
@@ -146,6 +149,9 @@ def test_bare_exit_detector_catches_bare_exits_and_allows_messaged_exits() -> No
         "cmd || {\n  exit 1\n}",
         "  unexpected)\n    exit 1\n    ;;",
         'if [ "$guard_action" != resume ]; then\n  exit 1\nfi',
+        'if [ "$guard_action" != resume ]; then exit 1; fi',
+        "if check; then ok; else exit 1; fi",
+        '[ "$a" = "$b" ] ||\n  exit 1',
     ]
     for sample in bare_samples:
         assert _find_bare_exits(sample, "sample"), f"failed to catch bare exit in:\n{sample}"
