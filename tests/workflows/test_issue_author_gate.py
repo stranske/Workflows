@@ -230,6 +230,16 @@ def test_root_intake_normalize_inputs_honors_trusted_labelers_on_labeled_events(
         job,
         _event("someone-else", "CONTRIBUTOR", sender="repo-maintainer", action="labeled"),
     )
+    assert not _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "NONE", sender="repo-maintainer", action="unlabeled"),
+    )
+    assert not _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "NONE", sender="repo-maintainer", action="reopened"),
+    )
 
 
 def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
@@ -259,6 +269,16 @@ def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
         CONSUMER_INTAKE,
         "route",
         _event("someone-else", "CONTRIBUTOR", sender="repo-maintainer", action="labeled"),
+    )
+    assert not _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "NONE", sender="repo-maintainer", action="unlabeled"),
+    )
+    assert not _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "NONE", sender="repo-maintainer", action="reopened"),
     )
     assert _runs(CONSUMER_INTAKE, "route", _event("stranske", "OWNER"))
     assert _evaluate(_condition(CONSUMER_INTAKE, "route"), _dispatch_event())
