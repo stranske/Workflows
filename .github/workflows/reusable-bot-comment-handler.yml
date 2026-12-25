@@ -1054,6 +1054,8 @@ jobs:
 
       # Installation grants and helper scripts are authoritative in stranske/Workflows
       # (runtime_fetched); consumer checkouts do not carry the JSON file.
+      # stranske/Workflows is public, so github.token suffices; an optional PAT must not
+      # take precedence here, or a revoked one fails checkout even when App auth works (#6106).
       - name: Checkout retry helpers
         uses: actions/checkout@v7
         with:
@@ -1061,8 +1063,7 @@ jobs:
           ref: main
           fetch-depth: 1
           persist-credentials: false
-          token: >-
-            ${{ secrets.ACTIONS_BOT_PAT || secrets.service_bot_pat || github.token }}
+          token: ${{ github.token }}
           sparse-checkout: |
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js

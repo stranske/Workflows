@@ -18,26 +18,23 @@ GATED = [
     (SELF / "agents-dedup.yml", "dedup"),
     (SELF / "agents-issue-format-guard.yml", "check"),
     (SELF / "agents-63-issue-intake.yml", "normalize_inputs"),
-    (SELF / "agents-capability-check.yml", "capability-check"),
     (SELF / "agents-issue-optimizer.yml", "optimize_issue"),
     (SELF / "maint-71-auto-fix-integration.yml", "detect-and-fix"),
     (CONSUMER / "agents-auto-label.yml", "auto-label"),
     (CONSUMER / "agents-dedup.yml", "dedup"),
     (CONSUMER / "agents-issue-format-guard.yml", "check"),
     (CONSUMER / "agents-issue-intake.yml", "route"),
-    (CONSUMER / "agents-capability-check.yml", "capability-check"),
     (CONSUMER / "agents-issue-optimizer.yml", "optimize_issue"),
 ]
 IDS = [f"{'self' if SELF in p.parents else 'consumer'}-{p.stem}" for p, _ in GATED]
-# The label each workflow that reacts to labels accepts. The last two react to nothing else.
+# The label each workflow that reacts to labels accepts. The last one reacts to nothing else.
 LABELS = {
     "agents-63-issue-intake": "agent:codex",
     "agents-issue-intake": "agent:codex",
     "agents-issue-format-guard": "needs-human",
-    "agents-capability-check": "agent:codex",
     "agents-issue-optimizer": "agents:format",
 }
-LABEL_ONLY = ("agents-capability-check", "agents-issue-optimizer")
+LABEL_ONLY = ("agents-issue-optimizer",)
 LABELLED = [row for row in GATED if row[0].stem in LABELS]
 LABELLED_IDS = [name for row, name in zip(GATED, IDS, strict=True) if row[0].stem in LABELS]
 LISTED = re.compile(r"contains\(fromJSON\('(\[[^']*\])'\), ([\w.]+)\)")
@@ -196,15 +193,117 @@ def test_every_gate_names_the_same_accounts() -> None:
     assert len(lists) == 1
 
 
+def _triggers(data: object) -> object:
+    if not isinstance(data, dict):
+        return None
+    if True in data:  # YAML 1.1 parses the ``on`` key as boolean True.
+        return data[True]
+    return data.get("on")
+
+
+def _has_issues_trigger(data: object) -> bool:
+    triggers = _triggers(data)
+    if isinstance(triggers, str):
+        return triggers == "issues"
+    if isinstance(triggers, (list, tuple)):
+        return "issues" in triggers
+    if isinstance(triggers, dict):
+        return "issues" in triggers
+    return False
+
+
+def _discover_issue_workflows(*folders: Path) -> set[Path]:
+    waking: set[Path] = set()
+    for folder in folders:
+        for pattern in ("*.yml", "*.yaml"):
+            for path in folder.glob(pattern):
+                if _has_issues_trigger(yaml.safe_load(path.read_text())):
+                    waking.add(path)
+    return waking
+
+
 def test_every_workflow_that_reacts_to_issues_is_listed_here() -> None:
-    waking = set()
-    for folder in (SELF, CONSUMER):
-        for path in folder.glob("*.yml"):
-            triggers = yaml.safe_load(path.read_text()).get(True) or {}
-            issues = triggers.get("issues") if isinstance(triggers, dict) else None
-            if issues is not None:
-                waking.add(path)
-    assert waking == {path for path, _ in GATED}
+    assert _discover_issue_workflows(SELF, CONSUMER) == {path for path, _ in GATED}
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "expected"),
+    [
+        ("scalar.yml", "on: issues\n", True),
+        ("scalar.yaml", "on: issues\n", True),
+        ("seq-flow.yml", "on: [issues, push]\n", True),
+        ("seq-flow.yaml", "on: [issues, push]\n", True),
+        ("seq-block.yml", "on:\n  - issues\n  - push\n", True),
+        ("seq-block.yaml", "on:\n  - issues\n  - push\n", True),
+        ("mapping.yml", "on:\n  issues:\n    types: [opened]\n", True),
+        ("mapping.yaml", "on:\n  issues:\n    types: [opened]\n", True),
+        ("mapping-empty.yml", "on:\n  issues:\n", True),
+        ("mapping-empty.yaml", "on:\n  issues:\n", True),
+        ("mapping-value.yml", "on:\n  issues: opened\n", True),
+        ("quoted-on.yaml", "'on': issues\n", True),
+        ("push-scalar.yml", "on: push\n", False),
+        ("push-seq.yaml", "on: [push, pull_request]\n", False),
+        ("push-mapping.yml", "on:\n  push:\n    branches: [main]\n", False),
+        ("push-mapping-empty.yaml", "on:\n  push:\n", False),
+        ("no-on.yml", "name: example\njobs: {}\n", False),
+    ],
+    ids=[
+        "scalar-yml",
+        "scalar-yaml",
+        "sequence-flow-yml",
+        "sequence-flow-yaml",
+        "sequence-block-yml",
+        "sequence-block-yaml",
+        "mapping-yml",
+        "mapping-yaml",
+        "mapping-empty-yml",
+        "mapping-empty-yaml",
+        "mapping-scalar-value",
+        "quoted-on-yaml",
+        "control-push-scalar",
+        "control-push-sequence",
+        "control-push-mapping",
+        "control-push-mapping-empty",
+        "control-no-on",
+    ],
+)
+def test_discovery_recognizes_issues_trigger_forms(
+    tmp_path: Path, filename: str, content: str, expected: bool
+) -> None:
+    path = tmp_path / filename
+    path.write_text(content)
+    assert _discover_issue_workflows(tmp_path) == ({path} if expected else set())
+
+
+@pytest.mark.parametrize("subfolder", ["self", "consumer"])
+@pytest.mark.parametrize(
+    ("extra_name", "content"),
+    [
+        ("extra.yml", "on: issues\n"),
+        ("extra.yaml", "on: [issues, push]\n"),
+        ("extra.yml", "on:\n  issues:\n"),
+        ("extra.yaml", "on:\n  issues:\n    types: [opened]\n"),
+    ],
+    ids=["extra-scalar-yml", "extra-sequence-yaml", "extra-empty-yml", "extra-mapping-yaml"],
+)
+def test_extra_issue_workflow_fails_inventory_comparison(
+    tmp_path: Path, subfolder: str, extra_name: str, content: str
+) -> None:
+    self_dir = tmp_path / "self"
+    consumer_dir = tmp_path / "consumer"
+    self_dir.mkdir()
+    consumer_dir.mkdir()
+    known = self_dir / "known.yml"
+    known.write_text("on:\n  issues:\n    types: [opened]\n")
+    folders = {"self": self_dir, "consumer": consumer_dir}
+    extra = folders[subfolder] / extra_name
+    # When the extra file would collide with ``known``, use a distinct name.
+    if extra == known:
+        extra = folders[subfolder] / "extra-known.yml"
+    extra.write_text(content)
+    discovered = _discover_issue_workflows(self_dir, consumer_dir)
+    assert extra in discovered
+    assert discovered != {known}
 
 
 def test_root_intake_normalize_inputs_honors_trusted_labelers_on_labeled_events() -> None:

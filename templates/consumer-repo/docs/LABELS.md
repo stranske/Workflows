@@ -209,7 +209,7 @@ This document describes all labels that trigger automated workflows or affect CI
 
 **Lifecycle:** Applied at PR creation by the opener lane, alongside the concrete `agent:<name>` label that records which seat opened the PR, or manually or by the closer when a PR is capacity-stuck. The delegation policy reads it on keepalive ticks and either keeps the current runner choice or switches the runner decision for that dispatch.
 
-**Workflow:** `agents-auto-label.yml`, `agents-capability-check.yml` and `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The policy is implemented in `.github/scripts/agent_delegation_policy.js`.
+**Workflow:** `agents-auto-label.yml` and `agents-guard.yml`. Agents 80 calls [the Workflows-hosted PR-context reusable](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-pr-context.yml) for PR metadata. The policy is implemented in `.github/scripts/agent_delegation_policy.js`.
 
 ---
 
@@ -618,13 +618,12 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 1. Stops automation until a human removes the label.
 2. Marks an independently confirmed policy, product, or external authority
    blocker; automation failure or exhausted retries alone are insufficient.
-3. May be applied by verifier follow-up policy, and
-   capability checks only after they record the exact human action. Keepalive
+3. May be applied by verifier follow-up policy, only after it records the exact
+   human action. Keepalive
    failures use `agent:retry` or `agent:needs-attention`, not this label.
 
 **Consumers:** `.github/scripts/keepalive_loop.js`,
-`.github/workflows/agents-verify-to-new-pr.yml`,
-`.github/workflows/agents-capability-check.yml`.
+`.github/workflows/agents-verify-to-new-pr.yml`.
 
 **Issue intake holds:** issue intake does not start the agent bridge while `needs-human`,
 `agents:paused`, `agents:pause`, `agents:auto-pilot-pause` or `intake:held` is on the issue
