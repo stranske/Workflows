@@ -1335,6 +1335,8 @@ const evaluateFailCondition = (steps) => input.failConditions.some((condition) =
       base: { sha: run.freshBaseSha || baseSha },
     };
     let filesListed = false;
+    let pullsGetCount = 0;
+    let listFilesCount = 0;
     const github = {
       rest: {
         repos: {
@@ -1373,11 +1375,18 @@ const evaluateFailCondition = (steps) => input.failConditions.some((condition) =
         issues: { listLabelsOnIssue() {} },
         pulls: {
           get: async () => {
+            pullsGetCount += 1;
             if (failOn === 'pulls.get') {
               throw Object.assign(Error('Forbidden'), { status: 403 });
             }
-            if (filesListed && run.postListHeadSha) {
-              return { data: { ...freshPr, head: { sha: run.postListHeadSha } } };
+            if (filesListed && (run.postListHeadSha || run.postListBaseSha)) {
+              return {
+                data: {
+                  ...freshPr,
+                  head: { sha: run.postListHeadSha || freshPr.head.sha },
+                  base: { sha: run.postListBaseSha || freshPr.base.sha },
+                },
+              };
             }
             return { data: freshPr };
           },
@@ -1399,6 +1408,7 @@ const evaluateFailCondition = (steps) => input.failConditions.some((condition) =
           return statuses;
         }
         if (method === github.rest.pulls.listFiles) {
+          listFilesCount += 1;
           if (failOn === 'pulls.listFiles') {
             throw Object.assign(Error('Forbidden'), { status: 403 });
           }
@@ -1448,7 +1458,10 @@ const evaluateFailCondition = (steps) => input.failConditions.some((condition) =
       evaluate: { outputs: { blocked: (run.env || {}).BLOCKED || '' } },
       publish_status: { outputs },
     });
-    history.push({ writes, infos, warnings, failures, outputs, finalStepRuns, labelReadCount });
+    history.push({
+      writes, infos, warnings, failures, outputs, finalStepRuns,
+      labelReadCount, pullsGetCount, listFilesCount,
+    });
     for (const key of Object.keys(process.env)) {
       if (!(key in savedEnv)) delete process.env[key];
     }
@@ -1890,71 +1903,135 @@ def test_label_added_during_evaluation_is_reevaluated(workflow_path):
 
 @pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
 def test_head_moving_after_file_listing_fails_closed(workflow_path):
-    """The PR head must still match after listFiles returns (CodeRabbit head binding)."""
-    moved = "c" * 40
-    # Ineligible-path recovery must not clear the status if the head moved while listing files.
-    ineligible = _run_publisher_sequence(
-        workflow_path,
-        {
-            "runs": [
-                {
-                    "prNumber": 225,
-                    "eventName": "pull_request",
-                    "action": "synchronize",
-                    "snapshotLabels": [{"name": "dependencies"}],
-                    "currentLabels": [{"name": "dependencies"}],
-                    "files": [{"filename": "requirements.lock", "status": "modified"}],
-                    "postListHeadSha": moved,
-                    "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
-                },
-            ],
-        },
-    )
-    assert not any(
-        w["state"] == "success" and "not applicable" in w["description"]
-        for w in ineligible["history"][0]["writes"]
-    )
+    """The PR head and base must still match after listFiles returns (CodeRabbit head binding)."""
+    moved_head = "c" * 40
+    moved_base = "d" * 40
+    empty_fp = hashlib.sha256(b"").hexdigest()
+    foreign_status = {
+        "context": "Health 45 Agents Guard / guard",
+        "state": "success",
+        "description": (
+            f"[guard-pr:214] Health 45 Agents Guard passed. [guard-policy-sha256:{empty_fp}]"
+        ),
+    }
+    stuck_failure = {
+        "context": "Health 45 Agents Guard / guard",
+        "state": "failure",
+        "description": (
+            "[guard-pr:225] Health 45 Agents Guard policy changed; fresh evaluation required."
+        ),
+    }
 
-    # Re-evaluation must not turn a blocked verdict green if the head moved while listing files.
-    reevaluated = _run_publisher_sequence(
-        workflow_path,
-        {
-            "runs": [
-                {
-                    "prNumber": 5978,
-                    "repoName": "Workflows",
-                    "eventName": "pull_request_target",
-                    "action": "labeled",
-                    "authorLogin": "renovate[bot]",
-                    "snapshotLabels": [{"name": "agent:codex"}],
-                    "labelReads": [
-                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
-                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
-                    ],
-                    "files": [
-                        {
-                            "filename": ".github/workflows/agents-keepalive.yml",
-                            "status": "modified",
-                            "patch": (
-                                "@@ -1 +1 @@\n"
-                                "-      - uses: actions/checkout@v6\n"
-                                "+      - uses: actions/checkout@v7"
-                            ),
-                        }
-                    ],
-                    "reviews": [],
-                    "codeowners": "/.github/workflows/** @stranske\n",
-                    "postListHeadSha": moved,
-                    "env": {
-                        "ELIGIBLE": "true",
-                        "EVALUATE_OUTCOME": "success",
-                        "BLOCKED": "true",
-                        "SUMMARY": "Health 45 Agents Guard blocked this PR: Protected workflows modified",
-                        "JOB_STATUS": "success",
-                        "EVALUATED_LABELS": json.dumps([{"name": "agent:codex"}]),
+    # Ineligible-path recovery must not clear a "fresh evaluation required" failure if the head
+    # or base moved while listing files.
+    for drift in ({"postListHeadSha": moved_head}, {"postListBaseSha": moved_base}):
+        ineligible_failure = _run_publisher_sequence(
+            workflow_path,
+            {
+                "initialStatuses": [stuck_failure],
+                "runs": [
+                    {
+                        "prNumber": 225,
+                        "eventName": "pull_request",
+                        "action": "synchronize",
+                        "snapshotLabels": [{"name": "dependencies"}],
+                        "currentLabels": [{"name": "dependencies"}],
+                        "files": [{"filename": "requirements.lock", "status": "modified"}],
+                        **drift,
+                        "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
                     },
-                },
-            ],
-        },
-    )
-    assert not any(w["state"] == "success" for w in reevaluated["history"][0]["writes"])
+                ],
+            },
+        )
+        run_res = ineligible_failure["history"][0]
+        assert run_res["failures"] == []
+        assert run_res["listFilesCount"] == 1
+        assert run_res["pullsGetCount"] == 2
+        assert run_res["writes"] == []
+        assert ineligible_failure["latestStatus"]["state"] == "failure"
+
+    # Ineligible-path recovery must fail closed (never publish success) on a foreign receipt
+    # when the head or base moves while listing files.
+    for drift in ({"postListHeadSha": moved_head}, {"postListBaseSha": moved_base}):
+        ineligible_foreign = _run_publisher_sequence(
+            workflow_path,
+            {
+                "initialStatuses": [foreign_status],
+                "runs": [
+                    {
+                        "prNumber": 225,
+                        "eventName": "pull_request_target",
+                        "action": "labeled",
+                        "snapshotLabels": [{"name": "dependencies"}],
+                        "currentLabels": [{"name": "dependencies"}],
+                        "files": [{"filename": "requirements.lock", "status": "modified"}],
+                        **drift,
+                        "env": {"ELIGIBLE": "false", "JOB_STATUS": "success"},
+                    },
+                ],
+            },
+        )
+        run_res = ineligible_foreign["history"][0]
+        assert run_res["failures"] == []
+        assert run_res["listFilesCount"] == 1
+        assert run_res["pullsGetCount"] == 2
+        assert len(run_res["writes"]) == 1
+        assert run_res["writes"][0]["state"] == "failure"
+        assert ineligible_foreign["latestStatus"]["state"] == "failure"
+
+    # Re-evaluation must not turn a blocked verdict green if the head or base moved while listing
+    # files.
+    for drift in ({"postListHeadSha": moved_head}, {"postListBaseSha": moved_base}):
+        reevaluated = _run_publisher_sequence(
+            workflow_path,
+            {
+                "runs": [
+                    {
+                        "prNumber": 5978,
+                        "repoName": "Workflows",
+                        "eventName": "pull_request_target",
+                        "action": "labeled",
+                        "authorLogin": "renovate[bot]",
+                        "snapshotLabels": [{"name": "agent:codex"}],
+                        "labelReads": [
+                            [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                            [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                        ],
+                        "files": [
+                            {
+                                "filename": ".github/workflows/agents-keepalive.yml",
+                                "status": "modified",
+                                "patch": (
+                                    "@@ -1 +1 @@\n"
+                                    "-      - uses: actions/checkout@v6\n"
+                                    "+      - uses: actions/checkout@v7"
+                                ),
+                            }
+                        ],
+                        "reviews": [],
+                        "codeowners": "/.github/workflows/** @stranske\n",
+                        **drift,
+                        "env": {
+                            "ELIGIBLE": "true",
+                            "EVALUATE_OUTCOME": "success",
+                            "BLOCKED": "true",
+                            "SUMMARY": (
+                                "Health 45 Agents Guard blocked this PR: "
+                                "Protected workflows modified"
+                            ),
+                            "JOB_STATUS": "success",
+                            "EVALUATED_LABELS": json.dumps([{"name": "agent:codex"}]),
+                        },
+                    },
+                ],
+            },
+        )
+        run_res = reevaluated["history"][0]
+        assert run_res["failures"] == []
+        assert run_res["listFilesCount"] == 1
+        assert run_res["pullsGetCount"] == 2
+        assert len(run_res["writes"]) == 1
+        assert run_res["writes"][0]["state"] == "failure"
+        assert run_res["outputs"]["reevaluated"] == "true"
+        assert run_res["outputs"]["blocked"] == "true"
+        assert run_res["finalStepRuns"] is True
