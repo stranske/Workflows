@@ -820,6 +820,7 @@ jobs:
       - name: Apply runtime acceptance-criteria label
         env:
           PR_NUMBER: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).number }}
+          GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           github-token: ${{ steps.app_token.outputs.token || secrets.ACTIONS_BOT_PAT || secrets.SERVICE_BOT_PAT || github.token }}
@@ -827,7 +828,12 @@ jobs:
             const issue_number = Number(process.env.PR_NUMBER);
             const labelNames = (labels) =>
               labels.map((label) => (typeof label === 'string' ? label : label.name));
-            // Read live labels because the resolved PR snapshot may predate a removal.
+            // The resolved PR snapshot already carries the label: make zero API calls.
+            const snapshot = JSON.parse(process.env.GATE_PR_JSON || 'null');
+            if (labelNames((snapshot && snapshot.labels) || []).includes('acceptance-criteria')) {
+              return;
+            }
+            // Snapshot lacks the label: read live labels before adding it.
             const { data: issue } = await github.rest.issues.get({
               owner: context.repo.owner,
               repo: context.repo.repo,

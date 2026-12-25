@@ -163,10 +163,11 @@ def test_label_job_mints_a_scoped_app_token_before_the_label_step(path):
 
 
 @pytest.mark.parametrize("path", FILES)
-def test_label_removed_after_pr_resolution_is_restored(path):
-    outcome = _run_label_script(path, pr_labels=[{"name": "acceptance-criteria"}])
+@pytest.mark.parametrize("label", [{"name": "acceptance-criteria"}, "acceptance-criteria"])
+def test_label_in_gate_pr_json_makes_no_api_calls(path, label):
+    outcome = _run_label_script(path, pr_labels=[label])
     assert outcome["ok"] is True
-    assert [name for name, _ in outcome["calls"]] == ["get", "addLabels"]
+    assert outcome["calls"] == []
 
 
 @pytest.mark.parametrize("path", FILES)
@@ -186,7 +187,7 @@ def test_missing_label_in_gate_pr_json_adds_it(path, pr_labels):
 @pytest.mark.parametrize("path", FILES)
 def test_label_already_on_live_issue_is_not_re_added(path):
     label = {"name": "acceptance-criteria"}
-    outcome = _run_label_script(path, pr_labels=[label], issue_labels=[label])
+    outcome = _run_label_script(path, pr_labels=[], issue_labels=[label])
     assert outcome["ok"] is True
     assert [name for name, _ in outcome["calls"]] == ["get"]
 
@@ -194,6 +195,6 @@ def test_label_already_on_live_issue_is_not_re_added(path):
 @pytest.mark.parametrize("path", FILES)
 @pytest.mark.parametrize("fail_on", ["get", "addLabels"])
 def test_permission_errors_still_reject_the_label_step(path, fail_on):
-    outcome = _run_label_script(path, pr_labels=[{"name": "acceptance-criteria"}], fail_on=fail_on)
+    outcome = _run_label_script(path, pr_labels=[], fail_on=fail_on)
     assert outcome["ok"] is False
     assert outcome["error"] == PERMISSION_ERROR
