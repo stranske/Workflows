@@ -35,7 +35,7 @@
       "enabled": false
     },
     {
-      "description": "Lock refresh age limit lives in uv, not in Renovate (stranske/Workflows#6136): a whole-lock rebuild nearly always holds some release under 3 days old, so renovate/stability-days never cleared on lockFileMaintenance PRs (December 2026: 35 opened, 3 merged). scripts/sync_dev_dependencies.py writes [tool.uv] exclude-newer = the top-level minimumReleaseAge into each product pyproject.toml, so uv refuses those releases while it resolves. Only pip-compile lock maintenance drops the Renovate age; ordinary updates and security alerts keep theirs. Pilot repos only until a pilot refresh shows no release under the limit",
+      "description": "Lock refresh age limit lives in uv, not in Renovate (stranske/Workflows#6136): a whole-lock rebuild nearly always holds some release under 3 days old, so renovate/stability-days never cleared on lockFileMaintenance PRs (December 2026: 35 opened, 3 merged). scripts/sync_dev_dependencies.py writes [tool.uv] exclude-newer = the top-level minimumReleaseAge into each product pyproject.toml, so uv refuses those releases while it resolves. Only pip-compile lock maintenance drops the Renovate age; ordinary updates keep theirs. Known trade-off: the uv limit also applies when a security alert re-locks, so a fix released under 3 days ago fails to lock (a visible Renovate artifact error) and locks on the next run after it ages past the limit; Renovate's env option is top-level only, so no per-alert bypass exists. Pilot repos only until a pilot refresh shows no release under the limit",
       "matchRepositories": ["stranske/Doc-Lineage", "stranske/Manager-Mosaic"],
       "matchManagers": ["pip-compile"],
       "matchUpdateTypes": ["lockFileMaintenance"],
