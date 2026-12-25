@@ -8,7 +8,6 @@ from scripts.runner_lib.acceptance_gate import extract_commands
 
 
 def test_resolve_pull_numbers_discovers_head_branch_without_token(monkeypatch) -> None:
-    """Without a token, discovery uses the public pulls list endpoint only."""
     calls: list[tuple[str, str, str]] = []
 
     def fake_request(method: str, path: str, token: str = "") -> list[dict[str, int]]:
