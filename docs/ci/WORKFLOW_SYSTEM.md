@@ -536,9 +536,9 @@ Keep this table handy when you are triaging automation: it confirms which workfl
 - **Maint 87 Docs Drift Fix Agent** – `.github/workflows/maint-87-docs-drift-fix-agent.yml`
   runs the deterministic docs-drift detector weekly over every living doc under
   `docs/` (keeping references to files that once existed in the repo) and uploads
-  bounded repair plans. In `stranske/Workflows` the weekly schedule also creates idempotent
-  repair issues (labelled `documentation` + `priority:normal`); consumer
-  schedules remain report-only. Explicit apply dispatches and Workflows'
+  bounded repair plans. The weekly schedule also files a repair issue (labelled
+  `documentation` + `priority:normal`) in every repository except `stranske/Template`: the page
+  with the most findings, one open repair per repository at a time. Explicit apply dispatches and
   scheduled applies share one non-cancelling concurrency lane.
 - **Maint 45 Cosmetic Repair** – `.github/workflows/maint-45-cosmetic-repair.yml`
   is a manual workflow. It runs pytest and the guardrail fixers, then opens a

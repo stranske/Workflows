@@ -345,6 +345,10 @@ jobs:
           && steps.check.outputs.has_dev_deps != 'true'
         run: |
           set -euo pipefail
+          fail_with_cause() {
+            echo "::error::Sync check failed. Expected: $1; observed: $2; next action: $3"
+            exit 1
+          }
           # Copy pin file to expected location
           mkdir -p consumer/.github/workflows
           cp .github/workflows/autofix-versions.env consumer/.github/workflows/
@@ -369,7 +373,7 @@ jobs:
               echo "has_changes=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            exit 1
+            fail_with_cause "sync_dev_dependencies.py --create-if-missing to succeed and add the dev dependencies" "sync_dev_dependencies.py exited non-zero; see the sync output above" "fix the consumer pyproject.toml or the sync failure shown above, then re-run"
           fi
 
           # Save output for PR body

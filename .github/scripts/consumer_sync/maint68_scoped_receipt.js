@@ -12,6 +12,9 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Guard-slot and PR-number failure diagnostics (#6048).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
@@ -188,6 +191,9 @@ const SOURCE_WORKFLOWS = new Set([
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  // Guard-slot and PR-number failure diagnostics (#6048).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
