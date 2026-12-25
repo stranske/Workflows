@@ -587,7 +587,7 @@ function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candi
     .map((record) => record.repository));
   const registered = cleanArray(registeredRepos)
     .map((repo) => cleanString(repo))
-    .filter(Boolean);
+    .filter((repo) => repo && !isOwnerExcludedRepository(repo));
   if (registered.length > 0) {
     return registered.some((repo) => !candidateRepos.has(repo) && !mergedRepos.has(repo));
   }
@@ -596,7 +596,10 @@ function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candi
     if (record.branch === 'sync/workflows-candidate' || record.continuation?.lane === 'candidate') {
       return false;
     }
-    return record.repository && !candidateRepos.has(record.repository) && !mergedRepos.has(record.repository);
+    return record.repository
+      && !isOwnerExcludedRepository(record.repository)
+      && !candidateRepos.has(record.repository)
+      && !mergedRepos.has(record.repository);
   });
 }
 
@@ -939,6 +942,15 @@ function mergeDeliveryHandoffs(previous = [], incoming = [], observedAt = '', li
       && retained.delivery_generation === normalized.delivery_generation
       && !normalized.review_recovery_head) {
       normalized.review_recovery_head = retained.review_recovery_head;
+    }
+    // Maint 71 emits campaign_no_change_evidence_json only on the campaign lane;
+    // later delivery- or candidate-lane updates for the same plan must not erase it.
+    if (retained?.campaign_no_change_evidence_json
+      && !normalized.campaign_no_change_evidence_json
+      && normalized.plan_id
+      && normalized.source_commit
+      && campaignPlanKey(retained) === campaignPlanKey(normalized)) {
+      normalized.campaign_no_change_evidence_json = retained.campaign_no_change_evidence_json;
     }
     byKey.set(key, normalized);
   }

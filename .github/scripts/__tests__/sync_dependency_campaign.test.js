@@ -2425,6 +2425,80 @@ test('prepared campaign wakes once every non-candidate delivery merged without n
     { ...delivery('stranske/Counter_Risk', 1244), source_commit: 'c'.repeat(40) }];
   assert.equal(candidateCommitContinuations(otherPlan, { registeredRepos })[0].continuation.reason,
     'no_change_evidence_missing');
+  // Owner-excluded manual repos in registeredRepos cannot block the prepared commit.
+  const withExcluded = [...registeredRepos, 'stranske/Collab-Admin'];
+  assert.equal(candidateCommitContinuations(handoffs, { registeredRepos: withExcluded })[0].continuation.reason,
+    'candidate_commit_ready');
+});
+
+test('mergeDeliveryHandoffs preserves same-plan campaign no-change evidence across non-campaign updates', () => {
+  const now = '2026-12-25T12:10:00.000Z';
+  const evidence = '{"schema":"workflows.consumer-sync-no-change-evidence/v1","version":1,'
+    + '"results":[{"repo":"stranske/Manager-Mosaic","head_sha":"' + 'c'.repeat(40) + '"}]}';
+  const newerEvidence = '{"schema":"workflows.consumer-sync-no-change-evidence/v1","version":1,'
+    + '"results":[{"repo":"stranske/Manager-Mosaic","head_sha":"' + '9'.repeat(40) + '"}]}';
+  const binding = {
+    schema: 'workflows-generated-delivery-handoff/v1', lane: 'sync', plan_id: 'sha256:6097-retain',
+    plan_scope: 'full', scope_base_sha: '', source_commit: 'b'.repeat(40), review_state: 'clear',
+    check_state: 'ready', delivery_generation: '6097ret',
+  };
+  const candidate = (repository, pr, head) => ({
+    ...binding, repository, pr, branch: 'sync/workflows-candidate', head_sha: head,
+    disposition: 'current', blocker_owner: 'maint-71', next_command: 'merge-current-delivery',
+    campaign_no_change_evidence_json: '', observed_at: '2026-12-25T11:50:00.000Z',
+    continuation: { class: 'terminal', lane: 'candidate', reason: 'campaign_prepared', resume_after: '', key: `k${pr}` },
+  });
+  const campaignDelivery = {
+    ...binding, repository: 'stranske/Ready', pr: 677, branch: 'sync/workflows-delivery',
+    head_sha: 'd'.repeat(40), disposition: 'awaiting-checks', blocker_owner: 'ci',
+    next_command: 'await-required-checks', check_state: 'checks_pending',
+    campaign_no_change_evidence_json: evidence, observed_at: '2026-12-25T11:55:00.000Z',
+    continuation: { class: 'transient', lane: 'campaign', reason: 'checks_pending', resume_after: '2026-12-25T12:00:00.000Z', key: 'd677' },
+  };
+  const deliveryLaneMerged = {
+    ...binding, repository: 'stranske/Ready', pr: 677, branch: 'sync/workflows-delivery',
+    head_sha: 'd'.repeat(40), disposition: 'merged', blocker_owner: 'none', next_command: 'none',
+    campaign_no_change_evidence_json: '', observed_at: '2026-12-25T12:05:00.000Z',
+    continuation: { class: 'terminal', lane: 'delivery', reason: 'merged', resume_after: '', key: 'd677-m' },
+  };
+  const candidates = [
+    candidate('stranske/Portable-Alpha-Extension-Model', 2493, 'e'.repeat(40)),
+    candidate('stranske/Travel-Plan-Permission', 1739, 'f'.repeat(40)),
+    candidate('stranske/trip-planner', 2024, 'a'.repeat(40)),
+  ];
+  const registeredRepos = [
+    ...candidates.map((record) => record.repository),
+    'stranske/Ready',
+    'stranske/Manager-Mosaic',
+  ];
+
+  // A delivery-lane merge update for the same plan must not erase previously observed no-change evidence.
+  const merged = mergeDeliveryHandoffs([...candidates, campaignDelivery], [deliveryLaneMerged], now);
+  const ready = merged.find((record) => record.repository === 'stranske/Ready');
+  assert.equal(ready.campaign_no_change_evidence_json, evidence);
+  const [planned] = planMaint71Continuations(merged, { now, registeredRepos });
+  assert.equal(planned.lane, 'campaign');
+  assert.equal(planned.reason, 'candidate_commit_ready');
+  assert.equal(planned.campaign_no_change_evidence_json, evidence);
+
+  // Newer non-empty evidence on the same plan replaces the retained evidence.
+  const refreshed = mergeDeliveryHandoffs(merged, [{
+    ...deliveryLaneMerged,
+    campaign_no_change_evidence_json: newerEvidence,
+    observed_at: '2026-12-25T12:06:00.000Z',
+  }], now);
+  assert.equal(
+    refreshed.find((record) => record.repository === 'stranske/Ready').campaign_no_change_evidence_json,
+    newerEvidence,
+  );
+
+  // Evidence from a prior plan must not carry over to a different plan on the same PR.
+  const nextPlan = mergeDeliveryHandoffs([campaignDelivery], [{
+    ...deliveryLaneMerged,
+    source_commit: 'c'.repeat(40),
+    observed_at: '2026-12-25T12:07:00.000Z',
+  }], now);
+  assert.equal(nextPlan[0].campaign_no_change_evidence_json, '');
 });
 
 test('registered no-PR consumer keeps campaign plan waiting without no-change evidence', () => {
