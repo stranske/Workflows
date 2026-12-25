@@ -194,6 +194,33 @@ def test_only_refused_files_pushes_nothing_and_reports_refusal(
     assert "+name: Changed" in agent_repo["patch"].read_text(encoding="utf-8")
 
 
+def test_reverted_workflow_edit_squashes_and_pushes_the_rest(
+    agent_repo: dict[str, Any],
+) -> None:
+    work: Path = agent_repo["work"]
+    _git(work, "reset", "-q", "--hard", agent_repo["base"])
+    (work / ".github/workflows/ci.yml").write_text("name: Changed\n", encoding="utf-8")
+    (work / "src/app.py").write_text("VALUE = 3\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "edit workflow and source")
+    (work / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "revert workflow edit")
+
+    status = pac.push_agent_changes(
+        str(agent_repo["remote"]), "feature", agent_repo["patch"], sleep_seconds=0
+    )
+
+    assert status == 0
+    assert _refusals(agent_repo["remote"]) == 1
+    tip = _git(agent_repo["remote"], "rev-parse", "refs/heads/feature")
+    assert _git(agent_repo["remote"], "show", f"{tip}:src/app.py") == "VALUE = 3"
+    assert _git(agent_repo["remote"], "rev-parse", f"{tip}^") == agent_repo["base"]
+    assert not agent_repo["patch"].exists()
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["push-outcome"] == "pushed"
+    assert outputs["commit-sha"] == tip
+    assert "refused-files" not in outputs
+
+
 def test_split_command_reads_a_codex_publisher_log(
     agent_repo: dict[str, Any], tmp_path: Path
 ) -> None:

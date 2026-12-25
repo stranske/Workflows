@@ -134,10 +134,17 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
         if line
     ]
     if not files:
-        raise PushError("push was refused for a workflow file, but none changed since the branch")
-    patch = _git("diff", "--binary", "--no-renames", base, "HEAD", "--", WORKFLOW_DIR).stdout
-    patch_path.parent.mkdir(parents=True, exist_ok=True)
-    patch_path.write_text(patch, encoding="utf-8")
+        # The agent edited a workflow file and later reverted it. GitHub still refuses the
+        # intermediate commit, so squash the history; nothing is refused and no patch is written.
+        touched = _git("log", "--format=%H", f"{base}..HEAD", "--", WORKFLOW_DIR).stdout.strip()
+        if not touched:
+            raise PushError(
+                "push was refused for a workflow file, but no unpushed commit touches one"
+            )
+    else:
+        patch = _git("diff", "--binary", "--no-renames", base, "HEAD", "--", WORKFLOW_DIR).stdout
+        patch_path.parent.mkdir(parents=True, exist_ok=True)
+        patch_path.write_text(patch, encoding="utf-8")
     message = _git("log", "-1", "--format=%B", "HEAD").stdout.strip() or "Agent update"
 
     # One new commit replaces the agent's commits: GitHub checks every pushed commit, so a later
@@ -159,6 +166,13 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
             "-m",
             f"Workflow file changes refused by GitHub were left out (see {PATCH_NAME}):\n{listed}",
         )
+    if not files:
+        print(
+            "::notice::Squashed unpushed commits whose workflow-file edits were later reverted; "
+            "no workflow change is refused.",
+            file=sys.stderr,
+        )
+        return Split(files=files, patch_path=patch_path, remaining=remaining)
     _write_outputs(
         push_outcome=WORKFLOW_FILE_REFUSED,
         refused_files=",".join(files),
@@ -190,7 +204,7 @@ def push_agent_changes(
             sha = _git("rev-parse", "HEAD").stdout.strip()
             _write_outputs(
                 commit_sha=sha,
-                push_outcome=WORKFLOW_FILE_REFUSED if split else "pushed",
+                push_outcome=WORKFLOW_FILE_REFUSED if split and split.files else "pushed",
             )
             print(f"::notice::Push succeeded (SHA: {sha})", file=sys.stderr)
             return 0
