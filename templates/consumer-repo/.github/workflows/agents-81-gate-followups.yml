@@ -139,6 +139,73 @@ jobs:
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
           github_token: ${{ github.token }}
 
+      - name: Handle agent:retry label
+        id: retry_label
+        if: >-
+          github.event_name == 'pull_request_target' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'agent:retry' &&
+          contains(github.event.pull_request.labels.*.name, 'agents:keepalive')
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'keepalive-gate-followups',
+              capabilities: ['issues:write'],
+            });
+            const prNumber = context.payload.pull_request.number;
+            core.info(`agent:retry label detected on PR #${prNumber} - cleaning up labels`);
+
+            try {
+              await withRetry((client) =>
+                client.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name: 'agent:retry',
+                })
+              );
+              core.info('Removed agent:retry label');
+            } catch (error) {
+              if (error.message.includes('rate limit') || error.status === 403) {
+                core.warning(
+                  `⚠️ Rate limited - could not remove agent:retry label: ` +
+                    `${error.message}`
+                );
+              } else if (!error.message.includes('Label does not exist')) {
+                core.warning(`Could not remove agent:retry: ${error.message}`);
+              }
+            }
+
+            try {
+              await withRetry((client) =>
+                client.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name: 'agent:rate-limited',
+                })
+              );
+              core.info('Removed agent:rate-limited label');
+            } catch (error) {
+              if (error.message.includes('rate limit') || error.status === 403) {
+                core.warning(
+                  `⚠️ Rate limited - could not remove agent:rate-limited label: ` +
+                    `${error.message}`
+                );
+              } else if (!error.message.includes('Label does not exist')) {
+                core.warning(`Could not remove agent:rate-limited: ${error.message}`);
+              }
+            }
+
+            core.info('Label cleanup complete - proceeding with keepalive evaluation');
+            core.setOutput('force_retry', 'true');
+
       - name: Compute state fingerprint
         id: fingerprint
         env:
@@ -152,7 +219,10 @@ jobs:
               ''
             }}
           GATE_CONCLUSION: ${{ github.event.workflow_run.conclusion || '' }}
-          FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          FORCE_RETRY: >-
+            ${{ steps.retry_label.outputs.force_retry ||
+                github.event.inputs.force_retry ||
+                'false' }}
           AUTHORITY_CHALLENGE_FINGERPRINT: >-
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
@@ -162,6 +232,7 @@ jobs:
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
               github.event.inputs.sweep_recheck == 'true' }}
+          EXPLICIT_RETRY_LABEL: ${{ steps.retry_label.outputs.force_retry || 'false' }}
         run: |
           if [ -z "${PR_NUMBER:-}" ]; then
             {
@@ -181,6 +252,16 @@ jobs:
               else
                 echo "reason=scheduled-sweep-recheck"
               fi
+              echo "current_hash="
+              echo "prior_hash="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${EXPLICIT_RETRY_LABEL:-false}" = "true" ]; then
+            {
+              echo "should_run=true"
+              echo "reason=explicit-retry-label"
               echo "current_hash="
               echo "prior_hash="
             } >> "$GITHUB_OUTPUT"
@@ -339,7 +420,14 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           INPUT_PR_NUMBER: ${{ github.event.inputs.pr_number || '' }}
-          INPUT_FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          INPUT_FORCE_RETRY: >-
+            ${{ steps.retry_label.outputs.force_retry ||
+                (github.event_name == 'pull_request_target' &&
+                 github.event.action == 'labeled' &&
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
+                github.event.inputs.force_retry ||
+                'false' }}
           INPUT_EXECUTION_PROFILE: ${{ github.event.inputs.execution_profile || '' }}
           HAS_CODEX_AUTH: ${{ secrets.CODEX_AUTH_JSON != '' }}
           HAS_CLAUDE_AUTH: ${{ secrets.CLAUDE_AUTH_JSON != '' }}
@@ -348,6 +436,7 @@ jobs:
           HAS_MUSE_AUTH: ${{ secrets.META_API_KEY != '' }}
           HAS_GEMINI_AUTH: ${{ secrets.GEMINI_OAUTH_CREDS != '' }}
           ROUTE_WEIGHTS_URL: ${{ vars.ROUTE_WEIGHTS_URL }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -1347,7 +1436,13 @@ jobs:
           EVALUATE_DELEGATION_REASON: ${{ needs.evaluate.outputs.delegation_reason }}
           EVALUATE_DELEGATION_SHOULD_SWITCH: ${{ needs.evaluate.outputs.delegation_should_switch }}
           EVALUATE_TRACE: ${{ needs.evaluate.outputs.trace }}
-          FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          FORCE_RETRY: >-
+            ${{ (github.event_name == 'pull_request_target' &&
+                 github.event.action == 'labeled' &&
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
+                github.event.inputs.force_retry ||
+                'false' }}
           AUTHORITY_CHALLENGE_FINGERPRINT: >-
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
@@ -1367,6 +1462,7 @@ jobs:
               'stranske-keepalive[bot]' ||
               'agents-workflows-bot[bot]'
             }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: >-
             ${{
@@ -1896,9 +1992,12 @@ jobs:
             // One owner per PR (docs/LABELS.md `agents:local-loop`): the local loop fixes
             // CI on its own PRs, so hosted autofix stops before any label write or runner
             // reservation.
-            const { isLocalLoopOwned } = require('./.github/scripts/agent_registry.js');
+            const { isLocalLoopOwned, isAgentsPaused } = require('./.github/scripts/agent_registry.js');
             if (isLocalLoopOwned(labels)) {
               return stop('agents:local-loop owns this pull request', 'local_loop');
+            }
+            if (isAgentsPaused(labels)) {
+              return stop('agents:paused halts agent activity on this pull request', 'agents_paused');
             }
             const { CONTROL_AGENT_KEYS } = require('./.github/scripts/agent_registry.js');
             const nonRoutingAgentLabels = new Set(CONTROL_AGENT_KEYS.map((key) => `agent:${key}`));

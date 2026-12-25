@@ -2926,6 +2926,38 @@ def feedback_covers_converged(
     return bool(synth) and pinned == synth
 
 
+def recorded_feedback_slot_lines(
+    state: dict[str, Any], feedback_generated_on: str = ""
+) -> list[str]:
+    """Render packet/brief feedback lines bound to the current converged source set."""
+    decision = state.get("feedback_decision") or {}
+    converged = state.get("round2_converged")
+    decision_value = str(decision.get("decision") or "none").strip() or "none"
+    priority_value = str(decision.get("priority") or "unset").strip() or "unset"
+    auto_approve_new = bool(decision.get("auto_approve_new", False))
+    covers = feedback_covers_converged(decision, feedback_generated_on, converged)
+    lines: list[str] = []
+    if covers:
+        lines.append(
+            f"Recorded feedback for this cycle: `{decision_value}` / priority `{priority_value}`"
+        )
+    elif auto_approve_new and decision_value not in {"none"}:
+        lines.append(
+            f"Recorded feedback for this cycle: `{decision_value}` / priority `{priority_value}`"
+        )
+        lines.append("This approval applies to new cycles (`auto_approve_new`).")
+    else:
+        lines.append("Recorded feedback for this cycle: none")
+        if decision_value not in {"none"}:
+            lines.append(
+                "Earlier cycle recorded feedback: "
+                f"`{decision_value}` / priority `{priority_value}`"
+            )
+    if auto_approve_new and covers:
+        lines.append("This approval applies to new cycles (`auto_approve_new`).")
+    return lines
+
+
 def candidate_priority(candidate: dict[str, Any]) -> str:
     """Normalized priority of a single candidate.
 
@@ -3522,8 +3554,7 @@ def write_decision_brief(repo_dir: Path, state: dict[str, Any]) -> None:
         "",
         "## Feedback Slot",
         "",
-        f"Recorded feedback: `{brief['recorded_feedback'].get('decision', 'none')}`"
-        f" / priority `{brief['recorded_feedback'].get('priority', 'unset')}`",
+        *recorded_feedback_slot_lines(state),
         "",
         "```text",
         f"repo: {state['repo']}",
@@ -4239,8 +4270,7 @@ def write_packet(
                 *no_new_work_justifications_section(state),
                 "#### Feedback Slot",
                 "",
-                f"Recorded feedback: `{brief['recorded_feedback'].get('decision', 'none')}`"
-                f" / priority `{brief['recorded_feedback'].get('priority', 'unset')}`",
+                *recorded_feedback_slot_lines(state),
                 "",
                 "```text",
                 f"repo: {state['repo']}",

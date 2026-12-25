@@ -221,39 +221,87 @@ const GENERATED_BLOCK_MARKERS = [
   'Updated WORKFLOW_OUTPUTS.md context',
 ];
 
+function advanceCodeFenceState(line, fence) {
+  const match = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+  if (!match) {
+    return fence;
+  }
+  const token = match[1];
+  if (!fence) {
+    // CommonMark: a backtick fence's info string cannot contain a backtick, so a
+    // standalone span such as ```example``` is not a fence opener.
+    if (token[0] === '`' && match[2].includes('`')) {
+      return fence;
+    }
+    return token;
+  }
+  if (token[0] === fence[0] && token.length >= fence.length && !match[2].trim()) {
+    return null;
+  }
+  return fence;
+}
+
 function stripGeneratedBlocks(body) {
-  let text = String(body || '');
-  for (const marker of GENERATED_BLOCK_MARKERS) {
-    const start = `<!-- ${marker}:start -->`;
-    const end = `<!-- ${marker}:end -->`;
-    for (;;) {
-      const startIndex = text.indexOf(start);
-      if (startIndex === -1) break;
-      // Match the OUTER end marker: same-marker blocks can nest, and the inner end would leave
-      // the outer block's tail behind as source text.
-      let depth = 1;
-      let cursor = startIndex + start.length;
-      let endIndex = -1;
-      while (depth > 0) {
-        const nextStart = text.indexOf(start, cursor);
-        const nextEnd = text.indexOf(end, cursor);
-        if (nextEnd === -1) break;
-        if (nextStart !== -1 && nextStart < nextEnd) {
-          depth += 1;
-          cursor = nextStart + start.length;
-        } else {
-          depth -= 1;
-          cursor = nextEnd + end.length;
-          if (depth === 0) endIndex = nextEnd;
+  const text = String(body || '');
+  const lines = text.split('\n');
+  const spans = [];
+  let offset = 0;
+  let fence = null;
+  let block = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineStart = offset;
+    offset += line.length + (i < lines.length - 1 ? 1 : 0);
+    const trimmed = line.trim();
+    if (block) {
+      // Fences are not tracked inside a real generated block, so an unclosed fence
+      // in one block cannot hide its own end marker or protect a later block.
+      if (trimmed === block.start) {
+        block.depth += 1;
+      } else if (trimmed === block.end) {
+        block.depth -= 1;
+        if (block.depth === 0) {
+          spans.push([block.startIndex, lineStart + line.indexOf(trimmed) + trimmed.length]);
+          block = null;
         }
       }
-      // An unterminated block runs to the end of the body: drop it rather than parse it.
-      text = endIndex === -1
-        ? text.slice(0, startIndex)
-        : text.slice(0, startIndex) + text.slice(endIndex + end.length);
+      continue;
+    }
+    const wasInFence = fence !== null;
+    fence = advanceCodeFenceState(line.replace(/\r$/, ''), fence);
+    // A marker counts only when it stands alone on a line outside a code fence;
+    // the fence delimiter lines themselves are never markers.
+    if (wasInFence || fence !== null) {
+      continue;
+    }
+    for (const marker of GENERATED_BLOCK_MARKERS) {
+      const start = `<!-- ${marker}:start -->`;
+      if (trimmed === start) {
+        block = {
+          start,
+          end: `<!-- ${marker}:end -->`,
+          depth: 1,
+          startIndex: lineStart + Math.max(0, line.indexOf(trimmed)),
+        };
+        break;
+      }
     }
   }
-  return text.replace(/\n{3,}/g, '\n\n').trim();
+  // An unterminated block runs to the end of the body: drop it rather than parse it.
+  if (block) {
+    spans.push([block.startIndex, text.length]);
+  }
+  if (!spans.length) {
+    return text.replace(/\n{3,}/g, '\n\n').trim();
+  }
+  let out = '';
+  let cursor = 0;
+  for (const [startIndex, endIndex] of spans) {
+    out += text.slice(cursor, startIndex);
+    cursor = endIndex;
+  }
+  out += text.slice(cursor);
+  return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function extractBlock(body, marker) {

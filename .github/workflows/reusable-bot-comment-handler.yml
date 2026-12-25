@@ -128,12 +128,13 @@ jobs:
       pull-requests: write
       issues: read
     outputs:
-      comments_found: ${{ steps.collect.outputs.found }}
-      comments_count: ${{ steps.collect.outputs.count }}
+      comments_found: ${{ steps.collect.outputs.found || 'false' }}
+      comments_count: ${{ steps.collect.outputs.count || '0' }}
       head_sha: ${{ steps.collect.outputs.head_sha }}
       active_thread_fingerprint: ${{ steps.collect.outputs.active_thread_fingerprint }}
       agent: ${{ steps.agent.outputs.agent }}
       agent_workflow: ${{ steps.agent.outputs.workflow }}
+      stop_reason: ${{ steps.agent.outputs.stop_reason }}
       app_auth_mode: ${{ steps.app-creds.outputs.app_auth_mode }}
     steps:
       - name: Detect App credentials
@@ -318,6 +319,27 @@ jobs:
               return;
             }
 
+            const { isAgentsPaused, PAUSE_LABELS = ['agents:paused'] } = require(
+              './.github/scripts/agent_registry.js'
+            );
+            const paused = typeof isAgentsPaused === 'function'
+              ? isAgentsPaused(pr.labels)
+              : (Array.isArray(pr.labels) ? pr.labels : []).some((label) =>
+                  PAUSE_LABELS.includes(
+                    String(typeof label === 'string' ? label : label?.name || '')
+                      .trim()
+                      .toLowerCase()
+                  )
+                );
+            if (paused) {
+              core.setOutput('should_run', 'false');
+              core.setOutput('stop_reason', 'agents_paused');
+              core.setOutput('agent', '');
+              core.setOutput('workflow', '');
+              core.info('Bot comment handler skipped: agents:paused halts agent activity on this pull request.');
+              return;
+            }
+
             const botHandler = require('./.github/scripts/bot-comment-handler.js');
             let agent;
             let workflow;
@@ -342,12 +364,15 @@ jobs:
               }
             }
 
+            core.setOutput('should_run', 'true');
+            core.setOutput('stop_reason', '');
             core.setOutput('agent', agent);
             core.setOutput('workflow', workflow);
             console.log(`Detected agent: ${agent}, workflow: ${workflow}`);
 
       - name: Collect unresolved bot comments
         id: collect
+        if: steps.agent.outputs.stop_reason != 'agents_paused'
         uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
@@ -647,6 +672,49 @@ jobs:
               `${formatTerminalDispositionMarkdown([record])}\n`
             );
 
+      - name: Write paused terminal disposition
+        if: steps.agent.outputs.stop_reason == 'agents_paused'
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const dispositionHelperPath = './.github/scripts/terminal_disposition.js';
+          const {
+            normalizeTerminalDisposition,
+            formatTerminalDispositionMarkdown,
+          } = fs.existsSync(dispositionHelperPath)
+            ? require(dispositionHelperPath)
+            : {
+                normalizeTerminalDisposition: (value) => value,
+                formatTerminalDispositionMarkdown: () =>
+                  'Terminal disposition helper unavailable.',
+              };
+          const prNumber = Number.parseInt(process.env.PR_NUMBER || '', 10);
+          const record = normalizeTerminalDisposition({
+            source_type: 'review-thread',
+            source_id: prNumber,
+            pr_number: prNumber,
+            disposition: 'agents-paused',
+            reason: 'PR is paused (agents_paused); bot-comment dispatch halted.',
+            workflow: process.env.GITHUB_WORKFLOW || '',
+            run_id: process.env.GITHUB_RUN_ID || '',
+            run_attempt: process.env.GITHUB_RUN_ATTEMPT || '',
+            artifact_name: `review-thread-terminal-disposition-${process.env.GITHUB_RUN_ID || ''}`,
+            artifact_family: 'review-thread-terminal-disposition',
+            actor: process.env.GITHUB_ACTOR || '',
+          });
+          fs.mkdirSync('agent-metrics', { recursive: true });
+          fs.writeFileSync(
+            'agent-metrics/review-thread-terminal-disposition.ndjson',
+            `${JSON.stringify(record)}\n`
+          );
+          fs.writeFileSync(
+            'terminal-disposition-summary.md',
+            `${formatTerminalDispositionMarkdown([record])}\n`
+          );
+          NODE
+
       - name: Auto-dismiss review comments on ignored paths
         if: steps.collect.outputs.found == 'true'
         uses: actions/github-script@v9
@@ -737,6 +805,7 @@ jobs:
             await core.summary.addRaw(summary).write();
 
       - name: Upload bot comment thread context
+        if: steps.agent.outputs.stop_reason != 'agents_paused'
         uses: actions/upload-artifact@v7
         with:
           name: bot-comment-thread-context-${{ github.run_id }}-${{ github.run_attempt }}
@@ -769,7 +838,10 @@ jobs:
   prepare:
     name: Prepare agent prompt
     needs: collect
-    if: needs.collect.outputs.comments_found == 'true' && inputs.dry_run == false
+    if: >-
+      needs.collect.outputs.comments_found == 'true' &&
+      needs.collect.outputs.stop_reason != 'agents_paused' &&
+      inputs.dry_run == false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -869,7 +941,10 @@ jobs:
   dispatch:
     name: Dispatch to agent
     needs: [collect, prepare]
-    if: needs.collect.outputs.comments_found == 'true' && inputs.dry_run == false
+    if: >-
+      needs.collect.outputs.comments_found == 'true' &&
+      needs.collect.outputs.stop_reason != 'agents_paused' &&
+      inputs.dry_run == false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -979,6 +1054,8 @@ jobs:
 
       # Installation grants and helper scripts are authoritative in stranske/Workflows
       # (runtime_fetched); consumer checkouts do not carry the JSON file.
+      # stranske/Workflows is public, so github.token suffices; an optional PAT must not
+      # take precedence here, or a revoked one fails checkout even when App auth works (#6106).
       - name: Checkout retry helpers
         uses: actions/checkout@v7
         with:
@@ -986,8 +1063,7 @@ jobs:
           ref: main
           fetch-depth: 1
           persist-credentials: false
-          token: >-
-            ${{ secrets.ACTIONS_BOT_PAT || secrets.service_bot_pat || github.token }}
+          token: ${{ github.token }}
           sparse-checkout: |
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
