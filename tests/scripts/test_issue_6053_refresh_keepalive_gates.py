@@ -2,30 +2,33 @@
 
 from __future__ import annotations
 
-from scripts import api_client
 from scripts import issue_6053_refresh_keepalive_gates as refresh
 from scripts.runner_lib import issue_6053_acceptance as acceptance
 from scripts.runner_lib.acceptance_gate import extract_commands
 
 
-def test_resolve_pull_numbers_discovers_head_branch_without_token() -> None:
-    # Pinning a fixed branch (e.g. cursor/issue-6053) breaks once that PR merges.
-    # Use any open PR head so the unauthenticated pulls-list discovery stays exercised.
-    pulls = api_client.request_json_once(
-        "GET",
-        f"/repos/{acceptance.REPO}/pulls?state=open&per_page=1",
-        "",
-    )
-    assert isinstance(pulls, list) and pulls, "expected at least one open PR in the fleet repo"
-    head_branch = pulls[0]["head"]["ref"]
+def test_resolve_pull_numbers_discovers_head_branch_without_token(monkeypatch) -> None:
+    calls: list[tuple[str, str, str]] = []
+
+    def fake_request(method: str, path: str, token: str = "") -> list[dict[str, int]]:
+        calls.append((method, path, token))
+        return [{"number": 6167}]
+
+    monkeypatch.setattr(refresh.api_client, "request_json_once", fake_request)
     numbers = refresh.resolve_pull_numbers(
         acceptance.REPO,
         acceptance.ISSUE_NUMBER,
         "",
-        head_branch=head_branch,
+        head_branch=refresh.DEFAULT_HEAD_BRANCH,
         pull_numbers=None,
     )
-    assert numbers, f"expected an open PR for head branch {head_branch!r}"
+    assert numbers == [6167]
+    owner = acceptance.REPO.split("/", 1)[0]
+    expected_path = (
+        f"/repos/{acceptance.REPO}/pulls"
+        f"?state=open&head={owner}:{refresh.DEFAULT_HEAD_BRANCH}&per_page=10"
+    )
+    assert calls == [("GET", expected_path, "")]
 
 
 def test_refresh_dry_run_without_token(monkeypatch) -> None:
