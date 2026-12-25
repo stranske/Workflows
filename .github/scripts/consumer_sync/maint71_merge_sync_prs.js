@@ -4503,26 +4503,36 @@ function createAppReadClient({ github, getOctokit, token }) {
   return null;
 }
 
+const APP_RATE_LIMIT_FALLBACK_PAUSE_MS = 60 * 1000;
+
 function appRetryAfterMs(error) {
   const status = error?.status || error?.response?.status;
+  const retryHelper = require('../github-api-with-retry');
   if (status !== 429 && !(status === 403 &&
-      require('../github-api-with-retry').isSecondaryRateLimitError(error))) {
+      (retryHelper.isRateLimitError(error) || retryHelper.isSecondaryRateLimitError(error)))) {
     return 0;
   }
-  const headers = error.response?.headers || error.headers || {};
-  const seconds = String(headers['retry-after'] ?? headers['Retry-After'] ?? '').trim();
+  const rawHeaders = error.response?.headers || error.headers;
+  const headers = {};
+  if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [key, value] of Object.entries(rawHeaders)) {
+      headers[String(key).toLowerCase()] = value;
+    }
+  }
+  const seconds = String(headers['retry-after'] ?? '').trim();
   const delay = Number(seconds) * 1000;
-  if (/^\d+$/.test(seconds) && Number.isSafeInteger(delay)) {
+  if (/^\d+$/.test(seconds) && delay > 0 && Number.isSafeInteger(delay)) {
     return delay;
   }
-  // Use x-ratelimit-reset when present (Unix timestamp in seconds)
-  const resetTimestamp = Number(headers['x-ratelimit-reset'] ?? headers['X-RateLimit-Reset'] ?? '');
-  if (Number.isSafeInteger(resetTimestamp) && resetTimestamp > 0) {
-    const resetMs = resetTimestamp * 1000;
-    return Math.max(resetMs - Date.now(), 0);
+  // Use x-ratelimit-reset when present and in the future (Unix timestamp in seconds).
+  const resetSeconds = String(headers['x-ratelimit-reset'] ?? '').trim();
+  const resetMs = Number(resetSeconds) * 1000;
+  if (/^\d+$/.test(resetSeconds) && Number.isSafeInteger(resetMs)) {
+    const waitMs = resetMs - Date.now();
+    if (waitMs > 0) return waitMs;
   }
-  // Otherwise use a fixed 60 second pause
-  return 60 * 1000;
+  // Otherwise pause for 60 seconds when a rate-limit reply has no usable wait header.
+  return APP_RATE_LIMIT_FALLBACK_PAUSE_MS;
 }
 
 // Same contract as the owner withRetry: (fn, options) where fn receives a client. Without an App
