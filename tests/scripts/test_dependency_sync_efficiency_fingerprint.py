@@ -41,17 +41,28 @@ def test_same_result_in_a_later_window_has_the_same_fingerprint():
     first = _report(first_start, first_end, now)
     second = _report(second_start, second_end, now)
 
-    # Include collection-level dates to exercise the collection status filter.
-    first["collection"].update(window_start=first_start, window_end=first_end)
-    second["collection"].update(window_start=second_start, window_end=second_end)
-
     expected = copy.deepcopy(first)
     expected["metrics"]["period"].update(start=second_start, end=second_end)
-    expected["collection"].update(window_start=second_start, window_end=second_end)
     assert second == expected
     assert first["metrics"]["merged"]["sync-generated"] == 1
     assert first["advisory_slo"]["state"] == "baseline-pass"
     assert len(metrics.fingerprint(first)) == 16
+    assert metrics.fingerprint(first) == metrics.fingerprint(second)
+
+    # Exercise the collection status filter with date metadata on both reports.
+    first["collection"].update(window_start=first_start, window_end=first_end)
+    second["collection"].update(window_start=second_start, window_end=second_end)
+    assert metrics.fingerprint(first) == metrics.fingerprint(second)
+
+
+def test_fingerprint_ignores_collection_sampling_counts():
+    first = _report(
+        "2026-01-03T00:00:00Z", "2026-01-10T00:00:00Z", datetime(2026, 1, 10, tzinfo=UTC)
+    )
+    first["collection"]["pulls_scanned"] = 10
+    second = copy.deepcopy(first)
+    second["collection"]["pulls_scanned"] = 11
+
     assert metrics.fingerprint(first) == metrics.fingerprint(second)
 
 
