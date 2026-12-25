@@ -1145,6 +1145,52 @@ def test_drawdown_window_under_one_year_passes(tmp_path: Path) -> None:
     assert report.conformant, [v.message for v in report.violations]
 
 
+_WINDOW_VALUE_RETURN_BASIS_BLOCK = (
+    '                return_basis = fact.get("return_basis")\n'
+    "                if not isinstance(return_basis, str) or return_basis not in RETURN_BASIS_VALUES:\n"
+    "                    report.fail(\n"
+    '                        f"return_basis {return_basis!r} must be one of "\n'
+    '                        f"{sorted(RETURN_BASIS_VALUES)}",\n'
+    '                        f"{fact_prefix}return_basis",\n'
+    "                    )\n"
+)
+
+
+def _import_validator_variant(source: str, tmp_path: Path, stem: str):
+    path = tmp_path / f"{stem}.py"
+    path.write_text(source, encoding="utf-8")
+    module_name = f"validate_run_contract_{stem}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _without_window_value_return_basis_check(source: str) -> str:
+    index = source.find(_WINDOW_VALUE_RETURN_BASIS_BLOCK)
+    assert index != -1, "window_value return_basis block missing"
+    return source[:index] + source[index + len(_WINDOW_VALUE_RETURN_BASIS_BLOCK) :]
+
+
+def test_deliberate_break_window_value_return_basis_guard(tmp_path: Path) -> None:
+    """Deliberate-break guard: missing window_value return_basis validates when the check is removed."""
+    broken_source = _without_window_value_return_basis_check(VALIDATOR.read_text(encoding="utf-8"))
+    mod = _import_validator_variant(broken_source, tmp_path, "no_window_return_basis")
+    dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(_make_window_fact())
+    payload["facts"][0].pop("return_basis")
+    path = _write("window_no_return_basis_broken_validator.json", payload)
+    report = mod.validate_fact_sets(
+        paths=[path], schema_dir=SCHEMA_DIR, dictionary_path=dictionary_path
+    )
+    assert report.conformant, [v.message for v in report.violations]
+
+
 def _simulated_value_fact_set_helpers(tmp_path: Path):
     """Shared builders for simulated_value --fact-set tests."""
     mod = _import_validator()
