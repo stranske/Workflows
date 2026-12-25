@@ -10348,3 +10348,128 @@ test('a pinned gate is bound to its own authored criterion, not a bare criterion
   assert.match(rendered, /^- \[x\] `python3 -m pytest tests\/test_a\.py` passes\.$/m);
   assert.match(rendered, /^- \[ \] `\/opt\/python3 -m pytest tests\/test_a\.py` passes\.$/m);
 });
+
+// Production 2026-12-23..25 (#6078, #6118, #6154, #6155): a switch under agent:auto removed
+// only the label of the agent that ran last. When the PR carried a different concrete label,
+// that label stayed beside the new one and every later round waited on multiple-agent-labels.
+function withAgentSwitchEnv(ranking, fn) {
+  return async () => {
+    const previousFetch = global.fetch;
+    const keys = ['HAS_CODEX_AUTH', 'HAS_CLAUDE_OAUTH', 'HAS_CURSOR_AUTH'];
+    const previousEnv = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    keys.forEach((key) => { process.env[key] = 'true'; });
+    global.fetch = async () => ({ status: 200, json: async () => ({
+      schema: 'orchestrator.route-weights/v2', generated_at: new Date().toISOString(),
+      task_types: { implement: { evidence_ok: true, ranking } },
+    }) });
+    try {
+      await fn();
+    } finally {
+      global.fetch = previousFetch;
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  };
+}
+
+function agentLabelsAfter(startLabels, actions) {
+  const current = new Set(startLabels);
+  for (const action of actions) {
+    if (action.type === 'label') action.labels.forEach((name) => current.add(name));
+    if (action.type === 'remove-label') current.delete(action.name);
+  }
+  return Array.from(current);
+}
+
+function stateCommentFor(currentAgent) {
+  return { id: 20, user: { login: 'stranske-keepalive[bot]', type: 'Bot' }, body: formatStateComment({
+    trace: 'fixture-trace', current_agent: currentAgent, iteration: 1, last_switch_iteration: 0,
+  }) };
+}
+
+for (const loopPath of ['../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js']) {
+  test(`agent switch removes every other concrete agent label (${loopPath})`, withAgentSwitchEnv(
+    [{ agent: 'codex', pool_state: 'ok' }, { agent: 'claude', pool_state: 'exhausted' },
+      { agent: 'cursor', pool_state: 'exhausted' }],
+    async () => {
+      const { evaluateKeepaliveLoop: evaluate } = require(loopPath);
+      const replay = replayCompletion({ provider: 'cursor', loopPath, exitCode: 1,
+        output: "You've hit your usage limit. Try again at 9:01 PM" });
+      const workflowRuns = [{ head_sha: 'sha-3989', conclusion: 'success' }];
+
+      // The PR carries agent:claude, but cursor ran last and hit its quota.
+      const startLabels = ['agent:claude', 'agent:auto', 'agents:keepalive'];
+      const pr = { number: 3989, head: { sha: 'sha-3989', ref: 'codex/issue-3989' },
+        labels: startLabels.map((name) => ({ name })), body: prBodyFixture };
+      const github = buildGithubStub({ pr, workflowRuns,
+        comments: [...replay.comments, stateCommentFor('cursor')],
+        failRemoveLabelStatusByName: { 'agent:cursor': 404 } });
+      const result = await evaluate({ github, context: buildContext(3989), core: buildCore() });
+      assert.equal(result.agentType, 'codex');
+      assert.equal(result.delegationShouldSwitch, true);
+      assert.match(result.delegationReason, /cursor-rate-limited/);
+      assert.ok(github.actions.some((a) => a.type === 'remove-label' && a.name === 'agent:claude'),
+        'the concrete label of an agent that did not run last must be removed by the switch');
+      assert.ok(github.actions.some((a) => a.type === 'label' && a.labels.includes('agent:codex')));
+      assert.ok(!github.actions.some((a) => a.type === 'remove-label' && a.name === 'agent:codex'));
+      const after = agentLabelsAfter(startLabels, github.actions);
+      assert.deepEqual(after.filter((name) => /^agent:(claude|codex|cursor)$/.test(name)), ['agent:codex']);
+
+      // The next round, with the labels the switch left, must name codex.
+      const nextPr = { ...pr, labels: after.map((name) => ({ name })) };
+      const nextGithub = buildGithubStub({ pr: nextPr, workflowRuns, comments: [stateCommentFor('codex')] });
+      const next = await evaluate({ github: nextGithub, context: buildContext(3989), core: buildCore() });
+      assert.notEqual(next.delegationReason, 'multiple-agent-labels');
+      assert.notEqual(next.reason, 'multiple-agent-labels');
+      assert.equal(next.agentType, 'codex');
+
+      // A PR whose label does match the last agent: the switch removes that label
+      // and leaves agent:auto, agent:rate-limited and agents:keepalive in place.
+      const matchingPr = { ...pr, labels: ['agent:cursor', 'agent:auto', 'agent:rate-limited',
+        'agents:keepalive'].map((name) => ({ name })) };
+      const matching = buildGithubStub({ pr: matchingPr, workflowRuns,
+        comments: [...replay.comments, stateCommentFor('cursor')] });
+      const matchingResult = await evaluate({ github: matching, context: buildContext(3989), core: buildCore() });
+      assert.equal(matchingResult.agentType, 'codex');
+      assert.equal(matchingResult.delegationShouldSwitch, true);
+      assert.ok(matching.actions.some((a) => a.type === 'remove-label' && a.name === 'agent:cursor'));
+      assert.ok(matching.actions.some((a) => a.type === 'label' && a.labels.includes('agent:codex')));
+      for (const kept of ['agent:auto', 'agent:rate-limited', 'agents:keepalive']) {
+        assert.ok(!matching.actions.some((a) => a.type === 'remove-label' && a.name === kept),
+          `${kept} must not be removed by the switch`);
+      }
+    },
+  ));
+
+  test(`two agent labels recover to the current agent (${loopPath})`, withAgentSwitchEnv(
+    [{ agent: 'codex', pool_state: 'ok' }, { agent: 'claude', pool_state: 'ok' }],
+    async () => {
+      const { evaluateKeepaliveLoop: evaluate } = require(loopPath);
+      const workflowRuns = [{ head_sha: 'sha-6154', conclusion: 'success' }];
+      const pr = { number: 6154, head: { sha: 'sha-6154', ref: 'codex/issue-6154' },
+        labels: ['agent:auto', 'agent:claude', 'agent:codex', 'agents:keepalive']
+          .map((name) => ({ name })), body: prBodyFixture };
+
+      const github = buildGithubStub({ pr, workflowRuns, comments: [stateCommentFor('codex')] });
+      const result = await evaluate({ github, context: buildContext(6154), core: buildCore() });
+      assert.equal(result.agentType, 'codex');
+      assert.equal(result.action, 'run');
+      assert.notEqual(result.reason, 'multiple-agent-labels');
+      assert.ok(github.actions.some((a) => a.type === 'remove-label' && a.name === 'agent:claude'));
+      for (const kept of ['agent:codex', 'agent:auto', 'agents:keepalive']) {
+        assert.ok(!github.actions.some((a) => a.type === 'remove-label' && a.name === kept));
+      }
+
+      // The last agent is not one of the labelled agents: the conflict is kept and the round waits.
+      const unrelated = buildGithubStub({ pr, workflowRuns, comments: [stateCommentFor('cursor')] });
+      const waiting = await evaluate({ github: unrelated, context: buildContext(6154), core: buildCore() });
+      assert.equal(waiting.agentType, '');
+      assert.equal(waiting.action, 'wait');
+      assert.equal(waiting.reason, 'multiple-agent-labels');
+      assert.ok(!unrelated.actions.some((a) => a.type === 'remove-label' && /^agent:/.test(a.name)));
+    },
+  ));
+}
