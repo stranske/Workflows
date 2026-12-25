@@ -28,6 +28,8 @@ def _boundary_table_rows() -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = []
     for line in lines[start + 1 :]:
         stripped = line.strip()
+        if stripped.startswith("#"):
+            break
         if not stripped.startswith("|"):
             if rows:
                 break
@@ -42,6 +44,22 @@ def _boundary_table_rows() -> list[tuple[str, str, str]]:
         assert all(parts), f"boundary table row has an empty column: {line!r}"
         rows.append((parts[0], parts[1], parts[2]))
     return rows
+
+
+def _hosted_seat_entry() -> str:
+    lines = LOCAL_LANES.read_text(encoding="utf-8").splitlines()
+    start = next(
+        (i for i, line in enumerate(lines) if line.lstrip().startswith("- **Hosted seat**")),
+        None,
+    )
+    assert start is not None, "LOCAL_LANES.md must include a '- **Hosted seat**' entry"
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        stripped = line.lstrip()
+        if stripped.startswith("- **") or stripped.startswith("#") or not stripped:
+            break
+        block.append(line)
+    return "\n".join(block)
 
 
 def _local_table_paths(rows: list[tuple[str, str, str]]) -> list[str]:
@@ -75,12 +93,19 @@ def test_boundary_table_paths_exist() -> None:
 
 
 def test_hosted_seat_is_documented() -> None:
-    text = LOCAL_LANES.read_text(encoding="utf-8")
-    assert text.count("lane-seat.yml") >= 1, "LOCAL_LANES.md must name the hosted seat workflow"
+    entry = _hosted_seat_entry()
+    assert entry.count("lane-seat.yml") >= 1, "Hosted seat entry must name lane-seat.yml"
     assert (
-        text.count("stranske/lanes") >= 1
-    ), "LOCAL_LANES.md must name where hosted seat state is kept"
-    assert text.count("45 minutes") >= 1, "LOCAL_LANES.md must state the 45-minute cadence"
+        entry.count("stranske/lanes") >= 1
+    ), "Hosted seat entry must name where hosted seat state is kept"
+    assert entry.count("45 minutes") >= 1, "Hosted seat entry must state the 45-minute cadence"
     assert (
-        text.count("cannot start local agents") >= 1
-    ), "LOCAL_LANES.md must state that the hosted seat cannot start local agents"
+        entry.count("cannot start local agents") >= 1
+    ), "Hosted seat entry must state that the hosted seat cannot start local agents"
+    assert entry.count("`config`") >= 1, "Hosted seat entry must name checked-out path `config`"
+    assert (
+        entry.count("`.github/agents`") >= 1
+    ), "Hosted seat entry must name checked-out path `.github/agents`"
+    assert (
+        entry.count("`.github/scripts`") >= 1
+    ), "Hosted seat entry must name checked-out path `.github/scripts`"
