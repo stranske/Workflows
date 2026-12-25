@@ -135,7 +135,9 @@ jobs:
         (
           (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
            contains(fromJSON('["github-actions[bot]","agents-workflows-bot[bot]","stranske-keepalive[bot]","renovate[bot]","dependabot[bot]"]'), github.event.issue.user.login) ||
-           github.event.sender.login == github.repository_owner) &&
+           github.event.sender.login == github.repository_owner ||
+           (github.event.action == 'labeled' &&
+            github.event.sender.login != github.event.issue.user.login)) &&
           github.event.issue.state != 'closed' &&
           (
             contains(toJson(github.event.issue.labels.*.name), 'agent:') ||

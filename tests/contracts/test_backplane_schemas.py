@@ -94,6 +94,13 @@ def test_interop_readers_includes_trend_model_project() -> None:
     assert data["readers"][:2] == ["stranske/Manager-Mosaic", "stranske/Deliverable-Render"]
 
 
+def test_interop_readers_includes_portable_alpha() -> None:
+    repo_root = SCHEMA_DIR.parent.parent.parent
+    readers_path = repo_root / "config" / "interop_readers.json"
+    data = json.loads(readers_path.read_text())
+    assert "stranske/Portable-Alpha-Extension-Model" in data["readers"]
+
+
 def test_dictionary_perf_period_return_term() -> None:
     dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
     data = json.loads(dictionary_path.read_text())
@@ -110,7 +117,7 @@ def test_dictionary_perf_period_return_term() -> None:
         "entity_types": ["fund"],
         "kind": "period_value",
         "stepped": False,
-        "frequencies": ["M", "Q"],
+        "frequencies": ["M", "Q", "A"],
         "aliases": {
             "Inv-Man-Intake": "performance.monthly",
             "Trend_Model_Project": "returns frame column",
@@ -132,7 +139,7 @@ def test_dictionary_window_value_terms() -> None:
         "entity_types": ["fund"],
         "kind": "window_value",
         "stepped": False,
-        "frequencies": ["M", "Q"],
+        "frequencies": ["M", "Q", "A"],
         "aliases": {"Trend_Model_Project": "trend_analysis.io.fact_set_metrics"},
         "added_for_join": "Trend_Model_Project to Deliverable-Render (metrics path)",
     }
@@ -211,6 +218,27 @@ def test_dictionary_simulated_value_terms() -> None:
     }
     for term_key, expected_entry in expected.items():
         assert data["terms"][term_key] == expected_entry
+
+
+def test_dictionary_return_terms_admit_annual_frequency() -> None:
+    dictionary_path = SCHEMA_DIR.parent / "dictionary" / "terms.json"
+    data = json.loads(dictionary_path.read_text())
+    terms = data["terms"]
+    for term_key in (
+        "perf.period_return",
+        "perf.annual_return",
+        "perf.annual_volatility",
+        "perf.max_drawdown",
+    ):
+        assert terms[term_key]["frequencies"] == ["M", "Q", "A"]
+    sim_terms = [key for key in terms if key.startswith("sim.")]
+    assert sim_terms == [
+        "sim.annual_return",
+        "sim.annual_volatility",
+        "sim.max_drawdown",
+    ]
+    for term_key in sim_terms:
+        assert terms[term_key]["frequencies"] == ["M"]
 
 
 def test_manifest_path_rejects_traversal() -> None:

@@ -121,12 +121,12 @@ For repositories that already exist (not created from Template):
 5. **CI helper scripts required by reusable Python CI**
 
    `reusable-10-ci-python.yml` invokes two repository helper scripts during
-   standard Python CI. Copy these files from the Workflows consumer template
-   whenever the repo uses the template Gate or calls the reusable Python CI
-   workflow directly:
+   standard Python CI. Copy these files from the `stranske/Workflows` repository
+   (not the consumer template tree) whenever the repo uses the template Gate or
+   calls the reusable Python CI workflow directly:
 
-   - [ ] `scripts/sync_test_dependencies.py`
-   - [ ] `tools/resolve_mypy_pin.py`
+   - [ ] `scripts/sync_test_dependencies.py` (source: `stranske/Workflows` at `scripts/sync_test_dependencies.py`)
+   - [ ] `tools/resolve_mypy_pin.py` (source: `stranske/Workflows` at `tools/resolve_mypy_pin.py`)
 
    Verify both helpers are executable from the repository root:
 
@@ -1203,6 +1203,7 @@ Test that sync workflows can access your repo:
 gh workflow run "Maint 68 Sync Consumer Repos" \
   --repo stranske/Workflows \
   -f repos="stranske/<your-repo>" \
+  -f phase=preview \
   -f dry_run=true
 
 # Test version sync
