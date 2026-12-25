@@ -159,6 +159,20 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
     return None
 
 
+_NAMED_TEST_PYTEST_NODE = re.compile(r"`([^`]*(?:test|tests)[^`]*\.py::(?:test|Test)[^`]+)`")
+
+
+def _parse_named_test_pytest_node(named_line: str) -> tuple[str, str, str] | None:
+    """Return (test_id, test_file, test_name) when the named test is a single pytest node id."""
+
+    match = _NAMED_TEST_PYTEST_NODE.search(named_line)
+    if not match:
+        return None
+    test_id = match.group(1)
+    test_file, test_name = test_id.split("::", 1)
+    return test_id, test_file, test_name
+
+
 def _extract_fallback_test_name(named_line: str) -> str | None:
     """Extract a pytest test name from acceptance-criteria prose."""
 
@@ -198,6 +212,16 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
     )
     if not named_line or not break_line:
         return None
+
+    parsed_node = _parse_named_test_pytest_node(named_line)
+    if parsed_node:
+        test_id, test_file, _test_name = parsed_node
+        break_file = "docs/LABELS.md" if test_file == "tests/docs/test_labels_doc.py" else None
+        if break_file is None:
+            break_file = _infer_break_file(break_line, named_line, markdown)
+        if not break_file:
+            return None
+        return DeliberateBreakSpec(test_id, test_file, break_file, _pytest_command(test_id))
 
     test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
     test_name = _extract_fallback_test_name(named_line)
