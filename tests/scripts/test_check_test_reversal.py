@@ -1,4 +1,5 @@
 import subprocess
+import sys
 from pathlib import Path
 
 import scripts.check_test_reversal as check_test_reversal
@@ -23,7 +24,7 @@ def _init_repo(repo: Path) -> None:
 def _run_checker(repo: Path, base: str, head: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
-            "/opt/anaconda3/bin/python3",
+            sys.executable,
             str(Path(__file__).resolve().parents[2] / "scripts/check_test_reversal.py"),
             base,
             head,

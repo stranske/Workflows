@@ -3920,11 +3920,28 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Checkout pull request head
+      - name: Checkout trusted assertion guard helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          sparse-checkout: |
+            scripts/check_test_reversal.py
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+          sparse-checkout-cone-mode: false
+
+      - name: Fetch pull request head for git comparison
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${HEAD_REPO}" = "${GITHUB_REPOSITORY}" ]; then
+            git fetch --no-tags origin "${HEAD_SHA}"
+          else
+            git fetch --no-tags "https://github.com/${HEAD_REPO}.git" "${HEAD_SHA}"
+          fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -3939,20 +3956,15 @@ jobs:
           github-token: ${{ env.WRITE_TOKEN }}
           script: |
             const { execFileSync } = require('child_process');
-            const fs = require('fs');
-            const path = require('path');
-            const retryPath = './.github/scripts/github-api-with-retry.js';
-            const { createTokenAwareRetry } = require(fs.existsSync(retryPath)
-              ? retryPath
-              : path.join(process.env.GITHUB_WORKSPACE || '.', '.github/scripts/github-api-with-retry.js'));
-            const withRetry = createTokenAwareRetry();
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({ github, core });
             const prNumber = Number(process.env.PR_NUMBER);
             const headSha = String(process.env.HEAD_SHA || '');
             const reviewMarker = '<!-- user-review:v1 -->';
             const noticePrefix = '<!-- test-reversal-notice:v1 head=';
 
             const { owner, repo } = context.repo;
-            const { data: pr } = await withRetry(() => github.rest.pulls.get({
+            const { data: pr } = await withRetry((client) => client.rest.pulls.get({
               owner,
               repo,
               pull_number: prNumber,
@@ -3992,12 +4004,12 @@ jobs:
                 }
               }`;
               while (hasNextPage) {
-                const result = await github.graphql(query, {
+                const result = await withRetry((client) => client.graphql(query, {
                   owner,
                   repo,
                   number: prNumber,
                   cursor,
-                });
+                }));
                 const connection = result?.repository?.pullRequest?.reviewThreads;
                 if (!connection) {
                   throw new Error('Unable to read review threads for assertion guard.');
@@ -4059,6 +4071,15 @@ jobs:
               return;
             }
 
+            const headRepo = context.payload.pull_request.head.repo.full_name;
+            const fetchRevision = (sha) => {
+              const args = headRepo === `${owner}/${repo}`
+                ? ['fetch', '--no-tags', 'origin', sha]
+                : ['fetch', '--no-tags', `https://github.com/${headRepo}.git`, sha];
+              execFileSync('git', args, { stdio: 'pipe' });
+            };
+            fetchRevision(reviewedBase);
+
             let payload;
             try {
               const output = execFileSync(
@@ -4070,11 +4091,15 @@ jobs:
             } catch (error) {
               const exitCode = typeof error.status === 'number' ? error.status : 1;
               const stderr = String(error.stderr || error.message || error);
-              if (exitCode === 2) {
+              const stdout = String(error.stdout || '');
+              if (exitCode === 1 && stdout.trim()) {
+                payload = JSON.parse(stdout);
+              } else if (exitCode === 2) {
                 core.warning(`Assertion guard could not parse tests: ${stderr}`);
                 return;
+              } else {
+                throw error;
               }
-              throw error;
             }
 
             if (!Number(payload.changed_assertions)) {
@@ -4087,7 +4112,7 @@ jobs:
               if (alreadyNotified(thread, headSha)) {
                 continue;
               }
-              await withRetry(() => github.graphql(
+              await withRetry((client) => client.graphql(
                 `mutation($threadId:ID!, $body:String!) {
                   addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId, body:$body}) {
                     comment { id }
