@@ -9,8 +9,9 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -661,14 +662,19 @@ def build_remediation_states(
     global_errors: list[str] | None = None,
     deliveries: list[dict[str, object]] | None = None,
     now: datetime | None = None,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
+    oldest_undelivered_changes: dict[str, tuple[datetime, str]] | None = None,
 ) -> dict[str, dict[str, object]]:
     """Classify drift using the current compiler-plan branch, not PR presence alone.
 
     Every non-converged state carries ``blocking``. The measuring window is the draining
     window: Maint 68 is the drain, and uncovered drift asks for action only once the
     drain has had ``SYNC_COVERAGE_MAX_AGE`` to cover it (see ``delivery_anchor``).
+    If an oldest undelivered source change is provided (globally or per repo), the
+    lease is measured from that change rather than from the last delivery.
     """
-    current_time = now or datetime.now(UTC)
+    current_time = _normalize_utc(now) if now is not None else datetime.now(UTC)
     anchor = delivery_anchor(deliveries, current_plan_id)
     candidate_repos = candidate_repos or set()
     gaps_by_repo: dict[str, list[str]] = {repo: [] for repo in repos}
@@ -748,8 +754,21 @@ def build_remediation_states(
                 "categories": categories,
             }
         else:
+            repo_change = (oldest_undelivered_changes or {}).get(repo)
+            if repo_change is not None:
+                change_at, change_file = repo_change
+            else:
+                change_at, change_file = (
+                    oldest_undelivered_change_at,
+                    oldest_undelivered_change_file,
+                )
             states[repo] = {
-                **uncovered_state(anchor, current_time),
+                **uncovered_state(
+                    anchor,
+                    current_time,
+                    oldest_undelivered_change_at=change_at,
+                    oldest_undelivered_change_file=change_file,
+                ),
                 "expected_branch": repo_expected_branch,
                 "categories": categories,
             }
@@ -772,19 +791,20 @@ def apply_uncovered_clock(
     for longer than the lease is blocking whatever the delivery history says.
     ``previous`` None means no saved clock: every uncovered repo starts now.
     """
+    now_utc = _normalize_utc(now)
     previous = previous or {}
     first_seen: dict[str, str] = {}
     for repo, item in states.items():
         if item.get("state") not in UNCOVERED_STATES:
             continue
-        seen = parse_github_timestamp(previous.get(repo)) or now
-        if seen > now:
-            seen = now
+        seen = parse_github_timestamp(previous.get(repo)) or now_utc
+        if seen > now_utc:
+            seen = now_utc
         anchor = parse_github_timestamp(item.get("uncovered_since"))
         since = min(seen, anchor) if anchor is not None else seen
         first_seen[repo] = seen.strftime("%Y-%m-%dT%H:%M:%SZ")
         item["uncovered_since"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
-        if now - since > SYNC_COVERAGE_MAX_AGE and item.get("blocking") is not True:
+        if now_utc - since > SYNC_COVERAGE_MAX_AGE and item.get("blocking") is not True:
             item["blocking"] = True
             item["reason"] = (
                 f"{item.get('reason', '')}; uncovered since {item['uncovered_since']}, "
@@ -841,17 +861,320 @@ def delivery_anchor(
     }
 
 
-def uncovered_state(anchor: dict[str, object], now: datetime) -> dict[str, object]:
+def _run_git_lookup(
+    cwd: Path,
+    args: list[str],
+    *,
+    operation: str,
+    target: str,
+) -> str | None:
+    """Run a read-only git lookup, emitting a warning before returning None on failure."""
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(cwd), *args],
+            text=True,
+            stderr=subprocess.PIPE,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = ""
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            stderr_lines = [line.strip() for line in exc.stderr.splitlines() if line.strip()]
+            if stderr_lines:
+                detail = stderr_lines[0]
+        if not detail:
+            detail = str(exc) or type(exc).__name__
+        print(
+            f"::warning::Git lookup failed ({operation}) for {target}: {detail}; "
+            "falling back to Maint 68 delivery timestamps"
+        )
+        return None
+
+
+def _resolve_git_repo_root(
+    path: Path,
+    *,
+    root_cache: dict[Path, Path | None],
+    shallow_cache: dict[Path, bool],
+) -> Path | None:
+    """Return the non-shallow git repository root containing ``path``, or None."""
+    resolved = path.resolve()
+    directory = resolved if resolved.is_dir() else resolved.parent
+    if directory in root_cache:
+        return root_cache[directory]
+
+    toplevel_output = _run_git_lookup(
+        directory,
+        ["rev-parse", "--show-toplevel"],
+        operation="rev-parse --show-toplevel",
+        target=str(directory),
+    )
+    toplevel = toplevel_output.strip() if toplevel_output is not None else ""
+    if not toplevel:
+        root_cache[directory] = None
+        return None
+
+    root = Path(toplevel).resolve()
+    if root not in shallow_cache:
+        shallow_output = _run_git_lookup(
+            root,
+            ["rev-parse", "--is-shallow-repository"],
+            operation="rev-parse --is-shallow-repository",
+            target=str(root),
+        )
+        if shallow_output is None:
+            shallow_cache[root] = True
+        else:
+            is_shallow = shallow_output.strip().lower() == "true"
+            shallow_cache[root] = is_shallow
+            if is_shallow:
+                print(
+                    "::warning::Git checkout is shallow; skipping source-change commit timestamps "
+                    "and falling back to Maint 68 delivery timestamps"
+                )
+
+    if shallow_cache[root]:
+        root_cache[directory] = None
+        return None
+
+    root_cache[directory] = root
+    return root
+
+
+def _parse_git_commit_timestamps(output: str) -> list[datetime]:
+    timestamps: list[datetime] = []
+    for line in output.splitlines():
+        parsed = parse_github_timestamp(line.strip())
+        if parsed is not None:
+            timestamps.append(parsed)
+    return timestamps
+
+
+def _normalize_utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _escape_git_ere(value: str) -> str:
+    return re.sub(r"([\\.^$*+?()|{}\[\]])", r"\\\1", value)
+
+
+def _select_undelivered_commit_time(
+    commits: list[datetime],
+    last_delivered_at: datetime | None,
+) -> datetime | None:
+    """Select the oldest undelivered commit time from complete first-parent history.
+
+    - When ``last_delivered_at`` is known, picks the oldest commit strictly after that
+      delivery (filtering over the full traversal so backdated commits cannot truncate
+      history). If no commit landed after ``last_delivered_at`` (consumer-side drift or
+      an older missed sync), falls back to the latest commit touching the item.
+    - When ``last_delivered_at`` is None (no delivery baseline), returns the oldest
+      commit touching the item so repeated edits cannot postpone an undelivered change.
+    """
+    if not commits:
+        return None
+    if last_delivered_at is not None:
+        last_utc = _normalize_utc(last_delivered_at)
+        after_commits = [ts for ts in commits if ts > last_utc]
+        if after_commits:
+            return min(after_commits)
+        return commits[0]
+    return min(commits)
+
+
+def _git_oldest_undelivered_file_time(
+    file_path: Path,
+    repo_root: Path,
+    last_delivered_at: datetime | None,
+) -> datetime | None:
+    """Return the commit time of the oldest undelivered change to ``file_path``.
+
+    Follows ``--first-parent`` across the full file history (without ``--after`` so
+    backdated commits cannot truncate traversal) so merge commits age from when the
+    change landed on the target branch. With a known ``last_delivered_at``, returns the
+    oldest commit strictly after that delivery (falling back to the latest commit when no
+    later commit exists). With no delivery baseline, returns the oldest commit touching
+    the file so repeated edits cannot reset an expired lease.
+    """
+    try:
+        rel = file_path.resolve().relative_to(repo_root).as_posix()
+    except ValueError:
+        return None
+
+    output = _run_git_lookup(
+        repo_root,
+        ["log", "--first-parent", "--format=%cI", "--", rel],
+        operation="git log file history",
+        target=rel,
+    )
+    if output is None:
+        return None
+    return _select_undelivered_commit_time(
+        _parse_git_commit_timestamps(output),
+        last_delivered_at,
+    )
+
+
+def _git_oldest_undelivered_removal_time(
+    manifest_path: Path,
+    removal_target: str,
+    repo_root: Path,
+    last_delivered_at: datetime | None,
+) -> datetime | None:
+    """Return the commit time for an undelivered manifest removal entry.
+
+    Uses ``-G`` over the full ``--first-parent`` history (without ``--after`` so backdated
+    commits cannot truncate traversal) so moving an existing target from a copy-synced
+    section into ``removals`` resolves to the retirement commit when a delivery baseline
+    exists, and fails closed to the oldest matching commit when no baseline exists.
+    """
+    try:
+        rel = manifest_path.resolve().relative_to(repo_root).as_posix()
+    except ValueError:
+        return None
+
+    pattern = f"(^|[^A-Za-z0-9_./-]){_escape_git_ere(removal_target)}([^A-Za-z0-9_./-]|$)"
+    output = _run_git_lookup(
+        repo_root,
+        ["log", "--first-parent", "-m", "--format=%cI", "-G", pattern, "--", rel],
+        operation="git log removal history",
+        target=f"{rel} ({removal_target})",
+    )
+    if output is None:
+        return None
+    commits = _parse_git_commit_timestamps(output)
+    if commits:
+        return _select_undelivered_commit_time(commits, last_delivered_at)
+    return _git_oldest_undelivered_file_time(manifest_path, repo_root, last_delivered_at)
+
+
+def find_oldest_undelivered_source_change(
+    source_files: Iterable[Path],
+    *,
+    last_delivered_at: datetime | None = None,
+    manifest_path: Path | None = None,
+    removal_targets: Iterable[str] = (),
+    _root_cache: dict[Path, Path | None] | None = None,
+    _shallow_cache: dict[Path, bool] | None = None,
+    _commit_cache: dict[tuple[str, str], datetime | None] | None = None,
+) -> tuple[datetime | None, str | None]:
+    """Find the oldest undelivered source commit among drifted/missing/obsolete items.
+
+    Returns ``(oldest_commit_time, repo_relative_file_label)``. Fails closed to
+    ``(None, None)`` if the repository is shallow or any undelivered item's commit
+    timestamp cannot be resolved from git, so unknown-age drift is never masked by a
+    newer tracked file.
+    """
+    files = sorted({Path(item) for item in source_files}, key=str)
+    removals = sorted({str(target) for target in removal_targets if target})
+    if not files and not removals:
+        return None, None
+
+    root_cache = _root_cache if _root_cache is not None else {}
+    shallow_cache = _shallow_cache if _shallow_cache is not None else {}
+    commit_cache = _commit_cache if _commit_cache is not None else {}
+
+    oldest: tuple[datetime, str] | None = None
+
+    for file_path in files:
+        if not file_path.is_file():
+            return None, None
+        repo_root = _resolve_git_repo_root(
+            file_path, root_cache=root_cache, shallow_cache=shallow_cache
+        )
+        if repo_root is None:
+            return None, None
+        try:
+            label = file_path.resolve().relative_to(repo_root).as_posix()
+        except ValueError:
+            return None, None
+        cache_key = ("file", str(file_path.resolve()))
+        if cache_key not in commit_cache:
+            commit_cache[cache_key] = _git_oldest_undelivered_file_time(
+                file_path, repo_root, last_delivered_at
+            )
+        commit_time = commit_cache[cache_key]
+        if commit_time is None:
+            return None, None
+        candidate = (commit_time, label)
+        if oldest is None or candidate < oldest:
+            oldest = candidate
+
+    if removals:
+        if manifest_path is None or not manifest_path.is_file():
+            return None, None
+        manifest_root = _resolve_git_repo_root(
+            manifest_path, root_cache=root_cache, shallow_cache=shallow_cache
+        )
+        if manifest_root is None:
+            return None, None
+        try:
+            manifest_label = manifest_path.resolve().relative_to(manifest_root).as_posix()
+        except ValueError:
+            return None, None
+        for removal_target in removals:
+            cache_key = ("removal", f"{manifest_path.resolve()}::{removal_target}")
+            if cache_key not in commit_cache:
+                commit_cache[cache_key] = _git_oldest_undelivered_removal_time(
+                    manifest_path, removal_target, manifest_root, last_delivered_at
+                )
+            commit_time = commit_cache[cache_key]
+            if commit_time is None:
+                return None, None
+            candidate = (commit_time, f"{manifest_label} ({removal_target})")
+            if oldest is None or candidate < oldest:
+                oldest = candidate
+
+    return oldest if oldest is not None else (None, None)
+
+
+def find_oldest_undelivered_changes_by_repo(
+    undelivered_sources_by_repo: dict[str, set[Path]],
+    undelivered_removals_by_repo: dict[str, set[str]],
+    *,
+    last_delivered_at: datetime | None = None,
+    manifest_path: Path | None = None,
+) -> dict[str, tuple[datetime, str]]:
+    """Resolve the oldest undelivered source change per consumer repository."""
+    root_cache: dict[Path, Path | None] = {}
+    shallow_cache: dict[Path, bool] = {}
+    commit_cache: dict[tuple[str, str], datetime | None] = {}
+    results: dict[str, tuple[datetime, str]] = {}
+
+    repos = sorted(set(undelivered_sources_by_repo) | set(undelivered_removals_by_repo))
+    for repo in repos:
+        change_at, change_file = find_oldest_undelivered_source_change(
+            undelivered_sources_by_repo.get(repo, ()),
+            last_delivered_at=last_delivered_at,
+            manifest_path=manifest_path,
+            removal_targets=undelivered_removals_by_repo.get(repo, ()),
+            _root_cache=root_cache,
+            _shallow_cache=shallow_cache,
+            _commit_cache=commit_cache,
+        )
+        if change_at is not None and change_file is not None:
+            results[repo] = (change_at, change_file)
+    return results
+
+
+def uncovered_state(
+    anchor: dict[str, object],
+    now: datetime,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
+) -> dict[str, object]:
     """Classify drift that no open current-plan sync PR covers.
 
-    - The current plan has not been through Maint 68 yet, and Maint 68 delivered within
-      the lease: main moved after the last delivery, and the next run delivers it
-      (``pending_delivery``, not blocking).
     - Maint 68 delivered the current plan and still no PR covers the repo: uncovered
       since that first delivery; blocking once that is older than the lease.
-    - The delivery history is unreadable, empty, or older than the lease: blocking now,
-      because nothing shows the drain is running.
+    - The current plan has not been delivered yet and the oldest undelivered source
+      change is known: the lease starts at that commit time (``pending_delivery`` while
+      within the lease, whatever the age of the last delivery; blocking ``untracked_drift``
+      once past the lease).
+    - Without source-change timing, falls back to Maint 68's last delivery time:
+      ``pending_delivery`` if Maint 68 delivered within the lease, otherwise blocking.
+    - Unreadable delivery history always blocks at once.
     """
+    now_utc = _normalize_utc(now)
     lease_hours = int(SYNC_COVERAGE_MAX_AGE.total_seconds() // 3600)
     if not anchor.get("readable"):
         return {
@@ -864,33 +1187,81 @@ def uncovered_state(anchor: dict[str, object], now: datetime) -> dict[str, objec
             ),
         }
     first = anchor.get("current_plan_first_delivered_at")
-    last = anchor.get("last_delivered_at")
     if isinstance(first, datetime):
+        first_utc = _normalize_utc(first)
+        first_iso = first_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         return {
             "state": "untracked_drift",
-            "blocking": now - first > SYNC_COVERAGE_MAX_AGE,
-            "uncovered_since": first.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "blocking": now_utc - first_utc > SYNC_COVERAGE_MAX_AGE,
+            "uncovered_since": first_iso,
             "reason": (
                 "no open sync PR matches the current compiler plan, which Maint 68 "
-                f"first delivered at {first.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+                f"first delivered at {first_iso}"
             ),
         }
-    if isinstance(last, datetime) and now - last <= SYNC_COVERAGE_MAX_AGE:
+
+    change_at = oldest_undelivered_change_at
+    if change_at is None:
+        raw_change_at = anchor.get("oldest_undelivered_change_at")
+        if isinstance(raw_change_at, datetime):
+            change_at = raw_change_at
+    change_file = oldest_undelivered_change_file
+    if change_file is None:
+        raw_change_file = anchor.get("oldest_undelivered_change_file")
+        if isinstance(raw_change_file, str) and raw_change_file:
+            change_file = raw_change_file
+
+    if isinstance(change_at, datetime):
+        change_utc = _normalize_utc(change_at)
+        change_iso = change_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        file_info = f" ({change_file})" if change_file else ""
+        if now_utc - change_utc <= SYNC_COVERAGE_MAX_AGE:
+            return {
+                "state": "pending_delivery",
+                "blocking": False,
+                "uncovered_since": change_iso,
+                "reason": (
+                    f"oldest undelivered source change{file_info} at {change_iso}; "
+                    "the next Maint 68 run will deliver it"
+                ),
+            }
         return {
-            "state": "pending_delivery",
-            "blocking": False,
-            "uncovered_since": None,
+            "state": "untracked_drift",
+            "blocking": True,
+            "uncovered_since": change_iso,
             "reason": (
-                "main moved after the last Maint 68 delivery "
-                f"({last.strftime('%Y-%m-%dT%H:%M:%SZ')}); the next run delivers the current plan"
+                f"oldest undelivered source change{file_info} at {change_iso} "
+                f"exceeded the {lease_hours}h lease without delivery"
+            ),
+        }
+
+    last = anchor.get("last_delivered_at")
+    if isinstance(last, datetime):
+        last_utc = _normalize_utc(last)
+        last_iso = last_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if now_utc - last_utc <= SYNC_COVERAGE_MAX_AGE:
+            return {
+                "state": "pending_delivery",
+                "blocking": False,
+                "uncovered_since": None,
+                "reason": (
+                    f"main moved after the last Maint 68 delivery ({last_iso}); "
+                    "the next run delivers the current plan"
+                ),
+            }
+        return {
+            "state": "untracked_drift",
+            "blocking": True,
+            "uncovered_since": last_iso,
+            "reason": (
+                "the current compiler plan was never delivered, and Maint 68 has not delivered "
+                f"anything within the {lease_hours}h lease"
             ),
         }
     return {
         "state": "untracked_drift",
         "blocking": True,
-        "uncovered_since": (
-            last.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(last, datetime) else None
-        ),
+        "uncovered_since": None,
         "reason": (
             "the current compiler plan was never delivered, and Maint 68 has not delivered "
             f"anything within the {lease_hours}h lease"
@@ -938,6 +1309,9 @@ def build_report(
     deliveries: list[dict[str, object]] | None = None,
     uncovered_first_seen: dict[str, str] | None = None,
     now: datetime | None = None,
+    oldest_undelivered_change_at: datetime | None = None,
+    oldest_undelivered_change_file: str | None = None,
+    oldest_undelivered_changes: dict[str, tuple[datetime, str]] | None = None,
 ) -> dict[str, object]:
     unmeasured_create_only = unmeasured_create_only or set()
     skipped = skipped or set()
@@ -973,6 +1347,9 @@ def build_report(
         global_errors=global_errors,
         deliveries=deliveries,
         now=now,
+        oldest_undelivered_change_at=oldest_undelivered_change_at,
+        oldest_undelivered_change_file=oldest_undelivered_change_file,
+        oldest_undelivered_changes=oldest_undelivered_changes,
     )
     first_seen = apply_uncovered_clock(
         remediation_states, uncovered_first_seen, now or datetime.now(UTC)
@@ -1492,6 +1869,8 @@ def main() -> int:
     obsolete: set[str] = set()
     unmeasured_create_only: set[str] = set()
     skipped: set[str] = set()
+    undelivered_sources_by_repo: dict[str, set[Path]] = {repo: set() for repo in repos}
+    undelivered_removals_by_repo: dict[str, set[str]] = {repo: set() for repo in repos}
 
     remote_trees: dict[str, dict[str, dict[str, object]]] = {}
     blob_text_cache: dict[tuple[str, str], str | None] = {}
@@ -1520,6 +1899,7 @@ def main() -> int:
         remote_entry = remote_trees.get(repo, {}).get(remote_target)
         if remote_entry is None:
             missing.add(f"{repo}: {remote_target}")
+            undelivered_sources_by_repo[repo].add(local_file)
             return
         if remote_entry.get("type") != "blob" or not remote_entry.get("sha"):
             errors.add(f"{repo}: {remote_target} (unexpected remote tree entry)")
@@ -1539,9 +1919,11 @@ def main() -> int:
             local_text = None
         if remote_text is None or local_text is None:
             drift.add(f"{repo}: {remote_target}")
+            undelivered_sources_by_repo[repo].add(local_file)
             return
         if comparable_lines(local_text) != comparable_lines(remote_text):
             drift.add(f"{repo}: {remote_target}")
+            undelivered_sources_by_repo[repo].add(local_file)
 
     for section in sections:
         for entry in compiled.section(section):
@@ -1586,6 +1968,21 @@ def main() -> int:
         for repo, remote_tree in remote_trees.items():
             if repo not in skip_repos and removal.target in remote_tree:
                 obsolete.add(f"{repo}: {removal.target}")
+                undelivered_removals_by_repo[repo].add(removal.target)
+
+    deliveries = read_deliveries(getattr(args, "deliveries_json", ""))
+    anchor = delivery_anchor(deliveries, current_plan_id)
+    if anchor.get("readable") and anchor.get("current_plan_first_delivered_at") is None:
+        raw_last_delivered = anchor.get("last_delivered_at")
+        last_delivered_at = raw_last_delivered if isinstance(raw_last_delivered, datetime) else None
+        oldest_undelivered_changes = find_oldest_undelivered_changes_by_repo(
+            undelivered_sources_by_repo,
+            undelivered_removals_by_repo,
+            last_delivered_at=last_delivered_at,
+            manifest_path=manifest_path,
+        )
+    else:
+        oldest_undelivered_changes = {}
 
     report = build_report(
         repos=repos,
@@ -1600,8 +1997,9 @@ def main() -> int:
         token_diagnostics=token_diagnostics,
         current_plan_id=current_plan_id,
         candidate_repos=candidate_repos,
-        deliveries=read_deliveries(getattr(args, "deliveries_json", "")),
+        deliveries=deliveries,
         uncovered_first_seen=read_uncovered_clock(getattr(args, "uncovered_clock", "")),
+        oldest_undelivered_changes=oldest_undelivered_changes,
     )
     if gate_entry is not None:
         gate_lines = gate_trigger_lines(repos, gate_entry, remote_trees, read_blob)

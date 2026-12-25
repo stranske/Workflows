@@ -94,6 +94,16 @@ def test_comparison_reads_the_drain_history() -> None:
     assert compare["env"]["CONSUMER_SYNC_DELIVERIES_JSON"] == "artifacts/maint-68-deliveries.json"
 
 
+def test_check_drift_uses_full_git_history_for_source_change_timestamps() -> None:
+    """Issue #6036: source-change commit timestamps require a non-shallow checkout."""
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = data["jobs"]["check-drift"]["steps"]
+    checkout = next(
+        step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert checkout.get("with", {}).get("fetch-depth") == 0
+
+
 @pytest.mark.parametrize(
     ("repos", "outcome", "publishes", "resolves"),
     [

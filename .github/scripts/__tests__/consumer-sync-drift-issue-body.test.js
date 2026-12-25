@@ -332,3 +332,33 @@ test('the report verdict and delivery-anchored age win over a new issue starting
   });
   assert.equal(coverageLedger(young, { now: NOW }).blocking.length, 0);
 });
+
+test('blocking pending_delivery from the uncovered clock stays blocking in the issue ledger', () => {
+  const report = inFlight({
+    'o/a': {
+      state: 'pending_delivery',
+      blocking: false,
+      uncovered_since: hoursBefore(1),
+      reason: 'oldest undelivered source change (tools/requirements-llm.txt) at recent; the next Maint 68 run will deliver it',
+    },
+    'o/b': {
+      state: 'pending_delivery',
+      blocking: true,
+      uncovered_since: hoursBefore(112),
+      reason: 'oldest undelivered source change (tools/requirements-llm.txt) at recent; uncovered since old, past the coverage lease',
+    },
+  });
+  const ledger = coverageLedger(report, { now: NOW });
+  assert.deepEqual(ledger.covered.map((item) => item.repo), ['o/a']);
+  assert.deepEqual(ledger.blocking.map((item) => item.repo), ['o/b']);
+  assert.equal(Math.floor(ledger.blocking[0].ageHours), 112);
+  const body = formatIssueBody(report, { now: NOW });
+  assert.match(
+    body,
+    /waiting for the next Maint 68 delivery: 1, uncovered: 1 \(blocking, past the 108h lease: 1; draining, within the lease: 0\)/,
+  );
+  assert.match(body, /- o\/b: pending_delivery, uncovered since .* \(112h, blocking\)/);
+  assert.match(body, /- `o\/b`: drift with no delivery PR for the current plan for 112h/);
+  const comment = formatIssueComment(report, { now: NOW });
+  assert.match(comment, /blocking, past the 108h lease: 1/);
+});
