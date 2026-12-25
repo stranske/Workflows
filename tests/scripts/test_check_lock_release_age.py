@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from scripts import check_lock_release_age as clra
+from scripts.sync_dev_dependencies import uv_age_limit_block
 
 BUILT = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
 
@@ -46,6 +47,7 @@ def test_parse_limit_reads_the_fleet_value() -> None:
 def test_young_non_exempt_pin_fails_and_exempt_tool_passes(tmp_path: Path, capsys) -> None:
     lock = tmp_path / "requirements.lock"
     lock.write_text(LOCK, encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(uv_age_limit_block(), encoding="utf-8")
     argv = [str(lock), "--built-at", "2026-12-25T12:00:00Z"]
 
     rc = clra.main(argv, lookup=_lookup({"old-pkg": 10, "Young_Pkg": 0.7, "ruff": 1.0}))
@@ -56,8 +58,35 @@ def test_young_non_exempt_pin_fails_and_exempt_tool_passes(tmp_path: Path, capsy
     assert "ruff==0.17.8 (1.0 d) (exempt Workflows-pinned tool)" in out
 
     rc = clra.main(argv, lookup=_lookup({"old-pkg": 10, "Young_Pkg": 3.5, "ruff": 1.0}))
+    out = capsys.readouterr().out
     assert rc == 0
-    assert "1 under 3 days old, 0 of them not exempt" in capsys.readouterr().out
+    assert "1 under 3 days old, 0 of them not exempt" in out
+    assert "[tool.uv] exclude-newer = '3 days'" in out
+
+
+def test_clean_lock_fails_when_pyproject_lacks_the_uv_limit(tmp_path: Path, capsys) -> None:
+    """A clean lock is no pilot evidence unless uv was told to enforce the age."""
+    lock = tmp_path / "requirements.lock"
+    lock.write_text("old-pkg==1.0.0\n", encoding="utf-8")
+    argv = [str(lock), "--built-at", "2026-12-25T12:00:00Z"]
+    clean = _lookup({"old-pkg": 10})
+
+    assert clra.main(argv, lookup=clean) == 1
+    assert "missing, so uv had no exclude-newer limit" in capsys.readouterr().out
+
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'product'\n", encoding="utf-8")
+    assert clra.main(argv, lookup=clean) == 1
+    assert "exclude-newer is None, expected '3 days'" in capsys.readouterr().out
+
+
+def test_uv_limit_must_exempt_every_workflows_pinned_tool(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(uv_age_limit_block().replace('"ruff" = false, ', ""), encoding="utf-8")
+    problems = clra.uv_limit_problems(pyproject, "3 days", clra.UV_EXCLUDE_NEWER_EXEMPT)
+    assert problems == [f"{pyproject}: [tool.uv] exclude-newer-package does not exempt ruff"]
+
+    pyproject.write_text(uv_age_limit_block(), encoding="utf-8")
+    assert clra.uv_limit_problems(pyproject, "3 days", clra.UV_EXCLUDE_NEWER_EXEMPT) == []
 
 
 def test_unknown_upload_time_fails_closed() -> None:

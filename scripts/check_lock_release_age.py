@@ -6,7 +6,8 @@ This is the pilot check for stranske/Workflows#6136. The fleet preset drops Reno
 (written by ``sync_dev_dependencies.py``) enforces the age while uv resolves. This script
 reads every ``name==version`` pin in the lock, looks up its PyPI upload time, and fails
 when a pin that is not an exempt Workflows-pinned tool is younger than the limit at
-build time.
+build time. It also fails unless the ``pyproject.toml`` beside the lock carries that limit,
+so a clean lock counts as evidence only when uv was told to enforce the age.
 
 Usage:
     python scripts/check_lock_release_age.py requirements.lock \
@@ -19,6 +20,7 @@ import argparse
 import json
 import re
 import sys
+import tomllib
 import urllib.request
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
@@ -77,6 +79,30 @@ def pypi_upload_time(name: str, version: str) -> datetime | None:
     return min(times) if times else None
 
 
+def uv_limit_problems(pyproject: Path, limit: str, exempt: Iterable[str]) -> list[str]:
+    """Return why ``pyproject`` does not make uv enforce ``limit``; empty when it does."""
+    if not pyproject.is_file():
+        return [f"{pyproject}: missing, so uv had no exclude-newer limit"]
+    try:
+        uv = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("tool", {}).get("uv", {})
+    except tomllib.TOMLDecodeError as exc:
+        return [f"{pyproject}: cannot parse TOML ({exc})"]
+    problems: list[str] = []
+    if uv.get("exclude-newer") != limit:
+        problems.append(
+            f"{pyproject}: [tool.uv] exclude-newer is {uv.get('exclude-newer')!r}, "
+            f"expected {limit!r}"
+        )
+    packages = uv.get("exclude-newer-package", {})
+    packages = packages if isinstance(packages, dict) else {}
+    missing = [name for name in exempt if packages.get(name) is not False]
+    if missing:
+        problems.append(
+            f"{pyproject}: [tool.uv] exclude-newer-package does not exempt " + ", ".join(missing)
+        )
+    return problems
+
+
 def check_lock(
     pins: list[tuple[str, str]],
     built_at: datetime,
@@ -124,6 +150,12 @@ def main(argv: list[str] | None = None, lookup: UploadLookup = pypi_upload_time)
         help="ISO time the lock was built (default: now)",
     )
     parser.add_argument("--limit", default=UV_EXCLUDE_NEWER, help="age limit, e.g. '3 days'")
+    parser.add_argument(
+        "--pyproject",
+        type=Path,
+        default=None,
+        help="pyproject.toml uv read for the lock (default: the one beside the lock)",
+    )
     args = parser.parse_args(argv)
 
     built_at = args.built_at or datetime.now(UTC).replace(microsecond=0)
@@ -134,7 +166,16 @@ def main(argv: list[str] | None = None, lookup: UploadLookup = pypi_upload_time)
     print(f"{args.lockfile}: {lines[0]}")
     for line in lines[1:]:
         print(line)
-    return 1 if failures else 0
+    pyproject = args.pyproject or args.lockfile.parent / "pyproject.toml"
+    problems = uv_limit_problems(pyproject, args.limit, UV_EXCLUDE_NEWER_EXEMPT)
+    if not problems:
+        print(
+            f"{pyproject}: [tool.uv] exclude-newer = {args.limit!r}, "
+            f"{len(UV_EXCLUDE_NEWER_EXEMPT)} Workflows-pinned tools exempt"
+        )
+    for problem in problems:
+        print(problem)
+    return 1 if failures or problems else 0
 
 
 if __name__ == "__main__":
