@@ -1,10 +1,9 @@
 """Reusable Python CI survives one transient ``setup-uv`` failure (#6109).
 
-Workflows-Integration-Tests run 51450232827 failed at ``Typecheck only (3.14) /
-typecheck-mypy`` step ``Install uv``: setup-uv timed out after 5s fetching its uv
-version manifest from raw.githubusercontent.com. Every job in
-``reusable-10-ci-python.yml`` that installs uv
-must tolerate one such blip by retrying the install once.
+Workflows-Integration-Tests run 51450232827 failed at ``Typecheck only (3.14) / typecheck-mypy``
+step ``Install uv``: setup-uv timed out after 5s fetching its uv version manifest from
+raw.githubusercontent.com. Every job in ``reusable-10-ci-python.yml`` that installs uv must tolerate
+one such blip by retrying the install once.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ RETRY_CONDITION = "${{ steps.setup-uv.outcome == 'failure' }}"
 UV_JOBS = ("lint-format", "lint-ruff", "typecheck-mypy", "tests")
 
 
-def _jobs() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+def _workflow() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
 def _setup_uv_steps(steps: list[dict]) -> list[tuple[int, dict]]:
@@ -34,8 +33,10 @@ def _setup_uv_steps(steps: list[dict]) -> list[tuple[int, dict]]:
 
 
 def test_every_uv_install_retries_once_after_failure() -> None:
+    workflow = _workflow()
+    workflow_run_defaults = workflow.get("defaults", {}).get("run", {})
     jobs_with_uv = set()
-    for job_name, job in _jobs().items():
+    for job_name, job in workflow["jobs"].items():
         steps = job.get("steps") or []
         uv_steps = _setup_uv_steps(steps)
         if not uv_steps:
@@ -56,6 +57,10 @@ def test_every_uv_install_retries_once_after_failure() -> None:
             "sleep",
             "15",
         ], f"{job_name}: wait 15 seconds before retrying setup-uv"
+        job_run_defaults = job.get("defaults", {}).get("run", {})
+        wait_shell = wait.get("shell") or job_run_defaults.get("shell")
+        wait_shell = wait_shell or workflow_run_defaults.get("shell", "bash")
+        assert wait_shell in {"bash", "sh"}, f"{job_name}: run the retry delay in a POSIX shell"
         assert wait.get("if") == RETRY_CONDITION, f"{job_name}: wait must follow a failure"
         assert retry.get("if") == RETRY_CONDITION, f"{job_name}: retry must follow a failure"
         assert retry["uses"] == first["uses"], f"{job_name}: retry must use the same pin"
@@ -75,7 +80,7 @@ def test_every_uv_install_retries_once_after_failure() -> None:
 def test_uv_setup_must_succeed_before_cache_restore_and_dependency_installation(
     job_name: str,
 ) -> None:
-    steps = _jobs()[job_name]["steps"]
+    steps = _workflow()["jobs"][job_name]["steps"]
     retry_index, _ = _setup_uv_steps(steps)[-1]
     cache_index = next(
         index for index, step in enumerate(steps) if step.get("name") == "Cache uv artifacts"
