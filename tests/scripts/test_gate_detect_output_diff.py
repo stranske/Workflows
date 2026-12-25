@@ -9,6 +9,7 @@ from scripts import gate_detect_output_diff as diff
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOST_GATE_WORKFLOW = REPO_ROOT / ".github/workflows/pr-00-gate.yml"
 HOST_DETECT_BASELINE = REPO_ROOT / "tests/fixtures/pr-00-gate-known-green-host-detect.yml"
+PR_VERIFICATION_EVIDENCE_PLAN = REPO_ROOT / "docs/orchestrator/pr-verification-evidence-plan.md"
 
 
 def _write(path: Path, text: str) -> Path:
@@ -444,6 +445,13 @@ def test_host_gate_detect_outputs_match_committed_baseline() -> None:
         diff.main(["--candidate", str(HOST_GATE_WORKFLOW), "--baseline", str(HOST_DETECT_BASELINE)])
         == 0
     )
+
+
+def test_issue_6121_pr_verification_plan_rejects_stale_unwired_claim() -> None:
+    """Issue #6121: Known gaps must not claim host Gate omits gate_detect_output_diff."""
+    text = PR_VERIFICATION_EVIDENCE_PLAN.read_text(encoding="utf-8")
+    assert "not yet wired into Gate CI" not in text
+    assert "template-drift-allowlist.txt" in text
 
 
 def test_cli_exits_nonzero_when_strict_baseline_detect_output_key_removed(tmp_path: Path) -> None:
