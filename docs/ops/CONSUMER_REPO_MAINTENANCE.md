@@ -1625,7 +1625,9 @@ entries to the consumer template.
 Before Maint 68 overwrites a consumer file that differs from its source, it asks
 `scripts/consumer_sync/detect_product_edits.py` whether the consumer content,
 ignoring whitespace and line wrapping, was ever a Workflows version of that source
-path. A TODO-only difference does not count.
+path. A TODO-only difference does not count. History means the checked-out
+source commit plus `origin/main`, so a product that already holds a newer `main`
+version while an older frozen campaign source syncs is not reported as an edit.
 
 - **Not edited** (it matches a Workflows version): the file is copied as before.
 - **Edited**: Maint 68 runs `git merge-file` with the closest Workflows version as

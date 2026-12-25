@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -225,3 +226,55 @@ def test_upstream_issue_keeps_products_this_run_did_not_evaluate() -> None:
     b_cleared = [{"repo": "stranske/B", "product_edits": [], "product_edit_checked": [SOURCE]}]
     plan = dpe.plan_upstream_issues(b_cleared, [{**issue, "body": remaining}])
     assert plan["close"] == [{"source": SOURCE, "number": 9}]
+
+
+def test_newer_workflows_version_on_main_is_not_a_product_edit(tmp_path: Path) -> None:
+    upstream = _workflows_repo(tmp_path)
+    frozen = _git(upstream, "rev-parse", "HEAD").strip()
+    v3 = V2 + "\n## Retention\n\nManifests are kept for 90 days.\n"
+    (upstream / SOURCE).write_text(v3, encoding="utf-8")
+    _git(upstream, "commit", "-q", "-am", "v3")
+
+    # Maint 68 checks out a frozen campaign source commit with full history.
+    checkout = tmp_path / "checkout"
+    subprocess.run(
+        ["git", "clone", "-q", upstream.resolve().as_uri(), str(checkout)],
+        check=True,
+        capture_output=True,
+    )
+    _git(checkout, "checkout", "-q", "--detach", frozen)
+
+    # The product already received V3 from a later main sync: Workflows content.
+    target = _product_copy(tmp_path, v3)
+    detection = dpe.detect(checkout, SOURCE, target)
+    assert detection.status == dpe.NOT_EDITED
+
+
+def test_upstream_issue_summary_counts_only_issues_this_run_touched(
+    tmp_path: Path, monkeypatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    edit = {"source": SOURCE, "target": SOURCE, "action": dpe.ACTION_KEPT}
+    (results_dir / "a.json").write_text(
+        json.dumps({"repo": "stranske/A", "product_edits": [edit]}), encoding="utf-8"
+    )
+    untouched = dpe.render_issue_body(
+        "docs/other.md", [{"repo": "stranske/B", "target": "docs/other.md", "action": "kept"}]
+    )
+    listed = [{"number": 3, "title": dpe.ISSUE_TITLE_PREFIX + "docs/other.md", "body": untouched}]
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str, input_text: str | None = None) -> str:
+        calls.append(args)
+        return json.dumps(listed) if args[:2] == ("issue", "list") else ""
+
+    monkeypatch.setattr(dpe, "_gh", fake_gh)
+    summary = tmp_path / "summary.md"
+    assert dpe.run_upstream_issues(results_dir, "stranske/Workflows", False, str(summary)) == 0
+
+    text = summary.read_text(encoding="utf-8")
+    assert [call[:2] for call in calls] == [("issue", "list"), ("issue", "create")]
+    assert "Files held back by product edits: 1" in text
+    assert "Held files with an open upstream issue: 1" in text
+    assert "Upstream issues opened or updated: 1; closed: 0; failures: 0" in text

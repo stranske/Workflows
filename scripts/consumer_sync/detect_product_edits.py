@@ -110,6 +110,20 @@ def _git(root: Path, *args: str, binary: bool = False) -> subprocess.CompletedPr
     )
 
 
+# Default-branch refs searched besides HEAD. A campaign syncs a frozen source
+# commit; a product may already hold a newer Workflows version from main, and
+# that is Workflows content, not a product edit.
+_DEFAULT_BRANCH_REFS = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+
+def _history_revs(workflows_root: Path) -> list[str]:
+    revs = ["HEAD"]
+    for ref in _DEFAULT_BRANCH_REFS:
+        if _git(workflows_root, "rev-parse", "--verify", "--quiet", ref).returncode == 0:
+            revs.append(ref)
+    return revs
+
+
 def source_versions(workflows_root: Path, source_path: str) -> tuple[list[str], str]:
     """Return distinct blob IDs of ``source_path``, newest first, or ``([], reason)``."""
     shallow = _git(workflows_root, "rev-parse", "--is-shallow-repository")
@@ -124,7 +138,7 @@ def source_versions(workflows_root: Path, source_path: str) -> tuple[list[str], 
         "--raw",
         "--no-abbrev",
         "--no-renames",
-        "HEAD",
+        *_history_revs(workflows_root),
         "--",
         source_path,
     )
@@ -510,6 +524,7 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
         if meta and isinstance(meta.get("source"), str) and meta["source"] not in closing
     }
     failures = 0
+    upserted = 0
     for item in plan["upsert"]:
         if dry_run:
             print(f"[dry-run] would upsert upstream issue for {item['source']}")
@@ -539,9 +554,11 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
                     input_text=item["body"],
                 )
             open_sources.add(item["source"])
+            upserted += 1
         except subprocess.CalledProcessError as exc:
             failures += 1
             print(f"::warning::Could not upsert upstream issue for {item['source']}: {exc.stderr}")
+    closed = 0
     for item in plan["close"]:
         if dry_run:
             print(f"[dry-run] would close upstream issue #{item['number']} for {item['source']}")
@@ -557,6 +574,7 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
                 "Every product named here now holds a Workflows version of "
                 f"`{item['source']}` (the edit reached Workflows or the product removed it).",
             )
+            closed += 1
         except subprocess.CalledProcessError as exc:
             failures += 1
             print(f"::warning::Could not close upstream issue #{item['number']}: {exc.stderr}")
@@ -569,8 +587,7 @@ def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_pat
         f"- Held files with an open upstream issue: {counts['held_with_open_issue']}",
         f"- Files merged with a product edit kept: {counts['merged']}",
         f"- Files copied because history could not tell (cannot tell): {counts['unknown']}",
-        f"- Upstream issues opened or updated: {0 if dry_run else len(open_sources)}; "
-        f"closed: {0 if dry_run else len(plan['close'])}; failures: {failures}",
+        f"- Upstream issues opened or updated: {upserted}; closed: {closed}; failures: {failures}",
         "",
     ]
     text = "\n".join(lines)
