@@ -2772,6 +2772,219 @@ jobs:
               core.notice(`Woke Maint 71 lane ${activeSyncHash} from ${branch}`);
             }
 
+  user-review-test-reversal:
+    name: User-review assertion guard
+    if: >-
+      ${{ github.event_name == 'pull_request_target' &&
+          github.event.action == 'synchronize' }}
+    runs-on: ubuntu-latest
+    environment: agent-standard
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout trusted assertion guard helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          sparse-checkout: |
+            scripts/check_test_reversal.py
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+          sparse-checkout-cone-mode: false
+
+      - name: Fetch pull request head for git comparison
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${HEAD_REPO}" = "${GITHUB_REPOSITORY}" ]; then
+            git fetch --no-tags origin "${HEAD_SHA}"
+          else
+            git fetch --no-tags "https://github.com/${HEAD_REPO}.git" "${HEAD_SHA}"
+          fi
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14'
+
+      - name: Compare reviewed assertions and reply on marked threads
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          github-token: ${{ env.WRITE_TOKEN }}
+          script: |
+            const { execFileSync } = require('child_process');
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({ github, core });
+            const prNumber = Number(process.env.PR_NUMBER);
+            const headSha = String(process.env.HEAD_SHA || '');
+            const reviewMarker = '<!-- user-review:v1 -->';
+            const noticePrefix = '<!-- test-reversal-notice:v1 head=';
+
+            const { owner, repo } = context.repo;
+            const { data: pr } = await withRetry((client) => client.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            }));
+            const labels = (pr.labels || []).map((label) => label.name);
+            const hasAgentLabel = labels.some(
+              (name) => String(name || '').startsWith('agent:')
+                && name !== 'agent:needs-attention'
+                && name !== 'agent:rate-limited',
+            );
+            if (!hasAgentLabel) {
+              core.info('Skipping assertion guard: pull request has no agent routing label.');
+              return;
+            }
+
+            async function listMarkedThreads() {
+              const marked = [];
+              let cursor = null;
+              let hasNextPage = true;
+              const query = `query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
+                repository(owner:$owner, name:$repo) {
+                  pullRequest(number:$number) {
+                    reviewThreads(first:100, after:$cursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        id
+                        isResolved
+                        comments(first:50) {
+                          nodes {
+                            body
+                            pullRequestReview { commit { oid } }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }`;
+              while (hasNextPage) {
+                const result = await withRetry((client) => client.graphql(query, {
+                  owner,
+                  repo,
+                  number: prNumber,
+                  cursor,
+                }));
+                const connection = result?.repository?.pullRequest?.reviewThreads;
+                if (!connection) {
+                  throw new Error('Unable to read review threads for assertion guard.');
+                }
+                for (const thread of connection.nodes || []) {
+                  const comments = thread?.comments?.nodes || [];
+                  const hasMarker = comments.some(
+                    (comment) => String(comment?.body || '').includes(reviewMarker),
+                  );
+                  if (!hasMarker) continue;
+                  const reviewedCommit = comments
+                    .map((comment) => comment?.pullRequestReview?.commit?.oid)
+                    .find((sha) => sha);
+                  marked.push({ id: thread.id, comments, reviewedCommit });
+                }
+                hasNextPage = connection.pageInfo?.hasNextPage;
+                cursor = connection.pageInfo?.endCursor;
+              }
+              return marked;
+            }
+
+            function alreadyNotified(thread, sha) {
+              const expected = `${noticePrefix}${sha} -->`;
+              return (thread.comments || []).some(
+                (comment) => String(comment?.body || '').includes(expected),
+              );
+            }
+
+            function buildReplyBody(payload, sha) {
+              const lines = [
+                `${noticePrefix}${sha} -->`,
+                '',
+                'An existing pytest assertion changed after the user review. Restore it and answer with the test that decides the point, or show in the linked issue where the change is asked for.',
+                '',
+              ];
+              for (const removed of payload.removed_tests || []) {
+                lines.push(`- Removed test: \`${removed}\``);
+              }
+              for (const change of payload.assertion_changes || []) {
+                const after = change.after == null ? '(gone)' : `\`${change.after}\``;
+                lines.push(
+                  `- Test \`${change.test}\`: before \`${change.before}\` after ${after}`,
+                );
+              }
+              lines.push('', `Summary: ${payload.summary}`);
+              return lines.join('\n');
+            }
+
+            const markedThreads = await listMarkedThreads();
+            if (!markedThreads.length) {
+              core.info('No <!-- user-review:v1 --> threads; skipping assertion guard.');
+              return;
+            }
+            const reviewedBase = markedThreads
+              .map((thread) => thread.reviewedCommit)
+              .find((sha) => sha);
+            if (!reviewedBase) {
+              core.warning('Marked user-review threads did not expose a reviewed commit.');
+              return;
+            }
+
+            const headRepo = context.payload.pull_request.head.repo.full_name;
+            const fetchRevision = (sha) => {
+              const args = headRepo === `${owner}/${repo}`
+                ? ['fetch', '--no-tags', 'origin', sha]
+                : ['fetch', '--no-tags', `https://github.com/${headRepo}.git`, sha];
+              execFileSync('git', args, { stdio: 'pipe' });
+            };
+            fetchRevision(reviewedBase);
+
+            let payload;
+            try {
+              const output = execFileSync(
+                'python',
+                ['scripts/check_test_reversal.py', reviewedBase, headSha, '--json'],
+                { encoding: 'utf8' },
+              );
+              payload = JSON.parse(output);
+            } catch (error) {
+              const exitCode = typeof error.status === 'number' ? error.status : 1;
+              const stderr = String(error.stderr || error.message || error);
+              const stdout = String(error.stdout || '');
+              if (exitCode === 1 && stdout.trim()) {
+                payload = JSON.parse(stdout);
+              } else if (exitCode === 2) {
+                core.warning(`Assertion guard could not parse tests: ${stderr}`);
+                return;
+              } else {
+                throw error;
+              }
+            }
+
+            if (!Number(payload.changed_assertions)) {
+              core.info(payload.summary || 'No assertion reversals detected.');
+              return;
+            }
+
+            const replyBody = buildReplyBody(payload, headSha);
+            for (const thread of markedThreads) {
+              if (alreadyNotified(thread, headSha)) {
+                continue;
+              }
+              await withRetry((client) => client.graphql(
+                `mutation($threadId:ID!, $body:String!) {
+                  addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId, body:$body}) {
+                    comment { id }
+                  }
+                }`,
+                { threadId: thread.id, body: replyBody },
+              ));
+            }
+
   guarded-merge:
     name: Merge automerge-labelled agent PRs
     # #2270 (FO-5): in-repo guarded merger for consumer repos. Runs on the same
@@ -3908,216 +4121,3 @@ jobs:
             ]);
             await summary.write();
             core.setOutput('merged', JSON.stringify(merged));
-
-  user-review-test-reversal:
-    name: User-review assertion guard
-    if: >-
-      ${{ github.event_name == 'pull_request_target' &&
-          github.event.action == 'synchronize' }}
-    runs-on: ubuntu-latest
-    environment: agent-standard
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - name: Checkout trusted assertion guard helpers
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
-          sparse-checkout: |
-            scripts/check_test_reversal.py
-            .github/scripts/error_classifier.js
-            .github/scripts/github-api-with-retry.js
-          sparse-checkout-cone-mode: false
-
-      - name: Fetch pull request head for git comparison
-        env:
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          if [ "${HEAD_REPO}" = "${GITHUB_REPOSITORY}" ]; then
-            git fetch --no-tags origin "${HEAD_SHA}"
-          else
-            git fetch --no-tags "https://github.com/${HEAD_REPO}.git" "${HEAD_SHA}"
-          fi
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.14'
-
-      - name: Compare reviewed assertions and reply on marked threads
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        with:
-          github-token: ${{ env.WRITE_TOKEN }}
-          script: |
-            const { execFileSync } = require('child_process');
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
-            const { withRetry } = await createTokenAwareRetry({ github, core });
-            const prNumber = Number(process.env.PR_NUMBER);
-            const headSha = String(process.env.HEAD_SHA || '');
-            const reviewMarker = '<!-- user-review:v1 -->';
-            const noticePrefix = '<!-- test-reversal-notice:v1 head=';
-
-            const { owner, repo } = context.repo;
-            const { data: pr } = await withRetry((client) => client.rest.pulls.get({
-              owner,
-              repo,
-              pull_number: prNumber,
-            }));
-            const labels = (pr.labels || []).map((label) => label.name);
-            const hasAgentLabel = labels.some(
-              (name) => String(name || '').startsWith('agent:')
-                && name !== 'agent:needs-attention'
-                && name !== 'agent:rate-limited',
-            );
-            if (!hasAgentLabel) {
-              core.info('Skipping assertion guard: pull request has no agent routing label.');
-              return;
-            }
-
-            async function listMarkedThreads() {
-              const marked = [];
-              let cursor = null;
-              let hasNextPage = true;
-              const query = `query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
-                repository(owner:$owner, name:$repo) {
-                  pullRequest(number:$number) {
-                    reviewThreads(first:100, after:$cursor) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes {
-                        id
-                        isResolved
-                        comments(first:50) {
-                          nodes {
-                            body
-                            pullRequestReview { commit { oid } }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }`;
-              while (hasNextPage) {
-                const result = await withRetry((client) => client.graphql(query, {
-                  owner,
-                  repo,
-                  number: prNumber,
-                  cursor,
-                }));
-                const connection = result?.repository?.pullRequest?.reviewThreads;
-                if (!connection) {
-                  throw new Error('Unable to read review threads for assertion guard.');
-                }
-                for (const thread of connection.nodes || []) {
-                  const comments = thread?.comments?.nodes || [];
-                  const hasMarker = comments.some(
-                    (comment) => String(comment?.body || '').includes(reviewMarker),
-                  );
-                  if (!hasMarker) continue;
-                  const reviewedCommit = comments
-                    .map((comment) => comment?.pullRequestReview?.commit?.oid)
-                    .find((sha) => sha);
-                  marked.push({ id: thread.id, comments, reviewedCommit });
-                }
-                hasNextPage = connection.pageInfo?.hasNextPage;
-                cursor = connection.pageInfo?.endCursor;
-              }
-              return marked;
-            }
-
-            function alreadyNotified(thread, sha) {
-              const expected = `${noticePrefix}${sha} -->`;
-              return (thread.comments || []).some(
-                (comment) => String(comment?.body || '').includes(expected),
-              );
-            }
-
-            function buildReplyBody(payload, sha) {
-              const lines = [
-                `${noticePrefix}${sha} -->`,
-                '',
-                'An existing pytest assertion changed after the user review. Restore it and answer with the test that decides the point, or show in the linked issue where the change is asked for.',
-                '',
-              ];
-              for (const removed of payload.removed_tests || []) {
-                lines.push(`- Removed test: \`${removed}\``);
-              }
-              for (const change of payload.assertion_changes || []) {
-                const after = change.after == null ? '(gone)' : `\`${change.after}\``;
-                lines.push(
-                  `- Test \`${change.test}\`: before \`${change.before}\` after ${after}`,
-                );
-              }
-              lines.push('', `Summary: ${payload.summary}`);
-              return lines.join('\n');
-            }
-
-            const markedThreads = await listMarkedThreads();
-            if (!markedThreads.length) {
-              core.info('No <!-- user-review:v1 --> threads; skipping assertion guard.');
-              return;
-            }
-            const reviewedBase = markedThreads
-              .map((thread) => thread.reviewedCommit)
-              .find((sha) => sha);
-            if (!reviewedBase) {
-              core.warning('Marked user-review threads did not expose a reviewed commit.');
-              return;
-            }
-
-            const headRepo = context.payload.pull_request.head.repo.full_name;
-            const fetchRevision = (sha) => {
-              const args = headRepo === `${owner}/${repo}`
-                ? ['fetch', '--no-tags', 'origin', sha]
-                : ['fetch', '--no-tags', `https://github.com/${headRepo}.git`, sha];
-              execFileSync('git', args, { stdio: 'pipe' });
-            };
-            fetchRevision(reviewedBase);
-
-            let payload;
-            try {
-              const output = execFileSync(
-                'python',
-                ['scripts/check_test_reversal.py', reviewedBase, headSha, '--json'],
-                { encoding: 'utf8' },
-              );
-              payload = JSON.parse(output);
-            } catch (error) {
-              const exitCode = typeof error.status === 'number' ? error.status : 1;
-              const stderr = String(error.stderr || error.message || error);
-              const stdout = String(error.stdout || '');
-              if (exitCode === 1 && stdout.trim()) {
-                payload = JSON.parse(stdout);
-              } else if (exitCode === 2) {
-                core.warning(`Assertion guard could not parse tests: ${stderr}`);
-                return;
-              } else {
-                throw error;
-              }
-            }
-
-            if (!Number(payload.changed_assertions)) {
-              core.info(payload.summary || 'No assertion reversals detected.');
-              return;
-            }
-
-            const replyBody = buildReplyBody(payload, headSha);
-            for (const thread of markedThreads) {
-              if (alreadyNotified(thread, headSha)) {
-                continue;
-              }
-              await withRetry((client) => client.graphql(
-                `mutation($threadId:ID!, $body:String!) {
-                  addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId, body:$body}) {
-                    comment { id }
-                  }
-                }`,
-                { threadId: thread.id, body: replyBody },
-              ));
-            }
