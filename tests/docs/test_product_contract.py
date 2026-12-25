@@ -187,24 +187,27 @@ def test_contract_rows_name_existing_files() -> None:
     assert violations == [], "Product contract validation failed:\n- " + "\n- ".join(violations)
 
 
-_DELIBERATE_BREAK_PATH = "scripts/__product_contract_gate_deliberate_break__.py"
-
-
-def test_product_contract_deliberate_break_and_revert() -> None:
+def test_product_contract_deliberate_break_and_revert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Acceptance gate: break one owning path, named check fails, revert restores pass."""
     original = CONTRACT.read_text(encoding="utf-8")
+    contract_copy = tmp_path / CONTRACT.name
+    monkeypatch.setitem(globals(), "CONTRACT", contract_copy)
+
+    missing_file = "scripts/__product_contract_gate_deliberate_break__.py"
     broken = original.replace(
         "`scripts/sync_manifest_compiler.py`",
-        f"`{_DELIBERATE_BREAK_PATH}`",
+        f"`{missing_file}`",
         1,
     )
     assert broken != original
-    try:
-        CONTRACT.write_text(broken, encoding="utf-8")
-        with pytest.raises(AssertionError, match=_DELIBERATE_BREAK_PATH):
-            test_contract_rows_name_existing_files()
-    finally:
-        CONTRACT.write_text(original, encoding="utf-8")
+    contract_copy.write_text(broken, encoding="utf-8")
+    diagnostic = f"owning file does not exist: {missing_file!r}"
+    with pytest.raises(AssertionError, match=re.escape(diagnostic)):
+        test_contract_rows_name_existing_files()
+
+    contract_copy.write_text(original, encoding="utf-8")
     test_contract_rows_name_existing_files()
 
 
