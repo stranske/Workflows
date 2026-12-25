@@ -12,6 +12,9 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Summary fails closed on missing per-repo artifacts only when sync jobs execute (#6051).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '5094e92efe90e0124138c18208e16c946940c4a123be83f69ee35fab8391a15b',
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
@@ -120,6 +123,9 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
+  // Summary fails closed on missing per-repo artifacts only when sync jobs execute (#6051).
+  // Sync job guards, source resolution, checkout, validation and plan publication are unchanged.
+  '5094e92efe90e0124138c18208e16c946940c4a123be83f69ee35fab8391a15b',
   // The Guard shipment adds a promotion check; the frozen-source canary inputs are preserved.
   '56b974ad898c5e8109055cbe215177bdc190f6f5f2afcde9d820ece0122dcddf',
   '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',

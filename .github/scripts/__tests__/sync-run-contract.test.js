@@ -253,6 +253,16 @@ test('targets without a result are reported', () => {
   assert.deepEqual(report.missing_results, ['stranske/Travel']);
 });
 
+test('skipped sync runs do not require per-repo results', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready', 'stranske/Travel'],
+    reposRequiringResults: [],
+    results: [],
+  });
+
+  assert.deepEqual(report.missing_results, []);
+});
+
 test('buildMarkdownSummary names the report artifact and non-zero statuses', () => {
   const markdown = buildMarkdownSummary(
     buildSyncRunReport({

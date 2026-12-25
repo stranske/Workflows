@@ -2341,9 +2341,11 @@ jobs:
             .map((repo) => repo.trim())
             .filter(Boolean);
 
+          const targetRepos = parseRepos(process.env.TARGET_REPOS_JSON || '');
           const report = buildSyncRunReport({
             results,
-            targetRepos: parseRepos(process.env.TARGET_REPOS_JSON || ''),
+            targetRepos,
+            reposRequiringResults: process.env.SYNC_EXECUTION_EXPECTED === 'true' ? targetRepos : [],
             registeredRepos,
             templateHash: process.env.TEMPLATE_HASH || '',
             dryRun: process.env.DRY_RUN === 'true',
@@ -2374,6 +2376,7 @@ jobs:
           REPORT_SCRIPT
         env:
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos || '{"repo":[]}' }}
+          SYNC_EXECUTION_EXPECTED: ${{ needs.prepare.outputs.phase != 'preview' && needs.prepare.outputs.has_plan_items == 'true' && needs.prepare.outputs.refresh_allowed != 'false' && needs.prepare.outputs.cadence_allowed != 'false' }}
           TEMPLATE_HASH: ${{ needs.prepare.outputs.template_hash || '' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           FORCE: ${{ inputs.force || 'false' }}

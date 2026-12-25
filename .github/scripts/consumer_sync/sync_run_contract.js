@@ -155,6 +155,7 @@ function summarizeResults(results) {
 function buildSyncRunReport({
   results = [],
   targetRepos = [],
+  reposRequiringResults,
   registeredRepos = [],
   templateHash = '',
   dryRun = false,
@@ -165,12 +166,15 @@ function buildSyncRunReport({
   const targets = (targetRepos || [])
     .map((repo) => String(repo || '').trim())
     .filter(Boolean);
+  const requireTargets = (reposRequiringResults ?? targetRepos)
+    .map((repo) => String(repo || '').trim())
+    .filter(Boolean);
   const resultRepos = new Set(
     (results || [])
       .map((entry) => String(entry?.repo || '').trim())
       .filter(Boolean),
   );
-  const missing_results = targets.filter((repo) => !resultRepos.has(repo));
+  const missing_results = requireTargets.filter((repo) => !resultRepos.has(repo));
 
   return {
     schema: REPORT_SCHEMA,
