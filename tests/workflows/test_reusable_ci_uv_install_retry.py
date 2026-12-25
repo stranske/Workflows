@@ -9,6 +9,7 @@ must tolerate one such blip by retrying the install once.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import yaml
@@ -49,7 +50,10 @@ def test_every_uv_install_retries_once_after_failure() -> None:
             retry_index == first_index + 2
         ), f"{job_name}: wait and retry must immediately follow the first attempt"
         wait = steps[first_index + 1]
-        assert str(wait.get("run", "")).startswith("sleep "), job_name
+        assert shlex.split(wait.get("run", "")) == [
+            "sleep",
+            "15",
+        ], f"{job_name}: wait 15 seconds before retrying setup-uv"
         assert wait.get("if") == RETRY_CONDITION, f"{job_name}: wait must follow a failure"
         assert retry.get("if") == RETRY_CONDITION, f"{job_name}: retry must follow a failure"
         assert retry["uses"] == first["uses"], f"{job_name}: retry must use the same pin"
