@@ -1058,9 +1058,14 @@ def main() -> int:
             if auto_labeled_count:
                 extras.append(f"{auto_labeled_count} auto-labeled")
             suffix = f" (+{', '.join(extras)})" if extras else ""
+            subtitle = by_repo_str or "Review packet for details"
+            if undecided_by_repo_str:
+                subtitle = (
+                    f"{by_repo_str} ready to upload · {undecided_by_repo_str} awaiting decision"
+                )
             display_notification(
                 title=f"Repo-review: {total} issue{'s' if total != 1 else ''} to upload{suffix}",
-                subtitle=by_repo_str or "Review packet for details",
+                subtitle=subtitle,
                 message=f"Action required — review {packet_path} and ~/Desktop/{DESKTOP_FILENAME}",
             )
 

@@ -462,6 +462,7 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     assert approved_title in upload_titles
     assert "1 issue to upload" in notifications[0]["title"]
     assert "2 agreed candidates awaiting decision" in notifications[0]["title"]
+    assert notifications[0]["subtitle"] == "Beta (1) ready to upload · Alpha (2) awaiting decision"
     assert str(packet_path.resolve()) in notifications[0]["message"]
 
 
