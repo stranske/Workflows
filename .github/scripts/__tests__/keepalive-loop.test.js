@@ -5165,6 +5165,9 @@ test('recovery text names a step that works in this topology', async () => {
   assert.match(consumerConsolidated.cancelledRetryLines.join('\n'), /agents-81-gate-followups\.yml/);
   assert.match(consumerNonConsolidated.deferImmediateRetry, /force_retry=true/);
   assert.doesNotMatch(consumerConsolidated.pauseClearEvents, /does not wake consumer keepalive/);
+  assert.match(consumerConsolidated.pauseClearEvents, /`agent:retry`/);
+  assert.doesNotMatch(consumerNonConsolidated.pauseClearEvents, /`agent:retry`/);
+  assert.match(consumerNonConsolidated.pauseClearEvents, /workflow_dispatch.*force_retry=true/);
   assert.match(rootCopy.rateLimitRestartStep2, /keepalive loop/);
   assert.match(consumerConsolidated.rateLimitRestartStep2, /Gate followups keepalive evaluation/);
   assert.match(consumerNonConsolidated.rateLimitRestartStep2, /force_retry=true/);
@@ -5228,17 +5231,38 @@ test('recovery text names a step that works in this topology', async () => {
     assert.match(rootBody, /Pause clears on.*`agent:retry`/);
     assert.match(rootBody, /Paused at failure threshold \(3\/3\)/);
 
+    // Test non-consolidated consumer (USE_CONSOLIDATED_WORKFLOWS not set)
     const consumerBody = await renderSummaryForLane({
       retryWorkflowId: 'agents-81-gate-followups.yml',
       ...variant,
     });
-    assert.match(consumerBody, /Pause clears on.*`agent:retry`/);
+    assert.doesNotMatch(consumerBody, /Pause clears on.*`agent:retry`/);
+    assert.match(consumerBody, /Pause clears on.*workflow_dispatch.*force_retry=true/);
     assert.match(consumerBody, /agents-81-gate-followups\.yml/);
     if (variant.runResult === 'failure') {
       assert.match(consumerBody, /agents-81-gate-followups\.yml/);
       assert.match(consumerBody, /force_retry=true/);
     }
     assert.match(consumerBody, /Paused at failure threshold \(3\/3\)/);
+
+    // Test consolidated consumer (USE_CONSOLIDATED_WORKFLOWS='true')
+    const originalEnv = process.env.USE_CONSOLIDATED_WORKFLOWS;
+    process.env.USE_CONSOLIDATED_WORKFLOWS = 'true';
+    try {
+      const consumerConsolidatedBody = await renderSummaryForLane({
+        retryWorkflowId: 'agents-81-gate-followups.yml',
+        ...variant,
+      });
+      assert.match(consumerConsolidatedBody, /Pause clears on.*`agent:retry`/);
+      assert.match(consumerConsolidatedBody, /agents-81-gate-followups\.yml/);
+      assert.match(consumerConsolidatedBody, /Paused at failure threshold \(3\/3\)/);
+    } finally {
+      if (originalEnv !== undefined) {
+        process.env.USE_CONSOLIDATED_WORKFLOWS = originalEnv;
+      } else {
+        delete process.env.USE_CONSOLIDATED_WORKFLOWS;
+      }
+    }
   }
 
   const repoRoot = path.resolve(__dirname, '..', '..', '..');

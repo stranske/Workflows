@@ -436,6 +436,7 @@ jobs:
           HAS_MUSE_AUTH: ${{ secrets.META_API_KEY != '' }}
           HAS_GEMINI_AUTH: ${{ secrets.GEMINI_OAUTH_CREDS != '' }}
           ROUTE_WEIGHTS_URL: ${{ vars.ROUTE_WEIGHTS_URL }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -1461,6 +1462,7 @@ jobs:
               'stranske-keepalive[bot]' ||
               'agents-workflows-bot[bot]'
             }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: >-
             ${{

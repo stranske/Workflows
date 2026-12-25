@@ -2379,9 +2379,11 @@ function buildKeepaliveRecoveryText(topology, options = {}) {
   const immediateRetryBullet = `- ${immediateRetryStep}`;
   const immediateRetryShort = `- ${labelStep}`;
   const consumerRetryBullet = immediateRetryBullet;
-  const pauseClearEvents =
-    `\`agent:retry\` (or \`workflow_dispatch\` of \`${dispatchWorkflow}\` with \`force_retry=true\`), ` +
-    'the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
+  const pauseClearEvents = labelWakeupSupported
+    ? `\`agent:retry\` (or \`workflow_dispatch\` of \`${dispatchWorkflow}\` with \`force_retry=true\`), ` +
+        'the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change'
+    : `\`workflow_dispatch\` of \`${dispatchWorkflow}\` with \`force_retry=true\`, ` +
+        'the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
   const retryTriggerNoun = resolved === 'root'
     ? 'keepalive loop'
     : 'Gate followups keepalive evaluation';
