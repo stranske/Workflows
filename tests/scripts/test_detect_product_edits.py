@@ -178,3 +178,50 @@ def test_upstream_issue_plan_opens_and_closes_per_source() -> None:
     # A run that did not evaluate that product leaves the issue open.
     other = [{"repo": "stranske/B", "product_edits": [], "product_edit_checked": [SOURCE]}]
     assert dpe.plan_upstream_issues(other, [issue])["close"] == []
+
+
+def test_upstream_issue_keeps_products_this_run_did_not_evaluate() -> None:
+    def edit(diff: str, commit: str) -> dict:
+        return {
+            "source": SOURCE,
+            "target": SOURCE,
+            "action": dpe.ACTION_KEPT,
+            "last_product_commit": commit,
+            "upstream_diff": diff,
+        }
+
+    both = [
+        {
+            "repo": "stranske/A",
+            "product_edits": [edit("+ a line\n", "aaa")],
+            "product_edit_checked": [SOURCE],
+        },
+        {
+            "repo": "stranske/B",
+            "product_edits": [edit("+ b line\n", "bbb")],
+            "product_edit_checked": [SOURCE],
+        },
+    ]
+    body = dpe.plan_upstream_issues(both, [])["upsert"][0]["body"]
+    issue = {"number": 9, "title": dpe.ISSUE_TITLE_PREFIX + SOURCE, "body": body}
+
+    # A sync of A alone, still edited, must not drop B's row, diff or marker entry.
+    only_a = [both[0]]
+    plan = dpe.plan_upstream_issues(only_a, [issue])
+    updated = plan["upsert"][0]["body"]
+    assert plan["close"] == []
+    assert "+ b line" in updated and "bbb" in updated
+    assert dpe._issue_meta({"body": updated})["products"] == ["stranske/A", "stranske/B"]
+
+    # A clears in a run that never evaluated B: the issue stays open and still names B.
+    a_cleared = [{"repo": "stranske/A", "product_edits": [], "product_edit_checked": [SOURCE]}]
+    plan = dpe.plan_upstream_issues(a_cleared, [{**issue, "body": updated}])
+    assert plan["close"] == []
+    remaining = plan["upsert"][0]["body"]
+    assert dpe._issue_meta({"body": remaining})["products"] == ["stranske/B"]
+    assert "+ b line" in remaining and "+ a line" not in remaining
+
+    # B is then evaluated and cleared: close.
+    b_cleared = [{"repo": "stranske/B", "product_edits": [], "product_edit_checked": [SOURCE]}]
+    plan = dpe.plan_upstream_issues(b_cleared, [{**issue, "body": remaining}])
+    assert plan["close"] == [{"source": SOURCE, "number": 9}]

@@ -12,6 +12,10 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Product-edit detection: sync-job reconcile, product_edit_hold result status and the
+  // product-edit-upstream job (#6134). Preview admission, source resolution, read-only jobs,
+  // and artifact publication are unchanged.
+  'e2204cbb73c05248a516acdb5462afff001267b50db78adeec1b391f61298d43',
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
@@ -187,7 +191,9 @@ const SOURCE_WORKFLOWS = new Set([
   'd8d214357c4c433928579bdcc211ca2fcbb7b599a84587ea4a82edf47b0362c0',
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
-  '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',  // Product-edit detection in the sync job and the product-edit-upstream job (#6134).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'e2204cbb73c05248a516acdb5462afff001267b50db78adeec1b391f61298d43',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {

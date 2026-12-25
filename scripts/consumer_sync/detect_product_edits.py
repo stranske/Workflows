@@ -323,31 +323,95 @@ def plan_upstream_issues(
             continue
         source = meta.get("source")
         if isinstance(source, str) and source not in existing:
-            existing[source] = {**issue, "products": list(meta.get("products") or [])}
+            existing[source] = {**issue, "meta": meta}
 
     upsert = []
-    for source, edits in sorted(edits_by_source.items()):
-        upsert.append(
+    close = []
+    for source in sorted(set(edits_by_source) | set(existing)):
+        current = edits_by_source.get(source, [])
+        issue = existing.get(source)
+        # A product this run did not evaluate keeps its recorded entry: only an
+        # explicit clearing evaluation (the source was checked there) removes it.
+        carried = _carried_entries(issue, checked.get(source, set()), current)
+        if current:
+            upsert.append(_upsert(source, issue, current + carried))
+            continue
+        if not issue:
+            continue
+        products = set(issue["meta"].get("products") or [])
+        if not products:
+            continue
+        if not carried:
+            close.append({"source": source, "number": issue["number"]})
+        elif len(carried) < len(products):
+            # Some products cleared, others were not evaluated: drop only the cleared ones.
+            upsert.append(_upsert(source, issue, carried))
+    return {"upsert": upsert, "close": close}
+
+
+def _upsert(source: str, issue: dict | None, edits: list[dict]) -> dict:
+    return {
+        "source": source,
+        "number": (issue or {}).get("number"),
+        "title": ISSUE_TITLE_PREFIX + source,
+        "body": render_issue_body(source, edits),
+    }
+
+
+def _carried_entries(
+    issue: dict | None, checked_repos: set[str], current: list[dict]
+) -> list[dict]:
+    """Entries of an open issue for products this run did not evaluate."""
+    if not issue:
+        return []
+    meta = issue["meta"]
+    current_repos = {edit["repo"] for edit in current}
+    recorded = {
+        str(entry.get("repo")): entry
+        for entry in meta.get("entries") or []
+        if isinstance(entry, dict) and entry.get("repo")
+    }
+    carried = []
+    for repo in sorted(str(product) for product in meta.get("products") or []):
+        if repo in checked_repos or repo in current_repos:
+            continue
+        entry = recorded.get(repo, {})
+        carried.append(
             {
-                "source": source,
-                "number": existing.get(source, {}).get("number"),
-                "title": ISSUE_TITLE_PREFIX + source,
-                "body": render_issue_body(source, edits),
+                "repo": repo,
+                "source": meta.get("source"),
+                "target": entry.get("target") or meta.get("source"),
+                "action": entry.get("action") or "unknown",
+                "last_product_commit": entry.get("last_product_commit") or "",
+                "upstream_diff": _recorded_diff(issue.get("body") or "", repo),
             }
         )
-    close = []
-    for source, issue in sorted(existing.items()):
-        if source in edits_by_source:
-            continue
-        products = set(issue["products"])
-        if products and products <= checked.get(source, set()):
-            close.append({"source": source, "number": issue["number"]})
-    return {"upsert": upsert, "close": close}
+    return carried
+
+
+def _recorded_diff(body: str, repo: str) -> str:
+    match = re.search(
+        r"<details><summary>"
+        + re.escape(repo)
+        + r": upstream diff</summary>\n\n```diff\n(.*?)\n?```\n</details>",
+        body,
+        re.DOTALL,
+    )
+    return (match.group(1) + "\n") if match and match.group(1) else ""
 
 
 def render_issue_body(source: str, edits: list[dict]) -> str:
     products = sorted({edit["repo"] for edit in edits})
-    meta = json.dumps({"source": source, "products": products}, sort_keys=True)
+    entries = [
+        {
+            "repo": edit["repo"],
+            "target": edit.get("target") or source,
+            "action": edit.get("action") or "unknown",
+            "last_product_commit": edit.get("last_product_commit") or "",
+        }
+        for edit in sorted(edits, key=lambda item: item["repo"])
+    ]
+    meta = json.dumps({"source": source, "products": products, "entries": entries}, sort_keys=True)
     lines = [
         f"The consumer template sync found product edits to `{source}` that Workflows does "
         "not carry. Carry them into the Workflows source (or decide they are product-only) "

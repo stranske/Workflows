@@ -2337,6 +2337,15 @@ jobs:
           create_outcome = os.environ.get("CREATE_PR_OUTCOME", "skipped")
           create_status = os.environ.get("CREATE_PR_STATUS", "")
           legacy_in_flight = os.environ.get("LEGACY_IN_FLIGHT", "false") == "true"
+          # Product edits kept/merged and "cannot tell" copies (#6134).
+          record_path = Path("product_edits.json")
+          product_edit_record = (
+              json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
+          )
+          product_edit_held = any(
+              edit.get("action") == "kept"
+              for edit in product_edit_record.get("product_edits") or []
+          )
 
           if sync_outcome == "failure":
               status = "sync_failed"
@@ -2344,6 +2353,10 @@ jobs:
               status = "label_failed"
           elif legacy_in_flight:
               status = "legacy_hold"
+          elif not has_changes and product_edit_held:
+              # Every pending update was withheld by a product edit (#6134): the
+              # payload never arrived, so this is not no-change delivery evidence.
+              status = "product_edit_hold"
           elif not has_changes:
               status = "no_changes"
           elif dry_run:
@@ -2380,12 +2393,9 @@ jobs:
           pr_url = os.environ.get("PR_URL", "")
           if pr_url:
               result["pr_url"] = pr_url
-          # Product edits kept/merged and "cannot tell" copies (#6134).
-          record_path = Path("product_edits.json")
-          if record_path.is_file():
-              record = json.loads(record_path.read_text(encoding="utf-8"))
+          if product_edit_record:
               for key in ("product_edits", "product_edit_unknown", "product_edit_checked"):
-                  result[key] = record.get(key) or []
+                  result[key] = product_edit_record.get(key) or []
 
           Path(f"artifacts/consumer-sync-results/{safe_repo}.json").write_text(
               json.dumps(result, indent=2, sort_keys=True) + "\n",
@@ -2588,7 +2598,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Download sync result artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         continue-on-error: true
         with:
           pattern: consumer-sync-result-*

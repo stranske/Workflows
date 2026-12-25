@@ -139,6 +139,8 @@ function summarizeResults(results) {
     create_pr_failed: 0,
     sync_failed: 0,
     label_failed: 0,
+    // Every pending update withheld by a product edit (#6134); never no-change evidence.
+    product_edit_hold: 0,
     error: 0,
   };
   for (const result of results || []) {
