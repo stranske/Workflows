@@ -295,6 +295,8 @@ def test_review_job_cannot_write() -> None:
 
     # Verify claude_args restricts the model to read-only tools and blocks PR code/hooks/MCP execution.
     claude_with = claude_step.get("with", {})
+    assert claude_with.get("github_token") == "${{ github.token }}"
+    assert claude_with.get("allowed_bots") == "coderabbitai[bot]"
     claude_settings = json.loads(str(claude_with.get("settings", "{}")))
     assert claude_settings.get("disableAllHooks") is True
     assert claude_settings.get("enableAllProjectMcpServers") is False
@@ -303,6 +305,7 @@ def test_review_job_cannot_write() -> None:
     assert "--tools Read,Grep,Glob" in claude_args
     assert "--allowedTools Read,Grep,Glob" in claude_args
     assert "--setting-sources user" in claude_args
+    assert """--mcp-config '{"mcpServers":{}}'""" in claude_args
     assert "--strict-mcp-config" in claude_args
     assert "--disallowedTools" in claude_args
     disallowed_segment = claude_args.split("--disallowedTools", 1)[1].split()[0]

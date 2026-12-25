@@ -249,6 +249,14 @@ jobs:
               issueNumbers.add(Number.parseInt(match[1], 10));
             }
 
+            const sliceUtf8 = (text, maxBytes) => {
+              const str = String(text || '');
+              if (Buffer.byteLength(str, 'utf8') <= maxBytes) {
+                return str;
+              }
+              return Buffer.from(str, 'utf8').subarray(0, maxBytes).toString('utf8');
+            };
+
             const linkedIssues = [];
             for (const num of Array.from(issueNumbers).slice(0, 3)) {
               try {
@@ -259,8 +267,8 @@ jobs:
                 });
                 linkedIssues.push({
                   number: issue.number,
-                  title: issue.title || '',
-                  body: (issue.body || '').slice(0, 8000),
+                  title: sliceUtf8(issue.title || '', 500),
+                  body: sliceUtf8(issue.body || '', 6000),
                 });
               } catch (error) {
                 core.warning(`Could not fetch linked issue #${num}: ${error.message}`);
@@ -325,16 +333,16 @@ jobs:
               ? coderabbitPoints.join('\n')
               : '_None._';
             const crSection =
-              crSectionRaw.length > 12000
-                ? `${crSectionRaw.slice(0, 12000)}\n... (truncated)`
+              Buffer.byteLength(crSectionRaw, 'utf8') > 12000
+                ? `${sliceUtf8(crSectionRaw, 12000)}\n... (truncated)`
                 : crSectionRaw;
             const diffPath = path.join(outDir, 'pr.diff');
             const promptHeader = [
               promptTemplate.trim(),
               '',
-              `## Pull Request #${pr.number}: ${pr.title}`,
+              `## Pull Request #${pr.number}: ${sliceUtf8(pr.title || '', 500)}`,
               '',
-              (pr.body || '').slice(0, 4000),
+              sliceUtf8(pr.body || '', 4000),
               '',
               '## Linked Issue(s)',
               '',
@@ -440,6 +448,7 @@ jobs:
             --allowedTools Read,Grep,Glob
             --disallowedTools Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Agent,Task,Skill
             --setting-sources user
+            --mcp-config '{"mcpServers":{}}'
             --strict-mcp-config
             --json-schema '{"type":"object","properties":{"points":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"input":{"type":"string"},"outcome":{"type":"string"},"rule":{"type":"string"}},"required":["path","line","input","outcome","rule"],"additionalProperties":false}}},"required":["points"],"additionalProperties":false}'
           prompt: ${{ steps.load-prompt.outputs.prompt }}
