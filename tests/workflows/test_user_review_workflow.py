@@ -334,7 +334,7 @@ def test_review_job_cannot_write() -> None:
 
 
 def test_prepare_job_enforces_coderabbit_sync_labels_and_switch() -> None:
-    """Prepare job honors USER_REVIEW_ENABLED and every sync label from .coderabbit.yaml."""
+    """Prepare job honors USER_REVIEW_ENABLED and every sync label and ignored bot from .coderabbit.yaml."""
     coderabbit = yaml.safe_load(CODERABBIT_CONFIG.read_text(encoding="utf-8"))
     expected_sync_labels = {
         label.lstrip("!").lower()
@@ -343,10 +343,19 @@ def test_prepare_job_enforces_coderabbit_sync_labels_and_switch() -> None:
     }
     assert expected_sync_labels
 
+    expected_ignored_bots = {
+        user.lower()
+        for user in coderabbit["reviews"]["auto_review"]["ignore_usernames"]
+        if isinstance(user, str) and user.strip()
+    }
+    assert expected_ignored_bots
+
     workflow_text = USER_REVIEW_WORKFLOW.read_text(encoding="utf-8")
     assert "USER_REVIEW_ENABLED" in workflow_text
     for sync_label in sorted(expected_sync_labels):
         assert f"'{sync_label}'" in workflow_text, f"Missing sync label guard: {sync_label}"
+    for bot_login in sorted(expected_ignored_bots):
+        assert f"'{bot_login}'" in workflow_text, f"Missing ignored bot guard: {bot_login}"
 
 
 def test_prepare_job_binds_collected_diff_to_selected_head() -> None:

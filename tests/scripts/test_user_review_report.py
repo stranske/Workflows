@@ -237,3 +237,41 @@ def test_classify_thread_preserves_false_positive_on_outdated_and_requires_fix_e
         merged_at=merged_at,
         commit_times=commit_times,
     ) == (True, False, False)
+
+
+def test_report_fails_loudly_on_graphql_errors(capsys: pytest.CaptureFixture[str]) -> None:
+    """GraphQL errors must exit non-zero instead of silently reporting zero reviews."""
+    error_payload = json.dumps({"errors": [{"message": "API rate limit exceeded"}]})
+
+    exit_code = user_review_report.main(
+        ["--repo", "stranske/Workflows"],
+        runner=lambda _args: error_payload,
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "API rate limit exceeded" in captured.err
+    assert captured.out == ""
+
+
+def test_user_review_stats_pass_hold_and_stop_rules() -> None:
+    """Status reflects the 20-pass, <8-stop, and >1-in-5-wrong-stop rules over 40 PRs."""
+    passing = user_review_report.UserReviewStats(
+        reviewed_prs=40, limit=40, points=30, answered_with_code_change=20, answered_as_wrong=6
+    )
+    assert passing.status == "PASS"
+
+    hold = user_review_report.UserReviewStats(
+        reviewed_prs=40, limit=40, points=20, answered_with_code_change=12, answered_as_wrong=4
+    )
+    assert hold.status == "HOLD"
+
+    stop_low_fixes = user_review_report.UserReviewStats(
+        reviewed_prs=40, limit=40, points=10, answered_with_code_change=7, answered_as_wrong=0
+    )
+    assert stop_low_fixes.status == "STOP"
+
+    stop_too_many_wrong = user_review_report.UserReviewStats(
+        reviewed_prs=40, limit=40, points=25, answered_with_code_change=20, answered_as_wrong=6
+    )
+    assert stop_too_many_wrong.status == "STOP"
