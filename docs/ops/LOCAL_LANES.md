@@ -34,6 +34,13 @@ Three deterministic Python lanes run across the supported fleet, started by one 
   three seats that share one stamp (`~/.codex/orchestrator/controller-last-pass.json`): the Codex automation,
   the Claude scheduled task `lane-controller-seat`, and launchd `com.stranske.controller-seat` as a backstop.
   Each pass starts detached rounds of the lanes, then the one owner notification.
+- **Hosted seat** — `.github/workflows/lane-seat.yml` in `stranske/Orchestrator`, a fourth seat for the
+  same controller pass. It runs a pass only when the shared last-pass stamp is more than 45 minutes old
+  (no pass by any seat for 45 minutes); lane state and that stamp (`stamp.json`) travel on the `state`
+  branch of `stranske/lanes`. On each run it checks out `config`, `.github/agents` and `.github/scripts`
+  from this repo's default branch, so moving or renaming a file under those paths can stop it. It runs on
+  a GitHub-hosted runner and cannot start local agents (`ORCH_LOCAL_AGENT_CAP=0`); starts it cannot run
+  locally go to hosted keepalive. See [`ARCHITECTURE.md`](https://github.com/stranske/Orchestrator/blob/main/ARCHITECTURE.md) in `stranske/Orchestrator` for the boundary design.
 - **Opener** (`opener-core`) — judges and starts EXISTING actionable issues (it does not create issues).
   Cap: at most 8 opener-owned PRs not yet in the closer's hands. A cheap judge decides start / park / done
   (rewriting a body that fails AGENT_ISSUE_FORMAT); the router chooses the agent and the mode, local first
@@ -81,6 +88,18 @@ issues); the closer skips `agents:paused`, `agent:paused`, `needs-human`, `do-no
 `agents:auto-pilot-pause`, `goal-drift` and `tracker:durable`. Agent families and their model per tier come from
 `.github/agents/model-table.json` (shared by local and hosted runs); hosted runner receipts record the
 requested and reported model.
+
+### What Orchestrator reads from this repo, and what this repo reads from Orchestrator
+
+Renaming or moving any local file below can break the other repo, so change the file and its reader
+together. The route-weights row is the one entry that is not a file in this repo.
+
+| File | Reader | Check that fails when it changes |
+| --- | --- | --- |
+| `.github/agents/model-table.json` | `stranske/Orchestrator` (byte-identical `TABLE_JSON` in `src/model_table.py`); hosted runners via `.workflows-lib` | `python3 scripts/check_model_tables.py` exits 1 on any mismatch (2 when the Orchestrator copy cannot be read) |
+| `.github/scripts/issue_format.py` | Hosted seat checkout of `.github/scripts`; run by `agents-issue-format-guard.yml` on issue events | `python3 -m pytest tests/scripts/test_issue_format.py -q` |
+| `config/consumer_sync_canaries.json` | Hosted seat checkout of `config`; Maint 68 (`maint-68-sync-consumer-repos.yml`) and Maint 71 in this repo | `python3 -m pytest tests/workflows/test_sync_manifest_delivery.py::test_sync_fanout_is_canary_gated_and_promotion_is_plan_bound -q` |
+| `config/route-weights.json` on `stranske/Orchestrator` `exports/route-weights` branch — https://raw.githubusercontent.com/stranske/Orchestrator/exports/route-weights/config/route-weights.json (not a file in this repo) | `.github/scripts/agent_delegation_policy.js` (`DEFAULT_ROUTE_WEIGHTS_URL`) in this repo | Node tests in `.github/scripts/__tests__/agent-delegation-policy.test.js` fail; at run time a missing, malformed or stale export falls back to the static choice |
 
 **Retired (kept below for history):** the Codex prompt lanes `pd-workloop-resume` / `imi-merge-verify-closer`,
 the Claude tasks `handoff-claude-opener` / `handoff-claude-closer`, and the baton relay
