@@ -409,10 +409,9 @@ file. The pin-raising scheduled job is `maint-94-interop-refresh-pins.yml` in Wo
 delivers it through `.github/sync-manifest.yml` to the readers `stranske/Deliverable-Render` and
 `stranske/Manager-Mosaic`; each runs it on a weekly schedule, refreshes pinned upstream run folders at upstream
 `main`, and opens or updates one compatibility pull request per reader when those pins drift, so a producer
-change shows up as a failing pull request in the reader. End-to-end refresh and merge on a receiver remain
-tracked in [Workflows #6023](https://github.com/stranske/Workflows/issues/6023) until that issue closes; what
-is delivered and scheduled today is the workflow file, the weekly run, upstream run-folder regeneration, and
-compatibility pull request open or update. *Evidence:* Travel-Plan-Permission already tests against
+change shows up as a failing pull request in the reader. What is delivered and scheduled today is the workflow
+file, the weekly run, upstream run-folder regeneration, and compatibility pull request open or update.
+*Evidence:* Travel-Plan-Permission already tests against
 trip-planner at a pinned commit and the join passes on `main`; among readers with a pinned producer join,
 `stranske/Travel-Plan-Permission` still raises that pin by hand and the fleet's dependency bot has no rule for
 such files, while `stranske/Deliverable-Render` and `stranske/Manager-Mosaic` rely on Maint 94 instead of hand

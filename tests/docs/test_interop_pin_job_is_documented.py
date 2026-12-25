@@ -71,12 +71,13 @@ def test_deliberate_break_f3_without_workflow_name_fails_named_test(
     test_f3_names_the_refresh_workflow()
 
 
-def test_f3_links_maint_94_defect_until_closed() -> None:
+def test_f3_does_not_link_closed_maint_94_defect() -> None:
+    """F3 must not reference closed defect tracking (#6023); link only while that issue is open."""
     f3 = _f3_body()
     workflow_at = f3.index(WORKFLOW)
     evidence_at = f3.index("*Evidence:*")
     job_segment = f3[workflow_at:evidence_at]
-    assert ISSUE_6023_URL in job_segment
+    assert ISSUE_6023_URL not in job_segment
 
 
 def test_f3_evidence_states_hand_raised_pin_readers() -> None:
