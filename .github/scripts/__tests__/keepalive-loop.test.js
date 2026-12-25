@@ -9877,6 +9877,9 @@ test('workflow-file refusal is recorded and blocks only a same-head round needin
   assert.equal(workflowRefusalBlocksHead(completion, 'ccc', tasks), false);
   assert.equal(workflowRefusalBlocksHead(completion, 'bbb', `${tasks}\n- [ ] Fix src/app.py`), false);
   assert.equal(workflowRefusalBlocksHead(completion, 'bbb', '- [x] all done'), false);
+  const numbered = '1. [ ] Pin ruff in autofix-versions.env\n2) [x] Update src/app.py';
+  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', numbered), true);
+  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', `${numbered}\n3. [ ] Fix src/app.py`), false);
   assert.equal(workflowRefusalBlocksHead({ ...completion, completion: { reason: 'progressed' } }, 'bbb', tasks), false);
 });
 

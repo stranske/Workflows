@@ -218,7 +218,7 @@ function workflowRefusalBlocksHead(completion, headSha, tasksText) {
     ...refused.map(path => path.split('/').pop()).filter(Boolean),
   ])].map(needle => needle.toLowerCase());
   const open = String(tasksText || '').split(/\r?\n/)
-    .map(line => /^\s*[-*+]\s+\[\s\]\s+(.*)$/.exec(line))
+    .map(line => /^\s*(?:[-*+]|\d+[.)])\s+\[\s\]\s+(.*)$/.exec(line))
     .filter(Boolean)
     .map(match => match[1].toLowerCase());
   return open.length > 0 && open.every(task => needles.some(needle => task.includes(needle)));
