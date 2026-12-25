@@ -106,6 +106,29 @@ test('missing, mixed or inconsistent Gate evidence stops before the branch looku
   }), /attempt or exact head is unavailable/);
 });
 
+test('a Gate whose PR finished between the event and the API reads ends without error', async () => {
+  const { pr, opts } = sampleRoute();
+  const run = await opts.getRun();
+  const lostAssociation = async () => ({ ...run, pull_requests: [] });
+  const logs = [];
+  const finished = (state) => ({
+    ...opts, getAttempt: lostAssociation, loadPull: async () => ({ ...pr, state }),
+    log: (line) => logs.push(line),
+  });
+  assert.deepEqual(await resolveTargets(finished('closed')), []);
+  assert.equal(logs.length, 1);
+  // A PR that is still open keeps the original failure.
+  await assert.rejects(resolveTargets(finished('open')), /exactly one pull request/);
+  // Evidence that names a different head never counts as a finished PR.
+  const otherHead = { ...run, pull_requests: [{ ...run.pull_requests[0],
+    head: { ...pr.head, sha: 'c'.repeat(40) } }] };
+  await assert.rejects(resolveTargets({
+    ...finished('closed'), getRun: async () => ({ ...run, pull_requests: [] }), getAttempt: async () => otherHead,
+    context: { ...opts.context, payload: { ...opts.context.payload,
+      workflow_run: { ...opts.context.payload.workflow_run, pull_requests: [] } } },
+  }), /exactly one pull request/);
+});
+
 test('an ordinary superseded Gate produces no target when the live PR confirms the updated association', async () => {
   const { pr, opts } = sampleRoute();
   const olderPr = { ...pr, head: { ...pr.head, ref: 'docs/example' }, user: { login: 'maintainer' } };
