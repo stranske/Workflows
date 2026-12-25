@@ -5,6 +5,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 from scripts.runner_lib import core as runner_core
 
@@ -236,6 +237,43 @@ def test_gate_paths_deny_invalid_claims_and_reporters_can_persist_generation() -
         assert "inputs.pr_number" in run_name
         assert "authority_challenge_claim" in run_name
         assert "authority_challenge_fingerprint" in run_name
+
+
+RESERVATION_WORKFLOW_PATHS = (
+    ROOT / ".github/workflows/autofix.yml",
+    ROOT / ".github/workflows/agents-autofix-loop.yml",
+    ROOT / ".github/workflows/agents-keepalive-loop.yml",
+    TEMPLATE / ".github/workflows/autofix.yml",
+    TEMPLATE / ".github/workflows/agents-81-gate-followups.yml",
+)
+
+
+def _reservation_steps(path: Path) -> list[dict]:
+    workflow = yaml.safe_load(path.read_text())
+    steps = []
+    for job in (workflow.get("jobs") or {}).values():
+        for step in (job or {}).get("steps") or []:
+            if "scripts.runner_lib should-dispatch" in (step.get("run") or ""):
+                steps.append(step)
+    return steps
+
+
+@pytest.mark.parametrize(
+    "path",
+    RESERVATION_WORKFLOW_PATHS,
+    ids=[path.relative_to(ROOT).as_posix() for path in RESERVATION_WORKFLOW_PATHS],
+)
+def test_every_reservation_caller_uses_the_service_bot_token(path: Path) -> None:
+    expected = "${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}"
+    steps = _reservation_steps(path)
+    assert steps, f"no should-dispatch caller found in {path}"
+    for step in steps:
+        env = step.get("env") or {}
+        for alias in ("GH_TOKEN", "GITHUB_TOKEN"):
+            actual = " ".join(str(env.get(alias, "")).split())
+            assert actual == expected, (
+                f"{path}: step {step.get('name')!r} {alias}={actual!r} != {expected!r}"
+            )
 
 
 def test_runner_reservation_uses_service_bot_token_without_weakening_storage(
