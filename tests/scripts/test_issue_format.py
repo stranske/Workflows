@@ -1621,8 +1621,6 @@ def test_cited_paths_without_repo_root_do_not_depend_on_working_directory(
     # and no repo_root was given, so the token stays an owner/name pair.
     assert validator._cited_paths("`otherpkg/module`") == []
     # A matching directory only counts when it is in the given repo_root.
-    assert validator._cited_paths("`otherpkg/module`", repo_root=tmp_path) == [
-        "otherpkg/module"
-    ]
+    assert validator._cited_paths("`otherpkg/module`", repo_root=tmp_path) == ["otherpkg/module"]
     # Known top-level directories are cited with or without a repo_root.
     assert validator._cited_paths("`src/app.py`") == ["src/app.py"]
