@@ -8,10 +8,10 @@ from scripts.runner_lib.acceptance_gate import extract_commands
 
 
 def test_resolve_pull_numbers_discovers_head_branch_without_token(monkeypatch) -> None:
-    calls: list[tuple[str, str]] = []
+    calls: list[tuple[str, str, str]] = []
 
-    def fake_request(method, path, token):
-        calls.append((path, token))
+    def fake_request(method: str, path: str, token: str = "") -> list[dict[str, int]]:
+        calls.append((method, path, token))
         return [{"number": 6167}]
 
     monkeypatch.setattr(refresh.api_client, "request_json_once", fake_request)
@@ -24,12 +24,11 @@ def test_resolve_pull_numbers_discovers_head_branch_without_token(monkeypatch) -
     )
     assert numbers == [6167]
     owner = acceptance.REPO.split("/", 1)[0]
-    assert calls == [
-        (
-            f"/repos/{acceptance.REPO}/pulls?state=open&head={owner}:cursor/issue-6053&per_page=10",
-            "",
-        )
-    ]
+    expected_path = (
+        f"/repos/{acceptance.REPO}/pulls"
+        f"?state=open&head={owner}:{refresh.DEFAULT_HEAD_BRANCH}&per_page=10"
+    )
+    assert calls == [("GET", expected_path, "")]
 
 
 def test_refresh_dry_run_without_token(monkeypatch) -> None:
