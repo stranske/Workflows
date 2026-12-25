@@ -2429,6 +2429,47 @@ test('prepared campaign wakes once every non-candidate delivery merged without n
   const withExcluded = [...registeredRepos, 'stranske/Collab-Admin'];
   assert.equal(candidateCommitContinuations(handoffs, { registeredRepos: withExcluded })[0].continuation.reason,
     'candidate_commit_ready');
+  // Case variants in registeredRepos still match merged deliveries and candidates.
+  const caseVariantRegistered = registeredRepos.map((repo) => repo.toUpperCase());
+  assert.equal(
+    candidateCommitContinuations(handoffs, { registeredRepos: caseVariantRegistered })[0].continuation.reason,
+    'candidate_commit_ready',
+  );
+  // A merged PR on a non-delivery branch is not credited (Maint 71 recovers sync/workflows-delivery only).
+  const nonDeliveryMerged = [
+    ...candidates,
+    merged[0],
+    { ...delivery('stranske/Counter_Risk', 1244), branch: 'deps/sync-dev-versions-abc' },
+  ];
+  for (const options of [{ registeredRepos }, {}]) {
+    assert.equal(
+      candidateCommitContinuations(nonDeliveryMerged, options)[0].continuation.reason,
+      'no_change_evidence_missing',
+    );
+  }
+  // A delivery merged on the campaign lane without no-change evidence is also credited.
+  const campaignLaneMerged = [
+    ...candidates,
+    merged[0],
+    {
+      ...delivery('stranske/Counter_Risk', 1244),
+      continuation: { class: 'terminal', lane: 'campaign', reason: 'merged', resume_after: '', key: 'c1244' },
+    },
+  ];
+  assert.equal(
+    candidateCommitContinuations(campaignLaneMerged, { registeredRepos })[0].continuation.reason,
+    'candidate_commit_ready',
+  );
+  // Summary and issue body do not report a no-change evidence wait once every non-candidate delivery merged.
+  const mergedState = { updated_at: now, delivery_handoffs: handoffs, stats: {} };
+  assert.doesNotMatch(
+    formatCampaignRunSummaryMarkdown(mergedState, null, { registeredRepos }),
+    /waiting:no_change_evidence_missing/,
+  );
+  assert.doesNotMatch(
+    formatCampaignBody(mergedState, { registeredRepos }),
+    /waiting on no_change_evidence_missing/,
+  );
 });
 
 test('mergeDeliveryHandoffs preserves same-plan campaign no-change evidence across non-campaign updates', () => {
@@ -2499,6 +2540,25 @@ test('mergeDeliveryHandoffs preserves same-plan campaign no-change evidence acro
     observed_at: '2026-12-25T12:07:00.000Z',
   }], now);
   assert.equal(nextPlan[0].campaign_no_change_evidence_json, '');
+
+  // A delayed same-plan campaign update arriving after a newer terminal delivery-lane merge
+  // still preserves its no-change evidence without reviving the merged delivery.
+  const delayedCampaign = mergeDeliveryHandoffs([...candidates, deliveryLaneMerged], [campaignDelivery], now);
+  const delayedReady = delayedCampaign.find((record) => record.repository === 'stranske/Ready');
+  assert.equal(delayedReady.continuation.class, 'terminal');
+  assert.equal(delayedReady.continuation.reason, 'merged');
+  assert.equal(delayedReady.campaign_no_change_evidence_json, evidence);
+  assert.equal(
+    planMaint71Continuations(delayedCampaign, { now, registeredRepos })[0].reason,
+    'candidate_commit_ready',
+  );
+
+  // Delayed older evidence must not overwrite newer retained evidence for the same plan.
+  const newerRetained = mergeDeliveryHandoffs(refreshed, [campaignDelivery], now);
+  assert.equal(
+    newerRetained.find((record) => record.repository === 'stranske/Ready').campaign_no_change_evidence_json,
+    newerEvidence,
+  );
 });
 
 test('registered no-PR consumer keeps campaign plan waiting without no-change evidence', () => {

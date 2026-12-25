@@ -574,32 +574,39 @@ function campaignNoChangeEvidenceForPlan(handoffs = [], planKey = '') {
 // (Workflows#6097).
 function isMergedPlanDelivery(record, planKey) {
   return campaignPlanKey(record) === planKey
-    && record.branch !== 'sync/workflows-candidate'
+    && record.branch === 'sync/workflows-delivery'
     && record.continuation?.lane !== 'candidate'
     && record.continuation?.class === 'terminal'
     && record.continuation?.reason === 'merged';
 }
 
 function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candidates = [], registeredRepos = []) {
-  const candidateRepos = new Set(candidates.map((record) => record.repository));
+  const candidateRepos = new Set(candidates
+    .map((record) => repositoryIdentity(record.repository))
+    .filter(Boolean));
   const mergedRepos = new Set(handoffs
     .filter((record) => isMergedPlanDelivery(record, planKey))
-    .map((record) => record.repository));
+    .map((record) => repositoryIdentity(record.repository))
+    .filter(Boolean));
   const registered = cleanArray(registeredRepos)
     .map((repo) => cleanString(repo))
     .filter((repo) => repo && !isOwnerExcludedRepository(repo));
   if (registered.length > 0) {
-    return registered.some((repo) => !candidateRepos.has(repo) && !mergedRepos.has(repo));
+    return registered.some((repo) => {
+      const id = repositoryIdentity(repo);
+      return !candidateRepos.has(id) && !mergedRepos.has(id);
+    });
   }
   return handoffs.some((record) => {
     if (campaignPlanKey(record) !== planKey) return false;
     if (record.branch === 'sync/workflows-candidate' || record.continuation?.lane === 'candidate') {
       return false;
     }
-    return record.repository
+    const id = repositoryIdentity(record.repository);
+    return Boolean(id)
       && !isOwnerExcludedRepository(record.repository)
-      && !candidateRepos.has(record.repository)
-      && !mergedRepos.has(record.repository);
+      && !candidateRepos.has(id)
+      && !mergedRepos.has(id);
   });
 }
 
@@ -922,15 +929,35 @@ function mergeDeliveryHandoffs(previous = [], incoming = [], observedAt = '', li
     const sameIdentity = retained
       && retained.head_sha === normalized.head_sha
       && retained.delivery_generation === normalized.delivery_generation;
+    const samePlan = Boolean(retained
+      && normalized.plan_id
+      && normalized.source_commit
+      && campaignPlanKey(retained) === campaignPlanKey(normalized));
+    const preserveRetainedWithIncomingEvidence = () => {
+      if (samePlan
+        && !retained.campaign_no_change_evidence_json
+        && normalized.campaign_no_change_evidence_json) {
+        byKey.set(key, {
+          ...retained,
+          campaign_no_change_evidence_json: normalized.campaign_no_change_evidence_json,
+        });
+      }
+    };
     if (retained && Number.isFinite(Date.parse(sourceObservedAt))
       && Number.isFinite(Date.parse(retained.observed_at))
-      && Date.parse(sourceObservedAt) < Date.parse(retained.observed_at)) continue;
+      && Date.parse(sourceObservedAt) < Date.parse(retained.observed_at)) {
+      preserveRetainedWithIncomingEvidence();
+      continue;
+    }
     const newerThanTerminal = Number.isFinite(Date.parse(sourceObservedAt))
       && Date.parse(sourceObservedAt) > Date.parse(retained?.observed_at || '');
     if (retained?.continuation.class === 'terminal'
       && normalized.continuation.class !== 'terminal'
       && sameIdentity
-      && !newerThanTerminal) continue;
+      && !newerThanTerminal) {
+      preserveRetainedWithIncomingEvidence();
+      continue;
+    }
     // A head already re-planned once after its checks recovered stays marked when Maint 71 reports on it
     // again, so a repeated checks_failed verdict on that head cannot re-plan it every ten minutes.
     if (retained?.checks_recovery_head && retained.checks_recovery_head === normalized.head_sha
@@ -945,11 +972,9 @@ function mergeDeliveryHandoffs(previous = [], incoming = [], observedAt = '', li
     }
     // Maint 71 emits campaign_no_change_evidence_json only on the campaign lane;
     // later delivery- or candidate-lane updates for the same plan must not erase it.
-    if (retained?.campaign_no_change_evidence_json
-      && !normalized.campaign_no_change_evidence_json
-      && normalized.plan_id
-      && normalized.source_commit
-      && campaignPlanKey(retained) === campaignPlanKey(normalized)) {
+    if (samePlan
+      && retained.campaign_no_change_evidence_json
+      && !normalized.campaign_no_change_evidence_json) {
       normalized.campaign_no_change_evidence_json = retained.campaign_no_change_evidence_json;
     }
     byKey.set(key, normalized);
