@@ -28,11 +28,24 @@ jobs:
     outputs:
       pull_request: ${{ steps.resolve.outputs.pull_request }}
     steps:
+      - name: Mint GitHub App Token
+        id: app_token
+        uses: actions/create-github-app-token@v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: read
+
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         id: resolve
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
         with:
+          github-token: ${{ steps.app_token.outputs.token || github.token }}
+          retries: 3
           script: |
             let pr = context.payload.pull_request || null;
             const dispatchedPr = context.eventName === 'workflow_dispatch' && process.env.PR_NUMBER;
@@ -1655,15 +1668,60 @@ jobs:
             // authoritative PR metadata. Only a refusal status is permitted;
             // no checkout/helper, mutable PR write or positive verdict follows.
             if (process.env.RESOLVER_RESULT !== 'success') {
-              await github.rest.repos.createCommitStatus({
-                ...context.repo,
-                sha: context.payload.pull_request?.head?.sha ?? context.sha,
-                state: 'failure',
-                context: 'Gate / gate',
-                description: 'Gate PR metadata resolution did not succeed',
-                target_url: process.env.TARGET_URL,
-              });
-              throw new Error('Gate PR metadata resolution did not succeed');
+              const sha = context.payload.pull_request?.head?.sha ?? context.sha;
+              const refusalDescription = 'Gate PR metadata resolution did not succeed';
+              try {
+                await github.rest.repos.createCommitStatus({
+                  ...context.repo,
+                  sha,
+                  state: 'failure',
+                  context: 'Gate / gate',
+                  description: refusalDescription,
+                  target_url: process.env.TARGET_URL,
+                });
+              } catch (error) {
+                const responseHeaders = error?.response?.headers || error?.headers || {};
+                const responseMessage = error?.response?.data?.message || '';
+                const hitRateLimit =
+                  error?.status === 429 ||
+                  (error?.status === 403 &&
+                    (/rate limit|abuse/i.test(error?.message || '') ||
+                      /rate limit|abuse/i.test(responseMessage) ||
+                      String(responseHeaders['x-ratelimit-remaining']) === '0' ||
+                      responseHeaders['retry-after'] != null));
+                const pullRequest = context.payload.pull_request;
+                const headRepo = pullRequest?.head?.repo?.full_name;
+                const baseRepo = pullRequest?.base?.repo?.full_name;
+                const isForkPullRequest = Boolean(
+                  headRepo && baseRepo && headRepo !== baseRepo,
+                );
+                const readOnlyForkToken =
+                  error?.status === 403 && isForkPullRequest && !hitRateLimit;
+                if (hitRateLimit) {
+                  core.warning(
+                    'Rate limit prevented Gate from updating the commit status for ' +
+                      `${sha}; leaving existing status untouched.`,
+                  );
+                } else if (readOnlyForkToken) {
+                  core.warning(
+                    `Fork pull request from ${headRepo}: the workflow token is ` +
+                      "read-only, so the 'Gate / gate' commit status could not be " +
+                      `written (${error.message}). Gate verdict for ${sha} is ` +
+                      `'failure': ${refusalDescription}.`,
+                  );
+                  await core.summary
+                    .addHeading('Gate verdict (fork pull request)', 3)
+                    .addRaw(
+                      'The `Gate / gate` commit status could not be written for ' +
+                        `\`${sha}\` because a pull request from a fork receives a ` +
+                        `read-only token. Gate verdict: **failure** \u2014 ${refusalDescription}`,
+                    )
+                    .write();
+                } else {
+                  throw error;
+                }
+              }
+              throw new Error(refusalDescription);
             }
             // # best-effort: this ancillary API failure is logged; reconciliation or the primary workflow result remains authoritative.
             const retryScript = './.github/scripts/github-api-with-retry.js';

@@ -486,6 +486,42 @@ def test_bot_comment_dispatch_installation_grants_use_workflows_runtime_source_2
     assert "pull_requests_grant=write" in outputs
 
 
+def _resolve_or_expression(expression: str, context: dict[str, str]) -> str:
+    """Evaluate a GitHub Actions ``${{ a || b || ... }}`` expression over plain lookups."""
+    match = re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", expression, re.DOTALL)
+    assert match, f"unsupported expression: {expression!r}"
+    for operand in match.group(1).split("||"):
+        name = operand.strip()
+        assert re.fullmatch(r"[A-Za-z_][\w.]*", name), f"unsupported operand: {name!r}"
+        value = context.get(name, "")
+        if value:
+            return value
+    return ""
+
+
+def test_bot_comment_dispatch_checkout_ignores_revoked_service_pat_20261224() -> None:
+    """Issue #6106: App auth succeeds, but a revoked service PAT must not break checkout."""
+    checkout = next(
+        step for step in _dispatch_job()["steps"] if step.get("name") == "Checkout retry helpers"
+    )
+    token_expression = str(checkout["with"].get("token", "${{ github.token }}"))
+    rejected = {"revoked-service-pat", "expired-actions-bot-pat"}
+    context = {
+        "steps.token-client.outputs.token": "app-installation-token",
+        "secrets.service_bot_pat": "revoked-service-pat",
+        "secrets.ACTIONS_BOT_PAT": "expired-actions-bot-pat",
+        "github.token": "github-token",
+    }
+
+    selected = _resolve_or_expression(token_expression, context)
+
+    assert selected not in rejected, (
+        "public stranske/Workflows checkout selected an optional PAT; a revoked PAT fails "
+        "checkout before any comment is posted"
+    )
+    assert selected == "github-token"
+
+
 def test_bot_comment_dispatch_can_write_pull_request_comments() -> None:
     """Issue #6026: Dispatch posts PR comments; only its mint steps request pull_requests write."""
     path = BOT_COMMENT_HANDLER_PATH

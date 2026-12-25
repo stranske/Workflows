@@ -396,3 +396,44 @@ test('no-selector ordinary evaluation cannot replay provider after retained no-P
  const ordinary=comment(20,{status:'incomplete',retry_kind:'known_no_evaluation',retryable:true,failure_cause:'evaluator_step_not_invoked'});
  assert.equal(guardExistingEvent(event,[ordinary],assessment),'retry');
 });
+
+test('audited no-judge recovery never opens a collector for another event or reviewer', async () => {
+ const {recoverAuditedNoJudgeAttempt} = require('../verifier_pending_execution.js');
+ const github = new Proxy({}, {get() { throw new Error('unexpected native API read'); }});
+ const auditEvent = {
+  repo:'stranske/manager-diagnostics', pr:'10',
+  event_id:'c224be238cdd04e26bdcf09414d569c03d48b2aef2fa3bc03e635eed560c0e20',
+ };
+ assert.equal(await recoverAuditedNoJudgeAttempt({github,event,assessment,comments:[]}), null);
+ assert.equal(await recoverAuditedNoJudgeAttempt({
+  github,event:auditEvent,assessment:assessmentIdentity({mode:'compare',model:'different-model'}),comments:[],
+ }), null);
+ await assert.rejects(recoverAuditedNoJudgeAttempt({
+  github,event:auditEvent,assessment:assessmentIdentity({mode:'compare'}),comments:[],
+ }), /expected authenticated history/);
+});
+
+test('audited PR 10 archive proves zero judge invocations and rejects changed evidence', {
+ skip:!process.env.VERIFIER_PR10_ARCHIVE,
+}, () => {
+ const {readRetainedArchive,verifyAuditedNoJudgeArchive} = require('../verifier_pending_execution.js');
+ const bytes = fs.readFileSync(process.env.VERIFIER_PR10_ARCHIVE);
+ const manifest = JSON.parse(readRetainedArchive(bytes).get('verification-event-manifest.json'));
+ const {verification_event: subject,assessment_identity: compare,execution_binding: binding} = manifest;
+ const origin = {
+  schema:'workflows-retained-origin/v1',repository:subject.repo,source_run_id:'51610538841',source_run_attempt:'1',
+  source_run_head_sha:subject.evaluated_sha,workflow_path:binding.workflow_path,artifact_id:17778530848,
+  archive_sha256:sha(bytes),archive_bytes:bytes.length,
+  reusable_sha:'958b19e556d2f508ed3bc42d0c0f46a724430cf9',
+  helper_sha:'958b19e556d2f508ed3bc42d0c0f46a724430cf9',
+  validator_sha256:'45d26e02e9956471b279bf2b905d5f4e3c87c3f6c772650e37c08268c123ea28',
+  verification_event:subject,assessment_identity:compare,
+ };
+ const proof = verifyAuditedNoJudgeArchive(origin,bytes,subject,compare);
+ assert.equal(proof.compare_judge_generation_performed,false);
+ assert.equal(proof.comparison_sha256,'659ff26fd37eb0f5120e4feb1e179685de6493143cb1860f5a26e467493240e1');
+ assert.throws(() => verifyAuditedNoJudgeArchive({...origin,source_run_attempt:'2'},bytes,subject,compare),/origin/);
+ const changed = Buffer.from(bytes);
+ changed[0] ^= 1;
+ assert.throws(() => verifyAuditedNoJudgeArchive({...origin,archive_sha256:sha(changed)},changed,subject,compare),/origin/);
+});

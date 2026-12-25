@@ -536,9 +536,9 @@ Keep this table handy when you are triaging automation: it confirms which workfl
 - **Maint 87 Docs Drift Fix Agent** – `.github/workflows/maint-87-docs-drift-fix-agent.yml`
   runs the deterministic docs-drift detector weekly over every living doc under
   `docs/` (keeping references to files that once existed in the repo) and uploads
-  bounded repair plans. In `stranske/Workflows` the weekly schedule also creates idempotent
-  repair issues (labelled `documentation` + `priority:normal`); consumer
-  schedules remain report-only. Explicit apply dispatches and Workflows'
+  bounded repair plans. The weekly schedule also files a repair issue (labelled
+  `documentation` + `priority:normal`) in every repository except `stranske/Template`: the page
+  with the most findings, one open repair per repository at a time. Explicit apply dispatches and
   scheduled applies share one non-cancelling concurrency lane.
 - **Maint 45 Cosmetic Repair** – `.github/workflows/maint-45-cosmetic-repair.yml`
   is a manual workflow. It runs pytest and the guardrail fixers, then opens a
@@ -733,7 +733,6 @@ issuer variable.
 | **Agents Auto-Label** (`agents-auto-label.yml`, agents bucket) | `issues` (`opened`) | Automatically apply semantic labels to new issues based on content analysis using label_matcher.py. | ⚪ Event-driven | [Auto-label runs](https://github.com/stranske/Workflows/actions/workflows/agents-auto-label.yml) |
 | **Agents Issue Format Guard** (`agents-issue-format-guard.yml`, agents bucket) | `issues`, `workflow_dispatch` | Validates non-exempt issues against `AGENT_ISSUE_FORMAT` and dispatches `agents-issue-optimizer.yml` format passes within a bounded retry budget. | ⚪ Event-driven | [Issue format guard runs](https://github.com/stranske/Workflows/actions/workflows/agents-issue-format-guard.yml) |
 | **Agents Issue Optimizer** (`agents-issue-optimizer.yml`, agents bucket) | `issues` (labeled), `workflow_dispatch` | Runs issue `analyze`, `apply`, or `format` passes for `agents:optimize`, `agents:apply-suggestions`, and `agents:format`. | ⚪ Event-driven | [Issue optimizer runs](https://github.com/stranske/Workflows/actions/workflows/agents-issue-optimizer.yml) |
-| **Capability Check** (`agents-capability-check.yml`, agents bucket) | `issues` (labeled `agents:capability-check`) | Pre-flight check before agent assignment to identify blockers like ambiguous scope or missing context. | ⚪ Event-driven | [Capability check runs](https://github.com/stranske/Workflows/actions/workflows/agents-capability-check.yml) |
 | **Duplicate Detection** (`agents-dedup.yml`, agents bucket) | `issues` (labeled `agents:dedup`) | Detects duplicate issues using semantic similarity analysis and posts findings as a comment. | ⚪ Event-driven | [Duplicate detection runs](https://github.com/stranske/Workflows/actions/workflows/agents-dedup.yml) |
 | **Agents Verify to Issue v2** (`agents-verify-to-issue-v2.yml`, agents bucket) | `pull_request_target` (labeled `verify:create-issue`) | Enhanced follow-up issue creation using LangChain LLM for multi-round analysis. | ⚪ Event-driven | [Verify-to-issue v2 runs](https://github.com/stranske/Workflows/actions/workflows/agents-verify-to-issue-v2.yml) |
 | **Agents Verify to New PR** (`agents-verify-to-new-pr.yml`, agents bucket) | `pull_request_target` (labeled `verify:create-new-pr`), `workflow_dispatch` | Record an eligible follow-up issue from retained verification feedback or collect an authenticated correction request on explicit dispatch. The shared opener owns admission. | ⚪ Event-driven | [Verify-to-new-pr runs](https://github.com/stranske/Workflows/actions/workflows/agents-verify-to-new-pr.yml) |
