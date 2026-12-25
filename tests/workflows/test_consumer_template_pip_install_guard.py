@@ -107,6 +107,9 @@ def _run_with_fake_python(script: str, tmp_path: Path, *, name: str, pyproject: 
         "INSTALL_LOG": str(log),
         "REAL_PYTHON": sys.executable,
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        # Default pull_request: inherited GITHUB_EVENT_NAME from a parent workflow
+        # (e.g. workflow_dispatch) triggers backplane's scheduled/manual skip branch.
+        "GITHUB_EVENT_NAME": "pull_request",
     }
     subprocess.run(["bash", "-eu", "-c", script], cwd=case, env=env, check=True)
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []

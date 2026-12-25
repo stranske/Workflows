@@ -104,9 +104,26 @@ function renderDeterministicGates(body, gates) {
   let inAcceptance = false;
   let acceptanceLevel = 0;
   let checkboxIndex = -1;
+  let fence = null;
+  const stepFence = (line, openFence) => {
+    const delimiter = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (!delimiter) return openFence;
+    const token = delimiter[1];
+    const info = delimiter[2];
+    if (!openFence) {
+      if (token[0] === '`' && info.includes('`')) return openFence;
+      return token;
+    }
+    if (token[0] === openFence[0] && token.length >= openFence.length && !info.trim()) return null;
+    return openFence;
+  };
   const lines = body.split('\n');
   for (let index = 0; index < lines.length; index++) {
-    const heading = lines[index].match(/^(#{1,6})\s+(.+)/);
+    const line = lines[index];
+    const inFence = fence !== null;
+    fence = stepFence(line, fence);
+    if (inFence) continue;
+    const heading = line.match(/^(#{1,6})\s+(.+)/);
     if (heading) {
       if (/^Acceptance criteria\s*$/i.test(heading[2])) {
         inAcceptance = true;
@@ -114,11 +131,18 @@ function renderDeterministicGates(body, gates) {
         checkboxIndex = -1;
       } else if (heading[1].length <= acceptanceLevel) inAcceptance = false;
     }
-    if (!inAcceptance || !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(lines[index])) continue;
+    if (!inAcceptance || !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(line)) continue;
     checkboxIndex++;
-    if (!/^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/.test(lines[index])) continue;
+    if (!/^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/.test(line)) continue;
     let end = index + 1;
-    while (end < lines.length && !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]|^#{1,6}\s/.test(lines[end])) end++;
+    let scanFence = fence;
+    while (end < lines.length) {
+      const boundaryLine = lines[end];
+      const boundaryInsideFence = scanFence !== null;
+      scanFence = stepFence(boundaryLine, scanFence);
+      if (!boundaryInsideFence && (/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(boundaryLine) || /^#{1,6}\s/.test(boundaryLine))) break;
+      end++;
+    }
     const criterion = lines.slice(index, end).join('\n');
     const matched = gates.commands.filter(command => criterionNamesGate(criterion, checkboxIndex, command));
     if (matched.some(command => findGateResult(gates.results, command)?.exit_code !== 0)) {
@@ -900,12 +924,17 @@ async function fetchPrFilesCached({ github, context, prNumber, core }) {
   return cache.getOrSet({
     key,
     fetcher: async () => {
-      const { data } = await github.rest.pulls.listFiles({
+      const params = {
         owner,
         repo,
         pull_number: prNumber,
         per_page: 100,
-      });
+      };
+      if (typeof github.paginate === 'function') {
+        const files = await github.paginate(github.rest.pulls.listFiles, params);
+        return Array.isArray(files) ? files : [];
+      }
+      const { data } = await github.rest.pulls.listFiles(params);
       return Array.isArray(data) ? data : [];
     },
   });
@@ -2445,17 +2474,20 @@ async function hasRecentRateLimitNotification({ github: rawGithub, context, prNu
   }
 
   try {
-    const { data: comments } = await github.rest.issues.listComments({
+    const listParams = {
       owner: context.repo.owner,
       repo: context.repo.repo,
       issue_number: prNumber,
-      per_page: 20,
-      sort: 'created',
-      direction: 'desc',
-    });
+      per_page: 100,
+    };
+    const comments =
+      typeof github.paginate === 'function'
+        ? await github.paginate(github.rest.issues.listComments, listParams)
+        : (await github.rest.issues.listComments(listParams)).data || [];
 
     const now = Date.now();
-    for (const comment of comments) {
+    for (let i = comments.length - 1; i >= 0; i--) {
+      const comment = comments[i];
       if (comment.body && comment.body.includes(RATE_LIMIT_COMMENT_MARKER)) {
         const commentTime = new Date(comment.created_at).getTime();
         if (now - commentTime < RATE_LIMIT_NOTIFICATION_COOLDOWN_MS) {

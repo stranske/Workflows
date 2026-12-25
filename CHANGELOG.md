@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.60.0](https://github.com/stranske/Workflows/compare/v1.59.0...v1.60.0) (2026-12-25)
+
+
+### Features
+
+* **docs-drift:** file the worst page's repair in every repository, one at a time ([#6218](https://github.com/stranske/Workflows/issues/6218)) ([de6a9e3](https://github.com/stranske/Workflows/commit/de6a9e33d22d7c2905f3ffda5f36e287ae0e7c20))
+
+
+### Bug Fixes
+
+* **maint-71:** use x-ratelimit-reset or 60s pause for rate limits without retry-after ([#6191](https://github.com/stranske/Workflows/issues/6191)) ([b11fa5e](https://github.com/stranske/Workflows/commit/b11fa5ebfe7d2bf7417aa3ac0744d126bbe75831))
+* **maint-77:** keep the pin issue open when a catalog was not read ([#6185](https://github.com/stranske/Workflows/issues/6185)) ([#6220](https://github.com/stranske/Workflows/issues/6220)) ([664e58d](https://github.com/stranske/Workflows/commit/664e58d4c716f06fcdc64c4fcb020731d20c2a86))
+* **workflows:** drop dispatch inputs nothing reads ([#6046](https://github.com/stranske/Workflows/issues/6046)) ([#6189](https://github.com/stranske/Workflows/issues/6189)) ([1e0b7ec](https://github.com/stranske/Workflows/commit/1e0b7ec774f1c34b014081dc29417604063d0297))
+
 ## [1.59.0](https://github.com/stranske/Workflows/compare/v1.58.2...v1.59.0) (2026-12-25)
 
 
