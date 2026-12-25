@@ -430,44 +430,37 @@ def test_scorecard_and_reminder_cover_error_and_decision_headlines(
 def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from scripts import repo_review_notify as notify
+
     monkeypatch.setenv("HOME", str(tmp_path))
     output_dir = tmp_path / "out"
     output_dir.mkdir()
     packet_path = output_dir / "human-decision-packet.md"
-    packet_path.write_text("# packet", encoding="utf-8")
-    undecided_summary = {
-        "status": "ok",
-        "readable": True,
-        "total": 2,
-        "known_total": 2,
-        "by_repo": {"stranske/Alpha": 2},
-        "unreadable": [],
-        "files_read": 1,
-    }
-    reminder = write_desktop_reminder(
-        queue_summary={
-            "total": 1,
-            "by_repo": {"stranske/Beta": 1},
-            "skipped_count": 0,
-            "issue_titles": ["Upload me"],
-            "held_count": 0,
-            "scope_conflict_count": 0,
-        },
-        backlog={},
-        docs_drift={},
-        scorecard={},
-        packet_path=packet_path,
-        queue_path=output_dir / "approved-issue-queue.json",
-        output_dir=output_dir,
-        workflows_steward_root=tmp_path,
-        undecided_summary=undecided_summary,
+    queue_path = output_dir / "approved-issue-queue.json"
+    queue_path.write_text(
+        json.dumps({"issues": [{"repo": "stranske/Beta", "title": "Upload me"}]}),
+        encoding="utf-8",
     )
-    body = reminder.read_text(encoding="utf-8")
-    headline = body.split("## When you're done", 1)[0]
-    assert "1 issue ready to upload" in headline
-    assert str(packet_path.resolve()) in headline or str(packet_path) in headline
-    assert "2 agreed candidates still awaiting decision" in headline
+    _write_converged(output_dir, "stranske/Alpha", [{"title": "Review A"}, {"title": "Review B"}])
+    _write_converged(output_dir, "stranske/Beta", [{"title": "Upload me"}])
+    notifications: list[dict[str, str]] = []
+    monkeypatch.setattr(notify, "display_notification", lambda **kw: notifications.append(kw))
+    monkeypatch.setattr(
+        "sys.argv", ["notify", "--output-dir", str(output_dir), "--queue", str(queue_path)]
+    )
+
+    assert notify.main() == 0
+
+    note = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text(encoding="utf-8")
+    headline, upload_titles = note.split("### Titles", 1)
+    assert "## 1 issue ready to upload" in headline
+    assert f"- Decision packet: `{packet_path.resolve()}`" in note.splitlines()[:5]
+    assert "### 2 agreed candidates still awaiting decision" in headline
     assert "**stranske/Alpha**: 2" in headline
+    assert "Upload me" in upload_titles
+    assert "1 issue to upload" in notifications[0]["title"]
+    assert "2 agreed candidates awaiting decision" in notifications[0]["title"]
+    assert str(packet_path.resolve()) in notifications[0]["message"]
 
 
 def _write_converged(output_dir: Path, repo: str, candidates: list[dict[str, object]]) -> Path:
@@ -540,6 +533,8 @@ def test_undecided_agreed_candidates_change_the_headline(
     assert "Clean week" not in waiting_note
     assert "No fresh design-vs-implementation gaps" not in waiting_note
     assert "2 agreed candidates awaiting decision" in notifications_waiting[0]["title"]
+    assert notifications_waiting[0]["subtitle"] == "Alpha (1), Beta (1)"
+    assert packet_waiting in notifications_waiting[0]["message"]
     assert "clean week" not in notifications_waiting[0]["title"].lower()
 
     assert "## ✓ Clean week — no action required" in clean_note

@@ -678,13 +678,7 @@ def write_desktop_reminder(
         )
     elif total > 0:
         repo_lines = "\n".join(f"- **{r}**: {n}" for r, n in sorted(by_repo.items()))
-        title_lines = "\n".join(f"  - {t}" for t in titles)
-        headline = (
-            f"## {total} issue{'s' if total != 1 else ''} ready to upload\n\n"
-            f"{repo_lines}\n\n"
-            "### Titles\n"
-            f"{title_lines}\n"
-        )
+        headline = f"## {total} issue{'s' if total != 1 else ''} ready to upload\n\n{repo_lines}\n"
     elif undecided_count > 0:
         headline = (
             f"## {candidate_label} waiting for your decision across {repository_label}\n\n"
@@ -816,6 +810,9 @@ def write_desktop_reminder(
                 f"\n> Warning: could not read {len(undecided_unreadable)} converged file(s). "
                 "The waiting count could be higher.\n"
             )
+        if total > 0 and not (held_count or conflict_count):
+            title_lines = "\n".join(f"  - {t}" for t in titles)
+            headline += f"\n### Titles\n{title_lines}\n"
 
     skipped_note = (
         f"\n_{skipped_count} repo decision(s) skipped uploading (defer / no-new-work / sync failure)._\n"
@@ -1060,7 +1057,7 @@ def main() -> int:
         else:
             extras = []
             if undecided_count:
-                extras.append(f"{undecided_count} undecided")
+                extras.append(waiting_text)
             if not undecided_readable:
                 extras.append(f"{len(undecided_unreadable)} unreadable")
             if needs_human_count:
@@ -1071,7 +1068,7 @@ def main() -> int:
             display_notification(
                 title=f"Repo-review: {total} issue{'s' if total != 1 else ''} to upload{suffix}",
                 subtitle=by_repo_str or "Review packet for details",
-                message="Action required — see ~/Desktop/REPO-REVIEW-ACTION-NEEDED.md",
+                message=f"Action required — review {packet_path} and ~/Desktop/{DESKTOP_FILENAME}",
             )
 
     if not args.skip_desktop:
