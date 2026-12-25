@@ -2,8 +2,8 @@
 
 Workflows-Integration-Tests run 51450232827 failed at ``Typecheck only (3.14) /
 typecheck-mypy`` step ``Install uv``: setup-uv timed out after 5s fetching its uv
-version manifest from raw.githubusercontent.com, while the same step passed in the
-run's other eleven jobs. Every job in ``reusable-10-ci-python.yml`` that installs uv
+version manifest from raw.githubusercontent.com. Every job in
+``reusable-10-ci-python.yml`` that installs uv
 must tolerate one such blip by retrying the install once.
 """
 
@@ -15,7 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "reusable-10-ci-python.yml"
-RETRY_CONDITION = "steps.setup-uv.outcome == 'failure'"
+RETRY_CONDITION = "${{ steps.setup-uv.outcome == 'failure' }}"
 
 
 def _jobs() -> dict:
@@ -45,8 +45,11 @@ def test_every_uv_install_retries_once_after_failure() -> None:
         assert first.get("continue-on-error") is True, job_name
         assert first.get("if") is None, f"{job_name}: first attempt must always run"
 
-        assert retry_index > first_index, job_name
-        assert RETRY_CONDITION in str(retry.get("if", "")), job_name
+        assert retry_index > first_index + 1, f"{job_name}: expected a wait before retry"
+        wait = steps[retry_index - 1]
+        assert str(wait.get("run", "")).startswith("sleep "), job_name
+        assert wait.get("if") == RETRY_CONDITION, f"{job_name}: wait must follow a failure"
+        assert retry.get("if") == RETRY_CONDITION, f"{job_name}: retry must follow a failure"
         assert retry["uses"] == first["uses"], f"{job_name}: retry must use the same pin"
         assert (
             retry.get("continue-on-error") is not True
