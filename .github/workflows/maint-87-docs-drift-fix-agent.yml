@@ -138,4 +138,4 @@ jobs:
             --require-history \
             --worst-page \
             --priority-label "priority:normal" \
-            --apply
+            --apply | tee -a "$GITHUB_STEP_SUMMARY"

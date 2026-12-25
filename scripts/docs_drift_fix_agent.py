@@ -964,7 +964,7 @@ def apply_issues(
                 batch_id=str(batch["batch_id"]),
                 findings=uncovered_findings,
             )
-            if plan.get("scope") == "all-docs":
+            if plan.get("scope") == "all-docs" or plan.get("worst_page"):
                 docs = sorted({finding.doc_path for finding in uncovered_findings})
             else:
                 docs = plan.get("docs") or sorted(
@@ -1213,6 +1213,18 @@ def format_summary(plan: dict[str, Any], out_dir: Path | None = None) -> str:
         lines.append(
             f"  not filed: {plan['dated_record_count']} finding(s) on pages that record one moment"
         )
+    for row in plan.get("created_issues") or []:
+        if row.get("disposition") == "waiting-for-open-repair":
+            lines.append(
+                f"  apply: nothing filed; {row['stdout']} is still open since {row['open_since']}, "
+                f"{row['pages_waiting']} page(s) waiting"
+            )
+        elif row.get("returncode"):
+            lines.append(
+                f"  apply: FAILED for {row['batch_id']}: {row.get('stderr') or 'no reason'}"
+            )
+        else:
+            lines.append(f"  apply: {row['batch_id']} -> {row.get('stdout')}")
     if out_dir is not None:
         lines.append(f"Outputs: {out_dir}")
     return "\n".join(lines)
@@ -1287,6 +1299,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(plan, indent=2))
         else:
             print(format_summary(plan, out_dir))
+        if any(row.get("returncode") for row in plan.get("created_issues") or []):
+            return 2  # a repair that was not filed must not look like a clean run
         return 0 if args.apply else 1 if plan["finding_count"] else 0
     except _OSERROR_VALUE_RUNTIME_JSON_ERRORS as exc:
         print(f"error: {exc}", file=sys.stderr)

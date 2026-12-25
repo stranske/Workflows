@@ -1706,6 +1706,37 @@ def test_worst_page_files_nothing_while_a_repair_is_open(
         waiting["createdAt"],
         2,
     )
+    said = fix_agent.format_summary({**plan, "created_issues": [held]})
+    assert (
+        f"nothing filed; {waiting['url']} is still open since 2027-01-04T08:05:00Z, 2 page" in said
+    )
+
+
+def test_worst_page_issue_checks_only_its_own_page_with_explicit_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another page cites the same missing file: repairing this page must be able to pass."""
+    plan = fix_agent.build_plan(
+        repo_root=_drift_repo(tmp_path),
+        repo="stranske/example",
+        docs=["docs/aaa.md", "docs/worst.md"],
+        worst_page=True,
+    )
+    calls = _fake_gh(monkeypatch, [])
+    fix_agent.apply_worst_page(plan)
+    body = calls[1][calls[1].index("--body") + 1]
+    assert "--docs docs/worst.md --only" in body and "docs/aaa.md" not in body
+
+
+def test_a_repair_that_could_not_be_filed_is_not_a_clean_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _drift_repo(tmp_path)
+    failed = {"batch_id": "docs-drift-01", "returncode": 1, "stdout": "", "stderr": "label missing"}
+    monkeypatch.setattr(fix_agent, "apply_worst_page", lambda *_a, **_k: [failed])
+    args = ["--repo-root", str(root), "--repo", "stranske/example", "--docs", "docs/worst.md"]
+    assert fix_agent.main([*args, "--worst-page", "--apply"]) == 2
+    assert "apply: FAILED for docs-drift-01: label missing" in capsys.readouterr().out
 
 
 def test_worst_page_never_reads_a_failed_lookup_as_none_open(
