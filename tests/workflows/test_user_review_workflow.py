@@ -1,0 +1,308 @@
+"""Tests for templates/consumer-repo/.github/workflows/agents-user-review.yml."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+USER_REVIEW_WORKFLOW = ROOT / "templates/consumer-repo/.github/workflows/agents-user-review.yml"
+MAINT_76_WORKFLOW = (
+    ROOT / "templates/consumer-repo/.github/workflows/maint-76-claude-code-review.yml"
+)
+CODERABBIT_CONFIG = ROOT / "templates/consumer-repo/.coderabbit.yaml"
+
+_TOKEN_RE = re.compile(
+    r"\s*(?:"
+    r"(?P<AND>&&)|"
+    r"(?P<OR>\|\|)|"
+    r"(?P<EQ>==)|"
+    r"(?P<NEQ>!=)|"
+    r"(?P<NOT>!)|"
+    r"(?P<LPAREN>\()|"
+    r"(?P<RPAREN>\))|"
+    r"(?P<COMMA>,)|"
+    r"(?P<STRING>'(?:''|[^'])*')|"
+    r"(?P<IDENT>[A-Za-z_][A-Za-z0-9_.-]*)"
+    r")"
+)
+
+
+class _GhaExprEvaluator:
+    """Minimal recursive-descent evaluator for GitHub Actions job `if` expressions."""
+
+    def __init__(self, expr: str, context: dict[str, Any]) -> None:
+        cleaned = expr.strip()
+        if cleaned.startswith("${{") and cleaned.endswith("}}"):
+            cleaned = cleaned[3:-2].strip()
+        self.tokens: list[tuple[str, str]] = []
+        pos = 0
+        while pos < len(cleaned):
+            match = _TOKEN_RE.match(cleaned, pos)
+            if not match:
+                raise ValueError(
+                    f"Unexpected token at offset {pos} in expression: {cleaned[pos:]!r}"
+                )
+            kind = match.lastgroup
+            assert kind is not None
+            self.tokens.append((kind, match.group(kind)))
+            pos = match.end()
+        self.index = 0
+        self.context = context
+
+    def _peek(self) -> tuple[str, str] | None:
+        if self.index >= len(self.tokens):
+            return None
+        return self.tokens[self.index]
+
+    def _consume(self, expected: str | None = None) -> tuple[str, str]:
+        tok = self._peek()
+        if tok is None:
+            raise ValueError(f"Unexpected end of expression (expected {expected})")
+        if expected is not None and tok[0] != expected:
+            raise ValueError(f"Expected {expected}, got {tok}")
+        self.index += 1
+        return tok
+
+    def evaluate(self) -> Any:
+        value = self._parse_or()
+        if self._peek() is not None:
+            raise ValueError(f"Unexpected trailing token: {self._peek()}")
+        return value
+
+    def _parse_or(self) -> Any:
+        left = self._parse_and()
+        while (tok := self._peek()) is not None and tok[0] == "OR":
+            self._consume("OR")
+            right = self._parse_and()
+            left = bool(left) or bool(right)
+        return left
+
+    def _parse_and(self) -> Any:
+        left = self._parse_equality()
+        while (tok := self._peek()) is not None and tok[0] == "AND":
+            self._consume("AND")
+            right = self._parse_equality()
+            left = bool(left) and bool(right)
+        return left
+
+    def _parse_equality(self) -> Any:
+        left = self._parse_unary()
+        while (tok := self._peek()) is not None and tok[0] in {"EQ", "NEQ"}:
+            op = self._consume()[0]
+            right = self._parse_unary()
+            left = self._equals(left, right) if op == "EQ" else not self._equals(left, right)
+        return left
+
+    @staticmethod
+    def _equals(left: Any, right: Any) -> bool:
+        if isinstance(left, str) and isinstance(right, str):
+            return left.casefold() == right.casefold()
+        return bool(left == right)
+
+    def _parse_unary(self) -> Any:
+        if (tok := self._peek()) is not None and tok[0] == "NOT":
+            self._consume("NOT")
+            return not bool(self._parse_unary())
+        return self._parse_primary()
+
+    def _parse_primary(self) -> Any:
+        tok = self._peek()
+        if tok is None:
+            raise ValueError("Unexpected end of expression")
+        kind, text = tok
+        if kind == "LPAREN":
+            self._consume("LPAREN")
+            value = self._parse_or()
+            self._consume("RPAREN")
+            return value
+        if kind == "STRING":
+            self._consume("STRING")
+            return text[1:-1].replace("''", "'")
+        if kind == "IDENT":
+            self._consume("IDENT")
+            if (nxt := self._peek()) is not None and nxt[0] == "LPAREN":
+                return self._call_function(text)
+            lowered = text.lower()
+            if lowered == "null":
+                return None
+            if lowered == "true":
+                return True
+            if lowered == "false":
+                return False
+            return self._lookup(text)
+        raise ValueError(f"Unexpected token {tok}")
+
+    def _call_function(self, name: str) -> Any:
+        self._consume("LPAREN")
+        args: list[Any] = []
+        if (tok := self._peek()) is not None and tok[0] != "RPAREN":
+            args.append(self._parse_or())
+            while (nxt := self._peek()) is not None and nxt[0] == "COMMA":
+                self._consume("COMMA")
+                args.append(self._parse_or())
+        self._consume("RPAREN")
+        fn = name.lower()
+        if fn == "contains":
+            if len(args) != 2:
+                raise ValueError(f"contains() requires 2 arguments, got {len(args)}")
+            haystack, needle = args
+            if isinstance(haystack, (list, tuple)):
+                return any(self._equals(item, needle) for item in haystack)
+            haystack_str = "" if haystack is None else str(haystack)
+            needle_str = "" if needle is None else str(needle)
+            return needle_str.casefold() in haystack_str.casefold()
+        raise ValueError(f"Unsupported GitHub Actions function: {name}")
+
+    def _lookup(self, dotted: str) -> Any:
+        current: Any = self.context
+        for part in dotted.split("."):
+            if isinstance(current, dict) and part in current:
+                current = current[part]
+            else:
+                return None
+        return current
+
+
+def _eval_gha_if(expr: str, event: dict[str, Any]) -> bool:
+    return bool(_GhaExprEvaluator(expr, {"github": {"event": event}}).evaluate())
+
+
+def _load_workflow(path: Path = USER_REVIEW_WORKFLOW) -> dict[str, Any]:
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def _entry_jobs(jobs: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+    return [(job_id, job) for job_id, job in jobs.items() if not job.get("needs")]
+
+
+def test_only_the_cap_notice_starts_a_runner() -> None:
+    """Only CodeRabbit's rate-limit comment on a pull request may start a runner."""
+    workflow = _load_workflow()
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    assert triggers == {"issue_comment": {"types": ["created", "edited"]}}
+
+    jobs = workflow["jobs"]
+    roots = _entry_jobs(jobs)
+    assert len(roots) == 1, f"Expected exactly one entry job, found {[j for j, _ in roots]}"
+    _, entry_job = roots[0]
+    condition = entry_job.get("if")
+    assert isinstance(condition, str) and condition.strip(), "Entry job must define an if condition"
+
+    cap_body = (
+        "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n"
+        "> ## Review limit reached"
+    )
+    ordinary_body = (
+        "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+        "Summary of changes"
+    )
+
+    cap_notice_pr = {
+        "issue": {"number": 42, "pull_request": {"url": "https://api.github.com/pulls/42"}},
+        "comment": {"user": {"login": "coderabbitai[bot]"}, "body": cap_body},
+    }
+    ordinary_coderabbit_pr = {
+        "issue": {"number": 42, "pull_request": {"url": "https://api.github.com/pulls/42"}},
+        "comment": {"user": {"login": "coderabbitai[bot]"}, "body": ordinary_body},
+    }
+    human_cap_notice_pr = {
+        "issue": {"number": 42, "pull_request": {"url": "https://api.github.com/pulls/42"}},
+        "comment": {"user": {"login": "octocat"}, "body": cap_body},
+    }
+    cap_notice_issue = {
+        "issue": {"number": 42},
+        "comment": {"user": {"login": "coderabbitai[bot]"}, "body": cap_body},
+    }
+
+    assert _eval_gha_if(condition, cap_notice_pr) is True
+    assert _eval_gha_if(condition, ordinary_coderabbit_pr) is False
+    assert _eval_gha_if(condition, human_cap_notice_pr) is False
+    assert _eval_gha_if(condition, cap_notice_issue) is False
+
+
+def test_review_job_cannot_write() -> None:
+    """The job running claude-code-action has contents: read only and no write token."""
+    workflow = _load_workflow()
+    maint76 = _load_workflow(MAINT_76_WORKFLOW)
+
+    maint76_pin = next(
+        step["uses"]
+        for job in maint76["jobs"].values()
+        for step in job.get("steps") or []
+        if isinstance(step, dict)
+        and str(step.get("uses", "")).startswith("anthropics/claude-code-action@")
+    )
+
+    workflow_perms = workflow.get("permissions") or {}
+    assert all(level != "write" for level in workflow_perms.values()), workflow_perms
+
+    model_jobs = [
+        (job_id, job)
+        for job_id, job in workflow["jobs"].items()
+        if any(
+            isinstance(step, dict)
+            and str(step.get("uses", "")).startswith("anthropics/claude-code-action@")
+            for step in job.get("steps") or []
+        )
+    ]
+    assert len(model_jobs) == 1, f"Expected one model job, found {[j for j, _ in model_jobs]}"
+    _, review_job = model_jobs[0]
+
+    assert review_job.get("permissions") == {"contents": "read"}
+
+    steps = review_job.get("steps") or []
+    checkout_steps = [
+        step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert len(checkout_steps) == 1
+    assert checkout_steps[0].get("with", {}).get("persist-credentials") is False
+
+    claude_step = next(
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("anthropics/claude-code-action@")
+    )
+    assert claude_step["uses"] == maint76_pin
+
+    # Must not mint a GitHub App token or reference any write PAT/App secrets.
+    serialized_job = yaml.safe_dump(review_job)
+    assert "create-github-app-token" not in serialized_job
+    for forbidden_secret in (
+        "SERVICE_BOT_PAT",
+        "OWNER_PR_PAT",
+        "ACTIONS_BOT_PAT",
+        "AGENTS_AUTOMATION_PAT",
+        "WORKFLOWS_APP_PRIVATE_KEY",
+        "KEEPALIVE_APP_PRIVATE_KEY",
+        "GH_APP_PRIVATE_KEY",
+        "APP_1_PRIVATE_KEY",
+        "APP_2_PRIVATE_KEY",
+    ):
+        assert forbidden_secret not in serialized_job, f"Forbidden write token: {forbidden_secret}"
+
+    # Verify claude_args restricts the model to read-only tools and blocks execution/edits.
+    claude_args = str(claude_step.get("with", {}).get("claude_args", ""))
+    assert "--allowedTools Read,Grep,Glob" in claude_args
+    assert "--disallowedTools" in claude_args
+    for blocked_tool in ("Bash", "Edit", "Write"):
+        assert blocked_tool in claude_args.split("--disallowedTools", 1)[1]
+
+
+def test_prepare_job_enforces_coderabbit_sync_labels_and_switch() -> None:
+    """Prepare job honors USER_REVIEW_ENABLED and every sync label from .coderabbit.yaml."""
+    coderabbit = yaml.safe_load(CODERABBIT_CONFIG.read_text(encoding="utf-8"))
+    expected_sync_labels = {
+        label.lstrip("!").lower()
+        for label in coderabbit["reviews"]["auto_review"]["labels"]
+        if isinstance(label, str) and label.startswith("!")
+    }
+    assert expected_sync_labels
+
+    workflow_text = USER_REVIEW_WORKFLOW.read_text(encoding="utf-8")
+    assert "USER_REVIEW_ENABLED" in workflow_text
+    for sync_label in sorted(expected_sync_labels):
+        assert f"'{sync_label}'" in workflow_text, f"Missing sync label guard: {sync_label}"

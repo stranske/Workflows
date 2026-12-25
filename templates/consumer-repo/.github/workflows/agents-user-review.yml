@@ -1,0 +1,469 @@
+name: Agents User Review
+
+'on':
+  # Gated to coderabbitai[bot] rate-limit comments on same-repo PRs; head checkout runs only in read-only review job (contents: read, persist-credentials: false, no write token, read-only tools)
+  issue_comment: # zizmor: ignore[dangerous-triggers]
+    types: [created, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agents-user-review-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check eligibility and prepare context
+    if: >-
+      ${{
+        github.event.issue.pull_request != null &&
+        github.event.comment.user.login == 'coderabbitai[bot]' &&
+        contains(github.event.comment.body, 'rate limited by coderabbit.ai')
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      should_run: ${{ steps.eligibility.outputs.should_run }}
+      reason: ${{ steps.eligibility.outputs.reason }}
+      pr_number: ${{ steps.eligibility.outputs.pr_number }}
+      head_sha: ${{ steps.eligibility.outputs.head_sha }}
+    steps:
+      - name: Check eligibility
+        id: eligibility
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          USER_REVIEW_ENABLED: ${{ vars.USER_REVIEW_ENABLED }}
+          HAS_CLAUDE_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        with:
+          script: |
+            const MARKER = '<!-- user-review:v1 -->';
+            const IGNORED_BOTS = new Set([
+              'renovate[bot]',
+              'dependabot[bot]',
+              'dependabot-preview[bot]',
+              'github-actions[bot]',
+              'stranske-keepalive[bot]',
+            ]);
+            const SYNC_LABELS = new Set([
+              'sync',
+              'workflow:source-sync',
+              'workflow:source-maintenance',
+              'consumer-sync',
+              'integration-sync',
+              'workflows-sync',
+              'template-sync',
+            ]);
+
+            const stop = (reason, message) => {
+              core.info(`Stopped user review: ${message}`);
+              core.setOutput('should_run', 'false');
+              core.setOutput('reason', reason);
+              core.setOutput('pr_number', String(context.payload.issue.number));
+              core.setOutput('head_sha', '');
+            };
+
+            const enabledFlag = String(process.env.USER_REVIEW_ENABLED || '').trim().toLowerCase();
+            if (enabledFlag === 'false') {
+              stop('disabled', 'repository variable USER_REVIEW_ENABLED is false');
+              return;
+            }
+
+            if (process.env.HAS_CLAUDE_TOKEN !== 'true') {
+              stop('missing_token', 'CLAUDE_CODE_OAUTH_TOKEN secret is not configured');
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const pullNumber = context.payload.issue.number;
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullNumber,
+            });
+
+            if (pr.state !== 'open') {
+              stop('pr_closed', `pull request #${pullNumber} is closed (state=${pr.state})`);
+              return;
+            }
+
+            if (pr.draft) {
+              stop('pr_draft', `pull request #${pullNumber} is a draft`);
+              return;
+            }
+
+            const expectedRepo = `${owner}/${repo}`.toLowerCase();
+            const headRepo = (pr.head && pr.head.repo && pr.head.repo.full_name || '').toLowerCase();
+            if (!headRepo || headRepo !== expectedRepo) {
+              stop(
+                'fork_pr',
+                `pull request #${pullNumber} comes from another repository (${headRepo || 'unknown'})`,
+              );
+              return;
+            }
+
+            const author = ((pr.user && pr.user.login) || '').toLowerCase();
+            if (IGNORED_BOTS.has(author)) {
+              stop('ignored_bot', `pull request #${pullNumber} was opened by ${pr.user.login}`);
+              return;
+            }
+
+            const labels = (pr.labels || []).map((label) => String(label.name || '').toLowerCase());
+            const matchedSyncLabel = labels.find((name) => SYNC_LABELS.has(name));
+            if (matchedSyncLabel) {
+              stop(
+                'sync_label',
+                `pull request #${pullNumber} carries sync label "${matchedSyncLabel}"`,
+              );
+              return;
+            }
+
+            const headSha = pr.head.sha;
+            const headTag = `<!-- user-review-head:${headSha} -->`;
+
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner,
+              repo,
+              pull_number: pullNumber,
+              per_page: 100,
+            });
+            const hasReview = reviews.some((review) => {
+              const body = (review && review.body) || '';
+              return body.includes(MARKER) && (review.commit_id === headSha || body.includes(headTag));
+            });
+
+            const reviewComments = hasReview
+              ? []
+              : await github.paginate(github.rest.pulls.listReviewComments, {
+                  owner,
+                  repo,
+                  pull_number: pullNumber,
+                  per_page: 100,
+                });
+            const hasReviewComment = reviewComments.some((comment) => {
+              const body = (comment && comment.body) || '';
+              return (
+                body.includes(MARKER) &&
+                (comment.commit_id === headSha || comment.original_commit_id === headSha)
+              );
+            });
+
+            const issueComments =
+              hasReview || hasReviewComment
+                ? []
+                : await github.paginate(github.rest.issues.listComments, {
+                    owner,
+                    repo,
+                    issue_number: pullNumber,
+                    per_page: 100,
+                  });
+            const hasNoProblemsComment = issueComments.some((comment) => {
+              const body = (comment && comment.body) || '';
+              return body.includes(MARKER) && body.includes(headTag);
+            });
+
+            if (hasReview || hasReviewComment || hasNoProblemsComment) {
+              stop(
+                'already_reviewed',
+                `pull request #${pullNumber} already has a user review for commit ${headSha}`,
+              );
+              return;
+            }
+
+            core.info(`Eligible for user review: PR #${pullNumber} at ${headSha}`);
+            core.setOutput('should_run', 'true');
+            core.setOutput('reason', 'eligible');
+            core.setOutput('pr_number', String(pullNumber));
+            core.setOutput('head_sha', headSha);
+
+      - name: Checkout trusted prompt from default branch
+        if: steps.eligibility.outputs.should_run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/codex/prompts/user_review.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Collect review context
+        if: steps.eligibility.outputs.should_run == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.eligibility.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.eligibility.outputs.head_sha }}
+          OUT_DIR: ${{ runner.temp }}/user-review-context
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+
+            const { owner, repo } = context.repo;
+            const pullNumber = Number.parseInt(process.env.PR_NUMBER, 10);
+            const headSha = process.env.HEAD_SHA;
+            const outDir = process.env.OUT_DIR;
+            fs.mkdirSync(outDir, { recursive: true });
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullNumber,
+            });
+
+            const issueNumbers = new Set();
+            const linkRe = /\b(?:closes?|fixes?|resolves?)\s+#(\d+)\b/gi;
+            let match;
+            while ((match = linkRe.exec(pr.body || '')) !== null) {
+              issueNumbers.add(Number.parseInt(match[1], 10));
+            }
+
+            const linkedIssues = [];
+            for (const num of Array.from(issueNumbers).slice(0, 3)) {
+              try {
+                const { data: issue } = await github.rest.issues.get({
+                  owner,
+                  repo,
+                  issue_number: num,
+                });
+                linkedIssues.push({
+                  number: issue.number,
+                  title: issue.title || '',
+                  body: (issue.body || '').slice(0, 8000),
+                });
+              } catch (error) {
+                core.warning(`Could not fetch linked issue #${num}: ${error.message}`);
+              }
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number: pullNumber,
+              per_page: 100,
+            });
+            const compactFiles = files.map((file) => ({
+              filename: file.filename,
+              status: file.status,
+              patch: file.patch || '',
+            }));
+
+            const diffResponse = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullNumber,
+              mediaType: { format: 'diff' },
+            });
+            const diffText = typeof diffResponse.data === 'string' ? diffResponse.data : '';
+            fs.writeFileSync(path.join(outDir, 'pr.diff'), diffText, 'utf8');
+
+            const reviewComments = await github.paginate(github.rest.pulls.listReviewComments, {
+              owner,
+              repo,
+              pull_number: pullNumber,
+              per_page: 100,
+            });
+            const coderabbitPoints = reviewComments
+              .filter((c) => c.user && c.user.login === 'coderabbitai[bot]')
+              .map((c) => `- ${c.path}:${c.line || c.original_line || '?'}: ${(c.body || '').slice(0, 500)}`);
+
+            const promptTemplate = fs.readFileSync('.github/codex/prompts/user_review.md', 'utf8');
+            const issueSection = linkedIssues.length
+              ? linkedIssues
+                  .map((iss) => `### Issue #${iss.number}: ${iss.title}\n\n${iss.body}`)
+                  .join('\n\n')
+              : '_No linked issue found in PR description._';
+            const crSection = coderabbitPoints.length
+              ? coderabbitPoints.join('\n')
+              : '_None._';
+            const maxInlineDiff = 80000;
+            const inlineDiff =
+              diffText.length > maxInlineDiff
+                ? `${diffText.slice(0, maxInlineDiff)}\n... (truncated; full diff is at ${path.join(outDir, 'pr.diff')})`
+                : diffText;
+
+            const assembledPrompt = [
+              promptTemplate.trim(),
+              '',
+              `## Pull Request #${pr.number}: ${pr.title}`,
+              '',
+              (pr.body || '').slice(0, 4000),
+              '',
+              '## Linked Issue(s)',
+              '',
+              issueSection,
+              '',
+              '## Existing CodeRabbit Points (omit duplicates)',
+              '',
+              crSection,
+              '',
+              '## Pull Request Diff',
+              '',
+              '```diff',
+              inlineDiff,
+              '```',
+            ].join('\n');
+
+            fs.writeFileSync(path.join(outDir, 'prompt.md'), assembledPrompt, 'utf8');
+            fs.writeFileSync(
+              path.join(outDir, 'context.json'),
+              JSON.stringify({ pr_number: pullNumber, head_sha: headSha, files: compactFiles }, null, 2),
+              'utf8',
+            );
+
+      - name: Upload review context
+        if: steps.eligibility.outputs.should_run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: user-review-context
+          path: ${{ runner.temp }}/user-review-context
+          retention-days: 1
+
+  review:
+    name: Run read-only user review
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.should_run == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download review context
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: user-review-context
+          path: ${{ runner.temp }}/user-review-context
+
+      - name: Checkout PR head without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Load assembled prompt
+        id: load-prompt
+        env:
+          PROMPT_FILE: ${{ runner.temp }}/user-review-context/prompt.md
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const content = fs.readFileSync(process.env.PROMPT_FILE, "utf8");
+            const delim = "PROMPT_EOF_" + crypto.randomBytes(12).toString("hex");
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              "prompt<<" + delim + "\n" + content + "\n" + delim + "\n",
+            );
+          '
+
+      - name: Run Claude read-only user review
+        id: claude
+        continue-on-error: true
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allowed_bots: coderabbitai[bot]
+          claude_args: >-
+            --max-turns 12
+            --allowedTools Read,Grep,Glob
+            --disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch
+            --json-schema '{"type":"object","properties":{"points":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"input":{"type":"string"},"outcome":{"type":"string"},"rule":{"type":"string"}},"required":["path","line","input","outcome","rule"],"additionalProperties":false}}},"required":["points"],"additionalProperties":false}'
+          prompt: ${{ steps.load-prompt.outputs.prompt }}
+
+      - name: Save model output
+        env:
+          STRUCTURED_OUTPUT: ${{ steps.claude.outputs.structured_output }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          OUT_DIR: ${{ runner.temp }}/user-review-result
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const outDir = process.env.OUT_DIR;
+            fs.mkdirSync(outDir, { recursive: true });
+            let output = (process.env.STRUCTURED_OUTPUT || "").trim();
+            if (!output && process.env.EXECUTION_FILE && fs.existsSync(process.env.EXECUTION_FILE)) {
+              try {
+                const raw = fs.readFileSync(process.env.EXECUTION_FILE, "utf8");
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) {
+                  const resultMsg = [...parsed].reverse().find((m) => m && m.type === "result");
+                  if (resultMsg && resultMsg.structured_output) {
+                    output = JSON.stringify(resultMsg.structured_output);
+                  } else if (resultMsg && typeof resultMsg.result === "string") {
+                    output = resultMsg.result;
+                  }
+                }
+              } catch (err) {
+                console.log("Could not parse execution_file:", err.message);
+              }
+            }
+            fs.writeFileSync(path.join(outDir, "review.json"), output, "utf8");
+          '
+
+      - name: Upload review output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: user-review-result
+          path: ${{ runner.temp }}/user-review-result
+          retention-days: 7
+
+  post-review:
+    name: Post user review threads
+    needs: [prepare, review]
+    if: ${{ needs.prepare.outputs.should_run == 'true' && needs.review.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Checkout trusted poster script from default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/scripts/post_user_review.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download review context
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: user-review-context
+          path: ${{ runner.temp }}/user-review-context
+
+      - name: Download review output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: user-review-result
+          path: ${{ runner.temp }}/user-review-result
+
+      - name: Post review threads
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          CONTEXT_FILE: ${{ runner.temp }}/user-review-context/context.json
+          REVIEW_FILE: ${{ runner.temp }}/user-review-result/review.json
+        with:
+          script: |
+            const fs = require('node:fs');
+            const { postUserReview } = require('./.github/scripts/post_user_review.js');
+
+            const reviewContext = JSON.parse(fs.readFileSync(process.env.CONTEXT_FILE, 'utf8'));
+            const rawOutput = fs.existsSync(process.env.REVIEW_FILE)
+              ? fs.readFileSync(process.env.REVIEW_FILE, 'utf8')
+              : '';
+
+            const result = await postUserReview({
+              github,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pullNumber: reviewContext.pr_number,
+              headSha: reviewContext.head_sha,
+              rawOutput,
+              files: reviewContext.files || [],
+              log: (message) => core.info(message),
+            });
+            core.info(`User review post result: ${JSON.stringify(result)}`);

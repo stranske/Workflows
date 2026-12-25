@@ -141,6 +141,12 @@ workflows:
   - source: .github/workflows/agents-pr-health.yml
     description: "PR health scanner - periodic conflict resolution and failing check re-dispatch"
 
+  - source: .github/workflows/agents-user-review.yml
+    description: "User review fallback - reviews product PRs skipped when CodeRabbit hits its spending cap; gated by USER_REVIEW_ENABLED and read-only model execution"
+    requires:
+      - .github/codex/prompts/user_review.md
+      - .github/scripts/post_user_review.js
+
   - source: .github/workflows/agents-weekly-metrics.yml
     description: "Weekly metrics - aggregates auto-pilot, keepalive, autofix and verifier metrics into summary reports"
 
@@ -331,6 +337,11 @@ prompts:
 
   - source: .github/codex/prompts/fix_merge_conflicts.md
     description: "Conflict resolution prompt - instructs Codex to resolve merge conflicts"
+
+  - source: .github/codex/prompts/user_review.md
+    source_tree: root
+    template_sync: exact
+    description: "User review prompt - asks what goes wrong for the user with unusual but plausible input on PRs skipped by CodeRabbit"
 
 # Codex configuration
 codex_config:
@@ -655,6 +666,9 @@ scripts:
 
   - source: .github/scripts/post_completion_comment.js
     description: "Posts completion comments on PRs"
+
+  - source: .github/scripts/post_user_review.js
+    description: "Validates user-review JSON output and posts one review with marker-tagged threads or a No problems found comment"
 
   - source: .github/scripts/verifier_closure.js
     description: "Closes source issues only with nonempty exact-merge CI proof on PASS or successful exact-merge CI proof and deterministic gates for UNVERIFIABLE_INPUT"
