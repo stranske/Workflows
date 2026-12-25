@@ -416,18 +416,19 @@ def test_registry_validation_rejects_invalid_aliases(aliases: object, message: s
 @pytest.mark.parametrize(
     "alias_first", [True, False], ids=["alias-then-canonical", "canonical-then-alias"]
 )
-def test_registry_validation_rejects_alias_and_canonical_collisions(alias_first: bool) -> None:
+@pytest.mark.parametrize("padded", [False, True], ids=["exact", "whitespace-normalized"])
+def test_registry_validation_rejects_alias_and_canonical_collisions(
+    alias_first: bool, padded: bool
+) -> None:
     registry = copy.deepcopy(langsmith_fleet.load_registry(REGISTRY))
     base = copy.deepcopy(registry["repos"][0])
     extra = copy.deepcopy(base)
     extra["surface"] = "shared-alt-surface"
     if alias_first:
-        base["aliases"] = ["shared-alt-surface"]
-        pair = [base, extra]
+        base["aliases"] = [" shared-alt-surface " if padded else "shared-alt-surface"]
     else:
-        extra["aliases"] = [base["surface"]]
-        pair = [base, extra]
-    registry["repos"] = [*pair, *registry["repos"][1:]]
+        extra["aliases"] = [f" {base['surface']} " if padded else base["surface"]]
+    registry["repos"] = [base, extra, *registry["repos"][1:]]
 
     with pytest.raises(ValueError, match="duplicate repo/surface mapping"):
         langsmith_fleet.validate_registry(registry)
