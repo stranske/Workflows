@@ -1732,13 +1732,21 @@ jobs:
 
       - name: Fail when guard blocks the pull request
         if: >-
-          (steps.publish_status.outputs.reevaluated == 'true' &&
-          steps.publish_status.outputs.blocked == 'true') ||
-          (steps.publish_status.outputs.reevaluated != 'true' &&
+          steps.publish_status.outputs.reevaluated != 'true' &&
           steps.eligibility.outputs.should-run == 'true' &&
-          steps.evaluate.outputs.blocked == 'true')
+          steps.evaluate.outputs.blocked == 'true'
         env:
-          GUARD_SUMMARY: ${{ steps.publish_status.outputs.summary || steps.evaluate.outputs.summary }}
+          GUARD_SUMMARY: ${{ steps.evaluate.outputs.summary }}
+        run: |
+          printf '%s\n' "$GUARD_SUMMARY"
+          exit 1
+
+      - name: Fail when re-evaluated guard blocks the pull request
+        if: >-
+          steps.publish_status.outputs.reevaluated == 'true' &&
+          steps.publish_status.outputs.blocked == 'true'
+        env:
+          GUARD_SUMMARY: ${{ steps.publish_status.outputs.summary }}
         run: |
           printf '%s\n' "$GUARD_SUMMARY"
           exit 1

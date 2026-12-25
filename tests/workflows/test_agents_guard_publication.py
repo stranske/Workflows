@@ -864,11 +864,7 @@ def test_guard_block_summary_uses_literal_environment_transport(template, tmp_pa
         for step in workflow["jobs"]["guard"]["steps"]
         if step.get("name") == "Fail when guard blocks the pull request"
     )
-    assert blocked_step["env"] == {
-        "GUARD_SUMMARY": (
-            "${{ steps.publish_status.outputs.summary || steps.evaluate.outputs.summary }}"
-        )
-    }
+    assert blocked_step["env"] == {"GUARD_SUMMARY": "${{ steps.evaluate.outputs.summary }}"}
     assert blocked_step["run"] == "printf '%s\\n' \"$GUARD_SUMMARY\"\nexit 1\n"
 
     sentinel = tmp_path / "summary-shell-executed"
@@ -1269,7 +1265,17 @@ def _run_publisher_sequence(workflow_rel_path: str, runs: dict) -> dict:
     fail_step = next(
         step for step in steps if step.get("name") == "Fail when guard blocks the pull request"
     )
-    fail_condition = fail_step["if"]
+    reeval_fail_step = next(
+        (
+            step
+            for step in steps
+            if step.get("name") == "Fail when re-evaluated guard blocks the pull request"
+        ),
+        None,
+    )
+    fail_conditions = [fail_step["if"]]
+    if reeval_fail_step is not None:
+        fail_conditions.append(reeval_fail_step["if"])
     harness = r"""
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 global.crypto = require('crypto').webcrypto;
@@ -1288,10 +1294,10 @@ const registryYaml = [
 ].join('\n') + '\n';
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const execute = new AsyncFunction('github', 'context', 'core', input.script);
-const evaluateFailCondition = (steps) => {
-  const jsExpr = input.failCondition.replace(/\.should-run\b/g, "['should-run']");
+const evaluateFailCondition = (steps) => input.failConditions.some((condition) => {
+  const jsExpr = condition.replace(/\.should-run\b/g, "['should-run']");
   return Boolean(new Function('steps', `return (${jsExpr});`)(steps));
-};
+});
 
 (async () => {
   const history = [];
@@ -1451,7 +1457,7 @@ const evaluateFailCondition = (steps) => {
 """
     completed = subprocess.run(
         ["node", "-e", harness],
-        input=json.dumps({"script": script, "failCondition": fail_condition, **runs}),
+        input=json.dumps({"script": script, "failConditions": fail_conditions, **runs}),
         text=True,
         capture_output=True,
         check=True,
@@ -1597,6 +1603,17 @@ def test_ineligible_pr_with_foreign_receipt_is_not_left_red(workflow_path):
 @pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
 def test_label_added_during_evaluation_is_reevaluated(workflow_path):
     """Replay Case B (#5978): label added mid-flight is re-evaluated once with current labels."""
+    workflow = yaml.safe_load((ROOT / workflow_path).read_text())
+    reeval_fail_step = next(
+        step
+        for step in workflow["jobs"]["guard"]["steps"]
+        if step.get("name") == "Fail when re-evaluated guard blocks the pull request"
+    )
+    assert reeval_fail_step["env"] == {
+        "GUARD_SUMMARY": "${{ steps.publish_status.outputs.summary }}"
+    }
+    assert reeval_fail_step["run"] == "printf '%s\\n' \"$GUARD_SUMMARY\"\nexit 1\n"
+
     allow_fp = hashlib.sha256(b"agents:allow-change").hexdigest()
     codex_allow_fp = hashlib.sha256(b"agent:codex\nagents:allow-change").hexdigest()
 
