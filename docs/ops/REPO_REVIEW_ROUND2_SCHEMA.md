@@ -101,12 +101,7 @@ Written by the runner after all turns complete. Schema:
       "acceptance_criteria": [...], "non_goals": [...], "tasks": [...],
       "priority": "high|normal|low",
       "confidence": "high|medium|low",
-      "scope": "fix|audit|extend",
-      "product_contract_line": "docs/PRODUCT_CONTRACT.md:42 (required when scope=extend)",
-      "closest_existing_code": "src/pkg/module.py:120 (required when scope=extend)",
-      "missing_searches": ["rg 'pattern' src/ (required when scope=extend)"],
-      "live_check": {"input": "...", "expected_output": "..."},
-      "reason_not_to_build": "Strongest counter-argument (required when scope=extend)",
+      "scope": "fix|audit",
       "origin": {
         "source_agent": "codex|claude|merged",
         "round1_index": 1,
@@ -144,7 +139,7 @@ Written by the runner after all turns complete. Schema:
 
 ### Converged-set requirements
 
-- **`converged_candidates`** uses the round-1 candidate schema (with one extra `origin` field) PLUS the new `scope` enum. `scope: fix` is the default; `scope: audit` is reserved for meta-candidates; `scope: extend` is reserved for monthly capability proposals and requires `product_contract_line`, `closest_existing_code`, `missing_searches`, `live_check`, and `reason_not_to_build` (validated by `validate_extend_scope_fields`).
+- **`converged_candidates`** uses the round-1 candidate schema (with one extra `origin` field) PLUS the new `scope` enum. `scope: fix` is the default; `scope: audit` is reserved for meta-candidates.
 - **`deadlocked_candidates`** carry both agents' positions inline. Surfaced to the human packet under "Deadlocked candidates", never silently dropped.
 - **`dropped_candidates`** preserves a record of explicit drops so the human packet can show what BOTH agents agreed shouldn't ship and why.
 - **`meta_candidate`** is `null` if neither agent proposed a pattern OR if the proposal was deadlocked. When set, it carries the same shape as a converged candidate with `scope: "audit"` and `origin.source_agent: "merged"`.

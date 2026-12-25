@@ -31,10 +31,7 @@ ALLOWED_MARKS = {
 }
 ALLOWED_PRIORITIES = {"high", "normal", "low"}
 ALLOWED_CONFIDENCE = {"high", "medium", "low"}
-ALLOWED_SCOPES = {"fix", "audit", "extend"}
-
-# Fields required when converged_candidates[*].scope is "extend" (monthly capability proposals).
-EXTEND_SCOPE = "extend"
+ALLOWED_SCOPES = {"fix", "audit"}
 
 REASON_MIN_CHARS = 30
 META_TASKS_MIN = 3
@@ -132,77 +129,6 @@ def validate_mark(mark: Any, index: int) -> list[str]:
                 f"{prefix}.reason: 'disagree-drop' must cite a file ref, test ref, "
                 "open issue, or merged PR; bare prose is not enough."
             )
-
-    return errors
-
-
-def _looks_like_file_line_ref(value: str) -> bool:
-    """Repo-relative path with a single trailing :line (not a line range)."""
-    if not _is_nonempty_str(value) or ":" not in value:
-        return False
-    path_part, line_part = value.rsplit(":", 1)
-    if not line_part.isdigit():
-        return False
-    if " " in path_part.strip():
-        return False
-    return bool(re.search(r"[A-Za-z0-9_./\\-]", path_part))
-
-
-def _is_product_contract_line_ref(value: Any) -> bool:
-    if not _is_nonempty_str(value):
-        return False
-    normalized = str(value).replace("\\", "/").lower()
-    if "docs/product_contract.md" not in normalized:
-        return False
-    return bool(re.search(r"docs/product_contract\.md:\d+", normalized))
-
-
-def validate_extend_scope_fields(
-    candidate: dict[str, Any],
-    index: int,
-    *,
-    field_prefix: str = "converged_candidates",
-) -> list[str]:
-    """Validate extend-only substance fields on a converged or round-1 candidate."""
-    errors: list[str] = []
-    prefix = f"{field_prefix}[{index}]"
-
-    if not _is_product_contract_line_ref(candidate.get("product_contract_line")):
-        errors.append(
-            f"{prefix}.product_contract_line: must cite docs/PRODUCT_CONTRACT.md with a :line "
-            "(e.g. docs/PRODUCT_CONTRACT.md:42)."
-        )
-
-    closest = candidate.get("closest_existing_code")
-    if not _looks_like_file_line_ref(str(closest) if closest is not None else ""):
-        errors.append(
-            f"{prefix}.closest_existing_code: must be repo-relative file:line "
-            "(e.g. src/service.py:120)."
-        )
-
-    if not _is_str_list(candidate.get("missing_searches"), min_items=1):
-        errors.append(
-            f"{prefix}.missing_searches: must be a non-empty list of search commands or "
-            "patterns that show the capability is missing."
-        )
-
-    live_check = candidate.get("live_check")
-    if not isinstance(live_check, dict):
-        errors.append(f"{prefix}.live_check: must be an object with 'input' and 'expected_output'.")
-    else:
-        if not _is_nonempty_str(live_check.get("input")):
-            errors.append(f"{prefix}.live_check.input: must be a non-empty string")
-        if not _is_nonempty_str(live_check.get("expected_output")):
-            errors.append(f"{prefix}.live_check.expected_output: must be a non-empty string")
-
-    reason = candidate.get("reason_not_to_build", "")
-    if not _is_nonempty_str(reason):
-        errors.append(f"{prefix}.reason_not_to_build: must be a non-empty string")
-    elif len(reason.strip()) < REASON_MIN_CHARS:
-        errors.append(
-            f"{prefix}.reason_not_to_build: must be ≥{REASON_MIN_CHARS} chars "
-            f"(got {len(reason.strip())})"
-        )
 
     return errors
 
@@ -365,8 +291,6 @@ def validate_converged_set(data: Any, *, expected_repo: str | None = None) -> li
             errors.append(
                 f"converged_candidates[{index}].scope: must be one of {sorted(ALLOWED_SCOPES)}"
             )
-        elif scope == EXTEND_SCOPE:
-            errors.extend(validate_extend_scope_fields(candidate, index))
 
     if not isinstance(data.get("deadlocked_candidates"), list):
         errors.append("deadlocked_candidates: must be a list (may be empty)")

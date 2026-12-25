@@ -8,24 +8,6 @@ from types import SimpleNamespace
 import pytest
 from scripts import upload_repo_review_issues as uploader
 
-
-def upload_cli_namespace(queue: Path, **overrides: object) -> argparse.Namespace:
-    """Namespace matching ``upload_repo_review_issues.parse_args()`` defaults."""
-    fields: dict[str, object] = {
-        "queue": queue,
-        "apply": False,
-        "gh_prefix": "gh",
-        "repo": [],
-        "authoring_dir": None,
-        "extend_pick": [],
-        "improvements": None,
-        "review_summary": None,
-        "as_of": None,
-    }
-    fields.update(overrides)
-    return argparse.Namespace(**fields)
-
-
 VALID_BODY = """## Why
 
 The repo needs a deterministic local smoke so agents can prove the reviewed workflow instead of relying on manual inspection.
@@ -238,9 +220,11 @@ def test_create_issue_stamps_item_marker(monkeypatch) -> None:
 
 
 def test_main_refuses_held_queue_before_any_github_operation(tmp_path, monkeypatch, capsys):
+    import argparse
+
     path = tmp_path / "queue.json"
     path.write_text(json.dumps({"issues": [], "intake_hold": {"active": True}}))
-    args = upload_cli_namespace(path, apply=True)
+    args = argparse.Namespace(queue=path, apply=True, gh_prefix="gh", repo=[])
     monkeypatch.setattr(uploader, "parse_args", lambda: args)
     monkeypatch.setattr(uploader, "upload_issues", lambda *a, **k: pytest.fail("must not upload"))
     assert uploader.main() == 2
@@ -250,6 +234,8 @@ def test_main_refuses_held_queue_before_any_github_operation(tmp_path, monkeypat
 def test_main_refuses_unresolved_approved_scope_conflicts_before_github(
     tmp_path, monkeypatch, capsys
 ):
+    import argparse
+
     path = tmp_path / "queue.json"
     path.write_text(
         json.dumps(
@@ -264,7 +250,7 @@ def test_main_refuses_unresolved_approved_scope_conflicts_before_github(
     monkeypatch.setattr(
         uploader,
         "parse_args",
-        lambda: upload_cli_namespace(path, apply=True),
+        lambda: argparse.Namespace(queue=path, apply=True, gh_prefix="gh", repo=[]),
     )
     monkeypatch.setattr(uploader, "upload_issues", lambda *a, **k: pytest.fail("must not upload"))
     assert uploader.main() == 2
@@ -665,7 +651,7 @@ def test_post_authoring_snapshot_excludes_created_siblings(tmp_path, monkeypatch
             **item,
             "number": 100 + len(created),
             "labels": [{"name": "repo-review-approved"}],
-            "url": f"https://github.test/owner/repo/issues/{100 + len(created)}",
+            "url": f"https://github.test/owner/repo/issues/{100+len(created)}",
         }
         created.append(row)
         return row["url"]
@@ -766,7 +752,9 @@ def test_main_validates_metadata_and_delegates_with_parsed_filter(tmp_path, monk
     monkeypatch.setattr(
         uploader,
         "parse_args",
-        lambda: upload_cli_namespace(bad),
+        lambda: argparse.Namespace(
+            queue=bad, apply=False, gh_prefix="gh", repo=[], authoring_dir=None
+        ),
     )
     assert uploader.main() == 2
     assert "Invalid intake hold state" in capsys.readouterr().err
@@ -777,8 +765,9 @@ def test_main_validates_metadata_and_delegates_with_parsed_filter(tmp_path, monk
     monkeypatch.setattr(
         uploader,
         "parse_args",
-        lambda: upload_cli_namespace(
-            good,
+        lambda: argparse.Namespace(
+            queue=good,
+            apply=False,
             gh_prefix="gh --hostname github.test",
             repo=["owner/repo"],
             authoring_dir=tmp_path / "authoring",
@@ -883,10 +872,6 @@ def test_parse_args_accepts_each_uploader_option(monkeypatch) -> None:
             "--authoring-dir",
             "authoring",
             "--apply",
-            "--extend-pick",
-            "owner/repo#extend-1",
-            "--as-of",
-            "2026-12-24",
         ],
     )
     args = uploader.parse_args()
@@ -895,8 +880,6 @@ def test_parse_args_accepts_each_uploader_option(monkeypatch) -> None:
     assert args.repo == ["owner/one", "owner/two"]
     assert args.authoring_dir == Path("authoring")
     assert args.apply is True
-    assert args.extend_pick == ["owner/repo#extend-1"]
-    assert args.as_of == "2026-12-24"
 
 
 def test_run_command_and_semantic_duplicate_empty_scored_paths(monkeypatch) -> None:
@@ -943,84 +926,9 @@ def test_main_refuses_invalid_upload_permission(monkeypatch, tmp_path: Path, cap
     monkeypatch.setattr(
         uploader,
         "parse_args",
-        lambda: upload_cli_namespace(queue),
+        lambda: argparse.Namespace(
+            queue=queue, apply=False, gh_prefix="gh", repo=[], authoring_dir=None
+        ),
     )
     assert uploader.main() == 2
     assert "Invalid upload permission" in capsys.readouterr().err
-
-
-def test_main_extend_pick_refuses_expired_id(tmp_path: Path, monkeypatch, capsys) -> None:
-    queue = tmp_path / "approved-issue-queue.json"
-    queue.write_text(
-        json.dumps({"issues": [issue()], "intake_hold": {"active": False}}),
-        encoding="utf-8",
-    )
-    review_root = tmp_path
-    monkeypatch.setattr(
-        uploader,
-        "parse_args",
-        lambda: upload_cli_namespace(
-            queue,
-            extend_pick=["owner/repo#expired-extend"],
-            as_of="2027-02-01",
-        ),
-    )
-    improvements = review_root / "improvements.json"
-    improvements.write_text(
-        json.dumps(
-            {
-                "schema": "repo-review-improvements/v1",
-                "entries": [
-                    {
-                        "id": "owner/repo#expired-extend",
-                        "repo": "owner/repo",
-                        "title": "Extend pick smoke",
-                        "scope": "extend",
-                        "candidate_index": 1,
-                        "summary": "Smoke extend pick",
-                        "expires_after": "2027-01-15",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    extend_candidate = {
-        "title": "Extend pick smoke",
-        "scope": "extend",
-        "gap": "Capability gap for expiry smoke.",
-        "current_state": "Partial implementation.",
-        "required_change": "Finish operator-facing output.",
-        "design_refs": ["README.md"],
-        "implementation_refs": ["src/local_workflow.py"],
-        "test_refs": ["tests/test_local_smoke.py"],
-        "acceptance_criteria": ["Named live check passes."],
-        "non_goals": ["No unrelated refactor."],
-        "tasks": ["Task one", "Task two"],
-        "product_contract_line": "docs/PRODUCT_CONTRACT.md:1",
-        "closest_existing_code": "src/local_workflow.py:10",
-        "missing_searches": ["rg 'operator' src/"],
-        "live_check": {"input": "smoke()", "expected_output": "non-empty"},
-        "reason_not_to_build": "May duplicate reporting.",
-        "body": VALID_BODY,
-    }
-    (review_root / "repo-review-summary.json").write_text(
-        json.dumps(
-            {
-                "repos": [
-                    {
-                        "repo": "owner/repo",
-                        "round2_converged": {
-                            "converged_candidates": [extend_candidate],
-                        },
-                    }
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(uploader, "upload_issues", lambda *a, **k: pytest.fail("must not upload"))
-
-    assert uploader.main() == 2
-    err = capsys.readouterr().err
-    assert "2027-01-15" in err

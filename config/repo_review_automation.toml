@@ -139,7 +139,7 @@ producer of approved-issue-queue.json (evaluator.write_approved_issue_queue),
 applying the priority tiering and cycle-binding guards (#2272). Skips the GitNexus
 preflight (maps already refreshed by round-1 runner).
 """
-output = "docs/reports/repo-review/human-decision-packet.md, docs/reports/repo-review/approved-issue-queue.json (+ .md), docs/reports/repo-review/improvements.json (+ .md)"
+output = "docs/reports/repo-review/human-decision-packet.md, docs/reports/repo-review/approved-issue-queue.json (+ .md)"
 if_failed = "Fatal. Publishable outputs are quarantined, a failure marker is written, and post-processing/notify do not run."
 
 [operational_notes.backlog_scan]

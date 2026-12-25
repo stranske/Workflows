@@ -17,11 +17,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-try:
-    from scripts.repo_review_round2_schema import validate_extend_scope_fields
-except ModuleNotFoundError:  # pragma: no cover - direct script execution
-    from repo_review_round2_schema import validate_extend_scope_fields  # type: ignore[no-redef]
-
 ALLOWED_AGENTS = {"codex", "claude"}
 ALLOWED_IMPL_STATUS = {
     "implemented-and-verified",
@@ -31,7 +26,6 @@ ALLOWED_IMPL_STATUS = {
 }
 ALLOWED_PRIORITIES = {"high", "normal", "low"}
 ALLOWED_CONFIDENCE = {"high", "medium", "low"}
-ALLOWED_CANDIDATE_SCOPES = {"fix", "extend"}
 
 DESIGN_SUMMARY_MIN_CHARS = 120
 READINESS_SUMMARY_MIN_CHARS = 120
@@ -222,22 +216,10 @@ def validate_candidate(candidate: Any, index: int) -> list[str]:
             )
             break
 
-    scope = candidate.get("scope", "fix")
-    if scope not in ALLOWED_CANDIDATE_SCOPES:
-        errors.append(
-            f"{prefix}.scope: must be one of {sorted(ALLOWED_CANDIDATE_SCOPES)} "
-            f"(got {scope!r}); audit candidates are produced only in round 2."
-        )
-
     return errors
 
 
-def validate_findings(
-    data: Any,
-    *,
-    expected_repo: str | None = None,
-    extend_mode: bool = False,
-) -> list[str]:
+def validate_findings(data: Any, *, expected_repo: str | None = None) -> list[str]:
     """Return list of validation errors. Empty list means valid."""
     errors: list[str] = []
 
@@ -316,21 +298,8 @@ def validate_findings(
         errors.append("candidates: must be a list (may be empty)")
         candidates = []
     else:
-        extend_count = 0
         for index, candidate in enumerate(candidates):
             errors.extend(validate_candidate(candidate, index))
-            if not isinstance(candidate, dict):
-                continue
-            if candidate.get("scope", "fix") == "extend":
-                extend_count += 1
-                errors.extend(
-                    validate_extend_scope_fields(candidate, index, field_prefix="candidates")
-                )
-        if extend_mode and extend_count > 1:
-            errors.append(
-                "candidates: at most one scope=extend proposal is allowed when --extend is set "
-                f"(found {extend_count})"
-            )
 
     deeper = data.get("deeper_review_needed")
     if not isinstance(deeper, bool):

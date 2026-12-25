@@ -65,26 +65,6 @@ def _valid_turn_output(**overrides: object) -> dict[str, object]:
     return payload
 
 
-def _valid_extend_candidate(**overrides: object) -> dict[str, object]:
-    extend: dict[str, object] = {
-        "title": "Surface over-limit exposures as an actionable feed",
-        "scope": "extend",
-        "product_contract_line": "docs/PRODUCT_CONTRACT.md:18",
-        "closest_existing_code": "src/risk/limits.py:84",
-        "missing_searches": ["rg 'under limit' src/risk/", "rg 'over.?limit' src/"],
-        "live_check": {
-            "input": "limit_check(portfolio_id='demo', exposure_usd=1_200_000)",
-            "expected_output": "returns actionable over-limit rows, not an empty list",
-        },
-        "reason_not_to_build": (
-            "Operators may already export raw limit tables; building another feed "
-            "duplicates reporting unless alerting is explicitly in scope."
-        ),
-    }
-    extend.update(overrides)
-    return extend
-
-
 def _valid_converged_set(**overrides: object) -> dict[str, object]:
     payload: dict[str, object] = {
         "schema_version": "v1",
@@ -265,20 +245,6 @@ def test_validate_converged_set_rejects_invalid_candidate_scope() -> None:
     )
 
     _assert_error(errors, "converged_candidates[0].scope: must be one of")
-
-
-def test_validate_converged_set_accepts_extend_scope_with_required_fields() -> None:
-    payload = _valid_converged_set(converged_candidates=[_valid_extend_candidate()])
-    assert schema.validate_converged_set(payload) == []
-
-
-def test_validate_extend_scope_fields_rejects_missing_live_check() -> None:
-    errors = schema.validate_converged_set(
-        _valid_converged_set(
-            converged_candidates=[_valid_extend_candidate(live_check=None)],
-        )
-    )
-    _assert_error(errors, "live_check")
 
 
 def test_validate_converged_set_rejects_non_object_meta_candidate() -> None:

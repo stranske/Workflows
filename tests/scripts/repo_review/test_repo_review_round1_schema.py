@@ -277,49 +277,6 @@ def test_validate_findings_file_reports_unreadable_and_invalid_json(tmp_path) ->
     assert "invalid JSON" in schema.validate_findings_file(bad)[0]
 
 
-def _valid_extend_candidate(**overrides: object) -> dict[str, object]:
-    candidate = _valid_candidate(
-        title="Surface near-limit risk rows operators can act on",
-        scope="extend",
-        product_contract_line="docs/PRODUCT_CONTRACT.md:18",
-        closest_existing_code="src/risk/limits.py:84",
-        missing_searches=["rg 'under limit' src/risk/"],
-        live_check={
-            "input": "limit_check(portfolio_id='demo')",
-            "expected_output": "returns actionable over-limit rows, not an empty list",
-        },
-        reason_not_to_build=(
-            "Operators may already export raw limit tables; another feed duplicates "
-            "reporting unless alerting is explicitly in scope."
-        ),
-    )
-    candidate.update(overrides)
-    return candidate
-
-
-def test_validate_findings_extend_mode_allows_one_extend_candidate() -> None:
-    payload = _valid_findings(candidates=[_valid_candidate(), _valid_extend_candidate()])
-    assert schema.validate_findings(payload, extend_mode=True) == []
-
-
-def test_validate_findings_extend_mode_rejects_two_extend_candidates() -> None:
-    payload = _valid_findings(
-        candidates=[
-            _valid_extend_candidate(title="First extend"),
-            _valid_extend_candidate(title="Second extend"),
-        ]
-    )
-    _assert_error(
-        schema.validate_findings(payload, extend_mode=True),
-        "at most one scope=extend proposal",
-    )
-
-
-def test_validate_findings_extend_candidate_requires_live_check() -> None:
-    payload = _valid_findings(candidates=[_valid_extend_candidate(live_check=None)])
-    _assert_error(schema.validate_findings(payload), "live_check: must be an object")
-
-
 def test_main_prints_per_file_results_and_returns_aggregate_failure(
     tmp_path, monkeypatch, capsys
 ) -> None:

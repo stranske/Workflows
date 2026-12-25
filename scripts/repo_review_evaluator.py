@@ -39,16 +39,8 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
     )
 
 try:
-    from scripts.repo_review_publication.improvements_catalog import (
-        EXTEND_SCOPE,
-        write_improvements_catalog,
-    )
     from scripts.repo_review_scorecard import approved_scorecard_issue_items, load_scorecard_scan
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
-    from repo_review_publication.improvements_catalog import (  # type: ignore[no-redef]
-        EXTEND_SCOPE,
-        write_improvements_catalog,
-    )
     from repo_review_scorecard import (  # type: ignore[no-redef]
         approved_scorecard_issue_items,
         load_scorecard_scan,
@@ -3137,19 +3129,6 @@ def build_approved_issue_queue(
                 continue
             if candidate["candidate_index"] in dropped_indexes:
                 continue
-            if str(candidate.get("scope") or "").strip() == EXTEND_SCOPE:
-                dropped.append(
-                    {
-                        "repo": state["repo"],
-                        "candidate_index": candidate["candidate_index"],
-                        "title": candidate["title"],
-                        "reason": (
-                            "scope=extend monthly capability proposals are filed only via "
-                            "scripts/upload_repo_review_issues.py --extend-pick <id>."
-                        ),
-                    }
-                )
-                continue
             # Bounded-autonomy priority tiering (#2272): even with feedback that
             # covers the converged set, a blanket "approve all" must not
             # unattended-approve high-stakes candidates — high-priority fixes,
@@ -3458,7 +3437,6 @@ def write_approved_issue_queue(
     if queue["warnings"]:
         lines.extend(["", "## Warnings", "", markdown_bullets(queue["warnings"]), ""])
     (output_dir / "approved-issue-queue.md").write_text("\n".join(lines), encoding="utf-8")
-    write_improvements_catalog(output_dir, states, generated_on)
     return queue
 
 
@@ -4384,7 +4362,6 @@ def main() -> None:
         write_repo_artifacts(output_dir, state, max_drafts=args.max_drafts_per_repo)
     write_packet(output_dir, states, generated_on, preflight_result)
     approved_queue = write_approved_issue_queue(output_dir, states, feedback_config, generated_on)
-    improvements = json.loads((output_dir / "improvements.json").read_text(encoding="utf-8"))
 
     print(
         json.dumps(
@@ -4419,7 +4396,6 @@ def main() -> None:
                     if state["status"] == "active" and state["review_execution"]["gap_count"] > 0
                 ),
                 "approved_issue_count": len(approved_queue["issues"]),
-                "extend_improvement_count": len(improvements.get("entries", [])),
                 "deeper_review_count": len(approved_queue["deeper_review"]),
                 "gitnexus_preflight_warning_count": len(preflight_result.get("warnings", [])),
                 "gitnexus_refreshed_count": len(preflight_result.get("refreshed", [])),
