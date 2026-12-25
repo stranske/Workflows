@@ -180,7 +180,10 @@ const ATTEMPTED_TASK_LIMIT = 20;
 const AUTOMATION_ATTENTION_LABELS = ['agent:needs-attention'];
 
 /** Classify captured provider output, independently of GitHub API quota deferral. */
-function classifyCompletion(output, exitCode, producedWork = false) {
+function classifyCompletion(output, exitCode, producedWork = false, pushOutcome = '') {
+  // GitHub refused a .github/workflows/ file from the App (push_agent_changes.py). Record that
+  // instead of no_progress/progressed even when the other changes were pushed (#6138).
+  if (String(pushOutcome || '').trim() === 'workflow_file_refused') return 'workflow_file_refused';
   if (producedWork === true) return 'progressed';
   const text = String(output || '');
   // Retry timing alone also occurs on connection and service failures; require
@@ -196,6 +199,29 @@ function classifyCompletion(output, exitCode, producedWork = false) {
   }
   // The writer reconciles this success with measured branch/checklist progress.
   return text.trim() ? 'progressed' : 'no_progress';
+}
+
+/**
+ * True when the latest completion was a workflow-file refusal on the PR's current head and every
+ * unchecked task names a refused file or the workflows directory. Another hosted round could only
+ * write the same refused change again, so it waits for a local agent or a new head (#6138).
+ */
+function workflowRefusalBlocksHead(completion, headSha, tasksText) {
+  if (completion?.completion?.reason !== 'workflow_file_refused') return false;
+  const head = String(headSha || '').trim();
+  const refusedHead = String(completion.observed_head_sha || completion.head_sha || '').trim();
+  if (!head || head !== refusedHead) return false;
+  const refused = (completion.completion.refused_files || []).map(String).filter(Boolean);
+  const needles = [...new Set([
+    '.github/workflows/',
+    ...refused,
+    ...refused.map(path => path.split('/').pop()).filter(Boolean),
+  ])].map(needle => needle.toLowerCase());
+  const open = String(tasksText || '').split(/\r?\n/)
+    .map(line => /^\s*[-*+]\s+\[\s\]\s+(.*)$/.exec(line))
+    .filter(Boolean)
+    .map(match => match[1].toLowerCase());
+  return open.length > 0 && open.every(task => needles.some(needle => task.includes(needle)));
 }
 
 /** Read the latest terminal record bound to its authoritative runner reservation. */
@@ -3648,6 +3674,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     } else if (tasksRemaining) {
       action = 'run';
       reason = 'ready';
+      if (workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks || '')) {
+        action = 'skip';
+        reason = 'workflow-file-refused';
+        core?.info?.(
+          `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +
+            'task needs those files; a local agent must apply refused-workflow-files.patch.',
+        );
+      }
     }
 
     // Scope enforcement: if all tasks appear complete but there are scope
@@ -6735,6 +6769,7 @@ module.exports = {
   resolveIndependentVerifier,
   heldAgentsFromRouteWeights,
   classifyCompletion,
+  workflowRefusalBlocksHead,
   loadLatestCompletion,
   acceptanceGatePlan,
   renderDeterministicGates,

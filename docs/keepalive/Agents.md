@@ -61,6 +61,17 @@ does not establish progress. Measured branch or checklist progress overrides the
 classification to `progressed`, including successful summaries quoting quota
 errors, and clears the provider backoff marker.
 
+GitHub refuses a push of a `.github/workflows/` file from the GitHub App without the
+`workflows` permission. The hosted runners push through `scripts/push_agent_changes.py`,
+which does not retry that refusal. It saves the refused changes to
+`refused-workflow-files.patch`, restores those files to the branch version and pushes
+the rest. The runner uploads the patch as a run artifact and keeps it in one PR comment
+that later rounds edit. A local agent has to apply the patch. The round records
+`workflow_file_refused`, which measured progress does not override, together with the
+refused files. Keepalive skips the next hosted round (`workflow-file-refused`) while the
+PR head is still the refused round's head and every unchecked task names a refused file
+or `.github/workflows/`.
+
 On an eligible stalled PR carrying `agent:auto`, the [delegation policy](../../.github/scripts/agent_delegation_policy.js) chooses an untried, runnable provider. The tried labels and rate-limit receipts above govern subsequent selection.
 
 ### Gate and retry behavior

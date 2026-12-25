@@ -9863,6 +9863,23 @@ print(json.dumps(dict(comments=api.comments, record=record)))
   return JSON.parse(result.stdout);
 }
 
+test('workflow-file refusal is recorded and blocks only a same-head round needing those files', () => {
+  const { classifyCompletion, workflowRefusalBlocksHead } = require('../keepalive_loop.js');
+  assert.equal(classifyCompletion('Pushed the rest', 0, true, 'workflow_file_refused'), 'workflow_file_refused');
+  assert.equal(classifyCompletion('', 0, false, 'workflow_file_refused'), 'workflow_file_refused');
+  assert.equal(classifyCompletion('', 0, false, 'pushed'), 'no_progress');
+  const completion = {
+    head_sha: 'aaa', observed_head_sha: 'bbb',
+    completion: { reason: 'workflow_file_refused', refused_files: ['.github/workflows/autofix-versions.env'] },
+  };
+  const tasks = '- [ ] Pin ruff in autofix-versions.env\n- [x] Update src/app.py';
+  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', tasks), true);
+  assert.equal(workflowRefusalBlocksHead(completion, 'ccc', tasks), false);
+  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', `${tasks}\n- [ ] Fix src/app.py`), false);
+  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', '- [x] all done'), false);
+  assert.equal(workflowRefusalBlocksHead({ ...completion, completion: { reason: 'progressed' } }, 'bbb', tasks), false);
+});
+
 test('classifyCompletion covers provider quota, HTTP 429, failure and clean success', () => {
   const { classifyCompletion } = require('../keepalive_loop.js');
   assert.equal(classifyCompletion("You've hit your usage limit. Try again at 9:01 PM", 1), 'rate_limited');
@@ -10191,7 +10208,7 @@ test('root and consumer completion writers pass the shared classification to per
   for (const workflow of ['.github/workflows/agents-keepalive-loop.yml',
     'templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml']) {
     const source = fs.readFileSync(workflow, 'utf8');
-    assert.match(source, /classifyCompletion\(process\.env\.SUMMARY, process\.env\.EXIT_CODE\)/);
+    assert.match(source, /classifyCompletion\(\s*process\.env\.SUMMARY, process\.env\.EXIT_CODE, false, process\.env\.PUSH_OUTCOME\)/);
     assert.match(source, /--completion-reason "\$COMPLETION_REASON"/);
   }
 });

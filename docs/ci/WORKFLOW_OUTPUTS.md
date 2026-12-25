@@ -59,6 +59,8 @@ caller, listener, and dispatch paths.
 | `reusable-codex-run.yml` | `changes-made` | string (boolean-like) | Whether Codex made file changes (true/false) | `needs.codex.outputs.changes-made` |
 | `reusable-codex-run.yml` | `commit-sha` | string | SHA of the commit if changes were pushed | `needs.codex.outputs.commit-sha` |
 | `reusable-codex-run.yml` | `files-changed` | string (number-like) | Number of files changed by Codex | `needs.codex.outputs.files-changed` |
+| `reusable-codex-run.yml` | `push-outcome` | string enum | pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py) | `needs.codex.outputs.push-outcome` |
+| `reusable-codex-run.yml` | `refused-files` | string (comma-separated) | Comma-separated workflow files GitHub refused to accept from the App | `needs.codex.outputs.refused-files` |
 | `reusable-codex-run.yml` | `agent-execution-started` | string (boolean-like) | Whether the Run Codex step started | `needs.codex.outputs.agent-execution-started` |
 | `reusable-codex-run.yml` | `capability-id` | string | Validated existing capability identifier; empty when evidence is absent. | `needs.codex.outputs.capability-id` |
 | `reusable-codex-run.yml` | `effect-fingerprint` | string | Validated lowercase sha256 fingerprint of the bounded effect. | `needs.codex.outputs.effect-fingerprint` |
@@ -95,6 +97,8 @@ caller, listener, and dispatch paths.
 | `reusable-claude-run.yml` | `changes-made` | string (boolean-like) | Whether Claude made file changes (true/false) | `needs.claude.outputs.changes-made` |
 | `reusable-claude-run.yml` | `commit-sha` | string | SHA of the commit if changes were pushed | `needs.claude.outputs.commit-sha` |
 | `reusable-claude-run.yml` | `files-changed` | string (number-like) | Number of files changed by Claude | `needs.claude.outputs.files-changed` |
+| `reusable-claude-run.yml` | `push-outcome` | string enum | pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py) | `needs.claude.outputs.push-outcome` |
+| `reusable-claude-run.yml` | `refused-files` | string (comma-separated) | Comma-separated workflow files GitHub refused to accept from the App | `needs.claude.outputs.refused-files` |
 | `reusable-claude-run.yml` | `agent-execution-started` | string (boolean-like) | Whether the Run Claude step started | `needs.claude.outputs.agent-execution-started` |
 | `reusable-claude-run.yml` | `capability-id` | string | Validated existing capability identifier; empty when evidence is absent. | `needs.claude.outputs.capability-id` |
 | `reusable-claude-run.yml` | `effect-fingerprint` | string | Validated lowercase sha256 fingerprint of the bounded effect. | `needs.claude.outputs.effect-fingerprint` |
@@ -119,6 +123,8 @@ caller, listener, and dispatch paths.
 | `reusable-cursor-run.yml` | `changes-made` | string (boolean-like) | Whether Cursor made file changes (true/false) | `needs.cursor.outputs.changes-made` |
 | `reusable-cursor-run.yml` | `commit-sha` | string | SHA of the commit if changes were pushed | `needs.cursor.outputs.commit-sha` |
 | `reusable-cursor-run.yml` | `files-changed` | string (number-like) | Number of files changed by Cursor | `needs.cursor.outputs.files-changed` |
+| `reusable-cursor-run.yml` | `push-outcome` | string enum | pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py) | `needs.cursor.outputs.push-outcome` |
+| `reusable-cursor-run.yml` | `refused-files` | string (comma-separated) | Comma-separated workflow files GitHub refused to accept from the App | `needs.cursor.outputs.refused-files` |
 | `reusable-cursor-run.yml` | `agent-execution-started` | string (boolean-like) | Whether the Run Cursor step started | `needs.cursor.outputs.agent-execution-started` |
 | `reusable-cursor-run.yml` | `capability-id` | string | Validated existing capability identifier; empty when evidence is absent. | `needs.cursor.outputs.capability-id` |
 | `reusable-cursor-run.yml` | `effect-fingerprint` | string | Validated lowercase sha256 fingerprint of the bounded effect. | `needs.cursor.outputs.effect-fingerprint` |
@@ -143,6 +149,8 @@ caller, listener, and dispatch paths.
 | `reusable-muse-run.yml` | `changes-made` | string (boolean-like) | Whether Muse made file changes (true/false) | `needs.muse.outputs.changes-made` |
 | `reusable-muse-run.yml` | `commit-sha` | string | SHA of the commit if changes were pushed | `needs.muse.outputs.commit-sha` |
 | `reusable-muse-run.yml` | `files-changed` | string (number-like) | Number of files changed by Muse | `needs.muse.outputs.files-changed` |
+| `reusable-muse-run.yml` | `push-outcome` | string enum | pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py) | `needs.muse.outputs.push-outcome` |
+| `reusable-muse-run.yml` | `refused-files` | string (comma-separated) | Comma-separated workflow files GitHub refused to accept from the App | `needs.muse.outputs.refused-files` |
 | `reusable-muse-run.yml` | `agent-execution-started` | string (boolean-like) | Whether the Run Muse step started | `needs.muse.outputs.agent-execution-started` |
 | `reusable-muse-run.yml` | `capability-id` | string | Validated existing capability identifier; empty when evidence is absent. | `needs.muse.outputs.capability-id` |
 | `reusable-muse-run.yml` | `effect-fingerprint` | string | Validated lowercase sha256 fingerprint of the bounded effect. | `needs.muse.outputs.effect-fingerprint` |
@@ -168,6 +176,8 @@ caller, listener, and dispatch paths.
 | `reusable-gemini-run.yml` | `changes-made` | string (boolean-like) | Whether Gemini made file changes (true/false) | `needs.gemini.outputs.changes-made` |
 | `reusable-gemini-run.yml` | `commit-sha` | string | SHA of the commit if changes were pushed | `needs.gemini.outputs.commit-sha` |
 | `reusable-gemini-run.yml` | `files-changed` | string (number-like) | Number of files changed by Gemini | `needs.gemini.outputs.files-changed` |
+| `reusable-gemini-run.yml` | `push-outcome` | string enum | pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py) | `needs.gemini.outputs.push-outcome` |
+| `reusable-gemini-run.yml` | `refused-files` | string (comma-separated) | Comma-separated workflow files GitHub refused to accept from the App | `needs.gemini.outputs.refused-files` |
 | `reusable-gemini-run.yml` | `agent-execution-started` | string (boolean-like) | Whether the Run Gemini step started | `needs.gemini.outputs.agent-execution-started` |
 | `reusable-gemini-run.yml` | `capability-id` | string | Validated existing capability identifier; empty when evidence is absent. | `needs.gemini.outputs.capability-id` |
 | `reusable-gemini-run.yml` | `effect-fingerprint` | string | Validated lowercase sha256 fingerprint of the bounded effect. | `needs.gemini.outputs.effect-fingerprint` |
