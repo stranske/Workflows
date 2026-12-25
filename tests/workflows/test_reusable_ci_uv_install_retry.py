@@ -1,0 +1,57 @@
+"""Reusable Python CI survives one transient ``setup-uv`` failure (#6109).
+
+Workflows-Integration-Tests run 51450232827 failed at ``Typecheck only (3.14) /
+typecheck-mypy`` step ``Install uv``: setup-uv timed out after 5s fetching its uv
+version manifest from raw.githubusercontent.com, while the same step passed in the
+run's other eleven jobs. Every job in ``reusable-10-ci-python.yml`` that installs uv
+must tolerate one such blip by retrying the install once.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "reusable-10-ci-python.yml"
+RETRY_CONDITION = "steps.setup-uv.outcome == 'failure'"
+
+
+def _jobs() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+
+def _setup_uv_steps(steps: list[dict]) -> list[tuple[int, dict]]:
+    return [
+        (index, step)
+        for index, step in enumerate(steps)
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    ]
+
+
+def test_every_uv_install_retries_once_after_failure() -> None:
+    jobs_with_uv = 0
+    for job_name, job in _jobs().items():
+        steps = job.get("steps") or []
+        uv_steps = _setup_uv_steps(steps)
+        if not uv_steps:
+            continue
+        jobs_with_uv += 1
+        assert len(uv_steps) == 2, f"{job_name}: expected first attempt + one retry"
+        (first_index, first), (retry_index, retry) = uv_steps
+
+        assert first.get("id") == "setup-uv", job_name
+        assert first.get("continue-on-error") is True, job_name
+        assert first.get("if") is None, f"{job_name}: first attempt must always run"
+
+        assert retry_index > first_index, job_name
+        assert RETRY_CONDITION in str(retry.get("if", "")), job_name
+        assert retry["uses"] == first["uses"], f"{job_name}: retry must use the same pin"
+        assert (
+            retry.get("continue-on-error") is not True
+        ), f"{job_name}: a second failure must fail the job"
+        assert (retry.get("with") or {}).get("enable-cache") is False, job_name
+
+    # lint-format, lint-ruff, typecheck-mypy and tests.
+    assert jobs_with_uv == 4
