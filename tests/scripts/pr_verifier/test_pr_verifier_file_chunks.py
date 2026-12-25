@@ -351,6 +351,24 @@ def test_concerns_verdict_without_listed_concerns_counts_when_no_parse_error():
     )
 
 
+def test_concerns_survive_fallback_provider_error_with_non_parse_label():
+    fallback_error = "Primary provider (openai) failed, used fallback"
+    results = [
+        verifier.EvaluationResult(
+            verdict="CONCERNS",
+            concerns=["y"],
+            used_llm=True,
+            provider_used="anthropic",
+            error=fallback_error,
+        ),
+        verifier.EvaluationResult(verdict="PASS", used_llm=True),
+    ]
+
+    assert verifier.comparison_verdict(results) == "CONCERNS"
+    report = verifier.format_comparison_report(results)
+    assert f"- **Concerns:**\n  - y\n  - **Provider note:** {fallback_error}\n" in report
+
+
 def test_chunked_review_keeps_concerns_when_sibling_chunk_is_unparseable(setup, monkeypatch):
     class MixedChunkClient:
         def __init__(self):

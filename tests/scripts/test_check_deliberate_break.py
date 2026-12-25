@@ -413,6 +413,17 @@ def test_fallback_marker_accepts_root_level_line_range_path() -> None:
     assert spec.break_file == "app.py"
 
 
+def test_named_pytest_reference_prefers_file_with_with_test_over_later_colon_ref() -> None:
+    spec = parse_deliberate_break_spec("""## Acceptance Criteria
+- [ ] Named test: add `tests/test_file.py` with `test_new` and check `other::test_other`.
+- [ ] Deliberate break: temporarily revert `src/file.py`.
+""")
+
+    assert spec is not None
+    assert spec.test_file == "tests/test_file.py"
+    assert spec.test_id == "tests/test_file.py::test_new"
+
+
 def test_assertion_replacement_removal_is_detected() -> None:
     old = "assert validate_store(without_page).valid  # validator allows document-only citations"
     new = "assert not validate_store(without_page).valid"

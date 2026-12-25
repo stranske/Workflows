@@ -9429,7 +9429,15 @@ def format_comparison_report(results: list[EvaluationResult]) -> str:
             for concern in result.concerns:
                 lines.append(f"  - {concern}")
             if result.error:
-                lines.append(f"  - **Parse error:** {result.error}")
+                # Use "Parse error:" only for actual parse/JSON failures
+                if "Failed to parse JSON" in result.error or "ValidationError" in result.error:
+                    lines.append(f"  - **Parse error:** {result.error}")
+                else:
+                    # For fallback provider errors, use "Provider note:" or "Error:"
+                    if "Primary provider" in result.error or "used fallback" in result.error:
+                        lines.append(f"  - **Provider note:** {result.error}")
+                    else:
+                        lines.append(f"  - **Error:** {result.error}")
         elif result.error:
             lines.append(f"- **Error:** {result.error}")
         lines.append("")
