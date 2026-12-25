@@ -31,13 +31,13 @@ def _setup_uv_steps(steps: list[dict]) -> list[tuple[int, dict]]:
 
 
 def test_every_uv_install_retries_once_after_failure() -> None:
-    jobs_with_uv = 0
+    jobs_with_uv = set()
     for job_name, job in _jobs().items():
         steps = job.get("steps") or []
         uv_steps = _setup_uv_steps(steps)
         if not uv_steps:
             continue
-        jobs_with_uv += 1
+        jobs_with_uv.add(job_name)
         assert len(uv_steps) == 2, f"{job_name}: expected first attempt + one retry"
         (first_index, first), (retry_index, retry) = uv_steps
 
@@ -45,16 +45,18 @@ def test_every_uv_install_retries_once_after_failure() -> None:
         assert first.get("continue-on-error") is True, job_name
         assert first.get("if") is None, f"{job_name}: first attempt must always run"
 
-        assert retry_index > first_index + 1, f"{job_name}: expected a wait before retry"
-        wait = steps[retry_index - 1]
+        assert (
+            retry_index == first_index + 2
+        ), f"{job_name}: wait and retry must immediately follow the first attempt"
+        wait = steps[first_index + 1]
         assert str(wait.get("run", "")).startswith("sleep "), job_name
         assert wait.get("if") == RETRY_CONDITION, f"{job_name}: wait must follow a failure"
         assert retry.get("if") == RETRY_CONDITION, f"{job_name}: retry must follow a failure"
         assert retry["uses"] == first["uses"], f"{job_name}: retry must use the same pin"
         assert (
-            retry.get("continue-on-error") is not True
+            retry.get("continue-on-error", False) is False
         ), f"{job_name}: a second failure must fail the job"
-        assert (retry.get("with") or {}).get("enable-cache") is False, job_name
+        assert (first.get("with") or {}).get("enable-cache") is False, job_name
+        assert retry.get("with") == first.get("with"), f"{job_name}: retry must use the same inputs"
 
-    # lint-format, lint-ruff, typecheck-mypy and tests.
-    assert jobs_with_uv == 4
+    assert {"lint-format", "lint-ruff", "typecheck-mypy", "tests"} <= jobs_with_uv
