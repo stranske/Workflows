@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +50,25 @@ def test_f3_names_the_refresh_workflow() -> None:
         "F3 readers and sync-manifest include_repos must match for "
         f"{WORKFLOW}: f3={set(readers)!r} manifest={manifest_readers!r}"
     )
+    for reader in readers:
+        assert reader in manifest_readers, (
+            f"F3 names `{reader}`; `.github/sync-manifest.yml` must deliver "
+            f"`.github/workflows/{WORKFLOW}` to that repository"
+        )
+
+
+def test_deliberate_break_f3_without_workflow_name_fails_named_test() -> None:
+    """Deliberate-break: removing the Maint 94 workflow name from F3 fails the primary gate."""
+    original = STANDARDS.read_text(encoding="utf-8")
+    broken = original.replace(WORKFLOW, "missing-maint-94-workflow.yml", 1)
+    STANDARDS.write_text(broken, encoding="utf-8")
+    try:
+        with pytest.raises(AssertionError):
+            test_f3_names_the_refresh_workflow()
+    finally:
+        STANDARDS.write_text(original, encoding="utf-8")
+
+    test_f3_names_the_refresh_workflow()
 
 
 def test_f3_links_maint_94_defect_until_closed() -> None:
