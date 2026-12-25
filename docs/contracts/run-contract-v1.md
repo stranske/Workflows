@@ -201,7 +201,14 @@ needed for replay/audit; `Counter_Risk` blueprint issue, `manifest.py:97-120`).
   previous behavior. Both standalone `--evidence-objects` validation and
   manifest closure report the failed schema keyword and path without echoing
   rejected excerpt content; duplicate evidence IDs and references are counted
-  in one pass. Required URI and date-time checkers reject known invalid probes
+  in one pass.
+  **Instance-free ingest diagnostics:** when a consumer's ingested document fails
+  schema validation, the canonical validator reports only the JSON Schema
+  keyword (for example `enum`, `pattern`, or `additionalProperties`) and the
+  JSON pointer to the offending field. Console output and `--report-json` files
+  must not echo rejected instance values, because jsonschema's default error
+  messages can repeat confidential excerpts or other sensitive payload
+  fragments. Required URI and date-time checkers reject known invalid probes
   before accepting a format-validating schema, even if a checker is registered
   without its optional provider. The reusable gate binds the selected repo to
   its caller.
