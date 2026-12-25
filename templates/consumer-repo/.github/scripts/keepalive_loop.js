@@ -104,9 +104,26 @@ function renderDeterministicGates(body, gates) {
   let inAcceptance = false;
   let acceptanceLevel = 0;
   let checkboxIndex = -1;
+  let fence = null;
+  const stepFence = (line, openFence) => {
+    const delimiter = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (!delimiter) return openFence;
+    const token = delimiter[1];
+    const info = delimiter[2];
+    if (!openFence) {
+      if (token[0] === '`' && info.includes('`')) return openFence;
+      return token;
+    }
+    if (token[0] === openFence[0] && token.length >= openFence.length && !info.trim()) return null;
+    return openFence;
+  };
   const lines = body.split('\n');
   for (let index = 0; index < lines.length; index++) {
-    const heading = lines[index].match(/^(#{1,6})\s+(.+)/);
+    const line = lines[index];
+    const inFence = fence !== null;
+    fence = stepFence(line, fence);
+    if (inFence) continue;
+    const heading = line.match(/^(#{1,6})\s+(.+)/);
     if (heading) {
       if (/^Acceptance criteria\s*$/i.test(heading[2])) {
         inAcceptance = true;
@@ -114,11 +131,18 @@ function renderDeterministicGates(body, gates) {
         checkboxIndex = -1;
       } else if (heading[1].length <= acceptanceLevel) inAcceptance = false;
     }
-    if (!inAcceptance || !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(lines[index])) continue;
+    if (!inAcceptance || !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(line)) continue;
     checkboxIndex++;
-    if (!/^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/.test(lines[index])) continue;
+    if (!/^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/.test(line)) continue;
     let end = index + 1;
-    while (end < lines.length && !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]|^#{1,6}\s/.test(lines[end])) end++;
+    let scanFence = fence;
+    while (end < lines.length) {
+      const boundaryLine = lines[end];
+      const boundaryInsideFence = scanFence !== null;
+      scanFence = stepFence(boundaryLine, scanFence);
+      if (!boundaryInsideFence && (/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(boundaryLine) || /^#{1,6}\s/.test(boundaryLine))) break;
+      end++;
+    }
     const criterion = lines.slice(index, end).join('\n');
     const matched = gates.commands.filter(command => criterionNamesGate(criterion, checkboxIndex, command));
     if (matched.some(command => findGateResult(gates.results, command)?.exit_code !== 0)) {
@@ -900,12 +924,17 @@ async function fetchPrFilesCached({ github, context, prNumber, core }) {
   return cache.getOrSet({
     key,
     fetcher: async () => {
-      const { data } = await github.rest.pulls.listFiles({
+      const params = {
         owner,
         repo,
         pull_number: prNumber,
         per_page: 100,
-      });
+      };
+      if (typeof github.paginate === 'function') {
+        const files = await github.paginate(github.rest.pulls.listFiles, params);
+        return Array.isArray(files) ? files : [];
+      }
+      const { data } = await github.rest.pulls.listFiles(params);
       return Array.isArray(data) ? data : [];
     },
   });
@@ -2342,6 +2371,89 @@ function hasRateLimitSignal(text) {
   return RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(candidate));
 }
 
+function defaultKeepaliveRetryWorkflowId() {
+  return process.env.GITHUB_WORKFLOW === 'Agents Gate Followups'
+    ? 'agents-81-gate-followups.yml'
+    : 'agents-keepalive-loop.yml';
+}
+
+function normaliseKeepaliveTopology(retryWorkflowId) {
+  const id = normalise(retryWorkflowId);
+  return id === 'agents-keepalive-loop.yml' ? 'root' : 'consumer';
+}
+
+function consumerLabelWakeupSupported(options = {}) {
+  if (typeof options.labelWakeupSupported === 'boolean') {
+    return options.labelWakeupSupported;
+  }
+  return process.env.USE_CONSOLIDATED_WORKFLOWS === 'true';
+}
+
+/**
+ * Build operator-facing recovery copy for a keepalive topology.
+ * @param {'root'|'consumer'} topology
+ * @param {{ labelWakeupSupported?: boolean }} [options]
+ */
+function buildKeepaliveRecoveryText(topology, options = {}) {
+  const resolved = topology === 'root' ? 'root' : 'consumer';
+  const dispatchWorkflow = resolved === 'root'
+    ? 'agents-keepalive-loop.yml'
+    : 'agents-81-gate-followups.yml';
+  const labelStep = 'Add the `agent:retry` label to this PR';
+  const dispatchRetryStep = `Dispatch \`${dispatchWorkflow}\` with \`force_retry=true\``;
+  const labelWakeupSupported = resolved === 'root' || consumerLabelWakeupSupported(options);
+  const immediateRetryStep = resolved === 'root' || labelWakeupSupported
+    ? `${labelStep} (or ${dispatchRetryStep})`
+    : dispatchRetryStep;
+  const immediateRetryBullet = `- ${immediateRetryStep}`;
+  const immediateRetryShort = `- ${labelStep}`;
+  const consumerRetryBullet = immediateRetryBullet;
+  const pauseClearEvents = labelWakeupSupported
+    ? `\`agent:retry\` (or \`workflow_dispatch\` of \`${dispatchWorkflow}\` with \`force_retry=true\`), ` +
+        'the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change'
+    : `\`workflow_dispatch\` of \`${dispatchWorkflow}\` with \`force_retry=true\`, ` +
+        'the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
+  const retryTriggerNoun = resolved === 'root'
+    ? 'keepalive loop'
+    : 'Gate followups keepalive evaluation';
+  const rateLimitRestartStep2 = resolved === 'root'
+    ? (
+      `2. **Add** the \`agent:retry\` label to this PR\n` +
+      `   - This will trigger the ${retryTriggerNoun} to retry\n` +
+      '   - The `agent:rate-limited` label will be automatically removed'
+    )
+    : (
+      `2. **Retry** via ${dispatchRetryStep}\n` +
+      `   - This will trigger the ${retryTriggerNoun} to retry\n` +
+      (labelWakeupSupported
+        ? '   - Consolidated repos (`USE_CONSOLIDATED_WORKFLOWS==\'true\'`) may also use the `agent:retry` label when `agents:keepalive` is present\n'
+        : '')
+      + '   - The `agent:rate-limited` label will be automatically removed'
+    );
+  const skippedLeadLine = resolved === 'consumer'
+    ? `${consumerRetryBullet}, OR`
+    : `${immediateRetryShort}, OR`;
+  const cancelledLeadLine = resolved === 'consumer' ? consumerRetryBullet : immediateRetryShort;
+  return {
+    immediateRetryBullet,
+    immediateRetryShort,
+    skippedRetryLines: [
+      '**To retry:**',
+      skippedLeadLine,
+      '- Wait for conditions to resolve (e.g., Gate success, labels present)',
+    ],
+    cancelledRetryLines: [
+      '**To retry:**',
+      cancelledLeadLine,
+    ],
+    pauseClearEvents,
+    rateLimitRestartStep2,
+    deferImmediateRetry: `**To retry immediately:** ${immediateRetryStep}`,
+    dispatchWorkflow,
+    labelWakeupSupported,
+  };
+}
+
 // Comment marker for rate limit notifications to prevent spam
 const RATE_LIMIT_COMMENT_MARKER = '<!-- rate-limit-notification -->';
 // Minimum time between rate limit notifications (1 hour in ms)
@@ -2362,17 +2474,24 @@ async function hasRecentRateLimitNotification({ github: rawGithub, context, prNu
   }
 
   try {
-    const { data: comments } = await github.rest.issues.listComments({
+    // listComments returns oldest-first and ignores sort/direction, so bound the
+    // read with `since`: only comments updated within the cooldown window can
+    // satisfy the created_at check below, regardless of how long the PR thread is.
+    const now = Date.now();
+    const listParams = {
       owner: context.repo.owner,
       repo: context.repo.repo,
       issue_number: prNumber,
-      per_page: 20,
-      sort: 'created',
-      direction: 'desc',
-    });
+      per_page: 100,
+      since: new Date(now - RATE_LIMIT_NOTIFICATION_COOLDOWN_MS).toISOString(),
+    };
+    const comments =
+      typeof github.paginate === 'function'
+        ? await github.paginate(github.rest.issues.listComments, listParams)
+        : (await github.rest.issues.listComments(listParams)).data || [];
 
-    const now = Date.now();
-    for (const comment of comments) {
+    for (let i = comments.length - 1; i >= 0; i--) {
+      const comment = comments[i];
       if (comment.body && comment.body.includes(RATE_LIMIT_COMMENT_MARKER)) {
         const commentTime = new Date(comment.created_at).getTime();
         if (now - commentTime < RATE_LIMIT_NOTIFICATION_COOLDOWN_MS) {
@@ -2415,6 +2534,7 @@ async function postRateLimitNotification({
   remaining,
   action,
   reason,
+  retryWorkflowId,
 }) {
   // Wrap github client with rate-limit-aware retry
   let github;
@@ -2424,6 +2544,11 @@ async function postRateLimitNotification({
     core?.warning?.(`Failed to wrap GitHub client: ${error.message} - using raw client`);
     github = rawGithub;
   }
+
+  const topology = normaliseKeepaliveTopology(
+    retryWorkflowId || defaultKeepaliveRetryWorkflowId(),
+  );
+  const recoveryText = buildKeepaliveRecoveryText(topology);
 
   const result = { posted: false, labeled: false, skipped: false, error: null };
 
@@ -2468,9 +2593,7 @@ The keepalive loop has been **paused** because GitHub API rate limits have been 
 
 ### To restart the agent
 1. **Wait** for the rate limit to reset (see time above)
-2. **Add** the \`agent:retry\` label to this PR
-   - This will trigger the keepalive loop to retry
-   - The \`agent:rate-limited\` label will be automatically removed
+${recoveryText.rateLimitRestartStep2}
 
 _If this happens frequently, consider adjusting workflow concurrency or rate limit capacity._
 `;
@@ -3662,10 +3785,8 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         action = 'wait';
         reason = 'failure-threshold';
         if (core) {
-          const isConsumerWorkflow = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups';
-          const releaseHint = isConsumerWorkflow
-            ? 'workflow_dispatch of agents-81-gate-followups.yml with force_retry=true, the issued recovery lease, a new head commit, or an execution agent change'
-            : 'agent:retry (or workflow_dispatch with force_retry=true), the issued recovery lease, a new head commit, or an execution agent change';
+          const topology = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups' ? 'consumer' : 'root';
+          const releaseHint = buildKeepaliveRecoveryText(topology).pauseClearEvents;
           core.info(
             `Agent-run failure threshold reached (${failurePause.count}/${failurePause.threshold}); ` +
             `paused until ${releaseHint}.`,
@@ -4031,14 +4152,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       prHeadSha;
     const retryWorkflowId = normalise(
       inputs.retry_workflow_id ?? inputs.retryWorkflowId,
-    ) || 'agents-81-gate-followups.yml';
-    const supportsRetryLabel = retryWorkflowId === 'agents-keepalive-loop.yml';
-    const pauseClearEventsText = supportsRetryLabel
-      ? '`agent:retry` (or `workflow_dispatch` with `force_retry=true`), the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change'
-      : '`workflow_dispatch` of `agents-81-gate-followups.yml` with `force_retry=true` (`agent:retry` alone does not wake consumer keepalive), the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
-    const manualRetryInstruction = supportsRetryLabel
-      ? '- Add the `agent:retry` label to this PR (or dispatch `agents-keepalive-loop.yml` with `force_retry=true`)'
-      : '- Run `agents-81-gate-followups.yml` via `workflow_dispatch` with `force_retry=true` (`agent:retry` alone does not trigger consumer keepalive)';
+    ) || defaultKeepaliveRetryWorkflowId();
+    const recoveryText = buildKeepaliveRecoveryText(normaliseKeepaliveTopology(retryWorkflowId));
+    const pauseClearEventsText = recoveryText.pauseClearEvents;
+    const manualRetryInstruction = recoveryText.immediateRetryBullet;
     // Revalidate a stop immediately before publishing completion/merge routing.
     // The evaluated head or live source issue can change before this job runs.
     if (toBool(inputs.deterministic_gates_enabled, false) && action === 'stop' && reason === 'tasks-complete') {
@@ -4685,12 +4802,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
         
         // Add restart instructions for skipped runs
-        summaryLines.push(
-          '',
-          '**To retry:**',
-          '- Add the `agent:retry` label, OR',
-          '- Wait for conditions to resolve (e.g., Gate success, labels present)',
-        );
+        summaryLines.push('', ...recoveryText.skippedRetryLines);
       } else if (runResult === 'cancelled') {
         summaryLines.push(
           `| Result | Value |`,
@@ -4700,11 +4812,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
         
         // Add restart instructions for cancelled runs
-        summaryLines.push(
-          '',
-          '**To retry:**',
-          '- Add the `agent:retry` label to this PR',
-        );
+        summaryLines.push('', ...recoveryText.cancelledRetryLines);
       } else {
         summaryLines.push(
           `| Result | Value |`,
@@ -4876,7 +4984,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         summaryLines.push(
           'Keepalive deferred due to a transient Gate cancellation (likely rate limits). It will retry later.',
           '',
-          '**To retry immediately:** Add the `agent:retry` label to this PR',
+          recoveryText.deferImmediateRetry,
         );
       }
     }
@@ -6683,6 +6791,8 @@ module.exports = {
   checkRateLimitStatus,
   postRateLimitNotification,
   hasRecentRateLimitNotification,
+  buildKeepaliveRecoveryText,
+  normaliseKeepaliveTopology,
   RATE_LIMIT_COMMENT_MARKER,
   appendWorkLogEntry,
   formatWorkLogEntry,

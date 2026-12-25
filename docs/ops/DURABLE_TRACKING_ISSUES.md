@@ -43,6 +43,7 @@ listed below. Closing it interrupts the handoff to the local watcher.
 | [#2905](https://github.com/stranske/Workflows/issues/2905) | LLM model registry needs evidence review | [`maint-77-model-registry-freshness.yml`](../../.github/workflows/maint-77-model-registry-freshness.yml) | Mondays 05:20 UTC + manual dispatch | Body rewritten in place while findings persist; comment appended only when a provider added a model since the recorded baseline, or on a structural finding |
 | [#3123](https://github.com/stranske/Workflows/issues/3123) | 🔭 LangSmith Observability Health | [`health-84-langsmith-observability.yml`](../../.github/workflows/health-84-langsmith-observability.yml) | Daily 10:15 UTC + manual dispatch | Body rewritten in place; comment appended on health transition |
 | [#3218](https://github.com/stranske/Workflows/issues/3218) | [health] repository self-check | [`health-40-repo-selfcheck.yml`](../../.github/workflows/health-40-repo-selfcheck.yml) | Mondays 06:20 UTC + manual dispatch | Body rewritten in place and issue kept pinned |
+| [#3249](https://github.com/stranske/Workflows/issues/3249) | Health 68 comparison liveness tracker | [`health-68-consumer-sync-drift.yml`](../../.github/workflows/health-68-consumer-sync-drift.yml) | Daily 06:15 UTC + scheduled Maint 68 pass + manual dispatch | Comment appended on Health 71 execution-liveness failure |
 
 The signal flow each tracker carries:
 
@@ -71,6 +72,10 @@ The signal flow each tracker carries:
 - **#3218** — repository governance snapshot. The body records label inventory,
   branch-protection, and privileged-enforcement state, and the controller keeps
   the issue pinned for operator visibility.
+- **#3249** — Health 68 execution liveness, not consumer drift. Health 71 appends
+  here when no recent run executed the compare step (or the executing run is outside
+  the 48h cadence). The transient drift alert (#2210) remains independently owned
+  by Health 68.
 
 ### Leased generated delivery attempts
 

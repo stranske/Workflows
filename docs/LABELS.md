@@ -17,7 +17,7 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agent:gemini` | Issue or PR labeled | Routes keepalive (`agents-keepalive-loop.yml` / `agents-81-gate-followups.yml`) to the Gemini runner
 | `agent:copilot` | Issue labeled | Assigns GitHub Copilot (synced via `.github/labels-core.yml`)
 | `agent:auto` | Issue or PR labeled | Delegates routing to the auto-delegation policy; may sit alongside one concrete `agent:<name>` label, which keepalive routing overrides
-| `agent:retry` | PR labeled | Consolidated consumers require a manual Gate-followups dispatch; the root/non-consolidated keepalive workflow forces a retry and clears recovery labels
+| `agent:retry` | PR labeled | Forces a bounded keepalive retry and clears recovery labels when `agents:keepalive` is present (`agents-81-gate-followups.yml` in consolidated consumers; `agents-keepalive-loop.yml` at the Workflows root)
 | `agent:rate-limited` | Auto-applied | Marks a PR as backing off from a rate-limit failure
 | ~~`agent:codex-invite`~~ | *(deprecated)* | No workflow, script, or tool references this label by name; the generic `agent:<name>-invite` mechanism in `reusable-agents-issue-bridge.yml` still works but this specific label is unmaintained — see detail section below
 | `agent:needs-attention` | Auto-applied | Indicates agent needs human intervention
@@ -300,23 +300,20 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 
 **Applies to:** Pull Requests
 
-**Trigger:** Topology-dependent:
-
-- Consolidated consumer (`agents-81-gate-followups.yml`): the label is a recovery marker and does not trigger a retry by itself
-- Root/non-consolidated (`agents-keepalive-loop.yml`): a `pull_request:labeled` event triggers a forced retry
+**Trigger:** When applied to a PR with `agents:keepalive`, a `pull_request` / `pull_request_target` `labeled` event for `agent:retry` starts a forced keepalive evaluation.
 
 **Effect:**
-1. Records that a retry was requested in both topologies
-2. Consolidated consumer: does not set `force_retry` or remove recovery labels merely by being applied
-3. Root/non-consolidated: sets `force_retry=true` and attempts to remove both `agent:retry` and `agent:rate-limited`
+1. Sets `force_retry=true` for the evaluation path so iteration/failure guards and deferred Gate handling can be bypassed within normal policy limits
+2. Attempts to remove both `agent:retry` and `agent:rate-limited` after consumption
+3. Does not bypass `needs-human`, `agents:paused`, or other human/operator stop labels
 
 **Prerequisites:**
 - PR has a concrete registry-backed `agent:<name>` label (`agent:codex`, `agent:claude`, `agent:cursor`, `agent:muse`, or `agent:gemini`) so a runner can be re-dispatched
 - PR has `agents:keepalive`
 
-**Recovery:** In a consolidated consumer, force a bounded retry by manually dispatching `agents-81-gate-followups.yml` with `pr_number=<PR>` and `force_retry=true`; after the run is confirmed, remove stale recovery labels manually if they remain. In the root/non-consolidated topology, applying `agent:retry` invokes the label handler automatically.
+**Recovery:** Add `agent:retry` to the PR, or manually dispatch the keepalive workflow with `force_retry=true` (`agents-81-gate-followups.yml` in consolidated consumers; `agents-keepalive-loop.yml` in the Workflows root).
 
-**Workflow:** `agents-81-gate-followups.yml` accepts the explicit `force_retry` dispatch input for consolidated consumers. `.github/workflows/agents-keepalive-loop.yml` implements label-driven retry and cleanup for the root/non-consolidated topology.
+**Workflow:** Consumer `agents-81-gate-followups.yml` and root `.github/workflows/agents-keepalive-loop.yml` both implement label-driven retry and cleanup. Either workflow also accepts an explicit `force_retry` `workflow_dispatch` input.
 
 ---
 
@@ -921,8 +918,8 @@ These labels are used for categorization but do not trigger workflows.
 | `agent:codex` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:codex` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:claude` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:claude` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:codex` | `agent:claude` | Invalid mixed routing: two concrete labels resolve no route, so keepalive does not dispatch; keep exactly one concrete label
-| `agent:<name>` + `agents:keepalive` | `agent:retry` | Consolidated: records a recovery request; root/non-consolidated: forces the keepalive retry and cleanup handler
-| `agent:retry` | Manual Gate-followups dispatch | Consolidated only: forces the retry and does not imply automatic label cleanup
+| `agent:<name>` + `agents:keepalive` | `agent:retry` | Forces keepalive retry with `force_retry=true`; the label is consumed and removed after dispatch
+| `agent:retry` | Manual keepalive dispatch with `force_retry=true` | Same forced retry path (`agents-81-gate-followups.yml` or `agents-keepalive-loop.yml`) without relying on the label event
 | `agent:rate-limited` | Later progressed completion | Keepalive automatically removes the provider backoff marker
 | `agent:codex` | `agent:codex-invite` | Selects issue-bridge `invite` mode for `agent:codex` when `force_mode: false`; with the default forced input mode, the requested mode still wins
 | `agent:codex` | `status:ready` | Historical marker only; start depends on current opener admission
