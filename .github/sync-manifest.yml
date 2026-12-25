@@ -152,7 +152,7 @@ workflows:
     description: "Claude Code review (opt-in) - Workflows owns the pinned action digest; runs only on labeled PRs or manual dispatch"
 
   - source: .github/workflows/maint-87-docs-drift-fix-agent.yml
-    description: "Docs drift fix agent - reports deterministic documentation drift weekly and creates idempotent repair issues only on an explicit apply dispatch"
+    description: "Docs drift fix agent - reports deterministic documentation drift weekly and files the worst page's repair, one open repair per repository at a time"
     template_sync: exact
 
   - source: .github/workflows/maint-94-interop-refresh-pins.yml
