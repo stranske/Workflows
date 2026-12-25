@@ -110,3 +110,81 @@ def test_required_omit_patterns_rejects_empty_template(tmp_path: Path) -> None:
     template.write_text("[tool.coverage.run]\nbranch = true\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="no \\[tool.coverage.run\\] omit"):
         sync_omit.required_omit_patterns(template)
+
+
+def test_report_before_run_keeps_distinct_omit_lists(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        "[tool.coverage.report]\n"
+        'omit = ["legacy/*"]\n'
+        "precision = 2\n"
+        "\n"
+        "[tool.coverage.run]\n"
+        'omit = ["tests/*"]\n'
+        "branch = true\n",
+        encoding="utf-8",
+    )
+    required = ["tests/*", "tools/*", "scripts/*"]
+
+    assert sync_omit.apply_coverage_omit(target, required, apply=True) == ["tools/*", "scripts/*"]
+
+    data = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert data["tool"]["coverage"]["report"] == {"omit": ["legacy/*"], "precision": 2}
+    assert data["tool"]["coverage"]["run"] == {"omit": required, "branch": True}
+
+
+def test_report_omit_before_run_without_omit_inserts_under_run(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        "[tool.coverage.report]\n"
+        'omit = ["legacy/*"]\n'
+        "\n"
+        "[tool.coverage.run]\n"
+        "branch = true\n",
+        encoding="utf-8",
+    )
+    required = ["tools/*", "scripts/*"]
+
+    assert sync_omit.apply_coverage_omit(target, required, apply=True) == required
+
+    data = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert data["tool"]["coverage"]["report"]["omit"] == ["legacy/*"]
+    assert data["tool"]["coverage"]["run"] == {"omit": required, "branch": True}
+
+
+def test_existing_patterns_with_backslash_quote_and_bracket_round_trip(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    target.write_text(
+        "[tool.coverage.run]\n"
+        "omit = [\n"
+        '    "build\\\\*",\n'
+        '    "foo\\"bar/*",\n'
+        "    'gen/[ab]*',\n"
+        "]\n"
+        "branch = true\n",
+        encoding="utf-8",
+    )
+    existing = ["build\\*", 'foo"bar/*', "gen/[ab]*"]
+    assert (
+        tomllib.loads(target.read_text(encoding="utf-8"))["tool"]["coverage"]["run"]["omit"]
+        == existing
+    )
+
+    assert sync_omit.apply_coverage_omit(target, ["tools/*"], apply=True) == ["tools/*"]
+
+    run = tomllib.loads(target.read_text(encoding="utf-8"))["tool"]["coverage"]["run"]
+    assert run == {"omit": [*existing, "tools/*"], "branch": True}
+
+
+def test_apply_is_idempotent_after_mutation(tmp_path: Path) -> None:
+    target = tmp_path / "pyproject.toml"
+    original = '[tool.coverage.run]\nomit = ["tests/*"]\nbranch = true\n'
+    target.write_text(original, encoding="utf-8")
+    required = ["tests/*", "tools/*", "scripts/*"]
+
+    assert sync_omit.apply_coverage_omit(target, required, apply=True) == ["tools/*", "scripts/*"]
+    after_first = target.read_bytes()
+    assert after_first != original.encode("utf-8")
+
+    assert sync_omit.apply_coverage_omit(target, required, apply=True) == []
+    assert target.read_bytes() == after_first

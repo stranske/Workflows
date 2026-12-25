@@ -16,6 +16,7 @@ Stdlib-only (no tomlkit) so maint-69 can run it without installing extras.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -32,10 +33,12 @@ DEFAULT_TEMPLATE = (
 )
 
 _OMIT_BLOCK_RE = re.compile(
-    r"(?P<prefix>^omit\s*=\s*)(?P<body>\[[^\]]*\])",
+    # Quote-aware body: a ``]`` inside a quoted pattern must not end the array.
+    r"(?P<prefix>^omit\s*=\s*)(?P<body>\[(?:\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'|[^\]\"'])*\])",
     re.MULTILINE | re.DOTALL,
 )
 _COVERAGE_RUN_HEADER_RE = re.compile(r"^\[tool\.coverage\.run\]\s*$", re.MULTILINE)
+_TABLE_HEADER_RE = re.compile(r"^\[", re.MULTILINE)
 
 
 def _coverage_omit(document: dict[str, Any]) -> list[str]:
@@ -76,23 +79,28 @@ def merge_omit_patterns(existing: list[str], required: list[str]) -> list[str]:
 
 
 def _format_omit_array(patterns: list[str]) -> str:
-    inner = ",\n".join(f'    "{item}"' for item in patterns)
+    # json.dumps yields a valid escaped TOML basic string (quotes, backslashes, controls).
+    inner = ",\n".join(f"    {json.dumps(item, ensure_ascii=False)}" for item in patterns)
     return f"[\n{inner},\n]"
 
 
 def _replace_or_insert_omit(content: str, patterns: list[str]) -> str:
     formatted = _format_omit_array(patterns)
-    match = _OMIT_BLOCK_RE.search(content)
+    header = _COVERAGE_RUN_HEADER_RE.search(content)
+    if not header:
+        block = f"\n[tool.coverage.run]\nomit = {formatted}\n"
+        return content.rstrip() + "\n" + block
+
+    # Scope every search to the [tool.coverage.run] table so another table's omit
+    # (e.g. [tool.coverage.report]) is never touched, whatever the table order.
+    section_start = header.end()
+    next_table = _TABLE_HEADER_RE.search(content, section_start)
+    section_end = next_table.start() if next_table else len(content)
+    match = _OMIT_BLOCK_RE.search(content, section_start, section_end)
     if match:
         return content[: match.start()] + match.group("prefix") + formatted + content[match.end() :]
 
-    header = _COVERAGE_RUN_HEADER_RE.search(content)
-    if header:
-        insert_at = header.end()
-        return content[:insert_at] + f"\nomit = {formatted}" + content[insert_at:]
-
-    block = f"\n[tool.coverage.run]\nomit = {formatted}\n"
-    return content.rstrip() + "\n" + block
+    return content[:section_start] + f"\nomit = {formatted}" + content[section_start:]
 
 
 def apply_coverage_omit(target_path: Path, required: list[str], *, apply: bool) -> list[str]:
