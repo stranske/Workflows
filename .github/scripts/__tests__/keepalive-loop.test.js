@@ -676,6 +676,31 @@ test('deterministic verification falls back to PR criteria only without a linked
   assert.equal(plan.complete, false);
 });
 
+test('canonical acceptance patches legacy PR criteria when the linked issue has no gates', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6054);
+    return { data: { body: '## Tasks\n- [x] Update F3.\n## Scope\nInterop.\n' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_f3_names_the_refresh_workflow/);
+  assert.match(plan.commands[1].command, /test_deliberate_break_f3_without_workflow_name_fails_named_test/);
+  assert.equal(plan.complete, false);
+});
+
 test('deterministic verification refuses completion when the linked issue cannot be fetched', async () => {
   const pr = {
     number: 3979,
