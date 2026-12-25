@@ -18,6 +18,9 @@ const PREVIEW_WORKFLOWS = new Set([
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  // Registers stranske/Manager-Diagnostics in REGISTERED_CONSUMER_REPOS (#6119).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '31f5cba18459c795be8664363a6363f5abc408011441c9a3393bbf976d4279b2',
   // Fleet-wide full-scope refresh digest and narrowed non-canary stand-in delivery handoff (#6024).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   'd8d214357c4c433928579bdcc211ca2fcbb7b599a84587ea4a82edf47b0362c0',
@@ -191,6 +194,9 @@ const SOURCE_WORKFLOWS = new Set([
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  // Registers stranske/Manager-Diagnostics in REGISTERED_CONSUMER_REPOS (#6119).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '31f5cba18459c795be8664363a6363f5abc408011441c9a3393bbf976d4279b2',
   // Guard-slot and PR-number failure diagnostics (#6048).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
