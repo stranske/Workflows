@@ -78,6 +78,38 @@ def test_conformance_report_marks_conformant_artifact_valid(tmp_path: Path) -> N
     )
 
 
+def test_conformance_report_marks_aliased_surface_artifact_valid(tmp_path: Path) -> None:
+    registry = langsmith_fleet.load_registry(REGISTRY)
+    artifact = tmp_path / "manager.ndjson"
+    artifact.write_text(
+        json.dumps(
+            {
+                "schema_version": langsmith_fleet.SCHEMA_VERSION,
+                "repo": "stranske/Manager-Database",
+                "surface": "chat-api",
+                "operation": "chat-turn",
+                "run_id": "manager-chat-1",
+                "status": "success",
+                "github_issue": "stranske/Manager-Database#1048",
+                "recorded_at": "2026-05-30T00:00:00Z",
+                "domain": {"endpoint": "/api/chat"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    report = langsmith_fleet_conformance.build_conformance_report(
+        {"stranske/Manager-Database": artifact},
+        registry=registry,
+        now=datetime(2026, 5, 30, 1, 0, tzinfo=UTC),
+    )
+    rows = {(row["repo"], row["surface"]): row for row in report["rows"]}
+
+    assert rows[("stranske/Manager-Database", "ai-api")]["status"] == "valid"
+    assert rows[("stranske/Manager-Database", "ai-api")]["record_count"] == 1
+
+
 def test_artifact_paths_from_root_uses_registry_artifact_names(tmp_path: Path) -> None:
     registry = langsmith_fleet.load_registry(REGISTRY)
 

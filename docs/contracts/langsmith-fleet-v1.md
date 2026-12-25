@@ -110,7 +110,7 @@ block or reopen the original merge path.
 `config/langsmith_fleet_registry.json` maps each active repo issue to:
 
 - repo, issue, and issue number,
-- surface and allowed operation family,
+- surface, optional emitted surface `aliases`, and allowed operation family,
 - artifact name,
 - evidence mode (`artifact` or `langsmith-direct`),
 - rollout status,
@@ -127,7 +127,11 @@ exemptions until explicitly reinstated.
 
 Dashboard status is computed per registry entry:
 
-- `missing`: no record was emitted for that repo/surface.
+- `missing`: no record was emitted for that repo/surface (or any unmatched
+  surface for the same repository).
+- `surface name mismatch`: no record matched the registered surface or its
+  `aliases`, but the same repository emitted unmatched artifact records under
+  another surface name.
 - `invalid`: records exist but fail the shared or domain-field contract.
 - `stale`: latest valid record is older than the registry freshness window.
 - `valid`: at least one current valid record exists.
@@ -136,7 +140,8 @@ Dashboard status is computed per registry entry:
 - `not-applicable`: the repository is an explicitly allowlisted maintenance
   consumer without a substantive runtime.
 
-`missing`, `invalid`, and `stale` apply only to artifact-backed entries. A
+`missing`, `surface name mismatch`, `invalid`, and `stale` apply only to
+artifact-backed entries. A
 missing artifact means the GitHub dashboard cannot prove current coverage; it
 does not, by itself, prove that LangSmith tracing failed. Conversely, a direct
 entry proves the configured integration path, not live per-repo trace success;

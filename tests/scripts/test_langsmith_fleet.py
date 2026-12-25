@@ -232,6 +232,47 @@ def test_registered_aliases_validate_emitted_operations_and_render_mismatch() ->
         },
     ]
     assert langsmith_fleet.validate_records(emitted_records, registry=registry, schema=schema) == []
+    assert langsmith_fleet.format_unmatched_surfaces(emitted_records, registry) == ""
+
+    trip_alias_records = [
+        record
+        for record in records
+        if not (
+            record["repo"] == "stranske/trip-planner" and record["surface"] == "planner-runtime"
+        )
+    ] + [emitted_records[0]]
+    trip_alias_summary = langsmith_fleet.summarize_fleet_records(
+        trip_alias_records,
+        registry=registry,
+        now=datetime(2026, 5, 24, 3, 0, tzinfo=UTC),
+    )
+    trip_row = next(
+        item
+        for item in trip_alias_summary["rows"]
+        if item["repo"] == "stranske/trip-planner" and item["surface"] == "planner-runtime"
+    )
+    assert trip_row["status"] == "valid"
+    assert trip_row["record_count"] == 1
+
+    registry_without_trip_aliases = copy.deepcopy(registry)
+    trip_entry = next(
+        entry
+        for entry in registry_without_trip_aliases["repos"]
+        if entry["repo"] == "stranske/trip-planner"
+    )
+    trip_entry.pop("aliases", None)
+    trip_mismatch_summary = langsmith_fleet.summarize_fleet_records(
+        trip_alias_records,
+        registry=registry_without_trip_aliases,
+        now=datetime(2026, 5, 24, 3, 0, tzinfo=UTC),
+    )
+    trip_mismatch_row = next(
+        item
+        for item in trip_mismatch_summary["rows"]
+        if item["repo"] == "stranske/trip-planner" and item["surface"] == "planner-runtime"
+    )
+    assert trip_mismatch_row["status"] == "surface name mismatch"
+    assert trip_mismatch_row["record_count"] == 0
 
     missing_endpoint = {**emitted_records[1], "domain": {"workflow": "feedback"}}
     errors = langsmith_fleet.validate_record(missing_endpoint, registry=registry, schema=schema)

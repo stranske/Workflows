@@ -618,7 +618,7 @@ def summarize_fleet_records(
     artifact_repos = {
         repo
         for (repo, _), entry in registry_entries.items()
-        if entry.get("evidence_mode") == "artifact"
+        if str(entry.get("evidence_mode") or "artifact") == "artifact"
     }
     statuses: dict[str, int] = Counter()
     rows: list[dict[str, Any]] = []
@@ -771,15 +771,16 @@ def format_unmatched_surfaces(records: list[dict[str, Any]], registry: dict[str,
     artifact_repos = {
         repo
         for (repo, _), entry in registry_index.items()
-        if entry.get("evidence_mode") == "artifact"
+        if str(entry.get("evidence_mode") or "artifact") == "artifact"
     }
     counts: dict[str, Counter[str]] = defaultdict(Counter)
     seen: set[str] = set()
     for record in records:
-        repo = record.get("repo")
+        raw_repo = record.get("repo")
         surface = record.get("surface")
+        repo = raw_repo.strip() if isinstance(raw_repo, str) else ""
         if (
-            not isinstance(repo, str)
+            not repo
             or repo not in artifact_repos
             or not isinstance(surface, str)
             or not surface.strip()

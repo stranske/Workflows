@@ -399,10 +399,16 @@ def build_dashboard_from_path(
                 )
                 if not matching_record:
                     continue
-                key = (
-                    str(matching_record.get("repo", "")).strip(),
-                    str(matching_record.get("surface", "")).strip(),
-                )
+                record_repo = str(matching_record.get("repo", "")).strip()
+                record_surface = str(matching_record.get("surface", "")).strip()
+                entry = langsmith_fleet.lookup_registry_entry(registry, record_repo, record_surface)
+                if entry:
+                    key = (
+                        str(entry.get("repo", "")).strip(),
+                        str(entry.get("surface", "")).strip(),
+                    )
+                else:
+                    key = (record_repo, record_surface)
                 row = rows_by_key.get(key)
                 if row and not row.get("first_error"):
                     row["first_error"] = error.message

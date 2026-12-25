@@ -597,6 +597,45 @@ def test_fleet_error_overlay_matches_source_lines_without_overwriting(
     assert "matching record without summary row" not in dashboard
 
 
+def test_fleet_error_overlay_resolves_registered_surface_aliases(tmp_path: Path) -> None:
+    metrics_path = tmp_path / "metrics.ndjson"
+    metrics_path.write_text('{"repo":"octo/alpha","duration_ms":1}\n', encoding="utf-8")
+    fleet_path = tmp_path / "fleet.ndjson"
+    fleet_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "langsmith-fleet/v1",
+                "repo": "stranske/Manager-Database",
+                "surface": "chat-api",
+                "operation": "chat-turn",
+                "run_id": "manager-chat-schema-err-1",
+                "status": "success",
+                "github_issue": "stranske/Manager-Database#1048",
+                "recorded_at": "2026-05-24T02:03:00Z",
+                "provider": 123,
+                "domain": {"endpoint": "/api/chat"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    dashboard, parse_errors = generator.build_dashboard_from_path(
+        metrics_path,
+        numeric_fields=["duration_ms"],
+        fleet_records_path=fleet_path,
+        fleet_registry_path=Path("config/langsmith_fleet_registry.json"),
+        fleet_now=_FLEET_FIXTURE_NOW,
+    )
+
+    assert parse_errors == 0
+    assert (
+        "| stranske/Manager-Database | ai-api | artifact | "
+        "stranske/Manager-Database#1048 |" in dashboard
+    )
+    assert "schema violation: provider:" in dashboard
+
+
 def test_parse_field_list_handles_absent_and_blank_values() -> None:
     assert generator._parse_field_list(None) is None
     assert generator._parse_field_list([]) is None
