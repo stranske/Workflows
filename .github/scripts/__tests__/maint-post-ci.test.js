@@ -132,7 +132,13 @@ test('discoverWorkflowRuns passes failed-job logs, statuses, checks and mergeabl
       if (fn === github.rest.checks.listForRef) {
         return [
           { id: 11, name: 'Python CI / python 3.13', status: 'completed', conclusion: 'failure' },
-          { id: 99, name: 'CodeRabbit', status: 'queued', conclusion: null, output: { title: '' } },
+          {
+            id: 99,
+            name: 'CodeRabbit',
+            status: 'queued',
+            conclusion: null,
+            output: { title: '', summary: '\nReviewing pull request\nDetails' },
+          },
         ];
       }
       return jobList;
@@ -155,7 +161,9 @@ test('discoverWorkflowRuns passes failed-job logs, statuses, checks and mergeabl
   assert.deepEqual(JSON.parse(core.outputs.statuses), [
     { context: 'ci/x', state: 'pending', description: 'waiting', target_url: '' },
   ]);
-  assert.deepEqual(JSON.parse(core.outputs.checks).map(check => check.name), ['CodeRabbit']);
+  const checks = JSON.parse(core.outputs.checks);
+  assert.deepEqual(checks.map(check => check.name), ['CodeRabbit']);
+  assert.equal(checks[0].summary, 'Reviewing pull request');
   assert.deepEqual(JSON.parse(core.outputs.mergeable), {
     mergeable: false, mergeable_state: 'dirty', base_ref: 'main',
   });

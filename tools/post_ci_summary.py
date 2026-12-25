@@ -948,9 +948,11 @@ def _collect_blocker_section(
 ) -> list[str]:
     """Build the "Why this pull request is not merged" section, or [] when nothing blocks."""
 
-    failed_groups: dict[str | None, list[str]] = {}
+    failed_entries: list[tuple[str, str | None]] = []
     waiting_jobs: list[str] = []
     for run in runs:
+        if not isinstance(run, Mapping):
+            continue
         jobs = run.get("jobs")
         if not isinstance(jobs, Sequence) or isinstance(jobs, str | bytes):
             continue
@@ -964,9 +966,19 @@ def _collect_blocker_section(
             if state in _FAILED_STATES:
                 log_text = _read_job_log(job)
                 error = _first_log_error(log_text) if log_text else None
-                failed_groups.setdefault(error, []).append(name)
+                failed_entries.append((name, error))
             elif state in _WAITING_STATES:
                 waiting_jobs.append(name)
+
+    has_non_summary_failure = any(name.casefold() != "summary" for name, _ in failed_entries)
+    failed_groups: dict[str | None, list[str]] = {}
+    for name, error in failed_entries:
+        # After a failed Gate run, the completed `summary` aggregator job fails
+        # only because it enforces explicit Gate success; omit it when it has no
+        # error line of its own and another job already failed.
+        if has_non_summary_failure and name.casefold() == "summary" and error is None:
+            continue
+        failed_groups.setdefault(error, []).append(name)
 
     has_gate_verdict = isinstance(gate_verdict, Mapping) and bool(
         str(gate_verdict.get("state") or "").strip()
@@ -981,7 +993,7 @@ def _collect_blocker_section(
         statuses.append({"context": GATE_STATUS_CONTEXT, **gate_verdict})
 
     lines: list[str] = []
-    for error, names in failed_groups.items():
+    for error, names in sorted(failed_groups.items(), key=lambda item: item[0] is None):
         label = ", ".join(f"**{name}**" for name in names)
         verb = "fail" if len(names) > 1 else "fails"
         if error is None:

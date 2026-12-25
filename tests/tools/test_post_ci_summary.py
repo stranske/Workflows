@@ -1498,3 +1498,28 @@ def test_first_log_error_strips_ansi_and_handles_missing_matches(tmp_path: Path)
     assert "**Missing Log Job** fails; no log line starts with" in rendered
     assert "Status **Gate / gate** is failure: Real failure" in rendered
     assert post_ci_summary._load_json_list_from_env("{}") == []
+
+
+def test_blocker_section_prioritizes_extracted_errors_and_omits_cascading_summary() -> None:
+    runs = _recorded_failed_gate_runs()
+    jobs = runs[0]["jobs"]
+    assert isinstance(jobs, list)
+    # Place the completed Gate aggregator `summary` job and a cancelled sibling
+    # before the failing jobs with real log errors (as Maint 46 observes).
+    jobs.insert(0, {"name": "summary", "conclusion": "failure", "status": "completed"})
+    jobs.insert(
+        1,
+        {"name": "Python CI / python 3.14", "conclusion": "cancelled", "status": "completed"},
+    )
+
+    lines = post_ci_summary._collect_blocker_section(["not-a-run", *runs])  # type: ignore[list-item]
+    rendered = "\n".join(lines)
+    assert "**summary**" not in rendered
+    error_pos = rendered.index("error: No solution found when resolving dependencies")
+    cancelled_pos = rendered.index("**Python CI / python 3.14** fails; no log line starts with")
+    assert error_pos < cancelled_pos
+
+    # If `summary` is the only failed job, it must still be reported.
+    sole_summary_runs = _sample_runs({"Core Tests (3.13)": "success", "summary": "failure"})
+    sole_lines = post_ci_summary._collect_blocker_section(sole_summary_runs)
+    assert any("**summary** fails; no log line starts with" in line for line in sole_lines)

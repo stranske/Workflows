@@ -103,6 +103,11 @@ async function collectBlockerData({
           conclusion: check.conclusion,
           html_url: check.html_url,
           title: check.output?.title || '',
+          summary: String(check.output?.summary || '')
+            .split(/\r?\n/)
+            .map(line => line.trim())
+            .find(Boolean)
+            ?.slice(0, 200) || '',
         }));
     } catch (error) {
       core.warning(`Failed to query check runs for ${headSha}: ${error.message}`);
