@@ -78,3 +78,38 @@ def test_every_dispatch_input_is_referenced() -> None:
     stale = sorted(set(ALLOWED_UNREAD) - set(unread))
     assert not stale, f"ALLOWED_UNREAD entries no longer unread: {stale}"
     assert all(reason.strip() for reason in ALLOWED_UNREAD.values())
+
+
+def test_reference_patterns_detect_reads() -> None:
+    samples = [
+        "${{ inputs.target }}",
+        "${{ github.event.inputs.target }}",
+        "context.payload.inputs?.target",
+        "inputs['target']",
+        'inputs.get("target")',
+        "${{ inputs.target_extra }}",
+    ]
+    assert [_is_referenced(text, "target") for text in samples] == [
+        True,
+        True,
+        True,
+        True,
+        True,
+        False,
+    ]
+
+
+def test_issue_6046_inputs_are_removed() -> None:
+    removed = [
+        ("agents-pr-meta-v4.yml", "debug"),
+        ("health-83-dependency-sync-efficiency.yml", "trigger_reason"),
+    ]
+    still_declared = [
+        (name, key) for name, key in removed if key in _dispatch_inputs(WORKFLOWS_DIR / name)
+    ]
+    assert still_declared == []
+
+    verifier = yaml.safe_load((WORKFLOWS_DIR / "agents-verifier.yml").read_text(encoding="utf-8"))
+    triggers = verifier.get("on", verifier.get(True))
+    options = triggers["workflow_dispatch"]["inputs"]["provider"]["options"]
+    assert [option for option in options if option == "github-models"] == []

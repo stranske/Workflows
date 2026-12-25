@@ -7,7 +7,14 @@ from scripts.runner_lib import issue_6053_acceptance as acceptance
 from scripts.runner_lib.acceptance_gate import extract_commands
 
 
-def test_resolve_pull_numbers_discovers_head_branch_without_token() -> None:
+def test_resolve_pull_numbers_discovers_head_branch_without_token(monkeypatch) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def fake_request(method, path, token):
+        calls.append((path, token))
+        return [{"number": 6167}]
+
+    monkeypatch.setattr(refresh.api_client, "request_json_once", fake_request)
     numbers = refresh.resolve_pull_numbers(
         acceptance.REPO,
         acceptance.ISSUE_NUMBER,
@@ -15,7 +22,14 @@ def test_resolve_pull_numbers_discovers_head_branch_without_token() -> None:
         head_branch=refresh.DEFAULT_HEAD_BRANCH,
         pull_numbers=None,
     )
-    assert numbers, "expected an open PR for the issue branch"
+    assert numbers == [6167]
+    owner = acceptance.REPO.split("/", 1)[0]
+    assert calls == [
+        (
+            f"/repos/{acceptance.REPO}/pulls?state=open&head={owner}:cursor/issue-6053&per_page=10",
+            "",
+        )
+    ]
 
 
 def test_refresh_dry_run_without_token(monkeypatch) -> None:
