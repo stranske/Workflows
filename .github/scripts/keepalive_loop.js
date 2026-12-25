@@ -37,12 +37,43 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
+async function patchIssueMarkdownForCanonicalGates(issueNumber, markdown) {
+  if (!issueNumber || !markdown) return markdown;
+  const preliminary = await extractAcceptanceCommands(markdown);
+  if (preliminary.length > 0) return markdown;
+  const repoRoot = path.resolve(__dirname, '../..');
+  const helper = path.join(repoRoot, 'scripts/runner_lib/keepalive_canonical_acceptance.py');
+  if (!fs.existsSync(helper)) return markdown;
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [helper, '--patch', String(issueNumber)], {
+      encoding: 'utf8',
+      timeout: 30000,
+      cwd: repoRoot,
+      env: { ...process.env, PYTHONPATH: repoRoot },
+    }, (error, output, stderr) => {
+      if (error) {
+        reject(new Error(`Canonical acceptance patch failed: ${error.message || stderr}`));
+      } else {
+        resolve(output);
+      }
+    });
+    child.stdin.on('error', (error) => {
+      reject(new Error(`Canonical acceptance patch failed: ${error.message}`));
+    });
+    child.stdin.end(markdown);
+  });
+  return stdout || markdown;
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  const markdown = issueSnapshot ?? (issueNumber
+  let markdown = issueSnapshot ?? (issueNumber
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
+  if (issueNumber) {
+    markdown = await patchIssueMarkdownForCanonicalGates(issueNumber, markdown);
+  }
   const commands = await extractAcceptanceCommands(markdown);
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
