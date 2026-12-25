@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Tests for followup_issue_generator.py"""
 
+import fcntl
 import io
 import json
 import logging
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -2154,6 +2156,19 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FENCE_FIX_PARENT = "67d76012b^"
 GENERATOR_PATH = REPO_ROOT / "scripts/langchain/followup_issue_generator.py"
 FENCE_NAMED_TEST = "tests/langchain/test_followup_issue_generator.py::test_code_fences_do_not_change_sections_or_json"
+_FOLLOWUP_GENERATOR_TEST_LOCK = REPO_ROOT / ".git" / "pytest-followup-generator.lock"
+
+
+@contextmanager
+def _locked_followup_generator_module_file():
+    """Serialize on-disk edits to followup_issue_generator.py across xdist workers."""
+    _FOLLOWUP_GENERATOR_TEST_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with _FOLLOWUP_GENERATOR_TEST_LOCK.open("a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 @pytest.mark.xdist_group("followup-issue-generator-module-file")
@@ -2168,15 +2183,36 @@ def test_deliberate_break_removing_fence_handling_fails_named_test() -> None:
     if probe.returncode != 0:
         pytest.skip(f"{FENCE_FIX_PARENT} is not reachable in this checkout")
 
-    head_content = GENERATOR_PATH.read_text(encoding="utf-8")
-    pre_fix = subprocess.check_output(
-        ["git", "show", f"{FENCE_FIX_PARENT}:scripts/langchain/followup_issue_generator.py"],
-        cwd=REPO_ROOT,
-        text=True,
-    )
-    GENERATOR_PATH.write_text(pre_fix, encoding="utf-8")
-    try:
-        broken = subprocess.run(
+    with _locked_followup_generator_module_file():
+        head_content = GENERATOR_PATH.read_text(encoding="utf-8")
+        pre_fix = subprocess.check_output(
+            ["git", "show", f"{FENCE_FIX_PARENT}:scripts/langchain/followup_issue_generator.py"],
+            cwd=REPO_ROOT,
+            text=True,
+        )
+        try:
+            GENERATOR_PATH.write_text(pre_fix, encoding="utf-8")
+            broken = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    FENCE_NAMED_TEST,
+                    "-m",
+                    "not slow",
+                    "-q",
+                    "-o",
+                    "addopts=",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            assert broken.returncode != 0, broken.stdout + broken.stderr
+        finally:
+            GENERATOR_PATH.write_text(head_content, encoding="utf-8")
+
+        restored = subprocess.run(
             [
                 sys.executable,
                 "-m",
@@ -2192,27 +2228,7 @@ def test_deliberate_break_removing_fence_handling_fails_named_test() -> None:
             capture_output=True,
             text=True,
         )
-        assert broken.returncode != 0, broken.stdout + broken.stderr
-    finally:
-        GENERATOR_PATH.write_text(head_content, encoding="utf-8")
-
-    restored = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            FENCE_NAMED_TEST,
-            "-m",
-            "not slow",
-            "-q",
-            "-o",
-            "addopts=",
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-    )
-    assert restored.returncode == 0, restored.stdout + restored.stderr
+        assert restored.returncode == 0, restored.stdout + restored.stderr
 
 
 def test_append_advisory_notes_only_adds_a_single_notes_section() -> None:
