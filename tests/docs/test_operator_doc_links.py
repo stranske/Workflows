@@ -25,10 +25,23 @@ NON_RENDERED_RE = re.compile(
     re.M | re.S,
 )
 REPO_PATH_RE = re.compile(r"`((?:docs|scripts|templates|\.github)/[^`]+)`")
+UNRENDERED_BLOCK_RE = re.compile(
+    r"<!--.*?(?:-->|\Z)"
+    r"|^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[ \t]*$|\Z)",
+    re.M | re.S,
+)
 
 
 def _visible_markdown(path: Path) -> str:
     return NON_RENDERED_RE.sub(
+        lambda match: re.sub(r"[^\n]", " ", match[0]),
+        path.read_text(encoding="utf-8"),
+    )
+
+
+def _uncommented_unfenced_markdown(path: Path) -> str:
+    """Markdown without HTML comments or fenced code; inline backtick spans are kept."""
+    return UNRENDERED_BLOCK_RE.sub(
         lambda match: re.sub(r"[^\n]", " ", match[0]),
         path.read_text(encoding="utf-8"),
     )
@@ -79,9 +92,22 @@ def test_operator_docs_link_to_existing_targets() -> None:
                 assert (
                     fragment in slugs
                 ), f"{doc_path}: unresolved heading #{fragment} in {target_path.relative_to(REPO_ROOT)}"
-        for relative in REPO_PATH_RE.findall(visible):
+        for relative in REPO_PATH_RE.findall(_uncommented_unfenced_markdown(doc_path)):
             if ":" in relative:
                 relative = relative.split(":", 1)[0]
             assert _repo_path_is_valid(
                 relative
             ), f"{doc_path}: backticked repo path does not resolve: {relative}"
+
+
+def test_missing_backticked_repo_path_is_detected(tmp_path: Path) -> None:
+    doc = tmp_path / "doc.md"
+    doc.write_text(
+        "See `docs/ops/DOES_NOT_EXIST_6047.md` and `docs/ops/RUNBOOK.md`.\n"
+        "```\n`docs/ops/IN_FENCE_MISSING.md`\n```\n"
+        "<!-- `docs/ops/IN_COMMENT_MISSING.md` -->\n",
+        encoding="utf-8",
+    )
+    matches = REPO_PATH_RE.findall(_uncommented_unfenced_markdown(doc))
+    assert matches == ["docs/ops/DOES_NOT_EXIST_6047.md", "docs/ops/RUNBOOK.md"]
+    assert [_repo_path_is_valid(match) for match in matches] == [False, True]
