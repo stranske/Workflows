@@ -12,6 +12,7 @@ SCRIPTS_ROOT = REPO_ROOT / "scripts"
 
 _ALLOWED_NAMED_GATE = "sync_pr_named_gate.py"
 _ISSUE_CLEARANCE = re.compile(r"^.*/issue_\d+_.*_clearance\.py$")
+_RUNNER_LIB_ISSUE_MODULE = re.compile(r"^issue_\d+_.+\.py$")
 
 
 def _is_forbidden_named_gate(path: Path) -> bool:
@@ -21,12 +22,24 @@ def _is_forbidden_named_gate(path: Path) -> bool:
     return any(char.isdigit() for char in name[: -len("_named_gate.py")])
 
 
+def _runner_lib_issue_module_violations() -> list[str]:
+    runner_lib = SCRIPTS_ROOT / "runner_lib"
+    if not runner_lib.is_dir():
+        return []
+    hits: list[str] = []
+    for path in sorted(runner_lib.glob("*.py")):
+        if _RUNNER_LIB_ISSUE_MODULE.match(path.name):
+            hits.append(path.relative_to(REPO_ROOT).as_posix())
+    return hits
+
+
 def _violations() -> list[str]:
     hits: list[str] = []
     for path in sorted(SCRIPTS_ROOT.rglob("*.py")):
         relative = path.relative_to(REPO_ROOT).as_posix()
         if _is_forbidden_named_gate(path) or _ISSUE_CLEARANCE.match(relative):
             hits.append(relative)
+    hits.extend(_runner_lib_issue_module_violations())
     return hits
 
 
@@ -60,6 +73,20 @@ def test_deliberate_break_restore_issue_clearance_is_forbidden(
     monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts)
     monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
     assert _violations() == ["scripts/consumer_sync/issue_5811_dr196_sync_core_clearance.py"]
+
+
+def test_deliberate_break_restore_runner_lib_issue_acceptance_is_forbidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deliberate-break guard: issue-specific acceptance modules must not live in runner_lib."""
+    runner_lib = tmp_path / "scripts" / "runner_lib"
+    runner_lib.mkdir(parents=True)
+    (runner_lib / "issue_6053_acceptance.py").write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", tmp_path / "scripts"
+    )
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
+    assert _violations() == ["scripts/runner_lib/issue_6053_acceptance.py"]
 
 
 def test_sync_pr_named_gate_is_allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -201,7 +201,7 @@ from a Phase 3 proposal that survived synthesis, or a Phase 5 systemic fix):
 file an implementation issue.
 
 **Codex hand-off**: file one issue per approved change through the
-[shared opener](LOCAL_LANES.md#lanes-overview). Cite the source review and
+[shared opener](../../ops/LOCAL_LANES.md#lanes-overview). Cite the source review and
 acceptance criteria in the issue body.
 
 **Exit criterion**: every approved change has a merged PR; every Phase 3
