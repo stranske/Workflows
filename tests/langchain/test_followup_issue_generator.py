@@ -2085,15 +2085,7 @@ def test_json_and_markdown_helpers_preserve_machine_and_human_output() -> None:
     assert followup_issue_generator._strip_markdown_fence("body") == "body"
 
 
-def test_code_fences_do_not_change_sections_or_json() -> None:
-    """Regression for #6041: fenced examples must not alter section or JSON parsing.
-
-    Covers (1) a ``## Summary`` heading inside a Tasks fence must not end the Tasks
-    section, (2) a fenced checkbox under Acceptance Criteria must not become a
-    criterion, and (3) ``_extract_json`` must decode JSON whose string values contain
-    literal fence markers.
-    """
-    body = """## Tasks
+ISSUE_6041_FENCE_EXAMPLE_BODY = """## Tasks
 ```markdown
 ## Summary
 - [ ] Example task inside fence
@@ -2107,22 +2099,54 @@ def test_code_fences_do_not_change_sections_or_json() -> None:
 - [ ] Example criterion inside fence
 ```
 """
-    sections = followup_issue_generator._parse_sections(body)
+
+ISSUE_6041_JSON_WITH_FENCE_CHARS = '```json\n{"msg": "value with ``` fence chars"}\n```'
+
+
+def _issue_6041_assert_tasks_heading_inside_fence_does_not_split_section() -> None:
+    sections = followup_issue_generator._parse_sections(ISSUE_6041_FENCE_EXAMPLE_BODY)
     assert followup_issue_generator._parse_checklist(sections["tasks"]) == [
         "Ship fence-aware parsing"
     ]
+
+
+def _issue_6041_assert_acceptance_checkbox_inside_fence_is_ignored() -> None:
+    sections = followup_issue_generator._parse_sections(ISSUE_6041_FENCE_EXAMPLE_BODY)
     assert followup_issue_generator._parse_checklist(sections["acceptance"]) == [
         "Named regression test passes"
     ]
 
-    data = followup_issue_generator.extract_original_issue_data(body)
+
+def _issue_6041_assert_extract_json_with_fence_chars_in_string() -> None:
+    assert followup_issue_generator._extract_json(ISSUE_6041_JSON_WITH_FENCE_CHARS) == {
+        "msg": "value with ``` fence chars"
+    }
+
+
+def test_code_fences_do_not_change_sections_or_json() -> None:
+    """Regression for #6041: fenced examples must not alter section or JSON parsing.
+
+    Covers (1) a ``## Summary`` heading inside a Tasks fence must not end the Tasks
+    section, (2) a fenced checkbox under Acceptance Criteria must not become a
+    criterion, and (3) ``_extract_json`` must decode JSON whose string values contain
+    literal fence markers.
+    """
+    _issue_6041_assert_tasks_heading_inside_fence_does_not_split_section()
+    _issue_6041_assert_acceptance_checkbox_inside_fence_is_ignored()
+
+    data = followup_issue_generator.extract_original_issue_data(ISSUE_6041_FENCE_EXAMPLE_BODY)
     assert data.tasks == ["Ship fence-aware parsing"]
     assert data.acceptance_criteria == ["Named regression test passes"]
 
-    json_text = '```json\n{"msg": "value with ``` fence chars"}\n```'
-    assert followup_issue_generator._extract_json(json_text) == {
-        "msg": "value with ``` fence chars"
-    }
+    _issue_6041_assert_extract_json_with_fence_chars_in_string()
+
+
+def test_extract_json_logs_when_object_cannot_be_decoded(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger=followup_issue_generator.LOGGER.name):
+        assert followup_issue_generator._extract_json("not json") == {}
+        assert followup_issue_generator._extract_json("{not valid}") == {}
+    assert any("No JSON object found" in record.message for record in caplog.records)
+    assert any("Failed to parse JSON" in record.message for record in caplog.records)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

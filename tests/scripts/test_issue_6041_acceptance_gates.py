@@ -61,3 +61,12 @@ def test_issue_6041_documented_gate_commands_pass() -> None:
             check=False,
         )
         assert completed.returncode == 0, gate
+
+
+def test_issue_6041_named_test_exercises_three_scope_scenarios() -> None:
+    """Named regression test must cover the three fenced-parser bugs from issue #6041."""
+    from tests.langchain import test_followup_issue_generator as fence_tests
+
+    fence_tests._issue_6041_assert_tasks_heading_inside_fence_does_not_split_section()
+    fence_tests._issue_6041_assert_acceptance_checkbox_inside_fence_is_ignored()
+    fence_tests._issue_6041_assert_extract_json_with_fence_chars_in_string()
