@@ -32,7 +32,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -41,19 +40,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+try:
+    from scripts.repo_review_publication.issue_quality import normalize_issue_title
+except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
+    from repo_review_publication.issue_quality import normalize_issue_title
+
 DESKTOP_FILENAME = "REPO-REVIEW-ACTION-NEEDED.md"
 UNREADABLE_CONVERGED_STATUS = "could_not_read"
-
-
-def _normalize_candidate_title(text: str) -> str:
-    """Normalize a candidate or queued issue title for cross-file matching."""
-    title = text.strip().rstrip(".")
-    title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title)
-    title = re.sub(r"`([^`]+)`", r"\1", title)
-    title = re.sub(r"\s+", " ", title)
-    title = re.sub(r"^(?:then\s+)", "", title, flags=re.I)
-    title = title.strip(" -–—|:")
-    return title.lower()
 
 
 def _approved_title_counts(queue: dict[str, Any] | None) -> Counter[tuple[str, str]]:
@@ -65,7 +58,7 @@ def _approved_title_counts(queue: dict[str, Any] | None) -> Counter[tuple[str, s
             if not isinstance(item, dict):
                 continue
             repo = str(item.get("repo") or "").strip().lower()
-            title = _normalize_candidate_title(str(item.get("title") or ""))
+            title = normalize_issue_title(str(item.get("title") or "")).lower()
             if repo and title:
                 counts[(repo, title)] += 1
     return counts
@@ -209,7 +202,7 @@ def summarize_undecided_candidates(
         repo_key = repo_name.lower()
         undecided_for_repo = 0
         for candidate in candidates:
-            title_key = _normalize_candidate_title(str(candidate.get("title") or ""))
+            title_key = normalize_issue_title(str(candidate.get("title") or "")).lower()
             if title_key and approved_counts[(repo_key, title_key)] > 0:
                 approved_counts[(repo_key, title_key)] -= 1
                 continue

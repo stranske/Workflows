@@ -1,4 +1,4 @@
-"""Quality checks for weekly repo-review issue bodies."""
+"""Title normalization and body quality checks for weekly repo-review issues."""
 
 from __future__ import annotations
 
@@ -31,6 +31,26 @@ FRAGMENT_TASKS = {
     "collapse repeated spaces",
     "normalize apostrophes/hyphens where appropriate",
 }
+
+
+def normalize_issue_title(text: str, max_length: int = 200) -> str:
+    title = text.strip().rstrip(".")
+    title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title)
+    title = re.sub(r"`([^`]+)`", r"\1", title)
+    title = re.sub(r"\s+", " ", title)
+    title = re.sub(r"^(?:then\s+)", "", title, flags=re.I)
+    title = title.strip(" -–—|:")
+    if len(title) <= max_length:
+        return title
+
+    sentence = re.split(r"(?<=[.!?])\s+", title, maxsplit=1)[0].rstrip(".")
+    if 12 <= len(sentence) <= max_length:
+        return sentence
+
+    shortened = title[:max_length].rsplit(" ", 1)[0].strip(" -–—|:")
+    if shortened:
+        return shortened
+    return title
 
 
 def list_value(value: object) -> list[object]:

@@ -29,6 +29,7 @@ try:
         ISSUE_BODY_REQUIRED_SECTIONS,
         issue_body_is_agent_ready,
         issue_body_quality_errors,
+        normalize_issue_title,
         review_evidence_trace_errors,
     )
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
@@ -36,6 +37,7 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
         ISSUE_BODY_REQUIRED_SECTIONS,
         issue_body_is_agent_ready,
         issue_body_quality_errors,
+        normalize_issue_title,
         review_evidence_trace_errors,
     )
 
@@ -1690,26 +1692,6 @@ def archive_files(paths: list[Path]) -> list[Path]:
         elif path.is_dir():
             files.extend(sorted(path.glob("*.jsonl")))
     return sorted(set(files))
-
-
-def normalize_issue_title(text: str, max_length: int = 200) -> str:
-    title = text.strip().rstrip(".")
-    title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title)
-    title = re.sub(r"`([^`]+)`", r"\1", title)
-    title = re.sub(r"\s+", " ", title)
-    title = re.sub(r"^(?:then\s+)", "", title, flags=re.I)
-    title = title.strip(" -–—|:")
-    if len(title) <= max_length:
-        return title
-
-    sentence = re.split(r"(?<=[.!?])\s+", title, maxsplit=1)[0].rstrip(".")
-    if 12 <= len(sentence) <= max_length:
-        return sentence
-
-    shortened = title[:max_length].rsplit(" ", 1)[0].strip(" -–—|:")
-    if shortened:
-        return shortened
-    return title
 
 
 def title_from_recommendation(text: str) -> str:

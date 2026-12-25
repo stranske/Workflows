@@ -437,12 +437,14 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     output_dir.mkdir()
     packet_path = output_dir / "human-decision-packet.md"
     queue_path = output_dir / "approved-issue-queue.json"
+    approved_title = "Upload the approved proposal"
     queue_path.write_text(
-        json.dumps({"issues": [{"repo": "stranske/Beta", "title": "Upload me"}]}),
+        json.dumps({"issues": [{"repo": "stranske/Beta", "title": approved_title}]}),
         encoding="utf-8",
     )
     _write_converged(output_dir, "stranske/Alpha", [{"title": "Review A"}, {"title": "Review B"}])
-    _write_converged(output_dir, "stranske/Beta", [{"title": "Upload me"}])
+    long_title = f"{approved_title}. " + "Additional context for the repository owner. " * 5
+    _write_converged(output_dir, "stranske/Beta", [{"title": long_title}])
     notifications: list[dict[str, str]] = []
     monkeypatch.setattr(notify, "display_notification", lambda **kw: notifications.append(kw))
     monkeypatch.setattr(
@@ -457,7 +459,7 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     assert f"- Decision packet: `{packet_path.resolve()}`" in note.splitlines()[:5]
     assert "### 2 agreed candidates still awaiting decision" in headline
     assert "**stranske/Alpha**: 2" in headline
-    assert "Upload me" in upload_titles
+    assert approved_title in upload_titles
     assert "1 issue to upload" in notifications[0]["title"]
     assert "2 agreed candidates awaiting decision" in notifications[0]["title"]
     assert str(packet_path.resolve()) in notifications[0]["message"]
