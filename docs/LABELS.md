@@ -193,7 +193,7 @@ must not carry this label.
 
 ### Whose issues start agent work
 
-An issue wakes the labelling, duplicate, format, optimizer and intake workflows only when one of
+An issue wakes the duplicate, format, optimizer and intake workflows only when one of
 these holds:
 
 - its author is the repository owner, a member or a collaborator;
@@ -250,7 +250,7 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 
 **Lifecycle:** Applied at issue claim / PR creation by an opener that already has Claude capacity. Removed when work completes (PR merged or issue closed). Co-applied with `agents:keepalive` on the PR so keepalive is enabled.
 
-**Workflow:** `agents-auto-label.yml`, `agents-keepalive-loop.yml`, `agents-81-gate-followups.yml`, `agents-autofix-loop.yml`, `agents-guard.yml`, `reusable-pr-context.yml`; runner is `reusable-claude-run.yml` per `.github/agents/registry.yml`.
+**Workflow:** `agents-keepalive-loop.yml`, `agents-81-gate-followups.yml`, `agents-autofix-loop.yml`, `agents-guard.yml`, `reusable-pr-context.yml`; runner is `reusable-claude-run.yml` per `.github/agents/registry.yml`.
 
 ---
 
@@ -330,7 +330,7 @@ workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails 
 
 **Lifecycle:** Applied at PR creation by the opener lane, alongside the concrete `agent:<name>` label that records which seat opened the PR, or manually or by the closer when a PR is capacity-stuck. The delegation policy reads it on keepalive ticks and either keeps the current runner choice or switches the runner decision for that dispatch.
 
-**Workflow:** `agents-auto-label.yml`, `agents-keepalive-loop.yml`, `agents-81-gate-followups.yml`, `reusable-pr-context.yml`, `agents-guard.yml`; policy implementation is `.github/scripts/agent_delegation_policy.js`.
+**Workflow:** `agents-keepalive-loop.yml`, `agents-81-gate-followups.yml`, `reusable-pr-context.yml`, `agents-guard.yml`; policy implementation is `.github/scripts/agent_delegation_policy.js`.
 
 ---
 

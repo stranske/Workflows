@@ -114,7 +114,6 @@ Use the [shared opener and closer](https://github.com/stranske/Workflows/blob/ma
 | `agents:optimize` | Issue | Analyze and suggest improvements |
 | `agents:apply-suggestions` | Issue | Apply optimization suggestions |
 | `agents:dedup` | Issue | Check for duplicates |
-| `agents:auto-label` | Issue | Apply appropriate labels |
 | `agents:paused` | PR | Pause keepalive/agent work |
 | `verify:checkbox` | PR (merged) | Verify checkboxes complete |
 | `verify:evaluate` | PR (merged) | AI code review |
@@ -143,7 +142,7 @@ Use the [shared opener and closer](https://github.com/stranske/Workflows/blob/ma
 
 | Event | Workflows That Trigger |
 |-------|----------------------|
-| Issue opened | Auto-Label Issues, Duplicate Detection, Agents Issue Format Guard and Agents Issue Intake evaluate eligibility. |
+| Issue opened | Duplicate Detection, Agents Issue Format Guard and Agents Issue Intake evaluate eligibility. |
 | Labels `agents:format`, `agents:optimize` or `agents:apply-suggestions` added | Agents Issue Optimizer selects the requested operation. |
 | Label `agent:codex` added | Agents Issue Intake evaluates the request. |
 
@@ -232,7 +231,7 @@ Issue intake checks the live issue, labels and routing before invoking the share
 
 ---
 
-### Duplicate Detection & Auto-Labeling
+### Duplicate Detection
 
 #### `agents:dedup` - Check for Duplicates
 **Finds potential duplicate issues**
@@ -245,20 +244,6 @@ Searches for similar issues by:
 **Result:** If duplicate found, adds `duplicate` label and comment with link
 
 **Threshold:** 92% similarity required to flag
-
----
-
-#### `agents:auto-label` - Automatic Issue Labeling
-**Applies appropriate labels based on content**
-
-Analyzes issue text and applies:
-- `bug` for error reports, crashes, incorrect behavior
-- `enhancement` for feature requests, improvements
-- `documentation` for docs updates
-
-**Use When:** You want consistent labeling across issues
-
-**Note:** Only applies the best-matching label (not multiple)
 
 ---
 
