@@ -82,13 +82,13 @@ def _evaluate(expression: str, github: dict) -> bool:
     return bool(eval(text, {"__builtins__": {}}))  # noqa: S307 - text comes from this repository
 
 
-def _event(login: str, association: str, *, sender: str | None = None, action: str = "opened"):
+def _event(login: str, association: str, *, sender: str | None = None, action: str = "opened", label_name: str = "agent:codex"):
     return {
         "event_name": "issues",
         "repository_owner": "stranske",
         "event": {
             "action": action,
-            "label": {"name": "agent:codex"},
+            "label": {"name": label_name},
             "sender": {"login": sender or login},
             "issue": {
                 "state": "open",
@@ -395,3 +395,22 @@ def test_consumer_intake_check_labels_keeps_downstream_eligibility_filters() -> 
     assert not _evaluate_job(path, "check_labels", no_agent)
     assert _evaluate_job(path, "check_labels", _dispatch_event())
     assert _evaluate_job(path, "check_labels", _dispatch_event(mode="chatgpt_sync"))
+
+
+def test_non_agent_label_by_maintainer_does_not_vouch_external_form_issue() -> None:
+    """Regression test for adversarial review finding: non-agent label should not bypass trust gate."""
+    # External opener (author_association NONE) with form auto-label (agent:codex)
+    # A maintainer/collaborator (not owner, not the issue opener) adds wontfix label
+    external_event = _event(
+        "someone-else", "NONE", sender="repo-maintainer", action="labeled", label_name="wontfix"
+    )
+    # The issue has agent:codex from the form (auto-applied)
+    external_event["event"]["issue"]["labels"] = [{"name": "agent:codex"}]
+
+    # Both root and consumer intake should NOT run with a non-agent label
+    assert not _evaluate(
+        _condition(ROOT_INTAKE, "normalize_inputs"), external_event
+    )
+    assert not _evaluate(
+        _condition(CONSUMER_INTAKE, "route"), external_event
+    )
