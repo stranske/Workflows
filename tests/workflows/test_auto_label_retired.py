@@ -48,15 +48,22 @@ def _guard_lines_outside_legacy_allow_removed(guard_text: str) -> list[tuple[int
     """Return ``(line_number, text)`` pairs outside ``LEGACY_ALLOW_REMOVED_PATHS``."""
     outside: list[tuple[int, str]] = []
     in_allowlist = False
+    saw_open = False
+    saw_close = False
     for line_no, line in enumerate(guard_text.splitlines(), start=1):
-        if line.startswith("const LEGACY_ALLOW_REMOVED_PATHS = ["):
+        if not in_allowlist and line.startswith("const LEGACY_ALLOW_REMOVED_PATHS = ["):
             in_allowlist = True
+            saw_open = True
             continue
         if in_allowlist:
             if line.strip() == "];":
                 in_allowlist = False
+                saw_close = True
             continue
         outside.append((line_no, line))
+    assert (
+        saw_open and saw_close and not in_allowlist
+    ), "Expected closed LEGACY_ALLOW_REMOVED_PATHS block in agents-guard.js"
     return outside
 
 
@@ -86,6 +93,11 @@ def test_no_label_suggester_is_delivered() -> None:
                 delivered_paths.add(source.rstrip("/"))
             if isinstance(target, str):
                 delivered_paths.add(target.rstrip("/"))
+            requires = item.get("requires")
+            if isinstance(requires, list):
+                for req in requires:
+                    if isinstance(req, str):
+                        delivered_paths.add(req.rstrip("/"))
 
     for target in RETIRED_TARGETS:
         assert target not in delivered_paths, f"Manifest still delivers retired target: {target}"
@@ -110,14 +122,16 @@ def test_no_label_suggester_is_delivered() -> None:
 
     plan = compile_manifest(MANIFEST_PATH, repo_root=REPO_ROOT).to_plan()
     planned_entries = {entry["target"] for entry in plan["entries"]}
-    planned_removals = {entry["target"] for entry in plan["removals"]}
+    planned_removals_by_target = {entry["target"]: entry for entry in plan["removals"]}
     for target in RETIRED_TARGETS:
         assert target not in planned_entries
-        assert target in planned_removals
+        assert target in planned_removals_by_target
+    for target, expected_repo in SKIPPED_TEST_CONSUMERS.items():
+        assert expected_repo in planned_removals_by_target[target].get("skip_repos", [])
 
 
 def test_nothing_references_the_retired_files() -> None:
-    """Only sync-manifest removals under .github/, templates/, and scripts/ cite retired files."""
+    """Only sync-manifest removals (and the guard removal allowlist) cite retired files."""
     manifest_text = MANIFEST_PATH.read_text(encoding="utf-8")
     manifest = yaml.safe_load(manifest_text)
 
