@@ -241,6 +241,16 @@ test('buildSyncRunReport publishes the sync branch contract', () => {
     label_failed: 0,
     error: 0,
   });
+  assert.deepEqual(report.missing_results, []);
+});
+
+test('targets without a result are reported', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready', 'stranske/Travel'],
+    results: [{ repo: 'stranske/Ready', status: 'no_changes' }],
+  });
+
+  assert.deepEqual(report.missing_results, ['stranske/Travel']);
 });
 
 test('buildMarkdownSummary names the report artifact and non-zero statuses', () => {

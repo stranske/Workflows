@@ -2364,6 +2364,13 @@ jobs:
             'utf8',
           );
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, buildMarkdownSummary(report), 'utf8');
+
+          if (report.missing_results.length > 0) {
+            for (const repo of report.missing_results) {
+              console.error(`::error::Missing sync result for target repository: ${repo}`);
+            }
+            process.exit(1);
+          }
           REPORT_SCRIPT
         env:
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos || '{"repo":[]}' }}

@@ -162,6 +162,16 @@ function buildSyncRunReport({
   run = {},
   generatedAt = new Date().toISOString(),
 } = {}) {
+  const targets = (targetRepos || [])
+    .map((repo) => String(repo || '').trim())
+    .filter(Boolean);
+  const resultRepos = new Set(
+    (results || [])
+      .map((entry) => String(entry?.repo || '').trim())
+      .filter(Boolean),
+  );
+  const missing_results = targets.filter((repo) => !resultRepos.has(repo));
+
   return {
     schema: REPORT_SCHEMA,
     generated_at: generatedAt,
@@ -175,6 +185,7 @@ function buildSyncRunReport({
       force: Boolean(force),
     },
     summary: summarizeResults(results),
+    missing_results,
     results,
   };
 }
