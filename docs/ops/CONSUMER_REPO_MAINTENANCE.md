@@ -1620,6 +1620,34 @@ local README and agent guidance (with case-insensitive `AGENTS.md` discovery).
 Do not distribute the fleet registry to consumers or add repo-specific fleet
 entries to the consumer template.
 
+#### Product edits in copied files
+
+Before Maint 68 overwrites a consumer file that differs from its source, it asks
+`scripts/consumer_sync/detect_product_edits.py` whether the consumer content,
+ignoring whitespace and line wrapping, was ever a Workflows version of that source
+path. A TODO-only difference does not count.
+
+- **Not edited** (it matches a Workflows version): the file is copied as before.
+- **Edited**: Maint 68 runs `git merge-file` with the closest Workflows version as
+  the base. A clean merge is written (the product edit stays, the new source text
+  arrives). A conflict keeps the product file unchanged for this copy. The rest of
+  the sync continues either way.
+- **Cannot tell** (shallow checkout, no history for the path, a detector error):
+  the copy proceeds and the sync PR and result artifact list the file.
+
+The sync PR body lists the product, file, action and last product commit for each
+kept or merged edit, and the per-repo result artifact carries the same records.
+The `Track product edits upstream` job opens or updates one Workflows issue per
+source file (title `Carry product edit upstream: <path>`) with the upstream diff,
+and closes it when a later sync evaluates every product the issue names and finds
+a Workflows version in each. Nothing is stored between runs: every sync re-checks
+every planned file, so a held file clears when Workflows takes the edit or the
+product drops it. The run summary prints `Files held back by product edits` and
+`Held files with an open upstream issue`.
+
+`force` re-copies files that already match their source; it does not override a
+product edit.
+
 #### Manifest Schema and Compiler
 
 `.github/sync-manifest.yml` is parsed by a **typed, deterministic compiler**

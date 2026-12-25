@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""Detect and preserve product edits in files the consumer template sync copies.
+
+A consumer ("product") file is a *product edit* when its content, ignoring all
+whitespace (so re-wrapped lines do not count), was never a version of its source
+path in Workflows history. Lines that only add or remove ``TODO`` markers do not
+count either.
+
+The detector has three answers:
+
+``not_edited``
+    The target equals some Workflows version of the source; the copy may
+    overwrite it.
+``edited``
+    The target holds content Workflows never had. The sync tries a three-way
+    merge (``git merge-file``) with the closest Workflows version as the base;
+    a clean merge is written, a conflict keeps the product file.
+``unknown``
+    History cannot answer (shallow checkout, no history for the path, git
+    failure). The copy proceeds and the result says so.
+
+The module is standard-library only: Maint 68 loads it straight from a sparse
+checkout, next to an older frozen source payload.
+
+Every sync re-checks every planned file, so a held file clears as soon as
+Workflows carries the edit or the product drops it; there is no stored hold.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+NOT_EDITED = "not_edited"
+EDITED = "edited"
+UNKNOWN = "unknown"
+
+# Sync actions recorded for each reconciled file.
+ACTION_COPIED = "copied"
+ACTION_MERGED = "merged"
+ACTION_KEPT = "kept"
+ACTION_UNCHANGED = "unchanged"
+
+_TODO_LINE = re.compile(r"^\W*(TODO|FIXME|TBD)\b", re.IGNORECASE)
+
+
+@dataclass
+class Detection:
+    status: str
+    reason: str = ""
+    # Closest Workflows version of the source (merge base) when status is EDITED.
+    base_text: str | None = None
+    base_blob: str = ""
+    versions_checked: int = 0
+
+
+@dataclass
+class Reconciliation:
+    action: str
+    detection: str
+    reason: str = ""
+    base_blob: str = ""
+    upstream_diff: str = ""
+    extra: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, object]:
+        data = asdict(self)
+        data.update(data.pop("extra"))
+        return data
+
+
+def normalize(text: str) -> str:
+    """Collapse all whitespace so wrapping-only differences compare equal."""
+    return " ".join(text.split())
+
+
+def _significant_lines(text: str) -> list[str]:
+    return [line for line in (normalize(raw) for raw in text.splitlines()) if line]
+
+
+def _only_todo_changes(base: str, target: str) -> bool:
+    """Return True when every changed line between base and target is a TODO marker."""
+    matcher = difflib.SequenceMatcher(
+        a=_significant_lines(base), b=_significant_lines(target), autojunk=False
+    )
+    changed: list[str] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "equal":
+            changed.extend(matcher.a[i1:i2])
+            changed.extend(matcher.b[j1:j2])
+    return bool(changed) and all(_TODO_LINE.match(line) for line in changed)
+
+
+def _git(root: Path, *args: str, binary: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=False,
+        capture_output=True,
+        text=not binary,
+    )
+
+
+def source_versions(workflows_root: Path, source_path: str) -> tuple[list[str], str]:
+    """Return distinct blob IDs of ``source_path``, newest first, or ``([], reason)``."""
+    shallow = _git(workflows_root, "rev-parse", "--is-shallow-repository")
+    if shallow.returncode != 0:
+        return [], "not a git checkout"
+    if shallow.stdout.strip() == "true":
+        return [], "shallow checkout"
+    log = _git(
+        workflows_root,
+        "log",
+        "--format=",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "HEAD",
+        "--",
+        source_path,
+    )
+    if log.returncode != 0:
+        return [], f"git log failed: {log.stderr.strip()[:200]}"
+    blobs: list[str] = []
+    seen: set[str] = set()
+    for line in log.stdout.splitlines():
+        # ":100644 100644 <old> <new> M\tpath"
+        parts = line.split("\t", 1)[0].split()
+        if len(parts) < 5 or not line.startswith(":"):
+            continue
+        new_blob = parts[3]
+        if set(new_blob) == {"0"} or new_blob in seen:
+            continue
+        seen.add(new_blob)
+        blobs.append(new_blob)
+    if not blobs:
+        return [], "no Workflows history for source path"
+    return blobs, ""
+
+
+def _read_blob(workflows_root: Path, blob: str) -> str | None:
+    shown = _git(workflows_root, "cat-file", "blob", blob, binary=True)
+    if shown.returncode != 0:
+        return None
+    try:
+        return shown.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def detect(workflows_root: Path, source_path: str, target_file: Path) -> Detection:
+    """Classify ``target_file`` against the Workflows history of ``source_path``."""
+    try:
+        target_text = target_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return Detection(UNKNOWN, f"target unreadable as text: {exc.__class__.__name__}")
+    blobs, reason = source_versions(workflows_root, source_path)
+    if not blobs:
+        return Detection(UNKNOWN, reason)
+
+    target_norm = normalize(target_text)
+    target_lines = _significant_lines(target_text)
+    best: tuple[float, str, str] | None = None
+    checked = 0
+    for blob in blobs:
+        text = _read_blob(workflows_root, blob)
+        if text is None:
+            continue
+        checked += 1
+        if normalize(text) == target_norm:
+            return Detection(NOT_EDITED, "matches a Workflows version", None, blob, checked)
+        ratio = difflib.SequenceMatcher(
+            a=_significant_lines(text), b=target_lines, autojunk=False
+        ).ratio()
+        # Newest first: ties keep the newer version as the merge base.
+        if best is None or ratio > best[0]:
+            best = (ratio, blob, text)
+    if best is None:
+        return Detection(UNKNOWN, "could not read any Workflows version", versions_checked=0)
+    _, base_blob, base_text = best
+    if _only_todo_changes(base_text, target_text):
+        return Detection(NOT_EDITED, "TODO-only difference", None, base_blob, checked)
+    return Detection(EDITED, "content was never a Workflows version", base_text, base_blob, checked)
+
+
+def merge_three_way(current: str, base: str, other: str) -> tuple[str, bool]:
+    """Run ``git merge-file``; return ``(merged_text, clean)``."""
+    with tempfile.TemporaryDirectory(prefix="product-edit-merge-") as tmp:
+        paths = []
+        for name, text in (("product", current), ("base", base), ("workflows", other)):
+            path = Path(tmp) / name
+            path.write_text(text, encoding="utf-8")
+            paths.append(str(path))
+        result = subprocess.run(
+            ["git", "merge-file", "-p", *paths],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    if result.returncode < 0 or result.returncode > 127:
+        raise RuntimeError(f"git merge-file failed: {result.stderr.strip()[:200]}")
+    return result.stdout, result.returncode == 0
+
+
+def upstream_diff(base: str, target: str, source_path: str) -> str:
+    return "".join(
+        difflib.unified_diff(
+            base.splitlines(keepends=True),
+            target.splitlines(keepends=True),
+            fromfile=f"a/{source_path} (Workflows)",
+            tofile=f"b/{source_path} (product)",
+        )
+    )
+
+
+def reconcile(
+    workflows_root: Path,
+    source_path: str,
+    src_file: Path,
+    dst_file: Path,
+    *,
+    dry_run: bool = False,
+) -> Reconciliation:
+    """Copy ``src_file`` to ``dst_file`` unless that would overwrite a product edit."""
+    if not dst_file.exists():
+        if not dry_run:
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, dst_file)
+        return Reconciliation(ACTION_COPIED, NOT_EDITED, "target absent")
+
+    detection = detect(workflows_root, source_path, dst_file)
+    if detection.status != EDITED:
+        if not dry_run:
+            shutil.copy2(src_file, dst_file)
+        return Reconciliation(
+            ACTION_COPIED, detection.status, detection.reason, detection.base_blob
+        )
+
+    assert detection.base_text is not None
+    product_text = dst_file.read_text(encoding="utf-8")
+    source_text = src_file.read_text(encoding="utf-8")
+    diff = upstream_diff(detection.base_text, product_text, source_path)
+    merged, clean = merge_three_way(product_text, detection.base_text, source_text)
+    if not clean:
+        return Reconciliation(
+            ACTION_KEPT, EDITED, "merge conflict; product version kept", detection.base_blob, diff
+        )
+    if merged == product_text:
+        return Reconciliation(
+            ACTION_UNCHANGED,
+            EDITED,
+            "product edit already carries the Workflows version",
+            detection.base_blob,
+            diff,
+        )
+    if not dry_run:
+        dst_file.write_text(merged, encoding="utf-8")
+        shutil.copymode(src_file, dst_file)
+    return Reconciliation(
+        ACTION_MERGED, EDITED, "merged with product edit kept", detection.base_blob, diff
+    )
+
+
+def last_commit(repo_root: Path, path: str) -> str:
+    result = _git(repo_root, "log", "-1", "--format=%H", "--", path)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+# ---------------------------------------------------------------------------
+# Upstream issue reconciliation (one Workflows issue per source file)
+# ---------------------------------------------------------------------------
+
+ISSUE_MARKER = "product-edit-upstream:v1"
+ISSUE_TITLE_PREFIX = "Carry product edit upstream: "
+_MARKER_RE = re.compile(r"<!-- " + re.escape(ISSUE_MARKER) + r" (\{.*?\}) -->")
+_DIFF_LIMIT = 20000
+
+
+def _issue_meta(issue: dict) -> dict | None:
+    match = _MARKER_RE.search(issue.get("body") or "")
+    if not match:
+        return None
+    try:
+        meta = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def plan_upstream_issues(
+    results: Iterable[dict], open_issues: Iterable[dict]
+) -> dict[str, list[dict]]:
+    """Return ``{"upsert": [...], "close": [...]}`` from sync results and open issues.
+
+    ``results`` are Maint 68 per-repo result artifacts carrying ``product_edits``
+    (kept or merged edits) and ``product_edit_checked`` (sources the run evaluated,
+    with the repos that evaluated them). An open issue closes only when every
+    product it names was evaluated in this run and none still holds an edit.
+    """
+    edits_by_source: dict[str, list[dict]] = {}
+    checked: dict[str, set[str]] = {}
+    for result in results:
+        repo = str(result.get("repo", ""))
+        for source in result.get("product_edit_checked") or []:
+            checked.setdefault(str(source), set()).add(repo)
+        for edit in result.get("product_edits") or []:
+            if edit.get("action") in (ACTION_KEPT, ACTION_MERGED, ACTION_UNCHANGED):
+                edits_by_source.setdefault(str(edit["source"]), []).append({**edit, "repo": repo})
+
+    existing: dict[str, dict] = {}
+    for issue in open_issues:
+        meta = _issue_meta(issue)
+        if not meta:
+            continue
+        source = meta.get("source")
+        if isinstance(source, str) and source not in existing:
+            existing[source] = {**issue, "products": list(meta.get("products") or [])}
+
+    upsert = []
+    for source, edits in sorted(edits_by_source.items()):
+        upsert.append(
+            {
+                "source": source,
+                "number": existing.get(source, {}).get("number"),
+                "title": ISSUE_TITLE_PREFIX + source,
+                "body": render_issue_body(source, edits),
+            }
+        )
+    close = []
+    for source, issue in sorted(existing.items()):
+        if source in edits_by_source:
+            continue
+        products = set(issue["products"])
+        if products and products <= checked.get(source, set()):
+            close.append({"source": source, "number": issue["number"]})
+    return {"upsert": upsert, "close": close}
+
+
+def render_issue_body(source: str, edits: list[dict]) -> str:
+    products = sorted({edit["repo"] for edit in edits})
+    meta = json.dumps({"source": source, "products": products}, sort_keys=True)
+    lines = [
+        f"The consumer template sync found product edits to `{source}` that Workflows does "
+        "not carry. Carry them into the Workflows source (or decide they are product-only) "
+        "so the next copy stops holding or merging them.",
+        "",
+        "Maint 68 re-checks this file on every sync and closes this issue once every product "
+        "below holds a Workflows version again.",
+        "",
+        "| Product | File | Action | Last product commit |",
+        "| --- | --- | --- | --- |",
+    ]
+    for edit in sorted(edits, key=lambda item: item["repo"]):
+        commit = edit.get("last_product_commit") or "unknown"
+        lines.append(f"| {edit['repo']} | `{edit['target']}` | {edit['action']} | `{commit}` |")
+    for edit in sorted(edits, key=lambda item: item["repo"]):
+        diff = edit.get("upstream_diff") or ""
+        if len(diff) > _DIFF_LIMIT:
+            diff = diff[:_DIFF_LIMIT] + "\n... (truncated)\n"
+        lines += [
+            "",
+            f"<details><summary>{edit['repo']}: upstream diff</summary>",
+            "",
+            "```diff",
+            diff.rstrip("\n"),
+            "```",
+            "</details>",
+        ]
+    lines += ["", f"<!-- {ISSUE_MARKER} {meta} -->"]
+    return "\n".join(lines) + "\n"
+
+
+def held_summary(results: Iterable[dict], open_sources: set[str]) -> dict[str, int]:
+    """Count files held back by product edits and those with an open upstream issue."""
+    held = merged = unknown = held_with_issue = 0
+    for result in results:
+        for edit in result.get("product_edits") or []:
+            if edit.get("action") == ACTION_KEPT:
+                held += 1
+                if edit.get("source") in open_sources:
+                    held_with_issue += 1
+            elif edit.get("action") == ACTION_MERGED:
+                merged += 1
+        unknown += len(result.get("product_edit_unknown") or [])
+    return {
+        "held": held,
+        "held_with_open_issue": held_with_issue,
+        "merged": merged,
+        "unknown": unknown,
+    }
+
+
+def _gh(*args: str, input_text: str | None = None) -> str:
+    result = subprocess.run(
+        ["gh", *args], check=True, capture_output=True, text=True, input=input_text
+    )
+    return result.stdout
+
+
+def _load_results(results_dir: Path) -> list[dict]:
+    results = []
+    for path in sorted(results_dir.glob("*.json")) if results_dir.is_dir() else []:
+        try:
+            results.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"::warning::Unreadable sync result {path.name}: {exc}")
+    return results
+
+
+def run_upstream_issues(results_dir: Path, repo: str, dry_run: bool, summary_path: str) -> int:
+    results = _load_results(results_dir)
+    # A plain listing, not search: the search index lags and would open duplicates.
+    listed = json.loads(
+        _gh(
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--limit",
+            "2000",
+            "--json",
+            "number,title,body",
+        )
+        or "[]"
+    )
+    candidates = [
+        issue for issue in listed if str(issue.get("title", "")).startswith(ISSUE_TITLE_PREFIX)
+    ]
+    plan = plan_upstream_issues(results, candidates)
+
+    closing = {item["source"] for item in plan["close"]}
+    open_sources = {
+        str(meta["source"])
+        for meta in (_issue_meta(issue) for issue in candidates)
+        if meta and isinstance(meta.get("source"), str) and meta["source"] not in closing
+    }
+    failures = 0
+    for item in plan["upsert"]:
+        if dry_run:
+            print(f"[dry-run] would upsert upstream issue for {item['source']}")
+            continue
+        try:
+            if item["number"]:
+                _gh(
+                    "issue",
+                    "edit",
+                    str(item["number"]),
+                    "--repo",
+                    repo,
+                    "--body-file",
+                    "-",
+                    input_text=item["body"],
+                )
+            else:
+                _gh(
+                    "issue",
+                    "create",
+                    "--repo",
+                    repo,
+                    "--title",
+                    item["title"],
+                    "--body-file",
+                    "-",
+                    input_text=item["body"],
+                )
+            open_sources.add(item["source"])
+        except subprocess.CalledProcessError as exc:
+            failures += 1
+            print(f"::warning::Could not upsert upstream issue for {item['source']}: {exc.stderr}")
+    for item in plan["close"]:
+        if dry_run:
+            print(f"[dry-run] would close upstream issue #{item['number']} for {item['source']}")
+            continue
+        try:
+            _gh(
+                "issue",
+                "close",
+                str(item["number"]),
+                "--repo",
+                repo,
+                "--comment",
+                "Every product named here now holds a Workflows version of "
+                f"`{item['source']}` (the edit reached Workflows or the product removed it).",
+            )
+        except subprocess.CalledProcessError as exc:
+            failures += 1
+            print(f"::warning::Could not close upstream issue #{item['number']}: {exc.stderr}")
+
+    counts = held_summary(results, open_sources)
+    lines = [
+        "## Product edits",
+        "",
+        f"- Files held back by product edits: {counts['held']}",
+        f"- Held files with an open upstream issue: {counts['held_with_open_issue']}",
+        f"- Files merged with a product edit kept: {counts['merged']}",
+        f"- Files copied because history could not tell (cannot tell): {counts['unknown']}",
+        f"- Upstream issues opened or updated: {0 if dry_run else len(open_sources)}; "
+        f"closed: {0 if dry_run else len(plan['close'])}; failures: {failures}",
+        "",
+    ]
+    text = "\n".join(lines)
+    print(text)
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    det = sub.add_parser("detect", help="classify one target file")
+    det.add_argument("--workflows", type=Path, default=Path("."))
+    det.add_argument("--source", required=True, help="source path inside Workflows")
+    det.add_argument("--target", required=True, type=Path)
+    iss = sub.add_parser("upstream-issues", help="open/update/close upstream issues")
+    iss.add_argument("--results-dir", type=Path, required=True)
+    iss.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    iss.add_argument("--dry-run", action="store_true")
+    iss.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
+    args = parser.parse_args(argv)
+    if args.command == "detect":
+        detection = detect(args.workflows, args.source, args.target)
+        payload = asdict(detection)
+        payload.pop("base_text")
+        print(json.dumps(payload, sort_keys=True))
+        return 0
+    return run_upstream_issues(args.results_dir, args.repo, args.dry_run, args.summary)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
