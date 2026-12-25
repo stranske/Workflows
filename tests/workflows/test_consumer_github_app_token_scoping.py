@@ -37,7 +37,7 @@ EXPECTED_MINT_COUNT = {
     "agents-issue-optimizer.yml": 1,
     "agents-weekly-metrics.yml": 1,
     "maint-coverage-guard.yml": 2,
-    "pr-00-gate.yml": 4,
+    "pr-00-gate.yml": 5,
     "reusable-pr-context.yml": 1,
 }
 

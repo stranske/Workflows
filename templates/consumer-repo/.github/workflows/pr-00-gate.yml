@@ -661,21 +661,43 @@ jobs:
             event.pull_request = JSON.parse(process.env.GATE_PR_JSON);
             event.number = event.pull_request.number;
             fs.writeFileSync(process.env.GITHUB_EVENT_PATH, JSON.stringify(event));
+      - name: Mint GitHub App Token
+        id: app_token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-pull-requests: write
+
       - name: Apply runtime acceptance-criteria label
         env:
           PR_NUMBER: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).number }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          github-token: ${{ steps.app_token.outputs.token || secrets.ACTIONS_BOT_PAT || secrets.SERVICE_BOT_PAT || github.token }}
           script: |
             const issue_number = Number(process.env.PR_NUMBER);
+            const labelNames = (labels) =>
+              labels.map((label) => (typeof label === 'string' ? label : label.name));
+            // The resolved PR payload already carries the labels; skip every API call
+            // when the label is present so the shared installation quota is not spent.
+            const resolvedLabels = JSON.parse(process.env.GATE_PR_JSON || 'null')?.labels;
+            if (
+              Array.isArray(resolvedLabels) &&
+              labelNames(resolvedLabels).includes('acceptance-criteria')
+            ) {
+              return;
+            }
             const { data: issue } = await github.rest.issues.get({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number,
             });
-            const labels = issue.labels.map((label) =>
-              typeof label === 'string' ? label : label.name
-            );
+            const labels = labelNames(issue.labels);
             if (!labels.includes('acceptance-criteria')) {
               await github.rest.issues.addLabels({
                 owner: context.repo.owner,
