@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 STANDARDS = ROOT / "docs" / "contracts" / "interoperability-standards.md"
 SYNC_MANIFEST = ROOT / ".github" / "sync-manifest.yml"
 WORKFLOW = "maint-94-interop-refresh-pins.yml"
+ISSUE_6023_URL = "https://github.com/stranske/Workflows/issues/6023"
+HAND_PIN_READER = "stranske/Travel-Plan-Permission"
 _REPO_RE = re.compile(r"`(stranske/[^`]+)`")
 
 
@@ -47,3 +49,21 @@ def test_f3_names_the_refresh_workflow() -> None:
         "F3 readers and sync-manifest include_repos must match for "
         f"{WORKFLOW}: f3={set(readers)!r} manifest={manifest_readers!r}"
     )
+
+
+def test_f3_links_maint_94_defect_until_closed() -> None:
+    f3 = _f3_body()
+    workflow_at = f3.index(WORKFLOW)
+    evidence_at = f3.index("*Evidence:*")
+    job_segment = f3[workflow_at:evidence_at]
+    assert ISSUE_6023_URL in job_segment
+
+
+def test_f3_evidence_states_hand_raised_pin_readers() -> None:
+    f3 = _f3_body()
+    evidence = f3.split("*Evidence:*", 1)[1]
+    assert f"`{HAND_PIN_READER}`" in evidence
+    assert "by hand" in evidence
+    for repo in _readers_named_for_refresh_workflow(f3):
+        assert repo in evidence
+        assert f"{repo} still raises" not in evidence
