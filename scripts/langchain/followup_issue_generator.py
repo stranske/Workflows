@@ -31,7 +31,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from scripts.langchain import verdict_policy
 from scripts.langchain.issue_pr_context import estimate_tokens
@@ -909,6 +909,30 @@ def _resolve_section(label: str) -> str | None:
     return _NORMALIZED_ALIAS_MAP.get(normalized)
 
 
+_BACKTICK_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,})[^`]*$")
+_TILDE_FENCE_OPEN_RE = re.compile(r"^\s*(~{3,})")
+
+
+def _match_fence_toggle(line: str, active_fence: str | None) -> tuple[str | None, bool]:
+    """Return ``(next_fence, is_fence_line)`` using CommonMark fenced-block rules.
+
+    Opening requires at least three backticks (with no backticks in the info
+    string, so inline code spans like `` ```code``` `` do not open a block) or
+    at least three tildes. Closing requires the same marker character, at least
+    the opening length, and no trailing info string.
+    """
+    if active_fence is not None:
+        fence_char = active_fence[0]
+        if re.fullmatch(rf"\s*{re.escape(fence_char)}{{{len(active_fence)},}}\s*", line):
+            return None, True
+        return active_fence, False
+
+    match = _BACKTICK_FENCE_OPEN_RE.match(line) or _TILDE_FENCE_OPEN_RE.match(line)
+    if match:
+        return match.group(1), True
+    return None, False
+
+
 def _parse_sections(body: str) -> dict[str, list[str]]:
     """Parse issue body into recognized sections.
 
@@ -918,17 +942,16 @@ def _parse_sections(body: str) -> dict[str, list[str]]:
     """
     sections: dict[str, list[str]] = {key: [] for key in SECTION_TITLES}
     current: str | None = None
-    in_fence = False
+    fence: str | None = None
     for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
+        fence, is_fence_line = _match_fence_toggle(line, fence)
+        if is_fence_line:
             if current:
                 sections[current].append(line)
             continue
         # Match section headings (#, ##, ###) - GitHub issue forms use ### for fields
         # Deeper headings (####, #####) are kept as content within the current section
-        heading_match = None if in_fence else re.match(r"^\s*#{1,3}\s+(.*)$", line)
+        heading_match = None if fence is not None else re.match(r"^\s*#{1,3}\s+(.*)$", line)
         if heading_match:
             section_key = _resolve_section(heading_match.group(1))
             # Update current - set to None for unrecognized headings
@@ -962,14 +985,12 @@ def _strip_checkbox(line: str, list_match: re.Match[str] | None = None) -> str:
 def _parse_checklist(lines: list[str]) -> list[str]:
     """Extract checklist items from lines, handling both checkbox and plain list formats."""
     items: list[str] = []
-    in_fence = False
+    fence: str | None = None
     for line in lines:
+        fence, is_fence_line = _match_fence_toggle(line, fence)
+        if is_fence_line or fence is not None:
+            continue
         stripped = line.strip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
         if not stripped:
             continue
         # First try direct checkbox at start of line (rare but possible)
@@ -1244,10 +1265,7 @@ def _extract_json(text: str) -> dict[str, Any]:
         LOGGER.warning("Failed to parse JSON from LLM response: %s", exc)
         return {}
 
-    if not isinstance(obj, dict):
-        LOGGER.warning("JSON value from LLM response is not an object")
-        return {}
-    return obj
+    return cast(dict[str, Any], obj)
 
 
 def _strip_markdown_fence(text: str) -> str:

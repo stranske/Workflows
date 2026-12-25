@@ -9,13 +9,9 @@ from __future__ import annotations
 
 import os
 import subprocess
-from contextlib import nullcontext
 from pathlib import Path
 
-import pytest
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
-
-from tests.langchain.followup_generator_file_lock import locked_followup_generator_module_file
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,26 +55,20 @@ def test_issue_6041_legacy_acceptance_yields_no_deterministic_gates() -> None:
     assert extract_commands(ISSUE_6041_LEGACY_ACCEPTANCE_CRITERIA) == []
 
 
-@pytest.mark.xdist_group("followup-issue-generator-module-file")
 def test_issue_6041_documented_gate_commands_pass() -> None:
     """Keepalive runs the same pytest commands named in ISSUE_6041_ACCEPTANCE_CRITERIA."""
     gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
     for gate in (REGRESSION_GATE, DELIBERATE_BREAK_GATE):
-        # REGRESSION_GATE loads followup_issue_generator.py from disk; take the same
-        # cross-process lock used by the deliberate-break test while it rewrites that file.
-        lock = locked_followup_generator_module_file() if gate == REGRESSION_GATE else nullcontext()
-        with lock:
-            completed = subprocess.run(
-                gate,
-                cwd=REPO_ROOT,
-                shell=True,
-                check=False,
-                env=gate_env,
-            )
+        completed = subprocess.run(
+            gate,
+            cwd=REPO_ROOT,
+            shell=True,
+            check=False,
+            env=gate_env,
+        )
         assert completed.returncode == 0, gate
 
 
-@pytest.mark.xdist_group("followup-issue-generator-module-file")
 def test_issue_6041_named_test_exercises_three_scope_scenarios() -> None:
     """Named regression test must cover the three fenced-parser bugs from issue #6041."""
     from tests.langchain import test_followup_issue_generator as fence_tests

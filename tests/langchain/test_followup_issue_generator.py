@@ -4,7 +4,7 @@
 import io
 import json
 import logging
-import subprocess
+import re
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -20,12 +20,6 @@ from scripts.langchain.followup_issue_generator import (
     generate_disposition_comment,
     generate_followup_issue,
     generate_issue_disposition_link_comment,
-)
-
-from tests.langchain.followup_generator_file_lock import (
-    GENERATOR_PATH,
-    REPO_ROOT,
-    locked_followup_generator_module_file,
 )
 
 
@@ -2129,7 +2123,6 @@ def _issue_6041_assert_extract_json_with_fence_chars_in_string() -> None:
     }
 
 
-@pytest.mark.xdist_group("followup-issue-generator-module-file")
 def test_code_fences_do_not_change_sections_or_json() -> None:
     """Regression for #6041: fenced examples must not alter section or JSON parsing.
 
@@ -2148,6 +2141,39 @@ def test_code_fences_do_not_change_sections_or_json() -> None:
     _issue_6041_assert_extract_json_with_fence_chars_in_string()
 
 
+def test_commonmark_code_fence_variants_are_respected() -> None:
+    """Tilde fences, longer nested fences, info strings, and inline spans obey CommonMark."""
+    body = """```markdown
+## Tasks
+- [ ] Preamble fence before any section must be ignored
+```
+
+## Tasks
+````markdown
+## Summary
+```python
+# nested shorter fence and info string must not close outer fence
+```
+- [ ] Still inside four-backtick fence
+````
+- [ ] Keep task after four-backtick fence
+- [ ] Inline ```code``` span stays a real task
+
+## Acceptance Criteria
+~~~markdown
+```
+- [ ] Backticks cannot close a tilde fence
+~~~
+- [ ] Keep criterion after tilde fence
+"""
+    data = followup_issue_generator.extract_original_issue_data(body)
+    assert data.tasks == [
+        "Keep task after four-backtick fence",
+        "Inline ```code``` span stays a real task",
+    ]
+    assert data.acceptance_criteria == ["Keep criterion after tilde fence"]
+
+
 def test_extract_json_logs_when_object_cannot_be_decoded(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger=followup_issue_generator.LOGGER.name):
         assert followup_issue_generator._extract_json("not json") == {}
@@ -2156,68 +2182,54 @@ def test_extract_json_logs_when_object_cannot_be_decoded(caplog: pytest.LogCaptu
     assert any("Failed to parse JSON" in record.message for record in caplog.records)
 
 
-FENCE_FIX_PARENT = "67d76012b^"
-FENCE_NAMED_TEST = "tests/langchain/test_followup_issue_generator.py::test_code_fences_do_not_change_sections_or_json"
+def _legacy_extract_json_without_raw_decode(text: str) -> dict[str, object]:
+    """Pre-#6041 JSON extraction that splits at the first closing fence."""
+    json_match = re.search(r"```(?:json)?\s*\n?([\s\S]*?)\n?```", text)
+    if json_match:
+        text = json_match.group(1)
+    text = text.strip()
+    if not text.startswith("{"):
+        start = text.find("{")
+        if start >= 0:
+            text = text[start:]
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return {}
 
 
-@pytest.mark.xdist_group("followup-issue-generator-module-file")
-def test_deliberate_break_removing_fence_handling_fails_named_test() -> None:
-    """Acceptance for #6041: reverting fence handling must fail the named regression test."""
-    probe = subprocess.run(
-        ["git", "cat-file", "-e", FENCE_FIX_PARENT],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        check=False,
-    )
-    if probe.returncode != 0:
-        pytest.skip(f"{FENCE_FIX_PARENT} is not reachable in this checkout")
-
-    with locked_followup_generator_module_file():
-        head_content = GENERATOR_PATH.read_text(encoding="utf-8")
-        pre_fix = subprocess.check_output(
-            ["git", "show", f"{FENCE_FIX_PARENT}:scripts/langchain/followup_issue_generator.py"],
-            cwd=REPO_ROOT,
-            text=True,
+def test_deliberate_break_removing_fence_handling_fails_named_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Acceptance for #6041: removing fence handling must fail the named regression test."""
+    # Break 1 & 2: disabling fence tracking breaks section-heading and checklist parsing.
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            followup_issue_generator,
+            "_match_fence_toggle",
+            lambda _line, _active: (None, False),
         )
-        try:
-            GENERATOR_PATH.write_text(pre_fix, encoding="utf-8")
-            broken = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pytest",
-                    FENCE_NAMED_TEST,
-                    "-m",
-                    "not slow",
-                    "-q",
-                    "-o",
-                    "addopts=",
-                ],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-            )
-            assert broken.returncode != 0, broken.stdout + broken.stderr
-        finally:
-            GENERATOR_PATH.write_text(head_content, encoding="utf-8")
+        with pytest.raises(AssertionError):
+            _issue_6041_assert_tasks_heading_inside_fence_does_not_split_section()
+        with pytest.raises(AssertionError):
+            _issue_6041_assert_acceptance_checkbox_inside_fence_is_ignored()
+        with pytest.raises(AssertionError):
+            test_code_fences_do_not_change_sections_or_json()
 
-        restored = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                FENCE_NAMED_TEST,
-                "-m",
-                "not slow",
-                "-q",
-                "-o",
-                "addopts=",
-            ],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
+    # Break 3: restoring regex fence extraction breaks JSON strings containing fence chars.
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            followup_issue_generator,
+            "_extract_json",
+            _legacy_extract_json_without_raw_decode,
         )
-        assert restored.returncode == 0, restored.stdout + restored.stderr
+        with pytest.raises(AssertionError):
+            _issue_6041_assert_extract_json_with_fence_chars_in_string()
+        with pytest.raises(AssertionError):
+            test_code_fences_do_not_change_sections_or_json()
+
+    # Restored implementation passes the named regression test.
+    test_code_fences_do_not_change_sections_or_json()
 
 
 def test_append_advisory_notes_only_adds_a_single_notes_section() -> None:
@@ -2926,7 +2938,6 @@ def test_select_followup_acceptance_criteria_falls_back_when_mixed_filter_emptie
     ]
 
 
-@pytest.mark.xdist_group("followup-issue-generator-module-file")
 def test_module_main_entrypoint_invokes_main(
     tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
