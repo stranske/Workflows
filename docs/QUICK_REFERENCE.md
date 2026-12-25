@@ -131,7 +131,7 @@ Canonical definitions: [`LABELS.md`](LABELS.md).
 |-------|--------------|
 | `agent:codex` / `agent:claude` | Route the issue/PR to that agent runner |
 | `agent:auto` | Delegate routing to the auto-delegation policy (capacity-stuck recovery) |
-| `agent:retry` | Forces a retry in Workflows; records a recovery request in consolidated consumers |
+| `agent:retry` | Forces a bounded keepalive retry and clears recovery labels when `agents:keepalive` is present |
 | `agents:keepalive` | Enable the keepalive loop on a PR |
 | `agents:paused` | Pause keepalive on one PR (canonical) |
 | `agents:max-runs:<K>` | Cap keepalive rounds; `:0` is an explicit hold |

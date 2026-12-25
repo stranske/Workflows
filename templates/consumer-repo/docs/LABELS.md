@@ -789,8 +789,8 @@ These labels are used for categorization but do not trigger workflows.
 | `agent:codex` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:codex` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:claude` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:claude` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:codex` | `agent:claude` | Invalid mixed routing: two concrete labels resolve no route, so keepalive does not dispatch; keep exactly one concrete label
-| `agent:<name>` + `agents:keepalive` | `agent:retry` | Consolidated: records a recovery request; root/non-consolidated: forces the keepalive retry and cleanup handler
-| `agent:retry` | Manual Gate-followups dispatch | Consolidated only: forces the retry and does not imply automatic label cleanup
+| `agent:<name>` + `agents:keepalive` | `agent:retry` | Forces the Gate-followups keepalive evaluation with `force_retry=true`; the label is consumed and removed after dispatch
+| `agent:retry` | Manual `agents-81-gate-followups.yml` dispatch with `force_retry=true` | Same forced retry path without relying on the label event
 | `agent:rate-limited` | Later progressed completion | Keepalive automatically removes the provider backoff marker
 | `agent:codex` | `agent:codex-invite` | Selects issue-bridge `invite` mode for `agent:codex` when `force_mode: false`; with the default forced input mode, the requested mode still wins
 | `agent:codex` | `status:ready` | Historical marker only; start depends on current opener admission
