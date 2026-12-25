@@ -37,11 +37,11 @@ trackers:
     issue: 3218
     max_age_hours: 192
 
-# Workflows whose EXECUTION is monitored but which own no durable tracker issue, so
-# they have no row in docs/ops/DURABLE_TRACKING_ISSUES.md's tracker table and are
-# excluded from the config-vs-doc coverage equality. They are reported by
-# `check_durable_tracker_liveness.py` and count toward its exit code; they are never
-# commented on, because there is no durable issue to comment on.
+# Workflows whose EXECUTION is monitored separately from `trackers:` above. They stay
+# out of `trackers:` when the workflow's own durable controller is a transient alert,
+# but may still pin a liveness destination issue for Health 71 `--comment-on-failure`.
+# Rows in docs/ops/DURABLE_TRACKING_ISSUES.md for these entries count toward the
+# config-vs-doc coverage equality; they are not merged into `trackers:`.
 execution_liveness:
   # Health 68 used to conclude `success` while its comparison steps were SKIPPED by the
   # workflow_run debounce (removed 2026-11-28: a run that does not compare now ends
@@ -50,11 +50,10 @@ execution_liveness:
   # runs all had this step `skipped`; the newest run that actually compared was
   # 32774227027, which FAILED.
   #
-  # #2210 is deliberately absent: it is a TRANSIENT alert this workflow opens and
-  # closes (docs/ops/DURABLE_TRACKING_ISSUES.md, "Distinguishing trackers from
-  # transient alerts") and it is currently CLOSED. Listing it as a durable tracker
-  # would be a false machine-readable claim.
+  # #2210 is deliberately absent from `trackers:`: it is a TRANSIENT drift alert
+  # Health 68 opens and closes (docs/ops/DURABLE_TRACKING_ISSUES.md, "Distinguishing
+  # trackers from transient alerts"). #3249 is the separate execution-liveness pin.
   - workflow: health-68-consumer-sync-drift.yml
-    issue: null
+    issue: 3249
     max_age_hours: 48
     require_step: Compare consumer repos to templates

@@ -6,6 +6,59 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.58.0](https://github.com/stranske/Workflows/compare/v1.57.2...v1.58.0) (2026-12-24)
+
+
+### Features
+
+* **agents:** retire the pre-agent capability check ([#6180](https://github.com/stranske/Workflows/issues/6180)) ([6dc51e8](https://github.com/stranske/Workflows/commit/6dc51e8e138d7fb05183147a95efd8c7f13c3a4d))
+
+
+### Bug Fixes
+
+* **verifier:** authenticate the retained PR 10 no-judge result ([#6181](https://github.com/stranske/Workflows/issues/6181)) ([ecfc7d8](https://github.com/stranske/Workflows/commit/ecfc7d8e58fcd78bd0b6fef87788fd3655ced6b4))
+
+## [1.57.2](https://github.com/stranske/Workflows/compare/v1.57.1...v1.57.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **#6106:** check out public Workflows helpers with github.token ([#6156](https://github.com/stranske/Workflows/issues/6156)) ([b049bee](https://github.com/stranske/Workflows/commit/b049bee9483ead714864c2549ade69b9951897da))
+
+## [1.57.1](https://github.com/stranske/Workflows/compare/v1.57.0...v1.57.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* finish stranske/Workflows[#6108](https://github.com/stranske/Workflows/issues/6108) (closer repair) ([#6176](https://github.com/stranske/Workflows/issues/6176)) ([0caa3b5](https://github.com/stranske/Workflows/commit/0caa3b5f973ec2e9856a5f6df8543d4de690093b))
+
+## [1.57.0](https://github.com/stranske/Workflows/compare/v1.56.3...v1.57.0) (2026-12-24)
+
+
+### Features
+
+* **maint-68:** twice-weekly template sync cadence, urgent_reason guard, and 108h drift lease ([#6150](https://github.com/stranske/Workflows/issues/6150)) ([deaf705](https://github.com/stranske/Workflows/commit/deaf705e2b0379ef44ef33118e85258c4d9047f8))
+
+
+### Bug Fixes
+
+* **keepalive:** guard cancelled-gate recovery lease retry on tasks remaining ([#6152](https://github.com/stranske/Workflows/issues/6152)) ([4d118c3](https://github.com/stranske/Workflows/commit/4d118c3756f59505419685cedd61b77d3c53a528))
+* **repo-review:** bind packet feedback lines to the current converged set ([#6151](https://github.com/stranske/Workflows/issues/6151)) ([35fdf40](https://github.com/stranske/Workflows/commit/35fdf4033e8f444c2c7e2c7d920a4e75b6326b14))
+
+## [1.56.3](https://github.com/stranske/Workflows/compare/v1.56.2...v1.56.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **workflows:** stop autofix and bot-comment dispatch when agents:paused is set ([#6149](https://github.com/stranske/Workflows/issues/6149)) ([921adde](https://github.com/stranske/Workflows/commit/921addeca75279461bc3141e7218cfdeed3d422a))
+
+## [1.56.2](https://github.com/stranske/Workflows/compare/v1.56.1...v1.56.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **docs:** correct new-consumer setup sync command and inventories ([#6122](https://github.com/stranske/Workflows/issues/6122)) ([ea4520e](https://github.com/stranske/Workflows/commit/ea4520e595cfaed3fb302d2376b74463d3a4e8bb))
+
 ## [1.56.1](https://github.com/stranske/Workflows/compare/v1.56.0...v1.56.1) (2026-12-23)
 
 

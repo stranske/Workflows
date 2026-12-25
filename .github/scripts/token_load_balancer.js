@@ -605,15 +605,24 @@ async function checkTokenRateLimit({ tokenInfo, github, core, Octokit }) {
     // Import failed at the refresh-cycle level — return a conservative
     // synthetic budget so this token is deprioritised but still usable
     // as a last resort.
+    const reset = Date.now() + 3600000;
+    const conservativeGraphql = {
+      limit: 5000,
+      remaining: 250,
+      used: 4750,
+      reset,
+      percentRemaining: 5,
+    };
     return {
       limit: 5000,
       remaining: 250,
       used: 4750,
-      reset: Date.now() + 3600000,
+      reset,
       checked: Date.now(),
       percentUsed: 95,
       percentRemaining: 5,
       importFailed: true,
+      graphql: conservativeGraphql,
     };
   }
   

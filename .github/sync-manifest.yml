@@ -126,11 +126,6 @@ workflows:
     requires:
       - tools/requirements-llm.txt
 
-  - source: .github/workflows/agents-capability-check.yml
-    description: "Capability check - pre-flight agent feasibility gate (Phase 3A); installs exact-synced canonical LLM requirements independently of consumer optional extras"
-    requires:
-      - tools/requirements-llm.txt
-
   - source: .github/workflows/agents-dedup.yml
     description: "Duplicate detection - flags similar open issues (Phase 3C); installs exact-synced canonical LLM requirements independently of consumer optional extras"
     requires:
@@ -239,6 +234,10 @@ removals:
         reason: "The receiver owns agents-belt-scan.test.js, which still imports this helper."
   - target: .github/workflows/agents-autofix-dispatcher.yml
     description: "Remove the retired autofix dispatch bridge; Gate no longer sends autofix_gate_failure, and agents-81 starts Gate-driven repair from workflow_run"
+  - target: .github/workflows/agents-capability-check.yml
+    description: "Remove the retired pre-agent capability check; the opener and closer lanes decide what an agent can start and what is checked after the merge"
+  - target: scripts/langchain/capability_check.py
+    description: "Remove the script only the retired capability check workflow loaded"
   - target: .github/workflows/agents-decompose.yml
     description: "Remove the retired Task Decomposition workflow; Issue Optimizer retains task splitting and the shared decomposer"
   - target: .github/scripts/sync_tracker_state/index.js
@@ -808,15 +807,6 @@ scripts:
     delivery: copy
 
   # Agent capability and task management
-  - source: scripts/langchain/capability_check.py
-    description: "Capability check - pre-flight agent feasibility assessment"
-    delivery: copy
-    # Source-delta delivery must update the helper when an older consumer only
-    # has the pre-consolidation trace_utils module.
-    requires:
-      - scripts/langchain/trace_utils.py
-      - scripts/langchain/response_content.py
-
   - source: scripts/langchain/task_decomposer.py
     description: "Task decomposer - breaks large issues into sub-tasks"
     delivery: copy
