@@ -25,6 +25,102 @@ async function resolveRecoveryHead(github, { owner, repo }, run, pr, core) {
   return '';
 }
 
+const BLOCKER_FAILED_CONCLUSIONS = new Set([
+  'failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure',
+]);
+const MAX_FAILED_JOB_LOGS = 12;
+const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
+
+// Collect the records the "Why this pull request is not merged" section needs:
+// the masked log of each failed job (written to files, referenced by
+// `log_file`), the head's commit statuses, check runs outside this Gate run,
+// and the pull request's mergeable state. Every lookup is best effort.
+async function collectBlockerData({ github, owner, repo, headSha, prNumber, collected, core, logsDir }) {
+  const gateJobIds = new Set();
+  const failedJobs = [];
+  for (const entry of collected) {
+    for (const job of entry.jobs || []) {
+      if (job?.id) gateJobIds.add(job.id);
+      if (job?.id && BLOCKER_FAILED_CONCLUSIONS.has(String(job.conclusion || '').toLowerCase())) {
+        failedJobs.push(job);
+      }
+    }
+  }
+
+  if (failedJobs.length && github.rest.actions?.downloadJobLogsForWorkflowRun) {
+    fs.mkdirSync(logsDir, { recursive: true });
+    for (const job of failedJobs.slice(0, MAX_FAILED_JOB_LOGS)) {
+      try {
+        const { data } = await github.rest.actions.downloadJobLogsForWorkflowRun({
+          owner, repo, job_id: job.id,
+        });
+        let text = typeof data === 'string' ? data : Buffer.from(data || '').toString('utf8');
+        if (text.length > MAX_JOB_LOG_BYTES) text = text.slice(0, MAX_JOB_LOG_BYTES);
+        const logFile = path.resolve(logsDir, `${job.id}.log`);
+        fs.writeFileSync(logFile, text, 'utf8');
+        job.log_file = logFile;
+      } catch (error) {
+        core.warning(`Failed to download the log of job ${job.id}: ${error.message}`);
+      }
+    }
+  }
+
+  let statuses = [];
+  if (headSha && github.rest.repos?.getCombinedStatusForRef) {
+    try {
+      const { data } = await github.rest.repos.getCombinedStatusForRef({
+        owner, repo, ref: headSha, per_page: 100,
+      });
+      statuses = (data?.statuses || []).map(status => ({
+        context: status.context,
+        state: status.state,
+        description: status.description || '',
+        target_url: status.target_url || '',
+      }));
+    } catch (error) {
+      core.warning(`Failed to query commit statuses for ${headSha}: ${error.message}`);
+    }
+  }
+
+  let checks = [];
+  if (headSha && github.rest.checks?.listForRef) {
+    try {
+      const checkRuns = await github.paginate(github.rest.checks.listForRef, {
+        owner, repo, ref: headSha, filter: 'latest', per_page: 100,
+      });
+      checks = (checkRuns || [])
+        .filter(check => check && !gateJobIds.has(check.id))
+        .map(check => ({
+          name: check.name,
+          status: check.status,
+          conclusion: check.conclusion,
+          html_url: check.html_url,
+          title: check.output?.title || '',
+        }));
+    } catch (error) {
+      core.warning(`Failed to query check runs for ${headSha}: ${error.message}`);
+    }
+  }
+
+  let mergeable = {};
+  if (prNumber && github.rest.pulls?.get) {
+    try {
+      const { data } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+      mergeable = {
+        mergeable: data?.mergeable ?? null,
+        mergeable_state: data?.mergeable_state || '',
+        base_ref: data?.base?.ref || '',
+      };
+    } catch (error) {
+      core.warning(`Failed to query mergeable state of #${prNumber}: ${error.message}`);
+    }
+  }
+
+  core.setOutput('statuses', JSON.stringify(statuses));
+  core.setOutput('checks', JSON.stringify(checks));
+  core.setOutput('mergeable', JSON.stringify(mergeable));
+}
+
 async function discoverWorkflowRuns({ github: rawGithub, context, core }) {
   // Wrap github client with rate-limit-aware retry
   let github;
@@ -168,6 +264,7 @@ async function discoverWorkflowRuns({ github: rawGithub, context, core }) {
       return jobs
         .filter(job => job)
         .map(job => ({
+          id: job.id,
           name: job.name,
           conclusion: job.conclusion,
           status: job.status,
@@ -223,7 +320,13 @@ async function discoverWorkflowRuns({ github: rawGithub, context, core }) {
       run = await resolveRun(target);
     }
     if (run) {
-      const jobs = await loadJobs(run.id, originatingGate || currentGate ? run.run_attempt : undefined);
+      let jobs = await loadJobs(run.id, originatingGate || currentGate ? run.run_attempt : undefined);
+      // The job rendering this summary is still running; reporting it would
+      // leave a permanent "in progress" row in the published comment.
+      const selfJob = (process.env.GATE_SELF_JOB_NAME || '').trim();
+      if (currentGate && selfJob) {
+        jobs = jobs.filter(job => !(job.name === selfJob && job.status !== 'completed'));
+      }
       collected.push({
         key: target.key,
         displayName: target.displayName,
@@ -247,7 +350,19 @@ async function discoverWorkflowRuns({ github: rawGithub, context, core }) {
 
   const gateRun = collected.find(entry => entry.key === 'gate' && entry.present);
   const gateRunId = gateRun ? String(gateRun.id) : '';
+  const prNumber = Number(
+    context.payload.pull_request?.number || prFromPayload?.number || (boundDispatch ? dispatchPr : 0),
+  );
+  const validPr = Number.isSafeInteger(prNumber) && prNumber > 0 ? prNumber : 0;
 
+  if (process.env.GATE_BLOCKER_DATA === 'true') {
+    await collectBlockerData({
+      github, owner, repo, headSha, prNumber: validPr, collected, core,
+      logsDir: process.env.GATE_JOB_LOGS_DIR || 'gate_job_logs',
+    });
+  }
+
+  core.setOutput('pr_number', validPr ? String(validPr) : '');
   core.setOutput('runs', JSON.stringify(collected));
   core.setOutput('ci_run_id', gateRunId);
   core.setOutput('gate_run_id', gateRunId);
