@@ -5899,26 +5899,25 @@ const issueOnlyEvidenceLinesMainPromotion =
   /const issueOnlyEvidenceLines = explicitEvidenceRunIds\.size \|\| artifactSelectors\.length[\s\S]*?explicitEvidenceRunIds\.add\(runId\)/;
 
 const readOriginMainVerifierContextSource = (repoRoot) => {
-  const fetchMain = () => {
+  const showMain = () =>
     execFileSync(
       'git',
-      ['fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main', '--depth', '1'],
-      { cwd: repoRoot, stdio: 'pipe' },
+      ['show', 'origin/main:.github/scripts/agents_verifier_context.js'],
+      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
-  };
   try {
-    return execFileSync(
-      'git',
-      ['show', 'origin/main:.github/scripts/agents_verifier_context.js'],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
+    return showMain();
   } catch {
-    fetchMain();
-    return execFileSync(
-      'git',
-      ['show', 'origin/main:.github/scripts/agents_verifier_context.js'],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
+    try {
+      execFileSync(
+        'git',
+        ['fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main', '--depth', '1'],
+        { cwd: repoRoot, stdio: 'pipe' },
+      );
+      return showMain();
+    } catch {
+      return null;
+    }
   }
 };
 
@@ -5993,31 +5992,31 @@ const staleIssueOnlyEvidenceScenario = () => {
   };
 };
 
-test('issueOnlyEvidenceLines finding is a defect; not-planned issue closure does not apply (#6111)', () => {
+test('issueOnlyEvidenceLines finding is a defect; not-planned issue closure does not apply (#6111)', (t) => {
   const repoRoot = path.resolve(__dirname, '../../..');
   const contextPath = path.join(__dirname, '../agents_verifier_context.js');
   const branchSource = fs.readFileSync(contextPath, 'utf8');
   const mainSource = readOriginMainVerifierContextSource(repoRoot);
+  if (mainSource === null) {
+    t.skip('origin/main unavailable');
+    return;
+  }
   assert.doesNotMatch(
     branchSource,
     /issueOnlyEvidenceLines/,
     'managed verifier context must not reintroduce issueOnlyEvidenceLines promotion',
   );
-  if (!issueOnlyEvidenceLinesMainPromotion.test(mainSource)) {
-    return;
-  }
-  assert.match(
-    mainSource,
-    issueOnlyEvidenceLinesMainPromotion,
-    'advisory finding reproduces on origin/main; close #6111 via this PR (Closes #6111), not as not planned',
-  );
 });
 
-test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on main (#6111)', () => {
+test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on main (#6111)', (t) => {
   const repoRoot = path.resolve(__dirname, '../../..');
   const contextPath = path.join(__dirname, '../agents_verifier_context.js');
   const branchSource = fs.readFileSync(contextPath, 'utf8');
   const mainSource = readOriginMainVerifierContextSource(repoRoot);
+  if (mainSource === null) {
+    t.skip('origin/main unavailable');
+    return;
+  }
   if (issueOnlyEvidenceLinesMainPromotion.test(mainSource)) {
     assert.match(
       mainSource,
@@ -6038,9 +6037,13 @@ test('issueOnlyEvidenceLines defect on origin/main is cited until fix lands on m
   );
 });
 
-test('issueOnlyEvidenceLines regression fails on origin/main and passes on fixed verifier context (#6111)', async () => {
+test('issueOnlyEvidenceLines regression fails on origin/main and passes on fixed verifier context (#6111)', async (t) => {
   const repoRoot = path.resolve(__dirname, '../../..');
   const mainSource = readOriginMainVerifierContextSource(repoRoot);
+  if (mainSource === null) {
+    t.skip('origin/main unavailable');
+    return;
+  }
   if (!issueOnlyEvidenceLinesMainPromotion.test(mainSource)) {
     return;
   }
@@ -6069,9 +6072,13 @@ test('issueOnlyEvidenceLines regression fails on origin/main and passes on fixed
   assertIssueOnlyEvidenceRegressionGreen(fixedEvidence, staleRunId, staleHead, freshRunId);
 });
 
-test('issueOnlyEvidenceLines deliberate-break: origin/main promotes issue-labelled run to explicit proof', async () => {
+test('issueOnlyEvidenceLines deliberate-break: origin/main promotes issue-labelled run to explicit proof', async (t) => {
   const repoRoot = path.resolve(__dirname, '../../..');
   const mainSource = readOriginMainVerifierContextSource(repoRoot);
+  if (mainSource === null) {
+    t.skip('origin/main unavailable');
+    return;
+  }
   if (!issueOnlyEvidenceLinesMainPromotion.test(mainSource)) {
     return;
   }
