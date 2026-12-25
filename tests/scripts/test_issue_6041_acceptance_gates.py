@@ -66,11 +66,7 @@ def test_issue_6041_documented_gate_commands_pass() -> None:
     for gate in (REGRESSION_GATE, DELIBERATE_BREAK_GATE):
         # REGRESSION_GATE loads followup_issue_generator.py from disk; take the same
         # cross-process lock used by the deliberate-break test while it rewrites that file.
-        lock = (
-            locked_followup_generator_module_file()
-            if gate == REGRESSION_GATE
-            else nullcontext()
-        )
+        lock = locked_followup_generator_module_file() if gate == REGRESSION_GATE else nullcontext()
         with lock:
             completed = subprocess.run(
                 gate,
