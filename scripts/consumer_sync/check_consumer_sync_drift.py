@@ -11,9 +11,10 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import requests
 import yaml
@@ -22,6 +23,7 @@ try:
     from scripts.list_registered_consumer_repos import extract_repos
     from scripts.sync_manifest_compiler import (
         COPY_SYNCED_SECTIONS,
+        ROOT_SOURCE_SECTIONS,
         CompiledManifest,
         ManifestCompileError,
         ManifestEntry,
@@ -33,6 +35,7 @@ except ImportError:  # Direct run: put the root of scripts/ on sys.path.
     from list_registered_consumer_repos import extract_repos  # type: ignore[no-redef]
     from sync_manifest_compiler import (  # type: ignore[no-redef]
         COPY_SYNCED_SECTIONS,
+        ROOT_SOURCE_SECTIONS,
         CompiledManifest,
         ManifestCompileError,
         ManifestEntry,
@@ -957,6 +960,493 @@ def _escape_git_ere(value: str) -> str:
     return re.sub(r"([\\.^$*+?()|{}\[\]])", r"\\\1", value)
 
 
+@dataclass(frozen=True)
+class UndeliveredSourceItem:
+    """One undelivered copy-synced target recorded for a consumer repository."""
+
+    local_file: Path
+    remote_target: str
+    kind: str  # "missing" | "drift"
+    entry_target: str | None = None
+    entry_resolved_source: str | None = None
+    entry_is_directory: bool = False
+    remote_sha: str | None = None
+    remote_text: str | None = None
+
+
+@dataclass(frozen=True)
+class _FileCommit:
+    sha: str
+    committed_at: datetime
+    old_blob: str
+    new_blob: str
+    status: str
+
+
+@dataclass(frozen=True)
+class _ManifestEntrySnapshot:
+    target: str
+    resolved_source: str
+    is_directory: bool
+    sync_mode: str | None
+    include_repos: frozenset[str] | None
+    skip_repos: frozenset[str]
+    overwrite_repos: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _ManifestRemovalSnapshot:
+    target: str
+    skip_repos: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _ManifestSnapshot:
+    entries_by_target: dict[str, tuple[_ManifestEntrySnapshot, ...]]
+    removals_by_target: dict[str, _ManifestRemovalSnapshot]
+
+
+def _normalize_manifest_posix(raw: object) -> str:
+    if not isinstance(raw, str):
+        return ""
+    value = raw.strip()
+    if not value:
+        return ""
+    return PurePosixPath(value).as_posix()
+
+
+def _parse_manifest_repo_set(raw: object) -> frozenset[str]:
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(item.strip() for item in raw if isinstance(item, str) and item.strip())
+
+
+def _parse_manifest_skip_set(raw: object) -> frozenset[str]:
+    if not isinstance(raw, list):
+        return frozenset()
+    repos: set[str] = set()
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            repos.add(item.strip())
+        elif isinstance(item, dict):
+            repo = item.get("repo")
+            if isinstance(repo, str) and repo.strip():
+                repos.add(repo.strip())
+    return frozenset(repos)
+
+
+def _parse_manifest_snapshot(raw_text: str) -> _ManifestSnapshot | None:
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    try:
+        data = yaml.load(raw_text, Loader=loader)
+    except yaml.YAMLError:
+        return None
+    if data is None:
+        return _ManifestSnapshot(entries_by_target={}, removals_by_target={})
+    if not isinstance(data, dict):
+        return None
+
+    entries_by_target: dict[str, list[_ManifestEntrySnapshot]] = {}
+    for section in COPY_SYNCED_SECTIONS:
+        raw_entries = data.get(section)
+        if not isinstance(raw_entries, list):
+            continue
+        for raw in raw_entries:
+            if not isinstance(raw, dict):
+                continue
+            if raw.get("delivery", "copy") != "copy":
+                continue
+            source = _normalize_manifest_posix(raw.get("source"))
+            if not source:
+                continue
+            target = _normalize_manifest_posix(raw.get("target", source))
+            if not target:
+                continue
+            raw_tree = raw.get("source_tree")
+            if isinstance(raw_tree, str) and raw_tree in {"root", "template"}:
+                source_tree = raw_tree
+            else:
+                source_tree = "root" if section in ROOT_SOURCE_SECTIONS else "template"
+            resolved_source = (
+                source if source_tree == "root" else f"templates/consumer-repo/{source}"
+            )
+            raw_mode = raw.get("sync_mode")
+            sync_mode = raw_mode if isinstance(raw_mode, str) else None
+            include_repos = (
+                _parse_manifest_repo_set(raw.get("include_repos"))
+                if "include_repos" in raw and raw.get("include_repos") is not None
+                else None
+            )
+            snapshot_entry = _ManifestEntrySnapshot(
+                target=target,
+                resolved_source=resolved_source,
+                is_directory=bool(raw.get("is_directory", False)),
+                sync_mode=sync_mode,
+                include_repos=include_repos,
+                skip_repos=_parse_manifest_skip_set(raw.get("skip_repos")),
+                overwrite_repos=_parse_manifest_repo_set(raw.get("overwrite_repos")),
+            )
+            entries_by_target.setdefault(target, []).append(snapshot_entry)
+
+    removals_by_target: dict[str, _ManifestRemovalSnapshot] = {}
+    raw_removals = data.get("removals")
+    if isinstance(raw_removals, list):
+        for raw in raw_removals:
+            if not isinstance(raw, dict):
+                continue
+            target = _normalize_manifest_posix(raw.get("target"))
+            if not target:
+                continue
+            removals_by_target[target] = _ManifestRemovalSnapshot(
+                target=target,
+                skip_repos=_parse_manifest_skip_set(raw.get("skip_repos")),
+            )
+
+    return _ManifestSnapshot(
+        entries_by_target={key: tuple(value) for key, value in entries_by_target.items()},
+        removals_by_target=removals_by_target,
+    )
+
+
+def _snapshot_matches_source(
+    snapshot: _ManifestSnapshot,
+    *,
+    repo: str | None,
+    target: str,
+    resolved_source: str,
+    is_directory: bool,
+) -> bool:
+    for entry in snapshot.entries_by_target.get(target, ()):
+        if entry.resolved_source != resolved_source or entry.is_directory != is_directory:
+            continue
+        if repo:
+            if entry.include_repos is not None and repo not in entry.include_repos:
+                continue
+            if repo in entry.skip_repos:
+                continue
+            if entry.sync_mode == "create_only" and repo not in entry.overwrite_repos:
+                continue
+        elif entry.sync_mode == "create_only":
+            continue
+        return True
+    return False
+
+
+def _snapshot_matches_removal(
+    snapshot: _ManifestSnapshot,
+    *,
+    repo: str | None,
+    target: str,
+) -> bool:
+    removal = snapshot.removals_by_target.get(target)
+    if removal is None:
+        return False
+    return not (repo and repo in removal.skip_repos)
+
+
+def _parse_git_commit_lines(output: str) -> list[tuple[str, datetime]]:
+    commits: list[tuple[str, datetime]] = []
+    for line in output.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        parsed = parse_github_timestamp(parts[1].strip())
+        if parsed is not None:
+            commits.append((parts[0], parsed))
+    return commits
+
+
+class _ManifestHistoryCache:
+    """Cache parsed manifest snapshots and commit histories across repos."""
+
+    def __init__(self) -> None:
+        self._working: dict[Path, _ManifestSnapshot | None] = {}
+        self._commits: dict[
+            tuple[Path, str], tuple[list[tuple[str, datetime]], list[datetime]] | None
+        ] = {}
+        self._snapshots: dict[tuple[Path, str, str], _ManifestSnapshot | None] = {}
+
+    def _load_working(self, manifest_path: Path) -> _ManifestSnapshot | None:
+        resolved = manifest_path.resolve()
+        if resolved not in self._working:
+            try:
+                raw_text = resolved.read_text(encoding="utf-8")
+            except OSError:
+                self._working[resolved] = None
+            else:
+                self._working[resolved] = _parse_manifest_snapshot(raw_text)
+        return self._working[resolved]
+
+    def _load_commits(
+        self,
+        repo_root: Path,
+        rel: str,
+        *,
+        operation: str,
+        target_label: str,
+    ) -> tuple[list[tuple[str, datetime]], list[datetime]] | None:
+        key = (repo_root, rel)
+        if key not in self._commits:
+            output = _run_git_lookup(
+                repo_root,
+                ["log", "--first-parent", "--format=%H %cI", "--", rel],
+                operation=operation,
+                target=target_label,
+            )
+            if output is None:
+                self._commits[key] = None
+            else:
+                commits = _parse_git_commit_lines(output)
+                if not commits:
+                    self._commits[key] = None
+                else:
+                    suffix_max: list[datetime] = [commits[-1][1]] * len(commits)
+                    running = commits[-1][1]
+                    for idx in range(len(commits) - 2, -1, -1):
+                        ts = commits[idx][1]
+                        if ts > running:
+                            running = ts
+                        suffix_max[idx] = running
+                    self._commits[key] = (commits, suffix_max)
+        return self._commits[key]
+
+    def _load_commit_snapshot(
+        self, repo_root: Path, sha: str, rel: str
+    ) -> _ManifestSnapshot | None:
+        key = (repo_root, sha, rel)
+        if key not in self._snapshots:
+            output = _run_git_lookup(
+                repo_root,
+                ["show", f"{sha}:{rel}"],
+                operation="git show manifest snapshot",
+                target=f"{sha[:12]}:{rel}",
+            )
+            if output is None:
+                self._snapshots[key] = None
+            else:
+                snapshot = _parse_manifest_snapshot(output)
+                if snapshot is None:
+                    print(
+                        f"::warning::Failed to parse manifest snapshot {sha[:12]}:{rel}; "
+                        "falling back to Maint 68 delivery timestamps"
+                    )
+                self._snapshots[key] = snapshot
+        return self._snapshots[key]
+
+    def enrollment_time(
+        self,
+        manifest_path: Path,
+        repo_root: Path,
+        *,
+        predicate: Callable[[_ManifestSnapshot], bool],
+        floor_ts: datetime | None = None,
+        operation: str = "git log manifest history",
+        target_label: str | None = None,
+    ) -> tuple[str, datetime | None]:
+        """Return when ``predicate`` became continuously true on ``manifest_path``.
+
+        Returns:
+        - ``("absent", None)`` when the working-tree manifest does not satisfy
+          ``predicate`` (e.g., stub manifest in a unit test with mocked compilation).
+        - ``("error", None)`` when git history cannot be read/parsed or when the
+          working-tree requirement is not yet committed on HEAD.
+        - ``("ok", enrolled_at)`` with the commit timestamp of the oldest commit in the
+          contiguous first-parent suffix satisfying ``predicate`` (or an upper bound
+          ``<= floor_ts`` when ``floor_ts`` is provided and all remaining commits are
+          at or before ``floor_ts``).
+        """
+        working = self._load_working(manifest_path)
+        if working is None or not predicate(working):
+            return "absent", None
+
+        try:
+            rel = manifest_path.resolve().relative_to(repo_root).as_posix()
+        except ValueError:
+            return "error", None
+
+        loaded = self._load_commits(
+            repo_root,
+            rel,
+            operation=operation,
+            target_label=target_label or rel,
+        )
+        if loaded is None:
+            return "error", None
+        commits, suffix_max = loaded
+
+        enrolled_at: datetime | None = None
+        for idx, (sha, committed_at) in enumerate(commits):
+            snapshot = self._load_commit_snapshot(repo_root, sha, rel)
+            if snapshot is None:
+                return "error", None
+            if not predicate(snapshot):
+                if idx == 0:
+                    return "error", None
+                break
+            enrolled_at = committed_at
+            if floor_ts is not None and suffix_max[idx] <= floor_ts:
+                break
+
+        if enrolled_at is None:
+            return "error", None
+        return "ok", enrolled_at
+
+
+def _git_file_history(
+    file_path: Path,
+    repo_root: Path,
+    history_cache: dict[tuple[Path, str], list[_FileCommit] | None],
+) -> list[_FileCommit] | None:
+    """Return first-parent commit history (with blob SHAs) for ``file_path``'s current lifetime."""
+    try:
+        rel = file_path.resolve().relative_to(repo_root).as_posix()
+    except ValueError:
+        return None
+
+    key = (repo_root, rel)
+    if key in history_cache:
+        return history_cache[key]
+
+    output = _run_git_lookup(
+        repo_root,
+        [
+            "log",
+            "--first-parent",
+            "-m",
+            "--raw",
+            "--no-abbrev",
+            "--format=COMMIT %H %cI",
+            "--",
+            rel,
+        ],
+        operation="git log file history",
+        target=rel,
+    )
+    if output is None:
+        history_cache[key] = None
+        return None
+
+    commits: list[_FileCommit] = []
+    current_sha = ""
+    current_ts: datetime | None = None
+    current_old = ""
+    current_new = ""
+    current_status = ""
+
+    def _flush() -> bool:
+        if not current_sha or current_ts is None:
+            return True
+        if current_status.startswith("D"):
+            return False
+        commits.append(
+            _FileCommit(
+                sha=current_sha,
+                committed_at=current_ts,
+                old_blob=current_old,
+                new_blob=current_new,
+                status=current_status,
+            )
+        )
+        return True
+
+    for line in output.splitlines():
+        if line.startswith("COMMIT "):
+            if not _flush():
+                break
+            parts = line[len("COMMIT ") :].strip().split(None, 1)
+            current_sha = parts[0] if len(parts) == 2 else ""
+            current_ts = parse_github_timestamp(parts[1].strip()) if len(parts) == 2 else None
+            current_old = ""
+            current_new = ""
+            current_status = ""
+        elif line.startswith(":") and "\t" in line:
+            meta, _rest = line[1:].split("\t", 1)
+            fields = meta.split()
+            if len(fields) >= 5 and not current_new:
+                current_old = fields[2]
+                current_new = fields[3]
+                current_status = fields[4]
+    else:
+        _flush()
+
+    history_cache[key] = commits
+    return commits
+
+
+def _git_blob_comparable_lines(
+    repo_root: Path,
+    blob_sha: str,
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
+) -> tuple[str, list[str] | None]:
+    """Read ``blob_sha`` from git and return ``("ok", comparable_lines)``, ``("binary", None)``, or ``("error", None)``."""
+    key = (repo_root, blob_sha)
+    if key in blob_cache:
+        return blob_cache[key]
+    try:
+        raw = subprocess.check_output(
+            ["git", "-C", str(repo_root), "cat-file", "-p", blob_sha],
+            stderr=subprocess.PIPE,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = ""
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            stderr_text = (
+                exc.stderr.decode("utf-8", errors="replace")
+                if isinstance(exc.stderr, bytes)
+                else str(exc.stderr)
+            )
+            stderr_lines = [line.strip() for line in stderr_text.splitlines() if line.strip()]
+            if stderr_lines:
+                detail = stderr_lines[0]
+        if not detail:
+            detail = str(exc) or type(exc).__name__
+        print(
+            f"::warning::Git lookup failed (git cat-file blob) for {blob_sha}: {detail}; "
+            "falling back to Maint 68 delivery timestamps"
+        )
+        blob_cache[key] = ("error", None)
+        return blob_cache[key]
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        blob_cache[key] = ("binary", None)
+        return blob_cache[key]
+    blob_cache[key] = ("ok", comparable_lines(text))
+    return blob_cache[key]
+
+
+def _find_matched_commit_index(
+    file_history: list[_FileCommit],
+    *,
+    remote_sha: str | None,
+    remote_text: str | None,
+    repo_root: Path,
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
+) -> tuple[str, int | None]:
+    """Locate the most recent historical commit matching a consumer's current file.
+
+    Checks commits newest-to-oldest (starting at ``index=1``, since ``index=0`` is HEAD)
+    using exact blob SHA first and header-insensitive ``comparable_lines`` second, so an
+    intermediate header-only commit cannot mask a converged consumer. Returns
+    ``("ok", index)`` when a match is found, ``("none", None)`` when no historical
+    commit matches, or ``("error", None)`` on a git read error.
+    """
+    remote_lines = comparable_lines(remote_text) if remote_text is not None else None
+    for idx in range(1, len(file_history)):
+        blob_sha = file_history[idx].new_blob
+        if not blob_sha or set(blob_sha) == {"0"}:
+            continue
+        if remote_sha and blob_sha == remote_sha:
+            return "ok", idx
+        if remote_lines is not None:
+            status, lines = _git_blob_comparable_lines(repo_root, blob_sha, blob_cache)
+            if status == "error":
+                return "error", None
+            if status == "ok" and lines == remote_lines:
+                return "ok", idx
+    return "none", None
+
+
 def _select_undelivered_commit_time(
     commits: list[datetime],
     last_delivered_at: datetime | None,
@@ -1047,15 +1537,184 @@ def _git_oldest_undelivered_removal_time(
     return _git_oldest_undelivered_file_time(manifest_path, repo_root, last_delivered_at)
 
 
+def _normalize_entry_resolved_source(
+    raw_resolved_source: str,
+    manifest_root: Path,
+) -> str | None:
+    candidate = Path(raw_resolved_source)
+    if candidate.is_absolute():
+        try:
+            return candidate.resolve().relative_to(manifest_root).as_posix()
+        except ValueError:
+            return None
+    return _normalize_manifest_posix(raw_resolved_source) or None
+
+
+def _resolve_source_item_change(
+    item: UndeliveredSourceItem,
+    *,
+    repo: str | None,
+    last_delivered_at: datetime | None,
+    manifest_path: Path | None,
+    root_cache: dict[Path, Path | None],
+    shallow_cache: dict[Path, bool],
+    manifest_cache: _ManifestHistoryCache,
+    file_history_cache: dict[tuple[Path, str], list[_FileCommit] | None],
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
+) -> tuple[datetime, str] | None:
+    if not item.local_file.is_file():
+        return None
+    repo_root = _resolve_git_repo_root(
+        item.local_file, root_cache=root_cache, shallow_cache=shallow_cache
+    )
+    if repo_root is None:
+        return None
+    try:
+        file_label = item.local_file.resolve().relative_to(repo_root).as_posix()
+    except ValueError:
+        return None
+
+    file_history = _git_file_history(item.local_file, repo_root, file_history_cache)
+    if not file_history:
+        return None
+    file_created_at = file_history[-1].committed_at
+
+    manifest_label: str | None = None
+    manifest_root: Path | None = None
+    entry_resolved_rel: str | None = None
+    can_check_manifest = (
+        manifest_path is not None
+        and manifest_path.is_file()
+        and bool(item.entry_target)
+        and bool(item.entry_resolved_source)
+    )
+    if can_check_manifest and manifest_path is not None:
+        manifest_root = _resolve_git_repo_root(
+            manifest_path, root_cache=root_cache, shallow_cache=shallow_cache
+        )
+        if manifest_root is None:
+            return None
+        try:
+            manifest_label = manifest_path.resolve().relative_to(manifest_root).as_posix()
+        except ValueError:
+            return None
+        entry_resolved_rel = _normalize_entry_resolved_source(
+            str(item.entry_resolved_source), manifest_root
+        )
+
+    def _lookup_enrollment(floor_ts: datetime | None) -> tuple[str, datetime | None]:
+        if (
+            not can_check_manifest
+            or manifest_path is None
+            or manifest_root is None
+            or not item.entry_target
+            or not entry_resolved_rel
+        ):
+            return "absent", None
+        target_key = item.entry_target
+        source_key = entry_resolved_rel
+        is_dir = item.entry_is_directory
+        return manifest_cache.enrollment_time(
+            manifest_path,
+            manifest_root,
+            predicate=lambda snap: _snapshot_matches_source(
+                snap,
+                repo=repo,
+                target=target_key,
+                resolved_source=source_key,
+                is_directory=is_dir,
+            ),
+            floor_ts=floor_ts,
+        )
+
+    def _label_for(selected_at: datetime, enrolled_at: datetime | None) -> str:
+        if (
+            enrolled_at is not None
+            and selected_at == enrolled_at
+            and manifest_label is not None
+            and not any(commit.committed_at == selected_at for commit in file_history)
+        ):
+            return f"{manifest_label} ({item.remote_target})"
+        return file_label
+
+    if item.kind == "missing":
+        status, enrolled_at = _lookup_enrollment(file_created_at)
+        if status == "error":
+            return None
+        first_required_at = (
+            max(enrolled_at, file_created_at) if enrolled_at is not None else file_created_at
+        )
+        return first_required_at, _label_for(first_required_at, enrolled_at)
+
+    if item.kind == "drift":
+        match_status, matched_idx = _find_matched_commit_index(
+            file_history,
+            remote_sha=item.remote_sha,
+            remote_text=item.remote_text,
+            repo_root=repo_root,
+            blob_cache=blob_cache,
+        )
+        if match_status == "error":
+            return None
+        if matched_idx is not None:
+            source_at = file_history[matched_idx - 1].committed_at
+            status, enrolled_at = _lookup_enrollment(source_at)
+            if status == "error":
+                return None
+            selected_at = max(enrolled_at, source_at) if enrolled_at is not None else source_at
+            return selected_at, _label_for(selected_at, enrolled_at)
+        if item.remote_text is not None or item.remote_sha is None:
+            # Readable remote file matched no historical canonical commit (consumer-side
+            # drift): anchor from when this requirement first applied rather than letting
+            # a newer source edit renew the lease.
+            status, enrolled_at = _lookup_enrollment(file_created_at)
+            if status == "error":
+                return None
+            first_required_at = (
+                max(enrolled_at, file_created_at) if enrolled_at is not None else file_created_at
+            )
+            return first_required_at, _label_for(first_required_at, enrolled_at)
+        # Remote blob text could not be fetched/decoded and raw SHA did not match: bound
+        # file history by manifest applicability and fall back to delivery-anchored selection.
+        status, enrolled_at = _lookup_enrollment(file_created_at)
+        if status == "error":
+            return None
+        first_required_at = (
+            max(enrolled_at, file_created_at) if enrolled_at is not None else file_created_at
+        )
+        effective_commits = [
+            commit.committed_at
+            for commit in file_history
+            if commit.committed_at > first_required_at
+        ]
+        effective_commits.append(first_required_at)
+        selected_at = _select_undelivered_commit_time(effective_commits, last_delivered_at)
+        if selected_at is None:
+            return None
+        return selected_at, _label_for(selected_at, enrolled_at)
+
+    selected_at = _select_undelivered_commit_time(
+        [commit.committed_at for commit in file_history],
+        last_delivered_at,
+    )
+    if selected_at is None:
+        return None
+    return selected_at, file_label
+
+
 def find_oldest_undelivered_source_change(
-    source_files: Iterable[Path],
+    source_files: Iterable[Path | UndeliveredSourceItem],
     *,
     last_delivered_at: datetime | None = None,
     manifest_path: Path | None = None,
     removal_targets: Iterable[str] = (),
+    repo: str | None = None,
     _root_cache: dict[Path, Path | None] | None = None,
     _shallow_cache: dict[Path, bool] | None = None,
     _commit_cache: dict[tuple[str, str], datetime | None] | None = None,
+    _manifest_cache: _ManifestHistoryCache | None = None,
+    _file_history_cache: dict[tuple[Path, str], list[_FileCommit] | None] | None = None,
+    _blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]] | None = None,
 ) -> tuple[datetime | None, str | None]:
     """Find the oldest undelivered source commit among drifted/missing/obsolete items.
 
@@ -1064,14 +1723,36 @@ def find_oldest_undelivered_source_change(
     timestamp cannot be resolved from git, so unknown-age drift is never masked by a
     newer tracked file.
     """
-    files = sorted({Path(item) for item in source_files}, key=str)
+    path_files: list[Path] = []
+    source_items: list[UndeliveredSourceItem] = []
+    for item in source_files:
+        if isinstance(item, UndeliveredSourceItem):
+            source_items.append(item)
+        else:
+            path_files.append(Path(item))
+
+    files = sorted(set(path_files), key=str)
+    unique_items = sorted(
+        set(source_items),
+        key=lambda entry: (
+            str(entry.local_file),
+            entry.remote_target,
+            entry.kind,
+            entry.entry_target or "",
+            entry.entry_resolved_source or "",
+            entry.remote_sha or "",
+        ),
+    )
     removals = sorted({str(target) for target in removal_targets if target})
-    if not files and not removals:
+    if not files and not unique_items and not removals:
         return None, None
 
     root_cache = _root_cache if _root_cache is not None else {}
     shallow_cache = _shallow_cache if _shallow_cache is not None else {}
     commit_cache = _commit_cache if _commit_cache is not None else {}
+    manifest_cache = _manifest_cache if _manifest_cache is not None else _ManifestHistoryCache()
+    file_history_cache = _file_history_cache if _file_history_cache is not None else {}
+    blob_cache = _blob_cache if _blob_cache is not None else {}
 
     oldest: tuple[datetime, str] | None = None
 
@@ -1099,6 +1780,23 @@ def find_oldest_undelivered_source_change(
         if oldest is None or candidate < oldest:
             oldest = candidate
 
+    for source_item in unique_items:
+        resolved_candidate = _resolve_source_item_change(
+            source_item,
+            repo=repo,
+            last_delivered_at=last_delivered_at,
+            manifest_path=manifest_path,
+            root_cache=root_cache,
+            shallow_cache=shallow_cache,
+            manifest_cache=manifest_cache,
+            file_history_cache=file_history_cache,
+            blob_cache=blob_cache,
+        )
+        if resolved_candidate is None:
+            return None, None
+        if oldest is None or resolved_candidate < oldest:
+            oldest = resolved_candidate
+
     if removals:
         if manifest_path is None or not manifest_path.is_file():
             return None, None
@@ -1112,11 +1810,27 @@ def find_oldest_undelivered_source_change(
         except ValueError:
             return None, None
         for removal_target in removals:
-            cache_key = ("removal", f"{manifest_path.resolve()}::{removal_target}")
+            cache_key = ("removal", f"{manifest_path.resolve()}::{repo or ''}::{removal_target}")
             if cache_key not in commit_cache:
-                commit_cache[cache_key] = _git_oldest_undelivered_removal_time(
-                    manifest_path, removal_target, manifest_root, last_delivered_at
+                status, enrolled_at = manifest_cache.enrollment_time(
+                    manifest_path,
+                    manifest_root,
+                    predicate=lambda snap, target_key=removal_target: _snapshot_matches_removal(
+                        snap,
+                        repo=repo,
+                        target=target_key,
+                    ),
+                    operation="git log removal history",
+                    target_label=f"{manifest_label} ({removal_target})",
                 )
+                if status == "ok":
+                    commit_cache[cache_key] = enrolled_at
+                elif status == "error":
+                    commit_cache[cache_key] = None
+                else:
+                    commit_cache[cache_key] = _git_oldest_undelivered_removal_time(
+                        manifest_path, removal_target, manifest_root, last_delivered_at
+                    )
             commit_time = commit_cache[cache_key]
             if commit_time is None:
                 return None, None
@@ -1128,8 +1842,8 @@ def find_oldest_undelivered_source_change(
 
 
 def find_oldest_undelivered_changes_by_repo(
-    undelivered_sources_by_repo: dict[str, set[Path]],
-    undelivered_removals_by_repo: dict[str, set[str]],
+    undelivered_sources_by_repo: Mapping[str, Iterable[Path | UndeliveredSourceItem]],
+    undelivered_removals_by_repo: Mapping[str, Iterable[str]],
     *,
     last_delivered_at: datetime | None = None,
     manifest_path: Path | None = None,
@@ -1138,6 +1852,9 @@ def find_oldest_undelivered_changes_by_repo(
     root_cache: dict[Path, Path | None] = {}
     shallow_cache: dict[Path, bool] = {}
     commit_cache: dict[tuple[str, str], datetime | None] = {}
+    manifest_cache = _ManifestHistoryCache()
+    file_history_cache: dict[tuple[Path, str], list[_FileCommit] | None] = {}
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]] = {}
     results: dict[str, tuple[datetime, str]] = {}
 
     repos = sorted(set(undelivered_sources_by_repo) | set(undelivered_removals_by_repo))
@@ -1147,9 +1864,13 @@ def find_oldest_undelivered_changes_by_repo(
             last_delivered_at=last_delivered_at,
             manifest_path=manifest_path,
             removal_targets=undelivered_removals_by_repo.get(repo, ()),
+            repo=repo,
             _root_cache=root_cache,
             _shallow_cache=shallow_cache,
             _commit_cache=commit_cache,
+            _manifest_cache=manifest_cache,
+            _file_history_cache=file_history_cache,
+            _blob_cache=blob_cache,
         )
         if change_at is not None and change_file is not None:
             results[repo] = (change_at, change_file)
@@ -1869,7 +2590,9 @@ def main() -> int:
     obsolete: set[str] = set()
     unmeasured_create_only: set[str] = set()
     skipped: set[str] = set()
-    undelivered_sources_by_repo: dict[str, set[Path]] = {repo: set() for repo in repos}
+    undelivered_sources_by_repo: dict[str, set[UndeliveredSourceItem]] = {
+        repo: set() for repo in repos
+    }
     undelivered_removals_by_repo: dict[str, set[str]] = {repo: set() for repo in repos}
 
     remote_trees: dict[str, dict[str, dict[str, object]]] = {}
@@ -1894,36 +2617,77 @@ def main() -> int:
         if sync_pr_error:
             sync_pr_lookup_errors.append(sync_pr_error)
 
-    def _check_file(local_file: Path, remote_target: str, repo: str) -> None:
+    def _check_file(
+        local_file: Path,
+        remote_target: str,
+        repo: str,
+        *,
+        entry: ManifestEntry | None = None,
+    ) -> None:
         """Compare a single local file against its remote counterpart."""
+        entry_target = entry.target if entry is not None else None
+        entry_resolved_source = entry.resolved_source if entry is not None else None
+        entry_is_directory = bool(entry.is_directory) if entry is not None else False
         remote_entry = remote_trees.get(repo, {}).get(remote_target)
         if remote_entry is None:
             missing.add(f"{repo}: {remote_target}")
-            undelivered_sources_by_repo[repo].add(local_file)
+            undelivered_sources_by_repo[repo].add(
+                UndeliveredSourceItem(
+                    local_file=local_file,
+                    remote_target=remote_target,
+                    kind="missing",
+                    entry_target=entry_target,
+                    entry_resolved_source=entry_resolved_source,
+                    entry_is_directory=entry_is_directory,
+                )
+            )
             return
         if remote_entry.get("type") != "blob" or not remote_entry.get("sha"):
             errors.add(f"{repo}: {remote_target} (unexpected remote tree entry)")
             return
         local_bytes = local_file.read_bytes()
-        if str(remote_entry["sha"]) == git_blob_hash(local_bytes):
+        remote_sha = str(remote_entry["sha"])
+        if remote_sha == git_blob_hash(local_bytes):
             return
         # Raw bytes differ -- but maint-68 syncs using a header-insensitive comparison
         # (comparable_lines), so a difference only in leading comment/blank headers is
         # something the syncer will NEVER rewrite; reporting it as drift would be an
         # eternal false positive (review E1). Confirm real drift the same way before
         # flagging. On any fetch/decode failure, fall back to the raw-bytes verdict.
-        remote_text = read_blob(repo, str(remote_entry["sha"]))
+        remote_text = read_blob(repo, remote_sha)
         try:
             local_text = local_bytes.decode("utf-8")
         except UnicodeDecodeError:
             local_text = None
         if remote_text is None or local_text is None:
             drift.add(f"{repo}: {remote_target}")
-            undelivered_sources_by_repo[repo].add(local_file)
+            undelivered_sources_by_repo[repo].add(
+                UndeliveredSourceItem(
+                    local_file=local_file,
+                    remote_target=remote_target,
+                    kind="drift",
+                    entry_target=entry_target,
+                    entry_resolved_source=entry_resolved_source,
+                    entry_is_directory=entry_is_directory,
+                    remote_sha=remote_sha,
+                    remote_text=remote_text,
+                )
+            )
             return
         if comparable_lines(local_text) != comparable_lines(remote_text):
             drift.add(f"{repo}: {remote_target}")
-            undelivered_sources_by_repo[repo].add(local_file)
+            undelivered_sources_by_repo[repo].add(
+                UndeliveredSourceItem(
+                    local_file=local_file,
+                    remote_target=remote_target,
+                    kind="drift",
+                    entry_target=entry_target,
+                    entry_resolved_source=entry_resolved_source,
+                    entry_is_directory=entry_is_directory,
+                    remote_sha=remote_sha,
+                    remote_text=remote_text,
+                )
+            )
 
     for section in sections:
         for entry in compiled.section(section):
@@ -1959,9 +2723,9 @@ def main() -> int:
                         if child.is_file():
                             rel = child.relative_to(local_path)
                             remote_target = join_remote_path(entry.target, rel)
-                            _check_file(child, remote_target, repo)
+                            _check_file(child, remote_target, repo, entry=entry)
                 else:
-                    _check_file(local_path, entry.target, repo)
+                    _check_file(local_path, entry.target, repo, entry=entry)
 
     for removal in compiled.removals:
         skip_repos = {rule.repo for rule in removal.skip_repos}
