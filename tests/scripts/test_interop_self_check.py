@@ -503,9 +503,11 @@ def _build_computed_run_dir(
                 "ontology_key": "perf.annual_return",
                 "entity_ref": "fund:summit_arc_special_situations",
                 "document_id": f"document:{input_sha}",
-                "window_start": "2025-01-31",
-                "window_end": "2025-02-28",
+                "window_start": "2025-05-01",
+                "window_end": "2026-04-30",
                 "frequency": "M",
+                "return_basis": "net",
+                "currency": "USD",
                 "value": 0.1956,
                 "unit": "ratio_per_year",
                 "provenance": {
