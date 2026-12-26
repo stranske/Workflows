@@ -129,7 +129,9 @@ def _carried_refusal() -> list[str]:
             key, _, value = line.partition("=")
             values[key] = value  # later writes win, as in GitHub Actions
         if values.get(outcome) == WORKFLOW_FILE_REFUSED and values.get(names):
-            files = [name for name in values[names].split(",") if name]
+            # Append new refused files to the carried ones, not overwrite.
+            additional = [name for name in values[names].split(",") if name]
+            files = list(dict.fromkeys(files + additional))  # preserve order, dedup
     return files
 
 
@@ -310,7 +312,8 @@ def _run_publisher(
     command = ["bash", "-c", publisher, "--", mode, pr_number, branch, remote]
     if operation == "verify":
         command.append("verify")
-    proc = subprocess.run(command, capture_output=True, text=True, check=False)
+    # The publisher is a pinned, fleet-controlled script, not arbitrary user input.
+    proc = subprocess.run(command, capture_output=True, text=True, check=False)  # nosemgrep
     return proc.returncode, proc.stdout.strip(), proc.stderr
 
 

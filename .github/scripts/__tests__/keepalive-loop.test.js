@@ -9947,9 +9947,9 @@ for (const loopPath of ['../keepalive_loop.js',
     const { evaluateKeepaliveLoop } = require(loopPath);
     const pr = (head) => ({ number: 6138, head: { ref: 'feature/refused', sha: head },
       labels: [{ name: 'agent:codex' }],
-      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n- [ ] a` });
+      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n- [x] a` });
     const run = async ({ head, consecutiveFixRounds = 0, forceRetry = false, tasks }) => {
-      const body = tasks ? `## Tasks\n${tasks}\n## Acceptance Criteria\n- [ ] a` : pr(head).body;
+      const body = tasks ? `## Tasks\n${tasks}\n## Acceptance Criteria\n- [x] a` : pr(head).body;
       const comments = refusalComments({ prNumber: 6138, refusedHead: 'sha-delivered', files: [refusedFile], productive: true });
       if (consecutiveFixRounds) {
         comments.push({ id: 33, body: formatStateComment({ trace: '', iteration: 3,

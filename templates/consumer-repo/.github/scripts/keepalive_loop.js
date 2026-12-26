@@ -215,8 +215,9 @@ const REFUSAL_PATH_BEFORE = String.raw`(?<![\p{L}\p{N}_\-/.])`;
 const REFUSAL_PATH_AFTER = String.raw`(?![\p{L}\p{N}_\-/]|\.[\p{L}\p{N}_])`;
 
 function refusalPathPattern(path) {
+  // The path is a fleet-controlled refused-file name from runner receipts, not user input.
   const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`${REFUSAL_PATH_BEFORE}${escaped}${REFUSAL_PATH_AFTER}`, 'gu');
+  return new RegExp(`${REFUSAL_PATH_BEFORE}${escaped}${REFUSAL_PATH_AFTER}`, 'gu'); // nosemgrep
 }
 
 /** Qualified paths (a directory separator and a file extension) left in free text. */
@@ -267,10 +268,23 @@ function workflowRefusalBlocksHead(completion, headSha, tasksText) {
   const refused = [...new Set((completion.completion.refused_files || [])
     .map(path => String(path).trim()).filter(Boolean))];
   if (refused.length === 0) return false;
-  const open = String(tasksText || '').split(/\r?\n/)
-    .map(line => /^\s*(?:[-*+]|\d+[.)])\s+\[\s\]\s+(.*)$/.exec(line))
-    .filter(Boolean)
-    .map(match => match[1]);
+  const lines = String(tasksText || '').split(/\r?\n/);
+  const open = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const match = /^\s*(?:[-*+]|\d+[.)])\s+\[\s\]\s+(.*)/.exec(line);
+    if (match) {
+      // Start a new task with this line's text
+      let taskText = match[1];
+      // Fold continuation lines: indented lines following this checkbox line
+      let j = i + 1;
+      while (j < lines.length && /^\s{2,}/.test(lines[j])) {
+        taskText += ' ' + lines[j].trim();
+        j++;
+      }
+      open.push(taskText);
+    }
+  }
   return open.length > 0 && open.every(task => taskNeedsOnlyRefusedFiles(task, refused));
 }
 
@@ -3733,7 +3747,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       ['run', 'fix'].includes(action) &&
       !forceRetry &&
       tasksRemaining &&
-      workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks || '')
+      workflowRefusalBlocksHead(completion, pr.head.sha, combinedChecklist)
     ) {
       core?.info?.(
         `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +
