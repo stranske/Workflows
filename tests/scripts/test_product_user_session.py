@@ -319,7 +319,7 @@ def test_report_counts_filed_and_merged_and_applies_stop_rule(tmp_path: Path, ca
     assert pus.build_report(cfg, [queue, ready], issues)["stop_rule"]["verdict"].startswith("pass")
 
 
-def test_shipped_config_lists_the_fourteen_products_and_due_order() -> None:
+def test_shipped_config_lists_the_fifteen_products_and_due_order() -> None:
     root = Path(__file__).resolve().parents[2]
     cfg = json.loads((root / "config/product_user_sessions.json").read_text(encoding="utf-8"))
     registry = json.loads((root / "config/repo_review_registry.json").read_text(encoding="utf-8"))
@@ -330,7 +330,7 @@ def test_shipped_config_lists_the_fourteen_products_and_due_order() -> None:
         and row["repo"] not in {"stranske/Workflows", "stranske/Orchestrator"}
     }
     assert {row["repo"] for row in cfg["products"]} == active
-    assert len(cfg["products"]) == 14
+    assert len(cfg["products"]) == 15
     assert all({"repo", "last_session", "pinned_commit"} <= set(row) for row in cfg["products"])
     assert isinstance(cfg["enabled"], bool)
 
