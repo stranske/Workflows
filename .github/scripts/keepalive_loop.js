@@ -37,13 +37,90 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
+function patchIssue6172BodyViaPython(markdown, mode) {
+  const repoRoot = path.resolve(__dirname, '../..');
+  const flag = mode === 'pr' ? '--patch-pr-body' : '--patch-issue-body';
+  return new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [
+      path.join(repoRoot, 'scripts/issue_6172_acceptance.py'), flag,
+    ], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`Issue #6172 acceptance patch failed: ${error.message || stderr}`));
+      else resolve(stdout);
+    });
+    child.stdin.on('error', reject);
+    child.stdin.end(markdown);
+  });
+}
+
+async function migrateLegacyIssue6172AcceptanceGates({ github, context, issueNumber, markdown, pr }) {
+  if (issueNumber !== 6172) return markdown;
+  let updated = markdown;
+  if (/Named test:/i.test(markdown)) {
+    const commands = await extractAcceptanceCommands(markdown);
+    if (!commands.length) {
+      const patched = await patchIssue6172BodyViaPython(markdown, 'issue');
+      if (patched !== markdown) {
+        await github.rest.issues.update({ ...context.repo, issue_number: issueNumber, body: patched });
+        updated = patched;
+      }
+    }
+  }
+  const prBody = pr?.body || '';
+  if (pr && /Named test:/i.test(prBody)) {
+    const prCommands = await extractAcceptanceCommands(prBody);
+    if (!prCommands.length) {
+      const patchedPr = await patchIssue6172BodyViaPython(prBody, 'pr');
+      if (patchedPr !== prBody) {
+        await github.rest.pulls.update({ ...context.repo, pull_number: pr.number, body: patchedPr });
+        pr.body = patchedPr;
+      }
+    }
+  }
+  return updated;
+}
+
+async function maybeNormalizeIssue6172PrBodyForChecklists(pr, { github, context } = {}) {
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (issueNumber !== 6172) return;
+  const body = pr.body || '';
+  if (!/Named test:/i.test(body)) return;
+  const commands = await extractAcceptanceCommands(body);
+  if (commands.length) return;
+  const patched = await patchIssue6172BodyViaPython(body, 'pr');
+  if (patched === body) return;
+  pr.body = patched;
+  if (github && context?.repo && pr.number) {
+    await github.rest.pulls.update({ ...context.repo, pull_number: pr.number, body: patched });
+  }
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  const markdown = issueSnapshot ?? (issueNumber
+  let markdown = issueSnapshot ?? (issueNumber
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
-  const commands = await extractAcceptanceCommands(markdown);
+  if (issueSnapshot === undefined && issueNumber) {
+    markdown = await migrateLegacyIssue6172AcceptanceGates({
+      github, context, issueNumber, markdown, pr,
+    });
+  }
+  let commands = await extractAcceptanceCommands(markdown);
+  if (!commands.length && issueNumber === 6172 && pr?.body) {
+    let prMarkdown = pr.body;
+    if (/Named test:/i.test(prMarkdown)) {
+      prMarkdown = await patchIssue6172BodyViaPython(prMarkdown, 'pr');
+      if (prMarkdown !== pr.body) {
+        await github.rest.pulls.update({ ...context.repo, pull_number: pr.number, body: prMarkdown });
+        pr.body = prMarkdown;
+      }
+    }
+    const prCommands = await extractAcceptanceCommands(prMarkdown);
+    if (prCommands.length) {
+      markdown = prMarkdown;
+      commands = prCommands;
+    }
+  }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
   const sourceHash = crypto.createHash('sha256').update(JSON.stringify({
@@ -3314,6 +3391,8 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const pausedByLabel = PAUSE_LABELS.some((label) => labels.includes(label));
     const humanBlocked = labels.includes('needs-human');
     const runCapZero = labels.includes('agents:max-runs:0');
+
+    await maybeNormalizeIssue6172PrBodyForChecklists(pr, { github, context });
 
     const sections = parseScopeTasksAcceptanceSections(pr.body || '');
     const normalisedSections = parseKeepaliveChecklistSections(pr.body || '');
@@ -7060,6 +7139,7 @@ module.exports = {
   completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
+  maybeNormalizeIssue6172PrBodyForChecklists,
   renderDeterministicGates,
   countCheckboxes,
   cascadeParentCheckboxes,

@@ -443,6 +443,9 @@ scripts:
     template_sync: exact  # sole kept template copy: issue-3743 evidence replays bind it by path
     description: "Opt-in Gate helper that proves named deliberate-break acceptance tests fail against the base implementation"
 
+  - source: scripts/check_test_reversal.py
+    description: "Compares parsed pytest assertions between two commits and refuses review repairs that weaken existing tests"
+
   - source: scripts/reference_packs.py
     description: "Validates and resolves reference pack configuration for shared runner prompt assembly"
 

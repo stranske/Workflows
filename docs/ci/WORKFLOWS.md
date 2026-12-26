@@ -175,7 +175,7 @@ shared `.github/workflows/ci-python-versions.env` is managed.
 | Actions name | Consumer template file | Delivery | Purpose |
 | --- | --- | --- | --- |
 | Agents PR Event Hub | [`agents-80-pr-event-hub.yml`](../../templates/consumer-repo/.github/workflows/agents-80-pr-event-hub.yml) | Managed | Routes PR metadata updates, bot review threads and issue-only verifier follow-ups in consolidated mode. |
-| Agents Gate Followups | [`agents-81-gate-followups.yml`](../../templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml) | Managed | Evaluates keepalive and agent repairs after Gate, handles eligible PR wakeups and dispatches selected workers. |
+| Agents Gate Followups | [`agents-81-gate-followups.yml`](../../templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml) | Managed | Evaluates keepalive and agent repairs after Gate, handles eligible PR wakeups and dispatches selected workers; on `synchronize`, compares parsed pytest assertions against the reviewed head when `<!-- user-review:v1 -->` threads exist and replies on each marked thread if an existing assertion was weakened. |
 | Auto-Label Issues | [`agents-auto-label.yml`](../../templates/consumer-repo/.github/workflows/agents-auto-label.yml) | Managed | Applies semantic issue labels using the shared label matcher. |
 | Duplicate Detection | [`agents-dedup.yml`](../../templates/consumer-repo/.github/workflows/agents-dedup.yml) | Managed | Finds similar open issues and reports likely duplicates. |
 | Agents Guard Fork Status Publisher | [`agents-guard-fork-status.yml`](../../templates/consumer-repo/.github/workflows/agents-guard-fork-status.yml) | Managed | Publishes the Guard commit status for the verified fork PR head and run attempt. |
@@ -312,6 +312,8 @@ branch. If the job reports patch delivery, download `autofix-patch-pr-<number>`
 from the caller's run artifacts.
 
 In consumers, [Agents Gate Followups](../../templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml) evaluates repairs after Gate completes when consolidated workflows are enabled. The receiving repository's formatter caller appears as [Autofix](../../templates/consumer-repo/.github/workflows/autofix.yml).
+
+The optional `user-review-test-reversal` job in Gate Followups is not a required check: it runs only on `pull_request_target` `synchronize` for agent-labelled pull requests that already carry review threads marked `<!-- user-review:v1 -->`. It compares [`scripts/check_test_reversal.py`](../../scripts/check_test_reversal.py) between the reviewed commit and the new head; when an existing `assert`, `pytest.raises`, or `pytest.warns` assertion is gone or altered, it replies once per head on each marked thread with the test name, the assertion before and after, and the rule to restore the assertion or cite the linked issue. The thread stays open.
 
 Reusable Autofix stages eligible changes before publishing its consolidated result.
 Dependency-install changes under any `node_modules` directory and the helper
