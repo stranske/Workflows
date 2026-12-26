@@ -32,6 +32,9 @@ const PREVIEW_WORKFLOWS = new Set([
   // Fleet-wide full-scope refresh digest and narrowed non-canary stand-in delivery handoff (#6024).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   'd8d214357c4c433928579bdcc211ca2fcbb7b599a84587ea4a82edf47b0362c0',
+  // Register stranske/Manager-Diagnostics as a consumer repository (#6246).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '5e19baeedad95f1ae999fa985f25724a4cfec5201b409a082511d91e9a544e3b',
   // actions/create-github-app-token digest-only refresh (Renovate #5973 / v3.5.0 acaece7).
   // Preview admission, source resolution, and artifact publication are unchanged.
   '9d1717b82f01f09fd5167fc59eecdbf57ac90e2b6991825eaa045d4a2758bbba',
@@ -210,6 +213,9 @@ const SOURCE_WORKFLOWS = new Set([
   // Registers stranske/Manager-Diagnostics in REGISTERED_CONSUMER_REPOS (#6119).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '31f5cba18459c795be8664363a6363f5abc408011441c9a3393bbf976d4279b2',
+  // Register stranske/Manager-Diagnostics as a consumer repository (#6246).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '5e19baeedad95f1ae999fa985f25724a4cfec5201b409a082511d91e9a544e3b',
   // Guard-slot and PR-number failure diagnostics (#6048).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
