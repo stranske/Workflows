@@ -47,6 +47,22 @@ def monthly_review_due(path: Path, today: date) -> bool:
     return today > date.fromisoformat(report["expires_on"]) and _unpicked_cycles(path, report) < 2
 
 
+def active_improvements_markdown(path: Path, today: date) -> Path | None:
+    """Return the published report link through its last valid pick date."""
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    markdown = path.with_suffix(".md")
+    if today <= date.fromisoformat(report["expires_on"]) and markdown.is_file():
+        return markdown
+    return None
+
+
+def _markdown_text(value: str) -> str:
+    return re.sub(r"([\\`*_\[\]<>~&])", r"\\\1", value)
+
+
 def write_improvements(path: Path, repos: list[str], today: date) -> int:
     """Write the compact list last, after its supporting proposals are available."""
     if not monthly_review_due(path, today):
@@ -81,7 +97,8 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
         summary = " ".join(words[:34]) + ("…" if len(words) > 34 else "")
         entries.append({"id": identifier, "repo": repo, "title": title, "summary": summary})
         lines.append(
-            f"- [`{identifier}`](improvements-details/{identifier}.json) · **{repo}** · **{title}** · {summary}"
+            f"- [`{identifier}`](improvements-details/{identifier}.json) · "
+            f"**{_markdown_text(repo)}** · **{_markdown_text(title)}** · {_markdown_text(summary)}"
         )
         _write(path.parent / "improvements-details" / f"{identifier}.json", payload)
 

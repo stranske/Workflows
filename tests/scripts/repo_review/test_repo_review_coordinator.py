@@ -2487,8 +2487,12 @@ def test_run_returns_one_when_preflight_fails(
     assert "preflight FAILED" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("improvements_published", [False, True])
 def test_run_archives_prior_cycle_and_summarizes_skip_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    improvements_published: bool,
 ) -> None:
     registry_path = tmp_path / "config" / "repo_review_registry.json"
     registry_path.parent.mkdir(parents=True)
@@ -2501,6 +2505,9 @@ def test_run_archives_prior_cycle_and_summarizes_skip_gate(
     (output_dir / "round2" / "stranske__Example" / "converged.json").write_text(
         "{}", encoding="utf-8"
     )
+    report_path = output_dir / "improvements.json"
+    if improvements_published:
+        coordinator.write_improvements(report_path, ["stranske/Example"], coordinator.date.today())
 
     monkeypatch.setattr(
         coordinator,
@@ -2512,18 +2519,20 @@ def test_run_archives_prior_cycle_and_summarizes_skip_gate(
             [],
         ),
     )
-    monkeypatch.setattr(
-        coordinator,
-        "coordinate_repo_with_restarts",
-        lambda **_: {
-            "repo": "stranske/Example",
+
+    def skip_repo(*, repo, output_dir, extend, **_):
+        assert extend is not improvements_published
+        coordinator.write_skip_converged(output_dir, repo, "unchanged fingerprint")
+        return {
+            "repo": repo,
             "round1": {"succeeded": True, "duration_seconds": 0.01},
             "round2": None,
             "body_writer": None,
             "skip_gate_fired": True,
             "skip_reason": "unchanged fingerprint",
-        },
-    )
+        }
+
+    monkeypatch.setattr(coordinator, "coordinate_repo_with_restarts", skip_repo)
     monkeypatch.setattr(
         coordinator,
         "validate_fleet_provenance",
@@ -2565,6 +2574,10 @@ def test_run_archives_prior_cycle_and_summarizes_skip_gate(
     assert notify_cmd[notify_cmd.index("--queue") + 1] == str(
         output_dir / "approved-issue-queue.json"
     )
+    markdown_path = report_path.with_suffix(".md")
+    assert notify_cmd[notify_cmd.index("--improvements") + 1] == str(markdown_path)
+    assert markdown_path.is_file()
+    assert json.loads(report_path.read_text())["entries"] == []
     assert "auto-archive:" in captured.out
     assert "SKIP gate fired" in captured.out
     assert "backlog-scan FAILED" in captured.err

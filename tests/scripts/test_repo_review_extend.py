@@ -7,7 +7,11 @@ from unittest.mock import Mock
 import pytest
 from scripts import repo_review_round1_runner, repo_review_round2_runner, upload_repo_review_issues
 from scripts.repo_review_evaluator import build_approved_issue_queue, issue_candidate_records
-from scripts.repo_review_improvements import monthly_review_due, write_improvements
+from scripts.repo_review_improvements import (
+    active_improvements_markdown,
+    monthly_review_due,
+    write_improvements,
+)
 from scripts.repo_review_round2_runner import (
     collect_marks_per_candidate,
     compute_convergence,
@@ -215,12 +219,15 @@ def test_expired_item_cannot_be_picked(tmp_path, monkeypatch, capsys):
     entries = data["entries"]
     assert len(entries) == 1
     assert data["expires_on"] == "2020-01-31"
-    markdown = report.with_suffix(".md").read_text()
+    markdown_path = report.with_suffix(".md")
+    markdown = markdown_path.read_text()
     assert "Picks expire after 2020-01-31." in markdown
     assert len(markdown.splitlines()[4].split()) <= 60
     identifier = entries[0]["id"]
     assert not monthly_review_due(report, date(2020, 1, 31))
     assert monthly_review_due(report, date(2020, 2, 1))
+    assert active_improvements_markdown(report, date(2020, 1, 31)) == markdown_path
+    assert active_improvements_markdown(report, date(2020, 2, 1)) is None
 
     queue = report.with_name("approved-issue-queue.json")
     queue.write_text(json.dumps({"issues": []}))
@@ -245,6 +252,30 @@ def test_expired_item_cannot_be_picked(tmp_path, monkeypatch, capsys):
 
     assert write_improvements(report, [REPO], date(2020, 2, 5)) == 1
     assert not monthly_review_due(report, date(2020, 3, 1))
+
+
+def test_improvements_report_bounds_long_entries_and_displays_proposal_as_text(tmp_path):
+    report = tmp_path / "docs/reports/repo-review/improvements.json"
+    converged = report.parent / "round2" / REPO.replace("/", "__") / "converged.json"
+    converged.parent.mkdir(parents=True)
+    candidate = {
+        **proposal(),
+        "title": "Expose _remaining_ capacity for " + "a repo " * 12,
+        "required_change": "Show capacity.\n\n![Chart](chart.png) " + "details " * 70,
+    }
+    converged.write_text(json.dumps({"extend_candidates": [candidate]}))
+
+    assert write_improvements(report, [REPO, REPO], date(2026, 12, 26)) == 1
+    entry = json.loads(report.read_text())["entries"][0]
+    assert len(f"{entry['repo']} {entry['title']} {entry['summary']}".split()) <= 60
+    markdown_entries = [
+        line for line in report.with_suffix(".md").read_text().splitlines() if line.startswith("- ")
+    ]
+    assert len(markdown_entries) == 1
+    assert len(markdown_entries[0].split()) <= 60
+    assert r"\_remaining\_" in markdown_entries[0]
+    assert r"!\[Chart\](chart.png)" in markdown_entries[0]
+    assert markdown_entries[0].endswith("…")
 
 
 def test_extend_item_needs_live_check():

@@ -50,7 +50,11 @@ import yaml
 
 try:
     from scripts.repo_review_evaluator import load_registry
-    from scripts.repo_review_improvements import monthly_review_due, write_improvements
+    from scripts.repo_review_improvements import (
+        active_improvements_markdown,
+        monthly_review_due,
+        write_improvements,
+    )
     from scripts.repo_review_round1_schema import validate_findings
     from scripts.repo_review_round2_schema import validate_converged_set
     from scripts.repo_review_state import (
@@ -63,7 +67,11 @@ try:
     )
 except ModuleNotFoundError:  # pragma: no cover - direct script execution
     from repo_review_evaluator import load_registry  # type: ignore[no-redef]
-    from repo_review_improvements import monthly_review_due, write_improvements  # type: ignore[no-redef]
+    from repo_review_improvements import (  # type: ignore[no-redef]
+        active_improvements_markdown,
+        monthly_review_due,
+        write_improvements,
+    )
     from repo_review_round1_schema import validate_findings  # type: ignore[no-redef]
     from repo_review_round2_schema import validate_converged_set  # type: ignore[no-redef]
     from repo_review_state import (  # type: ignore[no-redef]
@@ -1797,13 +1805,16 @@ def run(args: argparse.Namespace) -> int:
         "--workflows-steward-root",
         str(workflows_steward_root),
     ]
-    if monthly and date.today().replace(day=1) == review_date.replace(day=1):
-        try:
+    publication_date = date.today()
+    try:
+        if monthly and publication_date.replace(day=1) == review_date.replace(day=1):
             count = write_improvements(improvements_path, target_repos, review_date)
             print(f"[coordinator] monthly improvements: {count} entries at {improvements_path}")
-            notify_cmd.extend(["--improvements", str(improvements_path.with_suffix(".md"))])
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            print(f"[coordinator] monthly improvements failed: {exc}", file=sys.stderr)
+        active_report = active_improvements_markdown(improvements_path, publication_date)
+        if active_report is not None:
+            notify_cmd.extend(["--improvements", str(active_report)])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"[coordinator] monthly improvements failed: {exc}", file=sys.stderr)
     notify_result = run_subprocess(
         notify_cmd,
         cwd=workflows_steward_root,
