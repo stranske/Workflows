@@ -140,6 +140,20 @@ Create `.github/workflows/reusable-<agent>-run.yml` by deriving it from the clos
 - Accept the standard inputs (prompt file, mode, PR number and ref, appendix, skip-permissions,
   extra CLI args, capability-evidence fields) and emit every output in the output contract.
   Add a `duration-seconds` output if the CLI reports no token usage, so cost can still be tracked.
+- **Call both shared actions, each exactly once, and carry none of their steps inline**:
+  `.github/actions/agent-run-base` (token selection, Node.js, API client and the `.workflows-lib`
+  scripts checkout) and `.github/actions/agent-reference-packs` (reference-pack materialization).
+  The runner is called from product repositories, so load the actions from the Workflows checkout,
+  not from the product: mint the bootstrap App token, check out the target repository, sparse-check
+  out `.github/actions/agent-run-base` into `.workflows-actions`, then call
+  `./.workflows-actions/.github/actions/agent-run-base` with `target_checkout_ready: true` and
+  `./.workflows-lib/.github/actions/agent-reference-packs`. Copy the block from
+  `reusable-claude-run.yml`. Likewise run "Install Python dependencies" and "Surface merge
+  conflicts" through `scripts/runner_lib/install_python_deps.sh` and
+  `scripts/runner_lib/surface_merge_conflicts.sh` rather than copying them. Exclude
+  `.workflows-actions` from git in the clean-workspace step. `test_every_runner_calls_the_shared_base`
+  in `tests/workflows/test_reusable_run_shared_base.py` finds runners by file name and fails a
+  runner that skips either action.
 - Authenticate from the agent's secret **only in the run step's environment**. Never export it
   through `GITHUB_ENV`, never echo it.
 - **Fail closed, with a named error, before the agent runs**: missing secret; CLI install or start

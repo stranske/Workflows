@@ -275,8 +275,23 @@ jobs:
     env:
       CURSOR_CLI_VERSION: ${{ inputs.cursor_cli_version || '2026.10.16-e3cb207' }}
     steps:
-      - name: Mint GitHub App token (preferred)
-        id: app_token
+      - name: Validate target PR input
+        id: target_input
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::pr_number must be a positive integer; got '${PR_NUMBER}'. Cursor was not run."
+            exit 1
+          fi
+
+      # Shared agent-agnostic setup (auth-token selection / Node.js / API client /
+      # Workflows scripts checkout) lives in the agent-run-base composite so it is
+      # maintained once for every runner (issues #2341, #6144). The target checkout
+      # must happen first so it cannot erase the nested local action directory that
+      # the runner needs during post-job cleanup.
+      - name: Mint Workflows bootstrap app token
+        id: bootstrap_app_token
         continue-on-error: true
         uses: actions/create-github-app-token@v3
         with:
@@ -288,63 +303,28 @@ jobs:
             Workflows
           permission-contents: write
 
-      - name: Select auth token
-        id: auth_token
-        env:
-          APP_TOKEN: ${{ steps.app_token.outputs.token || '' }}
-          INPUT_MODE: ${{ inputs.mode }}
-          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
-        run: |
-          set -euo pipefail
-          checkout_token="${APP_TOKEN:-${GITHUB_TOKEN}}"
-          push_token="${APP_TOKEN:-}"
-          source="app-token"
-          push_allowed="true"
-
-          if [ -z "$push_token" ]; then
-            source="github-token"
-            push_allowed="false"
-          fi
-
-          {
-            echo "checkout_token=${checkout_token}"
-            echo "push_token=${push_token}"
-            echo "source=${source}"
-            echo "push_allowed=${push_allowed}"
-          } >> "$GITHUB_OUTPUT"
-
-          {
-            echo "WORKFLOWS_TOKEN=${checkout_token}"
-            echo "CURSOR_MODE=$INPUT_MODE"
-            echo "CURSOR_PR_NUMBER=$INPUT_PR_NUMBER"
-          } >> "$GITHUB_ENV"
-
-          printf 'Checkout auth: %s; push permitted with app token: %s.\n' "$source" "$push_allowed"
-
-      - name: Validate target PR input
-        id: target_input
-        env:
-          PR_NUMBER: ${{ inputs.pr_number }}
-        run: |
-          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::pr_number must be a positive integer; got '${PR_NUMBER}'. Cursor was not run."
-            exit 1
-          fi
-
-      - name: Checkout
+      # Credentials stay persisted here as they were before the shared base was
+      # adopted: "Surface merge conflicts" fetches from origin with them.
+      - name: Checkout target repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ inputs.pr_ref || github.ref }}
-          token: ${{ steps.auth_token.outputs.checkout_token }}
+          token: ${{ steps.bootstrap_app_token.outputs.token || github.token }}
+          clean: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      - name: Checkout Workflows run-base action
+        uses: actions/checkout@v7
         with:
-          node-version: 24
+          repository: stranske/Workflows
+          ref: ${{ inputs.workflows_ref }}
+          path: .workflows-actions
+          sparse-checkout: |
+            .github/actions/agent-run-base
+          sparse-checkout-cone-mode: false
+          token: ${{ steps.bootstrap_app_token.outputs.token || github.token }}
+          persist-credentials: false
 
-      # Align infrastructure prep with Codex runner so both agents share
-      # the same token load balancer, scripts checkout, and tooling deps.
       # Cache installed modules, not npm's download cache; setup-api-client
       # still validates/restores its dependency and token-export contract.
       - name: Cache workspace Octokit dependencies
@@ -354,25 +334,21 @@ jobs:
           key: >-
             ${{ runner.os }}-${{ runner.arch }}-node24-workspace-octokit-${{ hashFiles('.github/scripts/package-lock.json', '.github/actions/setup-api-client/action.yml') }}
 
-      - name: Setup API client
-        uses: ./.github/actions/setup-api-client
+      - name: Agent run base setup
+        id: run_base
+        uses: ./.workflows-actions/.github/actions/agent-run-base
         with:
-          # named inputs, not the whole secrets context (see #3185)
-          github_token: ${{ github.token }}
+          checkout_ref: ${{ inputs.pr_ref || github.ref }}
           workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
           workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
-
-      - name: Checkout Workflows scripts
-        uses: actions/checkout@v7
-        with:
-          repository: stranske/Workflows
-          ref: ${{ inputs.workflows_ref }}
-          path: .workflows-lib
-          sparse-checkout: |
-            .github
-            tools
-            scripts
-          token: ${{ steps.auth_token.outputs.checkout_token }}
+          workflows_ref: ${{ inputs.workflows_ref }}
+          # named inputs, not the whole secrets context (see #3185)
+          github_token: ${{ github.token }}
+          runner_mode: ${{ inputs.mode }}
+          runner_pr_number: ${{ inputs.pr_number }}
+          mode_env_name: CURSOR_MODE
+          pr_number_env_name: CURSOR_PR_NUMBER
+          target_checkout_ready: true
 
       # Ensure Workflows deps BEFORE calling setup-api-client for .workflows-lib.
       # setup-api-client invokes create_vendor_aliases.js + npm and will fail
@@ -380,7 +356,7 @@ jobs:
       - name: Cache Workflows Octokit dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .workflows-lib/.github/scripts/node_modules
+          path: '.workflows-lib/.github/scripts/node_modules'
           key: >-
             ${{ runner.os }}-${{ runner.arch }}-node24-workflows-octokit-${{ hashFiles('.workflows-lib/.github/scripts/package-lock.json', '.workflows-lib/.github/actions/setup-api-client/action.yml') }}
 
@@ -493,78 +469,8 @@ jobs:
 
       - name: Install Python dependencies
         id: install_python
-        run: |
-          set -euo pipefail
-          # A failed install must name its cause in the round summary (stranske/Workflows#5901):
-          # pip's first ERROR: line becomes this step's `error` output, which "Summarize setup
-          # failure" passes on when the agent never runs.
-          install_error=""
-          run_pip() {
-            local err="${RUNNER_TEMP:-/tmp}/install-python-pip.err" status=0
-            python -m pip "$@" 2>"$err" || status=$?
-            cat "$err" >&2
-            if [ "$status" -ne 0 ]; then
-              install_error="$(grep -m1 '^ERROR:' "$err" | cut -c1-300 || true)"
-              install_error="${install_error:-pip $1 exited with status $status}"
-            fi
-            return "$status"
-          }
-          write_install_error() {
-            local rc=$?
-            if [ "$rc" -ne 0 ]; then
-              echo "error=${install_error:-Install Python dependencies failed with status $rc}" \
-                >> "$GITHUB_OUTPUT"
-            fi
-          }
-          trap write_install_error EXIT
-          run_pip install --upgrade pip
-          if [ -f requirements.txt ]; then
-            run_pip install -r requirements.txt
-          else
-            echo "requirements.txt not found; skipping base requirements install."
-          fi
-
-          if [ -f requirements-dev.txt ]; then
-            run_pip install -r requirements-dev.txt
-          else
-            echo "requirements-dev.txt not found; skipping dev requirements file."
-          fi
-
-          if [ -f tools/requirements.txt ]; then
-            run_pip install -r tools/requirements.txt
-          else
-            echo "tools/requirements.txt not found; skipping tools requirements."
-          fi
-
-          if [ -f scripts/requirements.txt ]; then
-            run_pip install -r scripts/requirements.txt
-          else
-            echo "scripts/requirements.txt not found; skipping scripts requirements."
-          fi
-
-          # GATED ON A DECLARED DISTRIBUTION, not on the file's presence. `[ -f pyproject.toml ]`
-          # is true for a repo that uses pyproject.toml purely as TOOL CONFIG (ruff/mypy/pytest
-          # settings, no `[project]`, no build backend) -- a shape this fleet actively supports and
-          # `reusable-10-ci-python.yml` already guards for with the same helper below. On such a
-          # repo `pip install -e .` does not fail loudly; setuptools runs a legacy build and emits
-          # `UNKNOWN.egg-info/` beside the sources, so CI believes it installed the project and has
-          # in fact installed something anonymous. Observed on stranske/Orchestrator 2026-08-24,
-          # where the agent run's own `git add -A` then COMMITTED all four generated files to the
-          # PR. Two costs, one silent: wasted install time on every agent run, and build debris in
-          # the working tree of a job that stages whatever it finds.
-          pyproject_declares_distribution() {
-            [ -f pyproject.toml ] || return 1
-            grep -Eq \
-              '^[[:space:]]*\[[[:space:]]*(project|build-system|tool\.poetry)[[:space:]]*\]' \
-              pyproject.toml
-          }
-
-          if pyproject_declares_distribution || [ -f setup.cfg ] || [ -f setup.py ]; then
-            run_pip install -e ".[dev]" || run_pip install -e .
-          elif [ -f pyproject.toml ]; then
-            echo "pyproject.toml present but declares no distribution ([project]/[build-system]/" \
-                 "[tool.poetry]) and no setup.py/setup.cfg; skipping editable install."
-          fi
+        # Shared with every runner: scripts/runner_lib/install_python_deps.sh (#6144).
+        run: bash .workflows-lib/scripts/runner_lib/install_python_deps.sh
 
       - name: Install Workflows repo LLM dependencies
         run: |
@@ -628,99 +534,9 @@ jobs:
 
       - name: Validate and materialize reference packs
         id: reference_packs
-        env:
-          GH_TOKEN: ${{ steps.auth_token.outputs.checkout_token }}
-        run: |
-          set -euo pipefail
-          if [ ! -f ".github/reference_packs.json" ]; then
-            echo "No .github/reference_packs.json found; skipping reference packs."
-            echo "reference_packs_exists=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "Validating reference pack configuration..."
-          python .workflows-lib/scripts/reference_packs.py --workspace . --format json \
-            > /tmp/reference_packs_output.json
-          echo "reference_packs_exists=true" >> "$GITHUB_OUTPUT"
-
-          python3 <<'REFPACK_EOF'
-          import json, subprocess, os, shutil, sys, re
-
-          with open("/tmp/reference_packs_output.json") as f:
-              data = json.load(f)
-
-          token = os.environ.get("GH_TOKEN", "")
-          for plan in data.get("checkout_plan", []):
-              name = plan["name"]
-              repo = plan["repo"]
-              ref = plan["ref"]
-              checkout_path = plan["checkout_path"]
-              paths = plan["paths"]
-              clone_dir = f"/tmp/ref-pack-{name}"
-
-              print(f"Cloning {repo}@{ref} for pack '{name}'...")
-              if os.path.exists(clone_dir):
-                  shutil.rmtree(clone_dir)
-              if token:
-                  clone_url = f"https://x-access-token:{token}@github.com/{repo}.git"
-              else:
-                  clone_url = f"https://github.com/{repo}.git"
-
-              is_sha = bool(re.fullmatch(r'[0-9a-fA-F]{40}', ref))
-              if is_sha:
-                  subprocess.check_call([
-                      "git", "clone", "--depth=1", "--filter=blob:none",
-                      "--sparse", "--no-checkout", clone_url, clone_dir
-                  ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                  subprocess.check_call([
-                      "git", "-C", clone_dir, "fetch", "origin", ref, "--depth=1"
-                  ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                  subprocess.check_call([
-                      "git", "-C", clone_dir, "checkout", ref
-                  ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-              else:
-                  subprocess.check_call([
-                      "git", "clone", "--depth=1", "--branch", ref,
-                      "--filter=blob:none", "--sparse", clone_url, clone_dir
-                  ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-              subprocess.check_call([
-                  "git", "-C", clone_dir, "sparse-checkout", "set", "--no-cone"
-              ] + paths, stdout=subprocess.DEVNULL)
-              subprocess.check_call([
-                  "git", "-C", clone_dir, "sparse-checkout", "reapply"
-              ], stdout=subprocess.DEVNULL)
-
-              os.makedirs(checkout_path, exist_ok=True)
-              for p in paths:
-                  src = os.path.join(clone_dir, p)
-                  dst = os.path.join(checkout_path, p)
-                  if os.path.isdir(src):
-                      shutil.copytree(src, dst, dirs_exist_ok=True)
-                  elif os.path.isfile(src):
-                      os.makedirs(os.path.dirname(dst), exist_ok=True)
-                      shutil.copy2(src, dst)
-                  else:
-                      print(f"::warning::Path '{p}' not found in {repo}@{ref}", file=sys.stderr)
-              shutil.rmtree(clone_dir, ignore_errors=True)
-              print(f"Pack '{name}' materialized at {checkout_path}")
-
-          md_path = os.path.join(".reference", "REFERENCE_PACKS.md")
-          os.makedirs(os.path.dirname(md_path), exist_ok=True)
-          with open(md_path, "w") as md:
-              for plan in data.get("checkout_plan", []):
-                  md.write(f"## {plan['name']}\n")
-                  md.write(f"- **Repo:** `{plan['repo']}`\n")
-                  md.write(f"- **Ref:** `{plan['ref']}`\n")
-                  md.write(f"- **Paths:** {', '.join(f'`{p}`' for p in plan['paths'])}\n")
-                  checkout = plan["checkout_path"]
-                  md.write(f"- **Location:** `{checkout}/`\n\n")
-                  md.write("### Contents\n")
-                  for root, dirs, files in os.walk(checkout):
-                      for fname in sorted(files):
-                          rel = os.path.relpath(os.path.join(root, fname), checkout)
-                          md.write(f"- `{rel}`\n")
-                  md.write("\n")
-          print(f"Generated {md_path}")
-          REFPACK_EOF
+        uses: ./.workflows-lib/.github/actions/agent-reference-packs
+        with:
+          checkout_token: ${{ steps.run_base.outputs.checkout_token }}
 
       - name: Assemble prompt
         id: prompt
@@ -764,6 +580,12 @@ jobs:
             fi
           fi
 
+          if [ -d ".workflows-actions" ]; then
+            if ! grep -q "^\.workflows-actions" .git/info/exclude 2>/dev/null; then
+              echo ".workflows-actions" >> .git/info/exclude 2>/dev/null || true
+            fi
+          fi
+
           if [ -d ".reference" ]; then
             if ! grep -q "^\.reference" .git/info/exclude 2>/dev/null; then
               echo ".reference" >> .git/info/exclude 2>/dev/null || true
@@ -792,10 +614,10 @@ jobs:
           echo "Git status after cleanup:"
           git status --short || true
 
-          ignore_re='^(\.(workflows-lib|gitignore)|\.github/scripts/node_modules|'
+          ignore_re='^(\.(workflows-(lib|actions)|gitignore)|\.github/scripts/node_modules|'
           ignore_re+='\.workflows-lib/\.github/scripts/node_modules|node_modules|'
           ignore_re+='cursor-.*|autofix.*)$'
-          ignore_re+='|^(\.(workflows-lib|gitignore)|\.github/scripts/node_modules|'
+          ignore_re+='|^(\.(workflows-(lib|actions)|gitignore)|\.github/scripts/node_modules|'
           ignore_re+='\.workflows-lib/\.github/scripts/node_modules|node_modules|'
           ignore_re+='cursor-.*|autofix.*)/'
           REMAINING=$(
@@ -823,54 +645,7 @@ jobs:
           WORKFLOW_BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.ref || '' }}
           PR_NUMBER: ${{ inputs.pr_number }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          base_branch="${GITHUB_BASE_REF:-}"
-          if [ -z "$base_branch" ] && [ -n "${WORKFLOW_BASE_REF:-}" ]; then
-            base_branch="$WORKFLOW_BASE_REF"
-          fi
-          # A workflow_dispatch round has no GITHUB_BASE_REF, keepalive callers other than
-          # Codex pass no base_ref, and actions/checkout creates no origin/HEAD. A target PR's
-          # own base is the only right answer for it: stop rather than merge another branch.
-          # Without a target PR, use the remote's default branch.
-          if [ -z "$base_branch" ] && [ -n "${PR_NUMBER:-}" ]; then
-            base_branch="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-              --json baseRefName --jq '.baseRefName' 2>/dev/null || true)"
-            if [ -z "$base_branch" ]; then
-              echo "Error: could not read the base branch of PR #${PR_NUMBER}." >&2
-              exit 1
-            fi
-          fi
-          if [ -z "$base_branch" ]; then
-            base_branch="$({
-              git ls-remote --symref origin HEAD 2>/dev/null |
-                sed -n 's@^ref: refs/heads/\(.*\)[[:space:]]HEAD$@\1@p'
-            } || true)"
-          fi
-          if [ -z "$base_branch" ]; then
-            base_branch="$({
-              git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null |
-                sed 's@^refs/remotes/origin/@@'
-            } || true)"
-          fi
-          if [ -z "$base_branch" ]; then
-            echo "Error: could not determine base branch automatically." >&2
-            exit 1
-          fi
-
-          echo "Using base branch '$base_branch' to surface merge conflicts."
-          git fetch origin "$base_branch"
-          merge_exit=0
-          git merge --no-commit --no-ff "origin/$base_branch" || merge_exit=$?
-          if [ $merge_exit -ne 0 ]; then
-            echo "Merge conflicts detected (expected for conflict resolution)"
-            git status
-          else
-            echo "No merge conflicts - merge succeeded automatically"
-          fi
+        run: bash .workflows-lib/scripts/runner_lib/surface_merge_conflicts.sh
 
       - name: Expose cached Cursor CLI
         if: ${{ !cancelled() }}
@@ -1405,8 +1180,8 @@ jobs:
           steps.target_pr.outputs.push_allowed == 'true'
         env:
           REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
-          PUSH_TOKEN: ${{ steps.auth_token.outputs.push_token || '' }}
-          PUSH_ALLOWED: ${{ steps.auth_token.outputs.push_allowed }}
+          PUSH_TOKEN: ${{ steps.run_base.outputs.push_token || '' }}
+          PUSH_ALLOWED: ${{ steps.run_base.outputs.push_allowed }}
           PR_REF: ${{ inputs.pr_ref }}
           MODE: ${{ inputs.mode }}
           PR_NUMBER: ${{ inputs.pr_number }}
