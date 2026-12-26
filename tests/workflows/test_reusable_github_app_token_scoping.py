@@ -396,6 +396,213 @@ def test_legacy_check_template_drift_entrypoint_exits_zero() -> None:
     assert result.returncode == 0, result.stderr or result.stdout
 
 
+BOT_COMMENT_HANDLER_PATH = WORKFLOWS / "reusable-bot-comment-handler.yml"
+
+
+def _mint_steps_for_job(workflow_path: Path, job_id: str) -> list[tuple[str, str, dict]]:
+    return [
+        (job_id, step_id, step)
+        for job, step_id, step in _iter_mint_steps(workflow_path)
+        if job == job_id
+    ]
+
+
+def _pull_request_mint_scope(step: dict) -> str:
+    return str(step.get("with", {}).get("permission-pull-requests", ""))
+
+
+def _pull_request_mint_scope_map(workflow_path: Path) -> dict[tuple[str, str], str]:
+    return {
+        (job_id, step_id): _pull_request_mint_scope(step)
+        for job_id, step_id, step in _iter_mint_steps(workflow_path)
+    }
+
+
+def _dispatch_job(workflow_path: Path = BOT_COMMENT_HANDLER_PATH) -> dict:
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    return workflow["jobs"]["dispatch"]
+
+
+def _installation_grants_run_script(workflow_path: Path = BOT_COMMENT_HANDLER_PATH) -> str:
+    grants_step = next(
+        step
+        for step in _dispatch_job(workflow_path)["steps"]
+        if step.get("id") == "installation-grants"
+    )
+    script = grants_step["run"]
+    assert isinstance(script, str)
+    return script
+
+
+def test_bot_comment_dispatch_installation_grants_use_workflows_runtime_source_20261223(
+    tmp_path: Path,
+) -> None:
+    """Issue #6094: grants JSON is missing from consumer checkouts; dispatch uses Workflows source."""
+    checkout = next(
+        step for step in _dispatch_job()["steps"] if step.get("name") == "Checkout retry helpers"
+    )
+    checkout_with = checkout["with"]
+    assert checkout_with.get("repository") == "stranske/Workflows"
+    assert "config/workflows_app_installation_permissions.json" in checkout_with["sparse-checkout"]
+
+    consumer = tmp_path / "consumer-fixture"
+    (consumer / ".github" / "scripts").mkdir(parents=True)
+    (consumer / ".github" / "scripts" / "placeholder.js").write_text(
+        "module.exports = {};\n",
+        encoding="utf-8",
+    )
+    assert not (consumer / "config" / "workflows_app_installation_permissions.json").exists()
+
+    output_file = consumer / "github-output"
+    env = {
+        **os.environ,
+        "AUTH_KIND": "app-installation",
+        "GITHUB_OUTPUT": str(output_file),
+    }
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _installation_grants_run_script()],
+        cwd=consumer,
+        env=env,
+        check=True,
+        text=True,
+    )
+    outputs = output_file.read_text(encoding="utf-8")
+    assert "pull_requests_grant=unknown" in outputs
+    assert "app_family=GH_APP" in outputs
+    assert "minted_pull_requests_scope=write" in outputs
+
+    grants_dst = consumer / "config"
+    grants_dst.mkdir()
+    shutil.copy(INSTALLATION_GRANTS_PATH, grants_dst / INSTALLATION_GRANTS_PATH.name)
+    output_file.write_text("", encoding="utf-8")
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _installation_grants_run_script()],
+        cwd=consumer,
+        env=env,
+        check=True,
+        text=True,
+    )
+    outputs = output_file.read_text(encoding="utf-8")
+    assert "pull_requests_grant=write" in outputs
+
+
+def _resolve_or_expression(expression: str, context: dict[str, str]) -> str:
+    """Evaluate a GitHub Actions ``${{ a || b || ... }}`` expression over plain lookups."""
+    match = re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", expression, re.DOTALL)
+    assert match, f"unsupported expression: {expression!r}"
+    for operand in match.group(1).split("||"):
+        name = operand.strip()
+        assert re.fullmatch(r"[A-Za-z_][\w.]*", name), f"unsupported operand: {name!r}"
+        value = context.get(name, "")
+        if value:
+            return value
+    return ""
+
+
+def test_bot_comment_dispatch_checkout_ignores_revoked_service_pat_20261224() -> None:
+    """Issue #6106: App auth succeeds, but a revoked service PAT must not break checkout."""
+    checkout = next(
+        step for step in _dispatch_job()["steps"] if step.get("name") == "Checkout retry helpers"
+    )
+    token_expression = str(checkout["with"].get("token", "${{ github.token }}"))
+    rejected = {"revoked-service-pat", "expired-actions-bot-pat"}
+    context = {
+        "steps.token-client.outputs.token": "app-installation-token",
+        "secrets.service_bot_pat": "revoked-service-pat",
+        "secrets.ACTIONS_BOT_PAT": "expired-actions-bot-pat",
+        "github.token": "github-token",
+    }
+
+    selected = _resolve_or_expression(token_expression, context)
+
+    assert selected not in rejected, (
+        "public stranske/Workflows checkout selected an optional PAT; a revoked PAT fails "
+        "checkout before any comment is posted"
+    )
+    assert selected == "github-token"
+
+
+def test_bot_comment_dispatch_can_write_pull_request_comments() -> None:
+    """Issue #6026: Dispatch posts PR comments; only its mint steps request pull_requests write."""
+    path = BOT_COMMENT_HANDLER_PATH
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    grants = json.loads(INSTALLATION_GRANTS_PATH.read_text(encoding="utf-8"))
+    installation_grant = grants["GH_APP"]["permissions"]["pull_requests"]
+
+    dispatch_mints = _mint_steps_for_job(path, "dispatch")
+    collect_mints = _mint_steps_for_job(path, "collect")
+    assert len(dispatch_mints) == 2, "dispatch job must mint client and legacy App tokens"
+    assert len(collect_mints) == 2, "collect job must mint client and legacy App tokens"
+
+    for job_id, step_id, step in dispatch_mints:
+        assert (
+            _pull_request_mint_scope(step) == "write"
+        ), f"{path.name} job {job_id} step {step_id}: dispatch must request pull_requests write"
+        family = _mint_app_family(step)
+        granted = grants[family]["permissions"]["pull_requests"]
+        assert _permission_rank("write") <= _permission_rank(
+            granted
+        ), f"dispatch step {step_id} requests write but {family} installation only grants {granted}"
+
+    # Collect already needs PR write for its existing review dismissal operation.
+    # The contract uses the effective checkout rather than relying on a local main ref.
+    write_scopes = {
+        ("collect", "token-client"): "write",
+        ("collect", "token-legacy"): "write",
+        ("dispatch", "token-client"): "write",
+        ("dispatch", "token-legacy"): "write",
+    }
+    assert _pull_request_mint_scope_map(path) == write_scopes
+
+    collect_job = workflow["jobs"]["collect"]
+    dismiss_step = next(
+        step
+        for step in collect_job["steps"]
+        if step.get("name") == "Auto-dismiss review comments on ignored paths"
+    )
+    assert dismiss_step["with"]["github-token"] == "${{ steps.auth.outputs.token }}"
+
+    dispatch_job = workflow["jobs"]["dispatch"]
+    dispatch_blob = _job_blob(path, "dispatch")
+    dispatch_step = next(step for step in dispatch_job["steps"] if step.get("id") == "dispatch")
+    dispatch_script = dispatch_step["with"]["script"]
+    assert "Refused posting PR comment: token source=" in dispatch_script
+    assert "missing scope pull_requests:write" in dispatch_script
+    assert "repository: stranske/Workflows" in dispatch_blob
+    assert "config/workflows_app_installation_permissions.json" in dispatch_blob
+    grants_run = _installation_grants_run_script()
+    assert "AUTH_KIND" in grants_run
+    assert "app-installation" in grants_run
+    assert "granted=unknown" in grants_run
+    assert "minted_pull_requests_scope=${minted_scope}" in dispatch_blob
+    assert installation_grant == "write"
+    assert "installation grants pull_requests=" in dispatch_script
+    assert "secrets." not in dispatch_script
+    assert "${TOKEN_OUTPUT}" not in dispatch_script
+    assert "${SERVICE_PAT}" not in dispatch_script
+
+    with tempfile.TemporaryDirectory() as tmp:
+        broken = Path(tmp) / path.name
+        text = path.read_text(encoding="utf-8")
+        dispatch_start = text.index("  dispatch:")
+        dispatch_end = text.index("\n  summary:", dispatch_start)
+        dispatch_slice = text[dispatch_start:dispatch_end].replace(
+            "permission-pull-requests: write",
+            "permission-pull-requests: read",
+        )
+        broken.write_text(
+            text[:dispatch_start] + dispatch_slice + text[dispatch_end:],
+            encoding="utf-8",
+        )
+        broken_scopes = _pull_request_mint_scope_map(broken)
+        assert {
+            key: actual for key, actual in broken_scopes.items() if write_scopes[key] != actual
+        } == {
+            ("dispatch", "token-client"): "read",
+            ("dispatch", "token-legacy"): "read",
+        }
+
+
 def test_consumer_pr_context_template_matches_source_mint_scopes() -> None:
     source = WORKFLOWS / "reusable-pr-context.yml"
     template = ROOT / "templates/consumer-repo/.github/workflows/reusable-pr-context.yml"

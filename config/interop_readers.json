@@ -4,7 +4,8 @@
     "stranske/Manager-Mosaic",
     "stranske/Deliverable-Render",
     "stranske/Pension-Data",
-    "stranske/Trend_Model_Project"
+    "stranske/Trend_Model_Project",
+    "stranske/Portable-Alpha-Extension-Model"
   ],
   "recipes": {
     "repo": "stranske/Workflows",

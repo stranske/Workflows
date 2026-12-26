@@ -1,0 +1,17 @@
+{
+  "schema": "workflows.consumer-dev-pin-pairs/v1",
+  "version": 1,
+  "pairs": [
+    {
+      "producer_repo": "stranske/Travel-Plan-Permission",
+      "consumer_repo": "stranske/trip-planner",
+      "workflow_path": ".github/workflows/cross-repo-smoke.yml",
+      "pin_env_key": "TPP_PINNED_REF",
+      "snapshot_dir": "tests/fixtures/tpp_dev_pins",
+      "snapshot_filename": "pyproject.toml",
+      "doc_mirrors": [
+        "docs/design-coverage-map.md"
+      ]
+    }
+  ]
+}

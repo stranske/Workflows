@@ -466,16 +466,33 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
   const matching = valid.filter(run => run.refresh_candidates_match && (refreshPlan?.plan_scope === 'source-delta'
     ? sameRefreshPlan(run.refresh_plan, refreshPlan)
     : deliveryDigest ? run.delivery_digest === deliveryDigest : run.source_commit === sha));
-  // A later full/different scoped delivery can overwrite these targets. Keep it
-  // as a barrier even when its digest differs or was not rendered for this request.
-  const latestSuccess = valid.filter(run => run.refresh_potential_overwrite || (!run.refresh_not_started && !run.refresh_unknown
-    && run.status === 'completed' && run.conclusion === 'success'
-    && (refreshPlan?.plan_scope === 'source-delta' || !deliveryDigest || run.delivery_digest)))
+  // A later full/different scoped delivery or authorized run whose reconciliation
+  // was suppressed can overwrite stable branches. Keep it as a barrier even when
+  // its digest differs or was not rendered for this request.
+  const latestSuccess = valid.filter(run => run.refresh_potential_overwrite
+    || (run.refresh_reconciliation_suppressed && !run.refresh_not_started && !run.refresh_unknown)
+    || (!run.refresh_not_started && !run.refresh_unknown
+      && run.status === 'completed' && run.conclusion === 'success'
+      && (refreshPlan?.plan_scope === 'source-delta' || !deliveryDigest || run.delivery_digest)))
     .sort(newestRefreshExecution)[0];
+  const priorDelivered = refreshPlan?.plan_scope !== 'source-delta' && deliveryDigest
+    ? valid.filter((run) => run.refresh_candidates_match && !run.refresh_potential_overwrite
+      && !run.refresh_not_started && !run.refresh_reconciliation_suppressed && !run.refresh_unknown
+      && run.status === 'completed' && run.conclusion === 'success'
+      && Boolean(run.delivery_digest))
+      .sort(newestRefreshExecution)[0]
+    : null;
   const identityMatches = (run) => !driftKey || String(run.display_title).includes(` drift=${driftKey}`);
-  const successful = matching.find((run) => !run.refresh_not_started && (refreshPlan?.plan_scope === 'source-delta'
-    ? latestSuccess === run && run.delivery_digest === deliveryDigest
-    : !deliveryDigest || latestSuccess?.delivery_digest === deliveryDigest) && identityMatches(run) && run.status === 'completed' && run.conclusion === 'success');
+  const latestSuccessCleared = Boolean(latestSuccess)
+    && !latestSuccess.refresh_potential_overwrite
+    && !latestSuccess.refresh_reconciliation_suppressed;
+  const successful = matching.find((run) => !run.refresh_not_started && !run.refresh_reconciliation_suppressed
+    && (refreshPlan?.plan_scope === 'source-delta'
+      ? latestSuccess === run && run.delivery_digest === deliveryDigest
+      : latestSuccessCleared && (deliveryDigest
+        ? latestSuccess.delivery_digest === deliveryDigest
+        : latestSuccess.source_commit === sha))
+    && identityMatches(run) && run.status === 'completed' && run.conclusion === 'success');
   const active = matching.find((run) => !run.refresh_ignore_current_writer && ACTIVE_SYNC_STATES.includes(run.status));
   const writer = runs.find((run) => !run.refresh_ignore_current_writer && ACTIVE_SYNC_STATES.includes(run.status)
     && /^Maint 68 (canary|promote) /.test(run.display_title || ''));
@@ -487,8 +504,8 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
   // unless job evidence classifies it for the infrastructure debounce policy.
   const observedAt = (run) => Date.parse(run.updated_at || run.created_at);
   const newestSuccessAt = matching.reduce((latest, run) => {
-    if (run.refresh_not_started || run.refresh_unknown || run.status !== 'completed'
-      || run.conclusion !== 'success') return latest;
+    if (run.refresh_not_started || run.refresh_reconciliation_suppressed || run.refresh_unknown
+      || run.status !== 'completed' || run.conclusion !== 'success') return latest;
     const at = observedAt(run);
     return Number.isFinite(at) && at > latest ? at : latest;
   }, 0);
@@ -516,7 +533,8 @@ function canaryRefreshDecision({ runs, sha, candidates, defaultBranch = 'main', 
     && !coveredByCurrentBaseline(run, refreshPlan, deliveryDigest));
   const ownerConflict = currentBaselineOwnerConflict(runs, refreshPlan, deliveryDigest);
   const prior = active || writer || ownerConflict || unknown || successful || recent;
-  return { sha, delivery_digest: deliveryDigest, unchanged_since: successful?.source_commit, drift_key: driftKey, runs, candidates: candidateSet(candidates), eligible: !prior,
+  return { sha, delivery_digest: deliveryDigest, unchanged_since: successful?.source_commit,
+    prior_delivered_source: priorDelivered?.source_commit, drift_key: driftKey, runs, candidates: candidateSet(candidates), eligible: !prior,
     producer_succeeded: Boolean(successful) && !unknown && !ownerConflict,
     ...(refreshPlan ? { refresh_plan: refreshPlan } : {}),
     state: active ? active.status : writer ? 'writer-active'
@@ -569,8 +587,341 @@ async function attachCanaryRefreshFailureEvidence({ runs, withRetry, location, n
   }
 }
 
-async function readCanaryRefreshState({ withRetry, context, expectedCanaries, driftKey = '',
-  sourceSha, ignoreRunId, ignoreRunAttempt, writerOnly = false, planId = '', planScope = 'full', scopeBaseSha = '', plan, now = Date.now() }) {
+function maint68ReconciliationDispatched(jobs) {
+  if (!Array.isArray(jobs)) return false;
+  const continueJobs = jobs.filter((job) => job?.name === 'Start generated delivery reconciliation');
+  return continueJobs.some((job) => (
+    job.conclusion === 'success'
+    && Array.isArray(job.steps)
+    && job.steps.some((step) =>
+      step?.name === 'Dispatch Maint 71 for the generated lane' && step.conclusion === 'success')
+  ));
+}
+
+function maint68ReconciliationSuppressed(jobs) {
+  if (!Array.isArray(jobs)) return false;
+  const continueJobs = jobs.filter((job) => job?.name === 'Start generated delivery reconciliation');
+  if (!continueJobs.length) return false;
+  return !maint68ReconciliationDispatched(jobs);
+}
+
+function maint68HasSyncJob(jobs) {
+  if (!Array.isArray(jobs)) return false;
+  return jobs.some((job) => typeof job?.name === 'string' && /^Sync \S+$/.test(job.name));
+}
+
+function maint68SyncedNonCanaryRepository(jobs, candidates) {
+  if (!Array.isArray(jobs)) return false;
+  const canarySet = new Set(candidates);
+  return jobs.some((job) => {
+    if (typeof job?.name !== 'string' || job.conclusion !== 'success') return false;
+    const match = job.name.match(/^Sync (\S+)$/);
+    return Boolean(match) && !canarySet.has(match[1])
+      && match[1].toLowerCase() !== 'stranske/collab-admin';
+  });
+}
+
+function maint68SyncedAllRepositories(jobs, expectedRepositories) {
+  if (!Array.isArray(jobs) || !Array.isArray(expectedRepositories) || !expectedRepositories.length) {
+    return false;
+  }
+  const synced = new Set();
+  for (const job of jobs) {
+    if (typeof job?.name !== 'string' || job.conclusion !== 'success') continue;
+    const match = job.name.match(/^Sync (\S+)$/);
+    if (match) synced.add(match[1]);
+  }
+  return expectedRepositories.every((repo) => synced.has(repo));
+}
+
+function maint68SyncedCanaryOnly(jobs, candidates) {
+  if (!Array.isArray(jobs)) return false;
+  if (maint68SyncedNonCanaryRepository(jobs, candidates)) return false;
+  return maint68ReconciliationDispatched(jobs) || maint68HasSyncJob(jobs);
+}
+
+function maint68FullPromotionMatchesSource(run, sourceCommit, defaultBranch, expectedPlanId = '') {
+  if (!run || run.status !== 'completed' || run.conclusion !== 'success') return false;
+  if (run.head_branch !== defaultBranch || !/^[a-f0-9]{40}$/.test(run.head_sha || '')) return false;
+  if (run.event && run.event !== 'workflow_dispatch') return false;
+  const title = String(run.display_title || '').trim().replace(/\s+/g, ' ');
+  const match = title.match(/^Maint 68 promote (?:full|auto) (sha256:[a-f0-9]{64}) ([a-f0-9]{40})$/);
+  if (!match || match[2] !== sourceCommit) return false;
+  if (expectedPlanId && /^sha256:[a-f0-9]{64}$/.test(expectedPlanId) && match[1] !== expectedPlanId) {
+    return false;
+  }
+  return true;
+}
+
+function refreshDigestRepositories({ refreshPlan, candidates, registeredRepositories }) {
+  if (refreshPlan?.plan_scope === 'source-delta') return candidates;
+  return registeredRepositories?.length ? registeredRepositories : candidates;
+}
+
+async function annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha) {
+  if (state.refresh_plan?.plan_scope === 'source-delta' || !registeredRepositories?.length
+    || !payload || !state.delivery_digest) return state;
+  const canaryCount = Array.isArray(candidates) ? candidates.length : 0;
+  if (!/^[a-f0-9]{40}$/.test(baselineSha || '')) {
+    state.delivery_repository_count = state.eligible ? canaryCount : 0;
+    return state;
+  }
+  const canarySet = new Set(candidates);
+  const baseline = await readRefreshPayload(baselineSha, registeredRepositories);
+  if (!baseline) {
+    state.delivery_repository_count = state.eligible ? canaryCount : 0;
+    return state;
+  }
+  const changed = registeredRepositories.filter((repository) =>
+    JSON.stringify(baseline.files[repository]) !== JSON.stringify(payload.files[repository]));
+  state.changed_repository_count = changed.length;
+  const deliveryOnly = changed.filter((repository) => !canarySet.has(repository));
+  const canaryChanged = changed.filter((repository) => canarySet.has(repository));
+  const hasOpenCanaryPr = Array.isArray(state.open_canary_candidate_repositories)
+    && state.open_canary_candidate_repositories.length > 0;
+  let suppressedBarrierBlocksPromote = false;
+  if (
+    deliveryOnly.length
+    && !canaryChanged.length
+    && state.eligible
+    && !state.drift_key
+    && !hasOpenCanaryPr
+  ) {
+    const deliveredBaseline = (state.runs || [])
+      .filter((run) => !run.refresh_potential_overwrite && !run.refresh_not_started
+        && !run.refresh_reconciliation_suppressed && !run.refresh_unknown
+        && run.status === 'completed' && run.conclusion === 'success'
+        && Boolean(run.delivery_digest) && run.source_commit === baselineSha)
+      .sort(newestRefreshExecution)[0];
+    const newerSuppressed = deliveredBaseline
+      ? (state.runs || []).filter((run) => (run.refresh_potential_overwrite
+        || (run.refresh_reconciliation_suppressed && !run.refresh_not_started && !run.refresh_unknown))
+        && newestRefreshExecution(run, deliveredBaseline) < 0)
+      : [];
+    const deliveryOnlySet = new Set(deliveryOnly);
+    const seenSources = new Set();
+    for (const run of newerSuppressed) {
+      const suppressedSha = String(run.source_commit || '').trim();
+      if (!/^[a-f0-9]{40}$/.test(suppressedSha)) {
+        suppressedBarrierBlocksPromote = true;
+        break;
+      }
+      if (suppressedSha === state.sha || seenSources.has(suppressedSha)) continue;
+      seenSources.add(suppressedSha);
+      const suppressedPayload = await readRefreshPayload(suppressedSha, registeredRepositories);
+      if (!suppressedPayload) {
+        suppressedBarrierBlocksPromote = true;
+        break;
+      }
+      const hasUncoveredOverwrite = registeredRepositories.some((repository) =>
+        (canarySet.has(repository) || !deliveryOnlySet.has(repository))
+        && JSON.stringify(suppressedPayload.files[repository]) !== JSON.stringify(payload.files[repository]));
+      if (hasUncoveredOverwrite) {
+        suppressedBarrierBlocksPromote = true;
+        break;
+      }
+    }
+  }
+  if (
+    deliveryOnly.length
+    && !canaryChanged.length
+    && state.eligible
+    && !state.drift_key
+    && !hasOpenCanaryPr
+    && !suppressedBarrierBlocksPromote
+  ) {
+    state.delivery_repositories = deliveryOnly;
+    state.delivery_repository_count = deliveryOnly.length;
+    state.non_canary_promote = true;
+    state.canary_digest_unchanged = true;
+  } else {
+    state.delivery_repository_count = state.eligible ? canaryCount : 0;
+  }
+  return state;
+}
+
+async function loadApplicableRulesetContexts({ withRetry, owner, repo, branch }) {
+  const { requiredContextsFromRulesets } = require('./sync_pr_merge_contract');
+  const rulesetList = [];
+  const seenIds = new Set();
+  for (let page = 1; ; page += 1) {
+    const response = await withRetry((client) =>
+      client.rest.repos.getRepoRulesets({
+        owner, repo, includes_parents: true, per_page: 100, page,
+      }),
+    );
+    const pageItems = response?.data;
+    if (!Array.isArray(pageItems) || pageItems.length === 0) break;
+    let added = 0;
+    for (const ruleset of pageItems) {
+      const id = ruleset?.id;
+      if (id !== undefined && id !== null) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      rulesetList.push(ruleset);
+      added += 1;
+    }
+    const linkHeader = String(response?.headers?.link || response?.headers?.Link || '');
+    const hasNextLink = /<[^>]+>;\s*rel="next"/i.test(linkHeader);
+    if ((!hasNextLink && pageItems.length < 100) || added === 0) break;
+    if (page === 100) throw new Error(`non_canary_refresh_rulesets_truncated:${owner}/${repo}`);
+  }
+  const rulesets = [];
+  for (const ruleset of rulesetList) {
+    if (Array.isArray(ruleset?.rules) && ruleset?.conditions) {
+      rulesets.push(ruleset);
+      continue;
+    }
+    const { data: rulesetDetail } = await withRetry((client) =>
+      client.rest.repos.getRepoRuleset({ owner, repo, ruleset_id: ruleset.id }),
+    );
+    rulesets.push(rulesetDetail);
+  }
+  return requiredContextsFromRulesets(rulesets, branch);
+}
+
+async function resolveRequiredContextsForBranch({
+  withRetry, owner, repo, branch, unionRulesets = false,
+}) {
+  const requiredContexts = new Set();
+  let hasBranchProtectionContexts = false;
+  try {
+    const { data: protection } = await withRetry((client) =>
+      client.rest.repos.getBranchProtection({ owner, repo, branch }),
+    );
+    const requiredStatusChecks = protection?.required_status_checks || {};
+    for (const contextName of requiredStatusChecks.contexts || []) {
+      const normalized = String(contextName || '').trim();
+      if (normalized) requiredContexts.add(normalized);
+    }
+    for (const check of requiredStatusChecks.checks || []) {
+      const normalized = String(check?.context || '').trim();
+      if (normalized) requiredContexts.add(normalized);
+    }
+    hasBranchProtectionContexts = requiredContexts.size > 0;
+    if (!unionRulesets && hasBranchProtectionContexts) {
+      return { contexts: requiredContexts, source: 'branch-protection' };
+    }
+    if (!hasBranchProtectionContexts) {
+      console.log(
+        `Legacy branch protection for ${owner}/${repo}@${branch} has no ` +
+          'required checks; checking active repository and organization rulesets',
+      );
+    }
+  } catch (error) {
+    const status = error?.status || error?.response?.status;
+    if (unionRulesets && status === 403) {
+      throw new Error(`non_canary_refresh_branch_protection_unreadable:${owner}/${repo}`);
+    }
+    if (status === 404 || (!unionRulesets && status === 403)) {
+      console.log(
+        `Branch protection unavailable for ${owner}/${repo}@${branch} ` +
+          `(${status}); checking active repository and organization rulesets`,
+      );
+    } else {
+      throw error;
+    }
+  }
+  const rulesetContexts = await loadApplicableRulesetContexts({ withRetry, owner, repo, branch });
+  for (const contextName of rulesetContexts) requiredContexts.add(contextName);
+  const hasRulesetContexts = rulesetContexts.size > 0;
+  if (hasRulesetContexts) {
+    console.log(`Ruleset required checks: ${[...rulesetContexts].join(', ')}`);
+  } else if (!hasBranchProtectionContexts) {
+    console.log(`No active ruleset requires status checks for ${owner}/${repo}@${branch}`);
+  }
+  let source = 'rulesets';
+  if (hasBranchProtectionContexts && hasRulesetContexts) source = 'branch-protection+rulesets';
+  else if (hasBranchProtectionContexts) source = 'branch-protection';
+  return { contexts: requiredContexts, source };
+}
+
+async function defaultBranchStandInChecks({ withRetry, owner, repo }) {
+  const { classifySyncPrChecks, selectSyncPrGatingChecks } = require('./sync_pr_merge_contract');
+  const { data: repositoryState } = await withRetry((client) => client.rest.repos.get({ owner, repo }));
+  const branch = repositoryState.default_branch;
+  const { data: ref } = await withRetry((client) => client.rest.git.getRef({
+    owner, repo, ref: `heads/${branch}`,
+  }));
+  const headSha = String(ref?.object?.sha || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error(`non_canary_refresh_head_unknown:${owner}/${repo}`);
+  const requiredCheckPolicy = await resolveRequiredContextsForBranch({
+    withRetry, owner, repo, branch, unionRulesets: true,
+  });
+  const { contexts: requiredContexts } = requiredCheckPolicy;
+  if (!requiredContexts.size) throw new Error(`non_canary_refresh_required_checks_unconfigured:${owner}/${repo}`);
+  const { data: combinedStatus } = await withRetry((client) =>
+    client.rest.repos.getCombinedStatusForRef({ owner, repo, ref: headSha }),
+  );
+  const paginatedCheckRuns = await withRetry((client) => client.paginate(client.rest.checks.listForRef, {
+    owner, repo, ref: headSha, per_page: 100,
+  }));
+  const statusAsChecks = (combinedStatus.statuses || []).map(legacyStatusAsCheck);
+  // Evaluate check runs and legacy commit statuses independently so a green
+  // check run never masks a pending or failing legacy status with the same
+  // context name (GitHub requires both result types to pass when both exist).
+  const checkClassification = classifySyncPrChecks({
+    checkRuns: paginatedCheckRuns,
+    requiredContexts,
+    declaredContexts: new Set(),
+  });
+  const statusClassification = classifySyncPrChecks({
+    checkRuns: statusAsChecks,
+    requiredContexts,
+    declaredContexts: new Set(),
+  });
+  if (checkClassification.status !== 'ready' || statusClassification.status !== 'ready') {
+    throw new Error(`non_canary_refresh_checks_not_green:${owner}/${repo}`);
+  }
+  const gatingCheckRuns = selectSyncPrGatingChecks({
+    checkRuns: paginatedCheckRuns,
+    requiredContexts,
+  });
+  const gatingStatuses = selectSyncPrGatingChecks({
+    checkRuns: statusAsChecks,
+    requiredContexts,
+  });
+  const gating = [...gatingCheckRuns, ...gatingStatuses];
+  const coveredContexts = new Set(
+    gating.map((row) => String(row?.name || '').trim()).filter(Boolean),
+  );
+  if (coveredContexts.size !== requiredContexts.size) {
+    throw new Error(`non_canary_refresh_checks_not_green:${owner}/${repo}`);
+  }
+  if (gating.some((row) => row.status !== 'completed' || row.conclusion !== 'success')) {
+    throw new Error(`non_canary_refresh_checks_incomplete:${owner}/${repo}`);
+  }
+  return { headSha, branch, requiredContexts, checkGateMode: requiredCheckPolicy.source };
+}
+
+async function buildCanaryStandInEvidenceForPromotion({
+  withRetry, expectedCanaries, planId, planScope = 'full', scopeBaseSha = '', sourceCommit,
+}) {
+  const rows = [];
+  for (const repository of expectedCanaries) {
+    const [owner, repo] = repository.split('/');
+    const standIn = await defaultBranchStandInChecks({ withRetry, owner, repo });
+    rows.push({
+      repo: repository,
+      plan_id: planId,
+      plan_scope: planScope,
+      scope_base_sha: scopeBaseSha,
+      source_commit: sourceCommit,
+      head_sha: standIn.headSha,
+      evidence_source: 'no-change-canary',
+      required_check_state: 'success',
+      active_review_thread_count: 0,
+    });
+  }
+  const built = buildCanaryPromotionEvidence(rows, expectedCanaries);
+  if (!built.ok) throw new Error(`non_canary_refresh_canary_evidence:${built.errors.join(',')}`);
+  return built.evidence;
+}
+
+async function readCanaryRefreshState({ withRetry, context, expectedCanaries, registeredRepositories = [],
+  driftKey = '', sourceSha, ignoreRunId, ignoreRunAttempt, writerOnly = false, planId = '', planScope = 'full',
+  scopeBaseSha = '', plan, now = Date.now() }) {
   const location = { owner: context.repo.owner, repo: context.repo.repo };
   const branch = context.payload.repository?.default_branch || 'main';
   const { data: source } = await withRetry((client) => client.rest.repos.getCommit({ ...location, ref: sourceSha || branch }));
@@ -603,8 +954,9 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
     runs.push(...data.workflow_runs);
   }
   if (writerOnly) return canaryRefreshDecision({ runs, sha: source.sha, candidates, defaultBranch: branch, now });
+  const digestRepositories = refreshDigestRepositories({ refreshPlan, candidates, registeredRepositories });
   let payload = refreshPlan.plan_scope === 'source-delta' && !refreshPlan.plan ? null
-    : await readRefreshPayload(source.sha, candidates, refreshPlan);
+    : await readRefreshPayload(source.sha, digestRepositories, refreshPlan);
   const observed = runs.filter(run => Number(run.id) !== Number(ignoreRunId)
     || (refreshPlan.plan_scope === 'source-delta' && Number(run.run_attempt || 1) !== ignoreRunAttempt));
   // The API lists by creation, not latest attempt. Collect metadata before
@@ -619,7 +971,35 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
     if (data.workflow_runs.length < 100) break;
     if (page === 100) throw new Error('canary_refresh_history_truncated');
   }
-  for (const original of history.sort(newestRefreshExecution)) {
+  const sortedHistory = history.sort(newestRefreshExecution);
+  const canarySet = new Set(candidates);
+  const nonCanaryTargets = registeredRepositories.filter(
+    (repo) => !canarySet.has(repo) && repo.toLowerCase() !== 'stranske/collab-admin',
+  );
+  const hasNonCanaryTargets = nonCanaryTargets.length > 0;
+  const requireFleetPromotion = hasNonCanaryTargets && !driftKey;
+  const promoteJobsCache = new Map();
+  async function hasSucceededFleetPromotion(canaryRun, sourceCommit) {
+    const expectedPlanId = sourceCommit === source.sha ? planId : '';
+    const matchingPromotes = sortedHistory.filter((candidate) =>
+      Number(candidate.id) !== Number(ignoreRunId)
+      && newestRefreshExecution(candidate, canaryRun) < 0
+      && maint68FullPromotionMatchesSource(candidate, sourceCommit, branch, expectedPlanId));
+    for (const promoteRun of matchingPromotes) {
+      if (!promoteJobsCache.has(promoteRun.id)) {
+        promoteJobsCache.set(promoteRun.id, await withRetry((client) =>
+          client.paginate(client.rest.actions.listJobsForWorkflowRun, {
+            ...location, run_id: promoteRun.id, per_page: 100,
+          })));
+      }
+      const promoteJobs = promoteJobsCache.get(promoteRun.id);
+      if (!maint68ReconciliationDispatched(promoteJobs)) continue;
+      if (!maint68SyncedAllRepositories(promoteJobs, nonCanaryTargets)) continue;
+      return true;
+    }
+    return false;
+  }
+  for (const original of sortedHistory) {
     if (Number(original.id) === Number(ignoreRunId)) {
       if (refreshPlan.plan_scope === 'source-delta' && (Number(original.run_attempt || 1) > 1
         || Number(original.run_attempt || 1) !== ignoreRunAttempt)) {
@@ -707,10 +1087,23 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
         run.refresh_not_started = true;
         if (run.conclusion === 'success') continue;
       }
+      if (run.conclusion === 'success' && (maint68ReconciliationSuppressed(jobs)
+        || (requireFleetPromotion && maint68SyncedCanaryOnly(jobs, candidates)
+          && !(await hasSucceededFleetPromotion(run, match[1]))))) {
+        // A legacy hold, skipped reconciliation job, or canary-only run that
+        // dispatched Maint 71 in candidate mode without a subsequent succeeded
+        // fleet promotion can leave a run green without updating non-canary
+        // targets. Exclude it from fleet-delivery credit, but keep its source
+        // identity so partial writes remain an overwrite barrier against older
+        // deliveries.
+        run.refresh_reconciliation_suppressed = true;
+        run.source_commit = match[1];
+        continue;
+      }
     }
     run.source_commit = match[1];
     if (payload) {
-      const priorPayload = await readRefreshPayload(match[1], candidates);
+      const priorPayload = await readRefreshPayload(match[1], digestRepositories);
       if (!priorPayload) payload = null;
       else run.delivery_digest = priorPayload.digest;
     }
@@ -725,7 +1118,7 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
   }
 
   if (refreshPlan.plan_scope === 'source-delta') {
-    payload = refreshPlan.plan ? await readRefreshPayload(source.sha, candidates, refreshPlan) : null;
+    payload = refreshPlan.plan ? await readRefreshPayload(source.sha, digestRepositories, refreshPlan) : null;
     for (const run of observed) {
       if (sameRefreshPlan(run.refresh_plan, refreshPlan)) run.delivery_digest = payload?.digest;
     }
@@ -741,8 +1134,11 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
       queue_reason: 'compiled scoped payload unavailable' });
   }
   state.default_branch = branch;
+  state.registered_repositories = digestRepositories;
   if (historyReconciliation) state.history_reconciliation = historyReconciliation;
   if (state.eligible && payload) await deferSealedCanaryRefresh({ state, payload, withRetry, now });
+  const baselineSha = state.unchanged_since || state.prior_delivered_source;
+  await annotateNonCanaryRefreshScope(state, payload, registeredRepositories, candidates, baselineSha);
   return state;
 }
 
@@ -752,19 +1148,25 @@ async function readCanaryRefreshState({ withRetry, context, expectedCanaries, dr
 async function deferSealedCanaryRefresh({ state, payload, withRetry, now = Date.now() }) {
   const { parseDeliveryRecord } = require('../sync_pr_lease_contract');
   const waiting = [];
+  const openCanaryCandidates = [];
+  state.open_canary_candidate_repositories = openCanaryCandidates;
   for (const repository of state.candidates) {
     const [owner, repo] = repository.split('/');
     const { data: prs } = await withRetry(client => client.rest.pulls.list({
       owner, repo, state: 'open', head: `${owner}:sync/workflows-candidate`, per_page: 100,
     }));
     if (!Array.isArray(prs) || prs.length === 100) throw new Error('canary_refresh_pr_history_unknown');
+    if (prs.some((row) => row.head?.ref === 'sync/workflows-candidate')) {
+      openCanaryCandidates.push(repository);
+    }
     for (const row of prs) {
       if (row.head?.ref !== 'sync/workflows-candidate') continue;
       const { data: pr } = await withRetry(client => client.rest.pulls.get({ owner, repo, pull_number: row.number }));
       const record = parseDeliveryRecord(pr.body);
       if (pr.state !== 'open' || !record?.delivery_state
         || record.repository !== repository || record.head_observed_sha !== pr.head?.sha) continue;
-      const prior = await readRefreshPayload(record.source_commit, state.candidates);
+      const priorRepos = state.registered_repositories?.length ? state.registered_repositories : state.candidates;
+      const prior = await readRefreshPayload(record.source_commit, priorRepos);
       if (!prior) return shaRefreshFallback(state, now);
       if (state.refresh_plan?.plan_scope !== 'source-delta'
         && prior.digest === payload.digest && !state.drift_key) {
@@ -4101,16 +4503,36 @@ function createAppReadClient({ github, getOctokit, token }) {
   return null;
 }
 
+const APP_RATE_LIMIT_FALLBACK_PAUSE_MS = 60 * 1000;
+
 function appRetryAfterMs(error) {
   const status = error?.status || error?.response?.status;
+  const retryHelper = require('../github-api-with-retry');
   if (status !== 429 && !(status === 403 &&
-      require('../github-api-with-retry').isSecondaryRateLimitError(error))) {
+      (retryHelper.isRateLimitError(error) || retryHelper.isSecondaryRateLimitError(error)))) {
     return 0;
   }
-  const headers = error.response?.headers || error.headers || {};
-  const seconds = String(headers['retry-after'] ?? headers['Retry-After'] ?? '').trim();
+  const rawHeaders = error.response?.headers || error.headers;
+  const headers = {};
+  if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [key, value] of Object.entries(rawHeaders)) {
+      headers[String(key).toLowerCase()] = value;
+    }
+  }
+  const seconds = String(headers['retry-after'] ?? '').trim();
   const delay = Number(seconds) * 1000;
-  return /^\d+$/.test(seconds) && Number.isSafeInteger(delay) ? delay : 0;
+  if (/^\d+$/.test(seconds) && delay > 0 && Number.isSafeInteger(delay)) {
+    return delay;
+  }
+  // Use x-ratelimit-reset when present and in the future (Unix timestamp in seconds).
+  const resetSeconds = String(headers['x-ratelimit-reset'] ?? '').trim();
+  const resetMs = Number(resetSeconds) * 1000;
+  if (/^\d+$/.test(resetSeconds) && Number.isSafeInteger(resetMs)) {
+    const waitMs = resetMs - Date.now();
+    if (waitMs > 0) return waitMs;
+  }
+  // Otherwise pause for 60 seconds when a rate-limit reply has no usable wait header.
+  return APP_RATE_LIMIT_FALLBACK_PAUSE_MS;
 }
 
 // Same contract as the owner withRetry: (fn, options) where fn receives a client. Without an App
@@ -4341,76 +4763,7 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
   const withReviewReadRetry = reviewReadClient?.withRetry
     || ((fn) => withRetry(fn));
   async function getRequiredContexts({ owner, repo, branch }) {
-    try {
-      const { data: protection } = await withRetry((client) =>
-        client.rest.repos.getBranchProtection({
-          owner,
-          repo,
-          branch,
-        }),
-      );
-      const requiredStatusChecks = protection?.required_status_checks || {};
-      const requiredContexts = new Set();
-      for (const contextName of requiredStatusChecks.contexts || []) {
-        const normalized = String(contextName || '').trim();
-        if (normalized) {
-          requiredContexts.add(normalized);
-        }
-      }
-      for (const check of requiredStatusChecks.checks || []) {
-        const normalized = String(check?.context || '').trim();
-        if (normalized) {
-          requiredContexts.add(normalized);
-        }
-      }
-      if (requiredContexts.size > 0) {
-        return { contexts: requiredContexts, source: 'branch-protection' };
-      }
-      console.log(
-        `Legacy branch protection for ${owner}/${repo}@${branch} has no ` +
-          'required checks; checking active repository and organization rulesets',
-      );
-    } catch (error) {
-      const status = error?.status || error?.response?.status;
-      if (status === 403 || status === 404) {
-        console.log(
-          `Branch protection unavailable for ${owner}/${repo}@${branch} ` +
-            `(${status}); checking active repository and organization rulesets`,
-        );
-      } else {
-        throw error;
-      }
-    }
-
-    const { data: rulesetList } = await withRetry((client) =>
-      client.rest.repos.getRepoRulesets({
-        owner,
-        repo,
-        includes_parents: true,
-      }),
-    );
-    const rulesets = [];
-    for (const ruleset of rulesetList || []) {
-      if (Array.isArray(ruleset?.rules) && ruleset?.conditions) {
-        rulesets.push(ruleset);
-        continue;
-      }
-      const { data: rulesetDetail } = await withRetry((client) =>
-        client.rest.repos.getRepoRuleset({
-          owner,
-          repo,
-          ruleset_id: ruleset.id,
-        }),
-      );
-      rulesets.push(rulesetDetail);
-    }
-    const requiredContexts = requiredContextsFromRulesets(rulesets, branch);
-    console.log(
-      requiredContexts.size > 0
-        ? `Ruleset required checks: ${[...requiredContexts].join(', ')}`
-        : `No active ruleset requires status checks for ${owner}/${repo}@${branch}`,
-    );
-    return { contexts: requiredContexts, source: 'rulesets' };
+    return resolveRequiredContextsForBranch({ withRetry, owner, repo, branch });
   }
 
   async function classifyRequiredChecksForRef({
@@ -7644,6 +7997,7 @@ module.exports = {
   refreshPlanContext,
   verifiedCanaryRefreshPlan,
   readCanaryRefreshState,
+  buildCanaryStandInEvidenceForPromotion,
   refreshReceiptDiagnostic,
   canaryRefreshDiagnostics,
   reportCanaryRefreshDiagnostics,

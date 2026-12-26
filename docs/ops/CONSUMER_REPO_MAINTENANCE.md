@@ -1284,15 +1284,43 @@ drainable M (...)` so a stuck gate shows its drain.
 
 ### Adding a New Consumer Repo
 
-1. Add the repo to `REGISTERED_CONSUMER_REPOS` in `maint-68-sync-consumer-repos.yml`.
-2. Run the bootstrap plan, including the load-bearing priority labels:
+1. Add the repo to `REGISTERED_CONSUMER_REPOS` in
+   `.github/workflows/maint-68-sync-consumer-repos.yml` (§10.1 in
+   `templates/consumer-repo/docs/SETUP_CHECKLIST.md`). Maint 52 and most fleet
+   tooling derive from this list via `scripts/list_registered_consumer_repos.py`.
+2. Update the coupled inventories and complete the applicable manual reviews
+   below (see Phase 11 in the consumer setup checklist).
+3. Run the bootstrap plan, including the load-bearing priority labels:
 
    ```bash
    python scripts/bootstrap_consumer_settings.py --repo stranske/NEW_REPO --execute
    ```
 
-3. Ensure bot collaborator access (see [Bot Access](#bot-collaborator-access)).
-4. Run the sync workflow manually to verify.
+4. Ensure bot collaborator access (see [Bot Access](#bot-collaborator-access)).
+5. Regenerate `renovate-presets/consumer-managed-paths.json` (`python3
+   scripts/generate_consumer_renovate_ownership.py`) and commit the preset.
+6. Run the sync workflow manually to verify (`gh workflow run "Maint 68 Sync
+   Consumer Repos"` with `-f phase=preview` for a dry-run on a non-canary repo;
+   see the setup checklist §10.4).
+
+**Registration updates and checks**. The table identifies what the automated
+tests verify, what to review manually, and which changes depend on the consumer.
+
+| Surface | Path | Check |
+|---------|------|-------|
+| Consumer sync registry | `.github/workflows/maint-68-sync-consumer-repos.yml` | Register the repo here. `tests/scripts/test_fleet_list_single_source.py` verifies that label cleanup and LangSmith tooling derive their consumer lists from Maint 68. |
+| LangSmith classification | `config/langsmith_fleet_registry.json` **or** `config/langsmith_fleet_allowlist.json` | Automated. `tests/scripts/test_langsmith_fleet.py` requires every managed consumer to appear in exactly one of these files. |
+| Model-pin fleet coverage | `config/fleet_model_pins.json` | Automated. `tests/tools/test_check_model_pins.py` requires every registered consumer to appear in either `repos` or `not_covered_here`. |
+| Source-of-truth doc index | `config/source_of_truth_docs.yml` | Automated. `tests/workflows/test_target_work_environment_template.py` requires a `docs/TARGET_WORK_ENVIRONMENT.md` entry with the expected focus for each registered consumer. |
+| Renovate ownership preset | `renovate-presets/consumer-managed-paths.json` (generated) | Automated. `tests/scripts/test_generate_consumer_renovate_ownership.py` checks the committed preset against generator output. `tests/workflows/test_dependency_bot_conditions.py` checks Renovate ownership for specific workflow paths. |
+| Routing labels (Maint 69) | `.github/labels-core.yml` | Manual. Confirm the shared routing labels are defined here for Maint 69 to sync (setup checklist §11.5). |
+| Agent-runner contract (manifest source) | `docs/contracts/agent-runner-output.md` | Manual, if the contract needs a change. Edit the manifest-selected root document (setup checklist §11.5). |
+| Optional context skip | `.github/sync-manifest.yml` (`skip_repos` on `CLAUDE.md` / `AGENTS.md`) | Conditional, based on manual review. Add a skip with a reason if the consumer must keep its own context file (setup checklist §11.7). |
+| Explicit LangSmith dashboard allowlist | `tests/workflows/test_langsmith_metrics_dashboard.py` | Conditional and automated. Update the expected membership only when adding a deliberate observability exemption (setup checklist §11.4). |
+
+`scripts/cleanup_labels.py` and `scripts/langsmith_fleet.py` already read
+maint-68 via `extract_repos` (`MANAGED_CONSUMER_REPOS` is derived); do not add a
+second literal list in either script (`tests/scripts/test_fleet_list_single_source.py`).
 
 #### Priority labels are an opener reachability contract
 
@@ -3476,6 +3504,52 @@ out that exact source for its pin file, propagation script and wave hash, then
 regenerates against the current consumer base. Omitting `source_sha` selects the
 trigger's source commit for a new wave. A moving ref or malformed SHA is rejected.
 
+#### Paired cross-repo dev-pin waves
+
+When a consumer repository pins a producer repository's commit SHA for joint
+`[dev]` dependency installation (declared as data in
+`config/consumer_dev_pin_pairs.json`, currently
+`stranske/Travel-Plan-Permission` -> `stranske/trip-planner`), Maint 52 orders
+delivery into two stages via `scripts/pair_dev_pin_wave.py`:
+
+1. **Primary stage (`sync`)**: delivers producers and all unpaired consumers
+   first, opening `stranske/Travel-Plan-Permission`'s dev-tool PR before any
+   paired consumer runs.
+2. **Paired stage (`sync-paired`, `needs: [prepare, sync]`)**: after syncing
+   dev pins and regenerating locks in the paired consumer, checks whether the
+   currently pinned producer commit still co-resolves with the consumer's
+   updated `pyproject.toml` and `requirements.lock`.
+   - If it conflicts, Maint 52 resolves the producer's **accepted default-branch
+     HEAD** (never an unmerged PR head). When that merged commit co-resolves
+     with both `pyproject.toml` and `requirements.lock`, Maint 52 advances the
+     configured workflow pin (`TPP_PINNED_REF`), writes the new verbatim
+     producer snapshot (`tests/fixtures/tpp_dev_pins/<sha>/pyproject.toml`,
+     preserving older snapshots), updates configured doc mirror lines citing
+     that workflow, and stages all of them in the same dev-tool PR.
+   - If the producer's default-branch HEAD still conflicts (for example because
+     the producer's dev-tool PR from the same wave has not yet merged),
+     `scripts/pair_dev_pin_wave.py pair` exits `3` and Maint 52 defers
+     publication (`has_changes=false`) instead of opening a failing consumer PR.
+
+**Ownership and triggers when a wave cannot land in one pass:**
+
+- **Producer pin merge**: `stranske/Workflows` (Maint 52) opens the producer's
+  dev-tool PR; `stranske/Travel-Plan-Permission` CI and Maint 71 own merging it
+  onto the producer's default branch.
+- **Consumer pin and snapshot raise**: `stranske/Workflows` (Maint 52
+  `sync-paired`) owns raising `TPP_PINNED_REF`, writing the producer snapshot,
+  and updating `docs/design-coverage-map.md` in `stranske/trip-planner`'s
+  dev-tool PR once `stranske/Travel-Plan-Permission`'s default branch carries
+  co-resolving pins.
+- **Triggers**: once the producer PR merges, the deferred consumer wave drains
+  on either a scoped Maint 52 dispatch
+  (`gh workflow run maint-52-sync-dev-versions.yml -f repos=stranske/trip-planner -f source_sha=<settled_source_sha>`)
+  or the weekly Sunday 05:00 UTC Maint 52 schedule.
+- **Runtime lock conflicts**: if `requirements.lock` still conflicts with the
+  producer's merged default-branch HEAD on a non-dev-tool runtime package (such
+  as `opentelemetry-api`), Maint 52 stays deferred and `stranske/trip-planner`
+  owns updating its runtime lock before the dev-tool wave publishes.
+
 For a tool-only `pyproject.toml` with no package declaration (as in Orchestrator),
 Maint 52 leaves the file's tool configuration alone instead of adding
 `[project.optional-dependencies]`. It still synchronizes any supported direct
@@ -3995,6 +4069,21 @@ one canary's payload/head or live tip/head does not suppress a sibling's new
 recovery key in that plan; active writers still hold the entire candidate set.
 Full-scope refresh keeps
 its existing **rendered delivery digest** identity across source SHAs.
+The Maint 68 preparation guard hashes rendered delivery intent for **every registered
+consumer**, not only the configured canaries, via
+`scripts/consumer_sync/consumer_delivery_digest.py:render_payload`. A manifest entry whose
+`include_repos` names only non-canary repositories still advances refresh when that
+rendered payload changes.
+When only non-canary repositories change (and no canary has an open candidate PR), Maint 68
+switches to `phase=promote` scoped to those repositories, states that no canary receives the
+files, supplies canary stand-in evidence from each canary's exact default-branch required
+checks (unioning classic protection and all active rulesets across check runs and commit
+statuses, failing closed on unreadable classic protection), and dispatches Maint 71 on the
+narrowed `delivery` lane for that exact roster rather than widening back to a fleet `campaign`.
+If a canary's required checks cannot be proven on its exact default-branch head, Maint 68 does
+not accept weaker evidence and falls back to the standard `phase=canary` route (or holds on
+unreadable protection policy). The skip notice prints two counts: repositories whose rendered
+payload changed and repositories the run will deliver to.
 `scripts/consumer_sync/consumer_delivery_digest.py:delivery_digest` hashes full delivery intent
 for refresh, Maint 68 preparation, and the seal writer.
 It hashes manifest copies at their consumer target paths, directory children,

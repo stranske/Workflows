@@ -30,7 +30,8 @@
       "stepped": false,
       "frequencies": [
         "M",
-        "Q"
+        "Q",
+        "A"
       ],
       "aliases": {
         "Inv-Man-Intake": "performance.monthly",
@@ -50,7 +51,8 @@
       "stepped": false,
       "frequencies": [
         "M",
-        "Q"
+        "Q",
+        "A"
       ],
       "aliases": {
         "Trend_Model_Project": "trend_analysis.io.fact_set_metrics"
@@ -69,7 +71,8 @@
       "stepped": false,
       "frequencies": [
         "M",
-        "Q"
+        "Q",
+        "A"
       ],
       "aliases": {
         "Trend_Model_Project": "trend_analysis.io.fact_set_metrics"
@@ -88,7 +91,8 @@
       "stepped": false,
       "frequencies": [
         "M",
-        "Q"
+        "Q",
+        "A"
       ],
       "aliases": {
         "Trend_Model_Project": "trend_analysis.io.fact_set_metrics"

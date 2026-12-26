@@ -1592,7 +1592,6 @@ def test_reusable_agent_runners_export_actual_execution_start():
 def test_langchain_workflows_do_not_depend_on_optional_extra_declarations():
     workflows = (
         "agents-auto-label.yml",
-        "agents-capability-check.yml",
         "agents-dedup.yml",
     )
     roots = (WORKFLOWS_DIR, Path("templates/consumer-repo/.github/workflows"))

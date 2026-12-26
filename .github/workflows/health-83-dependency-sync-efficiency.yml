@@ -13,11 +13,6 @@ on:
         required: false
         type: string
         default: ""
-      trigger_reason:
-        description: "Why this measurement was dispatched"
-        required: false
-        type: string
-        default: "manual"
 
 permissions:
   actions: read
@@ -177,6 +172,7 @@ jobs:
           script: |
             const fs = require('fs');
             const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { updateTrackerIssueBody } = require('./.github/scripts/health-83-tracker-summary.js');
             const { paginateWithRetry, withRetry } = await createTokenAwareRetry({
               github, core, env: process.env,
               task: 'health-83-dependency-sync-efficiency',
@@ -189,9 +185,18 @@ jobs:
             }
             const marker = `dependency-sync-efficiency:v1 fingerprint=${process.env.FINGERPRINT}`;
             const comments = await paginateWithRetry(github.rest.issues.listComments, {owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, per_page: 100});
-            const latestHealth83 = [...comments].reverse().find((comment) => comment.body.includes('dependency-sync-efficiency:v1 fingerprint='));
-            if (!latestHealth83?.body.includes(marker)) {
-              await withRetry((client) => client.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: `<!-- ${marker} -->\n${fs.readFileSync('dependency-sync-efficiency.md', 'utf8')}`}));
+            const latestHealth83 = [...comments].reverse().find((comment) => (comment.body || '').includes('dependency-sync-efficiency:v1 fingerprint='));
+            let newestReportUrl = latestHealth83?.html_url || '';
+            if (!latestHealth83?.body?.includes(marker)) {
+              const created = await withRetry((client) => client.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: `<!-- ${marker} -->\n${fs.readFileSync('dependency-sync-efficiency.md', 'utf8')}`}));
+              newestReportUrl = created?.data?.html_url || newestReportUrl;
+            }
+            const report = JSON.parse(fs.readFileSync('dependency-sync-efficiency.json', 'utf8'));
+            const { data: issue } = await withRetry((client) => client.rest.issues.get({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker}));
+            const currentBody = issue.body || '';
+            const updatedBody = updateTrackerIssueBody(currentBody, report, { reportUrl: newestReportUrl });
+            if (updatedBody !== currentBody) {
+              await withRetry((client) => client.rest.issues.update({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: updatedBody}));
             }
 
       - name: Upload report artifacts

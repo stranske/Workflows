@@ -1,5 +1,5 @@
 # Scheduled check for Codex auth token expiration
-# Creates an issue when token is close to expiring to prompt manual refresh
+# Opens or updates an alert issue when the token is expiring soon, expired, missing, invalid, or unreadable
 name: Health 46 Codex Auth Check
 
 on:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       force_check:
-        description: 'Force check even if issue exists'
+        description: 'Force update of existing alert issue even if status is unchanged'
         type: boolean
         default: false
 
@@ -18,8 +18,8 @@ permissions:
   issues: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
   check-expiration:
@@ -34,6 +34,7 @@ jobs:
             .github/scripts/github-api-with-retry.js
             .github/scripts/token_load_balancer.js
             .github/scripts/resolve_alert_issue.py
+            scripts/codex_auth_alert.py
           sparse-checkout-cone-mode: false
 
       - name: Setup API client
@@ -56,8 +57,6 @@ jobs:
           app_2_id: ${{ secrets.APP_2_ID }}
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
 
-
-
       - name: Check for existing open issue
         id: existing
         uses: actions/github-script@v9
@@ -65,6 +64,7 @@ jobs:
           github-token: ${{ github.token }}
           script: |
             const fs = require('fs');
+            const path = require('path');
             const retryHelperPath = './.github/scripts/github-api-with-retry.js';
             const retryHelpers = fs.existsSync(retryHelperPath)
               ? require(retryHelperPath)
@@ -73,7 +73,7 @@ jobs:
                   paginateWithRetry: (githubInstance, method, params) =>
                     githubInstance.paginate(method, params),
                 };
-            const { withRetry } = retryHelpers;
+            const { withRetry, paginateWithRetry } = retryHelpers;
 
             // auth-expiring is shared with the Cursor and Muse auth alerts
             // (cohesion review A5b); only a CODEX_AUTH_JSON alert counts here.
@@ -87,10 +87,58 @@ jobs:
             const codexAlerts = issues.data.filter((issue) =>
               String(issue.title || '').includes('CODEX_AUTH_JSON')
             );
-            const exists = codexAlerts.length > 0;
+            const existing = codexAlerts[0] || null;
+            const exists = existing !== null;
+            const issueFile = path.join(
+              process.env.RUNNER_TEMP || '/tmp',
+              'codex-existing-issue.json'
+            );
             console.log(`Existing CODEX_AUTH_JSON auth-expiring issue: ${exists}`);
             if (exists) {
-              console.log(`Issue #${codexAlerts[0].number}: ${codexAlerts[0].title}`);
+              console.log(`Issue #${existing.number}: ${existing.title}`);
+              const existingComments = await paginateWithRetry(
+                github,
+                github.rest.issues.listComments,
+                {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  per_page: 100,
+                }
+              );
+              const isTrustedAutomationComment = (comment) => {
+                const user = comment && comment.user;
+                const app = comment && comment.performed_via_github_app;
+                const isActionsBot =
+                  user &&
+                  user.id === 41898282 &&
+                  user.login === 'github-actions[bot]' &&
+                  user.type === 'Bot';
+                const appMatches =
+                  app == null || (app.id === 15368 && app.slug === 'github-actions');
+                return Boolean(isActionsBot && appMatches);
+              };
+              const commentBodies = existingComments
+                .filter(isTrustedAutomationComment)
+                .map((comment) => String(comment.body || ''))
+                .filter((body) => body.includes('codex-auth-transition:'));
+              fs.writeFileSync(
+                issueFile,
+                JSON.stringify({
+                  number: existing.number,
+                  title: existing.title || '',
+                  body: existing.body || '',
+                  comments: commentBodies,
+                })
+              );
+              core.setOutput('issue_number', String(existing.number));
+              core.setOutput('issue_file', issueFile);
+            } else {
+              if (fs.existsSync(issueFile)) {
+                fs.unlinkSync(issueFile);
+              }
+              core.setOutput('issue_number', '');
+              core.setOutput('issue_file', '');
             }
             return exists;
           result-encoding: string
@@ -101,82 +149,45 @@ jobs:
           CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
         run: |
           set -euo pipefail
+          python3 scripts/codex_auth_alert.py check --github-output "$GITHUB_OUTPUT"
 
-          if [ -z "$CODEX_AUTH_JSON" ]; then
-            echo "status=missing" >> "$GITHUB_OUTPUT"
-            echo "::error::CODEX_AUTH_JSON secret is not set"
-            exit 0
-          fi
-
-          # Write auth.json temporarily
-          mkdir -p ~/.codex
-          echo "$CODEX_AUTH_JSON" > ~/.codex/auth.json
-
-          # Check expiration with Python
-          python3 << 'PYEOF'
-          import json, base64, datetime, sys, os
-
-          auth_path = os.path.expanduser("~/.codex/auth.json")
-          gh_output = os.environ.get("GITHUB_OUTPUT", "/dev/null")
-
-          try:
-              with open(auth_path) as f:
-                  auth = json.load(f)
-              token = auth.get("tokens", {}).get("access_token", "")
-              if not token:
-                  with open(gh_output, "a") as out:
-                      out.write("status=invalid\n")
-                  print("No access token found")
-                  sys.exit(0)
-
-              parts = token.split(".")
-              if len(parts) != 3:
-                  with open(gh_output, "a") as out:
-                      out.write("status=invalid\n")
-                  print("Invalid JWT format")
-                  sys.exit(0)
-
-              payload = parts[1] + "=" * (4 - len(parts[1]) % 4)
-              data = json.loads(base64.urlsafe_b64decode(payload))
-              exp_time = datetime.datetime.fromtimestamp(data["exp"], tz=datetime.timezone.utc)
-              now = datetime.datetime.now(tz=datetime.timezone.utc)
-              diff = exp_time - now
-              days_left = diff.days
-              hours_left = diff.total_seconds() / 3600
-
-              print(f"Token expires: {exp_time.isoformat()}")
-              print(f"Days until expiration: {days_left}")
-              print(f"Hours until expiration: {hours_left:.1f}")
-
-              with open(gh_output, "a") as out:
-                  out.write(f"expires_at={exp_time.strftime('%Y-%m-%d %H:%M UTC')}\n")
-                  out.write(f"days_left={days_left}\n")
-                  out.write(f"hours_left={hours_left:.0f}\n")
-
-                  if days_left < 0:
-                      out.write("status=expired\n")
-                  elif days_left < 2:
-                      out.write("status=expiring-soon\n")
-                  elif days_left < 5:
-                      out.write("status=expiring\n")
-                  else:
-                      out.write("status=ok\n")
-
-          except Exception as e:
-              print(f"Error checking token: {e}")
-              with open(gh_output, "a") as out:
-                  out.write("status=error\n")
-          PYEOF
-
-          # Cleanup
-          rm -f ~/.codex/auth.json
-
-      - name: Create expiration warning issue
+      - name: Plan auth alert transition
+        id: plan
         if: >-
-          steps.existing.outputs.result != 'true' &&
+          steps.check.outputs.status == 'expiring-soon' ||
+          steps.check.outputs.status == 'expired' ||
+          steps.check.outputs.status == 'missing' ||
+          steps.check.outputs.status == 'invalid' ||
+          steps.check.outputs.status == 'error'
+        env:
+          AUTH_STATUS: ${{ steps.check.outputs.status }}
+          EXPIRES_AT: ${{ steps.check.outputs.expires_at }}
+          DAYS_LEFT: ${{ steps.check.outputs.days_left }}
+          HOURS_LEFT: ${{ steps.check.outputs.hours_left }}
+          AUTH_DETAIL: ${{ steps.check.outputs.detail }}
+          EXISTING_ISSUE_FILE: ${{ steps.existing.outputs.issue_file }}
+          FORCE_CHECK: ${{ inputs.force_check }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PLAN_FILE: ${{ runner.temp }}/codex-auth-alert-plan.json
+        run: |
+          set -euo pipefail
+          python3 scripts/codex_auth_alert.py plan \
+            --output-json "$PLAN_FILE" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Create or update auth alert issue
+        id: alert
+        if: >-
           (steps.check.outputs.status == 'expiring-soon' ||
-          steps.check.outputs.status == 'expired')
+          steps.check.outputs.status == 'expired' ||
+          steps.check.outputs.status == 'missing' ||
+          steps.check.outputs.status == 'invalid' ||
+          steps.check.outputs.status == 'error') &&
+          steps.plan.outputs.action != 'noop'
         uses: actions/github-script@v9
+        env:
+          PLAN_FILE: ${{ runner.temp }}/codex-auth-alert-plan.json
         with:
           github-token: ${{ github.token }}
           script: |
@@ -190,79 +201,67 @@ jobs:
                     githubInstance.paginate(method, params),
                 };
             const { withRetry } = retryHelpers;
-            const status = '${{ steps.check.outputs.status }}';
-            const expiresAt = '${{ steps.check.outputs.expires_at }}';
-            const hoursLeft = '${{ steps.check.outputs.hours_left }}';
-            const daysLeft = '${{ steps.check.outputs.days_left }}';
 
-            const isExpired = status === 'expired';
-            const title = isExpired
-              ? '🚨 CODEX_AUTH_JSON has expired - CI agents broken'
-              : `⚠️ CODEX_AUTH_JSON expires in ${hoursLeft} hours`;
-
-            const body = `## Codex Authentication Token ${isExpired ? 'Expired' : 'Expiring Soon'}
-
-            ${isExpired
-              ? '**The token has already expired.** CI workflows using Codex are currently broken.'
-              : `**Token expires:** ${expiresAt} (${hoursLeft} hours / ${daysLeft} days remaining)`
+            const plan = JSON.parse(fs.readFileSync(process.env.PLAN_FILE, 'utf8'));
+            if (plan.action === 'create') {
+              const created = await withRetry(() =>
+                github.rest.issues.create({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  title: plan.title,
+                  body: plan.body,
+                  labels: plan.labels,
+                })
+              );
+              console.log(`Created issue #${created.data.number}: ${plan.title}`);
+              return 'created';
             }
 
-            ### Action Required
+            if (plan.action === 'update') {
+              await withRetry(() =>
+                github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: plan.issue_number,
+                  title: plan.title,
+                  body: plan.body,
+                })
+              );
+              console.log(`Updated issue #${plan.issue_number}: ${plan.title}`);
+              if (plan.comment) {
+                await withRetry(() =>
+                  github.rest.issues.createComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: plan.issue_number,
+                    body: plan.comment,
+                  })
+                );
+                console.log(`Posted status-change comment on issue #${plan.issue_number}`);
+              }
+              return 'updated';
+            }
 
-            Run the device authentication flow to refresh the token:
+            if (plan.action === 'comment') {
+              if (plan.comment) {
+                await withRetry(() =>
+                  github.rest.issues.createComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: plan.issue_number,
+                    body: plan.comment,
+                  })
+                );
+                console.log(`Posted pending status-change comment on issue #${plan.issue_number}`);
+                return 'commented';
+              }
+              console.log('No comment payload in comment plan');
+              return 'noop';
+            }
 
-            \`\`\`bash
-            # 1. Authenticate with device code flow
-            codex login --device-auth
-
-            # 2. Follow the prompts:
-            #    - Go to https://auth.openai.com/codex/device
-            #    - Enter the code displayed in terminal
-            #    - Complete authentication
-
-            # 3. Copy the new auth.json content
-            cat ~/.codex/auth.json
-            \`\`\`
-
-            ### Update GitHub Secret
-
-            1. Go to Repository Secrets:
-
-              https://github.com/${context.repo.owner}/${context.repo.repo}/settings/secrets/actions
-            2. Click on \`CODEX_AUTH_JSON\` → **Update**
-            3. Paste the JSON content from step 3 above
-            4. Click **Update secret**
-
-            ### Affected Workflows
-
-            - \`agents-keepalive-loop.yml\` - Codex agent task processing
-            - \`agents-autofix-loop.yml\` - Automated CI failure fixes
-            - \`agents-verifier.yml\` - PR verification
-            - \`reusable-codex-run.yml\` - Reusable Codex runner
-
-            ### Documentation
-
-            Documentation link:
-
-            /${context.repo.owner}/${context.repo.repo}/blob/main/docs/ci/CHATGPT_SUBSCRIPTION_CI.md
-
-            See the linked doc for full details on ChatGPT subscription authentication in CI.
-
-            ---
-            *This issue was automatically created by the \`health-46-codex-auth-check\` workflow.*
-            `;
-
-            await withRetry(() =>
-              github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title: title,
-                body: body,
-                labels: ['auth-expiring', 'ci', 'priority:high'],
-              })
-            );
-
-            console.log(`Created issue: ${title}`);
+            console.log(`No alert action needed (${plan.action})`);
+            return 'noop';
+          result-encoding: string
 
       - name: Close resolved auth-expiring issue
         if: steps.check.outputs.status == 'ok'
@@ -271,14 +270,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # `auth-expiring` is shared with the Cursor and Muse alerts, so the
-          # title prefixes below keep this close to Codex's own alerts. A token
-          # that checks ok (not expiring, not expired) means the refresh landed.
+          # title prefixes below keep this close to Codex's own alerts. Only a
+          # token that checks ok means the condition that opened the alert has
+          # cleared; expiring (at least 2 days left) leaves the alert open.
           python3 .github/scripts/resolve_alert_issue.py \
             --repo "${{ github.repository }}" \
             --label auth-expiring \
             --title-prefix "🚨 CODEX_AUTH_JSON has expired" \
             --title-prefix "⚠️ CODEX_AUTH_JSON expires in " \
-            --workflow "Health Codex Auth Check" \
+            --title-prefix "🚨 CODEX_AUTH_JSON is missing" \
+            --title-prefix "🚨 CODEX_AUTH_JSON is invalid" \
+            --title-prefix "🚨 CODEX_AUTH_JSON check error" \
+            --workflow "Health 46 Codex Auth Check" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       - name: Summary
@@ -288,6 +291,8 @@ jobs:
           EXPIRES_AT: ${{ steps.check.outputs.expires_at }}
           DAYS_LEFT: ${{ steps.check.outputs.days_left }}
           HOURS_LEFT: ${{ steps.check.outputs.hours_left }}
+          ALERT_ACTION: ${{ steps.plan.outputs.action }}
+          ALERT_REASON: ${{ steps.plan.outputs.reason }}
         run: |
           {
             echo "## Codex Auth Check Results"
@@ -301,20 +306,8 @@ jobs:
               echo "ℹ️ **Token expiring** - Expires $EXPIRES_AT ($DAYS_LEFT days)"
             elif [ "$STATUS" = "expiring-soon" ]; then
               echo "⚠️ **Token expiring soon** - Expires $EXPIRES_AT ($HOURS_LEFT hours)"
-              echo ""
-              if [ "$EXISTING" = "true" ]; then
-                echo "🎫 Existing auth-expiring issue remains open"
-              else
-                echo "🎫 Issue created to prompt token refresh"
-              fi
             elif [ "$STATUS" = "expired" ]; then
               echo "🚨 **Token EXPIRED** - Was due $EXPIRES_AT"
-              echo ""
-              if [ "$EXISTING" = "true" ]; then
-                echo "🎫 Existing auth-expiring issue remains open"
-              else
-                echo "🎫 Issue created - CI agents are broken"
-              fi
             elif [ "$STATUS" = "missing" ]; then
               echo "❌ **Secret missing** - CODEX_AUTH_JSON is not set"
             elif [ "$STATUS" = "invalid" ]; then
@@ -324,6 +317,27 @@ jobs:
             else
               echo "⚠️ **Unknown status**: $STATUS"
             fi
+
+            case "$ALERT_ACTION" in
+              create)
+                echo ""
+                echo "🎫 Alert issue created"
+                ;;
+              update)
+                echo ""
+                echo "🎫 Existing auth-expiring issue updated ($ALERT_REASON)"
+                ;;
+              comment)
+                echo ""
+                echo "💬 Posted pending status-change comment on existing auth-expiring issue ($ALERT_REASON)"
+                ;;
+              noop)
+                if [ "$EXISTING" = "true" ]; then
+                  echo ""
+                  echo "🎫 Existing auth-expiring issue remains open (status unchanged)"
+                fi
+                ;;
+            esac
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail on unusable auth

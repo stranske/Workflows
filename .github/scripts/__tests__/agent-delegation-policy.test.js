@@ -494,15 +494,18 @@ test('decideNextAgent switches agent if stalled and not in cooldown', () => {
   assert.equal(result.previousAgent, 'codex');
 });
 
+// Semantics updated for #6021: three consecutive failed rounds by the current
+// agent now end the cooldown early, while two consecutive failed rounds (which
+// already trip detectStall at threshold 2) remain in cooldown and report both
+// rounds waited and failed rounds in a row.
 test('decideNextAgent does not switch if in cooldown period', () => {
   const state = {
     current_agent: 'codex',
-    iteration: 13,
+    iteration: 12,
     last_switch_iteration: 10,
     effectiveness_history: [
       { iteration: 11, commits: 0, tasks: 0, gate: 'fail' },
       { iteration: 12, commits: 0, tasks: 0, gate: 'fail' },
-      { iteration: 13, commits: 0, tasks: 0, gate: 'fail' },
     ],
   };
 
@@ -515,7 +518,149 @@ test('decideNextAgent does not switch if in cooldown period', () => {
 
   assert.equal(result.agent, 'codex');
   assert.ok(result.reason.includes('cooldown'));
+  assert.ok(result.reason.includes('2 rounds waited, 2 failed rounds in a row'));
   assert.equal(result.shouldSwitch, false);
+});
+
+test('cooldown ends for an agent whose rounds all fail', () => {
+  const registry = {
+    default_agent: 'codex',
+    agents: {
+      ...mockRegistry.agents,
+      cursor: {
+        required_secrets: ['CURSOR_API_KEY'],
+        runner_workflow: '.github/workflows/reusable-cursor-run.yml',
+        capabilities: { pr_keepalive: true },
+      },
+    },
+  };
+  const secrets = { ...mockSecrets, CURSOR_API_KEY: 'present' };
+  const history = Array.from({ length: 10 }, () => ({
+    agent: 'cursor',
+    commits: 0,
+    tasks: 0,
+    gate: 'fail',
+  }));
+
+  for (const policyPath of [
+    '../agent_delegation_policy.js',
+    '../../../templates/consumer-repo/.github/scripts/agent_delegation_policy.js',
+  ]) {
+    const policy = require(policyPath);
+    const result = policy.decideNextAgent({
+      state: {
+        current_agent: 'cursor',
+        iteration: 0,
+        last_switch_iteration: 0,
+        effectiveness_history: history,
+        pr_number: 1,
+      },
+      labels: ['agent:auto', 'agent:cursor'],
+      secrets,
+      registry,
+      routeWeights: null,
+    });
+
+    assert.equal(result.shouldSwitch, true, policyPath);
+    assert.notEqual(result.agent, 'cursor', policyPath);
+    assert.ok(['codex', 'claude'].includes(result.agent), `${policyPath}: ${result.agent}`);
+    assert.equal(result.previousAgent, 'cursor', policyPath);
+  }
+});
+
+test('cooldown ends after three consecutive failed rounds by the current agent', () => {
+  const history = [
+    { iteration: 0, agent: 'codex', commits: 0, tasks: 0, gate: 'fail' },
+    { iteration: 0, agent: 'codex', commits: 0, tasks: 0, gate: 'fail' },
+    { iteration: 0, agent: 'codex', commits: 0, tasks: 0, gate: 'pass', run_result: 'failure' },
+  ];
+
+  const switched = decideNextAgent({
+    state: {
+      current_agent: 'codex',
+      iteration: 0,
+      last_switch_iteration: 0,
+      effectiveness_history: history,
+    },
+    labels: ['agent:auto'],
+    secrets: mockSecrets,
+    registry: mockRegistry,
+  });
+
+  assert.equal(switched.shouldSwitch, true);
+  assert.equal(switched.agent, 'claude');
+
+  // Prior agent failures must not end the new agent's cooldown early.
+  const freshAfterSwitch = decideNextAgent({
+    state: {
+      current_agent: 'claude',
+      iteration: 0,
+      last_switch_iteration: 0,
+      attempts_since_switch: 1,
+      effectiveness_history: [
+        { iteration: 0, agent: 'codex', commits: 0, tasks: 0, gate: 'fail' },
+        { iteration: 0, agent: 'codex', commits: 0, tasks: 0, gate: 'fail' },
+        { iteration: 0, agent: 'claude', commits: 0, tasks: 0, gate: 'fail' },
+      ],
+    },
+    labels: ['agent:auto'],
+    secrets: mockSecrets,
+    registry: mockRegistry,
+  });
+
+  assert.equal(freshAfterSwitch.shouldSwitch, false);
+  assert.equal(freshAfterSwitch.agent, 'claude');
+  assert.ok(freshAfterSwitch.reason.includes('1 rounds waited, 1 failed rounds in a row'));
+});
+
+test('cooldown ends after five recorded attempts at iteration 0 even without three consecutive failures', () => {
+  const history = [
+    { iteration: 0, agent: 'codex', commits: 0, tasks: 0, gate: 'fail' },
+    { iteration: 0, agent: 'codex', commits: 0, tasks: 0, gate: 'fail' },
+    { iteration: 0, agent: 'codex', commits: 1, tasks: 0, gate: 'fail' },
+    { iteration: 0, agent: 'codex', commits: 0, tasks: 0, gate: 'fail' },
+    { iteration: 0, agent: 'codex', commits: 0, tasks: 0, gate: 'fail' },
+  ];
+
+  const result = decideNextAgent({
+    state: {
+      current_agent: 'codex',
+      iteration: 0,
+      last_switch_iteration: 0,
+      effectiveness_history: history,
+    },
+    labels: ['agent:auto'],
+    secrets: mockSecrets,
+    registry: mockRegistry,
+  });
+
+  assert.equal(result.shouldSwitch, true);
+  assert.equal(result.agent, 'claude');
+});
+
+test('cooldown wait is preserved for an agent that is producing commits', () => {
+  const state = {
+    current_agent: 'codex',
+    iteration: 13,
+    last_switch_iteration: 10,
+    effectiveness_history: [
+      { iteration: 11, agent: 'codex', commits: 1, tasks: 0, gate: 'fail' },
+      { iteration: 12, agent: 'codex', commits: 1, tasks: 0, gate: 'fail' },
+      { iteration: 13, agent: 'codex', commits: 1, tasks: 0, gate: 'fail' },
+    ],
+  };
+
+  const result = decideNextAgent({
+    state,
+    labels: ['agent:auto'],
+    secrets: mockSecrets,
+    registry: mockRegistry,
+  });
+
+  assert.equal(result.agent, 'codex');
+  assert.equal(result.shouldSwitch, false);
+  assert.ok(result.reason.includes('cooldown'));
+  assert.ok(result.reason.includes('3 rounds waited, 0 failed rounds in a row'));
 });
 
 test('decideNextAgent returns empty agent if no agents available', () => {
@@ -619,6 +764,52 @@ test('formatDelegationSummary prints policy_version for exploration delegation',
 
   assert.match(summary, /\*\*Delegation source:\*\* route_weights_exploration/);
   assert.match(summary, /\*\*Policy version:\*\* exploration-2026-10-06/);
+});
+
+test('formatDelegationSummary uses attempt-based cooldown counts and omits cooldown once ended', () => {
+  const inCooldownSummary = formatDelegationSummary({
+    decision: {
+      agent: 'cursor',
+      reason: 'cooldown (3 rounds remaining; 2 rounds waited, 2 failed rounds in a row)',
+      alternatives: ['codex'],
+    },
+    state: {
+      current_agent: 'cursor',
+      iteration: 0,
+      last_switch_iteration: 0,
+      switch_count: 1,
+      effectiveness_history: [
+        { iteration: 0, agent: 'cursor', commits: 0, tasks: 0, gate: 'fail' },
+        { iteration: 0, agent: 'cursor', commits: 0, tasks: 0, gate: 'fail' },
+      ],
+    },
+  });
+
+  assert.match(
+    inCooldownSummary,
+    /Cooldown remaining: 3 rounds \(2 rounds waited, 2 failed rounds in a row\)/,
+  );
+
+  const endedCooldownSummary = formatDelegationSummary({
+    decision: {
+      agent: 'codex',
+      reason: 'cursor-stalled (3 rounds, no progress)',
+      alternatives: ['claude'],
+    },
+    state: {
+      current_agent: 'cursor',
+      iteration: 0,
+      last_switch_iteration: 0,
+      switch_count: 1,
+      effectiveness_history: [
+        { iteration: 0, agent: 'cursor', commits: 0, tasks: 0, gate: 'fail' },
+        { iteration: 0, agent: 'cursor', commits: 0, tasks: 0, gate: 'fail' },
+        { iteration: 0, agent: 'cursor', commits: 0, tasks: 0, gate: 'fail' },
+      ],
+    },
+  });
+
+  assert.doesNotMatch(endedCooldownSummary, /Cooldown remaining:/);
 });
 
 const routeWeightsRegistry = {

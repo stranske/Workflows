@@ -17,7 +17,7 @@ const {
 const { queryVerifierCiResults } = require('./verifier_ci_query.js');
 const { resolvePrSourceContext } = require('./source_context.js');
 const { requestBasis, terminalCorrelation, buildVerificationEvent, completedEvent, completedLegacyEvent, guardExistingEvent, assessmentIdentity, parseRecoverySelector, digest } = require('./verification_event.js');
-const { executionBinding, reconcilePendingExecution, acquireRetainedExecution, guardRetainedRecoveryHistory } = require('./verifier_pending_execution.js');
+const { executionBinding, reconcilePendingExecution, acquireRetainedExecution, guardRetainedRecoveryHistory, recoverAuditedNoJudgeAttempt } = require('./verifier_pending_execution.js');
 
 const DEFAULT_BRANCH = process.env.DEFAULT_BRANCH || 'main';
 const DEFAULT_DIFF_SUMMARY_PATH = 'verifier-diff-summary.md';
@@ -1113,13 +1113,20 @@ function commentPageSignature(response) {
   return createHash('sha256').update(JSON.stringify({ records, hasNext })).digest('hex');
 }
 
+const GATE_STATUS_PUBLISHERS = Object.freeze([
+  Object.freeze({ userId: 41898282, login: 'github-actions[bot]', appId: 15368, appSlug: 'github-actions' }),
+  Object.freeze({ userId: 254563091, login: 'stranske-keepalive[bot]', appId: 2645242, appSlug: 'stranske-keepalive' }),
+  Object.freeze({ userId: 251285186, login: 'agents-workflows-bot[bot]', appId: 2529721, appSlug: 'agents-workflows-bot' }),
+]);
+
 function isGateStatusComment(comment, {owner, repo, pullNumber}) {
   const user = comment.user;
   const app = comment.performed_via_github_app;
-  const gatePublisher = (user?.id === 41898282 && user.login === 'github-actions[bot]'
-      && app?.id === 15368 && app.slug === 'github-actions')
-    || (user?.id === 254563091 && user.login === 'stranske-keepalive[bot]'
-      && app?.id === 2645242 && app.slug === 'stranske-keepalive');
+  const gatePublisher = GATE_STATUS_PUBLISHERS.some(publisher =>
+    user?.id === publisher.userId
+    && user.login === publisher.login
+    && app?.id === publisher.appId
+    && app.slug === publisher.appSlug);
   const expectedUrl = ['https://github.com', owner, repo, 'pull', pullNumber].join('/')
     + '#issuecomment-' + comment.id;
   if (!gatePublisher || user.type !== 'Bot' || !Number.isSafeInteger(comment.id)
@@ -1471,12 +1478,13 @@ async function fetchVerifierEvidence({
     'evidence clause character limit prevented complete scope classification');
   // A filtered negative diagnostic must not return through incidental fallback
   // when no positively selected URL exists. Typed references remain explicit.
-  const fallbackReferenceTexts = proseReferenceTexts.map(text => {
+  const filterFallbackReferenceText = (text) => {
     const lines = String(text || '').split('\n');
     const filterFallbackLine = line => {
       const selected = [];
       let negativeScope = false;
       for (const {clause, negativeIndex, negativeStart} of evidenceClauses(line)) {
+        if (negativeScope && affirmativeEvidenceDeclaration(clause)) negativeScope = false;
         if (negativeIndex >= 0) {
           if (ANAPHORIC_SUBJECT_RE.test(clause.trim())) selected.pop();
           selected.push(clause.slice(0, negativeStart));
@@ -1513,7 +1521,13 @@ async function fetchVerifierEvidence({
     // Header-bound references still form the explicit union below. This path
     // retains incidental references except those locally governed by negation.
     return filtered.join('\n');
-  });
+  };
+  const fallbackReferenceTexts = proseReferenceTexts.map(filterFallbackReferenceText);
+  const issueFallbackReferenceTexts = referenceTexts.map(filterFallbackReferenceText);
+  const sourceIssueReferencedRunIds = new Set(extractReferencedRunIds(issueFallbackReferenceTexts));
+  const sourceIssueLabelledRunIds = new Set(extractReferencedRunIds(
+    referenceTexts.flatMap(positiveEvidenceLines)
+  ));
   const allReferencedRunIds = extractReferencedRunIds([...typedEvidenceTexts, ...fallbackReferenceTexts]);
   // A status-table "View run" or bare incidental body/comment URL is not an
   // explicit evidence selection. Typed evidence inputs and locally labelled
@@ -1524,19 +1538,18 @@ async function fetchVerifierEvidence({
   // an evidence label. Keep them for incidental discovery and comment capture.
   const labelledCommentBodies = comments.records.map(comment => gateStatusRecords.has(comment)
     ? withoutGateJobStatusRows(comment.body, owner, repo) : comment.body);
-  const labelledEvidenceLines = [pullRequestBody, ...referenceTexts, ...labelledCommentBodies]
+  // Linked closing-issue bodies may carry stale failing-run URLs from sync or
+  // gate producers. They remain discovery context, never explicit proof input.
+  const labelledEvidenceLines = [pullRequestBody, ...labelledCommentBodies]
     .flatMap(positiveEvidenceLines);
-  const explicitEvidenceRunIds = new Set(
-    extractReferencedRunIds([
-      ...typedEvidenceTexts,
-      ...labelledEvidenceLines,
-    ])
-  );
-  const runRepositories = referencedRunRepositories(explicitEvidenceRunIds.size
-    ? [...typedEvidenceTexts, ...labelledEvidenceLines]
-    : [...typedEvidenceTexts, ...fallbackReferenceTexts], owner, repo);
   const materialSelectors = require('./verifier_gzip_assets').validatedSelectors(process.env.VERIFICATION_MATERIAL);
   const artifactSelectors = materialSelectors.filter(row => row.kind === 'artifact_member');
+  const prEvidenceLines = [...typedEvidenceTexts, ...labelledEvidenceLines];
+  const explicitEvidenceRunIds = new Set(extractReferencedRunIds(prEvidenceLines));
+  const explicitReferenceTexts = explicitEvidenceRunIds.size || artifactSelectors.length
+    ? prEvidenceLines
+    : [...typedEvidenceTexts, ...fallbackReferenceTexts];
+  const runRepositories = referencedRunRepositories(explicitReferenceTexts, owner, repo);
   for (const row of artifactSelectors) {
     explicitEvidenceRunIds.add(row.run_id);
     // Material selectors have local repository scope in their current schema.
@@ -1545,9 +1558,12 @@ async function fetchVerifierEvidence({
     }
   }
   const selectedRunIds = new Set(artifactSelectors.map(row => row.run_id));
+  const issueLabelledRunIds = [...sourceIssueLabelledRunIds];
   const allRunIds = (explicitEvidenceRunIds.size
-    ? Array.from(explicitEvidenceRunIds)
-    : allReferencedRunIds).sort((left,right) =>
+    ? [...explicitEvidenceRunIds]
+    : issueLabelledRunIds.length
+      ? issueLabelledRunIds
+      : allReferencedRunIds).sort((left,right) =>
       Number(selectedRunIds.has(right))-Number(selectedRunIds.has(left)));
   // Named material has its own validated finite (20-selector) bound. Optional
   // discovery limits must not silently discard one of those required runs.
@@ -1646,8 +1662,10 @@ async function fetchVerifierEvidence({
         } else if (!explicitEvidenceRunIds.has(runId)) {
           // Incidental status/history links are discovery hints, not claims of
           // evidence for this revision. Never download or credit unrelated runs.
+          const reason = sourceIssueReferencedRunIds.has(runId)
+            ? 'source_issue_history' : 'different_revision';
           (diagnostics.references.excluded_incidental_runs ||= []).push({
-            run_id: runId, head_sha: runHeadSha, reason: 'different_revision',
+            run_id: runId, head_sha: runHeadSha, reason,
           });
           continue;
         } else {
@@ -1657,6 +1675,9 @@ async function fetchVerifierEvidence({
           diagnostics.counters.provenance_failures += 1;
           continue;
         }
+      }
+      if (sourceIssueLabelledRunIds.has(runId) && exactCommitShas.has(runHeadSha)) {
+        explicitEvidenceRunIds.add(runId);
       }
       Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
         run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
@@ -1677,16 +1698,99 @@ async function fetchVerifierEvidence({
       core?.warning?.(`Verifier referenced workflow-run provenance unavailable: ${error.message}`);
     }
   }
+  if (allRunIds.length === referencedRunIds.length) {
+    for (const [runId, repository] of referencedRunRepositories(referenceTexts, owner, repo)) {
+      if (!runRepositories.has(runId)) runRepositories.set(runId, repository);
+    }
+    const isStatusNavigationRow = line => /^\s*\|[^\n]+\|[^|\n]+\|\s*\[View run\]\([^\n)]+\)\s*\|\s*$/i.test(line);
+    const sourceIssueAffirmativeRunIds = new Set(extractReferencedRunIds(
+      issueFallbackReferenceTexts.flatMap(text => String(text || '').split('\n')
+        .filter(line => !isStatusNavigationRow(line))
+        .flatMap(positiveEvidenceClauses))
+    ));
+    const sourceIssueProvenanceRunIds = [...new Set([
+      ...sourceIssueLabelledRunIds,
+      ...sourceIssueAffirmativeRunIds,
+    ])].filter(runId => !seenRunIds.has(runId) && !referencedRunIds.includes(runId));
+    const provenanceLookupBudget = Math.max(0, runLimit - referencedRunIds.length);
+    const boundedSourceIssueProvenanceRunIds = sourceIssueProvenanceRunIds.slice(0, provenanceLookupBudget);
+    if (sourceIssueProvenanceRunIds.length > boundedSourceIssueProvenanceRunIds.length) {
+      (diagnostics.references.omitted_provenance_run_ids ||= []).push(
+        ...sourceIssueProvenanceRunIds.slice(provenanceLookupBudget)
+      );
+    }
+    for (const runId of boundedSourceIssueProvenanceRunIds) {
+      const repository = runRepositories.has(runId) ? runRepositories.get(runId) : `${owner}/${repo}`;
+      const lookup = {repository, run_id: runId, status: 'unavailable', provenance_only: true};
+      diagnostics.references.run_lookups.push(lookup);
+      try {
+        if (!repository) throw new Error('conflicting or invalid workflow run repository reference');
+        const [runOwner, runRepo] = repository.split('/');
+        const downstream = repository.toLowerCase() !== `${owner}/${repo}`.toLowerCase();
+        const response = await github.rest.actions.getWorkflowRun({
+          owner: runOwner, repo: runRepo, run_id: runId, request: {timeout: 15000},
+        });
+        const workflowRun = response?.data;
+        const returnedRunId = Number(workflowRun?.id);
+        const runHeadSha = String(workflowRun?.head_sha || '').toLowerCase();
+        if (returnedRunId !== runId || !Number.isSafeInteger(returnedRunId) || !isValidSha(runHeadSha)
+            || (workflowRun?.repository && workflowRun.repository.full_name?.toLowerCase() !== repository.toLowerCase())) continue;
+        if (!exactCommitShas.has(runHeadSha)) {
+          (diagnostics.references.excluded_incidental_runs ||= []).push({
+            run_id: runId, head_sha: runHeadSha, reason: 'source_issue_history',
+          });
+          continue;
+        }
+        if (downstream) {
+          if (!/^[a-f0-9]{40}$/.test(runHeadSha)
+              || !Number.isSafeInteger(workflowRun.repository?.id) || workflowRun.repository.id < 1
+              || workflowRun.repository.full_name?.toLowerCase() !== repository.toLowerCase()
+              || workflowRun.head_repository?.id !== workflowRun.repository.id
+              || workflowRun.head_repository?.full_name?.toLowerCase() !== repository.toLowerCase()
+              || !Number.isSafeInteger(workflowRun.run_attempt) || workflowRun.run_attempt < 1
+              || workflowRun.status !== 'completed'
+              || !['success','failure','cancelled','timed_out','action_required','neutral','skipped','stale','startup_failure'].includes(workflowRun.conclusion)) {
+            continue;
+          }
+          downstreamBindings.set(runId, {repository, repository_id: workflowRun.repository.id,
+            run_id: runId, run_attempt: workflowRun.run_attempt, head_sha: runHeadSha,
+            status: workflowRun.status, conclusion: workflowRun.conclusion,
+            evaluated_sha: evaluatedSha || null,
+            referenced_workflows: workflowRun.referenced_workflows || [],
+            current_head_proof: false});
+          Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
+            run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
+            evidence_role: 'downstream-evidence', downstream_binding: downstreamBindings.get(runId)});
+        } else {
+          if (sourceIssueLabelledRunIds.has(runId)) explicitEvidenceRunIds.add(runId);
+          Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
+            run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
+            evidence_role: 'exact-source'});
+        }
+        seenRunIds.add(runId);
+        runIds.push(runId);
+        runHeads.set(runId, runHeadSha);
+        runPaths.set(runId, workflowRun.path);
+        runMetadata.set(runId, workflowRun);
+      } catch (error) {
+        lookup.http_status = error.status || error.response?.status || null;
+        core?.warning?.(`Verifier source-issue workflow-run provenance unavailable: ${error.message}`);
+      }
+    }
+  }
+  if (diagnostics.references) {
+    diagnostics.references.explicit_run_ids = Array.from(explicitEvidenceRunIds);
+  }
 
   // Complete explicit references define the requested evidence set. Unrelated
   // head/merge jobs must not exhaust its budget or invalidate retrieved proof.
   // Incomplete reference-bearing channels or provenance still require bounded
   // associated-run discovery and retain the existing fail-closed behavior.
+  const proofRunIds = [...explicitEvidenceRunIds].filter(runId => runIds.includes(runId));
   const completeExplicitReferences = (
-    referencedRunIds.length > 0
-    && referencedRunIds.every((runId) => explicitEvidenceRunIds.has(runId))
+    proofRunIds.length > 0
+    && proofRunIds.length === explicitEvidenceRunIds.size
     && allRunIds.length === referencedRunIds.length
-    && runIds.length === referencedRunIds.length
     && referenceInspectionComplete
     && commitShas.every(isValidSha)
   );
@@ -3056,22 +3160,34 @@ async function buildVerifierContext({
       retryKnownNoEvaluation = recoverySelector ? true : guardExistingEvent(verificationManifest.verification_event,
         verifierEvidence.event_history.records, verificationManifest.assessment_identity) === 'retry';
     } catch (error) {
-      if (error.code !== 'VERIFIER_PENDING_EXECUTION') throw error;
-      const recovery = await reconcilePendingExecution({github,event:verificationManifest.verification_event,
-        assessment:verificationManifest.assessment_identity,state:error.pendingState,
-        currentExecution:{run_id:String(context.runId),run_attempt:String(process.env.GITHUB_RUN_ATTEMPT || ''),
-          repo:`${context.repo.owner}/${context.repo.repo}`,workflow_ref:process.env.GITHUB_WORKFLOW_REF || ''}});
-      if (recovery.retry_kind !== 'known_no_evaluation') {
-        verificationManifest.pending_execution_recovery = recovery;
-        fs.writeFileSync('verification-event-manifest.json', JSON.stringify(verificationManifest,null,2) + '\n');
-        core?.setOutput?.('should_run','false');
-        core?.setOutput?.('skip_reason','Existing verification execution requires targeted recovery');
-        core?.setOutput?.('retrieval_pending','verification_existing_execution');
-        return {shouldRun:false,reason:'verification-existing-execution-retrieval-pending',
-          verificationManifest,retrievalPending:{requirement:'verification_existing_execution',...recovery}};
+      if (error.code === 'VERIFIER_INCOMPLETE_EXECUTION' && context.eventName === 'workflow_dispatch'
+          && process.env.VERIFIER_SEMANTIC_MODE === '0' && verifierEvidence.event_history.complete) {
+        const proof = await recoverAuditedNoJudgeAttempt({
+          github, event:verificationManifest.verification_event,
+          assessment:verificationManifest.assessment_identity, comments:verifierEvidence.event_history.records,
+          currentRun:Number(context.runId), currentAttempt:Number(process.env.GITHUB_RUN_ATTEMPT || 1),
+        });
+        if (!proof) throw error;
+        verificationManifest.audited_no_judge_recovery = proof;
+        retryKnownNoEvaluation = true;
+      } else {
+        if (error.code !== 'VERIFIER_PENDING_EXECUTION') throw error;
+        const recovery = await reconcilePendingExecution({github,event:verificationManifest.verification_event,
+          assessment:verificationManifest.assessment_identity,state:error.pendingState,
+          currentExecution:{run_id:String(context.runId),run_attempt:String(process.env.GITHUB_RUN_ATTEMPT || ''),
+            repo:`${context.repo.owner}/${context.repo.repo}`,workflow_ref:process.env.GITHUB_WORKFLOW_REF || ''}});
+        if (recovery.retry_kind !== 'known_no_evaluation') {
+          verificationManifest.pending_execution_recovery = recovery;
+          fs.writeFileSync('verification-event-manifest.json', JSON.stringify(verificationManifest,null,2) + '\n');
+          core?.setOutput?.('should_run','false');
+          core?.setOutput?.('skip_reason','Existing verification execution requires targeted recovery');
+          core?.setOutput?.('retrieval_pending','verification_existing_execution');
+          return {shouldRun:false,reason:'verification-existing-execution-retrieval-pending',
+            verificationManifest,retrievalPending:{requirement:'verification_existing_execution',...recovery}};
+        }
+        verificationManifest.pending_no_evaluation = recovery.proof;
+        retryKnownNoEvaluation = true;
       }
-      verificationManifest.pending_no_evaluation = recovery.proof;
-      retryKnownNoEvaluation = true;
     }
     if (launchBasis) verificationManifest.verification_request_basis = launchBasis;
     fs.writeFileSync('verification-event-manifest.json', JSON.stringify(verificationManifest, null, 2) + '\n');

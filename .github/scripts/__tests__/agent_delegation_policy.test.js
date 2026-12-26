@@ -591,12 +591,11 @@ test('decideNextAgent always returns delegationSource on static return paths', (
   const cooldown = decideNextAgent({
     state: {
       current_agent: 'codex',
-      iteration: 13,
+      iteration: 12,
       last_switch_iteration: 10,
       effectiveness_history: [
         { iteration: 11, commits: 0, tasks: 0, gate: 'fail' },
         { iteration: 12, commits: 0, tasks: 0, gate: 'fail' },
-        { iteration: 13, commits: 0, tasks: 0, gate: 'fail' },
       ],
     },
     labels: ['agent:auto'],
@@ -604,6 +603,7 @@ test('decideNextAgent always returns delegationSource on static return paths', (
     registry: mockRegistry,
   });
   assert.ok(cooldown.reason.includes('cooldown'));
+  assert.ok(cooldown.reason.includes('2 rounds waited, 2 failed rounds in a row'));
   assert.equal(cooldown.delegationSource, 'static');
 
   // Ineffective but not stalled (single failing round) → continue-current.

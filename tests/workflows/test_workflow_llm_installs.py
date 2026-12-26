@@ -379,12 +379,18 @@ def test_reusable_codex_run_persists_refreshed_auth_bundle_with_app_token() -> N
 def test_codex_auth_health_fails_when_secret_is_unusable() -> None:
     workflow = _load_workflow(CODEX_AUTH_HEALTH)
     check_step = _find_step_by_name(workflow, "Check token expiration")
-    issue_step = _find_step_by_name(workflow, "Create expiration warning issue")
+    plan_step = _find_step_by_name(workflow, "Plan auth alert transition")
+    issue_step = _find_step_by_name(workflow, "Create or update auth alert issue")
     step = _find_step_by_name(workflow, "Fail on unusable auth")
 
     assert "if" not in check_step, "Auth health must run even when a warning issue exists"
+    plan_condition = str(plan_step.get("if", ""))
     issue_condition = str(issue_step.get("if", ""))
-    assert "steps.existing.outputs.result != 'true'" in issue_condition
+    assert "steps.existing.outputs.result != 'true'" not in plan_condition
+    assert "steps.existing.outputs.result != 'true'" not in issue_condition
+    for status in ("expiring-soon", "expired", "missing", "invalid", "error"):
+        assert f"'{status}'" in plan_condition
+        assert f"'{status}'" in issue_condition
 
     assert str(step.get("if", "")) == "always()"
     run_script = str(step.get("run", ""))

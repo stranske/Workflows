@@ -364,6 +364,42 @@ test('rate headers update their own resource and preserve the other budget', () 
   assert.equal(token.rateLimit.remaining, 5000);
 });
 
+test('import failure still offers a token for GraphQL', async () => {
+  balancer.tokenRegistry.tokens.clear();
+  balancer.tokenRegistry.lastRefresh = Date.now();
+  balancer.registerToken({
+    id: 'SERVICE_BOT_PAT',
+    token: 'fake-token-SERVICE_BOT_PAT',
+    type: 'PAT',
+    source: 'SERVICE_BOT_PAT',
+    capabilities: [...balancer.TOKEN_CAPABILITIES.PAT],
+    priority: 5,
+  });
+  const tokenInfo = balancer.tokenRegistry.tokens.get('SERVICE_BOT_PAT');
+  const rateLimit = await balancer.checkTokenRateLimit({
+    tokenInfo,
+    Octokit: null,
+    core: { debug: () => {} },
+  });
+  tokenInfo.rateLimit = rateLimit;
+  tokenInfo.graphqlRateLimit = rateLimit.graphql || null;
+
+  assert.equal(rateLimit.importFailed, true);
+  assert.equal(rateLimit.graphql?.remaining, 250);
+
+  const coreSelection = await balancer.getOptimalToken({
+    rateResource: 'core',
+    minRemaining: 100,
+  });
+  assert.equal(coreSelection?.source, 'SERVICE_BOT_PAT');
+
+  const graphqlSelection = await balancer.getOptimalToken({
+    rateResource: 'graphql',
+    minRemaining: 100,
+  });
+  assert.equal(graphqlSelection?.source, 'SERVICE_BOT_PAT');
+});
+
 test('a partial GraphQL header with zero remaining blocks token reselection', async () => {
   seedRegistry([{ id: 'SERVICE_BOT_PAT', remaining: 5000 }]);
   balancer.tokenRegistry.lastRefresh = Date.now();

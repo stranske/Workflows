@@ -12,6 +12,18 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Missing result reporting is confined to the summary job, which previews skip.
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
+  // Guard-slot and PR-number failure diagnostics (#6048).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
+  // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  // Fleet-wide full-scope refresh digest and narrowed non-canary stand-in delivery handoff (#6024).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  'd8d214357c4c433928579bdcc211ca2fcbb7b599a84587ea4a82edf47b0362c0',
   // actions/create-github-app-token digest-only refresh (Renovate #5973 / v3.5.0 acaece7).
   // Preview admission, source resolution, and artifact publication are unchanged.
   '9d1717b82f01f09fd5167fc59eecdbf57ac90e2b6991825eaa045d4a2758bbba',
@@ -176,6 +188,18 @@ const SOURCE_WORKFLOWS = new Set([
   // actions/create-github-app-token digest-only refresh (Renovate #5973 / v3.5.0 acaece7).
   // Source resolution, checkout, validation, authorization, and plan publication are unchanged.
   '9d1717b82f01f09fd5167fc59eecdbf57ac90e2b6991825eaa045d4a2758bbba',
+  // Fleet-wide full-scope refresh digest and narrowed non-canary stand-in delivery handoff (#6024).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'd8d214357c4c433928579bdcc211ca2fcbb7b599a84587ea4a82edf47b0362c0',
+  // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  // Guard-slot and PR-number failure diagnostics (#6048).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
+  // The summary job reports missing result names and fails after publishing its report.
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {

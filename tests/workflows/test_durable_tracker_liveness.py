@@ -28,11 +28,7 @@ EXPECTED_TRACKERS = {
 
 
 def _configured_workflows() -> set[tuple[str, str]]:
-    config = yaml.safe_load(LIVENESS_CONFIG.read_text(encoding="utf-8"))
-    return {
-        (str(entry.get("repo") or "stranske/Workflows"), str(entry["workflow"]))
-        for entry in config["trackers"]
-    }
+    return check_durable_tracker_liveness._documented_liveness_workflows()
 
 
 def test_every_tracked_workflow_has_a_liveness_assertion() -> None:
@@ -517,11 +513,10 @@ def test_run_step_conclusion_distinguishes_absent_from_skipped(monkeypatch) -> N
 
 
 def test_execution_liveness_entries_are_excluded_from_tracker_doc_coverage() -> None:
-    """An execution-only entry must not be required to have a durable-tracker row.
+    """Health 68 stays in execution_liveness, not trackers, but pins #3249 for comments.
 
-    #2210 is a TRANSIENT alert Health 68 opens and closes, and it is currently
-    closed. Listing health-68 under `trackers:` would assert a durable relationship
-    that does not exist.
+    #2210 is a TRANSIENT drift alert Health 68 opens and closes. Listing health-68
+    under `trackers:` would assert that relationship; #3249 is the execution pin.
     """
     config = yaml.safe_load(LIVENESS_CONFIG.read_text(encoding="utf-8"))
     execution_only = {str(entry["workflow"]) for entry in config.get("execution_liveness") or []}
@@ -529,7 +524,10 @@ def test_execution_liveness_entries_are_excluded_from_tracker_doc_coverage() -> 
 
     durable = check_durable_tracker_liveness._durable_tracker_workflows()
     assert "health-68-consumer-sync-drift.yml" not in durable
-    assert durable == tracker_doc_workflows()
+
+    documented = tracker_doc_workflows()
+    assert ("stranske/Workflows", "health-68-consumer-sync-drift.yml") in documented
+    assert documented == _configured_workflows()
 
     entry = next(
         item
@@ -537,7 +535,71 @@ def test_execution_liveness_entries_are_excluded_from_tracker_doc_coverage() -> 
         if item["workflow"] == "health-68-consumer-sync-drift.yml"
     )
     assert entry["require_step"] == "Compare consumer repos to templates"
-    assert entry["issue"] is None, "a transient alert is not a durable tracker to comment on"
+    assert entry["issue"] == 3249
+
+
+def test_health_68_failure_reaches_its_tracker(monkeypatch) -> None:
+    """Stale Health 68 execution must comment on the configured liveness pin (#3249)."""
+    shipped = yaml.safe_load(LIVENESS_CONFIG.read_text(encoding="utf-8"))
+    entry = next(
+        item
+        for item in shipped["execution_liveness"]
+        if item["workflow"] == "health-68-consumer-sync-drift.yml"
+    )
+    assert entry["issue"] == 3249
+
+    stale_run = {
+        "conclusion": "failure",
+        "created_at": "2026-01-01T00:00:00Z",
+        "html_url": "https://run/stale-compare",
+    }
+
+    def fake_latest(
+        _repo: str,
+        _workflow: str,
+        _token: str,
+        _allowed_events=None,
+        require_step: str | None = None,
+        branch: str | None = None,
+    ) -> dict[str, object]:
+        run = dict(stale_run)
+        if require_step:
+            run["required_step_conclusion"] = "failure"
+        return run
+
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_load_config",
+        lambda: [{**entry, "durable": False}],
+    )
+    monkeypatch.setattr(check_durable_tracker_liveness, "_latest_executable_run", fake_latest)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_hours_since", lambda _ts: 72.0)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_held_zero_job_run_count",
+        lambda *_args, **_kwargs: 0,
+    )
+    posted: list[tuple[str, int, str]] = []
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_comment_on_tracker",
+        lambda repo, issue, body, _token: posted.append((repo, issue, body)),
+    )
+
+    (result,) = check_durable_tracker_liveness.evaluate_trackers("stranske/Workflows", "token")
+    assert result["healthy"] is False
+    assert result["issue"] == 3249
+
+    check_durable_tracker_liveness.comment_unhealthy_trackers([result], "token")
+    assert len(posted) == 1, "stale execution must produce exactly one tracker comment"
+    assert posted[0][:2] == ("stranske/Workflows", entry["issue"])
+    assert "health-68-consumer-sync-drift.yml" in posted[0][2]
+    assert "Compare consumer repos to templates" in posted[0][2]
+
+    posted.clear()
+    unpinned = {**result, "issue": None}
+    check_durable_tracker_liveness.comment_unhealthy_trackers([unpinned], "token")
+    assert posted == []
 
 
 def test_health_71_invokes_durable_tracker_liveness_check() -> None:
