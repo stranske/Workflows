@@ -277,17 +277,14 @@ def test_reservation_command_discovery(script: str, expected: bool) -> None:
 
 
 def _workflow_files_in_scope() -> list[Path]:
-    """Return all root and template YAML files that may define workflow jobs."""
+    """Return the workflow definitions in the root and template repositories."""
     root_workflows = (ROOT / ".github/workflows").glob("*.y*ml")
-    template_workflows = (ROOT / "templates").glob("**/*.y*ml")
+    template_workflows = (ROOT / "templates").glob("**/.github/workflows/*.y*ml")
     return sorted({*root_workflows, *template_workflows})
 
 
 def _reservation_steps(path: Path) -> list[dict[str, object]]:
-    text = path.read_text()
-    if "scripts.runner_lib" not in text:
-        return []
-    workflow = yaml.safe_load(text)
+    workflow = yaml.safe_load(path.read_text())
     if not isinstance(workflow, dict):
         return []
     steps: list[dict[str, object]] = []
@@ -301,6 +298,14 @@ def _reservation_steps(path: Path) -> list[dict[str, object]]:
             if isinstance(run, str) and _runs_reservation_command(run):
                 steps.append(step)
     return steps
+
+
+def test_reservation_step_discovery_handles_a_continued_module_name(tmp_path: Path) -> None:
+    path = tmp_path / "workflow.yml"
+    step = {"run": "python -m scripts.runner_\\\nlib should-dispatch"}
+    path.write_text(yaml.safe_dump({"jobs": {"dispatch": {"steps": [step]}}}))
+
+    assert _reservation_steps(path) == [step]
 
 
 def _discover_reservation_workflow_paths() -> tuple[Path, ...]:
