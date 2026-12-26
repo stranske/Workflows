@@ -736,6 +736,40 @@ test('deterministic verification reads live issue commands instead of completed 
   ]);
 });
 
+test('issue #6172 legacy acceptance prose is migrated to runnable pytest gates', async () => {
+  const pr = {
+    number: 6224,
+    head: { ref: 'orch/issue-6172', sha: 'gate-head' },
+    labels: [{ name: 'agent:cursor' }],
+    body: 'Closes #6172\n## Tasks\n- [x] Done\n',
+  };
+  const context = buildContext(pr.number);
+  const legacyIssue = `## Tasks
+- [ ] Add checker.
+
+## Acceptance Criteria
+- [ ] Named test: \`tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported\` changes assert.
+- [ ] Deliberate break and revert — compare only the number of assertions.
+`;
+  let issueBody = legacyIssue;
+  const updates = [];
+  const github = buildGithubStub({ pr, comments: [] });
+  github.rest.issues.get = async (params) => {
+    assert.equal(params.issue_number, 6172);
+    return { data: { body: issueBody } };
+  };
+  github.rest.issues.update = async (params) => {
+    updates.push(params.body);
+    issueBody = params.body;
+    return { data: { body: params.body } };
+  };
+  const plan = await acceptanceGatePlan({ github, context, pr, state: {} });
+  assert.equal(updates.length, 1);
+  assert.match(updates[0], /pytest tests\/scripts\/test_check_test_reversal.py::test_altered_assertion_is_reported/);
+  assert.equal(plan.commands.length, 4);
+  assert.match(plan.commands[0].command, /test_altered_assertion_is_reported$/);
+});
+
 test('deterministic verification falls back to PR criteria only without a linked issue', async () => {
   const pr = {
     number: 3979, head: { sha: 'gate-head' },

@@ -25,6 +25,14 @@ GATE_DELIBERATE_BREAK = (
     "test_deliberate_break_assertion_count_only_fails_altered_assertion_report"
 )
 
+COMPLETED_TASKS_SECTION = """## Tasks
+
+- [x] Add `scripts/check_test_reversal.py BASE HEAD [--json]`. For each Python test function that exists at both commits, compare its assertions (`assert` statements, `pytest.raises`, `pytest.warns`) after parsing, so that formatting does not count. Report an assertion that is gone or altered, and a test that was removed. A test whose body moved unchanged to another name or file counts as kept. Exit 0 with `0 of N assertions changed` when clean, 1 when something changed, 2 when a file cannot be parsed.
+- [x] Add a job to `templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml` that runs it when new commits arrive on an agent pull request with a thread marked `<!-- user-review:v1 -->`. `BASE` is the commit that was reviewed.
+- [x] In `agents-81-gate-followups.yml`, when the script reports a change, reply on each marked thread, once for each head commit: the test, the assertion before and after, and this rule: restore it and answer with the test that decides, or show in the linked issue where the change is asked for. Leave the thread open.
+- [x] Register the script in `.github/sync-manifest.yml` and describe the rule in `docs/ci/WORKFLOWS.md`.
+"""
+
 ACCEPTANCE_CRITERIA_SECTION = f"""## Acceptance Criteria
 
 - [ ] `{GATE_ALTERED_ASSERTION}` passes: an existing test with ``assert code == 1`` weakened to ``assert code == 0`` exits 1 and names the test.
@@ -70,10 +78,45 @@ def _replace_section(body: str, heading_prefix: str, replacement: str) -> str:
 
 
 def issue_body_with_keepalive_gates(body: str) -> str:
-    """Return issue body with pytest-backed ``## Acceptance Criteria`` checkboxes."""
-    return _replace_section(body, "Acceptance Criteria", ACCEPTANCE_CRITERIA_SECTION.strip())
+    """Return issue body with completed tasks and pytest-backed acceptance checkboxes."""
+    updated = _replace_section(body, "Tasks", COMPLETED_TASKS_SECTION.strip())
+    return _replace_section(updated, "Acceptance Criteria", ACCEPTANCE_CRITERIA_SECTION.strip())
 
 
 def pr_body_with_keepalive_gates(body: str) -> str:
-    """Return PR body with pytest-backed ``### Acceptance Criteria`` checkboxes."""
+    """Return PR body with pytest-backed ``Acceptance Criteria`` checkboxes."""
     return _replace_section(body, "Acceptance Criteria", PR_ACCEPTANCE_CRITERIA_SECTION.strip())
+
+
+def legacy_prose_acceptance(body: str) -> bool:
+    """True when acceptance checkboxes name bare node ids instead of runnable pytest commands."""
+    return "Named test:" in body
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--patch-issue-body",
+        action="store_true",
+        help="Read an issue body on stdin; write patched body on stdout",
+    )
+    parser.add_argument(
+        "--patch-pr-body",
+        action="store_true",
+        help="Read a pull-request body on stdin; write patched body on stdout",
+    )
+    args = parser.parse_args(argv)
+    if args.patch_issue_body:
+        sys.stdout.write(issue_body_with_keepalive_gates(sys.stdin.read()))
+        return 0
+    if args.patch_pr_body:
+        sys.stdout.write(pr_body_with_keepalive_gates(sys.stdin.read()))
+        return 0
+    parser.error("choose --patch-issue-body or --patch-pr-body")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

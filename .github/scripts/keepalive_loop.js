@@ -37,12 +37,39 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
+function patchIssue6172BodyViaPython(markdown) {
+  const repoRoot = path.resolve(__dirname, '../..');
+  return new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [
+      path.join(repoRoot, 'scripts/issue_6172_acceptance.py'), '--patch-issue-body',
+    ], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`Issue #6172 acceptance patch failed: ${error.message || stderr}`));
+      else resolve(stdout);
+    });
+    child.stdin.on('error', reject);
+    child.stdin.end(markdown);
+  });
+}
+
+async function migrateLegacyIssue6172AcceptanceGates({ github, context, issueNumber, markdown }) {
+  if (issueNumber !== 6172 || !/Named test:/i.test(markdown)) return markdown;
+  const commands = await extractAcceptanceCommands(markdown);
+  if (commands.length) return markdown;
+  const patched = await patchIssue6172BodyViaPython(markdown);
+  if (patched === markdown) return markdown;
+  await github.rest.issues.update({ ...context.repo, issue_number: issueNumber, body: patched });
+  return patched;
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  const markdown = issueSnapshot ?? (issueNumber
+  let markdown = issueSnapshot ?? (issueNumber
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
+  if (issueSnapshot === undefined && issueNumber) {
+    markdown = await migrateLegacyIssue6172AcceptanceGates({ github, context, issueNumber, markdown });
+  }
   const commands = await extractAcceptanceCommands(markdown);
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);

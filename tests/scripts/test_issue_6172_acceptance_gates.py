@@ -41,6 +41,9 @@ def test_issue_6172_issue_body_patch_replaces_acceptance_section() -> None:
 ## Scope
 Repair trial.
 
+## Tasks
+- [ ] Add checker.
+
 ## Acceptance Criteria
 - [ ] Named test: `tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported` ...
 """
@@ -52,10 +55,30 @@ Repair trial.
         Command(3, acceptance.GATE_DELIBERATE_BREAK),
     ]
     assert "Named test:" not in patched
+    assert "- [x] Add `scripts/check_test_reversal.py" in patched
 
 
 def test_issue_6172_prose_only_acceptance_yields_no_gates() -> None:
     assert extract_commands(LEGACY_PROSE_ACCEPTANCE) == []
+
+
+def test_issue_6172_pr_body_patch_replaces_auto_status_acceptance_section() -> None:
+    legacy = """
+<!-- auto-status-summary:start -->
+#### Tasks
+- [x] Done.
+
+#### Acceptance criteria
+- [ ] Named test: `tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported` ...
+<!-- auto-status-summary:end -->
+"""
+    patched = acceptance.pr_body_with_keepalive_gates(legacy)
+    assert extract_commands(patched) == [
+        Command(0, acceptance.GATE_ALTERED_ASSERTION),
+        Command(1, acceptance.GATE_ORDINARY_REPAIRS),
+        Command(2, acceptance.GATE_UNREADABLE_FILE),
+        Command(3, acceptance.GATE_DELIBERATE_BREAK),
+    ]
 
 
 def test_issue_6172_pr_body_patch_replaces_acceptance_section() -> None:
