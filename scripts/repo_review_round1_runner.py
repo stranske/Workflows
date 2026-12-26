@@ -47,7 +47,7 @@ try:
         load_registry,
         run_gitnexus_analyze,
     )
-    from scripts.repo_review_round1_schema import validate_candidate, validate_findings
+    from scripts.repo_review_round1_schema import validate_findings
     from scripts.repo_review_round2_runner import (
         invoke_agent,
     )
@@ -66,10 +66,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct script execution
         load_registry,
         run_gitnexus_analyze,
     )
-    from repo_review_round1_schema import (  # type: ignore[no-redef]
-        validate_candidate,
-        validate_findings,
-    )
+    from repo_review_round1_schema import validate_findings  # type: ignore[no-redef]
     from repo_review_round2_runner import (  # type: ignore[no-redef]
         invoke_agent,
     )
@@ -740,15 +737,10 @@ def _validate_findings_file(path: Path, *, expected_repo: str, extend: bool = Fa
     if extend and "extend_proposal" not in data:
         errors.append("extend_proposal: provide one proposal or null")
     if proposal is not None:
-        if not extend or not isinstance(proposal, dict) or proposal.get("scope") != "extend":
+        if not extend:
             errors.append("extend_proposal: must be an extend object in --extend mode")
         else:
-            errors.extend(validate_candidate(proposal, 0))
             errors.extend(validate_extend_candidate(proposal, "extend_proposal"))
-            for field, minimum in (("tasks", 4), ("acceptance_criteria", 3)):
-                items = proposal.get(field)
-                if not isinstance(items, list) or len(items) < minimum:
-                    errors.append(f"extend_proposal.{field}: requires at least {minimum} items")
     return errors
 
 

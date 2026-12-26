@@ -64,10 +64,15 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
     for repo in sorted(set(repos)):
         converged_path = path.parent / "round2" / repo.replace("/", "__") / "converged.json"
         converged = json.loads(converged_path.read_text(encoding="utf-8"))
-        candidates = converged.get("extend_candidates") or []
+        candidates = converged.get("extend_candidates", [])
+        if not isinstance(candidates, list) or len(candidates) > 1:
+            raise ValueError(f"{repo}: expected at most one extend proposal")
         if not candidates:
             continue
         candidate = candidates[0]
+        errors = validate_extend_candidate(candidate, "extend_candidates[0]")
+        if errors:
+            raise ValueError(f"{repo}: {'; '.join(errors)}")
         details = {"repo": repo, "expires_on": expires_on, "candidate": candidate}
         payload = json.dumps(details, indent=2, sort_keys=True) + "\n"
         identifier = "extend-" + hashlib.sha256(payload.encode()).hexdigest()[:16]
@@ -116,7 +121,7 @@ def resolve_extend_pick(path: Path, identifier: str, today: date) -> dict[str, A
         raise ValueError(f"{identifier} is absent from the published monthly list")
     candidate = details["candidate"]
     errors = validate_extend_candidate(candidate, identifier)
-    if candidate.get("scope") != "extend" or errors:
+    if errors:
         raise ValueError(f"Invalid proposal {identifier}: {'; '.join(errors)}")
     check = candidate["live_check"]
     tasks = "\n".join(f"- [ ] {task}" for task in candidate["tasks"])

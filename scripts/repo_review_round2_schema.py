@@ -21,6 +21,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+try:
+    from scripts.repo_review_round1_schema import validate_candidate
+except ModuleNotFoundError:  # pragma: no cover - direct script execution
+    from repo_review_round1_schema import validate_candidate  # type: ignore[no-redef]
+
 ALLOWED_AGENTS = {"codex", "claude"}
 ALLOWED_MARKS = {
     "agree-keep",
@@ -257,11 +262,18 @@ def validate_turn_output(data: Any, *, expected_repo: str | None = None) -> list
     return errors
 
 
-def validate_extend_candidate(candidate: dict[str, Any], prefix: str) -> list[str]:
-    errors = []
+def validate_extend_candidate(candidate: Any, prefix: str) -> list[str]:
+    if not isinstance(candidate, dict) or candidate.get("scope") != "extend":
+        return [f"{prefix}.scope: must be 'extend'"]
+
+    errors = validate_candidate(candidate, prefix=prefix)
+    for field, minimum in (("tasks", 4), ("acceptance_criteria", 3)):
+        items = candidate.get(field)
+        if isinstance(items, list) and 2 <= len(items) < minimum:
+            errors.append(f"{prefix}.{field}: requires at least {minimum} items")
     for field, pattern in (
         ("product_contract", r"docs/PRODUCT_CONTRACT\.md:[1-9][0-9]*"),
-        ("closest_code", r"(?!/)(?!.*(?:^|/)\.\.(?:/|:))[^:\s]+:[1-9][0-9]*"),
+        ("closest_code", r"(?!/)(?!.*(?:^|/)\.\.(?:/|:))[^:\s\\]+:[1-9][0-9]*"),
     ):
         value = candidate.get(field)
         if not isinstance(value, str) or not re.fullmatch(pattern, value):
@@ -319,11 +331,7 @@ def validate_converged_set(data: Any, *, expected_repo: str | None = None) -> li
     if not isinstance(extensions, list) or len(extensions) > 1:
         errors.append("extend_candidates: expected at most one proposal per repository")
     elif extensions:
-        proposal = extensions[0]
-        if not isinstance(proposal, dict) or proposal.get("scope") != "extend":
-            errors.append("extend_candidates[0].scope: must be 'extend'")
-        else:
-            errors.extend(validate_extend_candidate(proposal, "extend_candidates[0]"))
+        errors.extend(validate_extend_candidate(extensions[0], "extend_candidates[0]"))
 
     if not isinstance(data.get("deadlocked_candidates"), list):
         errors.append("deadlocked_candidates: must be a list (may be empty)")

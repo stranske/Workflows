@@ -1,9 +1,11 @@
 import json
 import sys
 from datetime import date
+from types import SimpleNamespace
 from unittest.mock import Mock
 
-from scripts import repo_review_round1_runner, upload_repo_review_issues
+import pytest
+from scripts import repo_review_round1_runner, repo_review_round2_runner, upload_repo_review_issues
 from scripts.repo_review_evaluator import build_approved_issue_queue, issue_candidate_records
 from scripts.repo_review_improvements import monthly_review_due, write_improvements
 from scripts.repo_review_round2_runner import (
@@ -101,12 +103,19 @@ def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
         extend=True,
     )
     assert result.succeeded, result.error
-    findings = {"codex": result.findings_path, "claude": tmp_path / "claude.json"}
+    round2 = repo_review_round2_runner
+    findings = {
+        "codex": result.findings_path,
+        "claude": repo_review_round1_runner.round1_findings_path(tmp_path, "claude", REPO),
+    }
+    findings["claude"].parent.mkdir(parents=True)
     findings["claude"].write_text(json.dumps({"candidates": []}))
     turns = [
         {
             "agent": "claude",
+            "repo": REPO,
             "turn": 1,
+            "meta_candidate_proposal": {"proposed": False},
             "marks": [
                 {
                     "source_agent": "codex",
@@ -118,13 +127,34 @@ def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
         }
     ]
 
+    def write_turn(**kwargs):
+        results = {}
+        for agent in kwargs["agents"]:
+            output = round2.round2_turn_path(tmp_path, REPO, kwargs["turn"], agent)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps({**turns[0], "agent": agent}))
+            results[agent] = round2.AgentTurnResult(agent, kwargs["turn"], output, True, True)
+        return results
+
+    monkeypatch.setattr(
+        round2,
+        "load_registry",
+        lambda _: (tmp_path, [], [SimpleNamespace(repo=REPO, local_path=".")], []),
+    )
+    monkeypatch.setattr(round2, "validate_reviewed_source_commit", lambda *_: "")
+    monkeypatch.setattr(round2, "run_one_turn", write_turn)
+    args = round2.parse_args(["--repo", REPO, "--output-dir", str(tmp_path), "--dry-run"])
+    assert round2.run(args) == 0
+    converged = json.loads(round2.round2_converged_path(tmp_path, REPO).read_text())
+    assert converged["extend_candidates"][0]["scope"] == "extend"
+
     def converge(outputs, expected_agents=("codex", "claude")):
         resolutions = compute_convergence(
             list(index_round1_candidates(findings)),
             collect_marks_per_candidate(outputs),
             set(expected_agents),
         )
-        result = synthesize_converged(
+        return synthesize_converged(
             repo=REPO,
             output_dir=tmp_path,
             round1_paths=findings,
@@ -135,17 +165,13 @@ def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
             meta_status="absent",
             deadlocked_reason_max_turns_exhausted=False,
         )
-        return json.loads(json.dumps(result))
 
-    converged = converge(turns)
-    assert converged["extend_candidates"][0]["scope"] == "extend"
-    assert not validate_converged_set(converged, expected_repo=REPO)
     assert not converge([]).get("extend_candidates")
     same_family = converge([{**turns[0], "agent": "pilot-codex"}], ("codex", "pilot-codex"))
     assert not same_family.get("extend_candidates")
 
 
-def test_unpicked_extend_item_is_never_queued():
+def test_unpicked_extend_item_is_never_queued(tmp_path, monkeypatch):
     candidate = proposal()
     state = {
         "repo": REPO,
@@ -169,22 +195,34 @@ def test_unpicked_extend_item_is_never_queued():
     assert queue["issues"] == []
     assert queue["deeper_review"] == []
 
+    queue_path = tmp_path / "approved-issue-queue.json"
+    queue_path.write_text(json.dumps({"issues": [candidate, {"extend_id": "extend-example"}]}))
+    monkeypatch.setattr(sys, "argv", ["upload", "--queue", str(queue_path), "--apply"])
+    fetch = Mock()
+    monkeypatch.setattr(upload_repo_review_issues, "fetch_open_issues", fetch)
+    assert upload_repo_review_issues.main() == 0
+    fetch.assert_not_called()
+
 
 def test_expired_item_cannot_be_picked(tmp_path, monkeypatch, capsys):
     review_date = date(2020, 1, 2)
-    report = tmp_path / "improvements.json"
-    converged = tmp_path / "round2" / REPO.replace("/", "__") / "converged.json"
+    report = tmp_path / "docs/reports/repo-review/improvements.json"
+    converged = report.parent / "round2" / REPO.replace("/", "__") / "converged.json"
     converged.parent.mkdir(parents=True)
     converged.write_text(json.dumps({"extend_candidates": [proposal()]}))
     assert write_improvements(report, [REPO, REPO], review_date) == 1
-    entries = json.loads(report.read_text())["entries"]
+    data = json.loads(report.read_text())
+    entries = data["entries"]
     assert len(entries) == 1
-    assert len(report.with_suffix(".md").read_text().splitlines()[4].split()) <= 60
+    assert data["expires_on"] == "2020-01-31"
+    markdown = report.with_suffix(".md").read_text()
+    assert "Picks expire after 2020-01-31." in markdown
+    assert len(markdown.splitlines()[4].split()) <= 60
     identifier = entries[0]["id"]
     assert not monthly_review_due(report, date(2020, 1, 31))
     assert monthly_review_due(report, date(2020, 2, 1))
 
-    queue = tmp_path / "approved-issue-queue.json"
+    queue = report.with_name("approved-issue-queue.json")
     queue.write_text(json.dumps({"issues": []}))
     monkeypatch.setattr(sys, "argv", ["upload", "--queue", str(queue), "--extend-pick", identifier])
     upload = Mock(return_value={"would_create": [{"repo": REPO}]})
@@ -226,3 +264,29 @@ def test_extend_item_needs_live_check():
     assert validate_converged_set(data) == [
         "extend_candidates[0].live_check: requires input and expected_output"
     ]
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("scope", "fix"),
+        ("product_contract", "docs/PRODUCT_CONTRACT.md:0"),
+        ("closest_code", "src/../outside.py:12"),
+        ("searches", [""]),
+        ("live_check", {"input": "Exposure 80, limit 100"}),
+        ("strongest_objection", ""),
+        ("tasks", []),
+    ],
+)
+def test_improvements_report_refuses_incomplete_proposals(tmp_path, field, invalid):
+    report = tmp_path / "docs/reports/repo-review/improvements.json"
+    converged = report.parent / "round2" / REPO.replace("/", "__") / "converged.json"
+    converged.parent.mkdir(parents=True)
+    candidate = {**proposal(), field: invalid}
+    converged.write_text(json.dumps({"extend_candidates": [candidate]}))
+
+    with pytest.raises(ValueError, match=rf"extend_candidates\[0\]\.{field}:"):
+        write_improvements(report, [REPO], date(2026, 12, 26))
+
+    assert not report.exists()
+    assert not report.with_suffix(".md").exists()
