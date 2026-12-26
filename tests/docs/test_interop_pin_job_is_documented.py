@@ -47,6 +47,9 @@ def test_f3_names_the_refresh_workflow() -> None:
     )
     manifest_readers = set(entry.get("include_repos") or [])
 
+    assert (ROOT / ".github/workflows" / WORKFLOW).is_file()
+    assert (ROOT / "templates/consumer-repo/.github/workflows" / WORKFLOW).is_file()
+
     assert set(readers) == manifest_readers, (
         "F3 readers and sync-manifest include_repos must match for "
         f"{WORKFLOW}: f3={set(readers)!r} manifest={manifest_readers!r}"
