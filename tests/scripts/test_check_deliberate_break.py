@@ -129,6 +129,47 @@ def test_sound_passes(tmp_path, monkeypatch) -> None:
     assert result["verdict"] == VERDICT_PASS
 
 
+def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeypatch) -> None:
+    """Regression: a newly added test file must not run the named node against base archive."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8"
+    )
+    base = _commit(repo, "base without checker")
+    (repo / "scripts" / "check_test_reversal.py").write_text("def main() -> None: ...\n")
+    test_path = repo / "tests" / "scripts" / "test_check_test_reversal.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text(
+        "import scripts.check_test_reversal as check_test_reversal\n"
+        "\n"
+        "def test_altered_assertion_is_reported() -> None:\n"
+        "    assert check_test_reversal is not None\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "add checker and named test")
+    monkeypatch.chdir(repo)
+
+    test_id = "tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported"
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        f"test={test_id} "
+        "test-file=tests/scripts/test_check_test_reversal.py "
+        "break-file=scripts/check_test_reversal.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_PASS
+    assert result["reason"] == "head-passed-new-test-file-on-base"
+    assert "base_stderr" not in result
+    assert "found no collectors" not in json.dumps(result)
+
+
 def test_no_marker_returns_none() -> None:
     assert parse_deliberate_break_spec("## Acceptance Criteria\n- [ ] normal check") is None
 
