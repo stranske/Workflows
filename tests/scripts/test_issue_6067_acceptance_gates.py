@@ -13,6 +13,10 @@ from scripts.check_deliberate_break import VERDICT_PASS
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# main immediately before #6254 landed the comparison_verdict fix. Once the fix is on
+# origin/main, comparing against origin/main can only read HOLLOW, so the proof is
+# bound to this immutable pre-fix revision (CI deepens history past it).
+PRE_FIX_BASE = "bdb5f4e5a2a93784d6f52c801e04248a008ce393"
 
 CONCERN_SURVIVES_GATE = (
     "pytest tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::"
@@ -100,7 +104,7 @@ def test_issue_6067_deliberate_break_proof() -> None:
     assert spec is not None
     result = deliberate_break.verify_spec(
         spec,
-        base="origin/main",
+        base=PRE_FIX_BASE,
         head="HEAD",
         cwd=REPO_ROOT,
         enforce_tamper=False,
