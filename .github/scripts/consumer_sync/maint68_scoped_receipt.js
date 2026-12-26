@@ -15,6 +15,9 @@ const PREVIEW_WORKFLOWS = new Set([
   // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves preview admission and publication intact.
   '345573c0f0df74151ea9b7ca1d3b39ce6e24a3eb2706566176e90b5a2800d183',
   '63fc175f63fce871798e07ba8667607e136f2b1a333673257038860bba553b14',
+  // Missing result reporting is confined to the summary job, which previews skip.
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
   // Guard-slot and PR-number failure diagnostics (#6048).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
@@ -200,6 +203,9 @@ const SOURCE_WORKFLOWS = new Set([
   // Guard-slot and PR-number failure diagnostics (#6048).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
+  // The summary job reports missing result names and fails after publishing its report.
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {

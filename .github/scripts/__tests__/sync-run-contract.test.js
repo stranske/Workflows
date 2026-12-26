@@ -9,6 +9,7 @@ const {
   mergeCampaignNoChangeEvidence,
   buildMarkdownSummary,
   buildSyncRunReport,
+  findMissingResults,
   summarizeResults,
 } = require('../consumer_sync/sync_run_contract');
 
@@ -241,6 +242,37 @@ test('buildSyncRunReport publishes the sync branch contract', () => {
     label_failed: 0,
     error: 0,
   });
+});
+
+test('targets without a result are reported', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready', 'stranske/Lost'],
+    results: [{ repo: 'stranske/Ready', status: 'no_changes' }],
+  });
+
+  assert.deepEqual(report.missing_results, ['stranske/Lost']);
+  assert.match(buildMarkdownSummary(report), /Missing results \(1\)[\s\S]*- stranske\/Lost/);
+});
+
+test('missing results compare repo names case-insensitively and ignore empty targets', () => {
+  assert.deepEqual(
+    findMissingResults([{ repo: 'Stranske/Ready' }], ['stranske/ready', 'stranske/ready']),
+    [],
+  );
+  assert.deepEqual(findMissingResults([], []), []);
+  assert.deepEqual(
+    buildSyncRunReport({ targetRepos: ['stranske/Ready'], results: [] }).missing_results,
+    ['stranske/Ready'],
+  );
+});
+
+test('missing results are not reported when the sync job was skipped on purpose', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready'],
+    results: [],
+    resultsExpected: false,
+  });
+  assert.deepEqual(report.missing_results, []);
 });
 
 test('buildMarkdownSummary names the report artifact and non-zero statuses', () => {
