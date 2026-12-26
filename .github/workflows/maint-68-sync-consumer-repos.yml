@@ -565,6 +565,7 @@ jobs:
           FORCE: ${{ inputs.force || false }}
           REQUESTED_REPOS: ${{ inputs.repos || '' }}
           CLEANUP_BRANCHES: ${{ inputs.cleanup_branches }}
+          URGENT_REASON: ${{ inputs.urgent_reason || '' }}
           REGISTERED_CONSUMER_REPOS: ${{ env.REGISTERED_CONSUMER_REPOS }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
@@ -663,6 +664,15 @@ jobs:
             }
             core.notice(line);
             await core.summary.addRaw(`${line}\n`).write();
+            if (state.state === 'writer-active'
+                && (context.eventName === 'schedule' || process.env.URGENT_REASON)) {
+              const other = (state.runs || []).find(run => Number(run.id) === Number(state.run_id));
+              const warning = `Nothing was delivered: this ${context.eventName === 'schedule' ? 'scheduled' : 'urgent'} `
+                + `Maint 68 run stood aside because another Maint 68 run is writing (run ${state.run_id}${other?.html_url ? `, ${other.html_url}` : ''}); `
+                + `changed repos ${changedCount} are waiting for the next delivery.`;
+              core.warning(warning);
+              await core.summary.addRaw(`${warning}\n`).write();
+            }
             core.setOutput('allowed', String(state.eligible));
 
       - name: Authorize canary payload mutation
