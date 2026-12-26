@@ -814,8 +814,10 @@ test('issue #6172 PR body is normalized in memory before checklist parsing', asy
     labels: [{ name: 'agent:cursor' }],
     body: `Closes #6172\n${legacyPrAcceptance}`,
   };
+  const context = buildContext(pr.number);
+  const github = buildGithubStub({ pr });
   const { maybeNormalizeIssue6172PrBodyForChecklists } = require('../keepalive_loop.js');
-  await maybeNormalizeIssue6172PrBodyForChecklists(pr);
+  await maybeNormalizeIssue6172PrBodyForChecklists(pr, { github, context });
   assert.ok(!/Named test:/i.test(pr.body));
   assert.match(pr.body, /pytest tests\/scripts\/test_check_test_reversal.py::test_altered_assertion_is_reported/);
 });
