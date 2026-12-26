@@ -79,6 +79,17 @@ async function migrateLegacyIssue6172AcceptanceGates({ github, context, issueNum
   return updated;
 }
 
+async function maybeNormalizeIssue6172PrBodyForChecklists(pr) {
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (issueNumber !== 6172) return;
+  const body = pr.body || '';
+  if (!/Named test:/i.test(body)) return;
+  const commands = await extractAcceptanceCommands(body);
+  if (commands.length) return;
+  const patched = await patchIssue6172BodyViaPython(body, 'pr');
+  if (patched !== body) pr.body = patched;
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
@@ -3251,6 +3262,8 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const pausedByLabel = PAUSE_LABELS.some((label) => labels.includes(label));
     const humanBlocked = labels.includes('needs-human');
     const runCapZero = labels.includes('agents:max-runs:0');
+
+    await maybeNormalizeIssue6172PrBodyForChecklists(pr);
 
     const sections = parseScopeTasksAcceptanceSections(pr.body || '');
     const normalisedSections = parseKeepaliveChecklistSections(pr.body || '');
@@ -6910,6 +6923,7 @@ module.exports = {
   classifyCompletion,
   loadLatestCompletion,
   acceptanceGatePlan,
+  maybeNormalizeIssue6172PrBodyForChecklists,
   renderDeterministicGates,
   countCheckboxes,
   cascadeParentCheckboxes,

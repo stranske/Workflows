@@ -800,6 +800,26 @@ test('issue #6172 falls back to PR acceptance when the linked issue exposes no g
   assert.match(plan.markdown, /pytest tests\/scripts\/test_check_test_reversal.py::test_altered_assertion_is_reported/);
 });
 
+test('issue #6172 PR body is normalized in memory before checklist parsing', async () => {
+  const legacyPrAcceptance = [
+    '### Acceptance Criteria',
+    'The PR is complete when ALL of these are satisfied:',
+    '',
+    '- [ ] Named test: `tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported` weakens assert.',
+    '- [ ] Deliberate break and revert — compare only the number of assertions.',
+  ].join('\n');
+  const pr = {
+    number: 6224,
+    head: { ref: 'orch/issue-6172', sha: 'gate-head' },
+    labels: [{ name: 'agent:cursor' }],
+    body: `Closes #6172\n${legacyPrAcceptance}`,
+  };
+  const { maybeNormalizeIssue6172PrBodyForChecklists } = require('../keepalive_loop.js');
+  await maybeNormalizeIssue6172PrBodyForChecklists(pr);
+  assert.ok(!/Named test:/i.test(pr.body));
+  assert.match(pr.body, /pytest tests\/scripts\/test_check_test_reversal.py::test_altered_assertion_is_reported/);
+});
+
 test('issue #6172 legacy acceptance prose is migrated on the pull request body too', async () => {
   const legacyPrAcceptance = [
     '### Acceptance Criteria',
