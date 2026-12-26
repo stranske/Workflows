@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -159,8 +160,26 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
     return None
 
 
+_PYTEST_NODE_IN_BACKTICKS_RE = re.compile(
+    r"`((?:[^`]*(?:test|tests)[^`]*/)?[^`]+\.py)::(test_[A-Za-z_][A-Za-z0-9_]*)`"
+)
+
+
+def _parse_pytest_node_from_named_line(named_line: str) -> tuple[str, str] | None:
+    """Return (test_file, test_name) when acceptance prose cites a full pytest node id."""
+
+    match = _PYTEST_NODE_IN_BACKTICKS_RE.search(named_line)
+    if not match:
+        return None
+    return match.group(1), match.group(2)
+
+
 def _extract_fallback_test_name(named_line: str) -> str | None:
     """Extract a pytest test name from acceptance-criteria prose."""
+
+    node = _parse_pytest_node_from_named_line(named_line)
+    if node:
+        return node[1]
 
     quoted_with = re.search(r"\bwith\s+`([^`]+)`", named_line)
     if quoted_with:
@@ -183,11 +202,91 @@ def _extract_fallback_test_name(named_line: str) -> str | None:
     return None
 
 
+def _parse_pytest_node_id_in_backticks(text: str) -> tuple[str, str] | None:
+    """Return (test_file, test_name) when prose quotes a full pytest node id."""
+
+    match = re.search(r"`([^`]+\.py::test_[^`]+)`", text)
+    if not match:
+        return None
+    file_part, _, name_part = match.group(1).partition("::")
+    if not file_part or not name_part:
+        return None
+    return file_part, name_part
+
+
+_FAILURE_EXPECTATION_RE = re.compile(r"\b(?:fail|fails|failing|refused|raises)\b", re.IGNORECASE)
+_PASSING_CONTROL_RE = re.compile(r"\b(?:still\s+passes|passes)\b", re.IGNORECASE)
+
+
+def _break_line_failing_tests(break_line: str) -> list[str]:
+    """Return break-line test names tied to a failure expectation, not a passing control."""
+
+    matches = list(re.finditer(r"`(test_[A-Za-z_][A-Za-z0-9_]*)`", break_line))
+    failing: list[str] = []
+    for index, match in enumerate(matches):
+        stop = matches[index + 1].start() if index + 1 < len(matches) else len(break_line)
+        following = break_line[match.end() : stop]
+        if _PASSING_CONTROL_RE.search(following):
+            continue
+        if _FAILURE_EXPECTATION_RE.search(following) and match.group(1) not in failing:
+            failing.append(match.group(1))
+    return failing
+
+
+def _break_line_passing_controls(break_line: str) -> list[str]:
+    """Return break-line test names tied to a passing expectation."""
+
+    matches = list(re.finditer(r"`(test_[A-Za-z_][A-Za-z0-9_]*)`", break_line))
+    passing: list[str] = []
+    for index, match in enumerate(matches):
+        stop = matches[index + 1].start() if index + 1 < len(matches) else len(break_line)
+        following = break_line[match.end() : stop]
+        if _PASSING_CONTROL_RE.search(following) and match.group(1) not in passing:
+            passing.append(match.group(1))
+    return passing
+
+
+def _named_line_is_passing_control(line: str, control_names: set[str]) -> bool:
+    if not control_names or "passes" not in line.lower():
+        return False
+    return any(re.search(rf"\b{re.escape(name)}\b", line) for name in control_names)
+
+
+def _fallback_named_test_line(section: str, break_line: str) -> str:
+    """Pick the acceptance line for the deliberate-break named test."""
+
+    named_lines = [line for line in section.splitlines() if "named test:" in line.lower()]
+    if not named_lines:
+        return ""
+
+    break_tests = [
+        match.group(1) for match in re.finditer(r"`(test_[A-Za-z_][A-Za-z0-9_]*)`", break_line)
+    ]
+    if not break_tests:
+        return named_lines[0]
+    failing = _break_line_failing_tests(break_line)
+    controls = _break_line_passing_controls(break_line)
+    candidates = failing or [name for name in break_tests if name not in controls]
+    picked: list[str] = []
+    for test_name in candidates:
+        pattern = re.compile(rf"\b{re.escape(test_name)}\b")
+        for line in named_lines:
+            if pattern.search(line) and line not in picked:
+                picked.append(line)
+                break
+    if not picked:
+        control_set = set(controls)
+        for line in named_lines:
+            if _named_line_is_passing_control(line, control_set):
+                continue
+            return line
+        return named_lines[0]
+    # Several candidates are all expected to fail: any of them proves the break, so run the
+    # first rather than returning nothing (which would skip verification silently).
+    return picked[0]
+
+
 def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | None:
-    named_line = next(
-        (line for line in section.splitlines() if "named test:" in line.lower()),
-        "",
-    )
     break_line = next(
         (
             line
@@ -196,16 +295,27 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
         ),
         "",
     )
+    named_line = _fallback_named_test_line(section, break_line)
     if not named_line or not break_line:
         return None
 
-    test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-    test_name = _extract_fallback_test_name(named_line)
     break_file = _infer_break_file(break_line, named_line, markdown)
-    if not test_file_match or not test_name or not break_file:
+    node = _parse_pytest_node_from_named_line(named_line)
+    if node:
+        test_file, test_name = node
+    else:
+        node_id = _parse_pytest_node_id_in_backticks(named_line)
+        if node_id:
+            test_file, test_name = node_id
+        else:
+            test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
+            fallback_name = _extract_fallback_test_name(named_line)
+            if not test_file_match or fallback_name is None:
+                return None
+            test_file = test_file_match.group(1)
+            test_name = fallback_name
+    if not break_file:
         return None
-
-    test_file = test_file_match.group(1)
     test_id = f"{test_file}::{test_name}"
     return DeliberateBreakSpec(test_id, test_file, break_file, _pytest_command(test_id))
 
@@ -243,11 +353,36 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     if break_paths:
         return break_paths[0]
 
+    text_mutation = re.search(
+        r"\b(?:drop|remove|omit)\s+`[^`]+`\s+from\s+the\s+text\b", break_line, re.IGNORECASE
+    )
+    if text_mutation:
+        implementation_paths = [
+            str(path)
+            for path in re.findall(r"`(src/[^`:]+\.py)(?::[^`]+)?`", markdown)
+            if "/" in path and not path.endswith("test_")
+        ]
+        metric_paths = [path for path in implementation_paths if "metric_facts" in path]
+        if metric_paths:
+            return metric_paths[0]
+        if implementation_paths:
+            return implementation_paths[0]
+
     ordered_paths: list[str] = []
     for text in (named_line, markdown):
         ordered_paths.extend(_candidate_paths(text))
 
-    github_workflow_paths = [path for path in ordered_paths if ".github/workflows/" in path]
+    snippet_break = (
+        "result.error" in break_line.lower() or "comparison_verdict" in break_line.lower()
+    )
+    if snippet_break and "pr_verifier" in named_line:
+        for path in ordered_paths:
+            if path.startswith("scripts/") and path.endswith(".py") and "pr_verifier" in path:
+                return path
+
+    github_workflow_paths = [
+        path for path in ordered_paths if ".github/workflows/" in path and not path.endswith("/")
+    ]
     if github_workflow_paths:
         return github_workflow_paths[0]
 
@@ -960,14 +1095,229 @@ def _assertion_diff_lines(diff_text: str) -> Iterator[str]:
             yield line[:240]
 
 
+def _git_show_file(ref: str, test_file: str, cwd: Path) -> str | None:
+    """Return ``test_file`` as stored at ``ref``, or None when it does not exist there."""
+
+    try:
+        return _git(["show", f"{ref}:{test_file}"], cwd).stdout
+    except subprocess.CalledProcessError:
+        return None
+
+
+def _is_assertion_check(node: ast.AST) -> bool:
+    if isinstance(node, ast.Assert):
+        return True
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "raises":
+            return True
+        if isinstance(func, ast.Name) and func.id == "raises":
+            return True
+    return False
+
+
+def _count_direct_body_assertions(node: ast.AST) -> int:
+    """Count assert/raises in a test function body, excluding nested ``def`` bodies."""
+
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return 0
+    count = 0
+    for child in node.body:
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for sub in ast.walk(child):
+            if _is_assertion_check(sub):
+                count += 1
+    return count
+
+
+def _test_function_checks(source: str | None) -> dict[str, int] | None:
+    """Map each top-level (and class-level) test function to its assert/raises count."""
+
+    if source is None:
+        return {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    functions: dict[str, int] = {}
+
+    def _record(name: str, node: ast.AST) -> None:
+        functions[name] = _count_direct_body_assertions(node)
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _record(node.name, node)
+        elif isinstance(node, ast.ClassDef):
+            for member in node.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _record(f"{node.name}.{member.name}", member)
+    return functions
+
+
+def _diff_base(base: str, head: str, cwd: Path) -> str:
+    """Return the merge base that ``git diff base...head`` compares against."""
+
+    try:
+        return _git(["merge-base", base, head], cwd).stdout.strip() or base
+    except subprocess.CalledProcessError:
+        return base
+
+
+def _test_function_added(base: str, head: str, test_file: str, test_name: str, cwd: Path) -> bool:
+    """Return True when top-level ``test_name`` is absent at base and present at HEAD."""
+
+    function_name = test_name.split("[", 1)[0]
+    if not function_name:
+        return False
+    base_functions = _test_function_checks(
+        _git_show_file(_diff_base(base, head, cwd), test_file, cwd)
+    )
+    head_functions = _test_function_checks(_git_show_file(head, test_file, cwd))
+    if base_functions is None or head_functions is None:
+        return False
+    return function_name not in base_functions and function_name in head_functions
+
+
+def _existing_tests_keep_checks(base: str, head: str, test_file: str, cwd: Path) -> bool:
+    """Return True when every test function present at base keeps its assert/raises count."""
+
+    base_functions = _test_function_checks(
+        _git_show_file(_diff_base(base, head, cwd), test_file, cwd)
+    )
+    head_functions = _test_function_checks(_git_show_file(head, test_file, cwd))
+    if base_functions is None or head_functions is None:
+        return False
+    return all(head_functions.get(name, 0) >= count for name, count in base_functions.items())
+
+
+def _removed_assertion_base_lineno(diff_text: str) -> list[tuple[str, int]]:
+    """Return removed assertion diff lines with their 1-based base line numbers."""
+
+    removed_with_lineno: list[tuple[str, int]] = []
+    base_line = 0
+    for line in diff_text.splitlines():
+        if line.startswith("@@"):
+            match = re.match(r"@@ -(\d+)(?:,\d+)? \+", line)
+            if match:
+                base_line = int(match.group(1))
+            continue
+        if line.startswith("-") and not line.startswith("---"):
+            if ASSERTION_DIFF_RE.search(line):
+                removed_with_lineno.append((line[:240], base_line))
+            base_line += 1
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            continue
+        if line.startswith(" "):
+            base_line += 1
+    return removed_with_lineno
+
+
+def _test_function_line_ranges(source: str | None) -> dict[str, tuple[int, int]]:
+    """Map tracked test functions to inclusive (start, end) line ranges of their direct body."""
+
+    if source is None:
+        return {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+
+    ranges: dict[str, tuple[int, int]] = {}
+
+    def _record(name: str, node: ast.AST) -> None:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return
+        # Get the direct body range, excluding nested functions
+        # start is the first line of the body
+        start = node.body[0].lineno if node.body else node.lineno
+        # end is the last line of the direct body (before any nested defs or the function end)
+        # We need to find the last line that's not inside a nested def
+        end = node.end_lineno or node.lineno
+        # For now, just use the whole function range
+        # The nested def check will be done separately in the exemption logic
+        ranges[name] = (start, end)
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _record(node.name, node)
+        elif isinstance(node, ast.ClassDef):
+            for member in node.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _record(f"{node.name}.{member.name}", member)
+    return ranges
+
+
+def _lineno_in_nested_def(lineno: int, source: str | None) -> bool:
+    """Check if a line number falls inside any nested function definition."""
+    if source is None:
+        return False
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Check if this is a nested function (not at module level)
+            # A nested function has a parent that is also a function or class
+            if not _is_top_level_or_class_member(node, tree):
+                start = node.lineno
+                end = node.end_lineno or node.lineno
+                if start <= lineno <= end:
+                    return True
+    return False
+
+
+def _is_top_level_or_class_member(node: ast.AST, tree: ast.AST) -> bool:
+    """Check if a node is at module level or a direct member of a class."""
+    # Walk from the node up to the root, checking if we hit a FunctionDef/AsyncFunctionDef
+    # before hitting the root or a ClassDef
+    current = node
+    parent = None
+    
+    # Try to find the parent by walking the tree
+    for potential_parent in ast.walk(tree):
+        if isinstance(potential_parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node in potential_parent.body:
+                parent = potential_parent
+                break
+    
+    if parent is None:
+        # Node is at module level
+        return True
+    
+    if isinstance(parent, ast.ClassDef):
+        # Node is a class member
+        return True
+    
+    if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        # Node is nested inside another function
+        return False
+    
+    return True
+
+
+def _lineno_in_test_function(lineno: int, ranges: dict[str, tuple[int, int]]) -> bool:
+    return any(start <= lineno <= end for start, end in ranges.values())
+
+
 def _changed_assertions(
     base: str,
     head: str,
     test_file: str,
     cwd: Path,
     pr_body: str | None = None,  # noqa: ARG001
+    *,
+    deliberate_test_name: str | None = None,
 ) -> list[str]:
-    """Keep the legacy body argument without letting PR text waive tamper checks."""
+    """Keep the legacy body argument without letting PR text waive tamper checks.
+
+    Removed assertion lines are reported unless the deliberate-break test function is new
+    on HEAD and every existing test function in ``test_file`` keeps at least as many
+    assert/raises checks as it had at base (a one-for-one expectation update).
+    """
     status = _git(["diff", "--name-status", f"{base}...{head}", "--", test_file], cwd)
     if any(line.split("\t", 1)[0] == "A" for line in status.stdout.splitlines()):
         return []
@@ -975,7 +1325,44 @@ def _changed_assertions(
         ["diff", "--no-ext-diff", "--unified=0", f"{base}...{head}", "--", test_file],
         cwd,
     )
-    return list(_assertion_diff_lines(completed.stdout))
+    removed = list(_assertion_diff_lines(completed.stdout))
+    if (
+        removed
+        and deliberate_test_name
+        and _test_function_added(base, head, test_file, deliberate_test_name, cwd)
+        and _existing_tests_keep_checks(base, head, test_file, cwd)
+    ):
+        base_source = _git_show_file(_diff_base(base, head, cwd), test_file, cwd)
+        ranges = _test_function_line_ranges(base_source)
+        removed_with_lineno = _removed_assertion_base_lineno(completed.stdout)
+        # Build a mapping from line to list of line numbers (handles duplicates)
+        lineno_map: dict[str, list[int]] = {}
+        for line, lineno in removed_with_lineno:
+            if line not in lineno_map:
+                lineno_map[line] = []
+            lineno_map[line].append(lineno)
+        
+        def _can_exempt(line: str) -> bool:
+            """Check if a removed assertion line can be exempted from tamper reporting."""
+            linenos = lineno_map.get(line)
+            if not linenos:
+                return False
+            for ln in linenos:
+                # Module-level or in nested def: must be reported, cannot exempt
+                if not _lineno_in_test_function(ln, ranges):
+                    return False
+                # In test function but also in nested def: must be reported
+                if _lineno_in_nested_def(ln, base_source):
+                    return False
+            # All occurrences are in test function direct bodies
+            return True
+        
+        return [
+            line
+            for line in removed
+            if not _can_exempt(line)
+        ]
+    return removed
 
 
 def _archive_ref(base: str, target: Path, cwd: Path) -> None:
@@ -1027,7 +1414,17 @@ def verify_spec(
 
     try:
         if enforce_tamper:
-            tampered = _changed_assertions(base, head, spec.test_file, repo, pr_body)
+            deliberate_test_name = (
+                spec.test_id.split("[", 1)[0].partition("::")[2].replace("::", ".") or None
+            )
+            tampered = _changed_assertions(
+                base,
+                head,
+                spec.test_file,
+                repo,
+                pr_body,
+                deliberate_test_name=deliberate_test_name,
+            )
             if tampered:
                 return _json_result(
                     VERDICT_BROKEN,

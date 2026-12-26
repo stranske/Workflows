@@ -1,8 +1,8 @@
 {
   "role": "Current acceptance-run receipts. Historical README, summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are not acceptance for this run.",
-  "check_date": "2026-12-09",
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5814__opener",
-  "receipt_directory": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5814__opener/docs/evidence/issue-3743/shebang-rejection/.acceptance-attempt-kcuovvg5/acceptance-run",
+  "check_date": "2026-12-26",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6277__closer",
+  "receipt_directory": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6277__closer/docs/evidence/issue-3743/shebang-rejection/.acceptance-attempt-pinfcob4/acceptance-run",
   "literal_interpreter": "/opt/anaconda3/bin/python3",
   "receipt_interpreter": "/opt/anaconda3/bin/python3",
   "pair_count": 8,
@@ -28,12 +28,12 @@
     "docs/evidence/issue-3743/shebang-rejection/pre-change-record.json": "987d35ea935db2ecc8cd0339c8619c50763ce18600b42a98340a9524c5c05dc7",
     "docs/evidence/issue-3743/shebang-rejection/main-acceptance-map.json": "074da0915ae48f483eb059c32ba94c6fb1f0f22b3f9cc55a9df94a34610879e4",
     "docs/evidence/issue-3743/shebang-rejection/inspect_main_acceptance.py": "55d99e9bf551115eb5768222eb6e0056b34eb3122039737a230a0a6d18c0abbc",
-    "scripts/check_deliberate_break.py": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
-    "templates/consumer-repo/scripts/check_deliberate_break.py": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
+    "scripts/check_deliberate_break.py": "ccf0b7d37f0cca713e4677026e3f2650ed6836aa1bc21eae163c38436f6c5515",
+    "templates/consumer-repo/scripts/check_deliberate_break.py": "ccf0b7d37f0cca713e4677026e3f2650ed6836aa1bc21eae163c38436f6c5515",
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a"
   },
   "production_sha256": {
-    "scripts/check_deliberate_break.py": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
-    "templates/consumer-repo/scripts/check_deliberate_break.py": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e"
+    "scripts/check_deliberate_break.py": "ccf0b7d37f0cca713e4677026e3f2650ed6836aa1bc21eae163c38436f6c5515",
+    "templates/consumer-repo/scripts/check_deliberate_break.py": "ccf0b7d37f0cca713e4677026e3f2650ed6836aa1bc21eae163c38436f6c5515"
   }
 }
