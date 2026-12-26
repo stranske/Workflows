@@ -12,6 +12,11 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048) and missing-result reporting; leaves preview admission and publication intact.
+  '511040404b21f594dab30c3a845c00b475340fc2befafc53e1dbc20426368faf',
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves preview admission and publication intact.
+  '345573c0f0df74151ea9b7ca1d3b39ce6e24a3eb2706566176e90b5a2800d183',
+  '63fc175f63fce871798e07ba8667607e136f2b1a333673257038860bba553b14',
   // Missing result reporting is confined to the summary job, which previews skip.
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
@@ -21,9 +26,15 @@ const PREVIEW_WORKFLOWS = new Set([
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  // Registers stranske/Manager-Diagnostics in REGISTERED_CONSUMER_REPOS (#6119).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '31f5cba18459c795be8664363a6363f5abc408011441c9a3393bbf976d4279b2',
   // Fleet-wide full-scope refresh digest and narrowed non-canary stand-in delivery handoff (#6024).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   'd8d214357c4c433928579bdcc211ca2fcbb7b599a84587ea4a82edf47b0362c0',
+  // Register stranske/Manager-Diagnostics as a consumer repository (#6246).
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '5e19baeedad95f1ae999fa985f25724a4cfec5201b409a082511d91e9a544e3b',
   // actions/create-github-app-token digest-only refresh (Renovate #5973 / v3.5.0 acaece7).
   // Preview admission, source resolution, and artifact publication are unchanged.
   '9d1717b82f01f09fd5167fc59eecdbf57ac90e2b6991825eaa045d4a2758bbba',
@@ -126,6 +137,11 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048) and missing-result reporting; leaves scoped source binding and authorization intact.
+  '511040404b21f594dab30c3a845c00b475340fc2befafc53e1dbc20426368faf',
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves scoped source binding and authorization intact.
+  '345573c0f0df74151ea9b7ca1d3b39ce6e24a3eb2706566176e90b5a2800d183',
+  '63fc175f63fce871798e07ba8667607e136f2b1a333673257038860bba553b14',
   // The Guard shipment adds a promotion check; the frozen-source canary inputs are preserved.
   '56b974ad898c5e8109055cbe215177bdc190f6f5f2afcde9d820ece0122dcddf',
   '2c9cfa30a1732f9180a8fbfc90685b5cc2b0c8d2253d35165890abf70e1e6799',
@@ -194,6 +210,12 @@ const SOURCE_WORKFLOWS = new Set([
   // Twice-weekly Mon/Thu cadence schedule and urgent_reason guard (#6076).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '4abcb23882ec80d3f1301947c572a7e0ee40cdd2bab6583f1585e39b8ba39656',
+  // Registers stranske/Manager-Diagnostics in REGISTERED_CONSUMER_REPOS (#6119).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '31f5cba18459c795be8664363a6363f5abc408011441c9a3393bbf976d4279b2',
+  // Register stranske/Manager-Diagnostics as a consumer repository (#6246).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '5e19baeedad95f1ae999fa985f25724a4cfec5201b409a082511d91e9a544e3b',
   // Guard-slot and PR-number failure diagnostics (#6048).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',

@@ -22,7 +22,11 @@ const {
   buildAuthorityChallengeEvidence,
   selectEscalationDisposition,
   acceptanceGatePlan,
+  persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
+  mergeCanonicalAcceptanceSections,
+  resolveAppendixAcceptanceSections,
+  buildTaskAppendix,
   hasRecentRateLimitNotification,
   RATE_LIMIT_COMMENT_MARKER,
 } = require('../keepalive_loop.js');
@@ -749,6 +753,133 @@ test('deterministic verification falls back to PR criteria only without a linked
   assert.deepEqual(plan.commands, [{ criterion: 0, command: 'make test', original_command: null }]);
   assert.equal(plan.markdown, pr.body);
   assert.equal(plan.complete, false);
+});
+
+test('canonical acceptance patches legacy PR criteria when the linked issue has no gates', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6054);
+    return { data: { body: '## Tasks\n- [x] Update F3.\n## Scope\nInterop.\n' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_f3_names_the_refresh_workflow/);
+  assert.match(plan.commands[1].command, /test_deliberate_break_f3_without_workflow_name_fails_named_test/);
+  assert.equal(plan.complete, false);
+});
+
+test('persistCanonicalAcceptanceBodiesIfNeeded patches legacy PR and issue bodies on GitHub', async () => {
+  const legacyPrBody = `Closes #6054
+<!-- auto-status-summary:start -->
+#### Tasks
+- [x] Update F3.
+#### Acceptance criteria
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+<!-- auto-status-summary:end -->`;
+  const legacyIssueBody = `## Tasks
+- [x] Update F3.
+## Acceptance Criteria
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+`;
+  const pr = { number: 6194, body: legacyPrBody, head: { sha: 'gate-head' } };
+  let issueBody = legacyIssueBody;
+  let pullBody = legacyPrBody;
+  const github = {
+    rest: {
+      issues: {
+        get: async () => ({ data: { body: issueBody } }),
+        update: async ({ body }) => {
+          issueBody = body;
+          return { data: { body } };
+        },
+      },
+      pulls: {
+        update: async ({ body }) => {
+          pullBody = body;
+          return { data: { body } };
+        },
+      },
+    },
+  };
+  const core = { info() {}, warning() {} };
+  const context = { repo: { owner: 'stranske', repo: 'Workflows' } };
+  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({
+    github, context, core, pr,
+  });
+  assert.match(pullBody, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.match(issueBody, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.match(updated.body, /test_f3_names_the_refresh_workflow/);
+});
+
+test('task appendix patches legacy PR acceptance without deterministic gates enabled', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const legacySections = {
+    tasks: '- [x] Update F3.',
+    acceptance: pr.body.split('### Acceptance Criteria')[1],
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(legacySections, null, pr);
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 3, checked: 1, unchecked: 2 },
+    {},
+  );
+  assert.match(appendix, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.doesNotMatch(appendix, /Deliberate break and revert/);
+});
+
+test('task appendix surfaces pytest-backed acceptance when canonical gates patch legacy PR criteria', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6054);
+    return { data: { body: '## Tasks\n- [x] Update F3.\n## Scope\nInterop.\n' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  const legacySections = {
+    tasks: '- [x] Update F3.',
+    acceptance: pr.body.split('### Acceptance Criteria')[1],
+  };
+  const appendix = buildTaskAppendix(
+    mergeCanonicalAcceptanceSections(legacySections, plan),
+    { total: 3, checked: 1, unchecked: 2 },
+    {},
+  );
+  assert.match(appendix, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.doesNotMatch(appendix, /Deliberate break and revert/);
 });
 
 test('deterministic verification refuses completion when the linked issue cannot be fetched', async () => {
@@ -9990,6 +10121,144 @@ print(json.dumps(dict(comments=api.comments, record=record)))
   return JSON.parse(result.stdout);
 }
 
+test('workflow-file refusal is recorded by the shared classifier', () => {
+  const { classifyCompletion } = require('../keepalive_loop.js');
+  assert.equal(classifyCompletion('Pushed the rest', 0, true, 'workflow_file_refused'), 'workflow_file_refused');
+  assert.equal(classifyCompletion('', 0, false, 'workflow_file_refused'), 'workflow_file_refused');
+  assert.equal(classifyCompletion('', 0, false, 'pushed'), 'no_progress');
+});
+
+for (const loopPath of ['../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js']) {
+  const refusal = (overrides = {}) => ({
+    head_sha: 'aaa', observed_head_sha: 'later-observed',
+    completion: {
+      reason: 'workflow_file_refused',
+      refused_files: ['.github/workflows/autofix-versions.env'],
+      refused_head_sha: 'bbb',
+      ...overrides,
+    },
+  });
+
+  test(`a refusal binds to the verified delivery head, not the later observed head (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const tasks = '- [ ] Pin ruff in `.github/workflows/autofix-versions.env`\n- [x] Update src/app.py';
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', tasks), true);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'later-observed', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'ccc', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal({ refused_head_sha: '' }), 'bbb', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal({ refused_files: [] }), 'bbb', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', '- [x] all done'), false);
+    assert.equal(
+      workflowRefusalBlocksHead({ ...refusal(), completion: { reason: 'progressed' } }, 'bbb', tasks), false);
+  });
+
+  test(`refusal matching is exact for qualified paths and unambiguous for basenames (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const blocks = (tasks, files = ['.github/workflows/ci.yml']) => workflowRefusalBlocksHead(
+      refusal({ refused_files: files }), 'bbb', tasks);
+    assert.equal(blocks('- [ ] Fix .github/workflows/ci.yml'), true);
+    assert.equal(blocks('- [ ] Fix ci.yml.'), true, 'a standalone basename identifies the one refused file');
+    assert.equal(blocks('1. [ ] Fix `ci.yml`\n2) [ ] Add a job to .github/workflows/ci.yml'), true);
+    // Qualified paths must match exactly: neither a different workflow nor a same-named file elsewhere.
+    assert.equal(blocks('- [ ] Fix .github/workflows/other.yml'), false);
+    assert.equal(blocks('- [ ] Fix docs/ci.yml'), false);
+    assert.equal(blocks('- [ ] Fix scripts/ci.yml and .github/workflows/ci.yml'), false);
+    assert.equal(blocks('- [ ] Fix .github/workflows/ci.yml and src/app.py'), false);
+    assert.equal(blocks('- [ ] Fix ci.yml.bak'), false);
+    assert.equal(blocks('- [ ] Fix myci.yml'), false);
+    assert.equal(blocks('- [ ] Review everything under .github/workflows/'), false);
+    assert.equal(blocks('- [ ] Fix ci.yml\n- [ ] Fix src/app.py'), false);
+    // A repository-root file the hosted runner can still publish is remaining work.
+    assert.equal(blocks('- [ ] Update .github/workflows/ci.yml and README.md'), false);
+    assert.equal(blocks('- [ ] Update `ci.yml` and `pyproject.toml`.'), false);
+    // Abbreviations and version numbers are not file references.
+    assert.equal(blocks('- [ ] Pin tools in .github/workflows/ci.yml, e.g. ruff to v1.2.3'), true);
+    // Two refused files with the same basename make the bare name ambiguous; qualified names still work.
+    const twin = ['.github/workflows/ci.yml', '.github/workflows/nested/ci.yml'];
+    assert.equal(blocks('- [ ] Fix ci.yml', twin), false);
+    assert.equal(blocks('- [ ] Fix .github/workflows/nested/ci.yml', twin), true);
+    // Names with spaces, non-ASCII characters, and regex metacharacters match literally.
+    const odd = ['.github/workflows/déploiement (été).yml', '.github/workflows/a+b.yml'];
+    assert.equal(blocks('- [ ] Edit `.github/workflows/déploiement (été).yml`', odd), true);
+    assert.equal(blocks('- [ ] Edit déploiement (été).yml and a+b.yml', odd), true);
+    assert.equal(blocks('- [ ] Edit aab.yml', odd), false);
+  });
+
+  const refusalComments = ({ prNumber, refusedHead, files, productive, observed = 'sha-observed' }) => {
+    const record = { provider: 'codex', pr_number: prNumber, reservation_id: 'refusal-attempt',
+      status: 'completed', completed_at: new Date().toISOString(), head_sha: 'sha-before',
+      observed_head_sha: observed, productive,
+      completion: { reason: 'workflow_file_refused', refused_files: files, refused_head_sha: refusedHead },
+      result: { success: true, summary: 'Pushed the rest' } };
+    return ['reservation', 'completion'].map((kind, index) => ({
+      id: index + 1, user: { login: 'github-actions[bot]' },
+      body: `<!-- runner-${kind}:codex:${prNumber}:v1 base64:${Buffer.from(JSON.stringify(
+        kind === 'reservation' ? record : { provider: 'codex', schema: 'runner-completion-receipt/v1',
+          reservation_id: 'refusal-attempt', record })).toString('base64')} -->`,
+    }));
+  };
+  const lintFailure = (github) => {
+    github.rest.actions.listJobsForWorkflowRun = async () => ({
+      data: { jobs: [{ name: 'lint (ruff)', status: 'completed', conclusion: 'failure' }] },
+    });
+    return github;
+  };
+  const refusedFile = '.github/workflows/autofix-versions.env';
+
+  test(`a failed Gate does not redispatch work only the refused files can satisfy (${loopPath})`, async () => {
+    const { evaluateKeepaliveLoop } = require(loopPath);
+    const pr = (head) => ({ number: 6138, head: { ref: 'feature/refused', sha: head },
+      labels: [{ name: 'agent:codex' }],
+      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n- [x] a` });
+    const run = async ({ head, consecutiveFixRounds = 0, forceRetry = false, tasks }) => {
+      const body = tasks ? `## Tasks\n${tasks}\n## Acceptance Criteria\n- [x] a` : pr(head).body;
+      const comments = refusalComments({ prNumber: 6138, refusedHead: 'sha-delivered', files: [refusedFile], productive: true });
+      if (consecutiveFixRounds) {
+        comments.push({ id: 33, body: formatStateComment({ trace: '', iteration: 3,
+          consecutive_fix_rounds: consecutiveFixRounds }), html_url: 'https://example.com/33' });
+      }
+      const github = lintFailure(buildGithubStub({ pr: { ...pr(head), body }, comments,
+        workflowRuns: [{ id: 3001, head_sha: head, conclusion: 'failure' }] }));
+      return evaluateKeepaliveLoop({ github, context: buildContext(6138), core: buildCore(), forceRetry });
+    };
+    // Normal fix round and the bypass that continues with the tasks both repeat the refused work.
+    for (const consecutiveFixRounds of [0, 2]) {
+      const blocked = await run({ head: 'sha-delivered', consecutiveFixRounds });
+      assert.equal(blocked.action, 'skip', `fix rounds ${consecutiveFixRounds}`);
+      assert.equal(blocked.reason, 'workflow-file-refused');
+    }
+    // The head moved (a concurrent push or a local agent's commit): the refusal no longer applies.
+    assert.equal((await run({ head: 'sha-advanced' })).reason, 'fix-lint');
+    assert.equal((await run({ head: 'sha-advanced', consecutiveFixRounds: 2 })).reason, 'bypass-fix-lint');
+    // The observed (later) head is only productivity evidence, never the refusal identity.
+    assert.equal((await run({ head: 'sha-observed' })).reason, 'fix-lint');
+    // An unrelated open task still needs a hosted round.
+    const mixed = await run({ head: 'sha-delivered',
+      tasks: `- [ ] Pin ruff in ${refusedFile}\n- [ ] Fix src/app.py` });
+    assert.equal(mixed.reason, 'fix-lint');
+    // An explicit retry is a user override.
+    assert.notEqual((await run({ head: 'sha-delivered', forceRetry: true })).reason, 'workflow-file-refused');
+  });
+
+  test(`a productive refusal receipt clears tried labels and stale backoff (${loopPath})`, async () => {
+    const { evaluateKeepaliveLoop } = require(loopPath);
+    const labels = [{ name: 'agent:codex' }, { name: 'agent:rate-limited' },
+      { name: 'agents:tried-codex' }, { name: 'agents:tried-claude' }];
+    const evaluate = async (productive) => {
+      const pr = { number: 6139, head: { ref: 'feature/refused', sha: 'sha-delivered' }, labels,
+        body: '## Tasks\n- [ ] Fix src/app.py\n## Acceptance Criteria\n- [ ] a' };
+      const github = buildGithubStub({ pr, workflowRuns: [{ head_sha: 'sha-delivered', conclusion: 'success' }],
+        comments: refusalComments({ prNumber: 6139, refusedHead: 'sha-delivered', files: [refusedFile], productive }) });
+      await evaluateKeepaliveLoop({ github, context: buildContext(6139), core: buildCore() });
+      return github.actions.filter(a => a.type === 'remove-label').map(a => a.name).sort();
+    };
+    assert.deepEqual(await evaluate(true),
+      ['agent:rate-limited', 'agents:tried-claude', 'agents:tried-codex']);
+    assert.deepEqual(await evaluate(false), [], 'an unmeasured or unproductive refusal clears nothing');
+  });
+}
+
 test('classifyCompletion covers provider quota, HTTP 429, failure and clean success', () => {
   const { classifyCompletion } = require('../keepalive_loop.js');
   assert.equal(classifyCompletion("You've hit your usage limit. Try again at 9:01 PM", 1), 'rate_limited');
@@ -10318,7 +10587,7 @@ test('root and consumer completion writers pass the shared classification to per
   for (const workflow of ['.github/workflows/agents-keepalive-loop.yml',
     'templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml']) {
     const source = fs.readFileSync(workflow, 'utf8');
-    assert.match(source, /classifyCompletion\(process\.env\.SUMMARY, process\.env\.EXIT_CODE\)/);
+    assert.match(source, /classifyCompletion\(\s*process\.env\.SUMMARY, process\.env\.EXIT_CODE, false, process\.env\.PUSH_OUTCOME\)/);
     assert.match(source, /--completion-reason "\$COMPLETION_REASON"/);
   }
 });
@@ -10476,6 +10745,95 @@ test('a pinned gate is bound to its own authored criterion, not a bare criterion
   assert.match(rendered, /^- \[ \] `\/opt\/python3 -m pytest tests\/test_a\.py` passes\.$/m);
 });
 
+for (const loopPath of [
+  '../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+]) {
+  test(`unreadable state ends keepalive round as wait without writing state (${loopPath})`, async () => {
+    const loopMod = require(loopPath);
+    const pr = {
+      number: 6029,
+      head: { sha: 'sha-6029', ref: 'gemini/issue-6029' },
+      base: { ref: 'main' },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    };
+    const context = buildContext(6029);
+    const warnings = [];
+    const core = { ...buildCore(), warning: (msg) => warnings.push(msg) };
+
+    const failingGithub = buildGithubStub({
+      pr,
+      workflowRuns: [{ head_sha: 'sha-6029', conclusion: 'success' }],
+    });
+    failingGithub.rest.issues.listComments = async () => {
+      throw Object.assign(new Error('GitHub API 503 Service Unavailable'), { status: 503 });
+    };
+
+    const evalResult = await loopMod.evaluateKeepaliveLoop({
+      github: failingGithub,
+      context,
+      core,
+    });
+    assert.equal(evalResult.action, 'wait');
+    assert.equal(evalResult.reason, 'state-unreadable');
+    assert.equal(evalResult.stateCommentId, 0);
+    assert.equal(failingGithub.actions.length, 0);
+    assert.ok(warnings.some((msg) => msg.includes('state-unreadable')));
+
+    // Summary update after an unreadable evaluate round writes no state even if listing recovers.
+    const recoveredGithub = buildGithubStub({ pr, comments: [] });
+    const skippedSummary = await loopMod.updateKeepaliveLoopSummary({
+      github: recoveredGithub,
+      context,
+      core,
+      inputs: {
+        pr_number: 6029,
+        action: evalResult.action,
+        reason: evalResult.reason,
+        iteration: 0,
+      },
+    });
+    assert.deepEqual(skippedSummary, {
+      action: 'wait',
+      reason: 'state-unreadable',
+      stateWritten: false,
+    });
+    assert.equal(recoveredGithub.actions.length, 0);
+
+    // Summary update when comment listing itself fails also ends as wait without writing state.
+    const failedSummary = await loopMod.updateKeepaliveLoopSummary({
+      github: failingGithub,
+      context,
+      core,
+      inputs: {
+        pr_number: 6029,
+        action: 'run',
+        reason: 'ready',
+        run_result: 'success',
+        iteration: 2,
+      },
+    });
+    assert.deepEqual(failedSummary, {
+      action: 'wait',
+      reason: 'state-unreadable',
+      stateWritten: false,
+    });
+    assert.equal(failingGithub.actions.length, 0);
+
+    // markAgentRunning fails closed without writing a duplicate state comment.
+    await assert.rejects(
+      loopMod.markAgentRunning({
+        github: failingGithub,
+        context,
+        core,
+        inputs: { pr_number: 6029, agent_type: 'codex', iteration: 2 },
+      }),
+      (error) => error?.name === 'KeepaliveStateReadError',
+    );
+    assert.equal(failingGithub.actions.length, 0);
+  });
+}
 // Production 2026-12-23..25 (#6078, #6118, #6154, #6155): a switch under agent:auto removed
 // only the label of the agent that ran last. When the PR carried a different concrete label,
 // that label stayed beside the new one and every later round waited on multiple-agent-labels.

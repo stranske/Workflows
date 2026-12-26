@@ -37,13 +37,126 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
+async function patchMarkdownForCanonicalGates(issueNumber, markdown, mode) {
+  if (!issueNumber || !markdown) return markdown;
+  const preliminary = await extractAcceptanceCommands(markdown);
+  if (preliminary.length > 0) return markdown;
+  const repoRoot = path.resolve(__dirname, '../..');
+  const helper = path.join(repoRoot, 'scripts/runner_lib/keepalive_canonical_acceptance.py');
+  if (!fs.existsSync(helper)) return markdown;
+  const flag = mode === 'pr' ? '--patch-pr' : '--patch';
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [helper, flag, String(issueNumber)], {
+      encoding: 'utf8',
+      timeout: 30000,
+      cwd: repoRoot,
+      env: { ...process.env, PYTHONPATH: repoRoot },
+    }, (error, output, stderr) => {
+      if (error) {
+        reject(new Error(`Canonical acceptance patch failed: ${error.message || stderr}`));
+      } else {
+        resolve(output);
+      }
+    });
+    child.stdin.on('error', (error) => {
+      reject(new Error(`Canonical acceptance patch failed: ${error.message}`));
+    });
+    child.stdin.end(markdown);
+  });
+  return stdout || markdown;
+}
+
+async function patchIssueMarkdownForCanonicalGates(issueNumber, markdown) {
+  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'issue');
+}
+
+async function patchPullMarkdownForCanonicalGates(issueNumber, markdown) {
+  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'pr');
+}
+
+/**
+ * When a linked issue defines repo-local canonical acceptance (pytest gates) but GitHub
+ * still has legacy prose, persist patched issue/PR bodies so extractAcceptanceCommands and
+ * operators see the same runnable commands.
+ */
+async function persistCanonicalAcceptanceBodiesIfNeeded({ github, context, core, pr }) {
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (!issueNumber) return pr;
+
+  if ((await extractAcceptanceCommands(pr.body || '')).length > 0) {
+    return pr;
+  }
+
+  let patchedIssueBody = null;
+  try {
+    const { data: issue } = await github.rest.issues.get({
+      ...context.repo,
+      issue_number: issueNumber,
+    });
+    const issueBody = issue.body || '';
+    const candidate = await patchIssueMarkdownForCanonicalGates(issueNumber, issueBody);
+    if (
+      candidate !== issueBody
+      && (await extractAcceptanceCommands(candidate)).length > 0
+    ) {
+      patchedIssueBody = candidate;
+    }
+  } catch (error) {
+    core?.warning?.(
+      `Could not load issue #${issueNumber} for canonical acceptance refresh: ${error.message}`,
+    );
+  }
+
+  const patchedPrBody = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
+  const prHasGates = (await extractAcceptanceCommands(patchedPrBody)).length > 0;
+  const prNeedsUpdate = prHasGates && patchedPrBody !== (pr.body || '');
+
+  if (!patchedIssueBody && !prNeedsUpdate) {
+    return pr;
+  }
+
+  if (patchedIssueBody) {
+    await github.rest.issues.update({
+      ...context.repo,
+      issue_number: issueNumber,
+      body: patchedIssueBody,
+    });
+    core?.info?.(
+      `Updated issue #${issueNumber} acceptance criteria with extractable pytest gates.`,
+    );
+  }
+  if (prNeedsUpdate) {
+    const { data: updatedPull } = await github.rest.pulls.update({
+      ...context.repo,
+      pull_number: pr.number,
+      body: patchedPrBody,
+    });
+    core?.info?.(
+      `Updated PR #${pr.number} acceptance criteria with extractable pytest gates.`,
+    );
+    return { ...pr, body: updatedPull.body || patchedPrBody };
+  }
+  return pr;
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  const markdown = issueSnapshot ?? (issueNumber
+  let markdown = issueSnapshot ?? (issueNumber
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
-  const commands = await extractAcceptanceCommands(markdown);
+  if (issueNumber) {
+    markdown = await patchIssueMarkdownForCanonicalGates(issueNumber, markdown);
+  }
+  let commands = await extractAcceptanceCommands(markdown);
+  if (commands.length === 0 && issueNumber && pr.body) {
+    const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body);
+    const prCommands = await extractAcceptanceCommands(patchedPr);
+    if (prCommands.length > 0) {
+      markdown = patchedPr;
+      commands = prCommands;
+    }
+  }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
   const sourceHash = crypto.createHash('sha256').update(JSON.stringify({
@@ -163,6 +276,7 @@ const {
 } = require('./issue_scope_parser');
 const { getGithubApiCache } = require('./github-api-cache-client');
 const {
+  isKeepaliveStateReadError,
   loadKeepaliveState,
   formatStateComment: encodeStateComment,
   upsertStateCommentBody,
@@ -204,7 +318,10 @@ const ATTEMPTED_TASK_LIMIT = 20;
 const AUTOMATION_ATTENTION_LABELS = ['agent:needs-attention'];
 
 /** Classify captured provider output, independently of GitHub API quota deferral. */
-function classifyCompletion(output, exitCode, producedWork = false) {
+function classifyCompletion(output, exitCode, producedWork = false, pushOutcome = '') {
+  // GitHub refused a .github/workflows/ file from the App (push_agent_changes.py). Record that
+  // instead of no_progress/progressed even when the other changes were pushed (#6138).
+  if (String(pushOutcome || '').trim() === 'workflow_file_refused') return 'workflow_file_refused';
   if (producedWork === true) return 'progressed';
   const text = String(output || '');
   // Retry timing alone also occurs on connection and service failures; require
@@ -220,6 +337,127 @@ function classifyCompletion(output, exitCode, producedWork = false) {
   }
   // The writer reconciles this success with measured branch/checklist progress.
   return text.trim() ? 'progressed' : 'no_progress';
+}
+
+/**
+ * A receipt measured productive work. A workflow-file refusal keeps its own reason, so its measured
+ * productivity (the branch head moved or checklist progress was observed) is read from `productive`.
+ */
+function completionProducedWork(record) {
+  const reason = record?.completion?.reason;
+  return reason === 'progressed' ||
+    (reason === 'workflow_file_refused' && record?.productive === true);
+}
+
+const REFUSAL_PATH_CHAR = /[\p{L}\p{N}_\-/]/u;
+const REFUSAL_NAME_CHAR = /[\p{L}\p{N}_]/u;
+
+function codePointBefore(text, index) {
+  if (index <= 0) return '';
+  const low = text.charCodeAt(index - 1);
+  if (index >= 2 && low >= 0xdc00 && low <= 0xdfff) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(index - 2, index);
+  }
+  return text[index - 1];
+}
+
+function codePointFrom(text, index) {
+  return index < text.length ? String.fromCodePoint(text.codePointAt(index)) : '';
+}
+
+/**
+ * Blank out each literal occurrence of a refused path that is not part of a longer path. The path
+ * is matched with indexOf, never compiled into a RegExp, so a file name cannot shape a pattern.
+ */
+function removeRefusedPath(text, path) {
+  let out = '';
+  let from = 0;
+  let found = false;
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    if (at < from) continue;
+    const before = codePointBefore(text, at);
+    const end = at + path.length;
+    const after = codePointFrom(text, end);
+    if (before && (before === '.' || REFUSAL_PATH_CHAR.test(before))) continue;
+    if (after && (REFUSAL_PATH_CHAR.test(after) ||
+      (after === '.' && REFUSAL_NAME_CHAR.test(codePointFrom(text, end + 1))))) continue;
+    out += `${text.slice(from, at)} `;
+    from = end;
+    found = true;
+  }
+  return { text: out + text.slice(from), found };
+}
+
+/**
+ * File references left in free text: a qualified path (a directory separator and a file extension)
+ * or a repository-root file such as `README.md`.
+ */
+function filePathsIn(text) {
+  return (String(text).match(/[\p{L}\p{N}_\-./]+/gu) || [])
+    .map(token => token.replace(/\.+$/, ''))
+    .filter(token => !token.startsWith('/') && (token.includes('/')
+      ? /\/[^/]*\.[\p{L}\p{N}_]+$/u.test(token)
+      : /^[\p{L}\p{N}_\-.]{2,}\.\p{L}[\p{L}\p{N}_]*$/u.test(token)));
+}
+
+/**
+ * True when one open task needs only the refused files: it names at least one exactly (qualified
+ * path, or a basename that identifies a single refused file) and names no other file.
+ */
+function taskNeedsOnlyRefusedFiles(task, refused) {
+  let rest = ` ${task} `.replace(/(^|[^\p{L}\p{N}_\-/.])\.\//gu, '$1');
+  let named = false;
+  const take = path => {
+    const result = removeRefusedPath(rest, path);
+    rest = result.text;
+    named = named || result.found;
+  };
+  [...refused].sort((a, b) => b.length - a.length).forEach(take);
+  const basenames = new Map();
+  for (const path of refused) {
+    const name = path.split('/').pop();
+    basenames.set(name, (basenames.get(name) || 0) + 1);
+  }
+  for (const [name, count] of basenames) {
+    if (count === 1 && name) take(name);
+  }
+  return named && filePathsIn(rest).length === 0;
+}
+
+/**
+ * True when the latest completion was a workflow-file refusal bound to the PR's current head and
+ * every unchecked task needs only the refused files. Another hosted round could only write the same
+ * refused change again, so it waits for a local agent or a new head (#6138). The refusal is bound to
+ * the verified delivery SHA (or the rejected target head of a refusal-only round), not to the later
+ * head observed for productivity.
+ */
+function workflowRefusalBlocksHead(completion, headSha, tasksText) {
+  if (completion?.completion?.reason !== 'workflow_file_refused') return false;
+  const head = String(headSha || '').trim();
+  const boundHead = String(completion.completion.refused_head_sha || '').trim();
+  if (!head || !boundHead || head !== boundHead) return false;
+  const refused = [...new Set((completion.completion.refused_files || [])
+    .map(path => String(path).trim()).filter(Boolean))];
+  if (refused.length === 0) return false;
+  const lines = String(tasksText || '').split(/\r?\n/);
+  const open = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const match = /^\s*(?:[-*+]|\d+[.)])\s+\[\s\]\s+(.*)/.exec(line);
+    if (match) {
+      // Start a new task with this line's text
+      let taskText = match[1];
+      // Fold continuation lines: indented lines following this checkbox line
+      let j = i + 1;
+      while (j < lines.length && /^\s{2,}/.test(lines[j])) {
+        taskText += ' ' + lines[j].trim();
+        j++;
+      }
+      open.push(taskText);
+    }
+  }
+  return open.length > 0 && open.every(task => taskNeedsOnlyRefusedFiles(task, refused));
 }
 
 /** Read the latest terminal record bound to its authoritative runner reservation. */
@@ -281,14 +519,14 @@ async function loadLatestCompletion({ github, context, prNumber }) {
   // An in-flight newer reservation must not expose an older provider's success
   // as fresh cleanup evidence, or replay an old rate-limit decision.
   if (!latest || Date.parse(latest.completed_at) < newestPendingAt) return null;
-  const progressedAt = Math.max(0, ...records.filter(r => r.completion?.reason === 'progressed')
+  const progressedAt = Math.max(0, ...records.filter(completionProducedWork)
     .map(r => Date.parse(r.completed_at)));
   const { isAgentInstallFailure } = require('./agent_delegation_policy.js');
   return {
     ...latest,
     install_failure_receipts: records.filter(isAgentInstallFailure),
     successful_completion_receipts: records.filter(r => r.status === 'completed' &&
-      (r.completion?.reason === 'progressed' || r.result?.success === true)),
+      (completionProducedWork(r) || r.result?.success === true)),
     rate_limit_receipts: records.filter(r =>
       r.completion?.reason === 'rate_limited' && Date.parse(r.completed_at) > progressedAt),
   };
@@ -1919,6 +2157,39 @@ function validateScopeCompliance(filesChanged, scopePatterns) {
 }
 
 /**
+ * When deterministic gates canonicalise acceptance criteria, surface that wording
+ * in the agent appendix instead of legacy PR prose that yields zero extractable gates.
+ */
+function mergeCanonicalAcceptanceSections(sections, deterministicGates) {
+  if (!sections || !deterministicGates?.markdown) return sections;
+  const gated = parseKeepaliveChecklistSections(deterministicGates.markdown);
+  if (!gated?.acceptance) return sections;
+  return { ...sections, acceptance: gated.acceptance };
+}
+
+/**
+ * Surface canonical pytest acceptance in the agent appendix when the PR still
+ * uses legacy prose and deterministic gates are not active (for example Cursor
+ * dispatches before the pre-agent gate runner).
+ */
+async function resolveAppendixAcceptanceSections(normalisedSections, deterministicGates, pr) {
+  const merged = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
+  if (deterministicGates?.markdown) return merged;
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (!issueNumber || !merged?.acceptance) return merged;
+  const gateScript = path.join(path.resolve(__dirname, '../..'), 'scripts/runner_lib/acceptance_gate.py');
+  if (!fs.existsSync(gateScript)) return merged;
+  const preliminary = await extractAcceptanceCommands(merged.acceptance);
+  if (preliminary.length > 0) return merged;
+  const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
+  const patchedSections = parseKeepaliveChecklistSections(patchedPr);
+  if (!patchedSections?.acceptance || patchedSections.acceptance === merged.acceptance) {
+    return merged;
+  }
+  return { ...merged, acceptance: patchedSections.acceptance };
+}
+
+/**
  * Build the task appendix that gets passed to the agent prompt.
  * This provides explicit, structured tasks and acceptance criteria.
  * @param {object} sections - Parsed scope/tasks/acceptance sections
@@ -3235,12 +3506,61 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       }
     }
 
-    const stateResult = await loadKeepaliveState({
-      github,
-      context,
-      prNumber,
-      trace: config.trace,
-    });
+    let stateResult;
+    try {
+      stateResult = await loadKeepaliveState({
+        github,
+        context,
+        prNumber,
+        trace: config.trace,
+      });
+    } catch (error) {
+      if (isKeepaliveStateReadError(error)) {
+        core?.warning?.(
+          `Keepalive state could not be read for PR #${prNumber}; ending round as wait (state-unreadable) without writing state: ${error.message}`,
+        );
+        return {
+          prNumber,
+          prRef: pr.head.ref || '',
+          baseRef: pr.base?.ref || '',
+          headSha: pr.head.sha || '',
+          action: 'wait',
+          reason: 'state-unreadable',
+          promptMode: 'normal',
+          promptFile: PROMPT_ROUTES.normal.file,
+          executionProfile: null,
+          gateConclusion,
+          config,
+          iteration: 0,
+          maxIterations: toPositiveInteger(config.max_iterations, 0) || 12,
+          failureThreshold: toNumber(config.failure_threshold, 3),
+          checkboxCounts,
+          taskProgressSnapshot,
+          hasAgentLabel,
+          hasHighPrivilege,
+          agentType,
+          agentRoutingMode,
+          delegationReason,
+          delegationShouldSwitch,
+          delegationSource,
+          policyVersion,
+          taskAppendix: '',
+          deterministicGates: null,
+          keepaliveEnabled,
+          stateCommentId: 0,
+          state: {},
+          forceRetry: Boolean(forceRetry),
+          hasConflict: false,
+          conflictSource: null,
+          conflictFiles: [],
+          needsProgressReview: false,
+          roundsWithoutTaskCompletion: 0,
+          rateLimitStatus,
+          scopeCompliance,
+        };
+      }
+      throw error;
+    }
     const state = stateResult.state || {};
     let completion = null;
     try {
@@ -3249,10 +3569,11 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       const backoffs = completion?.rate_limit_receipts || [];
       const expired = backoffs.filter(record => rateLimitExpired(record));
       const active = backoffs.filter(record => !rateLimitExpired(record));
-      const drained = completionReason === 'progressed' ||
+      const producedWork = completionProducedWork(completion);
+      const drained = producedWork ||
         (expired.length > 0 && active.length === 0);
       const clearTried = labels.filter(label => label.startsWith('agents:tried-') &&
-        (completionReason === 'progressed' || expired.some(record =>
+        (producedWork || expired.some(record =>
           label === `agents:tried-${record.provider}`)));
       for (const label of clearTried) {
         try {
@@ -3287,8 +3608,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     }
     // Only callers with the pre-agent execution step may enable this contract.
     // Consumer event hubs activate it when their corresponding runner is shipped.
+    let prForAcceptanceGates = pr;
+    if (deterministicGatesEnabled && allTasksDone && tasksPresent) {
+      prForAcceptanceGates = await persistCanonicalAcceptanceBodiesIfNeeded({
+        github, context, core, pr,
+      });
+    }
     const deterministicGates = deterministicGatesEnabled && allTasksDone && tasksPresent
-      ? await acceptanceGatePlan({ github, context, pr, state }) : null;
+      ? await acceptanceGatePlan({ github, context, pr: prForAcceptanceGates, state }) : null;
 
     // Sweep and event wakeups share startup recovery and agent:auto delegation.
     const { recentInstallFailures } = require('./agent_delegation_policy.js');
@@ -3555,9 +3882,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const shouldStopForMaxIterations = reachedMaxIterations && !forceRetry;
 
     // Build task appendix for the agent prompt (after state load for reconciliation info)
+    const appendixSections = await resolveAppendixAcceptanceSections(
+      normalisedSections,
+      deterministicGates,
+      prForAcceptanceGates.body !== pr.body ? { ...prForAcceptanceGates } : pr,
+    );
     const taskAppendix = [
       deterministicGatePrompt(deterministicGates),
-      buildTaskAppendix(normalisedSections, checkboxCounts, state, { prBody: pr.body }),
+      buildTaskAppendix(appendixSections, checkboxCounts, state, { prBody: pr.body }),
     ].filter(Boolean).join('\n\n');
 
     // Check for merge conflicts - this takes priority over other work
@@ -3759,6 +4091,23 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     } else if (tasksRemaining) {
       action = 'run';
       reason = 'ready';
+    }
+
+    // Another hosted round would repeat work GitHub already refused for this exact head, whether it
+    // would be reached as a normal round, a Gate-failure fix, or a Gate bypass. Forced retries stay.
+    if (
+      ['run', 'fix'].includes(action) &&
+      !forceRetry &&
+      tasksRemaining &&
+      workflowRefusalBlocksHead(completion, pr.head.sha, combinedChecklist)
+    ) {
+      core?.info?.(
+        `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +
+          `task needs those files (was ${action}: ${reason}); a local agent must apply ` +
+          'refused-workflow-files.patch.',
+      );
+      action = 'skip';
+      reason = 'workflow-file-refused';
     }
 
     // Scope enforcement: if all tasks appear complete but there are scope
@@ -4024,6 +4373,12 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const gateConclusion = normalise(inputs.gateConclusion || inputs.gate_conclusion);
     let action = normalise(inputs.action);
     let reason = normalise(inputs.reason);
+    if (action === 'wait' && reason === 'state-unreadable') {
+      core?.warning?.(
+        `Skipping keepalive summary update for PR #${prNumber}: state was unreadable; writing no state.`,
+      );
+      return { action: 'wait', reason: 'state-unreadable', stateWritten: false };
+    }
     const tasksTotalInput = inputs.tasksTotal ?? inputs.tasks_total;
     const tasksUncheckedInput = inputs.tasksUnchecked ?? inputs.tasks_unchecked;
     const keepaliveEnabledInput = inputs.keepaliveEnabled ?? inputs.keepalive_enabled;
@@ -4060,17 +4415,29 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       true,
     );
 
+    let loadedState;
+    try {
+      loadedState = await loadKeepaliveState({
+        github,
+        context,
+        prNumber,
+        trace: stateTrace,
+      });
+    } catch (error) {
+      if (isKeepaliveStateReadError(error)) {
+        core?.warning?.(
+          `Keepalive state could not be read for PR #${prNumber} during summary update; ending round as wait (state-unreadable) without writing state: ${error.message}`,
+        );
+        return { action: 'wait', reason: 'state-unreadable', stateWritten: false };
+      }
+      throw error;
+    }
     const {
       state: previousState,
       commentId,
       commentAuthorLogin,
       commentAuthorType,
-    } = await loadKeepaliveState({
-      github,
-      context,
-      prNumber,
-      trace: stateTrace,
-    });
+    } = loadedState;
     const trustedSummaryAuthor = normalise(
       inputs.trusted_summary_author ?? inputs.trustedSummaryAuthor,
     ).toLowerCase();
@@ -6846,13 +7213,18 @@ module.exports = {
   resolveIndependentVerifier,
   heldAgentsFromRouteWeights,
   classifyCompletion,
+  workflowRefusalBlocksHead,
+  completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
+  persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
   countCheckboxes,
   cascadeParentCheckboxes,
   parseConfig,
   buildTaskAppendix,
+  mergeCanonicalAcceptanceSections,
+  resolveAppendixAcceptanceSections,
   buildTaskProgressSnapshot,
   extractSourceSection,
   resolvePrNumber,

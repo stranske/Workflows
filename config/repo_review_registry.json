@@ -132,6 +132,13 @@
       "decision_anchor": "Active deliverable renderer: review HTML and deck rendering contracts, output fidelity, portability, and regression coverage."
     },
     {
+      "repo": "stranske/Manager-Diagnostics",
+      "local_path": "Manager-Diagnostics",
+      "status": "active",
+      "cadence": "weekly",
+      "decision_anchor": "Active manager-selection diagnostics: review calculation correctness, agreement between workbook formulas and the Python calculation, and input validation."
+    },
+    {
       "repo": "stranske/Manager-Mosaic",
       "local_path": "Manager-Mosaic",
       "status": "active",

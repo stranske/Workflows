@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.61.3](https://github.com/stranske/Workflows/compare/v1.61.2...v1.61.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ci:** retry setup-uv once in reusable Python CI ([#6109](https://github.com/stranske/Workflows/issues/6109)) ([#6204](https://github.com/stranske/Workflows/issues/6204)) ([39df12b](https://github.com/stranske/Workflows/commit/39df12b26e0ac36fe3b7f3728f22c81f1d00bf93))
+* **runners:** keep agent work when GitHub refuses a workflow file ([#6138](https://github.com/stranske/Workflows/issues/6138)) ([5ab1e9e](https://github.com/stranske/Workflows/commit/5ab1e9eb899617b779dd016c7656d85b8a12061d))
+* **sync:** keep product edits instead of overwriting them in template copies ([#6134](https://github.com/stranske/Workflows/issues/6134)) ([#6209](https://github.com/stranske/Workflows/issues/6209)) ([a22218b](https://github.com/stranske/Workflows/commit/a22218bc8043cf45f551c07465440f0555a79bbd))
+
+## [1.61.2](https://github.com/stranske/Workflows/compare/v1.61.1...v1.61.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **agents-guard:** allow agents-auto-label.yml removal ([#6174](https://github.com/stranske/Workflows/issues/6174)) ([#6257](https://github.com/stranske/Workflows/issues/6257)) ([561589f](https://github.com/stranske/Workflows/commit/561589f782328d9672fa4114b937a984e6aee70d))
+
+## [1.61.1](https://github.com/stranske/Workflows/compare/v1.61.0...v1.61.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **maint-68:** a running delivery does not yield to a queued delivery ([#6240](https://github.com/stranske/Workflows/issues/6240)) ([f0dd757](https://github.com/stranske/Workflows/commit/f0dd757ecbd14dbc6093f8e3ea4e61c06c19c46f))
+
+## [1.61.0](https://github.com/stranske/Workflows/compare/v1.60.2...v1.61.0) (2026-12-26)
+
+
+### Features
+
+* deliver experiment tick-1798206548-stranske-workflows-6216 ([#6229](https://github.com/stranske/Workflows/issues/6229)) ([ad917b5](https://github.com/stranske/Workflows/commit/ad917b5e9692a8af100c7704ea5693ebbfb153c6))
+
+
+### Bug Fixes
+
+* Agents Guard wakeup ends cleanly when its PR already merged ([#6244](https://github.com/stranske/Workflows/issues/6244)) ([d8bc505](https://github.com/stranske/Workflows/commit/d8bc5056acd9c1e0a6fb92d3d429adeb73a3a8c7))
+* **gate:** scope acceptance-criteria label token, skip redundant API calls ([#6230](https://github.com/stranske/Workflows/issues/6230)) ([#6234](https://github.com/stranske/Workflows/issues/6234)) ([6b9d086](https://github.com/stranske/Workflows/commit/6b9d086047741f5b1380987fa17736a8143ab162))
+* **maint-68:** fail summary when target repos have no sync result ([#6051](https://github.com/stranske/Workflows/issues/6051)) ([#6237](https://github.com/stranske/Workflows/issues/6237)) ([5156e27](https://github.com/stranske/Workflows/commit/5156e2792c455608b66942da8103b1653a16d101))
+
 ## [1.60.2](https://github.com/stranske/Workflows/compare/v1.60.1...v1.60.2) (2026-12-25)
 
 

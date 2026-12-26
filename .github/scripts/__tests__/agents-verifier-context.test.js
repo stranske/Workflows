@@ -6313,6 +6313,52 @@ test('labelled stale source-issue run does not block explicit PR-body proof', as
   }
 });
 
+test('stale source-issue Evidence does not replace incidental PR-body fallback when discovery misses (#6128)', async t => {
+  const implementations = [
+    fetchVerifierEvidence,
+    require('../../../templates/consumer-repo/.github/scripts/agents_verifier_context.js').fetchVerifierEvidence,
+  ];
+  const prHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const mergeSha = 'cccccccccccccccccccccccccccccccccccccccc';
+  const staleRunId = 99011;
+  const prRunId = 99012;
+  const staleHead = 'dddddddddddddddddddddddddddddddddddddddd';
+  const staleUrl = `https://github.com/octo/workflows/actions/runs/${staleRunId}`;
+  const prRunUrl = `https://github.com/octo/workflows/actions/runs/${prRunId}`;
+  const issueBody = `Evidence: ${staleUrl}`;
+  for (const fetchEvidence of implementations) {
+    await t.test(fetchEvidence.name || 'fetchVerifierEvidence', async () => {
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+          workflowRunsById: {
+            [staleRunId]: { id: staleRunId, head_sha: staleHead },
+            [prRunId]: { id: prRunId, head_sha: prHead },
+          },
+          runsForRepo: {},
+          artifactsByRun: { [prRunId]: [{ id: 94, name: 'validation', size_in_bytes: 10 }] },
+          artifactDownloads: { 94: Buffer.from('zip') },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber: 700,
+        pullRequestBody: `CI run: ${prRunUrl}`,
+        referenceTexts: [issueBody],
+        associatedCommitShas: [prHead, mergeSha],
+        extractArtifactText: () => ({ text: 'RED then GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      assert.equal(evidence.diagnostics.counters.provenance_failures, 0);
+      assert.deepEqual(evidence.referencedRunIds, [prRunId]);
+      assert.ok(evidence.artifacts.records.length > 0);
+      assert.deepEqual(evidence.diagnostics.references.excluded_incidental_runs, [
+        { run_id: staleRunId, head_sha: staleHead, reason: 'source_issue_history' },
+      ]);
+    });
+  }
+});
+
 test('promoted explicit proof skips associated-run discovery', async t => {
   const implementations = [
     fetchVerifierEvidence,

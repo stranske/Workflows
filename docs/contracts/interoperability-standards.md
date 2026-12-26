@@ -405,11 +405,18 @@ each product against its profile, terms in the dictionary, identifiers against t
 **F3. Join test in the reader.** *Checked.* The reader's CI checks out the producer at a pinned commit, runs the
 producer's reference run in its own environment, runs the reader's own code on the result and asserts a stated,
 non-empty result (for example "one fact group holds values from two sources"). The pin is a commit hash in a
-file. A scheduled job in Workflows opens a pull request that raises the pin when the producer's `main` moves, so
-a producer change shows up as a failing pull request in the reader. That job does not exist yet and is part of
-the first path. *Evidence:* Travel-Plan-Permission already tests against trip-planner at a pinned commit and the
-job passes on `main`, but its pin is raised by hand and the fleet's dependency bot has no rule for such files.
-Among the investment tools, every cross-repository test uses data written by hand in the reading repository.
+file. The pin-raising scheduled job is `maint-94-interop-refresh-pins.yml` in Workflows (Maint 94). Workflows
+delivers it through `.github/sync-manifest.yml` to the readers `stranske/Deliverable-Render` and
+`stranske/Manager-Mosaic`; each runs it on a weekly schedule, refreshes pinned upstream run folders at upstream
+`main`, and opens or updates one compatibility pull request per reader when those pins drift, so a producer
+change shows up as a failing pull request in the reader. What is delivered and scheduled today is the workflow
+file, the weekly run, upstream run-folder regeneration, and compatibility pull request open or update.
+*Evidence:* Travel-Plan-Permission already tests against
+trip-planner at a pinned commit and the join passes on `main`; among readers with a pinned producer join,
+`stranske/Travel-Plan-Permission` still raises that pin by hand and the fleet's dependency bot has no rule for
+such files, while `stranske/Deliverable-Render` and `stranske/Manager-Mosaic` rely on Maint 94 instead of hand
+updates. Among the investment tools, every cross-repository test uses data written by hand in the reading
+repository.
 
 **F4. Conformance vectors.** *Checked, Stage 2.* Workflows holds input series and expected values for each A14
 metric and each B3 name. Each repository's CI runs its own functions on them through a small adapter in its
