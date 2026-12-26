@@ -83,6 +83,14 @@ def lane_for(pr: dict[str, Any]) -> str:
 RENOVATE_AUTHORS = frozenset({"renovate[bot]", "app/renovate"})
 
 
+def renovate_guard_fresh_eval_open(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Open Renovate PRs whose guard status is stuck on a fresh-eval failure."""
+    if "open_renovate_guard_fresh_eval" not in snapshot:
+        return {"measured": False, "count": None, "pulls": []}
+    pulls = list(snapshot.get("open_renovate_guard_fresh_eval") or [])
+    return {"measured": True, "count": len(pulls), "pulls": pulls}
+
+
 def renovate_liveness(snapshot: dict[str, Any], start: datetime, end: datetime) -> dict[str, Any]:
     """Renovate PRs created per repository in the reporting window.
 
@@ -381,6 +389,7 @@ def calculate(snapshot: dict[str, Any], now: datetime) -> dict[str, Any]:
         "stable_median_head_to_seal_minutes": median_head_to_seal,
         "stable_pr_churn": stable_churn,
         "renovate_liveness": renovate_liveness(snapshot, window_start, window_end),
+        "renovate_guard_fresh_eval_open": renovate_guard_fresh_eval_open(snapshot),
     }
     breaches = {
         "generated_prs": generated_total > THRESHOLDS["generated_prs"],
@@ -439,6 +448,31 @@ def fingerprint(report: dict[str, Any]) -> str:
         "advisory_slo": report["advisory_slo"],
     }
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def renovate_guard_fresh_eval_open_lines(metric: dict[str, Any]) -> list[str]:
+    if not metric.get("measured"):
+        return [
+            "Open Renovate PRs with guard "
+            '"fresh evaluation required": **unmeasured** (collector did not scan).'
+        ]
+    pulls = metric.get("pulls") or []
+    lines = [
+        'Open Renovate PRs with guard "fresh evaluation required": '
+        f"**{metric['count']}** (fleet target after guard fix rollout: 0)",
+    ]
+    if not pulls:
+        return lines
+    lines += [
+        "",
+        "| Repository | PR | Guard description |",
+        "| --- | ---: | --- |",
+        *[
+            f"| {item['repo']} | #{item['number']} | {item.get('guard_description', '')} |"
+            for item in pulls
+        ],
+    ]
+    return lines
 
 
 def renovate_liveness_lines(liveness: dict[str, Any]) -> list[str]:
@@ -545,6 +579,12 @@ def markdown(report: dict[str, Any]) -> str:
             "## Renovate liveness",
             "",
             *renovate_liveness_lines(metrics.get("renovate_liveness") or {}),
+            "",
+            "## Renovate guard fresh-eval stuck (open)",
+            "",
+            *renovate_guard_fresh_eval_open_lines(
+                metrics.get("renovate_guard_fresh_eval_open") or {}
+            ),
             "",
             "## Collection limits",
             "",
