@@ -83,6 +83,26 @@ The PR is complete when ALL of these are satisfied:
     assert "### Recently Attempted Tasks" in patched
 
 
+def test_issue_6054_pr_body_patch_updates_auto_status_tasks() -> None:
+    legacy = """
+<!-- auto-status-summary:start -->
+#### Scope
+Interop pins.
+
+#### Tasks
+- [x] name the job and link #6023 until that is closed.
+
+#### Acceptance criteria
+- [ ] Named test only.
+<!-- auto-status-summary:end -->
+"""
+    patched = acceptance.pr_body_with_keepalive_gates(legacy)
+    assert "link #6023 until that is closed" not in patched
+    assert "defect is closed" in patched
+    assert "maint-94-interop-refresh-pins.yml" in patched
+    assert "<!-- auto-status-summary:end -->" in patched
+
+
 @pytest.mark.parametrize(
     "command",
     [PRIMARY_GATE, DELIBERATE_BREAK_GATE],
