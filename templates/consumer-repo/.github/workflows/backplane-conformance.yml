@@ -29,6 +29,9 @@ on:
     - cron: '17 5 * * 1,4'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   emit-reference-run:
     runs-on: ubuntu-latest
@@ -84,6 +87,9 @@ jobs:
 
   conformance:
     needs: emit-reference-run
+    permissions:
+      contents: read
+      pull-requests: write
     uses: stranske/Workflows/.github/workflows/reusable-backplane-conformance.yml@main
     with:
       run_json_path: artifacts/reference/run.json

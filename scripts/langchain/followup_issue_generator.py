@@ -31,7 +31,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from scripts.langchain import verdict_policy
 from scripts.langchain.issue_pr_context import estimate_tokens
@@ -909,6 +909,30 @@ def _resolve_section(label: str) -> str | None:
     return _NORMALIZED_ALIAS_MAP.get(normalized)
 
 
+_BACKTICK_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,})[^`]*$")
+_TILDE_FENCE_OPEN_RE = re.compile(r"^\s*(~{3,})")
+
+
+def _match_fence_toggle(line: str, active_fence: str | None) -> tuple[str | None, bool]:
+    """Return ``(next_fence, is_fence_line)`` using CommonMark fenced-block rules.
+
+    Opening requires at least three backticks (with no backticks in the info
+    string, so inline code spans like `` ```code``` `` do not open a block) or
+    at least three tildes. Closing requires the same marker character, at least
+    the opening length, and no trailing info string.
+    """
+    if active_fence is not None:
+        fence_char = active_fence[0]
+        if re.fullmatch(rf"\s*{re.escape(fence_char)}{{{len(active_fence)},}}\s*", line):
+            return None, True
+        return active_fence, False
+
+    match = _BACKTICK_FENCE_OPEN_RE.match(line) or _TILDE_FENCE_OPEN_RE.match(line)
+    if match:
+        return match.group(1), True
+    return None, False
+
+
 def _parse_sections(body: str) -> dict[str, list[str]]:
     """Parse issue body into recognized sections.
 
@@ -918,10 +942,16 @@ def _parse_sections(body: str) -> dict[str, list[str]]:
     """
     sections: dict[str, list[str]] = {key: [] for key in SECTION_TITLES}
     current: str | None = None
+    fence: str | None = None
     for line in body.splitlines():
+        fence, is_fence_line = _match_fence_toggle(line, fence)
+        if is_fence_line:
+            if current:
+                sections[current].append(line)
+            continue
         # Match section headings (#, ##, ###) - GitHub issue forms use ### for fields
         # Deeper headings (####, #####) are kept as content within the current section
-        heading_match = re.match(r"^\s*#{1,3}\s+(.*)$", line)
+        heading_match = None if fence is not None else re.match(r"^\s*#{1,3}\s+(.*)$", line)
         if heading_match:
             section_key = _resolve_section(heading_match.group(1))
             # Update current - set to None for unrecognized headings
@@ -955,7 +985,11 @@ def _strip_checkbox(line: str, list_match: re.Match[str] | None = None) -> str:
 def _parse_checklist(lines: list[str]) -> list[str]:
     """Extract checklist items from lines, handling both checkbox and plain list formats."""
     items: list[str] = []
+    fence: str | None = None
     for line in lines:
+        fence, is_fence_line = _match_fence_toggle(line, fence)
+        if is_fence_line or fence is not None:
+            continue
         stripped = line.strip()
         if not stripped:
             continue
@@ -1218,24 +1252,52 @@ def _invoke_llm(
 
 
 def _extract_json(text: str) -> dict[str, Any]:
-    """Extract JSON from LLM response, handling markdown code blocks."""
-    # Try to find JSON in code block
-    json_match = re.search(r"```(?:json)?\s*\n?([\s\S]*?)\n?```", text)
-    if json_match:
-        text = json_match.group(1)
+    """Extract JSON from LLM response, handling markdown code blocks.
 
-    # Clean up common issues
-    text = text.strip()
-    if not text.startswith("{"):
-        # Find the start of JSON
-        start = text.find("{")
-        if start >= 0:
-            text = text[start:]
+    Tries to find valid JSON by:
+    1. First looking for a ```json or ``` fence and decoding from within
+    2. Otherwise, trying all { positions to find a valid JSON object
 
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
+    This preserves literal ``` inside JSON string values and handles prose
+    containing {...} before the actual JSON block.
+    """
+    decoder = json.JSONDecoder()
+
+    # Try to find a fenced JSON block first
+    fence_match = re.search(r"^```(?:json)?\s*\n([\s\S]*?)\n```\s*$", text.strip(), re.MULTILINE)
+    if fence_match:
+        try:
+            obj, _end = decoder.raw_decode(fence_match.group(1))
+            if isinstance(obj, dict):
+                return cast(dict[str, Any], obj)
+        except json.JSONDecodeError as exc:
+            LOGGER.warning("Failed to parse JSON from LLM response: %s", exc)
+
+    # Search through all { positions to find a valid JSON object
+    start = text.find("{")
+    if start < 0:
+        LOGGER.warning("No JSON object found in LLM response")
         return {}
+
+    # Try each { position until we find a valid dict
+    has_tried_decode = False
+    while start >= 0:
+        try:
+            obj, _end = decoder.raw_decode(text, start)
+            if isinstance(obj, dict):
+                return cast(dict[str, Any], obj)
+            has_tried_decode = True
+        except json.JSONDecodeError as exc:
+            if not has_tried_decode:
+                LOGGER.warning("Failed to parse JSON from LLM response: %s", exc)
+                has_tried_decode = True
+
+        # Find the next {
+        start = text.find("{", start + 1)
+
+    if has_tried_decode:
+        LOGGER.warning("No valid JSON object found in LLM response")
+    return {}
 
 
 def _strip_markdown_fence(text: str) -> str:

@@ -13,6 +13,25 @@
     "priority": "normal",
     "priority_overrides": {}
   },
+  "top_up": {
+    "target": 2,
+    "repositories": [
+      "stranske/Counter_Risk",
+      "stranske/Deliverable-Render",
+      "stranske/Doc-Lineage",
+      "stranske/Fine-Art-Archive",
+      "stranske/Inv-Man-Intake",
+      "stranske/learning-management-system",
+      "stranske/Manager-Database",
+      "stranske/Manager-Mosaic",
+      "stranske/Pension-Data",
+      "stranske/Portable-Alpha-Extension-Model",
+      "stranske/Ready",
+      "stranske/Travel-Plan-Permission",
+      "stranske/Trend_Model_Project",
+      "stranske/trip-planner"
+    ]
+  },
   "routing_rules": [
     "Consumer repo workflow-sync or Workflows-maintenance tasks belong in stranske/Workflows unless the issue directly implements behavior required by the consumer repo design.",
     "Repos marked deeper-review must receive a real design-vs-implementation review before the automation accepts no-new-issues as a valid outcome.",

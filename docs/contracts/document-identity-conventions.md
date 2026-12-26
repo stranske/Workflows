@@ -57,3 +57,16 @@ Evidence objects without `document_ref` remain valid for existing participants,
 including legacy parser quotes. Adoption is additive and belongs in each
 corpus-owning repo; new computed evidence without a source quotation should use
 `excerpt: null` rather than putting a calculation explanation in the quote field.
+
+## Optional evidence identity checks
+
+The importer validates optional evidence identity fields when present:
+
+- **`evidence.entity_ref`**: When supplied in an evidence object, it must match the
+  fact's `entity_ref`. This allows explicit entity attribution in evidence while
+  preserving backward compatibility for evidence that omits this field.
+- **`evidence.document_ref.sha256`**: When supplied in an evidence object's
+  `document_ref`, it must match the `evidence.source_id` (the SHA-256 digest of the
+  source file). This ensures consistency between the document reference and the
+  actual source file, while preserving backward compatibility for evidence that
+  omits `document_ref` entirely.

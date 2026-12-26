@@ -1558,11 +1558,12 @@ async function fetchVerifierEvidence({
     }
   }
   const selectedRunIds = new Set(artifactSelectors.map(row => row.run_id));
-  const issueLabelledRunIds = [...sourceIssueLabelledRunIds];
+  const prFallbackReferenceTexts = [pullRequestBody, ...commentBodies].map(filterFallbackReferenceText);
+  const prReferencedRunIds = extractReferencedRunIds([...typedEvidenceTexts, ...prFallbackReferenceTexts]);
   const allRunIds = (explicitEvidenceRunIds.size
     ? [...explicitEvidenceRunIds]
-    : issueLabelledRunIds.length
-      ? issueLabelledRunIds
+    : sourceIssueLabelledRunIds.size
+      ? [...new Set([...sourceIssueLabelledRunIds, ...prReferencedRunIds])]
       : allReferencedRunIds).sort((left,right) =>
       Number(selectedRunIds.has(right))-Number(selectedRunIds.has(left)));
   // Named material has its own validated finite (20-selector) bound. Optional

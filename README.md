@@ -7,6 +7,8 @@ A reusable GitHub Actions workflow system for Python projects with integrated ag
 
 For a narrative of how the repo evolved through five development phases (bootstrap → v1.1.x → Feb consolidation → production quiet → re-engagement) and where it stands today, see [`docs/HISTORY.md`](docs/HISTORY.md).
 
+The [product contract](docs/PRODUCT_CONTRACT.md) lists the core functions this repository delivers and the command or run that shows each one working.
+
 See the [architecture](docs/ARCHITECTURE.md) for ownership boundaries and the [workflow dependency map](docs/ci/WORKFLOW_SYSTEM.md#topology-at-a-glance) to trace a task across workflows.
 
 ## Project Status
@@ -75,6 +77,7 @@ See [the supported context and evidence contract](docs/ops/EXPECTED_CHECK_RECEIP
 - [Doc-Lineage](https://github.com/stranske/Doc-Lineage)
 - [Deliverable-Render](https://github.com/stranske/Deliverable-Render)
 - [Manager-Mosaic](https://github.com/stranske/Manager-Mosaic)
+- [Manager-Diagnostics](https://github.com/stranske/Manager-Diagnostics)
 
 [`.github/workflows/maint-68-sync-consumer-repos.yml`](.github/workflows/maint-68-sync-consumer-repos.yml) is the authoritative list — `REGISTERED_CONSUMER_REPOS` env var. Direct owner exclusions are applied before discovery, delivery, and campaign accounting; excluded repositories resume only after explicit owner reinstatement. The [Workflows-Integration-Tests](https://github.com/stranske/Workflows-Integration-Tests) harness validates the consumer surface separately.
 

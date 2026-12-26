@@ -8,6 +8,7 @@ PROFILES = Path(__file__).resolve().parents[3] / "config" / "repo_review_profile
 ACTIVE_CODE_REPOS = {
     "stranske/Doc-Lineage",
     "stranske/Deliverable-Render",
+    "stranske/Manager-Diagnostics",
     "stranske/Manager-Mosaic",
     "stranske/Orchestrator",
     "stranske/Ready",

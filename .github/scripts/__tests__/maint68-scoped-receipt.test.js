@@ -578,7 +578,7 @@ test('verified preview authenticates the original read-only run and exact native
   assert.equal(receipt.state, 'preview_verified', receipt.reason);
   assert.equal(receipt.plan_id, f.plan.plan_id);
   assert.equal(receipt.proof.projection.receiver, 'stranske/learning-management-system');
-  assert.equal(receipt.proof.projection.rows.length, 16);
+  assert.equal(receipt.proof.projection.rows.length, 17);
   assert.equal(receipt.proof.archive_sha256, f.artifact.digest.slice(7));
 });
 

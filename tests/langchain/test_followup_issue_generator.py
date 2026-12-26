@@ -4,7 +4,9 @@
 import io
 import json
 import logging
+import re
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -2083,6 +2085,171 @@ def test_json_and_markdown_helpers_preserve_machine_and_human_output() -> None:
     assert followup_issue_generator._strip_markdown_fence("body") == "body"
 
 
+ISSUE_6041_FENCE_EXAMPLE_BODY = """## Tasks
+```markdown
+## Summary
+- [ ] Example task inside fence
+```
+- [ ] Ship fence-aware parsing
+
+## Acceptance Criteria
+- [ ] Named regression test passes
+
+```markdown
+- [ ] Example criterion inside fence
+```
+"""
+
+ISSUE_6041_JSON_WITH_FENCE_CHARS = '```json\n{"msg": "value with ``` fence chars"}\n```'
+
+
+def _issue_6041_assert_tasks_heading_inside_fence_does_not_split_section() -> None:
+    sections = followup_issue_generator._parse_sections(ISSUE_6041_FENCE_EXAMPLE_BODY)
+    assert followup_issue_generator._parse_checklist(sections["tasks"]) == [
+        "Ship fence-aware parsing"
+    ]
+
+
+def _issue_6041_assert_acceptance_checkbox_inside_fence_is_ignored() -> None:
+    sections = followup_issue_generator._parse_sections(ISSUE_6041_FENCE_EXAMPLE_BODY)
+    assert followup_issue_generator._parse_checklist(sections["acceptance"]) == [
+        "Named regression test passes"
+    ]
+
+
+def _issue_6041_assert_extract_json_with_fence_chars_in_string() -> None:
+    assert followup_issue_generator._extract_json(ISSUE_6041_JSON_WITH_FENCE_CHARS) == {
+        "msg": "value with ``` fence chars"
+    }
+
+
+def test_code_fences_do_not_change_sections_or_json() -> None:
+    """Regression for #6041: fenced examples must not alter section or JSON parsing.
+
+    Covers (1) a ``## Summary`` heading inside a Tasks fence must not end the Tasks
+    section, (2) a fenced checkbox under Acceptance Criteria must not become a
+    criterion, and (3) ``_extract_json`` must decode JSON whose string values contain
+    literal fence markers.
+    """
+    _issue_6041_assert_tasks_heading_inside_fence_does_not_split_section()
+    _issue_6041_assert_acceptance_checkbox_inside_fence_is_ignored()
+
+    data = followup_issue_generator.extract_original_issue_data(ISSUE_6041_FENCE_EXAMPLE_BODY)
+    assert data.tasks == ["Ship fence-aware parsing"]
+    assert data.acceptance_criteria == ["Named regression test passes"]
+
+    _issue_6041_assert_extract_json_with_fence_chars_in_string()
+
+
+def test_commonmark_code_fence_variants_are_respected() -> None:
+    """Tilde fences, longer nested fences, info strings, and inline spans obey CommonMark."""
+    body = """```markdown
+## Tasks
+- [ ] Preamble fence before any section must be ignored
+```
+
+## Tasks
+````markdown
+## Summary
+```python
+# nested shorter fence and info string must not close outer fence
+```
+- [ ] Still inside four-backtick fence
+````
+- [ ] Keep task after four-backtick fence
+- [ ] Inline ```code``` span stays a real task
+
+## Acceptance Criteria
+~~~markdown
+```
+- [ ] Backticks cannot close a tilde fence
+~~~
+- [ ] Keep criterion after tilde fence
+"""
+    data = followup_issue_generator.extract_original_issue_data(body)
+    assert data.tasks == [
+        "Keep task after four-backtick fence",
+        "Inline ```code``` span stays a real task",
+    ]
+    assert data.acceptance_criteria == ["Keep criterion after tilde fence"]
+
+
+def test_extract_json_logs_when_object_cannot_be_decoded(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger=followup_issue_generator.LOGGER.name):
+        assert followup_issue_generator._extract_json("not json") == {}
+        assert followup_issue_generator._extract_json("{not valid}") == {}
+    assert any("No JSON object found" in record.message for record in caplog.records)
+    assert any("Failed to parse JSON" in record.message for record in caplog.records)
+
+
+def test_extract_json_with_prose_containing_braces_before_json() -> None:
+    """Regression for #6041: _extract_json must handle prose containing {...} before valid JSON."""
+    # Prose with invalid braces followed by valid JSON
+    text1 = 'The analysis shows: {the result} and then the JSON: {"key": "value"}'
+    assert followup_issue_generator._extract_json(text1) == {"key": "value"}
+
+    # Prose with braces and then fenced JSON with fence chars in string
+    text2 = """Some text with {curly braces} before the JSON
+```json
+{"msg": "value with ``` fence chars"}
+```"""
+    assert followup_issue_generator._extract_json(text2) == {"msg": "value with ``` fence chars"}
+
+    # Multiple invalid braces before valid JSON
+    text3 = '{invalid} {also invalid} {"valid": "data"}'
+    assert followup_issue_generator._extract_json(text3) == {"valid": "data"}
+
+
+def _legacy_extract_json_without_raw_decode(text: str) -> dict[str, object]:
+    """Pre-#6041 JSON extraction that splits at the first closing fence."""
+    json_match = re.search(r"```(?:json)?\s*\n?([\s\S]*?)\n?```", text)
+    if json_match:
+        text = json_match.group(1)
+    text = text.strip()
+    if not text.startswith("{"):
+        start = text.find("{")
+        if start >= 0:
+            text = text[start:]
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+
+
+def test_deliberate_break_removing_fence_handling_fails_named_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Acceptance for #6041: removing fence handling must fail the named regression test."""
+    # Break 1 & 2: disabling fence tracking breaks section-heading and checklist parsing.
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            followup_issue_generator,
+            "_match_fence_toggle",
+            lambda _line, _active: (None, False),
+        )
+        with pytest.raises(AssertionError):
+            _issue_6041_assert_tasks_heading_inside_fence_does_not_split_section()
+        with pytest.raises(AssertionError):
+            _issue_6041_assert_acceptance_checkbox_inside_fence_is_ignored()
+        with pytest.raises(AssertionError):
+            test_code_fences_do_not_change_sections_or_json()
+
+    # Break 3: restoring regex fence extraction breaks JSON strings containing fence chars.
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            followup_issue_generator,
+            "_extract_json",
+            _legacy_extract_json_without_raw_decode,
+        )
+        with pytest.raises(AssertionError):
+            _issue_6041_assert_extract_json_with_fence_chars_in_string()
+        with pytest.raises(AssertionError):
+            test_code_fences_do_not_change_sections_or_json()
+
+    # Restored implementation passes the named regression test.
+    test_code_fences_do_not_change_sections_or_json()
+
+
 def test_append_advisory_notes_only_adds_a_single_notes_section() -> None:
     body = followup_issue_generator._append_advisory_notes("## Why\nbody", ["Consider docs"])
 
@@ -2794,7 +2961,6 @@ def test_module_main_entrypoint_invokes_main(
 ) -> None:
     """Running the module as __main__ must call main() and exit with its return code."""
     import runpy
-    from pathlib import Path
 
     verification_path = tmp_path / "verification.md"
     verification_path.write_text("Verdict: PASS @ 100%\n", encoding="utf-8")

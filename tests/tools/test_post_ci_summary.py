@@ -1302,3 +1302,224 @@ def test_gate_required_groups_keep_single_matrix_and_explicit_override() -> None
     override = '[{"label": "Override", "patterns": ["^project lint$"]}]'
     groups = post_ci_summary._load_required_groups(override, runs)
     assert post_ci_summary._collect_required_segments(runs, groups) == ["project lint: ❌ failure"]
+
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "post_ci_summary"
+
+
+def _recorded_failed_gate_runs() -> list[dict[str, object]]:
+    """Gate jobs of stranske/Counter_Risk run 51741446729 (2026-12-25), logs recorded."""
+
+    mypy_log = str(FIXTURES / "uv-unsolvable-typecheck-mypy.log")
+    py313_log = str(FIXTURES / "uv-unsolvable-python-3.13.log")
+    return [
+        {
+            "key": "gate",
+            "displayName": "Gate",
+            "present": True,
+            "id": 51741446729,
+            "run_attempt": 1,
+            "conclusion": "failure",
+            "status": "completed",
+            "html_url": "https://github.com/stranske/Counter_Risk/actions/runs/51741446729",
+            "jobs": [
+                {
+                    "name": "Python CI / typecheck-mypy",
+                    "conclusion": "failure",
+                    "status": "completed",
+                    "log_file": mypy_log,
+                },
+                {
+                    "name": "Python CI / python 3.13",
+                    "conclusion": "failure",
+                    "status": "completed",
+                    "log_file": py313_log,
+                },
+                {"name": "Docs guard", "conclusion": "success", "status": "completed"},
+            ],
+        }
+    ]
+
+
+def test_summary_names_first_error_for_failed_job() -> None:
+    statuses = [
+        {
+            "context": "Gate / gate",
+            "state": "pending",
+            "description": "Gate status pending",
+        },
+        {
+            "context": "renovate/stability-days",
+            "state": "pending",
+            "description": "Updates have not met minimum release age requirement",
+        },
+        {"context": "ci/other", "state": "success", "description": "fine"},
+    ]
+
+    summary = post_ci_summary.build_summary_comment(
+        runs=_recorded_failed_gate_runs(),
+        head_sha="80c000e0c1aae9616cb22b678660337d6fe33910",
+        coverage_stats=None,
+        coverage_section=None,
+        coverage_delta=None,
+        required_groups_env=None,
+        commit_statuses=statuses,
+        mergeable={"mergeable": True, "mergeable_state": "blocked", "base_ref": "main"},
+        gate_verdict={"state": "failure", "description": "Python CI failed"},
+    )
+
+    assert summary.startswith(post_ci_summary.BLOCKER_HEADING)
+    block = summary.split("## Automated Status Summary", 1)[0]
+    assert "error: No solution found when resolving dependencies" in block
+    assert "types-pyyaml" in block
+    assert "6.0.12.20261220" in block
+    assert "6.0.12.20261122" in block
+    # Both jobs share one first error, so it is printed once for the group.
+    assert block.count("No solution found when resolving dependencies") == 1
+    assert "**Python CI / typecheck-mypy**, **Python CI / python 3.13** fail" in block
+    assert "##[error]" not in block
+    assert "Docs guard" not in block
+    # Each failing or pending status keeps its own text; the stale Gate row is replaced.
+    assert (
+        "Status **renovate/stability-days** is pending: "
+        "Updates have not met minimum release age requirement"
+    ) in block
+    assert "Status **Gate / gate** is failure: Python CI failed" in block
+    assert "Gate status pending" not in block
+    assert "ci/other" not in block
+    assert "conflicts" not in block
+
+
+def test_summary_has_no_block_when_green() -> None:
+    runs = _sample_runs()
+    summary = post_ci_summary.build_summary_comment(
+        runs=runs,
+        head_sha="abc123",
+        coverage_stats=None,
+        coverage_section=None,
+        coverage_delta=None,
+        required_groups_env=None,
+        commit_statuses=[
+            {"context": "Gate / gate", "state": "success", "description": "All checks passed"}
+        ],
+        check_runs=[{"name": "CodeRabbit", "status": "completed", "conclusion": "skipped"}],
+        mergeable={"mergeable": True, "mergeable_state": "clean", "base_ref": "main"},
+    )
+
+    assert "Why this pull request is not merged" not in summary
+    assert summary.startswith("## Automated Status Summary")
+
+
+def test_summary_block_lists_merge_conflict_waiting_job_and_check(tmp_path: Path) -> None:
+    log = tmp_path / "job.log"
+    log.write_text("2026-12-25T00:00:00.0Z FAILED tests/test_x.py::test_y\n" + "x" * 900 + "\n")
+    runs = _sample_runs({"Core Tests (3.13)": "failure"})
+    runs[0]["jobs"][0]["log_file"] = str(log)  # type: ignore[index]
+    runs[0]["jobs"].append(  # type: ignore[union-attr]
+        {"name": "Docker Smoke", "conclusion": None, "status": "in_progress"}
+    )
+    summary = post_ci_summary.build_summary_comment(
+        runs=runs,
+        head_sha="abc123",
+        coverage_stats=None,
+        coverage_section=None,
+        coverage_delta=None,
+        required_groups_env=None,
+        check_runs=[{"name": "Verifier", "status": "queued", "conclusion": None}],
+        mergeable={"mergeable": False, "mergeable_state": "dirty", "base_ref": "main"},
+    )
+
+    block = summary.split("## Automated Status Summary", 1)[0]
+    assert "FAILED tests/test_x.py::test_y" in block
+    error_lines = [line for line in block.splitlines() if line.startswith("  FAILED")]
+    assert error_lines
+    assert len(block.split("```text", 1)[1].split("```", 1)[0]) <= 520
+    assert "**Docker Smoke** has not finished" in block
+    assert "Check **Verifier** is queued" in block
+    assert "The branch conflicts with `main`" in block
+
+
+def test_main_reads_blocker_inputs_from_environment(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("RUNS_JSON", json.dumps(_recorded_failed_gate_runs()))
+    monkeypatch.setenv("COMMIT_STATUSES_JSON", json.dumps([{"context": "x", "state": "error"}]))
+    monkeypatch.setenv("CHECK_RUNS_JSON", "not json")
+    monkeypatch.setenv("MERGEABLE_JSON", json.dumps({"mergeable_state": "dirty"}))
+    monkeypatch.setenv("GATE_STATE", "failure")
+    monkeypatch.setenv("GATE_DESCRIPTION", "Python CI failed")
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setenv("GATE_ARTIFACTS_ROOT", "/nonexistent")
+
+    post_ci_summary.main()
+
+    out = capsys.readouterr().out
+    assert out.startswith(post_ci_summary.BLOCKER_HEADING)
+    assert "types-pyyaml==6.0.12.20261122" in out
+    assert "Status **x** is error: no description" in out
+    assert "Status **Gate / gate** is failure: Python CI failed" in out
+    assert "The branch conflicts with `main`" in out
+
+
+def test_first_log_error_strips_ansi_and_handles_missing_matches(tmp_path: Path) -> None:
+    colored = (
+        "2026-12-25T06:48:01.889Z \x1b[1;31merror:\x1b[0m No solution found\n"
+        "2026-12-25T06:48:01.890Z \x1b[33m  cause: pkg==2.0 conflicts with pkg==1.0\x1b[0m\n"
+        "2026-12-25T06:48:01.891Z   detail: pin mismatch\n"
+    )
+    excerpt = post_ci_summary._first_log_error(colored)
+    assert excerpt == (
+        "error: No solution found\n"
+        "  cause: pkg==2.0 conflicts with pkg==1.0\n"
+        "  detail: pin mismatch"
+    )
+    assert post_ci_summary._first_log_error("2026-12-25T00:00:00Z all lines ok\n") is None
+
+    # Unreadable log file and malformed blocker inputs fall back safely.
+    missing_log = str(tmp_path / "does-not-exist.log")
+    runs: list[dict[str, object]] = [
+        {"present": True, "jobs": "not-a-sequence"},
+        {
+            "present": True,
+            "jobs": [
+                "not-a-job",
+                {"name": "Completed Without Conclusion", "status": "completed", "conclusion": None},
+                {"name": "Missing Log Job", "conclusion": "failure", "log_file": missing_log},
+            ],
+        },
+    ]
+    lines = post_ci_summary._collect_blocker_section(
+        runs,
+        commit_statuses=[
+            {"context": "Gate / gate", "state": "failure", "description": "Real failure"}
+        ],
+        check_runs=["not-a-check", {"name": "Pass", "status": "completed", "conclusion": "success"}],  # type: ignore[list-item]
+        gate_verdict={"state": "", "description": ""},
+    )
+    rendered = "\n".join(lines)
+    assert "**Missing Log Job** fails; no log line starts with" in rendered
+    assert "Status **Gate / gate** is failure: Real failure" in rendered
+    assert post_ci_summary._load_json_list_from_env("{}") == []
+
+
+def test_blocker_section_prioritizes_extracted_errors_and_omits_cascading_summary() -> None:
+    runs = _recorded_failed_gate_runs()
+    jobs = runs[0]["jobs"]
+    assert isinstance(jobs, list)
+    # Place the completed Gate aggregator `summary` job and a cancelled sibling
+    # before the failing jobs with real log errors (as Maint 46 observes).
+    jobs.insert(0, {"name": "summary", "conclusion": "failure", "status": "completed"})
+    jobs.insert(
+        1,
+        {"name": "Python CI / python 3.14", "conclusion": "cancelled", "status": "completed"},
+    )
+
+    lines = post_ci_summary._collect_blocker_section(["not-a-run", *runs])  # type: ignore[list-item]
+    rendered = "\n".join(lines)
+    assert "**summary**" not in rendered
+    error_pos = rendered.index("error: No solution found when resolving dependencies")
+    cancelled_pos = rendered.index("**Python CI / python 3.14** fails; no log line starts with")
+    assert error_pos < cancelled_pos
+
+    # If `summary` is the only failed job, it must still be reported.
+    sole_summary_runs = _sample_runs({"Core Tests (3.13)": "success", "summary": "failure"})
+    sole_lines = post_ci_summary._collect_blocker_section(sole_summary_runs)
+    assert any("**summary** fails; no log line starts with" in line for line in sole_lines)

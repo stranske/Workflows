@@ -1387,9 +1387,13 @@ def test_priority_tiering_respects_explicit_naming_and_opt_in(tmp_path: Path) ->
         },
     }
     queue_named = evaluator.build_approved_issue_queue([state], feedback_named, "2026-05-01")
-    named_titles = {item["title"] for item in queue_named["issues"]}
-    assert "Add high-priority release gate" in named_titles
-    assert "Audit duplicate-dedup pattern across modules" not in named_titles
+    assert [
+        (item["title"], item["priority"], item["labels"]) for item in queue_named["issues"]
+    ] == [
+        ("Add high-priority release gate", "high", ["repo-review-approved", "priority:high"]),
+        ("Add normal-priority smoke gate", "normal", ["repo-review-approved", "priority:normal"]),
+        ("Add low-priority cleanup gate", "low", ["repo-review-approved", "priority:low"]),
+    ]
 
     # (b) auto_approve_high opts the repo into unattended high-stakes approval:
     #     all four candidates (incl. high + meta) materialize.
@@ -2454,3 +2458,65 @@ def test_no_new_work_surfaces_agree_on_what_is_substantive(
     assert bool(section) is complete
     assert ("missing review evidence traces" in errors) is not complete
     assert f"Round 2 dual no-new-work justifications: `{substantive}`" in packet
+
+
+def test_write_packet_summary_reports_undecided_agreed_candidates_total_and_by_repo(
+    tmp_path: Path,
+) -> None:
+    alpha_dir = tmp_path / "Alpha"
+    beta_dir = tmp_path / "Beta"
+    alpha_dir.mkdir()
+    beta_dir.mkdir()
+    (alpha_dir / "README.md").write_text("# Alpha\n", encoding="utf-8")
+    (beta_dir / "README.md").write_text("# Beta\n", encoding="utf-8")
+
+    alpha_cfg = evaluator.RepoConfig("stranske/Alpha", "Alpha", "active", "weekly", "alpha anchor")
+    beta_cfg = evaluator.RepoConfig("stranske/Beta", "Beta", "active", "weekly", "beta anchor")
+    alpha_state = evaluator.collect_repo_state(
+        tmp_path,
+        alpha_cfg,
+        round2_converged={
+            "schema_version": "v1",
+            "repo": "stranske/Alpha",
+            "converged_candidates": [
+                {"title": "First alpha gap"},
+                {"title": "Second alpha gap"},
+            ],
+            "deadlocked_candidates": [],
+        },
+        remote_progress={},
+    )
+    beta_state = evaluator.collect_repo_state(
+        tmp_path,
+        beta_cfg,
+        round2_converged={
+            "schema_version": "v1",
+            "repo": "stranske/Beta",
+            "converged_candidates": [{"title": "Beta gap"}],
+            "deadlocked_candidates": [],
+        },
+        remote_progress={},
+    )
+
+    output_dir = tmp_path / "out"
+    evaluator.write_packet(
+        output_dir,
+        [alpha_state, beta_state],
+        generated_on="2026-12-23",
+        approved_queue={
+            "issues": [{"repo": "stranske/Alpha", "title": "First alpha gap"}],
+        },
+    )
+
+    packet = (output_dir / "human-decision-packet.md").read_text(encoding="utf-8")
+    summary_section = packet.split("## Summary", 1)[1].split("## Standard Review Process", 1)[0]
+    assert "- Undecided agreed candidates: `2` (across `2` repos)" in summary_section
+    assert "  - `stranske/Alpha`: `1`" in summary_section
+    assert "  - `stranske/Beta`: `1`" in summary_section
+
+    summary_json = json.loads((output_dir / "repo-review-summary.json").read_text(encoding="utf-8"))
+    assert summary_json["undecided_agreed_candidate_count"] == 2
+    assert summary_json["undecided_agreed_candidates_by_repo"] == {
+        "stranske/Alpha": 1,
+        "stranske/Beta": 1,
+    }

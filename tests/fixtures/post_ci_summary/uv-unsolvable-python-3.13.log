@@ -1,0 +1,22 @@
+2026-12-25T06:47:59.5416963Z   UV_PYTHON_INSTALL_DIR: /home/runner/work/_temp/uv-python-dir
+2026-12-25T06:47:59.5417764Z   INPUT_LINT: false
+2026-12-25T06:47:59.5418032Z   INPUT_FORMAT_CHECK: false
+2026-12-25T06:47:59.5418315Z   INPUT_TYPECHECK: false
+2026-12-25T06:47:59.5418588Z   INPUT_RUN_MYPY: false
+2026-12-25T06:47:59.5418862Z   INPUT_COVERAGE: false
+2026-12-25T06:47:59.5419130Z   INPUT_PYTHON_VERSION: 3.13
+2026-12-25T06:47:59.5419421Z ##[endgroup]
+2026-12-25T06:47:59.6317256Z Using Python 3.13.18 environment at: /opt/hostedtoolcache/Python/3.13.18/x64
+2026-12-25T06:47:59.8399046Z    Updating https://github.com/stranske/Workflows.git (HEAD)
+2026-12-25T06:48:01.7577021Z     Updated https://github.com/stranske/Workflows.git (9c19f13a13c404f4f9e181aeb0fcbced3136cc97)
+2026-12-25T06:48:01.8899019Z error: No solution found when resolving dependencies
+2026-12-25T06:48:01.8900584Z   cause: Because only counter-risk[dev]==0.1.0 is available and counter-risk[dev]==0.1.0 depends on types-pyyaml==6.0.12.20261220, we can conclude that all versions of counter-risk[dev] depend on types-pyyaml==6.0.12.20261220.
+2026-12-25T06:48:01.8902557Z          And because you require types-pyyaml==6.0.12.20261122 and counter-risk[dev], we can conclude that your requirements are unsatisfiable.
+2026-12-25T06:48:01.8949987Z ##[error]Process completed with exit code 1.
+2026-12-25T06:48:01.9054337Z ##[group]Run set -euo pipefail
+2026-12-25T06:48:01.9054851Z ^[[36;1mset -euo pipefail^[[0m
+2026-12-25T06:48:01.9055276Z ^[[36;1mruntime="3.13"^[[0m
+2026-12-25T06:48:01.9055760Z ^[[36;1mbase_dir="artifacts/coverage/runtimes/${runtime}"^[[0m
+2026-12-25T06:48:01.9056291Z ^[[36;1m^[[0m
+2026-12-25T06:48:01.9056663Z ^[[36;1mrm -rf "${base_dir}"^[[0m
+2026-12-25T06:48:01.9057109Z ^[[36;1mmkdir -p "${base_dir}"^[[0m
