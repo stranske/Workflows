@@ -408,10 +408,6 @@ def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
         "force": False,
         "dry_run": False,
         "changes": [],
-        # Product-edit reconciliation (#6134) has its own tests; copy like an
-        # unedited target so this test stays on the receiver mode.
-        "note_checked": lambda _src: None,
-        "reconcile_copy": lambda src, dst: shutil.copy2(src, dst) is not None,
     }
     exec(compile(ast.Module(body=functions, type_ignores=[]), "maint68-sync", "exec"), namespace)
     source, receiver = tmp_path / "source.yml", tmp_path / "receiver.yml"

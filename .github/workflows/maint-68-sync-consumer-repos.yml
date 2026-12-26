@@ -936,22 +936,6 @@ jobs:
         with:
           path: workflows
           ref: ${{ needs.prepare.outputs.source_commit }}
-          # Product-edit detection compares consumer files with every Workflows
-          # version of their source path, so it needs history. Blobs are fetched
-          # only for files that differ from the source.
-          fetch-depth: 0
-          filter: blob:none
-
-      - name: Checkout product-edit detector
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The detector is workflow tooling, not frozen source payload: an older
-          # campaign's source commit predates it.
-          ref: ${{ github.sha }}
-          path: .product-edit-tools
-          persist-credentials: false
-          sparse-checkout: scripts/consumer_sync/detect_product_edits.py
-          sparse-checkout-cone-mode: false
 
       - name: Checkout reviewed LMS delivery checks
         if: needs.prepare.outputs.lms_guard == 'true'
@@ -1003,24 +987,12 @@ jobs:
         run: |
           python3 << 'SYNC_SCRIPT'
           import hashlib
-          import importlib.util
           import json
           import os
           import shutil
           import subprocess
-          import sys
           from bisect import bisect_left
           from pathlib import Path
-
-          # Product-edit detection (#6134): never overwrite a consumer edit that
-          # Workflows never carried. Loaded from the workflow's own commit.
-          _spec = importlib.util.spec_from_file_location(
-              'detect_product_edits',
-              '.product-edit-tools/scripts/consumer_sync/detect_product_edits.py',
-          )
-          product_edit_tool = importlib.util.module_from_spec(_spec)
-          sys.modules['detect_product_edits'] = product_edit_tool
-          _spec.loader.exec_module(product_edit_tool)
 
           # Load manifest
           with open('manifest.json') as f:
@@ -1192,54 +1164,6 @@ jobs:
 
               return comparable_lines(src) != comparable_lines(dst)
 
-          product_edits = []
-          product_edit_unknown = []
-          product_edit_checked = set()
-
-          def note_checked(src):
-              """Record that this run evaluated src, so a cleared upstream issue can close."""
-              product_edit_checked.add(src.relative_to(Path('workflows')).as_posix())
-
-          def reconcile_copy(src, dst):
-              """Copy src over dst unless dst holds a product edit; return whether dst changes."""
-              source_rel = src.relative_to(Path('workflows')).as_posix()
-              target_rel = dst.relative_to(Path('consumer')).as_posix()
-              try:
-                  outcome = product_edit_tool.reconcile(
-                      Path('workflows'), source_rel, src, dst, dry_run=dry_run
-                  )
-              except Exception as exc:  # noqa: BLE001 - "cannot tell" lets the copy proceed
-                  if not dry_run:
-                      dst.parent.mkdir(parents=True, exist_ok=True)
-                      shutil.copy2(src, dst)
-                  outcome = product_edit_tool.Reconciliation(
-                      product_edit_tool.ACTION_COPIED,
-                      product_edit_tool.UNKNOWN,
-                      f'detector error: {exc}',
-                  )
-              if outcome.detection == product_edit_tool.UNKNOWN:
-                  print(f"  ? cannot tell whether {target_rel} holds a product edit "
-                        f"({outcome.reason}); copied")
-                  product_edit_unknown.append(
-                      {'source': source_rel, 'target': target_rel, 'reason': outcome.reason}
-                  )
-              elif outcome.detection == product_edit_tool.EDITED:
-                  print(f"  ! product edit in {target_rel}: {outcome.action} ({outcome.reason})")
-                  product_edits.append({
-                      'source': source_rel,
-                      'target': target_rel,
-                      'action': outcome.action,
-                      'reason': outcome.reason,
-                      'base_blob': outcome.base_blob,
-                      'last_product_commit': product_edit_tool.last_commit(
-                          Path('consumer'), target_rel
-                      ),
-                      'upstream_diff': outcome.upstream_diff,
-                  })
-              return outcome.action in (
-                  product_edit_tool.ACTION_COPIED, product_edit_tool.ACTION_MERGED
-              )
-
           def sync_file(source_path, target_path, description, skip_condition=None, item=None):
               """Sync a single file from template to consumer."""
               src = Path(source_path)
@@ -1263,13 +1187,7 @@ jobs:
                   print(f"  ⚠ Source missing: {src}")
                   return False
 
-              note_checked(src)
-              if files_differ(src, dst):
-                  if reconcile_copy(src, dst):
-                      changes.append(f"{dst.name}: {description}")
-                      return True
-                  return False
-              if force:
+              if force or files_differ(src, dst):
                   if not dry_run:
                       dst.parent.mkdir(parents=True, exist_ok=True)
                       shutil.copy2(src, dst)
@@ -1307,11 +1225,7 @@ jobs:
               for rel_path in directory_files[item['target']]:
                   src_file = src / rel_path
                   dst_file = dst / rel_path
-                  note_checked(src_file)
-                  if files_differ(src_file, dst_file):
-                      if reconcile_copy(src_file, dst_file):
-                          dir_changes.append(str(rel_path))
-                  elif force:
+                  if force or files_differ(src_file, dst_file):
                       if not dry_run:
                           dst_file.parent.mkdir(parents=True, exist_ok=True)
                           shutil.copy2(src_file, dst_file)
@@ -1517,6 +1431,7 @@ jobs:
           # source-delta can stage only paths selected by its immutable plan ID.
           # Within a full plan, evaluate both dry and live runs so block-only drift
           # participates in has_changes and PR creation.
+          import sys
           sys.path.insert(0, str(Path('workflows')))
           from scripts.sync_status_file_ignores import apply_block_to_file
 
@@ -1557,39 +1472,6 @@ jobs:
                   f.write("\n### Files Skipped\n")
                   for s in skipped:
                       f.write(f"- {s}\n")
-              if product_edits:
-                  f.write("\n### Product edits kept or merged\n")
-                  f.write("These files hold edits Workflows never carried. Merged files keep the "
-                          "edit and take the new source text; kept files were left as the "
-                          "product has them. Maint 68 tracks each source file in a Workflows "
-                          "issue so the edit is carried upstream.\n\n")
-                  f.write("| Product | File | Action | Last product commit |\n")
-                  f.write("| --- | --- | --- | --- |\n")
-                  for edit in product_edits:
-                      commit = edit['last_product_commit'] or 'unknown'
-                      f.write(f"| {current_repo} | `{edit['target']}` | {edit['action']} "
-                              f"| `{commit}` |\n")
-              if product_edit_unknown:
-                  f.write("\n### Copied without a product-edit verdict (cannot tell)\n")
-                  for item in product_edit_unknown:
-                      f.write(f"- `{item['target']}`: {item['reason']}\n")
-
-          Path('product_edits.json').write_text(
-              json.dumps(
-                  {
-                      'product_edits': product_edits,
-                      'product_edit_unknown': product_edit_unknown,
-                      'product_edit_checked': sorted(product_edit_checked),
-                  },
-                  indent=2,
-                  sort_keys=True,
-              ) + '\n',
-              encoding='utf-8',
-          )
-          held = sum(1 for e in product_edits if e['action'] == product_edit_tool.ACTION_KEPT)
-          print(f"Product edits: held {held}, merged "
-                f"{sum(1 for e in product_edits if e['action'] == product_edit_tool.ACTION_MERGED)}, "
-                f"cannot tell {len(product_edit_unknown)}")
           SYNC_SCRIPT
 
       - name: Check for required labels
@@ -2337,15 +2219,6 @@ jobs:
           create_outcome = os.environ.get("CREATE_PR_OUTCOME", "skipped")
           create_status = os.environ.get("CREATE_PR_STATUS", "")
           legacy_in_flight = os.environ.get("LEGACY_IN_FLIGHT", "false") == "true"
-          # Product edits kept/merged and "cannot tell" copies (#6134).
-          record_path = Path("product_edits.json")
-          product_edit_record = (
-              json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
-          )
-          product_edit_held = any(
-              edit.get("action") == "kept"
-              for edit in product_edit_record.get("product_edits") or []
-          )
 
           if sync_outcome == "failure":
               status = "sync_failed"
@@ -2353,10 +2226,6 @@ jobs:
               status = "label_failed"
           elif legacy_in_flight:
               status = "legacy_hold"
-          elif not has_changes and product_edit_held:
-              # Every pending update was withheld by a product edit (#6134): the
-              # payload never arrived, so this is not no-change delivery evidence.
-              status = "product_edit_hold"
           elif not has_changes:
               status = "no_changes"
           elif dry_run:
@@ -2393,9 +2262,6 @@ jobs:
           pr_url = os.environ.get("PR_URL", "")
           if pr_url:
               result["pr_url"] = pr_url
-          if product_edit_record:
-              for key in ("product_edits", "product_edit_unknown", "product_edit_checked"):
-                  result[key] = product_edit_record.get(key) or []
 
           Path(f"artifacts/consumer-sync-results/{safe_repo}.json").write_text(
               json.dumps(result, indent=2, sort_keys=True) + "\n",
@@ -2577,46 +2443,6 @@ jobs:
           path: ${{ env.CONSUMER_SYNC_RUN_REPORT_JSON }}
           retention-days: 14
           if-no-files-found: warn
-
-  # ============================================================================
-  # PRODUCT EDITS: one Workflows issue per source file holding a product edit
-  # ============================================================================
-  product-edit-upstream:
-    name: Track product edits upstream
-    needs: [prepare, sync]
-    runs-on: ubuntu-latest
-    if: always() && !inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.sync.result != 'skipped' && needs.sync.result != 'cancelled'
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - name: Checkout product-edit detector
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/consumer_sync/detect_product_edits.py
-          sparse-checkout-cone-mode: false
-
-      - name: Download sync result artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        continue-on-error: true
-        with:
-          pattern: consumer-sync-result-*
-          path: artifacts/consumer-sync-results
-          merge-multiple: true
-
-      - name: Open, update or close upstream issues
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DRY_RUN: ${{ inputs.dry_run || 'false' }}
-        run: |
-          # Held files clear on any later sync that finds a Workflows version in
-          # every product an issue names; the summary prints held and held-with-issue.
-          args=(upstream-issues --results-dir artifacts/consumer-sync-results --repo "$GITHUB_REPOSITORY")
-          if [ "$DRY_RUN" = "true" ]; then
-            args+=(--dry-run)
-          fi
-          python3 scripts/consumer_sync/detect_product_edits.py "${args[@]}"
 
   continue-delivery:
     name: Start generated delivery reconciliation

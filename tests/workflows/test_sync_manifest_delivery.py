@@ -906,7 +906,6 @@ def _run_maint68_detect_and_apply(
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
     (workdir / "workflows").symlink_to(REPO_ROOT, target_is_directory=True)
-    (workdir / ".product-edit-tools").symlink_to(REPO_ROOT, target_is_directory=True)
     consumer = workdir / "consumer"
     consumer.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=consumer, check=True)
@@ -1007,14 +1006,11 @@ def test_maint68_detect_and_apply_preserves_trip_planner_python_315_pins(
         assert target not in tp_targets
         assert f"- {target}:" in tp_summary
 
-    # The 3.15 variant was never a Workflows version, so in a standard consumer it
-    # is a product edit that the sync keeps (#6134). Start the standard consumer
-    # without those files to check it receives the shared 3.14 templates.
     tpl_consumer, tpl_targets, _ = _run_maint68_detect_and_apply(
         tmp_path / "template",
         plan=plan,
         repo="stranske/Template",
-        consumer_files={},
+        consumer_files=seeded_files,
     )
     tpl_backplane = yaml.safe_load(
         (tpl_consumer / ".github" / "workflows" / "backplane-conformance.yml").read_text(

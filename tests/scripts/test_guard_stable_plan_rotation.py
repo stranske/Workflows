@@ -367,8 +367,6 @@ removals:
     _write(consumer, cache, "keep receiving cache\n")
 
     code = _maint68_step("Detect and apply changes")
-    # The sync step loads the product-edit detector from the workflow commit (#6134).
-    (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
     authored = code.split("<< 'SYNC_SCRIPT'\n", 1)[1].split("\nSYNC_SCRIPT", 1)[0]
     env = {
         **os.environ,
@@ -524,8 +522,6 @@ def test_maint68_directory_pruning_reports_and_stages_only_tracked_surplus(
     untracked = f"{package}/local.txt"
     _write(consumer, untracked, "local\n")
     code = _maint68_step("Detect and apply changes")
-    # The sync step loads the product-edit detector from the workflow commit (#6134).
-    (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
     script = code.split("<< 'SYNC_SCRIPT'\n", 1)[1].split("\nSYNC_SCRIPT", 1)[0]
     actual = subprocess.run(
         [sys.executable, "-B", "-c", script],
@@ -587,8 +583,6 @@ def test_maint68_excludes_scoped_removals_from_staging_and_apply(tmp_path: Path,
     _git(consumer, "commit", "-qm", "receiver files")
 
     code = _maint68_step("Detect and apply changes")
-    # The sync step loads the product-edit detector from the workflow commit (#6134).
-    (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
     script = code.split("<< 'SYNC_SCRIPT'\n", 1)[1].split("\nSYNC_SCRIPT", 1)[0]
     output = tmp_path / "outputs"
 
