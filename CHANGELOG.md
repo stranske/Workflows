@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.62.0](https://github.com/stranske/Workflows/compare/v1.61.7...v1.62.0) (2026-12-26)
+
+
+### Features
+
+* **gate:** blocker summary with first log error ([#6140](https://github.com/stranske/Workflows/issues/6140)) ([3811bb8](https://github.com/stranske/Workflows/commit/3811bb83dc0260de694b52cdcbd3e57cc946b9f8))
+
 ## [1.61.7](https://github.com/stranske/Workflows/compare/v1.61.6...v1.61.7) (2026-12-26)
 
 
