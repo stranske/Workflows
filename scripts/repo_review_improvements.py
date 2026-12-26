@@ -48,19 +48,48 @@ def monthly_review_due(path: Path, today: date) -> bool:
 
 
 def active_improvements_markdown(path: Path, today: date) -> Path | None:
-    """Return the published report link through its last valid pick date."""
+    """Return the active report link, restoring missing Markdown from the published list."""
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
+    if today > date.fromisoformat(report["expires_on"]):
+        return None
     markdown = path.with_suffix(".md")
-    if today <= date.fromisoformat(report["expires_on"]) and markdown.is_file():
-        return markdown
-    return None
+    if not markdown.is_file():
+        _write(markdown, _render_markdown(report))
+    return markdown
 
 
 def _markdown_text(value: str) -> str:
     return re.sub(r"([\\`*_\[\]<>~&])", r"\\\1", value)
+
+
+def _render_markdown(report: dict[str, Any]) -> str:
+    lines = [
+        "# Monthly product improvements",
+        "",
+        f"Published {report['generated_on']}. Picks expire after {report['expires_on']}.",
+        "",
+    ]
+    entries = report["entries"]
+    for entry in entries:
+        identifier = entry["id"]
+        lines.append(
+            f"- [`{identifier}`](improvements-details/{identifier}.json) · "
+            f"**{_markdown_text(entry['repo'])}** · **{_markdown_text(entry['title'])}** · "
+            f"{_markdown_text(entry['summary'])}"
+        )
+    if entries:
+        lines.extend(
+            [
+                "",
+                "Run `python scripts/upload_repo_review_issues.py --extend-pick <id> --apply` to file a pick.",
+            ]
+        )
+    else:
+        lines.append("No proposals were confirmed this month.")
+    return "\n".join(lines) + "\n"
 
 
 def write_improvements(path: Path, repos: list[str], today: date) -> int:
@@ -72,12 +101,6 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
     previous = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
     entries = []
     proposal_payloads: dict[str, str] = {}
-    lines = [
-        "# Monthly product improvements",
-        "",
-        f"Published {today.isoformat()}. Picks expire after {expires_on}.",
-        "",
-    ]
     for repo in sorted(set(repos)):
         converged_path = path.parent / "round2" / repo.replace("/", "__") / "converged.json"
         converged = json.loads(converged_path.read_text(encoding="utf-8"))
@@ -98,20 +121,7 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
         words = candidate["required_change"].split()
         summary = " ".join(words[:34]) + ("…" if len(words) > 34 else "")
         entries.append({"id": identifier, "repo": repo, "title": title, "summary": summary})
-        lines.append(
-            f"- [`{identifier}`](improvements-details/{identifier}.json) · "
-            f"**{_markdown_text(repo)}** · **{_markdown_text(title)}** · {_markdown_text(summary)}"
-        )
 
-    if entries:
-        lines.extend(
-            [
-                "",
-                "Run `python scripts/upload_repo_review_issues.py --extend-pick <id> --apply` to file a pick.",
-            ]
-        )
-    else:
-        lines.append("No proposals were confirmed this month.")
     report = {
         "generated_on": today.isoformat(),
         "expires_on": expires_on,
@@ -120,7 +130,7 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
     }
     for identifier, payload in proposal_payloads.items():
         _write(path.parent / "improvements-details" / f"{identifier}.json", payload)
-    _write(path.with_suffix(".md"), "\n".join(lines) + "\n")
+    _write(path.with_suffix(".md"), _render_markdown(report))
     _write(path, json.dumps(report, indent=2) + "\n")
     return len(entries)
 

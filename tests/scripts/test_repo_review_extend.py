@@ -292,6 +292,28 @@ def test_improvements_report_bounds_long_entries_and_displays_proposal_as_text(t
     assert markdown_entries[0].endswith("…")
 
 
+def test_active_improvements_restores_missing_markdown_from_published_list(tmp_path):
+    report = tmp_path / "docs/reports/repo-review/improvements.json"
+    converged = report.parent / "round2" / REPO.replace("/", "__") / "converged.json"
+    converged.parent.mkdir(parents=True)
+    converged.write_text(json.dumps({"extend_candidates": [proposal()]}))
+    assert write_improvements(report, [REPO], date(2026, 12, 26)) == 1
+
+    markdown = report.with_suffix(".md")
+    published_markdown = markdown.read_text()
+    markdown.unlink()
+    converged.unlink()
+
+    last_valid_day = date(2026, 12, 31)
+    assert not monthly_review_due(report, last_valid_day)
+    assert active_improvements_markdown(report, last_valid_day) == markdown
+    assert markdown.read_text() == published_markdown
+
+    markdown.unlink()
+    assert active_improvements_markdown(report, date(2027, 1, 1)) is None
+    assert not markdown.exists()
+
+
 def test_extend_item_needs_live_check():
     candidate = proposal()
     del candidate["live_check"]
