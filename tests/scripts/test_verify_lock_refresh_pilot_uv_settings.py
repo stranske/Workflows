@@ -56,6 +56,36 @@ def test_verify_pilots_reports_missing_uv_table(tmp_path: Path) -> None:
     assert "exclude-newer" in breaks[0]
 
 
+def test_verify_pilots_with_sync_check_flags_missing_uv_table(tmp_path: Path) -> None:
+    template = Path("templates/integration-repo/pyproject.toml").read_text(encoding="utf-8")
+    without_uv = template.split("[tool.uv]")[0].rstrip() + "\n"
+    root = tmp_path / "doc"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(without_uv, encoding="utf-8")
+    breaks, ok = verify_pilots(
+        ("stranske/Doc-Lineage",),
+        local_repos={"stranske/Doc-Lineage": root},
+        with_sync_check=True,
+    )
+    assert ok == []
+    assert any("exclude-newer" in message for message in breaks)
+    assert not any("exited 2" in message for message in breaks)
+
+
+def test_verify_pilots_with_sync_check_passes_when_uv_limit_present(tmp_path: Path) -> None:
+    template = Path("templates/integration-repo/pyproject.toml").read_text(encoding="utf-8")
+    root = tmp_path / "doc"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(template, encoding="utf-8")
+    breaks, ok = verify_pilots(
+        ("stranske/Doc-Lineage",),
+        local_repos={"stranske/Doc-Lineage": root},
+        with_sync_check=True,
+    )
+    assert breaks == []
+    assert len(ok) == 1
+
+
 def test_main_live_pilots_currently_missing_limit() -> None:
     """Document current fleet state: main lacks [tool.uv] until Maint 52 lands post-#6212."""
     from scripts.verify_lock_refresh_pilot_uv_settings import main

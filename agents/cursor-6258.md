@@ -58,3 +58,9 @@
 - **Pre-#6212 baseline (`combined.pre_sync`):** merged **2**, lane-closed **4**, open **0** (6 terminal PRs across pilots).
 - **Post-#6212 window (`combined.post_sync`):** merged **0**, lane-closed **0**, open **0** — acceptance A2 not started until post-sync refreshes appear.
 - **Per pilot (`all_time`):** Doc-Lineage merged 1 / lane-closed 2; Manager-Mosaic merged 1 / lane-closed 2.
+
+## T1 + T3 re-check (2026-12-26 ~23:00 UTC)
+
+- **T1:** `python scripts/verify_lock_refresh_pilot_uv_settings.py --with-sync-check` → exit **1**. First break unchanged — both pilots' `main` still lack `[tool.uv] exclude-newer = "3 days"` and dev-tool `exclude-newer-package` exemptions (`sync_dev_dependencies.py --check` on fetched copies exits **1** via `--with-sync-check`). `python scripts/sync_dev_dependencies.py --check` on Workflows: exit **0**.
+- **T3:** `python scripts/verify_lock_refresh_pilot_release_age.py --inventory-summary` → unchanged vs 21:30 UTC (`combined.pre_sync` merged **2** / lane-closed **4**; `combined.post_sync` all zero). `python scripts/verify_lock_refresh_pilot_release_age.py --inventory-only` lists 3 PRs per pilot (#226/#239/#271 Doc-Lineage; #195/#242/#253 Manager-Mosaic), all pre-#6212, author `app/renovate`.
+- **Task 1:** complete — missing `[tool.uv]` recorded as first break; **Task 3:** complete — merge/lane-close counts recorded for follow-up until post-sync PRs exist.
