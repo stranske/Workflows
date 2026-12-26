@@ -36,6 +36,7 @@ the rejected push targeted), ``refused-patch`` and ``commit-sha``.
 from __future__ import annotations
 
 import argparse
+import base64
 import dataclasses
 import json
 import os
@@ -135,9 +136,14 @@ def _carried_refusal() -> list[str]:
     return files
 
 
+def _refused_so_far(files: list[str]) -> list[str]:
+    """This refusal's files after every file an earlier refusal in this job reported."""
+    return list(dict.fromkeys(_carried_refusal() + files))
+
+
 def _record_delivery(split: Split | None, sha: str) -> None:
     """Report a verified delivery without losing a refusal it follows."""
-    files = split.files if split and split.files else _carried_refusal()
+    files = _refused_so_far(split.files if split else [])
     if files:
         # The refusal is bound to the head this delivery produced.
         _write_outputs(
@@ -180,6 +186,27 @@ def _exists_at(rev: str, path: str) -> bool:
     return _git("cat-file", "-e", f"{rev}:{path}", check=False).returncode == 0
 
 
+def _save_patch(patch_path: Path, base: str, files: list[str]) -> None:
+    """Write the refused changes without dropping an earlier refusal in this job.
+
+    The watchdog and the final publisher share one patch path. Each refused file keeps its own
+    section, held in a sidecar index next to the patch. A later refusal of the same file replaces
+    its section: that file was restored to the branch version, so the later diff is the whole
+    change. The patch is rebuilt from every section, earliest file first.
+    """
+    index_path = patch_path.with_name(f"{patch_path.name}.json")
+    sections: dict[str, str] = {}
+    if index_path.is_file():
+        sections = json.loads(index_path.read_text(encoding="utf-8"))
+    for path in files:
+        # Save the exact bytes before the index changes: CRLF and non-UTF-8 content must survive.
+        diff = _git_bytes("diff", "--binary", "--no-renames", base, "HEAD", "--", path)
+        sections[path] = base64.b64encode(diff).decode("ascii")
+    patch_path.parent.mkdir(parents=True, exist_ok=True)
+    patch_path.write_bytes(b"".join(base64.b64decode(value) for value in sections.values()))
+    index_path.write_text(json.dumps(sections), encoding="utf-8")
+
+
 def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
     """Move the agent's workflow-file changes into a patch and re-commit everything else."""
     tip = fetch_remote_tip(remote, branch)
@@ -200,10 +227,7 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
                 "push was refused for a workflow file, but no unpushed commit touches one"
             )
     else:
-        # Save the exact bytes before the index changes: CRLF and non-UTF-8 content must survive.
-        patch = _git_bytes("diff", "--binary", "--no-renames", base, "HEAD", "--", WORKFLOW_DIR)
-        patch_path.parent.mkdir(parents=True, exist_ok=True)
-        patch_path.write_bytes(patch)
+        _save_patch(patch_path, base, files)
     message = _git("log", "-1", "--format=%B", "HEAD").stdout.strip() or "Agent update"
 
     # One new commit replaces the agent's commits: GitHub checks every pushed commit, so a later
@@ -236,7 +260,7 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
     # nothing else to deliver keeps this identity; a delivery replaces it with the delivered SHA.
     _write_outputs(
         push_outcome=WORKFLOW_FILE_REFUSED,
-        refused_files=",".join(files),
+        refused_files=",".join(_refused_so_far(files)),
         refused_patch=str(patch_path),
         refusal_head_sha=base,
     )
@@ -309,11 +333,12 @@ def _run_publisher(
         if proc.returncode != 0:
             return proc.returncode, "", log
         return 0, _git("rev-parse", "HEAD").stdout.strip(), log
-    command = ["bash", "-c", publisher, "--", mode, pr_number, branch, remote]
+    # The pinned publisher reaches bash through the inherited environment, never through argv: the
+    # program bash runs is this literal, and the publisher sees the same positional arguments.
+    command = ["bash", "-c", 'eval "$PUSH_CODEX_BRANCH"', "--", mode, pr_number, branch, remote]
     if operation == "verify":
         command.append("verify")
-    # The publisher is a pinned, fleet-controlled script, not arbitrary user input.
-    proc = subprocess.run(command, capture_output=True, text=True, check=False)  # nosemgrep
+    proc = subprocess.run(command, capture_output=True, text=True, check=False)
     return proc.returncode, proc.stdout.strip(), proc.stderr
 
 

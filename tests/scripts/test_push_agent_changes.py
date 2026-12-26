@@ -524,6 +524,48 @@ def test_watchdog_publish_prefixes_outputs_and_final_publish_carries_the_refusal
     assert final["refusal-head-sha"] == tip
 
 
+def test_second_refusal_in_a_job_keeps_the_watchdog_patch_and_files(
+    agent_repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert (
+        _publish(agent_repo, monkeypatch, "--require-publisher", "--output-prefix", "watchdog-")
+        == 0
+    )
+    capsys.readouterr()
+    watchdog = _outputs(agent_repo["output"])
+
+    # After the watchdog, the agent re-edits one refused file, adds a new workflow, and fixes code.
+    work: Path = agent_repo["work"]
+    (work / ".github/workflows/ci.yml").write_text("name: CI\non: pull_request\n", encoding="utf-8")
+    (work / ".github/workflows/release.yml").write_text("name: Release\n", encoding="utf-8")
+    (work / "src/later.py").write_text("LATER = 1\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "later work")
+    monkeypatch.setenv("CARRIED_REFUSED_FILES", watchdog["watchdog-refused-files"])
+    assert _publish(agent_repo, monkeypatch) == 0
+
+    tip = _git(agent_repo["remote"], "rev-parse", "refs/heads/feature")
+    assert _refusals(agent_repo["remote"]) == 2
+    assert _git(agent_repo["remote"], "show", f"{tip}:src/later.py") == "LATER = 1"
+    final = _outputs(agent_repo["output"])
+    assert final["push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+    assert final["refusal-head-sha"] == tip
+    assert final["refused-files"].split(",") == [
+        ".github/workflows/autofix-versions.env",
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+    ]
+    # The watchdog's refused file survives; the re-edited file carries only its latest change.
+    patch = agent_repo["patch"].read_text(encoding="utf-8")
+    assert "+RUFF=0.9" in patch
+    assert "+name: Release" in patch
+    assert "+on: pull_request" in patch
+    assert "+on: push" not in patch
+    subprocess.run(["git", "apply", "--check", str(agent_repo["patch"])], cwd=work, check=True)
+
+
 def test_normal_and_squash_only_publication_emit_pushed(
     agent_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

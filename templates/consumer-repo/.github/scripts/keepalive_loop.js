@@ -211,35 +211,69 @@ function completionProducedWork(record) {
     (reason === 'workflow_file_refused' && record?.productive === true);
 }
 
-const REFUSAL_PATH_BEFORE = String.raw`(?<![\p{L}\p{N}_\-/.])`;
-const REFUSAL_PATH_AFTER = String.raw`(?![\p{L}\p{N}_\-/]|\.[\p{L}\p{N}_])`;
+const REFUSAL_PATH_CHAR = /[\p{L}\p{N}_\-/]/u;
+const REFUSAL_NAME_CHAR = /[\p{L}\p{N}_]/u;
 
-function refusalPathPattern(path) {
-  // The path is a fleet-controlled refused-file name from runner receipts, not user input.
-  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`${REFUSAL_PATH_BEFORE}${escaped}${REFUSAL_PATH_AFTER}`, 'gu'); // nosemgrep
+function codePointBefore(text, index) {
+  if (index <= 0) return '';
+  const low = text.charCodeAt(index - 1);
+  if (index >= 2 && low >= 0xdc00 && low <= 0xdfff) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(index - 2, index);
+  }
+  return text[index - 1];
 }
 
-/** Qualified paths (a directory separator and a file extension) left in free text. */
-function qualifiedPathsIn(text) {
+function codePointFrom(text, index) {
+  return index < text.length ? String.fromCodePoint(text.codePointAt(index)) : '';
+}
+
+/**
+ * Blank out each literal occurrence of a refused path that is not part of a longer path. The path
+ * is matched with indexOf, never compiled into a RegExp, so a file name cannot shape a pattern.
+ */
+function removeRefusedPath(text, path) {
+  let out = '';
+  let from = 0;
+  let found = false;
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    if (at < from) continue;
+    const before = codePointBefore(text, at);
+    const end = at + path.length;
+    const after = codePointFrom(text, end);
+    if (before && (before === '.' || REFUSAL_PATH_CHAR.test(before))) continue;
+    if (after && (REFUSAL_PATH_CHAR.test(after) ||
+      (after === '.' && REFUSAL_NAME_CHAR.test(codePointFrom(text, end + 1))))) continue;
+    out += `${text.slice(from, at)} `;
+    from = end;
+    found = true;
+  }
+  return { text: out + text.slice(from), found };
+}
+
+/**
+ * File references left in free text: a qualified path (a directory separator and a file extension)
+ * or a repository-root file such as `README.md`.
+ */
+function filePathsIn(text) {
   return (String(text).match(/[\p{L}\p{N}_\-./]+/gu) || [])
     .map(token => token.replace(/\.+$/, ''))
-    .filter(token => token.includes('/') && !token.startsWith('/') &&
-      /\/[^/]*\.[\p{L}\p{N}_]+$/u.test(token));
+    .filter(token => !token.startsWith('/') && (token.includes('/')
+      ? /\/[^/]*\.[\p{L}\p{N}_]+$/u.test(token)
+      : /^[\p{L}\p{N}_\-.]{2,}\.\p{L}[\p{L}\p{N}_]*$/u.test(token)));
 }
 
 /**
  * True when one open task needs only the refused files: it names at least one exactly (qualified
- * path, or a basename that identifies a single refused file) and names no other qualified path.
+ * path, or a basename that identifies a single refused file) and names no other file.
  */
 function taskNeedsOnlyRefusedFiles(task, refused) {
   let rest = ` ${task} `.replace(/(^|[^\p{L}\p{N}_\-/.])\.\//gu, '$1');
   let named = false;
   const take = path => {
-    rest = rest.replace(refusalPathPattern(path), () => {
-      named = true;
-      return ' ';
-    });
+    const result = removeRefusedPath(rest, path);
+    rest = result.text;
+    named = named || result.found;
   };
   [...refused].sort((a, b) => b.length - a.length).forEach(take);
   const basenames = new Map();
@@ -250,7 +284,7 @@ function taskNeedsOnlyRefusedFiles(task, refused) {
   for (const [name, count] of basenames) {
     if (count === 1 && name) take(name);
   }
-  return named && qualifiedPathsIn(rest).length === 0;
+  return named && filePathsIn(rest).length === 0;
 }
 
 /**

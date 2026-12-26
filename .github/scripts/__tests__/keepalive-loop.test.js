@@ -9911,6 +9911,11 @@ for (const loopPath of ['../keepalive_loop.js',
     assert.equal(blocks('- [ ] Fix myci.yml'), false);
     assert.equal(blocks('- [ ] Review everything under .github/workflows/'), false);
     assert.equal(blocks('- [ ] Fix ci.yml\n- [ ] Fix src/app.py'), false);
+    // A repository-root file the hosted runner can still publish is remaining work.
+    assert.equal(blocks('- [ ] Update .github/workflows/ci.yml and README.md'), false);
+    assert.equal(blocks('- [ ] Update `ci.yml` and `pyproject.toml`.'), false);
+    // Abbreviations and version numbers are not file references.
+    assert.equal(blocks('- [ ] Pin tools in .github/workflows/ci.yml, e.g. ruff to v1.2.3'), true);
     // Two refused files with the same basename make the bare name ambiguous; qualified names still work.
     const twin = ['.github/workflows/ci.yml', '.github/workflows/nested/ci.yml'];
     assert.equal(blocks('- [ ] Fix ci.yml', twin), false);
