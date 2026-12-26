@@ -1987,6 +1987,8 @@ async function resolveAppendixAcceptanceSections(normalisedSections, determinist
   if (deterministicGates?.markdown) return merged;
   const issueNumber = extractIssueNumberFromPull(pr);
   if (!issueNumber || !merged?.acceptance) return merged;
+  const gateScript = path.join(path.resolve(__dirname, '../..'), 'scripts/runner_lib/acceptance_gate.py');
+  if (!fs.existsSync(gateScript)) return merged;
   const preliminary = await extractAcceptanceCommands(merged.acceptance);
   if (preliminary.length > 0) return merged;
   const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
