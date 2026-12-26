@@ -67,6 +67,7 @@ def pypi_upload_time(name: str, version: str) -> datetime | None:
     """Return the earliest upload time of ``name==version`` on PyPI, or None if unknown."""
     url = f"https://pypi.org/pypi/{name}/{version}/json"
     try:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 - fixed host
             data = json.load(response)
     except (OSError, ValueError):
