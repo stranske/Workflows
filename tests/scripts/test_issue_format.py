@@ -1594,6 +1594,40 @@ def test_action_and_repository_names_are_not_cited_paths(
     assert "`src/missing_b.py`" in unquoted_names_report.as_markdown()
     assert "stranske/Workflows" not in unquoted_names_report.as_markdown()
     assert "peter-evans" not in unquoted_names_report.as_markdown()
+    # Trailing sentence punctuation on owner/name tokens is stripped before the
+    # owner/name filter runs; elided path segments stay rejected.
+    punct_task = (
+        VALID_CONTEXT
+        + "## Tasks\n"
+        + "- [ ] Update stranske/Workflows.\n\n"
+        + "## Acceptance Criteria\n- pytest tests/test_x.py passes\n"
+    )
+    assert validator._cited_paths(punct_task) == []
+    assert validator._normalise_cited_path("src/...") is None
+    # Absent C/C++ header and source paths are refused at the three-citation
+    # threshold; dotted repo and action names stay non-citations.
+    assert validator._cited_paths("`stranske/Workflows.github.io` `peter-evans/some.action`") == []
+    native_absent = _body_citing("native/one.c", "native/two.cpp", "native/three.h")
+    assert validator._cited_paths(native_absent) == [
+        "native/one.c",
+        "native/two.cpp",
+        "native/three.h",
+    ]
+    native_report = validator.validate(native_absent, repo_root=tmp_path)
+    assert not native_report.ok
+    assert "None of the 3 paths" in native_report.as_markdown()
+    # A matching top-level directory in repo_root (not the process CWD) makes
+    # two-segment bespoke/ tokens cited; absent files under it are refused.
+    (tmp_path / "bespoke").mkdir()
+    bespoke_absent = _body_citing("bespoke/FILE_A", "bespoke/FILE_B", "bespoke/FILE_C")
+    assert validator._cited_paths(bespoke_absent, repo_root=tmp_path) == [
+        "bespoke/FILE_A",
+        "bespoke/FILE_B",
+        "bespoke/FILE_C",
+    ]
+    bespoke_report = validator.validate(bespoke_absent, repo_root=tmp_path)
+    assert not bespoke_report.ok
+    assert "None of the 3 paths" in bespoke_report.as_markdown()
 
 
 @pytest.mark.parametrize(
