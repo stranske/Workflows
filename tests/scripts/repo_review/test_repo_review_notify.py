@@ -469,6 +469,7 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     assert f"- Decision packet: `{packet_path.resolve()}`" in note.splitlines()[:5]
     assert "### Agreed candidates awaiting decision by repository" in headline
     assert "**stranske/Alpha**: 2" in headline
+    assert headline.index("**stranske/Alpha**: 2") < headline.index("**stranske/Beta**: 1")
     assert approved_title in upload_titles
     assert "## Next action — decide on the agreed candidates" in note
     assert "## Next action — upload the queued issues" in note
@@ -484,7 +485,10 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     assert "desktop reminder for uploads" in notifications[0]["message"]
     if partial:
         assert "could not read 1 converged file" in headline
+        missing_file = output_dir / "round2" / "stranske__Missing" / "converged.json"
+        assert f"- `{missing_file}`: converged.json missing" in headline
         assert "1 unreadable" in notifications[0]["title"]
+        assert "Some convergence results could not be read" in notifications[0]["message"]
 
 
 def _write_converged(output_dir: Path, repo: str, candidates: list[dict[str, object]]) -> Path:

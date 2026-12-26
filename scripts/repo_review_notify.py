@@ -674,15 +674,9 @@ def write_desktop_reminder(
             "Preserve original approvals; do not upload while the queue is held.\n"
         )
     elif total > 0:
-        repo_lines = "\n".join(f"- **{r}**: {n}" for r, n in sorted(by_repo.items()))
         upload_label = f"{total} issue{'s' if total != 1 else ''} ready to upload"
-        if undecided_count:
-            headline = (
-                f"## {candidate_label.capitalize()} awaiting decision · {upload_label}\n\n"
-                f"### Issues ready to upload by repository\n\n{repo_lines}\n"
-            )
-        else:
-            headline = f"## {upload_label}\n\n{repo_lines}\n"
+        label = f"{candidate_label.capitalize()} awaiting decision · " if undecided_count else ""
+        headline = f"## {label}{upload_label}\n"
     elif undecided_count > 0:
         headline = (
             f"## {candidate_label.capitalize()} waiting for your decision across {repository_label}\n\n"
@@ -810,13 +804,22 @@ def write_desktop_reminder(
                 f"{undecided_repo_lines}\n"
             )
         if not undecided_readable:
+            unreadable_lines = "\n".join(
+                f"- `{entry['path']}`: {entry['reason']}" for entry in undecided_unreadable
+            )
             headline += (
                 f"\n> Warning: could not read {len(undecided_unreadable)} converged file(s). "
-                "The waiting count could be higher.\n"
+                "Check these files for additional candidates awaiting decision.\n\n"
+                f"{unreadable_lines}\n"
             )
         if total > 0 and not (held_count or conflict_count):
+            if undecided_count:
+                headline += "\n### Issues ready to upload by repository\n"
+            repo_lines = "\n".join(
+                f"- **{repo}**: {count}" for repo, count in sorted(by_repo.items())
+            )
             title_lines = "\n".join(f"  - {t}" for t in titles)
-            headline += f"\n### Titles\n{title_lines}\n"
+            headline += f"\n{repo_lines}\n\n### Titles\n{title_lines}\n"
 
     skipped_note = (
         f"\n_{skipped_count} repo decision(s) skipped uploading (defer / no-new-work / sync failure)._\n"
@@ -1033,13 +1036,13 @@ def main() -> int:
                     "Do not upload held approvals."
                 ),
             )
-        elif not action_required and undecided_verified_zero and backlog_count == 0:
+        elif not action_required and backlog_count == 0:
             display_notification(
                 title="Repo-review: clean week",
                 subtitle="No fresh gaps, no backlog rot",
                 message="No action required. Next run: next Wednesday.",
             )
-        elif not action_required and undecided_verified_zero:
+        elif not action_required:
             display_notification(
                 title="Repo-review: clean week",
                 subtitle=f"Auto-labeled {auto_labeled_count} stale backlog item{'s' if auto_labeled_count != 1 else ''}",
@@ -1055,6 +1058,7 @@ def main() -> int:
                 message += " See the desktop reminder for uploads."
             if not undecided_readable:
                 extras.append(f"{len(undecided_unreadable)} unreadable")
+                message += " Some convergence results could not be read."
             if needs_human_count:
                 extras.append(f"{needs_human_count} backlog")
             if auto_labeled_count:
