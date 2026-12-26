@@ -125,24 +125,23 @@ def _assert_retired_manifest_targets(manifest_path: Path) -> None:
     for target in RETIRED_TARGETS:
         assert target in removals_by_target, f"Manifest removals missing retired target: {target}"
 
-    for target, expected_repo in SKIPPED_TEST_CONSUMERS.items():
-        skip_repos = removals_by_target[target].get("skip_repos") or []
-        matching = [
-            entry
-            for entry in skip_repos
-            if isinstance(entry, dict) and entry.get("repo") == expected_repo
-        ]
-        assert matching, f"Removal for {target} must skip {expected_repo} while its test imports it"
-        assert str(matching[0].get("reason") or "").strip()
-
     plan = compile_manifest(manifest_path, repo_root=REPO_ROOT).to_plan()
     planned_entries = {entry["target"] for entry in plan["entries"]}
     planned_removals_by_target = {entry["target"]: entry for entry in plan["removals"]}
     for target in RETIRED_TARGETS:
         assert target not in planned_entries
         assert target in planned_removals_by_target
-    for target, expected_repo in SKIPPED_TEST_CONSUMERS.items():
-        assert expected_repo in planned_removals_by_target[target].get("skip_repos", [])
+        removal = planned_removals_by_target[target]
+        expected_repo = SKIPPED_TEST_CONSUMERS.get(target)
+        expected_skips = [expected_repo] if expected_repo else []
+        assert removal.get("skip_repos", []) == expected_skips, (
+            f"Unexpected consumer exclusions for removal of {target}: "
+            f"expected {expected_skips}, got {removal.get('skip_repos', [])}"
+        )
+        if expected_repo:
+            assert (
+                removal["skip_reasons"][expected_repo] or ""
+            ).strip(), f"Removal for {target} must document why {expected_repo} is excluded"
 
 
 @pytest.mark.parametrize("target", RETIRED_TARGETS)
@@ -155,6 +154,20 @@ def test_retirement_check_rejects_restored_delivery_entry(tmp_path: Path, target
 
     with pytest.raises(
         AssertionError, match=rf"^Manifest still delivers retired target: {re.escape(target)}"
+    ):
+        _assert_retired_manifest_targets(modified_manifest)
+
+
+def test_retirement_check_rejects_skipping_workflow_removal(tmp_path: Path) -> None:
+    target = ".github/workflows/agents-auto-label.yml"
+    manifest = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
+    removal = next(entry for entry in manifest["removals"] if entry["target"] == target)
+    removal["skip_repos"] = [{"repo": "stranske/Template", "reason": "Keep the workflow"}]
+    modified_manifest = tmp_path / MANIFEST_PATH.name
+    modified_manifest.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    with pytest.raises(
+        AssertionError, match=rf"^Unexpected consumer exclusions for removal of {re.escape(target)}"
     ):
         _assert_retired_manifest_targets(modified_manifest)
 
