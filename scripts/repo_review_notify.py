@@ -16,9 +16,9 @@ B. Persistent desktop file at `~/Desktop/REPO-REVIEW-ACTION-NEEDED.md`. Stays
    until the user deletes it (typically after running --apply). Survives any
    away period, can't be missed when the user opens their desk.
 
-Both surfaces include the packet path, uploadable issue count, and the exact
-command to run. The desktop file overwrites each weekly cycle; only the most
-recent week is on disk.
+Both surfaces highlight agreed candidates awaiting a decision and issues ready
+to upload. The desktop file includes the packet path and the commands to run,
+and is overwritten each weekly cycle.
 
 Usage (from coordinator or manually):
 
@@ -675,10 +675,14 @@ def write_desktop_reminder(
         )
     elif total > 0:
         repo_lines = "\n".join(f"- **{r}**: {n}" for r, n in sorted(by_repo.items()))
-        headline = (
-            f"## {total} issue{'s' if total != 1 else ''} ready to upload{waiting_suffix}\n\n"
-            f"{repo_lines}\n"
-        )
+        upload_label = f"{total} issue{'s' if total != 1 else ''} ready to upload"
+        if undecided_count:
+            headline = (
+                f"## {candidate_label.capitalize()} awaiting decision · {upload_label}\n\n"
+                f"### Issues ready to upload by repository\n\n{repo_lines}\n"
+            )
+        else:
+            headline = f"## {upload_label}\n\n{repo_lines}\n"
     elif undecided_count > 0:
         headline = (
             f"## {candidate_label.capitalize()} waiting for your decision across {repository_label}\n\n"
@@ -1041,8 +1045,14 @@ def main() -> int:
                 subtitle=f"Auto-labeled {auto_labeled_count} stale backlog item{'s' if auto_labeled_count != 1 else ''}",
                 message="No action required — opener will pick them up next.",
             )
-        elif total == 0 and undecided_count > 0:
+        elif undecided_count > 0:
             extras = []
+            subtitle = undecided_by_repo_str
+            message = f"Decide on {candidate_label} in {packet_path}."
+            if total:
+                extras.append(f"{total} issue{'s' if total != 1 else ''} to upload")
+                subtitle += f" awaiting decision · {by_repo_str} ready to upload"
+                message += " See the desktop reminder for uploads."
             if not undecided_readable:
                 extras.append(f"{len(undecided_unreadable)} unreadable")
             if needs_human_count:
@@ -1052,8 +1062,8 @@ def main() -> int:
             suffix = f" (+{', '.join(extras)})" if extras else ""
             display_notification(
                 title=f"Repo-review: {waiting_text}{suffix}",
-                subtitle=undecided_by_repo_str or "Review packet for details",
-                message=f"Action required — decide on the agreed candidates in {packet_path}",
+                subtitle=subtitle,
+                message=message,
             )
         elif total == 0 and not undecided_readable:
             display_notification(
@@ -1069,8 +1079,6 @@ def main() -> int:
             )
         else:
             extras = []
-            if undecided_count:
-                extras.append(waiting_text)
             if not undecided_readable:
                 extras.append(f"{len(undecided_unreadable)} unreadable")
             if needs_human_count:
@@ -1078,20 +1086,10 @@ def main() -> int:
             if auto_labeled_count:
                 extras.append(f"{auto_labeled_count} auto-labeled")
             suffix = f" (+{', '.join(extras)})" if extras else ""
-            subtitle = by_repo_str or "Review packet for details"
-            if undecided_by_repo_str:
-                subtitle = (
-                    f"{by_repo_str} ready to upload · {undecided_by_repo_str} awaiting decision"
-                )
             display_notification(
                 title=f"Repo-review: {total} issue{'s' if total != 1 else ''} to upload{suffix}",
-                subtitle=subtitle,
-                message=(
-                    f"Action required — review {packet_path} for candidate decisions "
-                    "and see the desktop reminder for uploads."
-                    if undecided_count
-                    else f"Action required — review {packet_path} and ~/Desktop/{DESKTOP_FILENAME}"
-                ),
+                subtitle=by_repo_str or "Review packet for details",
+                message=f"Action required — review {packet_path} and ~/Desktop/{DESKTOP_FILENAME}",
             )
 
     if not args.skip_desktop:

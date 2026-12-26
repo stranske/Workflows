@@ -465,7 +465,7 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     note = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text(encoding="utf-8")
     headline, upload_titles = note.split("### Titles", 1)
     waiting_text = ("at least " if partial else "") + "2 agreed candidates awaiting decision"
-    assert f"## 1 issue ready to upload · {waiting_text}\n" in headline
+    assert f"## {waiting_text.capitalize()} · 1 issue ready to upload\n" in headline
     assert f"- Decision packet: `{packet_path.resolve()}`" in note.splitlines()[:5]
     assert "### Agreed candidates awaiting decision by repository" in headline
     assert "**stranske/Alpha**: 2" in headline
@@ -473,13 +473,15 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     assert "## Next action — decide on the agreed candidates" in note
     assert "## Next action — upload the queued issues" in note
     assert "1 issue to upload" in notifications[0]["title"]
-    assert notifications[0]["title"].startswith(f"Repo-review: 1 issue to upload (+{waiting_text}")
+    assert notifications[0]["title"].startswith(f"Repo-review: {waiting_text} (+1 issue to upload")
     assert (
         notifications[0]["subtitle"]
-        == "Beta (1) ready to upload · stranske/Alpha (2) awaiting decision"
+        == "stranske/Alpha (2) awaiting decision · Beta (1) ready to upload"
     )
     assert str(packet_path.resolve()) in notifications[0]["message"]
-    assert "candidate decisions" in notifications[0]["message"]
+    candidate_label = waiting_text.removesuffix(" awaiting decision")
+    assert f"Decide on {candidate_label}" in notifications[0]["message"]
+    assert "desktop reminder for uploads" in notifications[0]["message"]
     if partial:
         assert "could not read 1 converged file" in headline
         assert "1 unreadable" in notifications[0]["title"]
@@ -560,7 +562,7 @@ def test_undecided_agreed_candidates_change_the_headline(
     assert "2 agreed candidates awaiting decision" in notifications_waiting[0]["title"]
     assert notifications_waiting[0]["subtitle"] == "another-owner/Alpha (1), stranske/Alpha (1)"
     assert packet_waiting in notifications_waiting[0]["message"]
-    assert "decide on the agreed candidates" in notifications_waiting[0]["message"]
+    assert "Decide on 2 agreed candidates" in notifications_waiting[0]["message"]
     assert "clean week" not in notifications_waiting[0]["title"].lower()
 
     assert "## ✓ Clean week — no action required" in clean_note
