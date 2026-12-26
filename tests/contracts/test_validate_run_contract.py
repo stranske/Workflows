@@ -1091,9 +1091,12 @@ def test_window_value_without_return_basis_fails(tmp_path: Path) -> None:
     )
     payload = _valid_window_payload(_make_window_fact())
     payload["facts"][0].pop("return_basis")
-    report = _report_for(_write("window_no_return_basis.json", payload))
+    path = _write("window_no_return_basis.json", payload)
+    report = _report_for(path)
     assert not report.conformant
-    assert any("return_basis" in v.message for v in report.violations)
+    assert [(v.path, v.message) for v in report.violations] == [
+        (f"{path}:/facts/0/return_basis", "return_basis None must be one of ['gross', 'net']")
+    ]
 
 
 def test_annualised_window_under_one_year_fails(tmp_path: Path) -> None:
@@ -1104,14 +1107,19 @@ def test_annualised_window_under_one_year_fails(tmp_path: Path) -> None:
         _make_window_fact(
             window_start="2025-06-01",
             window_end="2026-04-30",
+            fact_refs=["var:ret-2025-06", "var:ret-2026-04"],
         )
     )
-    report = _report_for(_write("window_under_one_year.json", payload))
+    path = _write("window_under_one_year.json", payload)
+    report = _report_for(path)
     assert not report.conformant
-    assert any(
-        "annualised window_value facts need a window of at least one year" in v.message
-        for v in report.violations
-    )
+    assert [(v.path, v.message) for v in report.violations] == [
+        (
+            f"{path}:/facts/0/window_end",
+            "annualised window_value facts need a window of at least one year "
+            "(GIPS); got 2025-06-01 to 2026-04-30",
+        )
+    ]
 
 
 def test_one_year_window_with_basis_passes(tmp_path: Path) -> None:
@@ -1140,9 +1148,9 @@ def test_drawdown_window_under_one_year_passes(tmp_path: Path) -> None:
             ontology_key="perf.max_drawdown",
             unit="ratio",
             value=0.04,
-            window_start="2026-01-31",
-            window_end="2026-03-31",
-            frequency="M",
+            window_start="2025-06-01",
+            window_end="2026-04-30",
+            fact_refs=["var:ret-2025-06", "var:ret-2026-04"],
         )
     )
     report = _report_for(_write("drawdown_short_window.json", payload))
