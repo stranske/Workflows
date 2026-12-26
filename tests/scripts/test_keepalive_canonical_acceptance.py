@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from scripts.runner_lib.acceptance_gate import extract_commands
 from scripts.runner_lib.keepalive_canonical_acceptance import (
     patch_issue_body_for_extractable_gates,
@@ -38,6 +39,17 @@ def test_patch_is_noop_when_gates_already_extractable() -> None:
 def test_patch_unknown_issue_number_is_noop() -> None:
     body = "## Acceptance Criteria\n- [ ] Named test only.\n"
     assert patch_issue_body_for_extractable_gates(999999, body) == body
+
+
+def test_patch_issue_6054_is_noop_in_consumer_repo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legacy = """
+## Acceptance Criteria
+- [ ] Named test only without runnable pytest backticks.
+"""
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/consumer")
+    assert patch_issue_body_for_extractable_gates(6054, legacy) == legacy
 
 
 def test_patch_pr_6054_legacy_acceptance_yields_pytest_gates() -> None:
