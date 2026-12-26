@@ -346,3 +346,289 @@ def test_override_must_be_an_object(invalid_overrides):
 
     with pytest.raises(ValueError, match="must be an object"):
         evaluator.evaluate_benchmark(_thin_payload(), policy)
+
+
+def test_wilson_interval_zero_total():
+    result = evaluator.wilson_interval(0, 0)
+    assert result == (0.0, 1.0)
+
+
+def test_nearest_rank_p95_empty_values():
+    result = evaluator._nearest_rank_p95([])
+    assert result == 0.0
+
+
+def test_case_outcome_invalid_expected_verdict():
+    with pytest.raises(ValueError, match="invalid expected_verdict"):
+        evaluator._case_outcome(
+            {
+                "case_id": "1",
+                "expected_verdict": "INVALID",
+                "actual_verdict": "PASS",
+                "schema_valid": True,
+            }
+        )
+
+
+def test_case_outcome_invalid_actual_verdict():
+    with pytest.raises(ValueError, match="invalid actual_verdict"):
+        evaluator._case_outcome(
+            {
+                "case_id": "1",
+                "expected_verdict": "PASS",
+                "actual_verdict": "INVALID",
+                "schema_valid": True,
+            }
+        )
+
+
+def test_required_nonnegative_metric_missing_field():
+    with pytest.raises(ValueError, match="missing"):
+        evaluator._required_nonnegative_metric({"case_id": "1"}, "1", "total_cost_usd")
+
+
+def test_required_nonnegative_metric_invalid_bool():
+    with pytest.raises(ValueError, match="invalid"):
+        evaluator._required_nonnegative_metric(
+            {"case_id": "1", "total_cost_usd": True}, "1", "total_cost_usd"
+        )
+
+
+def test_required_nonnegative_metric_non_finite():
+    with pytest.raises(ValueError, match="invalid"):
+        evaluator._required_nonnegative_metric(
+            {"case_id": "1", "total_cost_usd": float("inf")}, "1", "total_cost_usd"
+        )
+
+
+def test_required_nonnegative_metric_negative():
+    with pytest.raises(ValueError, match="invalid"):
+        evaluator._required_nonnegative_metric(
+            {"case_id": "1", "total_cost_usd": -1.0}, "1", "total_cost_usd"
+        )
+
+
+def test_validate_paired_cases_non_dict_candidate():
+    with pytest.raises(ValueError, match="must be an object"):
+        evaluator._validate_paired_cases(["not-a-dict"])
+
+
+def test_validate_paired_cases_missing_cases_list():
+    with pytest.raises(ValueError, match="requires a cases list"):
+        evaluator._validate_paired_cases([{"not_cases": []}])
+
+
+def test_validate_paired_cases_duplicate_case_ids():
+    with pytest.raises(ValueError, match="unique non-empty case_id values"):
+        evaluator._validate_paired_cases(
+            [
+                {
+                    "cases": [
+                        {
+                            "case_id": "1",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        },
+                        {
+                            "case_id": "1",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        },
+                    ]
+                }
+            ]
+        )
+
+
+def test_validate_paired_cases_empty_case_id():
+    with pytest.raises(ValueError, match="unique non-empty case_id values"):
+        evaluator._validate_paired_cases(
+            [
+                {
+                    "cases": [
+                        {
+                            "case_id": "",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        }
+                    ]
+                }
+            ]
+        )
+
+
+def test_validate_paired_cases_mismatched_case_ids():
+    with pytest.raises(ValueError, match="same paired case IDs"):
+        evaluator._validate_paired_cases(
+            [
+                {
+                    "cases": [
+                        {
+                            "case_id": "1",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        }
+                    ]
+                },
+                {
+                    "cases": [
+                        {
+                            "case_id": "2",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        }
+                    ]
+                },
+            ]
+        )
+
+
+def test_metrics_missing_category():
+    with pytest.raises(ValueError, match="every case requires case_id and category"):
+        evaluator._metrics(
+            [
+                {
+                    "case_id": "1",
+                    "category": "",
+                    "expected_verdict": "PASS",
+                    "actual_verdict": "PASS",
+                    "schema_valid": True,
+                    "total_cost_usd": 0.1,
+                    "latency_ms": 100,
+                }
+            ]
+        )
+
+
+def test_metrics_duplicate_case_id():
+    with pytest.raises(ValueError, match="duplicate case_id"):
+        evaluator._metrics(
+            [
+                {
+                    "case_id": "1",
+                    "category": "test",
+                    "expected_verdict": "PASS",
+                    "actual_verdict": "PASS",
+                    "schema_valid": True,
+                    "total_cost_usd": 0.1,
+                    "latency_ms": 100,
+                },
+                {
+                    "case_id": "1",
+                    "category": "test",
+                    "expected_verdict": "PASS",
+                    "actual_verdict": "PASS",
+                    "schema_valid": True,
+                    "total_cost_usd": 0.1,
+                    "latency_ms": 100,
+                },
+            ]
+        )
+
+
+def test_evaluate_benchmark_unknown_profile():
+    policy = {"profiles": {}}
+    with pytest.raises(ValueError, match="unknown benchmark profile"):
+        evaluator.evaluate_benchmark({"profile": "unknown", "candidates": []}, policy)
+
+
+def test_evaluate_benchmark_invalid_candidates():
+    policy = _policy()
+    with pytest.raises(ValueError, match="baseline and at least one candidate"):
+        evaluator.evaluate_benchmark({"profile": "verifier-balanced", "candidates": []}, policy)
+
+
+def test_evaluate_benchmark_empty_model_id():
+    policy = _policy()
+    with pytest.raises(
+        ValueError, match="benchmark requires a baseline and at least one candidate"
+    ):
+        evaluator.evaluate_benchmark(
+            {
+                "profile": "verifier-balanced",
+                "candidates": [
+                    {"model_id": "", "provider": "openai", "cases": []},
+                ],
+            },
+            policy,
+        )
+
+
+def test_evaluate_benchmark_duplicate_model_id():
+    policy = _policy()
+    with pytest.raises(ValueError, match="provider/model_id values must be non-empty and unique"):
+        evaluator.evaluate_benchmark(
+            {
+                "profile": "verifier-balanced",
+                "candidates": [
+                    {"model_id": "m1", "provider": "openai", "cases": []},
+                    {"model_id": "m1", "provider": "openai", "cases": []},
+                ],
+            },
+            policy,
+        )
+
+
+def test_evaluate_benchmark_baseline_not_in_candidates():
+    policy = _policy()
+    with pytest.raises(ValueError, match="baseline_model_id must identify one candidate"):
+        evaluator.evaluate_benchmark(
+            {
+                "profile": "verifier-balanced",
+                "baseline_model_id": "m1",
+                "candidates": [
+                    {"model_id": "m2", "provider": "openai", "cases": []},
+                    {"model_id": "m3", "provider": "openai", "cases": []},
+                ],
+            },
+            policy,
+        )
+
+
+def test_evaluate_benchmark_missing_required_fields():
+    policy = _policy()
+    with pytest.raises(
+        ValueError, match="benchmark_id.*corpus_version.*prompt_version.*measured_at"
+    ):
+        evaluator.evaluate_benchmark(
+            {
+                "profile": "verifier-balanced",
+                "baseline_model_id": "m1",
+                "benchmark_id": "",
+                "corpus_version": "v1",
+                "prompt_version": "v1",
+                "measured_at": "2026-01-01",
+                "candidates": [
+                    {"model_id": "m1", "provider": "openai", "cases": []},
+                    {"model_id": "m2", "provider": "openai", "cases": []},
+                ],
+            },
+            policy,
+        )
+
+
+def test_load_object_non_dict_json(tmp_path):
+    path = tmp_path / "test.json"
+    path.write_text("[1, 2, 3]")
+    with pytest.raises(ValueError, match="must contain a JSON object"):
+        evaluator._load_object(path)

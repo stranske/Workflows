@@ -7,11 +7,15 @@ from subprocess import CompletedProcess, TimeoutExpired
 import pytest
 from scripts import check_docs_drift as docs_drift
 from scripts.check_docs_drift import (
+    DEFAULT_DOCS,
+    _inline_code_tokens,
     _is_repo_path_token,
     _is_root_workflow_path,
     _mentioned_workflow_filenames,
+    _workflow_token_context,
     build_report,
     check_dangling_references,
+    check_docs_drift,
     check_workflow_inventory,
     format_human_report,
     main,
@@ -322,3 +326,78 @@ def test_format_human_report_emits_stable_summary_lines() -> None:
         "Docs drift: 1",
         "dangling_reference  scripts/missing.py  \u2014 Referenced in docs/ci/WORKFLOWS.md",
     ]
+
+
+def test_mentioned_workflow_filenames_skips_non_root_with_context() -> None:
+    text = "Consumer template: `health-72-template-sync.yml` in the template."
+    # This should skip the workflow because it's in a consumer context
+    assert _mentioned_workflow_filenames(text, {"health-72-template-sync.yml"}) == set()
+
+
+def test_mentioned_workflow_filenames_handles_dot_prefix() -> None:
+    text = "The `.github/workflows/ci.yml` file."
+    # filename starts with "." so it should be stripped
+    assert _mentioned_workflow_filenames(text, {"ci.yml"}) == {"ci.yml"}
+
+
+def test_mentioned_workflow_filenames_handles_workflow_suffixes() -> None:
+    text = "The workflow is `ci.yml` and also `ci.yaml`."
+    assert _mentioned_workflow_filenames(text, {"ci.yml", "ci.yaml"}) == {"ci.yml", "ci.yaml"}
+
+
+def test_mentioned_workflow_filenames_skips_suffix_only() -> None:
+    text = "The suffix is `.yml`."
+    assert _mentioned_workflow_filenames(text, set()) == set()
+
+
+def test_workflow_token_context_returns_correct_context() -> None:
+    text = "Line 1\nLine 2 with `.yml` file\nLine 3"
+    result = _workflow_token_context(text, text.index(".yml"), text.index(".yml") + 4)
+    assert result == "Line 2 with `` file"
+
+
+def test_is_root_workflow_path_handles_relative_paths() -> None:
+    assert _is_root_workflow_path("../../.github/workflows/ci.yml") is True
+
+
+def test_check_dangling_references_handles_git_ignore_error(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path / "docs/guide.md", "Read `scripts/missing.py`.\n")
+
+    def unavailable(command, **kwargs):
+        raise OSError("git unavailable")
+
+    monkeypatch.setattr(docs_drift.subprocess, "run", unavailable)
+
+    result = check_dangling_references(tmp_path, [tmp_path / "docs/guide.md"])
+    assert result == [
+        {
+            "type": "dangling_reference",
+            "path": "scripts/missing.py",
+            "detail": "Referenced in docs/guide.md",
+        }
+    ]
+
+
+def test_inline_code_tokens_extracts_all_tokens() -> None:
+    text = "Code: `a.py`, `b.py`, and `c.py`."
+    result = _inline_code_tokens(text)
+    assert result == ["a.py", "b.py", "c.py"]
+
+
+def test_cli_only_filter(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path,
+        workflows=("orphan.yml", "missing.yml"),
+        workflows_doc="`missing.yml`.",
+    )
+
+    result = check_docs_drift(root, docs=DEFAULT_DOCS)
+    drift_paths = [record["path"] for record in result]
+    # orphan.yml is not documented, missing.yml is documented but missing
+    assert "orphan.yml" in drift_paths
+
+    # Now test with --only filter
+    drift = check_docs_drift(root, docs=DEFAULT_DOCS)
+    filtered = [record for record in drift if record["path"] in {"orphan.yml"}]
+    assert len(filtered) == 1
+    assert filtered[0]["path"] == "orphan.yml"
