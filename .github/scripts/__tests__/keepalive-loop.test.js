@@ -22,7 +22,11 @@ const {
   buildAuthorityChallengeEvidence,
   selectEscalationDisposition,
   acceptanceGatePlan,
+  persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
+  mergeCanonicalAcceptanceSections,
+  resolveAppendixAcceptanceSections,
+  buildTaskAppendix,
   hasRecentRateLimitNotification,
   RATE_LIMIT_COMMENT_MARKER,
 } = require('../keepalive_loop.js');
@@ -749,6 +753,133 @@ test('deterministic verification falls back to PR criteria only without a linked
   assert.deepEqual(plan.commands, [{ criterion: 0, command: 'make test', original_command: null }]);
   assert.equal(plan.markdown, pr.body);
   assert.equal(plan.complete, false);
+});
+
+test('canonical acceptance patches legacy PR criteria when the linked issue has no gates', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6054);
+    return { data: { body: '## Tasks\n- [x] Update F3.\n## Scope\nInterop.\n' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_f3_names_the_refresh_workflow/);
+  assert.match(plan.commands[1].command, /test_deliberate_break_f3_without_workflow_name_fails_named_test/);
+  assert.equal(plan.complete, false);
+});
+
+test('persistCanonicalAcceptanceBodiesIfNeeded patches legacy PR and issue bodies on GitHub', async () => {
+  const legacyPrBody = `Closes #6054
+<!-- auto-status-summary:start -->
+#### Tasks
+- [x] Update F3.
+#### Acceptance criteria
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+<!-- auto-status-summary:end -->`;
+  const legacyIssueBody = `## Tasks
+- [x] Update F3.
+## Acceptance Criteria
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+`;
+  const pr = { number: 6194, body: legacyPrBody, head: { sha: 'gate-head' } };
+  let issueBody = legacyIssueBody;
+  let pullBody = legacyPrBody;
+  const github = {
+    rest: {
+      issues: {
+        get: async () => ({ data: { body: issueBody } }),
+        update: async ({ body }) => {
+          issueBody = body;
+          return { data: { body } };
+        },
+      },
+      pulls: {
+        update: async ({ body }) => {
+          pullBody = body;
+          return { data: { body } };
+        },
+      },
+    },
+  };
+  const core = { info() {}, warning() {} };
+  const context = { repo: { owner: 'stranske', repo: 'Workflows' } };
+  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({
+    github, context, core, pr,
+  });
+  assert.match(pullBody, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.match(issueBody, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.match(updated.body, /test_f3_names_the_refresh_workflow/);
+});
+
+test('task appendix patches legacy PR acceptance without deterministic gates enabled', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const legacySections = {
+    tasks: '- [x] Update F3.',
+    acceptance: pr.body.split('### Acceptance Criteria')[1],
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(legacySections, null, pr);
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 3, checked: 1, unchecked: 2 },
+    {},
+  );
+  assert.match(appendix, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.doesNotMatch(appendix, /Deliberate break and revert/);
+});
+
+test('task appendix surfaces pytest-backed acceptance when canonical gates patch legacy PR criteria', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6054);
+    return { data: { body: '## Tasks\n- [x] Update F3.\n## Scope\nInterop.\n' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  const legacySections = {
+    tasks: '- [x] Update F3.',
+    acceptance: pr.body.split('### Acceptance Criteria')[1],
+  };
+  const appendix = buildTaskAppendix(
+    mergeCanonicalAcceptanceSections(legacySections, plan),
+    { total: 3, checked: 1, unchecked: 2 },
+    {},
+  );
+  assert.match(appendix, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.doesNotMatch(appendix, /Deliberate break and revert/);
 });
 
 test('deterministic verification refuses completion when the linked issue cannot be fetched', async () => {
