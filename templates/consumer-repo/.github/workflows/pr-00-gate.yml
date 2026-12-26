@@ -804,6 +804,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      checks: read
       contents: write
       pull-requests: write
       statuses: write
@@ -941,6 +942,13 @@ jobs:
       - name: Discover Gate workflow runs
         id: gather
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          # Feed the "Why this pull request is not merged" section: failed-job
+          # logs, commit statuses, other check runs and the mergeable state.
+          GATE_BLOCKER_DATA: 'true'
+          GATE_JOB_LOGS_DIR: ${{ runner.temp }}/gate_job_logs
+          # This job is still running while it renders; do not report it.
+          GATE_SELF_JOB_NAME: summary
         with:
           script: |
             const { discoverWorkflowRuns } = require('./.github/scripts/maint-post-ci.js');
@@ -1179,10 +1187,20 @@ jobs:
             core.setOutput('applied', 'true');
 
       - name: Prepare summary body
+        # Render after a failed step too, so a red Gate still explains itself.
+        if: ${{ always() && needs.resolve-pr.result == 'success' }}
         id: summary_body
         run: |
           python -m tools.post_ci_summary
         env:
+          COMMIT_STATUSES_JSON: ${{ steps.gather.outputs.statuses || '[]' }}
+          CHECK_RUNS_JSON: ${{ steps.gather.outputs.checks || '[]' }}
+          MERGEABLE_JSON: ${{ steps.gather.outputs.mergeable || '{}' }}
+          # The Gate / gate status is written after this step; use the verdict
+          # computed above instead of the earlier status.
+          GATE_STATE: ${{ steps.summarize.outputs.state || steps.docs_only.outputs.state || '' }}
+          GATE_DESCRIPTION: >-
+            ${{ steps.summarize.outputs.description || steps.docs_only.outputs.description || '' }}
           PYTHONPATH: ${{ github.workspace }}
           RUNS_JSON: ${{ steps.gather.outputs.runs || '[]' }}
           HEAD_SHA: >-

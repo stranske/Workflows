@@ -89,6 +89,172 @@ test('discoverWorkflowRuns collects gate run metadata', async () => {
   assert.equal(collected[0].jobs.length, 1);
 });
 
+test('discoverWorkflowRuns passes failed-job logs, statuses, checks and mergeable state', async () => {
+  const core = createCore();
+  const logsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-job-logs-'));
+  const workflowRun = {
+    id: 77, run_attempt: 1, head_sha: 'abc123', status: 'completed', conclusion: 'failure',
+    html_url: 'run-url', pull_requests: [{ number: 6140, head: { sha: 'abc123' } }],
+  };
+  const context = {
+    eventName: 'workflow_run', repo: { owner: 'octo', repo: 'demo' },
+    payload: { workflow_run: workflowRun },
+  };
+  const jobList = [
+    { id: 11, name: 'Python CI / python 3.13', conclusion: 'failure', status: 'completed' },
+    { id: 12, name: 'Docs guard', conclusion: 'success', status: 'completed' },
+  ];
+  const downloaded = [];
+  const github = {
+    rest: {
+      actions: {
+        listJobsForWorkflowRunAttempt: () => {},
+        downloadJobLogsForWorkflowRun: async ({ job_id }) => {
+          downloaded.push(job_id);
+          return { data: '2026-12-25T06:48:01.8Z error: No solution found when resolving dependencies\n' };
+        },
+      },
+      repos: {
+        getCombinedStatusForRef: async ({ ref }) => {
+          assert.equal(ref, 'abc123');
+          return { data: { statuses: [{ context: 'ci/x', state: 'pending', description: 'waiting' }] } };
+        },
+      },
+      checks: { listForRef: () => {} },
+      pulls: {
+        get: async ({ pull_number }) => {
+          assert.equal(pull_number, 6140);
+          return { data: { mergeable: false, mergeable_state: 'dirty', base: { ref: 'main' } } };
+        },
+      },
+    },
+    paginate: async (fn) => {
+      if (fn === github.rest.checks.listForRef) {
+        return [
+          { id: 11, name: 'Python CI / python 3.13', status: 'completed', conclusion: 'failure' },
+          {
+            id: 99,
+            name: 'CodeRabbit',
+            status: 'queued',
+            conclusion: null,
+            output: { title: '', summary: '\nReviewing pull request\nDetails' },
+          },
+        ];
+      }
+      return jobList;
+    },
+  };
+  delete process.env.WORKFLOW_TARGETS_JSON;
+  process.env.GATE_BLOCKER_DATA = 'true';
+  process.env.GATE_JOB_LOGS_DIR = logsDir;
+  try {
+    await discoverWorkflowRuns({ github, context, core });
+  } finally {
+    delete process.env.GATE_BLOCKER_DATA;
+    delete process.env.GATE_JOB_LOGS_DIR;
+  }
+  assert.deepEqual(downloaded, [11]);
+  const runs = JSON.parse(core.outputs.runs);
+  const failed = runs[0].jobs.find(job => job.id === 11);
+  assert.match(fs.readFileSync(failed.log_file, 'utf8'), /No solution found/);
+  assert.equal(runs[0].jobs.find(job => job.id === 12).log_file, undefined);
+  assert.deepEqual(JSON.parse(core.outputs.statuses), [
+    { context: 'ci/x', state: 'pending', description: 'waiting', target_url: '' },
+  ]);
+  const checks = JSON.parse(core.outputs.checks);
+  assert.deepEqual(checks.map(check => check.name), ['CodeRabbit']);
+  assert.equal(checks[0].summary, 'Reviewing pull request');
+  assert.deepEqual(JSON.parse(core.outputs.mergeable), {
+    mergeable: false, mergeable_state: 'dirty', base_ref: 'main',
+  });
+  assert.equal(core.outputs.pr_number, '6140');
+});
+
+test('discoverWorkflowRuns drops the running summary job from the inline Gate', async () => {
+  const core = createCore();
+  const context = {
+    eventName: 'pull_request', repo: { owner: 'octo', repo: 'demo' }, runId: 5, sha: 'merge',
+    payload: { pull_request: { number: 7, head: { sha: 'abc123' } } },
+  };
+  const jobList = [
+    { id: 1, name: 'python-ci', conclusion: 'failure', status: 'completed' },
+    { id: 2, name: 'summary', conclusion: null, status: 'in_progress' },
+  ];
+  const github = {
+    rest: {
+      actions: {
+        getWorkflowRunAttempt: async () => ({ data: { id: 5, run_attempt: 1, head_sha: 'abc123' } }),
+        listJobsForWorkflowRunAttempt: () => {},
+      },
+    },
+    paginate: async () => jobList,
+  };
+  delete process.env.WORKFLOW_TARGETS_JSON;
+  process.env.GATE_SELF_JOB_NAME = 'summary';
+  process.env.GITHUB_RUN_ATTEMPT = '1';
+  try {
+    await discoverWorkflowRuns({ github, context, core });
+  } finally {
+    delete process.env.GATE_SELF_JOB_NAME;
+    delete process.env.GITHUB_RUN_ATTEMPT;
+  }
+  const runs = JSON.parse(core.outputs.runs);
+  assert.deepEqual(runs[0].jobs.map(job => job.name), ['python-ci']);
+  assert.equal(core.outputs.pr_number, '7');
+  assert.equal(core.outputs.statuses, undefined);
+});
+
+test('discoverWorkflowRuns also drops the running summary job from check runs when blocker data is enabled', async () => {
+  const core = createCore();
+  const context = {
+    eventName: 'pull_request', repo: { owner: 'octo', repo: 'demo' }, runId: 5, sha: 'merge',
+    payload: { pull_request: { number: 7, head: { sha: 'abc123' } } },
+  };
+  const jobList = [
+    { id: 1, name: 'python-ci', conclusion: 'success', status: 'completed' },
+    { id: 2, name: 'summary', conclusion: null, status: 'in_progress' },
+  ];
+  const github = {
+    rest: {
+      actions: {
+        getWorkflowRunAttempt: async () => ({ data: { id: 5, run_attempt: 1, head_sha: 'abc123' } }),
+        listJobsForWorkflowRunAttempt: () => {},
+      },
+      repos: {
+        getCombinedStatusForRef: async () => ({ data: { statuses: [] } }),
+      },
+      checks: { listForRef: () => {} },
+      pulls: {
+        get: async () => ({ data: { mergeable: true, mergeable_state: 'clean', base: { ref: 'main' } } }),
+      },
+    },
+    paginate: async (fn) => {
+      if (fn === github.rest.checks.listForRef) {
+        return [
+          { id: 1, name: 'python-ci', status: 'completed', conclusion: 'success' },
+          { id: 2, name: 'summary', status: 'in_progress', conclusion: null },
+          { id: 3, name: 'CodeRabbit', status: 'completed', conclusion: 'success' },
+        ];
+      }
+      return jobList;
+    },
+  };
+  delete process.env.WORKFLOW_TARGETS_JSON;
+  process.env.GATE_BLOCKER_DATA = 'true';
+  process.env.GATE_SELF_JOB_NAME = 'summary';
+  process.env.GITHUB_RUN_ATTEMPT = '1';
+  try {
+    await discoverWorkflowRuns({ github, context, core });
+  } finally {
+    delete process.env.GATE_BLOCKER_DATA;
+    delete process.env.GATE_SELF_JOB_NAME;
+    delete process.env.GITHUB_RUN_ATTEMPT;
+  }
+  const runs = JSON.parse(core.outputs.runs);
+  assert.deepEqual(runs[0].jobs.map(job => job.name), ['python-ci']);
+  assert.deepEqual(JSON.parse(core.outputs.checks).map(check => check.name), ['CodeRabbit']);
+});
+
 test('Maint 46 binds status and jobs to the originating Gate of Workflows #5126', async () => {
   const oldHead = '4e3a046492663a9895a9f38f3ce73416b60d06eb';
   const authoredHead = 'c0b4b16ee1663308c976910c4fa3ab3a5c806a7b';
@@ -987,4 +1153,57 @@ test('PR-bound Gate dispatch reports its own attempt instead of the older PR run
   assert.equal(unrelated.outputs.gate_run_id, '');
   assert.deepEqual(JSON.parse(unrelated.outputs.runs)[0].jobs, []);
   assert.deepEqual(exactQueries, [42257890176, 42257890176]);
+});
+
+function publishSummaryWorkflowScript() {
+  const workflow = fs.readFileSync(path.join(__dirname, '../../workflows/maint-46-post-ci.yml'), 'utf8');
+  const step = workflow.split('      - name: Publish summary\n')[1];
+  assert.ok(step, 'publish step must remain wired');
+  const block = step.split('          script: |\n')[1].split('      - name:')[0];
+  return block.split('\n').filter(line => line.trim()).map(line => line.slice(12)).join('\n');
+}
+
+test('Publish summary warns and completes when the comment write is rejected', async () => {
+  const warnings = [];
+  const core = { ...createCore(), warning: message => warnings.push(message) };
+  const headSha = 'c'.repeat(40);
+  const writes = [];
+  const github = {
+    paginate: async () => [],
+    rest: {
+      issues: {
+        listComments: async () => ({ data: [] }),
+        createComment: async input => {
+          writes.push(input);
+          throw new Error('comment write rejected');
+        },
+      },
+      pulls: { get: async () => ({ data: { head: { sha: headSha } } }) },
+    },
+  };
+  const context = { repo: { owner: 'octo', repo: 'demo' }, payload: {} };
+  const names = ['SUMMARY_BODY', 'REFRESH_COMMENT', 'PR_NUMBER', 'HEAD_SHA'];
+  const previous = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  Object.assign(process.env, {
+    SUMMARY_BODY: '## Why this pull request is not merged\n- Python CI failed',
+    REFRESH_COMMENT: 'true',
+    PR_NUMBER: '5',
+    HEAD_SHA: headSha,
+  });
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const execute = new AsyncFunction('require', 'github', 'context', 'core', 'process', publishSummaryWorkflowScript());
+  try {
+    await execute(modulePath => {
+      assert.equal(modulePath, './.github/scripts/comment-dedupe.js');
+      return require('../comment-dedupe');
+    }, github, context, core, process);
+  } finally {
+    for (const name of names) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+  }
+  assert.equal(writes.length, 1, 'the comment write must have been attempted');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Could not refresh the Gate summary comment: comment write rejected/);
 });
