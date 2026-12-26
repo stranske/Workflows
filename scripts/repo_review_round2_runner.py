@@ -1346,16 +1346,27 @@ def validate_or_die(turn_data: dict[str, Any], path: Path, expected_repo: str) -
         raise SystemExit(f"Turn output {path} failed schema validation:\n{formatted}")
 
 
+def _get_round1_candidates_with_extend(path: Path) -> list[dict[str, Any]]:
+    """Get all candidates including extend_proposal."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    candidates = list(data.get("candidates") or [])
+    if data.get("extend_proposal") is not None:
+        candidates.append(data["extend_proposal"])
+    return candidates
+
+
+def _count_round1_candidates(path: Path) -> int:
+    """Count the total number of candidates including extend_proposal."""
+    return len(_get_round1_candidates_with_extend(path))
+
+
 def index_round1_candidates(
     round1_paths: dict[str, Path],
 ) -> dict[CandidateKey, dict[str, Any]]:
     """Build a map of (source_agent, candidate_index) -> round-1 candidate dict."""
     index: dict[CandidateKey, dict[str, Any]] = {}
     for agent, path in round1_paths.items():
-        data = json.loads(path.read_text(encoding="utf-8"))
-        candidates = list(data.get("candidates") or [])
-        if data.get("extend_proposal") is not None:
-            candidates.append(data["extend_proposal"])
+        candidates = _get_round1_candidates_with_extend(path)
         for i, candidate in enumerate(candidates, start=1):
             if isinstance(candidate, dict):
                 index[CandidateKey(agent, i)] = candidate
@@ -1735,7 +1746,7 @@ def _collect_no_new_work_justifications(
         out.append(
             {
                 "agent": agent,
-                "candidate_count": len(data.get("candidates") or []),
+                "candidate_count": _count_round1_candidates(path),
                 "justification": justification,
             }
         )
@@ -1897,9 +1908,7 @@ def synthesize_converged(
             {
                 "agent": agent,
                 "path": str(path.resolve()),
-                "candidate_count": len(
-                    json.loads(path.read_text(encoding="utf-8")).get("candidates") or []
-                ),
+                "candidate_count": _count_round1_candidates(path),
             }
             for agent, path in round1_paths.items()
         ],
