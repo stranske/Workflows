@@ -80,7 +80,22 @@ def test_issue_6067_canonical_gate_commands_pass_on_repository(command: str) -> 
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
+def _fix_already_on_base(base: str) -> bool:
+    """True once #6067's change is in ``base``, which leaves no pre-fix base to break."""
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", f"{base}:scripts/issue_6067_acceptance.py"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=False,
+    )
+    return probe.returncode == 0
+
+
 def test_issue_6067_deliberate_break_proof() -> None:
+    if _fix_already_on_base("origin/main"):
+        pytest.skip(
+            "#6067 fix is on origin/main; the base-vs-head break proof applies pre-merge only"
+        )
     spec = deliberate_break.parse_deliberate_break_spec(acceptance.PR_ACCEPTANCE_CRITERIA_SECTION)
     assert spec is not None
     result = deliberate_break.verify_spec(
