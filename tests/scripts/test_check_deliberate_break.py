@@ -127,6 +127,8 @@ def test_sound_passes(tmp_path, monkeypatch) -> None:
     result = verify_spec(spec, base=base, enforce_tamper=False)
 
     assert result["verdict"] == VERDICT_PASS
+    assert result["reason"] == "head-passed-base-failed"
+    assert "base_stderr" in result
 
 
 def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeypatch) -> None:
