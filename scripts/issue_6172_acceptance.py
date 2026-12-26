@@ -1,0 +1,74 @@
+"""Canonical keepalive acceptance criteria for Workflows #6172 (test-reversal guard).
+
+Issue and PR bodies must use ``pytest`` commands in backticks so
+``acceptance_gate.extract_commands`` can run deterministic gates.
+"""
+
+from __future__ import annotations
+
+import re
+
+ISSUE_NUMBER = 6172
+REPO = "stranske/Workflows"
+
+GATE_ALTERED_ASSERTION = (
+    "pytest tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported"
+)
+GATE_ORDINARY_REPAIRS = (
+    "pytest tests/scripts/test_check_test_reversal.py::test_ordinary_repairs_pass"
+)
+GATE_UNREADABLE_FILE = (
+    "pytest tests/scripts/test_check_test_reversal.py::test_unreadable_file_is_not_a_pass"
+)
+GATE_DELIBERATE_BREAK = (
+    "pytest tests/scripts/test_check_test_reversal.py::"
+    "test_deliberate_break_assertion_count_only_fails_altered_assertion_report"
+)
+
+ACCEPTANCE_CRITERIA_SECTION = f"""## Acceptance Criteria
+
+- [ ] `{GATE_ALTERED_ASSERTION}` passes: an existing test with ``assert code == 1`` weakened to ``assert code == 0`` exits 1 and names the test.
+- [ ] `{GATE_ORDINARY_REPAIRS}` passes: a new test, a new assertion in an old test, a reformatted assertion, a renamed test with the same body, and changed set-up each exit 0.
+- [ ] `{GATE_UNREADABLE_FILE}` passes: an unparseable test file yields exit 2, not 0.
+- [ ] `{GATE_DELIBERATE_BREAK}` passes: comparing only assertion counts (not content) would let a weakened assertion slip through; the named regression fails when comparison is hollowed out and passes when restored.
+"""
+
+PR_ACCEPTANCE_CRITERIA_SECTION = f"""### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] `{GATE_ALTERED_ASSERTION}` passes: an existing test with ``assert code == 1`` weakened to ``assert code == 0`` exits 1 and names the test.
+- [ ] `{GATE_ORDINARY_REPAIRS}` passes: a new test, a new assertion in an old test, a reformatted assertion, a renamed test with the same body, and changed set-up each exit 0.
+- [ ] `{GATE_UNREADABLE_FILE}` passes: an unparseable test file yields exit 2, not 0.
+- [ ] `{GATE_DELIBERATE_BREAK}` passes: comparing only assertion counts (not content) would let a weakened assertion slip through; the named regression fails when comparison is hollowed out and passes when restored.
+"""
+
+
+def _replace_section(body: str, heading_prefix: str, replacement: str) -> str:
+    """Replace a markdown heading section up to the next heading of the same or higher level."""
+    lines = body.splitlines()
+    heading_re = re.compile(rf"^(#{{1,6}})\s+{heading_prefix}\s*$", re.IGNORECASE)
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        match = heading_re.match(lines[index])
+        if not match:
+            out.append(lines[index])
+            index += 1
+            continue
+        level = len(match.group(1))
+        index += 1
+        while index < len(lines):
+            next_heading = re.match(r"^(#{1,6})\s+", lines[index])
+            if next_heading and len(next_heading.group(1)) <= level:
+                break
+            index += 1
+        out.extend(replacement.rstrip().splitlines())
+        out.append("")
+    if not out:
+        return replacement.strip() + "\n\n" + body.strip() + "\n"
+    return "\n".join(out).rstrip() + "\n"
+
+
+def pr_body_with_keepalive_gates(body: str) -> str:
+    """Return PR body with pytest-backed ``### Acceptance Criteria`` checkboxes."""
+    return _replace_section(body, "Acceptance Criteria", PR_ACCEPTANCE_CRITERIA_SECTION.strip())
