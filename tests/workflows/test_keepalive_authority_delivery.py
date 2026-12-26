@@ -256,11 +256,18 @@ RESERVATION_COMMAND = re.compile(
 
 
 def _runs_reservation_command(script: str) -> bool:
-    return any(
-        RESERVATION_COMMAND.search(line)
-        for line in script.replace("\\\n", "").splitlines()
-        if not line.lstrip().startswith("#")
-    )
+    logical_line = ""
+    for line in script.splitlines(keepends=True):
+        # A standalone shell comment ends at the newline even if it ends in a backslash.
+        if not logical_line and line.lstrip().startswith("#"):
+            continue
+        if line.endswith("\\\n"):
+            logical_line += line[:-2]
+            continue
+        if RESERVATION_COMMAND.search(logical_line + line):
+            return True
+        logical_line = ""
+    return bool(RESERVATION_COMMAND.search(logical_line))
 
 
 @pytest.mark.parametrize(
@@ -275,6 +282,11 @@ def _runs_reservation_command(script: str) -> bool:
         ("python -m scripts.runner_lib\nshould-dispatch", False),
         ("python -m scripts.runner_lib should-dispatch-other", False),
         ("# python -m scripts.runner_lib should-dispatch", False),
+        (
+            "# A comment ending in a backslash \\\npython -m scripts.runner_lib should-dispatch",
+            True,
+        ),
+        ("python -m scripts.runner_lib should-dispatch\\\n#suffix", False),
     ],
 )
 def test_reservation_command_discovery(script: str, expected: bool) -> None:
