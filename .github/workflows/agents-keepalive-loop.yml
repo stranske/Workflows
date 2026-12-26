@@ -1144,7 +1144,7 @@ jobs:
       pull-requests: write
       actions: write
       models: read
-    uses: stranske/Workflows/.github/workflows/reusable-cursor-run.yml@orch/issue-6144
+    uses: stranske/Workflows/.github/workflows/reusable-cursor-run.yml@main
     secrets: inherit
     with:
       skip: >-
@@ -1164,7 +1164,6 @@ jobs:
           'agent-high-privilege' ||
           'agent-standard'
         }}
-      workflows_ref: orch/issue-6144
 
   run-muse:
     name: Keepalive next task (Muse)
@@ -1182,7 +1181,7 @@ jobs:
       pull-requests: write
       actions: write
       models: read
-    uses: stranske/Workflows/.github/workflows/reusable-muse-run.yml@orch/issue-6144
+    uses: stranske/Workflows/.github/workflows/reusable-muse-run.yml@main
     secrets:
       META_API_KEY: ${{ secrets.META_API_KEY }}
       WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID }}
@@ -1205,7 +1204,6 @@ jobs:
           'agent-high-privilege' ||
           'agent-standard'
         }}
-      workflows_ref: orch/issue-6144
 
   run-gemini:
     name: Keepalive next task (Gemini)
@@ -1223,7 +1221,7 @@ jobs:
       pull-requests: write
       actions: write
       models: read
-    uses: stranske/Workflows/.github/workflows/reusable-gemini-run.yml@orch/issue-6144
+    uses: stranske/Workflows/.github/workflows/reusable-gemini-run.yml@main
     secrets: inherit
     with:
       skip: >-
@@ -1243,7 +1241,6 @@ jobs:
           'agent-high-privilege' ||
           'agent-standard'
         }}
-      workflows_ref: orch/issue-6144
 
   # Progress review: LLM-based check when agent is active but not completing tasks
   # This catches "productive but unfocused" patterns where agent works on tangential items
