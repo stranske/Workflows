@@ -7,6 +7,7 @@ This folder contains the source-of-truth documentation for this repository.
 | Document | Description |
 |----------|-------------|
 | [Architecture](ARCHITECTURE.md) | System boundaries, ownership and delivery routes |
+| [Product contract](PRODUCT_CONTRACT.md) | Core functions, their users, and the command or run that shows each working |
 | [Workflow catalog](ci/WORKFLOWS.md) | Filenames, Actions names and purposes in Workflows and consumer templates |
 | [Workflow dependency map](ci/WORKFLOW_SYSTEM.md#topology-at-a-glance) | Events, callers, handoffs and outputs by task |
 | [GLOSSARY.md](GLOSSARY.md) | Plain-language definitions of the system's key terms |
