@@ -3,7 +3,6 @@
 from pathlib import Path
 
 import pytest
-
 from scripts import sync_dev_dependencies as sdd
 from scripts.verify_lock_refresh_pilot_uv_settings import (
     lock_refresh_pilot_repositories,
