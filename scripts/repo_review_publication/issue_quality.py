@@ -211,6 +211,13 @@ def extend_candidate_item_quality_errors(candidate: dict, prefix: str) -> list[s
         for index, item in enumerate(tasks):
             if not isinstance(item, str):
                 continue
+            if item.endswith(":"):
+                errors.append(
+                    f"{prefix}.tasks[{index}]: task checkbox is a fragment ending with colon: {item}"
+                )
+            lowered = item.lower().strip()
+            if lowered in FRAGMENT_TASKS:
+                errors.append(f"{prefix}.tasks[{index}]: task checkbox is a fragment: {item}")
             if len(item.split()) < ISSUE_TASK_MIN_WORDS:
                 errors.append(
                     f"{prefix}.tasks[{index}]: task must be at least "
@@ -226,6 +233,10 @@ def extend_candidate_item_quality_errors(candidate: dict, prefix: str) -> list[s
         for index, item in enumerate(acceptance):
             if not isinstance(item, str):
                 continue
+            if item.endswith(":"):
+                errors.append(
+                    f"{prefix}.acceptance_criteria[{index}]: acceptance checkbox is a fragment ending with colon: {item}"
+                )
             if len(item.split()) < ISSUE_ACCEPTANCE_MIN_WORDS:
                 errors.append(
                     f"{prefix}.acceptance_criteria[{index}]: criterion must be at least "

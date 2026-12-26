@@ -42,7 +42,7 @@ import tomllib
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -1039,6 +1039,7 @@ def coordinate_repo(
         str(registry_path),
         "--agents",
         *agents,
+        "--extend",
         "--turn-timeout",
         str(round1_timeout),
     ]
@@ -1747,11 +1748,20 @@ def run(args: argparse.Namespace) -> int:
             audit=pre_notify_provenance,
         )
         print(
-            "[coordinator] fleet provenance FAILED before notify; "
-            "publishable outputs quarantined",
+            "[coordinator] fleet provenance FAILED before notify; publishable outputs quarantined",
             file=sys.stderr,
         )
         return 1
+
+    # 5.5 Publish the monthly improvements report if due.
+    improvements_path = output_dir / "improvements.json"
+    try:
+        from scripts.repo_review_improvements import write_improvements
+    except ModuleNotFoundError:
+        from repo_review_improvements import write_improvements  # type: ignore[no-redef]
+    num_improvements = write_improvements(improvements_path, target_repos, date.today())
+    if num_improvements > 0:
+        print(f"[coordinator] published {num_improvements} improvement(s) to {improvements_path}")
 
     # 6. Surface the cycle outcome to the human reviewer (macOS notification +
     #    persistent desktop file). The cron does NOT auto-upload; humans must
@@ -1773,6 +1783,8 @@ def run(args: argparse.Namespace) -> int:
         str(scorecard_path),
         "--workflows-steward-root",
         str(workflows_steward_root),
+        "--improvements",
+        str(improvements_path),
     ]
     notify_result = run_subprocess(
         notify_cmd,

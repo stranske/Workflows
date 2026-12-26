@@ -1638,7 +1638,11 @@ def _resolution_without_extend_merge(
     ref_agent = proposal.get("source_agent")
     ref_idx = proposal.get("candidate_index")
     if ref_agent is not None and ref_idx is not None:
-        ref = round1_index.get(CandidateKey(str(ref_agent), int(ref_idx)))
+        try:
+            ref = round1_index.get(CandidateKey(str(ref_agent), int(ref_idx)))
+        except (ValueError, TypeError):
+            # Invalid candidate_index (e.g., "C1") - cannot resolve, treat as no match
+            ref = None
         if ref and ref.get("scope") == "extend":
             return CandidateResolution(
                 key=resolution.key,

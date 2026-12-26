@@ -2220,9 +2220,6 @@ def issue_candidate_records(
     for candidate in raw_candidates:
         if not isinstance(candidate, dict) or candidate.get("scope") == "extend":
             continue
-    for candidate in raw_candidates:
-        if not isinstance(candidate, dict):
-            continue
         title = str(candidate.get("title", "")).strip()
         if not title:
             continue
@@ -2938,8 +2935,7 @@ def recorded_feedback_slot_lines(
         lines.append("Recorded feedback for this cycle: none")
         if decision_value not in {"none"}:
             lines.append(
-                "Earlier cycle recorded feedback: "
-                f"`{decision_value}` / priority `{priority_value}`"
+                f"Earlier cycle recorded feedback: `{decision_value}` / priority `{priority_value}`"
             )
     if auto_approve_new and covers:
         lines.append("This approval applies to new cycles (`auto_approve_new`).")
