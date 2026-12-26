@@ -121,11 +121,6 @@ workflows:
   - source: .github/workflows/agents-verify-to-new-pr.yml
     description: "Publishes a deduplicated verifier follow-up for shared opener intake after checking native report identity, terminal verdict and chain depth"
 
-  - source: .github/workflows/agents-auto-label.yml
-    description: "Auto-label - suggests/applies labels based on semantic matching (Phase 5A); installs exact-synced canonical LLM requirements independently of consumer optional extras"
-    requires:
-      - tools/requirements-llm.txt
-
   - source: .github/workflows/agents-dedup.yml
     description: "Duplicate detection - flags similar open issues (Phase 3C); installs exact-synced canonical LLM requirements independently of consumer optional extras"
     requires:
@@ -238,6 +233,18 @@ removals:
     description: "Remove the retired pre-agent capability check; the opener and closer lanes decide what an agent can start and what is checked after the merge"
   - target: scripts/langchain/capability_check.py
     description: "Remove the script only the retired capability check workflow loaded"
+  - target: .github/workflows/agents-auto-label.yml
+    description: "Remove the retired Auto-Label Issues workflow; issue filers set routing and priority labels directly"
+  - target: scripts/langchain/label_matcher.py
+    description: "Remove the label matcher script only the retired Auto-Label workflow and integration layer loaded"
+    skip_repos:
+      - repo: stranske/Manager-Database
+        reason: "The receiver owns tests/test_labeling_auto_label.py, which imports integration_layer and accesses integration_layer.label_matcher."
+  - target: scripts/langchain/integration_layer.py
+    description: "Remove the labeling integration layer whose only importer in Workflows was its unit test"
+    skip_repos:
+      - repo: stranske/Manager-Database
+        reason: "The receiver owns tests/test_labeling_auto_label.py, which still imports this module."
   - target: .github/workflows/agents-decompose.yml
     description: "Remove the retired Task Decomposition workflow; Issue Optimizer retains task splitting and the shared decomposer"
   - target: .github/scripts/sync_tracker_state/index.js
@@ -831,18 +838,9 @@ scripts:
     requires:
       - scripts/langchain/response_content.py
 
-  - source: scripts/langchain/label_matcher.py
-    description: "Label matcher - suggests labels based on semantic matching"
-    delivery: copy
-
   # NOTE (resolved: issue #2347): scripts/langchain/followup_issue_generator.py was MOVED
   # out of this copy-sync set into the `runtime_fetched:` section below. It is
   # delivered to consumers ONLY via runtime sparse-checkout (see that section).
-
-  # Integration layer for LangChain components
-  - source: scripts/langchain/integration_layer.py
-    description: "Integration layer - coordinates LangChain components"
-    delivery: copy
 
   - source: scripts/langchain/topic_splitter.py
     description: "Topic splitter - splits conversations into discrete issues"

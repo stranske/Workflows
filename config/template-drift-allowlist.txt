@@ -16,15 +16,6 @@ divergence = fix(workflows) 2026-12-25 (#6219): both surfaces scope the reposito
 divergence_reviewed = 2026-12-01
 fingerprint_refreshed = 2026-12-25
 
-[pair.5]
-main = .github/workflows/agents-auto-label.yml
-template = templates/consumer-repo/.github/workflows/agents-auto-label.yml
-main_sha256 = b4820a0995140f0b39f2a9b1c55eb0ae81c9d555f081153c05e735da52bde057
-template_sha256 = 5b8cbe49dd4851acff0fbb8f13f50d936e52b4f9db508df32aae8a82ec8f706a
-divergence = Trusted issue authors 2026-12-23: both surfaces run on an issue event only for a member, collaborator or fleet-app author, or when the repository owner caused the event; the same condition was applied to root and consumer, existing divergence unchanged and not re-reviewed. Prior: Fingerprints refreshed 2026-11-29 (#5558): root-only App-token step scoped to repository plus contents:read and issues:write; consumer uses setup-api-client, existing divergence unchanged and not re-reviewed. Prior: Intentional divergence re-reviewed 2026-11-23: both surfaces skip identical suggestion writes after selecting the existing bot comment. The receiving workflow keeps paginated token-aware comment reads and pinned actions. The Workflows workflow keeps its single-page comment read, sparse checkout, and App-token setup. Prior divergence unchanged: Bounded suggestions display 2026-08-31: both surfaces now derive suggestions from bounded_diverse_matches excluding auto-apply winners instead of re-scanning the full match list, applied identically to root and consumer. Fingerprints refreshed for that change; the divergence itself is unchanged and was NOT re-reviewed, which is why divergence_reviewed keeps its prior date. Prior divergence unchanged: Label-matcher margin-check fix 2026-08-31: both surfaces now pass diverse=False into find_similar_labels for the auto-apply margin gate and apply bounded_diverse_matches only to the suggestions display, applied identically to root and consumer. Prior divergence unchanged: Intentional divergence re-reviewed 2026-08-31: root and consumer workflows both use the bounded shared matcher and issue-safe auto-apply gate while retaining root sparse-checkout plus App-token setup and consumer SHA-pinned actions plus token-aware retry plumbing. Do not align wholesale: that would strip the consumer security contract. Fingerprints refreshed 2026-11-28: retired agents:auto-pilot special-casing removed identically from root and consumer (cohesion A3); existing divergence unchanged and not re-reviewed.
-divergence_reviewed = 2026-11-23
-fingerprint_refreshed = 2026-12-23
-
 [pair.9]
 main = .github/workflows/agents-dedup.yml
 template = templates/consumer-repo/.github/workflows/agents-dedup.yml
