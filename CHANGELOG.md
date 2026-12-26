@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.61.7](https://github.com/stranske/Workflows/compare/v1.61.6...v1.61.7) (2026-12-26)
+
+
+### Bug Fixes
+
+* **issue-format:** ignore action and repo names as cited paths ([#6120](https://github.com/stranske/Workflows/issues/6120)) ([bdb5f4e](https://github.com/stranske/Workflows/commit/bdb5f4e5a2a93784d6f52c801e04248a008ce393))
+* **keepalive:** lazy-load [#6054](https://github.com/stranske/Workflows/issues/6054) acceptance for consumer sync layouts ([#6273](https://github.com/stranske/Workflows/issues/6273)) ([1a1dd2f](https://github.com/stranske/Workflows/commit/1a1dd2fe84c231ed197e0b94ec06181e131329ec))
+
 ## [1.61.6](https://github.com/stranske/Workflows/compare/v1.61.5...v1.61.6) (2026-12-26)
 
 
