@@ -567,20 +567,46 @@ function campaignNoChangeEvidenceForPlan(handoffs = [], planKey = '') {
   return '';
 }
 
+// A repository whose delivery of this plan already merged needs no no-change evidence: the Maint 71 campaign
+// run recovers it from the merged PR (campaign-prepare-recovery, status=merged) and the commit authorization
+// accepts that row. Maint 71 emits campaign_no_change_evidence_json only on the campaign lane, so a plan whose
+// non-candidate deliveries all merged on the delivery lane would otherwise wait on evidence nothing produces
+// (Workflows#6097).
+function isMergedPlanDelivery(record, planKey) {
+  return campaignPlanKey(record) === planKey
+    && record.branch === 'sync/workflows-delivery'
+    && record.continuation?.lane !== 'candidate'
+    && record.continuation?.class === 'terminal'
+    && record.continuation?.reason === 'merged';
+}
+
 function planRequiresCampaignNoChangeEvidence(handoffs = [], planKey = '', candidates = [], registeredRepos = []) {
-  const candidateRepos = new Set(candidates.map((record) => record.repository));
+  const candidateRepos = new Set(candidates
+    .map((record) => repositoryIdentity(record.repository))
+    .filter(Boolean));
+  const mergedRepos = new Set(handoffs
+    .filter((record) => isMergedPlanDelivery(record, planKey))
+    .map((record) => repositoryIdentity(record.repository))
+    .filter(Boolean));
   const registered = cleanArray(registeredRepos)
     .map((repo) => cleanString(repo))
-    .filter(Boolean);
+    .filter((repo) => repo && !isOwnerExcludedRepository(repo));
   if (registered.length > 0) {
-    return registered.some((repo) => !candidateRepos.has(repo));
+    return registered.some((repo) => {
+      const id = repositoryIdentity(repo);
+      return !candidateRepos.has(id) && !mergedRepos.has(id);
+    });
   }
   return handoffs.some((record) => {
     if (campaignPlanKey(record) !== planKey) return false;
     if (record.branch === 'sync/workflows-candidate' || record.continuation?.lane === 'candidate') {
       return false;
     }
-    return record.repository && !candidateRepos.has(record.repository);
+    const id = repositoryIdentity(record.repository);
+    return Boolean(id)
+      && !isOwnerExcludedRepository(record.repository)
+      && !candidateRepos.has(id)
+      && !mergedRepos.has(id);
   });
 }
 
@@ -903,15 +929,35 @@ function mergeDeliveryHandoffs(previous = [], incoming = [], observedAt = '', li
     const sameIdentity = retained
       && retained.head_sha === normalized.head_sha
       && retained.delivery_generation === normalized.delivery_generation;
+    const samePlan = Boolean(retained
+      && normalized.plan_id
+      && normalized.source_commit
+      && campaignPlanKey(retained) === campaignPlanKey(normalized));
+    const preserveRetainedWithIncomingEvidence = () => {
+      if (samePlan
+        && !retained.campaign_no_change_evidence_json
+        && normalized.campaign_no_change_evidence_json) {
+        byKey.set(key, {
+          ...retained,
+          campaign_no_change_evidence_json: normalized.campaign_no_change_evidence_json,
+        });
+      }
+    };
     if (retained && Number.isFinite(Date.parse(sourceObservedAt))
       && Number.isFinite(Date.parse(retained.observed_at))
-      && Date.parse(sourceObservedAt) < Date.parse(retained.observed_at)) continue;
+      && Date.parse(sourceObservedAt) < Date.parse(retained.observed_at)) {
+      preserveRetainedWithIncomingEvidence();
+      continue;
+    }
     const newerThanTerminal = Number.isFinite(Date.parse(sourceObservedAt))
       && Date.parse(sourceObservedAt) > Date.parse(retained?.observed_at || '');
     if (retained?.continuation.class === 'terminal'
       && normalized.continuation.class !== 'terminal'
       && sameIdentity
-      && !newerThanTerminal) continue;
+      && !newerThanTerminal) {
+      preserveRetainedWithIncomingEvidence();
+      continue;
+    }
     // A head already re-planned once after its checks recovered stays marked when Maint 71 reports on it
     // again, so a repeated checks_failed verdict on that head cannot re-plan it every ten minutes.
     if (retained?.checks_recovery_head && retained.checks_recovery_head === normalized.head_sha
@@ -923,6 +969,13 @@ function mergeDeliveryHandoffs(previous = [], incoming = [], observedAt = '', li
       && retained.delivery_generation === normalized.delivery_generation
       && !normalized.review_recovery_head) {
       normalized.review_recovery_head = retained.review_recovery_head;
+    }
+    // Maint 71 emits campaign_no_change_evidence_json only on the campaign lane;
+    // later delivery- or candidate-lane updates for the same plan must not erase it.
+    if (samePlan
+      && retained.campaign_no_change_evidence_json
+      && !normalized.campaign_no_change_evidence_json) {
+      normalized.campaign_no_change_evidence_json = retained.campaign_no_change_evidence_json;
     }
     byKey.set(key, normalized);
   }
@@ -1924,7 +1977,7 @@ function formatCampaignBody(state, { registeredRepos = [] } = {}) {
   if (body.length <= MAX_ISSUE_BODY_LENGTH) {
     return body;
   }
-  return formatCompactCampaignBody(state, deliveryBlockers);
+  return formatCompactCampaignBody(state, deliveryBlockers, { fullBodyLength: body.length });
 }
 
 function formatItemDetails(items = []) {
@@ -2032,8 +2085,9 @@ function formatSupersededSyncCandidateDetails(items = []) {
   return lines.length ? lines : ['No superseded sync candidates retained.'];
 }
 
-function formatCompactCampaignBody(state, deliveryBlockers = []) {
+function formatCompactCampaignBody(state, deliveryBlockers = [], { fullBodyLength = 0 } = {}) {
   const stats = state.stats || {};
+  const markerLength = formatCampaignMarker(state).length;
   const claims = stats.local_codex_claims || localCodexClaimSummary(state.items);
   const queueItems = cleanArray(state.items)
     .filter(isVisibleQueueItem)
@@ -2047,7 +2101,11 @@ function formatCompactCampaignBody(state, deliveryBlockers = []) {
   return [
     '# Sync/Dependency Campaign Queue',
     '',
-    'Remote discovery found more review-thread work than fits in a full GitHub issue body. The marker below retains the compact machine-readable queue for the local watcher.',
+    `The full issue body (${fullBodyLength} characters) exceeds the ${MAX_ISSUE_BODY_LENGTH}-character limit; ` +
+      `the stored state marker alone is ${markerLength} characters. ` +
+      `Queued: ${stats.active_review_threads || 0} review threads, ${stats.items_needing_local_codex || 0} items needing local Codex; ` +
+      `drainable: ${stats.items_claimable_local_codex || 0} claimable local Codex items. ` +
+      'The marker below retains the compact machine-readable queue for the local watcher.',
     '',
     `- Updated: ${state.updated_at}`,
     `- Current sync hash: ${state.current_sync_hash || '-'}`,

@@ -1871,8 +1871,8 @@ def test_consumer_reports_closest_schema_errors_when_no_ingest_matches() -> None
 
     assert not report.conformant
     assert len(report.violations) == 1
-    assert report.violations[0].message.startswith("ingested-as-evidence-object/v1:")
-    assert "not-a-valid-method" in report.violations[0].message
+    assert report.violations[0].message == "ingested-as-evidence-object/v1: (enum)"
+    assert report.violations[0].path == "/method"
 
 
 def test_unsafe_raw_payload_fields_rejected_via_cli(tmp_path, capsys) -> None:
@@ -2335,9 +2335,8 @@ def test_mosaic_consumer_rejects_impossible_statement_date(as_of: str) -> None:
     record["statements"][0]["as_of"] = as_of
     report = _validate_mosaic_consumer(record)
     assert not report.conformant
-    assert any(
-        "ingested-as-mosaic-core/v1" in v.message and as_of in v.message for v in report.violations
-    )
+    assert any(v.message == "ingested-as-mosaic-core/v1: (oneOf)" for v in report.violations)
+    assert not any(as_of in v.message for v in report.violations)
 
 
 @pytest.mark.parametrize("checked_at", ["yesterday", "2026-02-30T12:00:00Z", "2026-09-19T12:00:00"])

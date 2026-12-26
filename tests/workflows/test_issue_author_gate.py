@@ -12,6 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 SELF = ROOT / ".github/workflows"
 CONSUMER = ROOT / "templates/consumer-repo/.github/workflows"
+ROOT_INTAKE = SELF / "agents-63-issue-intake.yml"
 GATED = [
     (SELF / "agents-auto-label.yml", "auto-label"),
     (SELF / "agents-dedup.yml", "dedup"),
@@ -81,13 +82,20 @@ def _evaluate(expression: str, github: dict) -> bool:
     return bool(eval(text, {"__builtins__": {}}))  # noqa: S307 - text comes from this repository
 
 
-def _event(login: str, association: str, *, sender: str | None = None, action: str = "opened"):
+def _event(
+    login: str,
+    association: str,
+    *,
+    sender: str | None = None,
+    action: str = "opened",
+    label_name: str = "agent:codex",
+):
     return {
         "event_name": "issues",
         "repository_owner": "stranske",
         "event": {
             "action": action,
-            "label": {"name": "agent:codex"},
+            "label": {"name": label_name},
             "sender": {"login": sender or login},
             "issue": {
                 "state": "open",
@@ -305,6 +313,41 @@ def test_extra_issue_workflow_fails_inventory_comparison(
     assert discovered != {known}
 
 
+def test_root_intake_normalize_inputs_honors_trusted_labelers_on_labeled_events() -> None:
+    job = "normalize_inputs"
+    assert not _runs(ROOT_INTAKE, job, _event("someone-else", "NONE", action="labeled"))
+    assert _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "NONE", sender="stranske", action="labeled"),
+    )
+    assert _runs(
+        ROOT_INTAKE,
+        job,
+        _event(
+            "someone-else",
+            "NONE",
+            sender="stranske-automation-bot",
+            action="labeled",
+        ),
+    )
+    assert _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "CONTRIBUTOR", sender="repo-maintainer", action="labeled"),
+    )
+    assert not _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "NONE", sender="repo-maintainer", action="unlabeled"),
+    )
+    assert not _runs(
+        ROOT_INTAKE,
+        job,
+        _event("someone-else", "NONE", sender="repo-maintainer", action="reopened"),
+    )
+
+
 def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
     jobs = yaml.safe_load(CONSUMER_INTAKE.read_text())["jobs"]
     assert next(iter(jobs)) == "route"
@@ -317,6 +360,31 @@ def test_consumer_intake_route_is_the_trust_gate_before_any_runner() -> None:
         CONSUMER_INTAKE,
         "route",
         _event("someone-else", "NONE", sender="stranske", action="labeled"),
+    )
+    assert _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event(
+            "someone-else",
+            "NONE",
+            sender="stranske-automation-bot",
+            action="labeled",
+        ),
+    )
+    assert _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "CONTRIBUTOR", sender="repo-maintainer", action="labeled"),
+    )
+    assert not _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "NONE", sender="repo-maintainer", action="unlabeled"),
+    )
+    assert not _runs(
+        CONSUMER_INTAKE,
+        "route",
+        _event("someone-else", "NONE", sender="repo-maintainer", action="reopened"),
     )
     assert _runs(CONSUMER_INTAKE, "route", _event("stranske", "OWNER"))
     assert _evaluate(_condition(CONSUMER_INTAKE, "route"), _dispatch_event())
@@ -334,3 +402,30 @@ def test_consumer_intake_check_labels_keeps_downstream_eligibility_filters() -> 
     assert not _evaluate_job(path, "check_labels", no_agent)
     assert _evaluate_job(path, "check_labels", _dispatch_event())
     assert _evaluate_job(path, "check_labels", _dispatch_event(mode="chatgpt_sync"))
+
+
+def test_non_agent_label_by_maintainer_does_not_vouch_external_form_issue() -> None:
+    """Non-agent labels from owner or maintainers must not vouch form-labeled external issues."""
+    for sender in ("stranske", "repo-maintainer"):
+        for label_name in ("wontfix", "agents:format"):
+            external_event = _event(
+                "someone-else",
+                "NONE",
+                sender=sender,
+                action="labeled",
+                label_name=label_name,
+            )
+            external_event["event"]["issue"]["labels"] = [{"name": "agent:codex"}]
+            assert not _evaluate(_condition(ROOT_INTAKE, "normalize_inputs"), external_event)
+            assert not _evaluate(_condition(CONSUMER_INTAKE, "route"), external_event)
+
+        agent_vouch = _event(
+            "someone-else",
+            "NONE",
+            sender=sender,
+            action="labeled",
+            label_name="agent:codex",
+        )
+        agent_vouch["event"]["issue"]["labels"] = [{"name": "agent:codex"}]
+        assert _evaluate(_condition(ROOT_INTAKE, "normalize_inputs"), agent_vouch)
+        assert _evaluate(_condition(CONSUMER_INTAKE, "route"), agent_vouch)

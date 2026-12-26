@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from scripts import issue_6053_acceptance as acceptance
 from scripts import issue_6053_refresh_keepalive_gates as refresh
-from scripts.runner_lib import issue_6053_acceptance as acceptance
 from scripts.runner_lib.acceptance_gate import extract_commands
 
 
 def test_resolve_pull_numbers_discovers_head_branch_without_token(monkeypatch) -> None:
+    """Without a token, discovery uses the public pulls list endpoint only."""
     calls: list[tuple[str, str, str]] = []
 
     def fake_request(method: str, path: str, token: str = "") -> list[dict[str, int]]:

@@ -996,6 +996,22 @@ def _find_entry(registry: dict[str, Any], repo: str) -> dict[str, Any] | None:
     return None
 
 
+_REQUIRED_PROPERTY_RE = re.compile(r"^'([^']+)' is a required property$")
+
+
+def _consumer_ingest_diagnostic_keyword(err: Any) -> str:
+    """Return a schema keyword label safe for CLI and report output.
+
+    Required-property messages are synthesized from declared schema property names
+    only. Other validators may embed rejected instances in ``err.message``.
+    """
+    if err.validator == "required":
+        match = _REQUIRED_PROPERTY_RE.match(err.message)
+        if match:
+            return f"required:{match.group(1)}"
+    return str(err.validator)
+
+
 def _scan_unsafe(obj: Any, report: Report, prefix: str = "") -> None:
     """Reject inline raw payloads anywhere in the envelope."""
     if isinstance(obj, dict):
@@ -1045,10 +1061,19 @@ def _validate_consumer(
         # to schema-validate; presence of a declared ingest is enough.
         return report
 
-    per_schema_errors: dict[str, list[str]] = {}
+    per_schema_errors: dict[str, list[tuple[str, str]]] = {}
     for token in schema_tokens:
         validator = _validator_for_schema(schema_dir, INGEST_SCHEMA_FILES[token])
-        errs = [e.message for e in validator.iter_errors(document)]
+        errs: list[tuple[str, str]] = []
+        for err in sorted(
+            validator.iter_errors(document),
+            key=lambda e: list(e.absolute_path),
+        ):
+            pointer = "/".join(str(p) for p in err.absolute_path)
+            # jsonschema error messages may echo rejected instances (including
+            # confidential evidence excerpts). Report only the validator keyword
+            # (plus safe required-property names) and JSON pointer.
+            errs.append((_consumer_ingest_diagnostic_keyword(err), pointer))
         if not errs:
             # Matched an ingested schema -> conformant.
             _scan_unsafe(document, report)
@@ -1065,8 +1090,9 @@ def _validate_consumer(
 
     # Matched none of the ingested schemas: report the closest (fewest errors).
     best = min(per_schema_errors.items(), key=lambda kv: len(kv[1]))
-    for msg in best[1]:
-        report.fail(f"ingested-as-{best[0]}: {msg}")
+    for validator_kw, pointer in best[1]:
+        loc = f"/{pointer}" if pointer else ""
+        report.fail(f"ingested-as-{best[0]}: ({validator_kw})", loc)
     return report
 
 
