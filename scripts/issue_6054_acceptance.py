@@ -19,8 +19,8 @@ ACCEPTANCE_CRITERIA_SECTION = """## Acceptance Criteria
 
 COMPLETED_TASKS_SECTION = """## Tasks
 
-- [x] In `docs/contracts/interoperability-standards.md`, name `maint-94-interop-refresh-pins.yml` as the pin-raising job, list reader repositories that receive it, and link [Workflows #6023](https://github.com/stranske/Workflows/issues/6023) until that issue closes.
-- [x] In the F3 evidence line, state which readers still raise the producer pin by hand.
+- [x] In `docs/contracts/interoperability-standards.md`, name `maint-94-interop-refresh-pins.yml` as the pin-raising job and list the reader repositories that receive it through `.github/sync-manifest.yml`.
+- [x] In the F3 evidence line, state which readers still raise the producer pin by hand (for example `stranske/Travel-Plan-Permission`); do not link [Workflows #6023](https://github.com/stranske/Workflows/issues/6023) in F3 now that defect is closed.
 """
 
 PR_ACCEPTANCE_CRITERIA_SECTION = """### Acceptance Criteria
