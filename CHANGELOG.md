@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.61.6](https://github.com/stranske/Workflows/compare/v1.61.5...v1.61.6) (2026-12-26)
+
+
+### Bug Fixes
+
+* **langsmith-fleet:** roll aliased surfaces into canonical registry rows ([#6044](https://github.com/stranske/Workflows/issues/6044)) ([#6267](https://github.com/stranske/Workflows/issues/6267)) ([e0edf3f](https://github.com/stranske/Workflows/commit/e0edf3f098b7510aacea60a2d80dfac26cc75261))
+
 ## [1.61.5](https://github.com/stranske/Workflows/compare/v1.61.4...v1.61.5) (2026-12-26)
 
 
