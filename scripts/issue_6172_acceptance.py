@@ -25,29 +25,47 @@ GATE_DELIBERATE_BREAK = (
     "test_deliberate_break_assertion_count_only_fails_altered_assertion_report"
 )
 
+GATE_COMMANDS = (
+    GATE_ALTERED_ASSERTION,
+    GATE_ORDINARY_REPAIRS,
+    GATE_UNREADABLE_FILE,
+    GATE_DELIBERATE_BREAK,
+)
+
+
+def _acceptance_criteria_lines(*, completed: bool) -> list[str]:
+    mark = "x" if completed else " "
+    return [
+        f"- [{mark}] `{GATE_ALTERED_ASSERTION}` passes: an existing test with ``assert code == 1`` weakened to ``assert code == 0`` exits 1 and names the test.",
+        f"- [{mark}] `{GATE_ORDINARY_REPAIRS}` passes: a new test, a new assertion in an old test, a reformatted assertion, a renamed test with the same body, and changed set-up each exit 0.",
+        f"- [{mark}] `{GATE_UNREADABLE_FILE}` passes: an unparseable test file yields exit 2, not 0.",
+        f"- [{mark}] `{GATE_DELIBERATE_BREAK}` passes: comparing only assertion counts (not content) would let a weakened assertion slip through; the named regression fails when comparison is hollowed out and passes when restored.",
+    ]
+
+
+def format_acceptance_criteria_section(*, completed: bool = False, pr: bool = False) -> str:
+    """Build acceptance criteria markdown with optional checkboxes marked complete."""
+    if pr:
+        lines = [
+            "### Acceptance Criteria",
+            "The PR is complete when ALL of these are satisfied:",
+            "",
+            *_acceptance_criteria_lines(completed=completed),
+        ]
+    else:
+        lines = ["## Acceptance Criteria", "", *_acceptance_criteria_lines(completed=completed)]
+    return "\n".join(lines)
+
+
+ACCEPTANCE_CRITERIA_SECTION = format_acceptance_criteria_section(completed=False, pr=False)
+PR_ACCEPTANCE_CRITERIA_SECTION = format_acceptance_criteria_section(completed=False, pr=True)
+
 COMPLETED_TASKS_SECTION = """## Tasks
 
 - [x] Add `scripts/check_test_reversal.py BASE HEAD [--json]`. For each Python test function that exists at both commits, compare its assertions (`assert` statements, `pytest.raises`, `pytest.warns`) after parsing, so that formatting does not count. Report an assertion that is gone or altered, and a test that was removed. A test whose body moved unchanged to another name or file counts as kept. Exit 0 with `0 of N assertions changed` when clean, 1 when something changed, 2 when a file cannot be parsed.
 - [x] Add a job to `templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml` that runs it when new commits arrive on an agent pull request with a thread marked `<!-- user-review:v1 -->`. `BASE` is the commit that was reviewed.
 - [x] In `agents-81-gate-followups.yml`, when the script reports a change, reply on each marked thread, once for each head commit: the test, the assertion before and after, and this rule: restore it and answer with the test that decides, or show in the linked issue where the change is asked for. Leave the thread open.
 - [x] Register the script in `.github/sync-manifest.yml` and describe the rule in `docs/ci/WORKFLOWS.md`.
-"""
-
-ACCEPTANCE_CRITERIA_SECTION = f"""## Acceptance Criteria
-
-- [ ] `{GATE_ALTERED_ASSERTION}` passes: an existing test with ``assert code == 1`` weakened to ``assert code == 0`` exits 1 and names the test.
-- [ ] `{GATE_ORDINARY_REPAIRS}` passes: a new test, a new assertion in an old test, a reformatted assertion, a renamed test with the same body, and changed set-up each exit 0.
-- [ ] `{GATE_UNREADABLE_FILE}` passes: an unparseable test file yields exit 2, not 0.
-- [ ] `{GATE_DELIBERATE_BREAK}` passes: comparing only assertion counts (not content) would let a weakened assertion slip through; the named regression fails when comparison is hollowed out and passes when restored.
-"""
-
-PR_ACCEPTANCE_CRITERIA_SECTION = f"""### Acceptance Criteria
-The PR is complete when ALL of these are satisfied:
-
-- [ ] `{GATE_ALTERED_ASSERTION}` passes: an existing test with ``assert code == 1`` weakened to ``assert code == 0`` exits 1 and names the test.
-- [ ] `{GATE_ORDINARY_REPAIRS}` passes: a new test, a new assertion in an old test, a reformatted assertion, a renamed test with the same body, and changed set-up each exit 0.
-- [ ] `{GATE_UNREADABLE_FILE}` passes: an unparseable test file yields exit 2, not 0.
-- [ ] `{GATE_DELIBERATE_BREAK}` passes: comparing only assertion counts (not content) would let a weakened assertion slip through; the named regression fails when comparison is hollowed out and passes when restored.
 """
 
 
@@ -77,15 +95,23 @@ def _replace_section(body: str, heading_prefix: str, replacement: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def issue_body_with_keepalive_gates(body: str) -> str:
+def issue_body_with_keepalive_gates(body: str, *, acceptance_complete: bool = False) -> str:
     """Return issue body with completed tasks and pytest-backed acceptance checkboxes."""
     updated = _replace_section(body, "Tasks", COMPLETED_TASKS_SECTION.strip())
-    return _replace_section(updated, "Acceptance Criteria", ACCEPTANCE_CRITERIA_SECTION.strip())
+    acceptance = format_acceptance_criteria_section(
+        completed=acceptance_complete,
+        pr=False,
+    )
+    return _replace_section(updated, "Acceptance Criteria", acceptance)
 
 
-def pr_body_with_keepalive_gates(body: str) -> str:
+def pr_body_with_keepalive_gates(body: str, *, acceptance_complete: bool = False) -> str:
     """Return PR body with pytest-backed ``Acceptance Criteria`` checkboxes."""
-    return _replace_section(body, "Acceptance Criteria", PR_ACCEPTANCE_CRITERIA_SECTION.strip())
+    acceptance = format_acceptance_criteria_section(
+        completed=acceptance_complete,
+        pr=True,
+    )
+    return _replace_section(body, "Acceptance Criteria", acceptance)
 
 
 def legacy_prose_acceptance(body: str) -> bool:

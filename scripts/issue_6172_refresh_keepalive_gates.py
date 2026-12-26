@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -97,6 +99,26 @@ def _token() -> str | None:
     return None
 
 
+def verify_acceptance_gates() -> bool:
+    """Run canonical pytest gates; return True only when every gate exits 0."""
+    for command in acceptance.GATE_COMMANDS:
+        completed = subprocess.run(
+            [*shlex.split(command), "-q", "-m", "not slow"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            print(
+                f"Gate failed ({completed.returncode}): {command}\n"
+                f"{completed.stdout}{completed.stderr}",
+                file=sys.stderr,
+            )
+            return False
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -124,9 +146,13 @@ def main(argv: list[str] | None = None) -> int:
         print("GITHUB_TOKEN, GH_TOKEN, or WORKFLOWS_TOKEN is required for --apply", file=sys.stderr)
         return 2
 
+    acceptance_complete = verify_acceptance_gates()
     issue = api_client.fetch_issue(acceptance.REPO, acceptance.ISSUE_NUMBER, token or "")
     body = str(issue.get("body") or "")
-    updated_issue = acceptance.issue_body_with_keepalive_gates(body)
+    updated_issue = acceptance.issue_body_with_keepalive_gates(
+        body,
+        acceptance_complete=acceptance_complete,
+    )
     pull_numbers = resolve_pull_numbers(
         acceptance.REPO,
         acceptance.ISSUE_NUMBER,
@@ -138,7 +164,10 @@ def main(argv: list[str] | None = None) -> int:
     for pull_number in pull_numbers:
         pull = api_client.fetch_pull_request(acceptance.REPO, pull_number, token or "")
         pr_body = str(pull.get("body") or "")
-        updated_pr = acceptance.pr_body_with_keepalive_gates(pr_body)
+        updated_pr = acceptance.pr_body_with_keepalive_gates(
+            pr_body,
+            acceptance_complete=acceptance_complete,
+        )
         if updated_pr != pr_body:
             pr_updates.append((pull_number, updated_pr))
 

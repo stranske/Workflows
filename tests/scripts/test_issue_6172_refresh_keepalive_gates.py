@@ -56,3 +56,4 @@ def test_refresh_dry_run_patches_issue_and_pr_for_extractable_gates(monkeypatch,
     assert "--- issue body ---" in captured.out
     assert "--- PR #6224 body ---" in captured.out
     assert extract_commands(captured.out)
+    assert "- [x] `" in captured.out

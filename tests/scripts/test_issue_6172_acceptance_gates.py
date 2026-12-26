@@ -36,6 +36,15 @@ def test_issue_6172_acceptance_exposes_pytest_gates() -> None:
     assert extract_commands(acceptance.PR_ACCEPTANCE_CRITERIA_SECTION) == gates
 
 
+def test_issue_6172_completed_acceptance_marks_gate_checkboxes() -> None:
+    completed = acceptance.format_acceptance_criteria_section(completed=True, pr=True)
+    assert completed.count("- [x]") == 4
+    assert "- [ ]" not in completed
+    assert extract_commands(completed) == extract_commands(
+        acceptance.PR_ACCEPTANCE_CRITERIA_SECTION
+    )
+
+
 def test_issue_6172_issue_body_patch_replaces_acceptance_section() -> None:
     legacy = """
 ## Scope
