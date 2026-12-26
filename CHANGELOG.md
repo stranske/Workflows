@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.61.1](https://github.com/stranske/Workflows/compare/v1.61.0...v1.61.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **maint-68:** a running delivery does not yield to a queued delivery ([#6240](https://github.com/stranske/Workflows/issues/6240)) ([f0dd757](https://github.com/stranske/Workflows/commit/f0dd757ecbd14dbc6093f8e3ea4e61c06c19c46f))
+
 ## [1.61.0](https://github.com/stranske/Workflows/compare/v1.60.2...v1.61.0) (2026-12-26)
 
 
