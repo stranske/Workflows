@@ -246,6 +246,8 @@ def test_held_approval_state_requires_review_on_both_surfaces(
         in notifications[0]["subtitle"]
     )
     assert str(packet_path.resolve()) in notifications[0]["message"]
+    assert "Decide on 1 agreed candidate" in notifications[0]["message"]
+    assert "before releasing intake" in notifications[0]["message"]
     assert "do not upload" in notifications[0]["message"].lower()
     desktop = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text()
     assert (

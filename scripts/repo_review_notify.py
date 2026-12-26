@@ -1009,20 +1009,25 @@ def main() -> int:
 
     if not args.skip_notification:
         count_prefix = "" if undecided_readable else "at least "
-        waiting_text = (
+        candidate_label = (
             f"{count_prefix}{undecided_count} agreed candidate"
-            f"{'s' if undecided_count != 1 else ''} awaiting decision"
+            f"{'s' if undecided_count != 1 else ''}"
         )
+        waiting_text = f"{candidate_label} awaiting decision"
         if held_count or conflict_count:
             subtitle = f"{held_count} held approval(s), {conflict_count} scope conflict(s)"
             if undecided_count:
                 subtitle += f" · {waiting_text} · {undecided_by_repo_str}"
             if not undecided_readable:
                 subtitle += f" · {len(undecided_unreadable)} unreadable"
+            decision_message = f"Decide on {candidate_label}. " if undecided_count else ""
             display_notification(
                 title="Repo-review: approvals remain held",
                 subtitle=subtitle,
-                message=f"Review {packet_path} before releasing intake. Do not upload held approvals.",
+                message=(
+                    f"{decision_message}Review {packet_path} before releasing intake. "
+                    "Do not upload held approvals."
+                ),
             )
         elif not action_required and undecided_verified_zero and backlog_count == 0:
             display_notification(
