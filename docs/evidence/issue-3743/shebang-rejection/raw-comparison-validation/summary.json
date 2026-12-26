@@ -12,8 +12,8 @@
       "bytes": 61365
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "d5dd5269ef4c74f03e12f3756bd33c121fe669c1db882e9a6ad84b28d52df597",
-      "bytes": 107830
+      "sha256": "b63475536ed3b3fc01f7d3187f7b30456cdd36f7013e4de5327a2a64a753e735",
+      "bytes": 116390
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -75,10 +75,10 @@
   "stop_rule": "One literal attempt per command, 120 seconds each; no interpreter substitution for literal acceptance. Independent validation commands have 180-second limits.",
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "984317d96b12c79df49a5f64c4e989baa53cb810a6b4d57bcb210e7cc004444c",
-    "bytes": 26645,
+    "sha256": "6b0fe9e1735da06e7ac50d03f46b1cf0a4a832cd36b852116ab7029dcf44ae6d",
+    "bytes": 26643,
     "verified_manifest_members": 38,
-    "manifest_sha256": "cf9f2af316ae714a3efab33153087d98114e2a02e95f25c1682758e0627c4094"
+    "manifest_sha256": "7887da01eb8dee2c0feb7dd909dfc766a529d8148db27ad4a6b1dc7dc62d1077"
   },
   "commands": {
     "literal-pytest": 127,
@@ -476,7 +476,7 @@
     "pr_body_update_blocked": "Connector requires approval; approval policy is never."
   },
   "binding_refresh": {
-    "check_date": "2026-12-09",
-    "scope": "Refresh current bindings after Ruff N816 naming fix in check_deliberate_break.py (#5814). Command receipts remain historical."
+    "check_date": "2026-12-26",
+    "scope": "Refresh current bindings after test_check_deliberate_break.py coverage tests (#6292)."
   }
 }

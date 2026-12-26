@@ -3746,8 +3746,8 @@
       "bytes": 61365
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "d5dd5269ef4c74f03e12f3756bd33c121fe669c1db882e9a6ad84b28d52df597",
-      "bytes": 107830
+      "sha256": "b63475536ed3b3fc01f7d3187f7b30456cdd36f7013e4de5327a2a64a753e735",
+      "bytes": 116390
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -3867,9 +3867,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "833c7a5bcdb1e77356afd9a2fc0f69d7c013138d14eddd4f999f6faad346ced5",
-    "bytes": 61377,
-    "verified_manifest_members": 19,
-    "manifest_sha256": "d90e24c9f45cf854e4298d7a1184f591e7ad7215dd6aa8a95aa290de407bf285"
+    "sha256": "2b5e3d34dc4a8dd7d0d2684ec8fd1a0510673766983febb74078959478527d6e",
+    "bytes": 61413,
+    "verified_manifest_members": 20,
+    "manifest_sha256": "9d1518534d09c15394e9ecee3f327e05f7997a1c4f7906fd8d2c45e2f1c3de37"
   }
 }
