@@ -36,7 +36,7 @@ def _unpicked_cycles(path: Path, report: dict[str, Any]) -> int:
         for entry in report["entries"]
     ):
         return 0
-    return report["prior_unpicked_cycles"] + 1
+    return report.get("prior_unpicked_cycles", 0) + 1
 
 
 def monthly_review_due(path: Path, today: date) -> bool:
@@ -44,7 +44,14 @@ def monthly_review_due(path: Path, today: date) -> bool:
         report = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return True
-    return today > date.fromisoformat(report["expires_on"]) and _unpicked_cycles(path, report) < 2
+    expires_on_raw = report.get("expires_on")
+    if expires_on_raw is None:
+        return True
+    try:
+        expires_on = date.fromisoformat(expires_on_raw)
+    except (ValueError, TypeError):
+        return True
+    return today > expires_on and _unpicked_cycles(path, report) < 2
 
 
 def active_improvements_markdown(path: Path, today: date) -> Path | None:
@@ -53,7 +60,14 @@ def active_improvements_markdown(path: Path, today: date) -> Path | None:
         report = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    if today > date.fromisoformat(report["expires_on"]):
+    expires_on_raw = report.get("expires_on")
+    if expires_on_raw is None:
+        return None
+    try:
+        expires_on = date.fromisoformat(expires_on_raw)
+    except (ValueError, TypeError):
+        return None
+    if today > expires_on:
         return None
     markdown = path.with_suffix(".md")
     content = _render_markdown(report)
@@ -108,7 +122,10 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
     proposal_payloads: dict[str, str] = {}
     for repo in sorted(set(repos)):
         converged_path = path.parent / "round2" / repo.replace("/", "__") / "converged.json"
-        converged = json.loads(converged_path.read_text(encoding="utf-8"))
+        try:
+            converged = json.loads(converged_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            continue
         candidates = converged.get("extend_candidates", [])
         if not isinstance(candidates, list) or len(candidates) > 1:
             raise ValueError(f"{repo}: expected at most one extend proposal")
@@ -165,11 +182,11 @@ def resolve_extend_pick(path: Path, identifier: str, today: date) -> dict[str, A
     searches = "\n".join(f"- {search}" for search in candidate["searches"])
     body = f"""## Why
 
-{candidate['gap']}
+{candidate["gap"]}
 
 ## Scope
 
-{candidate['required_change']}
+{candidate["required_change"]}
 
 ## Non-Goals
 
@@ -182,13 +199,13 @@ def resolve_extend_pick(path: Path, identifier: str, today: date) -> dict[str, A
 ## Acceptance Criteria
 
 {acceptance}
-- [ ] Run the live check with {check['input']} and verify the output is {check['expected_output']}.
+- [ ] Run the live check with {check["input"]} and verify the output is {check["expected_output"]}.
 
 ## Implementation Notes
 
-- Product contract: `{candidate['product_contract']}`
-- Closest implementation: `{candidate['closest_code']}`
-- Strongest reason to defer: {candidate['strongest_objection']}
+- Product contract: `{candidate["product_contract"]}`
+- Closest implementation: `{candidate["closest_code"]}`
+- Strongest reason to defer: {candidate["strongest_objection"]}
 
 Search evidence:
 {searches}
