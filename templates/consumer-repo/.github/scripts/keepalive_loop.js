@@ -37,13 +37,126 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
+async function patchMarkdownForCanonicalGates(issueNumber, markdown, mode) {
+  if (!issueNumber || !markdown) return markdown;
+  const preliminary = await extractAcceptanceCommands(markdown);
+  if (preliminary.length > 0) return markdown;
+  const repoRoot = path.resolve(__dirname, '../..');
+  const helper = path.join(repoRoot, 'scripts/runner_lib/keepalive_canonical_acceptance.py');
+  if (!fs.existsSync(helper)) return markdown;
+  const flag = mode === 'pr' ? '--patch-pr' : '--patch';
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [helper, flag, String(issueNumber)], {
+      encoding: 'utf8',
+      timeout: 30000,
+      cwd: repoRoot,
+      env: { ...process.env, PYTHONPATH: repoRoot },
+    }, (error, output, stderr) => {
+      if (error) {
+        reject(new Error(`Canonical acceptance patch failed: ${error.message || stderr}`));
+      } else {
+        resolve(output);
+      }
+    });
+    child.stdin.on('error', (error) => {
+      reject(new Error(`Canonical acceptance patch failed: ${error.message}`));
+    });
+    child.stdin.end(markdown);
+  });
+  return stdout || markdown;
+}
+
+async function patchIssueMarkdownForCanonicalGates(issueNumber, markdown) {
+  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'issue');
+}
+
+async function patchPullMarkdownForCanonicalGates(issueNumber, markdown) {
+  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'pr');
+}
+
+/**
+ * When a linked issue defines repo-local canonical acceptance (pytest gates) but GitHub
+ * still has legacy prose, persist patched issue/PR bodies so extractAcceptanceCommands and
+ * operators see the same runnable commands.
+ */
+async function persistCanonicalAcceptanceBodiesIfNeeded({ github, context, core, pr }) {
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (!issueNumber) return pr;
+
+  if ((await extractAcceptanceCommands(pr.body || '')).length > 0) {
+    return pr;
+  }
+
+  let patchedIssueBody = null;
+  try {
+    const { data: issue } = await github.rest.issues.get({
+      ...context.repo,
+      issue_number: issueNumber,
+    });
+    const issueBody = issue.body || '';
+    const candidate = await patchIssueMarkdownForCanonicalGates(issueNumber, issueBody);
+    if (
+      candidate !== issueBody
+      && (await extractAcceptanceCommands(candidate)).length > 0
+    ) {
+      patchedIssueBody = candidate;
+    }
+  } catch (error) {
+    core?.warning?.(
+      `Could not load issue #${issueNumber} for canonical acceptance refresh: ${error.message}`,
+    );
+  }
+
+  const patchedPrBody = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
+  const prHasGates = (await extractAcceptanceCommands(patchedPrBody)).length > 0;
+  const prNeedsUpdate = prHasGates && patchedPrBody !== (pr.body || '');
+
+  if (!patchedIssueBody && !prNeedsUpdate) {
+    return pr;
+  }
+
+  if (patchedIssueBody) {
+    await github.rest.issues.update({
+      ...context.repo,
+      issue_number: issueNumber,
+      body: patchedIssueBody,
+    });
+    core?.info?.(
+      `Updated issue #${issueNumber} acceptance criteria with extractable pytest gates.`,
+    );
+  }
+  if (prNeedsUpdate) {
+    const { data: updatedPull } = await github.rest.pulls.update({
+      ...context.repo,
+      pull_number: pr.number,
+      body: patchedPrBody,
+    });
+    core?.info?.(
+      `Updated PR #${pr.number} acceptance criteria with extractable pytest gates.`,
+    );
+    return { ...pr, body: updatedPull.body || patchedPrBody };
+  }
+  return pr;
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  const markdown = issueSnapshot ?? (issueNumber
+  let markdown = issueSnapshot ?? (issueNumber
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
-  const commands = await extractAcceptanceCommands(markdown);
+  if (issueNumber) {
+    markdown = await patchIssueMarkdownForCanonicalGates(issueNumber, markdown);
+  }
+  let commands = await extractAcceptanceCommands(markdown);
+  if (commands.length === 0 && issueNumber && pr.body) {
+    const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body);
+    const prCommands = await extractAcceptanceCommands(patchedPr);
+    if (prCommands.length > 0) {
+      markdown = patchedPr;
+      commands = prCommands;
+    }
+  }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
   const sourceHash = crypto.createHash('sha256').update(JSON.stringify({
@@ -104,9 +217,26 @@ function renderDeterministicGates(body, gates) {
   let inAcceptance = false;
   let acceptanceLevel = 0;
   let checkboxIndex = -1;
+  let fence = null;
+  const stepFence = (line, openFence) => {
+    const delimiter = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (!delimiter) return openFence;
+    const token = delimiter[1];
+    const info = delimiter[2];
+    if (!openFence) {
+      if (token[0] === '`' && info.includes('`')) return openFence;
+      return token;
+    }
+    if (token[0] === openFence[0] && token.length >= openFence.length && !info.trim()) return null;
+    return openFence;
+  };
   const lines = body.split('\n');
   for (let index = 0; index < lines.length; index++) {
-    const heading = lines[index].match(/^(#{1,6})\s+(.+)/);
+    const line = lines[index];
+    const inFence = fence !== null;
+    fence = stepFence(line, fence);
+    if (inFence) continue;
+    const heading = line.match(/^(#{1,6})\s+(.+)/);
     if (heading) {
       if (/^Acceptance criteria\s*$/i.test(heading[2])) {
         inAcceptance = true;
@@ -114,11 +244,18 @@ function renderDeterministicGates(body, gates) {
         checkboxIndex = -1;
       } else if (heading[1].length <= acceptanceLevel) inAcceptance = false;
     }
-    if (!inAcceptance || !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(lines[index])) continue;
+    if (!inAcceptance || !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(line)) continue;
     checkboxIndex++;
-    if (!/^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/.test(lines[index])) continue;
+    if (!/^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/.test(line)) continue;
     let end = index + 1;
-    while (end < lines.length && !/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]|^#{1,6}\s/.test(lines[end])) end++;
+    let scanFence = fence;
+    while (end < lines.length) {
+      const boundaryLine = lines[end];
+      const boundaryInsideFence = scanFence !== null;
+      scanFence = stepFence(boundaryLine, scanFence);
+      if (!boundaryInsideFence && (/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(boundaryLine) || /^#{1,6}\s/.test(boundaryLine))) break;
+      end++;
+    }
     const criterion = lines.slice(index, end).join('\n');
     const matched = gates.commands.filter(command => criterionNamesGate(criterion, checkboxIndex, command));
     if (matched.some(command => findGateResult(gates.results, command)?.exit_code !== 0)) {
@@ -139,6 +276,7 @@ const {
 } = require('./issue_scope_parser');
 const { getGithubApiCache } = require('./github-api-cache-client');
 const {
+  isKeepaliveStateReadError,
   loadKeepaliveState,
   formatStateComment: encodeStateComment,
   upsertStateCommentBody,
@@ -180,7 +318,10 @@ const ATTEMPTED_TASK_LIMIT = 20;
 const AUTOMATION_ATTENTION_LABELS = ['agent:needs-attention'];
 
 /** Classify captured provider output, independently of GitHub API quota deferral. */
-function classifyCompletion(output, exitCode, producedWork = false) {
+function classifyCompletion(output, exitCode, producedWork = false, pushOutcome = '') {
+  // GitHub refused a .github/workflows/ file from the App (push_agent_changes.py). Record that
+  // instead of no_progress/progressed even when the other changes were pushed (#6138).
+  if (String(pushOutcome || '').trim() === 'workflow_file_refused') return 'workflow_file_refused';
   if (producedWork === true) return 'progressed';
   const text = String(output || '');
   // Retry timing alone also occurs on connection and service failures; require
@@ -196,6 +337,127 @@ function classifyCompletion(output, exitCode, producedWork = false) {
   }
   // The writer reconciles this success with measured branch/checklist progress.
   return text.trim() ? 'progressed' : 'no_progress';
+}
+
+/**
+ * A receipt measured productive work. A workflow-file refusal keeps its own reason, so its measured
+ * productivity (the branch head moved or checklist progress was observed) is read from `productive`.
+ */
+function completionProducedWork(record) {
+  const reason = record?.completion?.reason;
+  return reason === 'progressed' ||
+    (reason === 'workflow_file_refused' && record?.productive === true);
+}
+
+const REFUSAL_PATH_CHAR = /[\p{L}\p{N}_\-/]/u;
+const REFUSAL_NAME_CHAR = /[\p{L}\p{N}_]/u;
+
+function codePointBefore(text, index) {
+  if (index <= 0) return '';
+  const low = text.charCodeAt(index - 1);
+  if (index >= 2 && low >= 0xdc00 && low <= 0xdfff) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return text.slice(index - 2, index);
+  }
+  return text[index - 1];
+}
+
+function codePointFrom(text, index) {
+  return index < text.length ? String.fromCodePoint(text.codePointAt(index)) : '';
+}
+
+/**
+ * Blank out each literal occurrence of a refused path that is not part of a longer path. The path
+ * is matched with indexOf, never compiled into a RegExp, so a file name cannot shape a pattern.
+ */
+function removeRefusedPath(text, path) {
+  let out = '';
+  let from = 0;
+  let found = false;
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    if (at < from) continue;
+    const before = codePointBefore(text, at);
+    const end = at + path.length;
+    const after = codePointFrom(text, end);
+    if (before && (before === '.' || REFUSAL_PATH_CHAR.test(before))) continue;
+    if (after && (REFUSAL_PATH_CHAR.test(after) ||
+      (after === '.' && REFUSAL_NAME_CHAR.test(codePointFrom(text, end + 1))))) continue;
+    out += `${text.slice(from, at)} `;
+    from = end;
+    found = true;
+  }
+  return { text: out + text.slice(from), found };
+}
+
+/**
+ * File references left in free text: a qualified path (a directory separator and a file extension)
+ * or a repository-root file such as `README.md`.
+ */
+function filePathsIn(text) {
+  return (String(text).match(/[\p{L}\p{N}_\-./]+/gu) || [])
+    .map(token => token.replace(/\.+$/, ''))
+    .filter(token => !token.startsWith('/') && (token.includes('/')
+      ? /\/[^/]*\.[\p{L}\p{N}_]+$/u.test(token)
+      : /^[\p{L}\p{N}_\-.]{2,}\.\p{L}[\p{L}\p{N}_]*$/u.test(token)));
+}
+
+/**
+ * True when one open task needs only the refused files: it names at least one exactly (qualified
+ * path, or a basename that identifies a single refused file) and names no other file.
+ */
+function taskNeedsOnlyRefusedFiles(task, refused) {
+  let rest = ` ${task} `.replace(/(^|[^\p{L}\p{N}_\-/.])\.\//gu, '$1');
+  let named = false;
+  const take = path => {
+    const result = removeRefusedPath(rest, path);
+    rest = result.text;
+    named = named || result.found;
+  };
+  [...refused].sort((a, b) => b.length - a.length).forEach(take);
+  const basenames = new Map();
+  for (const path of refused) {
+    const name = path.split('/').pop();
+    basenames.set(name, (basenames.get(name) || 0) + 1);
+  }
+  for (const [name, count] of basenames) {
+    if (count === 1 && name) take(name);
+  }
+  return named && filePathsIn(rest).length === 0;
+}
+
+/**
+ * True when the latest completion was a workflow-file refusal bound to the PR's current head and
+ * every unchecked task needs only the refused files. Another hosted round could only write the same
+ * refused change again, so it waits for a local agent or a new head (#6138). The refusal is bound to
+ * the verified delivery SHA (or the rejected target head of a refusal-only round), not to the later
+ * head observed for productivity.
+ */
+function workflowRefusalBlocksHead(completion, headSha, tasksText) {
+  if (completion?.completion?.reason !== 'workflow_file_refused') return false;
+  const head = String(headSha || '').trim();
+  const boundHead = String(completion.completion.refused_head_sha || '').trim();
+  if (!head || !boundHead || head !== boundHead) return false;
+  const refused = [...new Set((completion.completion.refused_files || [])
+    .map(path => String(path).trim()).filter(Boolean))];
+  if (refused.length === 0) return false;
+  const lines = String(tasksText || '').split(/\r?\n/);
+  const open = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const match = /^\s*(?:[-*+]|\d+[.)])\s+\[\s\]\s+(.*)/.exec(line);
+    if (match) {
+      // Start a new task with this line's text
+      let taskText = match[1];
+      // Fold continuation lines: indented lines following this checkbox line
+      let j = i + 1;
+      while (j < lines.length && /^\s{2,}/.test(lines[j])) {
+        taskText += ' ' + lines[j].trim();
+        j++;
+      }
+      open.push(taskText);
+    }
+  }
+  return open.length > 0 && open.every(task => taskNeedsOnlyRefusedFiles(task, refused));
 }
 
 /** Read the latest terminal record bound to its authoritative runner reservation. */
@@ -257,14 +519,14 @@ async function loadLatestCompletion({ github, context, prNumber }) {
   // An in-flight newer reservation must not expose an older provider's success
   // as fresh cleanup evidence, or replay an old rate-limit decision.
   if (!latest || Date.parse(latest.completed_at) < newestPendingAt) return null;
-  const progressedAt = Math.max(0, ...records.filter(r => r.completion?.reason === 'progressed')
+  const progressedAt = Math.max(0, ...records.filter(completionProducedWork)
     .map(r => Date.parse(r.completed_at)));
   const { isAgentInstallFailure } = require('./agent_delegation_policy.js');
   return {
     ...latest,
     install_failure_receipts: records.filter(isAgentInstallFailure),
     successful_completion_receipts: records.filter(r => r.status === 'completed' &&
-      (r.completion?.reason === 'progressed' || r.result?.success === true)),
+      (completionProducedWork(r) || r.result?.success === true)),
     rate_limit_receipts: records.filter(r =>
       r.completion?.reason === 'rate_limited' && Date.parse(r.completed_at) > progressedAt),
   };
@@ -900,12 +1162,17 @@ async function fetchPrFilesCached({ github, context, prNumber, core }) {
   return cache.getOrSet({
     key,
     fetcher: async () => {
-      const { data } = await github.rest.pulls.listFiles({
+      const params = {
         owner,
         repo,
         pull_number: prNumber,
         per_page: 100,
-      });
+      };
+      if (typeof github.paginate === 'function') {
+        const files = await github.paginate(github.rest.pulls.listFiles, params);
+        return Array.isArray(files) ? files : [];
+      }
+      const { data } = await github.rest.pulls.listFiles(params);
       return Array.isArray(data) ? data : [];
     },
   });
@@ -1890,6 +2157,39 @@ function validateScopeCompliance(filesChanged, scopePatterns) {
 }
 
 /**
+ * When deterministic gates canonicalise acceptance criteria, surface that wording
+ * in the agent appendix instead of legacy PR prose that yields zero extractable gates.
+ */
+function mergeCanonicalAcceptanceSections(sections, deterministicGates) {
+  if (!sections || !deterministicGates?.markdown) return sections;
+  const gated = parseKeepaliveChecklistSections(deterministicGates.markdown);
+  if (!gated?.acceptance) return sections;
+  return { ...sections, acceptance: gated.acceptance };
+}
+
+/**
+ * Surface canonical pytest acceptance in the agent appendix when the PR still
+ * uses legacy prose and deterministic gates are not active (for example Cursor
+ * dispatches before the pre-agent gate runner).
+ */
+async function resolveAppendixAcceptanceSections(normalisedSections, deterministicGates, pr) {
+  const merged = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
+  if (deterministicGates?.markdown) return merged;
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (!issueNumber || !merged?.acceptance) return merged;
+  const gateScript = path.join(path.resolve(__dirname, '../..'), 'scripts/runner_lib/acceptance_gate.py');
+  if (!fs.existsSync(gateScript)) return merged;
+  const preliminary = await extractAcceptanceCommands(merged.acceptance);
+  if (preliminary.length > 0) return merged;
+  const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
+  const patchedSections = parseKeepaliveChecklistSections(patchedPr);
+  if (!patchedSections?.acceptance || patchedSections.acceptance === merged.acceptance) {
+    return merged;
+  }
+  return { ...merged, acceptance: patchedSections.acceptance };
+}
+
+/**
  * Build the task appendix that gets passed to the agent prompt.
  * This provides explicit, structured tasks and acceptance criteria.
  * @param {object} sections - Parsed scope/tasks/acceptance sections
@@ -2342,6 +2642,89 @@ function hasRateLimitSignal(text) {
   return RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(candidate));
 }
 
+function defaultKeepaliveRetryWorkflowId() {
+  return process.env.GITHUB_WORKFLOW === 'Agents Gate Followups'
+    ? 'agents-81-gate-followups.yml'
+    : 'agents-keepalive-loop.yml';
+}
+
+function normaliseKeepaliveTopology(retryWorkflowId) {
+  const id = normalise(retryWorkflowId);
+  return id === 'agents-keepalive-loop.yml' ? 'root' : 'consumer';
+}
+
+function consumerLabelWakeupSupported(options = {}) {
+  if (typeof options.labelWakeupSupported === 'boolean') {
+    return options.labelWakeupSupported;
+  }
+  return process.env.USE_CONSOLIDATED_WORKFLOWS === 'true';
+}
+
+/**
+ * Build operator-facing recovery copy for a keepalive topology.
+ * @param {'root'|'consumer'} topology
+ * @param {{ labelWakeupSupported?: boolean }} [options]
+ */
+function buildKeepaliveRecoveryText(topology, options = {}) {
+  const resolved = topology === 'root' ? 'root' : 'consumer';
+  const dispatchWorkflow = resolved === 'root'
+    ? 'agents-keepalive-loop.yml'
+    : 'agents-81-gate-followups.yml';
+  const labelStep = 'Add the `agent:retry` label to this PR';
+  const dispatchRetryStep = `Dispatch \`${dispatchWorkflow}\` with \`force_retry=true\``;
+  const labelWakeupSupported = resolved === 'root' || consumerLabelWakeupSupported(options);
+  const immediateRetryStep = resolved === 'root' || labelWakeupSupported
+    ? `${labelStep} (or ${dispatchRetryStep})`
+    : dispatchRetryStep;
+  const immediateRetryBullet = `- ${immediateRetryStep}`;
+  const immediateRetryShort = `- ${labelStep}`;
+  const consumerRetryBullet = immediateRetryBullet;
+  const pauseClearEvents = labelWakeupSupported
+    ? `\`agent:retry\` (or \`workflow_dispatch\` of \`${dispatchWorkflow}\` with \`force_retry=true\`), ` +
+        'the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change'
+    : `\`workflow_dispatch\` of \`${dispatchWorkflow}\` with \`force_retry=true\`, ` +
+        'the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
+  const retryTriggerNoun = resolved === 'root'
+    ? 'keepalive loop'
+    : 'Gate followups keepalive evaluation';
+  const rateLimitRestartStep2 = resolved === 'root'
+    ? (
+      `2. **Add** the \`agent:retry\` label to this PR\n` +
+      `   - This will trigger the ${retryTriggerNoun} to retry\n` +
+      '   - The `agent:rate-limited` label will be automatically removed'
+    )
+    : (
+      `2. **Retry** via ${dispatchRetryStep}\n` +
+      `   - This will trigger the ${retryTriggerNoun} to retry\n` +
+      (labelWakeupSupported
+        ? '   - Consolidated repos (`USE_CONSOLIDATED_WORKFLOWS==\'true\'`) may also use the `agent:retry` label when `agents:keepalive` is present\n'
+        : '')
+      + '   - The `agent:rate-limited` label will be automatically removed'
+    );
+  const skippedLeadLine = resolved === 'consumer'
+    ? `${consumerRetryBullet}, OR`
+    : `${immediateRetryShort}, OR`;
+  const cancelledLeadLine = resolved === 'consumer' ? consumerRetryBullet : immediateRetryShort;
+  return {
+    immediateRetryBullet,
+    immediateRetryShort,
+    skippedRetryLines: [
+      '**To retry:**',
+      skippedLeadLine,
+      '- Wait for conditions to resolve (e.g., Gate success, labels present)',
+    ],
+    cancelledRetryLines: [
+      '**To retry:**',
+      cancelledLeadLine,
+    ],
+    pauseClearEvents,
+    rateLimitRestartStep2,
+    deferImmediateRetry: `**To retry immediately:** ${immediateRetryStep}`,
+    dispatchWorkflow,
+    labelWakeupSupported,
+  };
+}
+
 // Comment marker for rate limit notifications to prevent spam
 const RATE_LIMIT_COMMENT_MARKER = '<!-- rate-limit-notification -->';
 // Minimum time between rate limit notifications (1 hour in ms)
@@ -2362,17 +2745,24 @@ async function hasRecentRateLimitNotification({ github: rawGithub, context, prNu
   }
 
   try {
-    const { data: comments } = await github.rest.issues.listComments({
+    // listComments returns oldest-first and ignores sort/direction, so bound the
+    // read with `since`: only comments updated within the cooldown window can
+    // satisfy the created_at check below, regardless of how long the PR thread is.
+    const now = Date.now();
+    const listParams = {
       owner: context.repo.owner,
       repo: context.repo.repo,
       issue_number: prNumber,
-      per_page: 20,
-      sort: 'created',
-      direction: 'desc',
-    });
+      per_page: 100,
+      since: new Date(now - RATE_LIMIT_NOTIFICATION_COOLDOWN_MS).toISOString(),
+    };
+    const comments =
+      typeof github.paginate === 'function'
+        ? await github.paginate(github.rest.issues.listComments, listParams)
+        : (await github.rest.issues.listComments(listParams)).data || [];
 
-    const now = Date.now();
-    for (const comment of comments) {
+    for (let i = comments.length - 1; i >= 0; i--) {
+      const comment = comments[i];
       if (comment.body && comment.body.includes(RATE_LIMIT_COMMENT_MARKER)) {
         const commentTime = new Date(comment.created_at).getTime();
         if (now - commentTime < RATE_LIMIT_NOTIFICATION_COOLDOWN_MS) {
@@ -2415,6 +2805,7 @@ async function postRateLimitNotification({
   remaining,
   action,
   reason,
+  retryWorkflowId,
 }) {
   // Wrap github client with rate-limit-aware retry
   let github;
@@ -2424,6 +2815,11 @@ async function postRateLimitNotification({
     core?.warning?.(`Failed to wrap GitHub client: ${error.message} - using raw client`);
     github = rawGithub;
   }
+
+  const topology = normaliseKeepaliveTopology(
+    retryWorkflowId || defaultKeepaliveRetryWorkflowId(),
+  );
+  const recoveryText = buildKeepaliveRecoveryText(topology);
 
   const result = { posted: false, labeled: false, skipped: false, error: null };
 
@@ -2468,9 +2864,7 @@ The keepalive loop has been **paused** because GitHub API rate limits have been 
 
 ### To restart the agent
 1. **Wait** for the rate limit to reset (see time above)
-2. **Add** the \`agent:retry\` label to this PR
-   - This will trigger the keepalive loop to retry
-   - The \`agent:rate-limited\` label will be automatically removed
+${recoveryText.rateLimitRestartStep2}
 
 _If this happens frequently, consider adjusting workflow concurrency or rate limit capacity._
 `;
@@ -2831,6 +3225,47 @@ function resolveAgentRunFailurePause({
   };
 }
 
+/**
+ * Remove every concrete `agent:<key>` label on a PR except `agent:<keepAgent>`.
+ * `agent:auto` and the control labels (agent:rate-limited, ...) are never removed,
+ * and neither are non-agent labels such as `agents:keepalive`. `alsoRemove` names
+ * extra agent keys to clear even when the label is not on the PR (a 404 is ignored).
+ * Returns the label names expected to remain on the PR.
+ */
+async function removeOtherConcreteAgentLabels({
+  github, context, prNumber, labelNames, registry, keepAgent, alsoRemove = [],
+}) {
+  const { NON_ROUTING_AGENT_KEYS } = require('./agent_registry.js');
+  const concreteKeys = new Set(
+    Object.keys(registry?.agents || {}).map((key) => normalise(String(key || '')).toLowerCase()),
+  );
+  const keep = normalise(String(keepAgent || '')).toLowerCase();
+  const isConcrete = (key) => key && concreteKeys.has(key) && !NON_ROUTING_AGENT_KEYS.has(key);
+  const toRemove = new Map();
+  for (const name of labelNames) {
+    const normalized = normalise(String(name || '')).toLowerCase();
+    if (!normalized.startsWith('agent:')) continue;
+    const key = normalized.slice('agent:'.length);
+    if (isConcrete(key) && key !== keep && !toRemove.has(key)) toRemove.set(key, String(name));
+  }
+  for (const extra of alsoRemove) {
+    const key = normalise(String(extra || '')).toLowerCase();
+    if (key && key !== keep && !NON_ROUTING_AGENT_KEYS.has(key) && !toRemove.has(key)) {
+      toRemove.set(key, `agent:${key}`);
+    }
+  }
+  for (const name of toRemove.values()) {
+    try {
+      await github.rest.issues.removeLabel({ ...context.repo, issue_number: prNumber, name });
+    } catch (error) {
+      // A label that is already gone must not abort the switch or the recovery.
+      if (error?.status !== 404) throw error;
+    }
+  }
+  const removed = new Set(Array.from(toRemove.keys()).map((key) => `agent:${key}`));
+  return labelNames.filter((name) => !removed.has(normalise(String(name || '')).toLowerCase()));
+}
+
 async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload: overridePayload, overridePrNumber, forceRetry, deterministicGatesEnabled = false }) {
   // Wrap github client with rate-limit-aware retry for all API calls
   let github;
@@ -3071,12 +3506,61 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       }
     }
 
-    const stateResult = await loadKeepaliveState({
-      github,
-      context,
-      prNumber,
-      trace: config.trace,
-    });
+    let stateResult;
+    try {
+      stateResult = await loadKeepaliveState({
+        github,
+        context,
+        prNumber,
+        trace: config.trace,
+      });
+    } catch (error) {
+      if (isKeepaliveStateReadError(error)) {
+        core?.warning?.(
+          `Keepalive state could not be read for PR #${prNumber}; ending round as wait (state-unreadable) without writing state: ${error.message}`,
+        );
+        return {
+          prNumber,
+          prRef: pr.head.ref || '',
+          baseRef: pr.base?.ref || '',
+          headSha: pr.head.sha || '',
+          action: 'wait',
+          reason: 'state-unreadable',
+          promptMode: 'normal',
+          promptFile: PROMPT_ROUTES.normal.file,
+          executionProfile: null,
+          gateConclusion,
+          config,
+          iteration: 0,
+          maxIterations: toPositiveInteger(config.max_iterations, 0) || 12,
+          failureThreshold: toNumber(config.failure_threshold, 3),
+          checkboxCounts,
+          taskProgressSnapshot,
+          hasAgentLabel,
+          hasHighPrivilege,
+          agentType,
+          agentRoutingMode,
+          delegationReason,
+          delegationShouldSwitch,
+          delegationSource,
+          policyVersion,
+          taskAppendix: '',
+          deterministicGates: null,
+          keepaliveEnabled,
+          stateCommentId: 0,
+          state: {},
+          forceRetry: Boolean(forceRetry),
+          hasConflict: false,
+          conflictSource: null,
+          conflictFiles: [],
+          needsProgressReview: false,
+          roundsWithoutTaskCompletion: 0,
+          rateLimitStatus,
+          scopeCompliance,
+        };
+      }
+      throw error;
+    }
     const state = stateResult.state || {};
     let completion = null;
     try {
@@ -3085,10 +3569,11 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       const backoffs = completion?.rate_limit_receipts || [];
       const expired = backoffs.filter(record => rateLimitExpired(record));
       const active = backoffs.filter(record => !rateLimitExpired(record));
-      const drained = completionReason === 'progressed' ||
+      const producedWork = completionProducedWork(completion);
+      const drained = producedWork ||
         (expired.length > 0 && active.length === 0);
       const clearTried = labels.filter(label => label.startsWith('agents:tried-') &&
-        (completionReason === 'progressed' || expired.some(record =>
+        (producedWork || expired.some(record =>
           label === `agents:tried-${record.provider}`)));
       for (const label of clearTried) {
         try {
@@ -3123,8 +3608,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     }
     // Only callers with the pre-agent execution step may enable this contract.
     // Consumer event hubs activate it when their corresponding runner is shipped.
+    let prForAcceptanceGates = pr;
+    if (deterministicGatesEnabled && allTasksDone && tasksPresent) {
+      prForAcceptanceGates = await persistCanonicalAcceptanceBodiesIfNeeded({
+        github, context, core, pr,
+      });
+    }
     const deterministicGates = deterministicGatesEnabled && allTasksDone && tasksPresent
-      ? await acceptanceGatePlan({ github, context, pr, state }) : null;
+      ? await acceptanceGatePlan({ github, context, pr: prForAcceptanceGates, state }) : null;
 
     // Sweep and event wakeups share startup recovery and agent:auto delegation.
     const { recentInstallFailures } = require('./agent_delegation_policy.js');
@@ -3155,12 +3646,18 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         const routeWeightsUrl = process.env.ROUTE_WEIGHTS_URL || DEFAULT_ROUTE_WEIGHTS_URL;
         const routeWeights = await fetchRouteWeights({ url: routeWeightsUrl });
         const roundKind = resolveRoundKind({ labels, state });
-        const decision = decideNextAgent({
+        // Original-case label names, so removals target the exact label on the PR.
+        // Filter labelObjects against the reconciled labels set so that cleared
+        // agents:tried-* labels are never passed back into decideNextAgent.
+        const activeLabels = new Set(labels);
+        let routingLabelNames = labelObjects.map((label) => String(label?.name ?? label ?? ''))
+          .filter((name) => activeLabels.has(normalise(name).toLowerCase()));
+        const decide = () => decideNextAgent({
           // Include PR identity so empty/legacy keepalive state still seeds
           // exploration from the live PR rather than the degenerate seed 0.
           state: { ...state, pr_number: prNumber },
           completion,
-          labels: labels.map(String),
+          labels: routingLabelNames.map((name) => normalise(name).toLowerCase()),
           secrets,
           registry,
           runnableAgents,
@@ -3168,6 +3665,35 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
           roundKind,
           core,
         });
+        let decision = decide();
+        // Recover PRs left with two concrete agent labels by an earlier switch that
+        // only removed the previous agent's label. When the agent of the last switch
+        // (from delegation_log) is one of the labelled agents, keep its label, drop
+        // the others and evaluate again in this round. Otherwise the conflict is not
+        // ours to resolve: wait.
+        if (decision.reason === 'multiple-agent-labels' && !decision.agent &&
+          !pausedByLabel && !humanBlocked && !runCapZero) {
+          const { NON_ROUTING_AGENT_KEYS } = require('./agent_registry.js');
+          const concreteKeys = new Set(
+            Object.keys(registry.agents || {}).map((key) => normalise(String(key || '')).toLowerCase()),
+          );
+          const delegationLog = Array.isArray(state.delegation_log) ? state.delegation_log : [];
+          const lastChosenAgent = normalise(String(delegationLog[delegationLog.length - 1]?.chosen_agent || '')).toLowerCase();
+          const labelled = Array.from(new Set(routingLabelNames
+            .map((name) => normalise(name).toLowerCase())
+            .filter((name) => name.startsWith('agent:'))
+            .map((name) => name.slice('agent:'.length))
+            .filter((key) => concreteKeys.has(key) && !NON_ROUTING_AGENT_KEYS.has(key))));
+          if (lastChosenAgent && labelled.includes(lastChosenAgent)) {
+            core?.info?.(
+              `Recovering multiple agent labels (${labelled.join(', ')}): keeping agent:${lastChosenAgent}`
+            );
+            routingLabelNames = await removeOtherConcreteAgentLabels({
+              github, context, prNumber, labelNames: routingLabelNames, registry, keepAgent: lastChosenAgent,
+            });
+            decision = decide();
+          }
+        }
         recoveringInstallFailure ||= installFailures.has(decision.previousAgent);
         if (decision.agent) {
           if (decision.shouldSwitch && !pausedByLabel && !humanBlocked && !runCapZero && keepaliveEnabled) {
@@ -3180,18 +3706,17 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
             // the new agent even when the previous label is already absent: nesting
             // the add behind a previous-label match left agent:auto-only PRs without
             // a concrete route after a rate-limit switch from the completion provider.
-            if (decision.previousAgent) {
-              try {
-                await github.rest.issues.removeLabel({
-                  ...context.repo, issue_number: prNumber,
-                  name: `agent:${decision.previousAgent}`,
-                });
-              } catch (error) {
-                // A missing previous-agent label must not abort the same-evaluate
-                // switch: otherwise rate_limited catch clears the decided agent.
-                if (error?.status !== 404) throw error;
-              }
-            }
+            // Remove every other concrete agent label, not only the previous
+            // agent's: under agent:auto the agent that ran last is often not the
+            // one whose label the PR carries, and a leftover label makes the next
+            // round wait on multiple-agent-labels for good. A missing label (404)
+            // must not abort the same-evaluate switch: otherwise the rate_limited
+            // catch clears the decided agent.
+            routingLabelNames = await removeOtherConcreteAgentLabels({
+              github, context, prNumber, labelNames: routingLabelNames, registry,
+              keepAgent: decision.agent,
+              alsoRemove: decision.previousAgent ? [decision.previousAgent] : [],
+            });
             await github.rest.issues.addLabels({
               ...context.repo, issue_number: prNumber, labels: [`agent:${decision.agent}`],
             });
@@ -3357,9 +3882,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const shouldStopForMaxIterations = reachedMaxIterations && !forceRetry;
 
     // Build task appendix for the agent prompt (after state load for reconciliation info)
+    const appendixSections = await resolveAppendixAcceptanceSections(
+      normalisedSections,
+      deterministicGates,
+      prForAcceptanceGates.body !== pr.body ? { ...prForAcceptanceGates } : pr,
+    );
     const taskAppendix = [
       deterministicGatePrompt(deterministicGates),
-      buildTaskAppendix(normalisedSections, checkboxCounts, state, { prBody: pr.body }),
+      buildTaskAppendix(appendixSections, checkboxCounts, state, { prBody: pr.body }),
     ].filter(Boolean).join('\n\n');
 
     // Check for merge conflicts - this takes priority over other work
@@ -3563,6 +4093,23 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       reason = 'ready';
     }
 
+    // Another hosted round would repeat work GitHub already refused for this exact head, whether it
+    // would be reached as a normal round, a Gate-failure fix, or a Gate bypass. Forced retries stay.
+    if (
+      ['run', 'fix'].includes(action) &&
+      !forceRetry &&
+      tasksRemaining &&
+      workflowRefusalBlocksHead(completion, pr.head.sha, combinedChecklist)
+    ) {
+      core?.info?.(
+        `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +
+          `task needs those files (was ${action}: ${reason}); a local agent must apply ` +
+          'refused-workflow-files.patch.',
+      );
+      action = 'skip';
+      reason = 'workflow-file-refused';
+    }
+
     // Scope enforcement: if all tasks appear complete but there are scope
     // violations, block the tasks-complete stop.  The agent must clean up
     // out-of-scope changes before the PR can be considered done.
@@ -3662,10 +4209,8 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         action = 'wait';
         reason = 'failure-threshold';
         if (core) {
-          const isConsumerWorkflow = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups';
-          const releaseHint = isConsumerWorkflow
-            ? 'workflow_dispatch of agents-81-gate-followups.yml with force_retry=true, the issued recovery lease, a new head commit, or an execution agent change'
-            : 'agent:retry (or workflow_dispatch with force_retry=true), the issued recovery lease, a new head commit, or an execution agent change';
+          const topology = process.env.GITHUB_WORKFLOW === 'Agents Gate Followups' ? 'consumer' : 'root';
+          const releaseHint = buildKeepaliveRecoveryText(topology).pauseClearEvents;
           core.info(
             `Agent-run failure threshold reached (${failurePause.count}/${failurePause.threshold}); ` +
             `paused until ${releaseHint}.`,
@@ -3828,6 +4373,12 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const gateConclusion = normalise(inputs.gateConclusion || inputs.gate_conclusion);
     let action = normalise(inputs.action);
     let reason = normalise(inputs.reason);
+    if (action === 'wait' && reason === 'state-unreadable') {
+      core?.warning?.(
+        `Skipping keepalive summary update for PR #${prNumber}: state was unreadable; writing no state.`,
+      );
+      return { action: 'wait', reason: 'state-unreadable', stateWritten: false };
+    }
     const tasksTotalInput = inputs.tasksTotal ?? inputs.tasks_total;
     const tasksUncheckedInput = inputs.tasksUnchecked ?? inputs.tasks_unchecked;
     const keepaliveEnabledInput = inputs.keepaliveEnabled ?? inputs.keepalive_enabled;
@@ -3864,17 +4415,29 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       true,
     );
 
+    let loadedState;
+    try {
+      loadedState = await loadKeepaliveState({
+        github,
+        context,
+        prNumber,
+        trace: stateTrace,
+      });
+    } catch (error) {
+      if (isKeepaliveStateReadError(error)) {
+        core?.warning?.(
+          `Keepalive state could not be read for PR #${prNumber} during summary update; ending round as wait (state-unreadable) without writing state: ${error.message}`,
+        );
+        return { action: 'wait', reason: 'state-unreadable', stateWritten: false };
+      }
+      throw error;
+    }
     const {
       state: previousState,
       commentId,
       commentAuthorLogin,
       commentAuthorType,
-    } = await loadKeepaliveState({
-      github,
-      context,
-      prNumber,
-      trace: stateTrace,
-    });
+    } = loadedState;
     const trustedSummaryAuthor = normalise(
       inputs.trusted_summary_author ?? inputs.trustedSummaryAuthor,
     ).toLowerCase();
@@ -4031,14 +4594,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       prHeadSha;
     const retryWorkflowId = normalise(
       inputs.retry_workflow_id ?? inputs.retryWorkflowId,
-    ) || 'agents-81-gate-followups.yml';
-    const supportsRetryLabel = retryWorkflowId === 'agents-keepalive-loop.yml';
-    const pauseClearEventsText = supportsRetryLabel
-      ? '`agent:retry` (or `workflow_dispatch` with `force_retry=true`), the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change'
-      : '`workflow_dispatch` of `agents-81-gate-followups.yml` with `force_retry=true` (`agent:retry` alone does not wake consumer keepalive), the issued recovery lease (retried by the hourly sweep if deferred), a new PR head commit, or an execution agent change';
-    const manualRetryInstruction = supportsRetryLabel
-      ? '- Add the `agent:retry` label to this PR (or dispatch `agents-keepalive-loop.yml` with `force_retry=true`)'
-      : '- Run `agents-81-gate-followups.yml` via `workflow_dispatch` with `force_retry=true` (`agent:retry` alone does not trigger consumer keepalive)';
+    ) || defaultKeepaliveRetryWorkflowId();
+    const recoveryText = buildKeepaliveRecoveryText(normaliseKeepaliveTopology(retryWorkflowId));
+    const pauseClearEventsText = recoveryText.pauseClearEvents;
+    const manualRetryInstruction = recoveryText.immediateRetryBullet;
     // Revalidate a stop immediately before publishing completion/merge routing.
     // The evaluated head or live source issue can change before this job runs.
     if (toBool(inputs.deterministic_gates_enabled, false) && action === 'stop' && reason === 'tasks-complete') {
@@ -4685,12 +5244,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
         
         // Add restart instructions for skipped runs
-        summaryLines.push(
-          '',
-          '**To retry:**',
-          '- Add the `agent:retry` label, OR',
-          '- Wait for conditions to resolve (e.g., Gate success, labels present)',
-        );
+        summaryLines.push('', ...recoveryText.skippedRetryLines);
       } else if (runResult === 'cancelled') {
         summaryLines.push(
           `| Result | Value |`,
@@ -4700,11 +5254,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
         
         // Add restart instructions for cancelled runs
-        summaryLines.push(
-          '',
-          '**To retry:**',
-          '- Add the `agent:retry` label to this PR',
-        );
+        summaryLines.push('', ...recoveryText.cancelledRetryLines);
       } else {
         summaryLines.push(
           `| Result | Value |`,
@@ -4876,7 +5426,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         summaryLines.push(
           'Keepalive deferred due to a transient Gate cancellation (likely rate limits). It will retry later.',
           '',
-          '**To retry immediately:** Add the `agent:retry` label to this PR',
+          recoveryText.deferImmediateRetry,
         );
       }
     }
@@ -6663,13 +7213,18 @@ module.exports = {
   resolveIndependentVerifier,
   heldAgentsFromRouteWeights,
   classifyCompletion,
+  workflowRefusalBlocksHead,
+  completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
+  persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
   countCheckboxes,
   cascadeParentCheckboxes,
   parseConfig,
   buildTaskAppendix,
+  mergeCanonicalAcceptanceSections,
+  resolveAppendixAcceptanceSections,
   buildTaskProgressSnapshot,
   extractSourceSection,
   resolvePrNumber,
@@ -6683,6 +7238,8 @@ module.exports = {
   checkRateLimitStatus,
   postRateLimitNotification,
   hasRecentRateLimitNotification,
+  buildKeepaliveRecoveryText,
+  normaliseKeepaliveTopology,
   RATE_LIMIT_COMMENT_MARKER,
   appendWorkLogEntry,
   formatWorkLogEntry,

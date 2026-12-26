@@ -93,6 +93,9 @@ def publisher(tmp_path):
               shift 2
               exec "$REAL_PYTHON" -IS "$HTTP_REPLAY" "$@"
             fi
+            case "$1" in
+              *push_agent_changes.py) shift; exec "$REAL_PYTHON" "$PUSH_AGENT_CHANGES" "$@" ;;
+            esac
             exec "$REAL_GIT" add tracked.txt
         """,
     }
@@ -168,6 +171,7 @@ exec(compile(sys.stdin.read(), "<publisher>", "exec"))
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "REAL_GIT": GIT,
         "REAL_PYTHON": str(Path(sys.executable).resolve()),
+        "PUSH_AGENT_CHANGES": str(ROOT / "scripts/push_agent_changes.py"),
         "CODEX_API_CLIENT": base64.b64encode(
             (ROOT / "scripts/api_client.py").read_bytes()
         ).decode(),

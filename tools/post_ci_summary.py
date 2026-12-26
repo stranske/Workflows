@@ -868,6 +868,176 @@ def _format_coverage_delta_lines(
     return [f"- Coverage delta: {' | '.join(parts)}"] if parts else []
 
 
+BLOCKER_HEADING = "## Why this pull request is not merged"
+GATE_STATUS_CONTEXT = "Gate / gate"
+_ERROR_LINE_PREFIXES = ("error:", "ERROR:", "FAILED ", "E  ")
+_MAX_ERROR_CHARS = 500
+_LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?")
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_FAILED_STATES = {
+    "failure",
+    "failed",
+    "error",
+    "cancelled",
+    "timed_out",
+    "action_required",
+    "startup_failure",
+}
+_WAITING_STATES = {"pending", "queued", "in_progress", "waiting", "requested", "expected"}
+
+
+def _strip_log_timestamp(line: str) -> str:
+    without_ts = _LOG_TIMESTAMP.sub("", line.rstrip("\r"), count=1)
+    return _ANSI_ESCAPE.sub("", without_ts)
+
+
+def _first_log_error(log_text: str) -> str | None:
+    """Return the first error line of a masked job log plus the two lines after it."""
+
+    lines = [_strip_log_timestamp(line) for line in log_text.splitlines()]
+    for index, line in enumerate(lines):
+        if line.startswith(_ERROR_LINE_PREFIXES):
+            excerpt = "\n".join(lines[index : index + 3]).rstrip()
+            if len(excerpt) > _MAX_ERROR_CHARS:
+                excerpt = excerpt[: _MAX_ERROR_CHARS - 1].rstrip() + "…"
+            return excerpt
+    return None
+
+
+def _read_job_log(job: Mapping[str, object]) -> str | None:
+    log_file = job.get("log_file")
+    if not isinstance(log_file, str) or not log_file:
+        return None
+    try:
+        return Path(log_file).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _job_state(job: Mapping[str, object]) -> str | None:
+    conclusion = job.get("conclusion")
+    if isinstance(conclusion, str) and conclusion:
+        return conclusion.lower()
+    status = job.get("status")
+    if isinstance(status, str) and status and status.lower() != "completed":
+        return status.lower()
+    return None
+
+
+def _safe_text(value: object) -> str:
+    return str(value or "").replace("\n", " ").replace("`", "'").strip()
+
+
+def _merge_conflict_line(mergeable: Mapping[str, object] | None) -> str | None:
+    if not isinstance(mergeable, Mapping):
+        return None
+    state = str(mergeable.get("mergeable_state") or "").lower()
+    if state != "dirty" and mergeable.get("mergeable") is not False:
+        return None
+    base_ref = _safe_text(mergeable.get("base_ref")) or "main"
+    return f"- ⚠️ The branch conflicts with `{base_ref}` and must be updated before it can merge."
+
+
+def _collect_blocker_section(
+    runs: Sequence[Mapping[str, object]],
+    *,
+    commit_statuses: Sequence[Mapping[str, object]] | None = None,
+    check_runs: Sequence[Mapping[str, object]] | None = None,
+    mergeable: Mapping[str, object] | None = None,
+    gate_verdict: Mapping[str, object] | None = None,
+) -> list[str]:
+    """Build the "Why this pull request is not merged" section, or [] when nothing blocks."""
+
+    failed_entries: list[tuple[str, str | None]] = []
+    waiting_jobs: list[str] = []
+    for run in runs:
+        if not isinstance(run, Mapping):
+            continue
+        jobs = run.get("jobs")
+        if not isinstance(jobs, Sequence) or isinstance(jobs, str | bytes):
+            continue
+        for job in jobs:
+            if not isinstance(job, Mapping):
+                continue
+            name = _safe_text(job.get("name"))
+            state = _job_state(job)
+            if not name or state is None:
+                continue
+            if state in _FAILED_STATES:
+                log_text = _read_job_log(job)
+                error = _first_log_error(log_text) if log_text else None
+                failed_entries.append((name, error))
+            elif state in _WAITING_STATES:
+                waiting_jobs.append(name)
+
+    has_non_summary_failure = any(name.casefold() != "summary" for name, _ in failed_entries)
+    failed_groups: dict[str | None, list[str]] = {}
+    for name, error in failed_entries:
+        # After a failed Gate run, the completed `summary` aggregator job fails
+        # only because it enforces explicit Gate success; omit it when it has no
+        # error line of its own and another job already failed.
+        if has_non_summary_failure and name.casefold() == "summary" and error is None:
+            continue
+        failed_groups.setdefault(error, []).append(name)
+
+    has_gate_verdict = isinstance(gate_verdict, Mapping) and bool(
+        str(gate_verdict.get("state") or "").strip()
+    )
+    statuses: list[Mapping[str, object]] = [
+        status
+        for status in commit_statuses or []
+        if isinstance(status, Mapping)
+        and not (has_gate_verdict and status.get("context") == GATE_STATUS_CONTEXT)
+    ]
+    if has_gate_verdict and isinstance(gate_verdict, Mapping):
+        statuses.append({"context": GATE_STATUS_CONTEXT, **gate_verdict})
+
+    lines: list[str] = []
+    for error, names in sorted(failed_groups.items(), key=lambda item: item[0] is None):
+        label = ", ".join(f"**{name}**" for name in names)
+        verb = "fail" if len(names) > 1 else "fails"
+        if error is None:
+            lines.append(
+                f"- ❌ {label} {verb}; no log line starts with "
+                "`error:`, `ERROR:`, `FAILED ` or `E  ` (open the job log)."
+            )
+            continue
+        lines.append(f"- ❌ {label} {verb} with the first error:")
+        lines.append("  ```text")
+        lines.extend(f"  {line}".replace("```", "'''") for line in error.splitlines())
+        lines.append("  ```")
+    lines.extend(f"- ⏳ **{name}** has not finished." for name in waiting_jobs)
+
+    for status in statuses:
+        state = str(status.get("state") or "").lower()
+        if state not in _FAILED_STATES and state not in _WAITING_STATES:
+            continue
+        badge = "❌" if state in _FAILED_STATES else "⏳"
+        context = _safe_text(status.get("context")) or "status"
+        description = _safe_text(status.get("description")) or "no description"
+        lines.append(f"- {badge} Status **{context}** is {state}: {description}")
+
+    for check in check_runs or []:
+        if not isinstance(check, Mapping):
+            continue
+        state = _job_state(check)
+        if state is None or (state not in _FAILED_STATES and state not in _WAITING_STATES):
+            continue
+        badge = "❌" if state in _FAILED_STATES else "⏳"
+        name = _safe_text(check.get("name")) or "check"
+        summary = _safe_text(check.get("title") or check.get("summary"))
+        suffix = f": {summary}" if summary else ""
+        lines.append(f"- {badge} Check **{name}** is {_display_state(state)}{suffix}")
+
+    conflict = _merge_conflict_line(mergeable)
+    if conflict:
+        lines.append(conflict)
+
+    if not lines:
+        return []
+    return [BLOCKER_HEADING, *lines]
+
+
 def build_summary_comment(
     *,
     runs: Sequence[Mapping[str, object]],
@@ -877,6 +1047,10 @@ def build_summary_comment(
     coverage_delta: Mapping[str, object] | None,
     required_groups_env: str | None,
     triage_block: Sequence[str] | None = None,
+    commit_statuses: Sequence[Mapping[str, object]] | None = None,
+    check_runs: Sequence[Mapping[str, object]] | None = None,
+    mergeable: Mapping[str, object] | None = None,
+    gate_verdict: Mapping[str, object] | None = None,
 ) -> str:
     deduped_runs = _dedupe_runs(runs)
     category_states = _collect_category_states(deduped_runs)
@@ -918,7 +1092,17 @@ def build_summary_comment(
         else:
             coverage_block.extend(["### Coverage Overview", note])
 
-    body_parts: MutableSequence[str] = ["## Automated Status Summary"]
+    blocker_lines = _collect_blocker_section(
+        deduped_runs,
+        commit_statuses=commit_statuses,
+        check_runs=check_runs,
+        mergeable=mergeable,
+        gate_verdict=gate_verdict,
+    )
+    body_parts: MutableSequence[str] = []
+    if blocker_lines:
+        body_parts.extend([*blocker_lines, ""])
+    body_parts.append("## Automated Status Summary")
     if head_sha:
         body_parts.append(f"**Head SHA:** {head_sha}")
     if latest_runs_line:
@@ -956,6 +1140,25 @@ def _load_json_from_env(value: str | None) -> Mapping[str, object] | None:
     return parsed if isinstance(parsed, Mapping) else None
 
 
+def _load_json_list_from_env(value: str | None) -> list[Mapping[str, object]]:
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [item for item in parsed if isinstance(item, Mapping)]
+
+
+def _gate_verdict_from_env() -> Mapping[str, object] | None:
+    state = (os.environ.get("GATE_STATE") or "").strip().lower()
+    if not state:
+        return None
+    return {"state": state, "description": os.environ.get("GATE_DESCRIPTION") or ""}
+
+
 def main() -> None:
     runs_value = os.environ.get("RUNS_JSON", "[]")
     try:
@@ -981,6 +1184,10 @@ def main() -> None:
         coverage_delta=coverage_delta,
         required_groups_env=required_groups_env,
         triage_block=triage_block,
+        commit_statuses=_load_json_list_from_env(os.environ.get("COMMIT_STATUSES_JSON")),
+        check_runs=_load_json_list_from_env(os.environ.get("CHECK_RUNS_JSON")),
+        mergeable=_load_json_from_env(os.environ.get("MERGEABLE_JSON")),
+        gate_verdict=_gate_verdict_from_env(),
     )
 
     output_path = os.environ.get("GITHUB_OUTPUT")

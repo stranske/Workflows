@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 from pathlib import Path
 
 import pytest
@@ -27,6 +26,15 @@ def _manifest_sources() -> set[str]:
     return sources
 
 
+def _manifest_removal_targets() -> set[str]:
+    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+    return {
+        entry["target"]
+        for entry in manifest.get("removals", [])
+        if isinstance(entry, dict) and isinstance(entry.get("target"), str)
+    }
+
+
 def test_pr_verifier_imports_api_client_from_synced_manifest() -> None:
     tree = ast.parse(PR_VERIFIER.read_text(encoding="utf-8"))
 
@@ -40,80 +48,52 @@ def test_pr_verifier_imports_api_client_from_synced_manifest() -> None:
     assert imports_api_client, "pr_verifier.py should continue importing scripts.api_client"
 
     sources = _manifest_sources()
-    assert "scripts/langchain/pr_verifier.py" in sources
     assert "scripts/api_client.py" in sources
+    assert "scripts/langchain/pr_verifier.py" not in sources
+    assert "scripts/langchain/pr_verifier.py" in _manifest_removal_targets()
 
 
-def test_pr_verifier_and_api_client_are_delivered_from_the_root() -> None:
-    """Consumers receive both files from the root copy; no template shadow may exist (C1)."""
+def test_api_client_is_delivered_from_root_and_pr_verifier_is_retired() -> None:
+    """Consumers receive api_client from the root; pr_verifier runs only from .workflows-lib."""
     compiled = compile_manifest(MANIFEST, repo_root=ROOT)
     entries = {entry.source: entry for entry in compiled.section("scripts")}
+    assert entries["scripts/api_client.py"].source_tree == "root"
+    assert entries["scripts/api_client.py"].resolved_source == "scripts/api_client.py"
+    assert "scripts/langchain/pr_verifier.py" not in entries
+    assert "scripts/langchain/pr_verifier.py" in {removal.target for removal in compiled.removals}
     for source in ("scripts/langchain/pr_verifier.py", "scripts/api_client.py"):
-        assert entries[source].source_tree == "root"
-        assert entries[source].resolved_source == source
         assert not (ROOT / "templates" / "consumer-repo" / source).exists()
+    assert PR_VERIFIER.is_file()
     assert API_CLIENT.is_file()
 
 
-@pytest.mark.parametrize("mode", ["full", "source-delta"])
-def test_verifier_fix_remains_in_travel_plan_permission_generation(mode: str) -> None:
-    """A source fix must overwrite the consumer verifier through either sync scope.
-
-    Source/template equality alone cannot prove delivery: a runtime-only entry,
-    renamed target, create-only policy or consumer exclusion could strand #4370's
-    fixed payload outside the generation used for Travel-Plan-Permission#1716.
-    Live run/head evidence remains a separate operational acceptance check.
-    """
+def test_pr_verifier_removal_reaches_travel_plan_permission_and_doc_lineage() -> None:
+    """Full sync removes obsolete receiver copies of pr_verifier.py across consumers (#6071)."""
     source = "scripts/langchain/pr_verifier.py"
-    consumer = "stranske/Travel-Plan-Permission"
     plan = compile_manifest(MANIFEST, repo_root=ROOT).to_plan()
-    scoped, evidence = select_plan(
+    scoped, _evidence = select_plan(
         plan,
-        mode=mode,
-        changed_paths=[source, f"templates/consumer-repo/{source}"],
-        base_sha="1" * 40,
+        mode="full",
         source_commit="2" * 40,
     )
-    entries = [entry for entry in scoped["entries"] if entry["target"] == source]
-
-    assert len(entries) == 1
-    entry = entries[0]
-    assert entry["delivery"] == "copy"
-    assert entry["resolved_source"] == source
-    assert entry["source_tree"] == "root"
-    assert entry["sync_mode"] is None
-    assert not entry["include_repos"] or consumer in entry["include_repos"]
-    assert consumer not in entry["skip_repos"]
-    assert (
-        entry["content_sha256"] == "sha256:" + hashlib.sha256(PR_VERIFIER.read_bytes()).hexdigest()
-    )
-    assert source in evidence["matched_changed_paths"]
-
-
-def test_capture_obligation_dependency_is_managed_from_the_root() -> None:
-    source = "tools/verifier_capture_obligation_manifest.py"
-    assert source in _manifest_sources()
-    assert (ROOT / source).is_file()
-    assert not (ROOT / "templates/consumer-repo" / source).exists()
-
-
-def test_pr_verifier_copy_delivery_includes_doc_lineage() -> None:
-    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
-    entry = next(
-        entry
-        for entry in manifest["scripts"]
-        if entry["source"] == "scripts/langchain/pr_verifier.py"
-    )
-    assert entry["delivery"] == "copy"
-    assert entry.get("source_tree", "root") == "root"
-    assert entry.get("target", entry["source"]) == "scripts/langchain/pr_verifier.py"
-    consumer = "stranske/Doc-Lineage"
-    assert not entry.get("include_repos") or consumer in entry["include_repos"]
-    assert consumer not in {rule["repo"] for rule in entry.get("skip_repos", [])}
+    assert [entry for entry in scoped["entries"] if entry["target"] == source] == []
+    removals = [entry for entry in scoped["removals"] if entry["target"] == source]
+    assert len(removals) == 1
+    skip_repos = set(removals[0].get("skip_repos", []))
+    for consumer in ("stranske/Travel-Plan-Permission", "stranske/Doc-Lineage"):
+        assert consumer not in skip_repos
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
     )
-    assert consumer in workflow["env"]["REGISTERED_CONSUMER_REPOS"].splitlines()
+    assert "stranske/Doc-Lineage" in workflow["env"]["REGISTERED_CONSUMER_REPOS"].splitlines()
+
+
+def test_capture_obligation_dependency_is_retired_from_consumer_delivery() -> None:
+    source = "tools/verifier_capture_obligation_manifest.py"
+    assert source not in _manifest_sources()
+    assert source in _manifest_removal_targets()
+    assert (ROOT / source).is_file()
+    assert not (ROOT / "templates/consumer-repo" / source).exists()
 
 
 def _text_diff(path: str, added: str = "new") -> str:

@@ -1288,9 +1288,8 @@ drainable M (...)` so a stuck gate shows its drain.
    `.github/workflows/maint-68-sync-consumer-repos.yml` (§10.1 in
    `templates/consumer-repo/docs/SETUP_CHECKLIST.md`). Maint 52 and most fleet
    tooling derive from this list via `scripts/list_registered_consumer_repos.py`.
-2. Update every coupled inventory below. The pytest suite encodes these
-   dependencies; registering only in maint-68 leaves multiple failures (see Phase
-   11 in the consumer setup checklist).
+2. Update the coupled inventories and complete the applicable manual reviews
+   below (see Phase 11 in the consumer setup checklist).
 3. Run the bootstrap plan, including the load-bearing priority labels:
 
    ```bash
@@ -1304,20 +1303,20 @@ drainable M (...)` so a stuck gate shows its drain.
    Consumer Repos"` with `-f phase=preview` for a dry-run on a non-canary repo;
    see the setup checklist §10.4).
 
-**Files and configs that must move with a new registration** (each row names a
-test that fails when the repo is missing from that surface):
+**Registration updates and checks**. The table identifies what the automated
+tests verify, what to review manually, and which changes depend on the consumer.
 
-| Surface | Path | Guard test |
-|---------|------|------------|
-| Consumer sync registry | `.github/workflows/maint-68-sync-consumer-repos.yml` | `tests/scripts/test_fleet_list_single_source.py` |
-| LangSmith classification | `config/langsmith_fleet_registry.json` **or** `config/langsmith_fleet_allowlist.json` | `tests/scripts/test_langsmith_fleet.py` |
-| Model-pin fleet coverage | `config/fleet_model_pins.json` | `tests/tools/test_check_model_pins.py` |
-| Source-of-truth doc index | `config/source_of_truth_docs.yml` | `tests/workflows/test_target_work_environment_template.py` |
-| Renovate ownership preset | `renovate-presets/consumer-managed-paths.json` (generated) | `tests/scripts/test_generate_consumer_renovate_ownership.py`, `tests/workflows/test_dependency_bot_conditions.py` |
-| Routing labels (Maint 69) | `.github/labels-core.yml` | manual review; see setup checklist §11.5 |
-| Agent-runner contract (manifest source) | `docs/contracts/agent-runner-output.md` | setup checklist §11.5 |
-| Optional context skip | `.github/sync-manifest.yml` (`skip_repos` on `CLAUDE.md` / `AGENTS.md`) | setup checklist §11.7 |
-| Explicit LangSmith dashboard allowlist | `tests/workflows/test_langsmith_metrics_dashboard.py` | only when adding a deliberate non-traced exemption (§11.4) |
+| Surface | Path | Check |
+|---------|------|-------|
+| Consumer sync registry | `.github/workflows/maint-68-sync-consumer-repos.yml` | Register the repo here. `tests/scripts/test_fleet_list_single_source.py` verifies that label cleanup and LangSmith tooling derive their consumer lists from Maint 68. |
+| LangSmith classification | `config/langsmith_fleet_registry.json` **or** `config/langsmith_fleet_allowlist.json` | Automated. `tests/scripts/test_langsmith_fleet.py` requires every managed consumer to appear in exactly one of these files. |
+| Model-pin fleet coverage | `config/fleet_model_pins.json` | Automated. `tests/tools/test_check_model_pins.py` requires every registered consumer to appear in either `repos` or `not_covered_here`. |
+| Source-of-truth doc index | `config/source_of_truth_docs.yml` | Automated. `tests/workflows/test_target_work_environment_template.py` requires a `docs/TARGET_WORK_ENVIRONMENT.md` entry with the expected focus for each registered consumer. |
+| Renovate ownership preset | `renovate-presets/consumer-managed-paths.json` (generated) | Automated. `tests/scripts/test_generate_consumer_renovate_ownership.py` checks the committed preset against generator output. `tests/workflows/test_dependency_bot_conditions.py` checks Renovate ownership for specific workflow paths. |
+| Routing labels (Maint 69) | `.github/labels-core.yml` | Manual. Confirm the shared routing labels are defined here for Maint 69 to sync (setup checklist §11.5). |
+| Agent-runner contract (manifest source) | `docs/contracts/agent-runner-output.md` | Manual, if the contract needs a change. Edit the manifest-selected root document (setup checklist §11.5). |
+| Optional context skip | `.github/sync-manifest.yml` (`skip_repos` on `CLAUDE.md` / `AGENTS.md`) | Conditional, based on manual review. Add a skip with a reason if the consumer must keep its own context file (setup checklist §11.7). |
+| Explicit LangSmith dashboard allowlist | `tests/workflows/test_langsmith_metrics_dashboard.py` | Conditional and automated. Update the expected membership only when adding a deliberate observability exemption (setup checklist §11.4). |
 
 `scripts/cleanup_labels.py` and `scripts/langsmith_fleet.py` already read
 maint-68 via `extract_repos` (`MANAGED_CONSUMER_REPOS` is derived); do not add a

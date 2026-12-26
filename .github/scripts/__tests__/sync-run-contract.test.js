@@ -9,6 +9,7 @@ const {
   mergeCampaignNoChangeEvidence,
   buildMarkdownSummary,
   buildSyncRunReport,
+  findMissingResults,
   summarizeResults,
 } = require('../consumer_sync/sync_run_contract');
 
@@ -200,6 +201,7 @@ test('summarizeResults counts known statuses and buckets unknown as error', () =
       create_pr_failed: 0,
       sync_failed: 0,
       label_failed: 0,
+      product_edit_hold: 0,
       error: 1,
     },
   );
@@ -239,8 +241,40 @@ test('buildSyncRunReport publishes the sync branch contract', () => {
     create_pr_failed: 0,
     sync_failed: 0,
     label_failed: 0,
+    product_edit_hold: 0,
     error: 0,
   });
+});
+
+test('targets without a result are reported', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready', 'stranske/Lost'],
+    results: [{ repo: 'stranske/Ready', status: 'no_changes' }],
+  });
+
+  assert.deepEqual(report.missing_results, ['stranske/Lost']);
+  assert.match(buildMarkdownSummary(report), /Missing results \(1\)[\s\S]*- stranske\/Lost/);
+});
+
+test('missing results compare repo names case-insensitively and ignore empty targets', () => {
+  assert.deepEqual(
+    findMissingResults([{ repo: 'Stranske/Ready' }], ['stranske/ready', 'stranske/ready']),
+    [],
+  );
+  assert.deepEqual(findMissingResults([], []), []);
+  assert.deepEqual(
+    buildSyncRunReport({ targetRepos: ['stranske/Ready'], results: [] }).missing_results,
+    ['stranske/Ready'],
+  );
+});
+
+test('missing results are not reported when the sync job was skipped on purpose', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready'],
+    results: [],
+    resultsExpected: false,
+  });
+  assert.deepEqual(report.missing_results, []);
 });
 
 test('buildMarkdownSummary names the report artifact and non-zero statuses', () => {
@@ -256,4 +290,27 @@ test('buildMarkdownSummary names the report artifact and non-zero statuses', () 
   assert.match(markdown, /sync\/workflows-91c0e7663c12/);
   assert.match(markdown, /\| created_pr \| 1 \|/);
   assert.match(markdown, /consumer-sync-run-report/);
+});
+
+test('a product-edit hold is counted on its own and is never no-change evidence (#6134)', () => {
+  const planId = `sha256:${'a'.repeat(64)}`;
+  const sourceCommit = 'b'.repeat(40);
+  const held = {
+    repo: 'stranske/Held', status: 'product_edit_hold', plan_id: planId,
+    plan_scope: 'full', scope_base_sha: '', source_commit: sourceCommit,
+    consumer_head_sha: 'c'.repeat(40),
+    product_edits: [{ source: 'docs/x.md', target: 'docs/x.md', action: 'kept' }],
+  };
+  const delivery = buildNoChangeEvidence({
+    expectedRepositories: ['stranske/Held'], planId, planScope: 'full', sourceCommit, results: [held],
+  });
+  const canary = buildNoChangeCanaryEvidence({
+    expectedCanaries: ['stranske/Held'], planId, planScope: 'full', sourceCommit, results: [held],
+  });
+  assert.deepEqual(delivery.evidence.results, []);
+  assert.deepEqual(canary.evidence.results, []);
+  const counts = summarizeResults([held]);
+  assert.equal(counts.product_edit_hold, 1);
+  assert.equal(counts.no_changes, 0);
+  assert.equal(counts.error, 0);
 });

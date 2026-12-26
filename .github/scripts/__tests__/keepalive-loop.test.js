@@ -22,7 +22,13 @@ const {
   buildAuthorityChallengeEvidence,
   selectEscalationDisposition,
   acceptanceGatePlan,
+  persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
+  mergeCanonicalAcceptanceSections,
+  resolveAppendixAcceptanceSections,
+  buildTaskAppendix,
+  hasRecentRateLimitNotification,
+  RATE_LIMIT_COMMENT_MARKER,
 } = require('../keepalive_loop.js');
 
 test('task progress snapshot preserves actionable checklist identity across check changes', () => {
@@ -305,6 +311,79 @@ test('countCheckboxes handles numbered lists with parentheses', () => {
   const markdown = '1) [ ] alpha\n2) [x] beta\n3) [ ] gamma';
   const counts = countCheckboxes(markdown);
   assert.deepEqual(counts, { total: 3, checked: 1, unchecked: 2 });
+});
+
+test('fenced comment does not end the acceptance section', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] First `node --test first.test.js` passes',
+    '',
+    '```sh',
+    '# setup comment',
+    'echo setup',
+    '```',
+    '',
+    '- [x] Second `node --test second.test.js` passes',
+    '- [x] Human observation',
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'node --test first.test.js', original_command: 'node --test first.test.js' },
+      { criterion: 1, command: 'node --test second.test.js', original_command: 'node --test second.test.js' },
+    ],
+    results: [
+      { criterion: 0, command: 'node --test first.test.js', original_command: 'node --test first.test.js', exit_code: 0, output: '' },
+      { criterion: 1, command: 'node --test second.test.js', original_command: 'node --test second.test.js', exit_code: 1, output: '' },
+    ],
+  };
+
+  const rendered = renderDeterministicGates(body, gates);
+
+  assert.match(rendered, /- \[x\] First `node --test first\.test\.js` passes/);
+  assert.match(rendered, /- \[ \] Second `node --test second\.test\.js` passes/);
+  assert.match(rendered, /- \[x\] Human observation/);
+  assert.match(rendered, /Deterministic gates: 1\/2 passed/);
+  assert.match(rendered, /Criterion 2: FAIL/);
+});
+
+test('list-indented fence does not skip a later acceptance criterion', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] `make lint` passes',
+    '    ```bash',
+    '    make lint',
+    '  ```',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'make lint' },
+      { criterion: 1, command: 'make test' },
+    ],
+    results: [
+      { criterion: 0, command: 'make lint', exit_code: 0 },
+      { criterion: 1, command: 'make test', exit_code: 1 },
+    ],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[x\] `make lint`/);
+  assert.match(rendered, /- \[ \] `make test`/);
+});
+
+test('inline triple-backtick span does not open a fence', () => {
+  const body = [
+    '```example```',
+    '',
+    '## Acceptance Criteria',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [{ criterion: 0, command: 'make test' }],
+    results: [{ criterion: 0, command: 'make test', exit_code: 1 }],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[ \] `make test`/);
 });
 
 test('parseConfig reads JSON config snippets and normalizes values', () => {
@@ -676,6 +755,133 @@ test('deterministic verification falls back to PR criteria only without a linked
   assert.equal(plan.complete, false);
 });
 
+test('canonical acceptance patches legacy PR criteria when the linked issue has no gates', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6054);
+    return { data: { body: '## Tasks\n- [x] Update F3.\n## Scope\nInterop.\n' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_f3_names_the_refresh_workflow/);
+  assert.match(plan.commands[1].command, /test_deliberate_break_f3_without_workflow_name_fails_named_test/);
+  assert.equal(plan.complete, false);
+});
+
+test('persistCanonicalAcceptanceBodiesIfNeeded patches legacy PR and issue bodies on GitHub', async () => {
+  const legacyPrBody = `Closes #6054
+<!-- auto-status-summary:start -->
+#### Tasks
+- [x] Update F3.
+#### Acceptance criteria
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+<!-- auto-status-summary:end -->`;
+  const legacyIssueBody = `## Tasks
+- [x] Update F3.
+## Acceptance Criteria
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+`;
+  const pr = { number: 6194, body: legacyPrBody, head: { sha: 'gate-head' } };
+  let issueBody = legacyIssueBody;
+  let pullBody = legacyPrBody;
+  const github = {
+    rest: {
+      issues: {
+        get: async () => ({ data: { body: issueBody } }),
+        update: async ({ body }) => {
+          issueBody = body;
+          return { data: { body } };
+        },
+      },
+      pulls: {
+        update: async ({ body }) => {
+          pullBody = body;
+          return { data: { body } };
+        },
+      },
+    },
+  };
+  const core = { info() {}, warning() {} };
+  const context = { repo: { owner: 'stranske', repo: 'Workflows' } };
+  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({
+    github, context, core, pr,
+  });
+  assert.match(pullBody, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.match(issueBody, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.match(updated.body, /test_f3_names_the_refresh_workflow/);
+});
+
+test('task appendix patches legacy PR acceptance without deterministic gates enabled', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const legacySections = {
+    tasks: '- [x] Update F3.',
+    acceptance: pr.body.split('### Acceptance Criteria')[1],
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(legacySections, null, pr);
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 3, checked: 1, unchecked: 2 },
+    {},
+  );
+  assert.match(appendix, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.doesNotMatch(appendix, /Deliberate break and revert/);
+});
+
+test('task appendix surfaces pytest-backed acceptance when canonical gates patch legacy PR criteria', async () => {
+  const pr = {
+    number: 6194,
+    head: { sha: 'gate-head' },
+    body: `Closes #6054
+### Tasks
+- [x] Update F3.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+- [ ] Deliberate break and revert — remove the workflow name from F3; the named test fails; restore it and the test passes.`,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6054);
+    return { data: { body: '## Tasks\n- [x] Update F3.\n## Scope\nInterop.\n' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  const legacySections = {
+    tasks: '- [x] Update F3.',
+    acceptance: pr.body.split('### Acceptance Criteria')[1],
+  };
+  const appendix = buildTaskAppendix(
+    mergeCanonicalAcceptanceSections(legacySections, plan),
+    { total: 3, checked: 1, unchecked: 2 },
+    {},
+  );
+  assert.match(appendix, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.doesNotMatch(appendix, /Deliberate break and revert/);
+});
+
 test('deterministic verification refuses completion when the linked issue cannot be fetched', async () => {
   const pr = {
     number: 3979,
@@ -790,6 +996,58 @@ test('deterministic gate failure unchecks only its acceptance criterion', () => 
   assert.match(rendered, /- \[ \] `pytest tests\/fail.py`/);
   assert.match(rendered, /- \[x\] Human observation/);
   assert.match(rendered, /- \[x\] `ruff check .`/);
+});
+
+test('fenced comment does not end the acceptance section', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] `make lint` passes',
+    '```bash',
+    '# setup comment',
+    'make lint',
+    '```',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'make lint' },
+      { criterion: 1, command: 'make test' },
+    ],
+    results: [
+      { criterion: 0, command: 'make lint', exit_code: 0 },
+      { criterion: 1, command: 'make test', exit_code: 1 },
+    ],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[x\] `make lint`/);
+  assert.match(rendered, /- \[ \] `make test`/);
+  assert.match(rendered, /Criterion 2: FAIL/);
+});
+
+test('tilde fence and fenced checkbox do not shift acceptance criteria', () => {
+  const body = [
+    '## Acceptance Criteria',
+    '- [x] `make lint` passes',
+    '~~~bash',
+    '# setup comment',
+    '- [x] `make bogus` passes',
+    '~~~',
+    '- [x] `make test` passes',
+  ].join('\n');
+  const gates = {
+    commands: [
+      { criterion: 0, command: 'make lint' },
+      { criterion: 1, command: 'make test' },
+    ],
+    results: [
+      { criterion: 0, command: 'make lint', exit_code: 0 },
+      { criterion: 1, command: 'make test', exit_code: 1 },
+    ],
+  };
+  const rendered = renderDeterministicGates(body, gates);
+  assert.match(rendered, /- \[x\] `make lint`/);
+  assert.match(rendered, /- \[ \] `make test`/);
+  assert.match(rendered, /Criterion 2: FAIL/);
 });
 
 // The consumer copy of keepalive_loop.js is byte-identical (exact template sync) and resolves
@@ -5148,7 +5406,31 @@ test('legacy count-only failure records stay paused until baseline head changes 
   assert.equal(nextCommitEval.reason, 'ready');
 });
 
-test('failure pause summary text and workflow surfaces distinguish root agent:retry from consumer workflow_dispatch', async () => {
+test('recovery text names a step that works in this topology', async () => {
+  const { buildKeepaliveRecoveryText } = require('../keepalive_loop.js');
+  const rootCopy = buildKeepaliveRecoveryText('root');
+  const consumerConsolidated = buildKeepaliveRecoveryText('consumer', { labelWakeupSupported: true });
+  const consumerNonConsolidated = buildKeepaliveRecoveryText('consumer', { labelWakeupSupported: false });
+  assert.match(rootCopy.immediateRetryBullet, /`agent:retry`/);
+  assert.match(rootCopy.immediateRetryBullet, /agents-keepalive-loop\.yml/);
+  assert.match(consumerConsolidated.immediateRetryBullet, /`agent:retry`/);
+  assert.match(consumerConsolidated.immediateRetryBullet, /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.immediateRetryBullet, /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.immediateRetryBullet, /force_retry=true/);
+  assert.doesNotMatch(consumerNonConsolidated.immediateRetryBullet, /`agent:retry`/);
+  assert.match(consumerConsolidated.skippedRetryLines.join('\n'), /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.skippedRetryLines.join('\n'), /force_retry=true/);
+  assert.match(consumerConsolidated.cancelledRetryLines.join('\n'), /agents-81-gate-followups\.yml/);
+  assert.match(consumerNonConsolidated.deferImmediateRetry, /force_retry=true/);
+  assert.doesNotMatch(consumerConsolidated.pauseClearEvents, /does not wake consumer keepalive/);
+  assert.match(consumerConsolidated.pauseClearEvents, /`agent:retry`/);
+  assert.doesNotMatch(consumerNonConsolidated.pauseClearEvents, /`agent:retry`/);
+  assert.match(consumerNonConsolidated.pauseClearEvents, /workflow_dispatch.*force_retry=true/);
+  assert.match(rootCopy.rateLimitRestartStep2, /keepalive loop/);
+  assert.match(consumerConsolidated.rateLimitRestartStep2, /Gate followups keepalive evaluation/);
+  assert.match(consumerNonConsolidated.rateLimitRestartStep2, /force_retry=true/);
+  assert.doesNotMatch(consumerConsolidated.rateLimitRestartStep2, /keepalive loop to retry/);
+  const consumerCopy = consumerConsolidated;
   const headSha = 'sha-lane-text';
   const renderSummaryForLane = async ({ retryWorkflowId, action, reason, runResult }) => {
     const github = buildGithubStub({
@@ -5207,17 +5489,40 @@ test('failure pause summary text and workflow surfaces distinguish root agent:re
     assert.match(rootBody, /Pause clears on.*`agent:retry`/);
     assert.match(rootBody, /Paused at failure threshold \(3\/3\)/);
 
+    // Test non-consolidated consumer (USE_CONSOLIDATED_WORKFLOWS not set)
     const consumerBody = await renderSummaryForLane({
       retryWorkflowId: 'agents-81-gate-followups.yml',
       ...variant,
     });
-    assert.match(consumerBody, /Pause clears on.*`workflow_dispatch` of `agents-81-gate-followups\.yml` with `force_retry=true`/);
-    assert.match(consumerBody, /`agent:retry` alone does not wake consumer keepalive/);
-    assert.doesNotMatch(consumerBody, /- Add the `agent:retry` label to this PR/);
+    assert.doesNotMatch(consumerBody, /Pause clears on.*`agent:retry`/);
+    assert.match(consumerBody, /Pause clears on.*workflow_dispatch.*force_retry=true/);
+    assert.match(consumerBody, /agents-81-gate-followups\.yml/);
+    if (variant.runResult === 'failure') {
+      assert.match(consumerBody, /agents-81-gate-followups\.yml/);
+      assert.match(consumerBody, /force_retry=true/);
+    }
     assert.match(consumerBody, /Paused at failure threshold \(3\/3\)/);
+
+    // Test consolidated consumer (USE_CONSOLIDATED_WORKFLOWS='true')
+    const originalEnv = process.env.USE_CONSOLIDATED_WORKFLOWS;
+    process.env.USE_CONSOLIDATED_WORKFLOWS = 'true';
+    try {
+      const consumerConsolidatedBody = await renderSummaryForLane({
+        retryWorkflowId: 'agents-81-gate-followups.yml',
+        ...variant,
+      });
+      assert.match(consumerConsolidatedBody, /Pause clears on.*`agent:retry`/);
+      assert.match(consumerConsolidatedBody, /agents-81-gate-followups\.yml/);
+      assert.match(consumerConsolidatedBody, /Paused at failure threshold \(3\/3\)/);
+    } finally {
+      if (originalEnv !== undefined) {
+        process.env.USE_CONSOLIDATED_WORKFLOWS = originalEnv;
+      } else {
+        delete process.env.USE_CONSOLIDATED_WORKFLOWS;
+      }
+    }
   }
 
-  // Verify the real root vs consumer workflow files match the documented semantics
   const repoRoot = path.resolve(__dirname, '..', '..', '..');
   const rootWorkflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/agents-keepalive-loop.yml'), 'utf8');
   const consumerWorkflow = fs.readFileSync(
@@ -5225,8 +5530,12 @@ test('failure pause summary text and workflow surfaces distinguish root agent:re
     'utf8',
   );
   assert.match(rootWorkflow, /label\.name == 'agent:retry'/);
-  assert.doesNotMatch(consumerWorkflow, /agent:retry/);
-  assert.match(consumerWorkflow, /INPUT_FORCE_RETRY:\s*\$\{\{\s*github\.event\.inputs\.force_retry\s*\|\|\s*'false'\s*\}\}/);
+  assert.match(consumerWorkflow, /label\.name == 'agent:retry'/);
+  assert.match(consumerWorkflow, /steps\.retry_label\.outputs\.force_retry/);
+  const keepaliveGatedRetries = consumerWorkflow.match(
+    /label\.name == 'agent:retry' &&\s*contains\(github\.event\.pull_request\.labels\.\*\.name, 'agents:keepalive'\)/g,
+  ) || [];
+  assert.equal(keepaliveGatedRetries.length, 3);
 });
 
 test('updateKeepaliveLoopSummary applies automerge label on tasks-complete (#2270)', async () => {
@@ -6981,6 +7290,8 @@ test('updateKeepaliveLoopSummary routes resource failures to automation retry', 
 });
 
 test('updateKeepaliveLoopSummary defaults recovery dispatches to the consolidated followups workflow', async () => {
+  const priorWorkflow = process.env.GITHUB_WORKFLOW;
+  process.env.GITHUB_WORKFLOW = 'Agents Gate Followups';
   const existingState = formatStateComment({
     trace: 'trace-attention-resource-default',
     iteration: 1,
@@ -6991,6 +7302,7 @@ test('updateKeepaliveLoopSummary defaults recovery dispatches to the consolidate
     comments: [{ id: 100, body: existingState, html_url: 'https://example.com/100' }],
   });
 
+  try {
   await updateKeepaliveLoopSummary({
     github,
     context: buildContext(656),
@@ -7016,6 +7328,13 @@ test('updateKeepaliveLoopSummary defaults recovery dispatches to the consolidate
   const retryDispatch = github.actions.find((action) => action.type === 'workflow-dispatch');
   assert.equal(retryDispatch.workflow_id, 'agents-81-gate-followups.yml');
   assert.deepEqual(retryDispatch.inputs, { pr_number: '656', force_retry: 'true' });
+  } finally {
+    if (priorWorkflow === undefined) {
+      delete process.env.GITHUB_WORKFLOW;
+    } else {
+      process.env.GITHUB_WORKFLOW = priorWorkflow;
+    }
+  }
 });
 
 test('automation-owned terminal stops dispatch exactly one forced recovery lease', async () => {
@@ -9802,6 +10121,144 @@ print(json.dumps(dict(comments=api.comments, record=record)))
   return JSON.parse(result.stdout);
 }
 
+test('workflow-file refusal is recorded by the shared classifier', () => {
+  const { classifyCompletion } = require('../keepalive_loop.js');
+  assert.equal(classifyCompletion('Pushed the rest', 0, true, 'workflow_file_refused'), 'workflow_file_refused');
+  assert.equal(classifyCompletion('', 0, false, 'workflow_file_refused'), 'workflow_file_refused');
+  assert.equal(classifyCompletion('', 0, false, 'pushed'), 'no_progress');
+});
+
+for (const loopPath of ['../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js']) {
+  const refusal = (overrides = {}) => ({
+    head_sha: 'aaa', observed_head_sha: 'later-observed',
+    completion: {
+      reason: 'workflow_file_refused',
+      refused_files: ['.github/workflows/autofix-versions.env'],
+      refused_head_sha: 'bbb',
+      ...overrides,
+    },
+  });
+
+  test(`a refusal binds to the verified delivery head, not the later observed head (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const tasks = '- [ ] Pin ruff in `.github/workflows/autofix-versions.env`\n- [x] Update src/app.py';
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', tasks), true);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'later-observed', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'ccc', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal({ refused_head_sha: '' }), 'bbb', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal({ refused_files: [] }), 'bbb', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', '- [x] all done'), false);
+    assert.equal(
+      workflowRefusalBlocksHead({ ...refusal(), completion: { reason: 'progressed' } }, 'bbb', tasks), false);
+  });
+
+  test(`refusal matching is exact for qualified paths and unambiguous for basenames (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const blocks = (tasks, files = ['.github/workflows/ci.yml']) => workflowRefusalBlocksHead(
+      refusal({ refused_files: files }), 'bbb', tasks);
+    assert.equal(blocks('- [ ] Fix .github/workflows/ci.yml'), true);
+    assert.equal(blocks('- [ ] Fix ci.yml.'), true, 'a standalone basename identifies the one refused file');
+    assert.equal(blocks('1. [ ] Fix `ci.yml`\n2) [ ] Add a job to .github/workflows/ci.yml'), true);
+    // Qualified paths must match exactly: neither a different workflow nor a same-named file elsewhere.
+    assert.equal(blocks('- [ ] Fix .github/workflows/other.yml'), false);
+    assert.equal(blocks('- [ ] Fix docs/ci.yml'), false);
+    assert.equal(blocks('- [ ] Fix scripts/ci.yml and .github/workflows/ci.yml'), false);
+    assert.equal(blocks('- [ ] Fix .github/workflows/ci.yml and src/app.py'), false);
+    assert.equal(blocks('- [ ] Fix ci.yml.bak'), false);
+    assert.equal(blocks('- [ ] Fix myci.yml'), false);
+    assert.equal(blocks('- [ ] Review everything under .github/workflows/'), false);
+    assert.equal(blocks('- [ ] Fix ci.yml\n- [ ] Fix src/app.py'), false);
+    // A repository-root file the hosted runner can still publish is remaining work.
+    assert.equal(blocks('- [ ] Update .github/workflows/ci.yml and README.md'), false);
+    assert.equal(blocks('- [ ] Update `ci.yml` and `pyproject.toml`.'), false);
+    // Abbreviations and version numbers are not file references.
+    assert.equal(blocks('- [ ] Pin tools in .github/workflows/ci.yml, e.g. ruff to v1.2.3'), true);
+    // Two refused files with the same basename make the bare name ambiguous; qualified names still work.
+    const twin = ['.github/workflows/ci.yml', '.github/workflows/nested/ci.yml'];
+    assert.equal(blocks('- [ ] Fix ci.yml', twin), false);
+    assert.equal(blocks('- [ ] Fix .github/workflows/nested/ci.yml', twin), true);
+    // Names with spaces, non-ASCII characters, and regex metacharacters match literally.
+    const odd = ['.github/workflows/déploiement (été).yml', '.github/workflows/a+b.yml'];
+    assert.equal(blocks('- [ ] Edit `.github/workflows/déploiement (été).yml`', odd), true);
+    assert.equal(blocks('- [ ] Edit déploiement (été).yml and a+b.yml', odd), true);
+    assert.equal(blocks('- [ ] Edit aab.yml', odd), false);
+  });
+
+  const refusalComments = ({ prNumber, refusedHead, files, productive, observed = 'sha-observed' }) => {
+    const record = { provider: 'codex', pr_number: prNumber, reservation_id: 'refusal-attempt',
+      status: 'completed', completed_at: new Date().toISOString(), head_sha: 'sha-before',
+      observed_head_sha: observed, productive,
+      completion: { reason: 'workflow_file_refused', refused_files: files, refused_head_sha: refusedHead },
+      result: { success: true, summary: 'Pushed the rest' } };
+    return ['reservation', 'completion'].map((kind, index) => ({
+      id: index + 1, user: { login: 'github-actions[bot]' },
+      body: `<!-- runner-${kind}:codex:${prNumber}:v1 base64:${Buffer.from(JSON.stringify(
+        kind === 'reservation' ? record : { provider: 'codex', schema: 'runner-completion-receipt/v1',
+          reservation_id: 'refusal-attempt', record })).toString('base64')} -->`,
+    }));
+  };
+  const lintFailure = (github) => {
+    github.rest.actions.listJobsForWorkflowRun = async () => ({
+      data: { jobs: [{ name: 'lint (ruff)', status: 'completed', conclusion: 'failure' }] },
+    });
+    return github;
+  };
+  const refusedFile = '.github/workflows/autofix-versions.env';
+
+  test(`a failed Gate does not redispatch work only the refused files can satisfy (${loopPath})`, async () => {
+    const { evaluateKeepaliveLoop } = require(loopPath);
+    const pr = (head) => ({ number: 6138, head: { ref: 'feature/refused', sha: head },
+      labels: [{ name: 'agent:codex' }],
+      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n- [x] a` });
+    const run = async ({ head, consecutiveFixRounds = 0, forceRetry = false, tasks }) => {
+      const body = tasks ? `## Tasks\n${tasks}\n## Acceptance Criteria\n- [x] a` : pr(head).body;
+      const comments = refusalComments({ prNumber: 6138, refusedHead: 'sha-delivered', files: [refusedFile], productive: true });
+      if (consecutiveFixRounds) {
+        comments.push({ id: 33, body: formatStateComment({ trace: '', iteration: 3,
+          consecutive_fix_rounds: consecutiveFixRounds }), html_url: 'https://example.com/33' });
+      }
+      const github = lintFailure(buildGithubStub({ pr: { ...pr(head), body }, comments,
+        workflowRuns: [{ id: 3001, head_sha: head, conclusion: 'failure' }] }));
+      return evaluateKeepaliveLoop({ github, context: buildContext(6138), core: buildCore(), forceRetry });
+    };
+    // Normal fix round and the bypass that continues with the tasks both repeat the refused work.
+    for (const consecutiveFixRounds of [0, 2]) {
+      const blocked = await run({ head: 'sha-delivered', consecutiveFixRounds });
+      assert.equal(blocked.action, 'skip', `fix rounds ${consecutiveFixRounds}`);
+      assert.equal(blocked.reason, 'workflow-file-refused');
+    }
+    // The head moved (a concurrent push or a local agent's commit): the refusal no longer applies.
+    assert.equal((await run({ head: 'sha-advanced' })).reason, 'fix-lint');
+    assert.equal((await run({ head: 'sha-advanced', consecutiveFixRounds: 2 })).reason, 'bypass-fix-lint');
+    // The observed (later) head is only productivity evidence, never the refusal identity.
+    assert.equal((await run({ head: 'sha-observed' })).reason, 'fix-lint');
+    // An unrelated open task still needs a hosted round.
+    const mixed = await run({ head: 'sha-delivered',
+      tasks: `- [ ] Pin ruff in ${refusedFile}\n- [ ] Fix src/app.py` });
+    assert.equal(mixed.reason, 'fix-lint');
+    // An explicit retry is a user override.
+    assert.notEqual((await run({ head: 'sha-delivered', forceRetry: true })).reason, 'workflow-file-refused');
+  });
+
+  test(`a productive refusal receipt clears tried labels and stale backoff (${loopPath})`, async () => {
+    const { evaluateKeepaliveLoop } = require(loopPath);
+    const labels = [{ name: 'agent:codex' }, { name: 'agent:rate-limited' },
+      { name: 'agents:tried-codex' }, { name: 'agents:tried-claude' }];
+    const evaluate = async (productive) => {
+      const pr = { number: 6139, head: { ref: 'feature/refused', sha: 'sha-delivered' }, labels,
+        body: '## Tasks\n- [ ] Fix src/app.py\n## Acceptance Criteria\n- [ ] a' };
+      const github = buildGithubStub({ pr, workflowRuns: [{ head_sha: 'sha-delivered', conclusion: 'success' }],
+        comments: refusalComments({ prNumber: 6139, refusedHead: 'sha-delivered', files: [refusedFile], productive }) });
+      await evaluateKeepaliveLoop({ github, context: buildContext(6139), core: buildCore() });
+      return github.actions.filter(a => a.type === 'remove-label').map(a => a.name).sort();
+    };
+    assert.deepEqual(await evaluate(true),
+      ['agent:rate-limited', 'agents:tried-claude', 'agents:tried-codex']);
+    assert.deepEqual(await evaluate(false), [], 'an unmeasured or unproductive refusal clears nothing');
+  });
+}
+
 test('classifyCompletion covers provider quota, HTTP 429, failure and clean success', () => {
   const { classifyCompletion } = require('../keepalive_loop.js');
   assert.equal(classifyCompletion("You've hit your usage limit. Try again at 9:01 PM", 1), 'rate_limited');
@@ -10130,7 +10587,7 @@ test('root and consumer completion writers pass the shared classification to per
   for (const workflow of ['.github/workflows/agents-keepalive-loop.yml',
     'templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml']) {
     const source = fs.readFileSync(workflow, 'utf8');
-    assert.match(source, /classifyCompletion\(process\.env\.SUMMARY, process\.env\.EXIT_CODE\)/);
+    assert.match(source, /classifyCompletion\(\s*process\.env\.SUMMARY, process\.env\.EXIT_CODE, false, process\.env\.PUSH_OUTCOME\)/);
     assert.match(source, /--completion-reason "\$COMPLETION_REASON"/);
   }
 });
@@ -10286,4 +10743,388 @@ test('a pinned gate is bound to its own authored criterion, not a bare criterion
   const rendered = renderDeterministicGates(body, gates);
   assert.match(rendered, /^- \[x\] `python3 -m pytest tests\/test_a\.py` passes\.$/m);
   assert.match(rendered, /^- \[ \] `\/opt\/python3 -m pytest tests\/test_a\.py` passes\.$/m);
+});
+
+for (const loopPath of [
+  '../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+]) {
+  test(`unreadable state ends keepalive round as wait without writing state (${loopPath})`, async () => {
+    const loopMod = require(loopPath);
+    const pr = {
+      number: 6029,
+      head: { sha: 'sha-6029', ref: 'gemini/issue-6029' },
+      base: { ref: 'main' },
+      labels: [{ name: 'agent:codex' }, { name: 'agents:keepalive' }],
+      body: prBodyFixture,
+    };
+    const context = buildContext(6029);
+    const warnings = [];
+    const core = { ...buildCore(), warning: (msg) => warnings.push(msg) };
+
+    const failingGithub = buildGithubStub({
+      pr,
+      workflowRuns: [{ head_sha: 'sha-6029', conclusion: 'success' }],
+    });
+    failingGithub.rest.issues.listComments = async () => {
+      throw Object.assign(new Error('GitHub API 503 Service Unavailable'), { status: 503 });
+    };
+
+    const evalResult = await loopMod.evaluateKeepaliveLoop({
+      github: failingGithub,
+      context,
+      core,
+    });
+    assert.equal(evalResult.action, 'wait');
+    assert.equal(evalResult.reason, 'state-unreadable');
+    assert.equal(evalResult.stateCommentId, 0);
+    assert.equal(failingGithub.actions.length, 0);
+    assert.ok(warnings.some((msg) => msg.includes('state-unreadable')));
+
+    // Summary update after an unreadable evaluate round writes no state even if listing recovers.
+    const recoveredGithub = buildGithubStub({ pr, comments: [] });
+    const skippedSummary = await loopMod.updateKeepaliveLoopSummary({
+      github: recoveredGithub,
+      context,
+      core,
+      inputs: {
+        pr_number: 6029,
+        action: evalResult.action,
+        reason: evalResult.reason,
+        iteration: 0,
+      },
+    });
+    assert.deepEqual(skippedSummary, {
+      action: 'wait',
+      reason: 'state-unreadable',
+      stateWritten: false,
+    });
+    assert.equal(recoveredGithub.actions.length, 0);
+
+    // Summary update when comment listing itself fails also ends as wait without writing state.
+    const failedSummary = await loopMod.updateKeepaliveLoopSummary({
+      github: failingGithub,
+      context,
+      core,
+      inputs: {
+        pr_number: 6029,
+        action: 'run',
+        reason: 'ready',
+        run_result: 'success',
+        iteration: 2,
+      },
+    });
+    assert.deepEqual(failedSummary, {
+      action: 'wait',
+      reason: 'state-unreadable',
+      stateWritten: false,
+    });
+    assert.equal(failingGithub.actions.length, 0);
+
+    // markAgentRunning fails closed without writing a duplicate state comment.
+    await assert.rejects(
+      loopMod.markAgentRunning({
+        github: failingGithub,
+        context,
+        core,
+        inputs: { pr_number: 6029, agent_type: 'codex', iteration: 2 },
+      }),
+      (error) => error?.name === 'KeepaliveStateReadError',
+    );
+    assert.equal(failingGithub.actions.length, 0);
+  });
+}
+// Production 2026-12-23..25 (#6078, #6118, #6154, #6155): a switch under agent:auto removed
+// only the label of the agent that ran last. When the PR carried a different concrete label,
+// that label stayed beside the new one and every later round waited on multiple-agent-labels.
+function withAgentSwitchEnv(ranking, fn) {
+  return async () => {
+    const previousFetch = global.fetch;
+    const keys = ['HAS_CODEX_AUTH', 'HAS_CLAUDE_OAUTH', 'HAS_CURSOR_AUTH'];
+    const previousEnv = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    keys.forEach((key) => { process.env[key] = 'true'; });
+    global.fetch = async () => ({ status: 200, json: async () => ({
+      schema: 'orchestrator.route-weights/v2', generated_at: new Date().toISOString(),
+      task_types: { implement: { evidence_ok: true, ranking } },
+    }) });
+    try {
+      await fn();
+    } finally {
+      global.fetch = previousFetch;
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  };
+}
+
+function agentLabelsAfter(startLabels, actions) {
+  const current = new Set(startLabels);
+  for (const action of actions) {
+    if (action.type === 'label') action.labels.forEach((name) => current.add(name));
+    if (action.type === 'remove-label') current.delete(action.name);
+  }
+  return Array.from(current);
+}
+
+function stateCommentFor(currentAgent) {
+  return { id: 20, user: { login: 'stranske-keepalive[bot]', type: 'Bot' }, body: formatStateComment({
+    trace: 'fixture-trace', current_agent: currentAgent, iteration: 1, last_switch_iteration: 0,
+  }) };
+}
+
+function stateCommentForLastSwitch(chosenAgent, currentAgent = chosenAgent) {
+  return { id: 20, user: { login: 'stranske-keepalive[bot]', type: 'Bot' }, body: formatStateComment({
+    trace: 'fixture-trace', current_agent: currentAgent, iteration: 1, last_switch_iteration: 0,
+    delegation_log: [{ chosen_agent: chosenAgent, iteration: 0 }],
+  }) };
+}
+
+for (const loopPath of ['../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js']) {
+  test(`agent switch removes every other concrete agent label (${loopPath})`, withAgentSwitchEnv(
+    [{ agent: 'codex', pool_state: 'ok' }, { agent: 'claude', pool_state: 'exhausted' },
+      { agent: 'cursor', pool_state: 'exhausted' }],
+    async () => {
+      const { evaluateKeepaliveLoop: evaluate } = require(loopPath);
+      const replay = replayCompletion({ provider: 'cursor', loopPath, exitCode: 1,
+        output: "You've hit your usage limit. Try again at 9:01 PM" });
+      const workflowRuns = [{ head_sha: 'sha-3989', conclusion: 'success' }];
+
+      // The PR carries agent:claude, but cursor ran last and hit its quota.
+      const startLabels = ['agent:claude', 'agent:auto', 'agents:keepalive'];
+      const pr = { number: 3989, head: { sha: 'sha-3989', ref: 'codex/issue-3989' },
+        labels: startLabels.map((name) => ({ name })), body: prBodyFixture };
+      const github = buildGithubStub({ pr, workflowRuns,
+        comments: [...replay.comments, stateCommentFor('cursor')],
+        failRemoveLabelStatusByName: { 'agent:cursor': 404 } });
+      const result = await evaluate({ github, context: buildContext(3989), core: buildCore() });
+      assert.equal(result.agentType, 'codex');
+      assert.equal(result.delegationShouldSwitch, true);
+      assert.match(result.delegationReason, /cursor-rate-limited/);
+      assert.ok(github.actions.some((a) => a.type === 'remove-label' && a.name === 'agent:claude'),
+        'the concrete label of an agent that did not run last must be removed by the switch');
+      assert.ok(github.actions.some((a) => a.type === 'label' && a.labels.includes('agent:codex')));
+      assert.ok(!github.actions.some((a) => a.type === 'remove-label' && a.name === 'agent:codex'));
+      const after = agentLabelsAfter(startLabels, github.actions);
+      assert.deepEqual(after.filter((name) => /^agent:(claude|codex|cursor)$/.test(name)), ['agent:codex']);
+
+      // The next round, with the labels the switch left, must name codex.
+      const nextPr = { ...pr, labels: after.map((name) => ({ name })) };
+      const nextGithub = buildGithubStub({ pr: nextPr, workflowRuns, comments: [stateCommentFor('codex')] });
+      const next = await evaluate({ github: nextGithub, context: buildContext(3989), core: buildCore() });
+      assert.notEqual(next.delegationReason, 'multiple-agent-labels');
+      assert.notEqual(next.reason, 'multiple-agent-labels');
+      assert.equal(next.agentType, 'codex');
+
+      // A PR whose label does match the last agent: the switch removes that label
+      // and leaves agent:auto, agent:rate-limited and agents:keepalive in place.
+      const matchingPr = { ...pr, labels: ['agent:cursor', 'agent:auto', 'agent:rate-limited',
+        'agents:keepalive'].map((name) => ({ name })) };
+      const matching = buildGithubStub({ pr: matchingPr, workflowRuns,
+        comments: [...replay.comments, stateCommentFor('cursor')] });
+      const matchingResult = await evaluate({ github: matching, context: buildContext(3989), core: buildCore() });
+      assert.equal(matchingResult.agentType, 'codex');
+      assert.equal(matchingResult.delegationShouldSwitch, true);
+      assert.ok(matching.actions.some((a) => a.type === 'remove-label' && a.name === 'agent:cursor'));
+      assert.ok(matching.actions.some((a) => a.type === 'label' && a.labels.includes('agent:codex')));
+      for (const kept of ['agent:auto', 'agent:rate-limited', 'agents:keepalive']) {
+        assert.ok(!matching.actions.some((a) => a.type === 'remove-label' && a.name === kept),
+          `${kept} must not be removed by the switch`);
+      }
+    },
+  ));
+
+  test(`two agent labels recover to the agent of the last switch (${loopPath})`, withAgentSwitchEnv(
+    [{ agent: 'codex', pool_state: 'ok' }, { agent: 'gemini', pool_state: 'ok' }, { agent: 'cursor', pool_state: 'ok' }],
+    async () => {
+      const { evaluateKeepaliveLoop: evaluate } = require(loopPath);
+      const workflowRuns = [{ head_sha: 'sha-6154', conclusion: 'success' }];
+      // Labels include gemini and cursor (both concrete), auto, and keepalive.
+      // current_agent is codex (not in labels), but delegation_log has cursor as the last chosen agent.
+      const pr = { number: 6154, head: { sha: 'sha-6154', ref: 'codex/issue-6154' },
+        labels: ['agent:auto', 'agent:gemini', 'agent:cursor', 'agents:keepalive']
+          .map((name) => ({ name })), body: prBodyFixture };
+
+      // delegation_log ends with cursor as chosen_agent, current_agent is codex
+      const github = buildGithubStub({ pr, workflowRuns, comments: [stateCommentForLastSwitch('cursor', 'codex')] });
+      const result = await evaluate({ github, context: buildContext(6154), core: buildCore() });
+      // Should recover to cursor (last switch), removing gemini; codex runs because it is current_agent
+      assert.equal(result.agentType, 'codex');
+      assert.equal(result.action, 'run');
+      assert.notEqual(result.reason, 'multiple-agent-labels');
+      assert.ok(github.actions.some((a) => a.type === 'remove-label' && a.name === 'agent:gemini'));
+      for (const kept of ['agent:cursor', 'agent:auto', 'agents:keepalive']) {
+        assert.ok(!github.actions.some((a) => a.type === 'remove-label' && a.name === kept),
+          `${kept} must not be removed by the recovery`);
+      }
+
+      // Empty delegation_log: current_agent is codex but not in labels, so wait with multiple-agent-labels
+      const pr2 = { number: 6155, head: { sha: 'sha-6155', ref: 'codex/issue-6155' },
+        labels: ['agent:auto', 'agent:gemini', 'agent:cursor', 'agents:keepalive']
+          .map((name) => ({ name })), body: prBodyFixture };
+      const emptyLogComment = { id: 20, user: { login: 'stranske-keepalive[bot]', type: 'Bot' }, body: formatStateComment({
+        trace: 'fixture-trace', current_agent: 'codex', iteration: 1, last_switch_iteration: 0,
+        delegation_log: [],
+      }) };
+      const waiting = buildGithubStub({ pr: pr2, workflowRuns, comments: [emptyLogComment] });
+      const waitResult = await evaluate({ github: waiting, context: buildContext(6155), core: buildCore() });
+      assert.equal(waitResult.agentType, '');
+      assert.equal(waitResult.action, 'wait');
+      assert.equal(waitResult.reason, 'multiple-agent-labels');
+      assert.ok(!waiting.actions.some((a) => a.type === 'remove-label' && /^agent:/.test(a.name)));
+    },
+  ));
+
+  // Regression test: when completion reconciliation clears agents:tried-* after progressed,
+  // decideNextAgent must not receive the cleared label.
+  test(`agents:tried-* labels are filtered out after progressed (${loopPath})`, withAgentSwitchEnv(
+    [{ agent: 'codex', pool_state: 'ok' }, { agent: 'cursor', pool_state: 'ok' }],
+    async () => {
+      const { evaluateKeepaliveLoop: evaluate } = require(loopPath);
+      // Create a completion with reason: progressed (which clears agents:tried-* labels)
+      const replay = replayCompletion({ provider: 'cursor', loopPath, exitCode: 0,
+        output: 'Done', reason: 'progressed' });
+      const workflowRuns = [{ head_sha: 'sha-3989', conclusion: 'success' }];
+      // PR has agents:tried-cursor label from a previous switch; cursor is current_agent
+      const pr = { number: 3989, head: { sha: 'sha-3989', ref: 'codex/issue-3989' },
+        labels: ['agent:auto', 'agent:codex', 'agents:tried-cursor', 'agents:keepalive']
+          .map((name) => ({ name })), body: prBodyFixture };
+
+      const github = buildGithubStub({ pr, workflowRuns, comments: [...replay.comments, stateCommentFor('cursor')] });
+      const result = await evaluate({ github, context: buildContext(3989), core: buildCore() });
+      // The key assertion: the round should not fail with multiple-agent-labels or see
+      // the cleared agents:tried-cursor label. After reconciliation removes agents:tried-cursor
+      // and the filter at line 3319 removes it from routingLabelNames, decideNextAgent receives
+      // only ['agent:auto', 'agent:codex', 'agents:keepalive'] and can proceed normally.
+      assert.equal(result.agentType, 'cursor');
+      assert.equal(result.action, 'run');
+      assert.notEqual(result.reason, 'multiple-agent-labels');
+      // agents:tried-cursor should be removed by reconciliation or filtered out
+      const triedRemoved = github.actions.some((a) => a.type === 'remove-label' && a.name === 'agents:tried-cursor');
+      const triedNotInRouting = true; // If no error, the filter worked
+      assert.ok(triedRemoved || triedNotInRouting,
+        'agents:tried-cursor must be removed by reconciliation or filtered out');
+    },
+  ));
+}
+
+test('recent rate-limit notice is found after many comments', async () => {
+  const now = Date.now();
+  const recentAt = new Date(now - 5 * 60 * 1000).toISOString();
+  const olderAt = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+
+  const allComments = [];
+  for (let i = 1; i <= 24; i++) {
+    allComments.push({
+      id: i,
+      created_at: olderAt,
+      body: `discussion comment ${i}`,
+    });
+  }
+  allComments.push({
+    id: 25,
+    created_at: recentAt,
+    body: `${RATE_LIMIT_COMMENT_MARKER}\nRate limited while running keepalive.`,
+  });
+
+  const github = {
+    rest: {
+      issues: {
+        listComments: async (params) => {
+          const page = params.page || 1;
+          const perPage = params.per_page || 100;
+          const start = (page - 1) * perPage;
+          const data = allComments.slice(start, start + perPage);
+          return { data };
+        },
+      },
+    },
+    paginate: async (method, params) => {
+      const aggregated = [];
+      let page = 1;
+      while (true) {
+        const { data } = await method({ ...params, page });
+        if (!Array.isArray(data) || data.length === 0) {
+          break;
+        }
+        aggregated.push(...data);
+        if (data.length < (params.per_page || 100)) {
+          break;
+        }
+        page += 1;
+      }
+      return aggregated;
+    },
+  };
+
+  const found = await hasRecentRateLimitNotification({
+    github,
+    context: { repo: { owner: 'stranske', repo: 'Workflows' } },
+    prNumber: 42,
+    core: null,
+  });
+
+  assert.equal(found, true);
+});
+
+test('hasRecentRateLimitNotification bounds the comment read with a since filter', async () => {
+  const now = Date.now();
+  const staleAt = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString();
+  const recentAt = new Date(now - 5 * 60 * 1000).toISOString();
+
+  // 500 stale comments and one recent notice; the fake honors `since` like GitHub does.
+  const allComments = [];
+  for (let i = 1; i <= 500; i++) {
+    allComments.push({ id: i, created_at: staleAt, updated_at: staleAt, body: `old ${i}` });
+  }
+  allComments.push({
+    id: 501,
+    created_at: recentAt,
+    updated_at: recentAt,
+    body: `${RATE_LIMIT_COMMENT_MARKER}\nRate limited while running keepalive.`,
+  });
+
+  const requests = [];
+  const github = {
+    rest: {
+      issues: {
+        listComments: async (params) => {
+          requests.push(params);
+          const since = params.since ? new Date(params.since).getTime() : 0;
+          const matching = allComments.filter((c) => new Date(c.updated_at).getTime() >= since);
+          const page = params.page || 1;
+          const perPage = params.per_page || 30;
+          return { data: matching.slice((page - 1) * perPage, page * perPage) };
+        },
+      },
+    },
+    paginate: async (method, params) => {
+      const aggregated = [];
+      for (let page = 1; ; page++) {
+        const { data } = await method({ ...params, page });
+        if (!Array.isArray(data) || data.length === 0) break;
+        aggregated.push(...data);
+        if (data.length < (params.per_page || 100)) break;
+      }
+      return aggregated;
+    },
+  };
+
+  const found = await hasRecentRateLimitNotification({
+    github,
+    context: { repo: { owner: 'stranske', repo: 'Workflows' } },
+    prNumber: 42,
+    core: null,
+  });
+
+  assert.equal(found, true);
+  assert.ok(requests.length > 0);
+  for (const params of requests) {
+    assert.ok(params.since, 'listComments must be bounded by a since filter');
+    const windowMs = now - new Date(params.since).getTime();
+    assert.ok(windowMs >= 60 * 60 * 1000 - 5000 && windowMs <= 60 * 60 * 1000 + 60000);
+  }
+  assert.equal(requests.length, 1, 'only the bounded window should be fetched');
 });

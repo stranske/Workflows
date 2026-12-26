@@ -189,6 +189,37 @@ def test_dispatch_retains_pr_context_and_queues(workflow_path: str) -> None:
             assert job["steps"][0]["name"] == "Restore resolved PR event for Gate helpers"
 
 
+def _resolve_pr_step(workflow: dict, step_id: str) -> dict:
+    return next(
+        step for step in workflow["jobs"]["resolve-pr"]["steps"] if step.get("id") == step_id
+    )
+
+
+@pytest.mark.parametrize("workflow_path", GATE_FILES)
+def test_resolve_pr_mints_scoped_app_token_with_fallback_and_retries(workflow_path: str) -> None:
+    workflow = yaml.safe_load((ROOT / workflow_path).read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["resolve-pr"]["steps"]
+    step_ids = [step.get("id") for step in steps]
+    assert "app_token" in step_ids, f"{workflow_path}: resolve-pr must mint a scoped App token"
+    assert "resolve" in step_ids, f"{workflow_path}: resolve-pr must keep step id 'resolve'"
+    assert step_ids.index("app_token") < step_ids.index("resolve")
+
+    app_token = _resolve_pr_step(workflow, "app_token")
+    assert app_token["uses"].split("@", 1)[0] == "actions/create-github-app-token"
+    assert app_token.get("continue-on-error") is True
+    app_with = app_token["with"]
+    assert app_with["client-id"] == "${{ secrets.WORKFLOWS_APP_ID || '0' }}"
+    assert app_with["private-key"] == "${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}"
+    assert app_with["owner"] == "${{ github.repository_owner }}"
+    assert app_with["repositories"] == "${{ github.event.repository.name }}"
+    permissions = {k: v for k, v in app_with.items() if k.startswith("permission-")}
+    assert permissions == {"permission-pull-requests": "read"}
+
+    resolve = _resolve_pr_step(workflow, "resolve")
+    assert resolve["with"]["github-token"] == "${{ steps.app_token.outputs.token || github.token }}"
+    assert resolve["with"]["retries"] == 3
+
+
 @pytest.mark.parametrize("workflow_path", GATE_FILES)
 def test_dispatch_resolves_current_head_and_rejects_races(workflow_path: str) -> None:
     """Execute the actual workflow resolver against API fixtures, not a copy."""
@@ -196,7 +227,7 @@ def test_dispatch_resolves_current_head_and_rejects_races(workflow_path: str) ->
     import subprocess
 
     workflow = yaml.safe_load((ROOT / workflow_path).read_text(encoding="utf-8"))
-    script = workflow["jobs"]["resolve-pr"]["steps"][0]["with"]["script"]
+    script = _resolve_pr_step(workflow, "resolve")["with"]["script"]
     harness = r"""
 const assert = require('node:assert/strict');
 const execute = new (Object.getPrototypeOf(async function(){}).constructor)(
@@ -324,7 +355,7 @@ def test_pr_rerun_refreshes_same_head_metadata(workflow_path: str) -> None:
     import subprocess
 
     workflow = yaml.safe_load((ROOT / workflow_path).read_text())
-    script = workflow["jobs"]["resolve-pr"]["steps"][0]["with"]["script"]
+    script = _resolve_pr_step(workflow, "resolve")["with"]["script"]
     harness = r"""
 const assert = require('node:assert/strict');
 const execute = new (Object.getPrototypeOf(async function(){}).constructor)(
@@ -383,7 +414,7 @@ def test_resolved_snapshot_drives_both_delivery_guards(workflow_path: str, tmp_p
     workflow = yaml.safe_load((ROOT / workflow_path).read_text())
     jobs = workflow["jobs"]
     scripts = {
-        "resolve": jobs["resolve-pr"]["steps"][0]["with"]["script"],
+        "resolve": _resolve_pr_step(workflow, "resolve")["with"]["script"],
         "restore": [
             jobs[name]["steps"][0]["with"]["script"]
             for name in ("detect", "generated-delivery-seal")
@@ -517,6 +548,125 @@ const execute = new (Object.getPrototypeOf(async function(){}).constructor)(
         "__RESOLVER_VALUE__", json.dumps(resolver_result)
     )
     subprocess.run(["node", "-e", harness], check=True, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("workflow_path", GATE_FILES)
+def test_unresolved_metadata_handles_rate_limit_and_fork_status_errors(
+    workflow_path: str,
+) -> None:
+    import json
+    import subprocess
+
+    workflow = yaml.safe_load((ROOT / workflow_path).read_text(encoding="utf-8"))
+    step = next(
+        s for s in workflow["jobs"]["summary"]["steps"] if s["name"] == "Report Gate commit status"
+    )
+    harness = r"""
+const assert = require('node:assert/strict');
+const execute = new (Object.getPrototypeOf(async function(){}).constructor)(
+  'github', 'context', 'core', 'require', SCRIPT);
+
+function makeError(status, message, response = null) {
+  const err = new Error(message);
+  err.status = status;
+  if (response !== null) err.response = response;
+  return err;
+}
+
+async function runCase({ headRepo, baseRepo, error }) {
+  process.env.RESOLVER_RESULT = 'failure';
+  process.env.STATE = 'success';
+  process.env.TARGET_URL = 'https://example.invalid/run';
+  const warnings = [];
+  const summaryRaw = [];
+  let summaryWrites = 0;
+  const summary = {
+    addHeading() { return summary; },
+    addRaw(text) { summaryRaw.push(String(text)); return summary; },
+    async write() { summaryWrites += 1; },
+  };
+  const core = { warning: (msg) => warnings.push(String(msg)), summary };
+  const github = {
+    rest: {
+      repos: {
+        createCommitStatus: async () => { throw error; },
+      },
+    },
+  };
+  const context = {
+    repo: { owner: 'owner', repo: 'repo' },
+    sha: 'merge-sha',
+    payload: {
+      pull_request: {
+        head: { sha: 'original-head', repo: { full_name: headRepo } },
+        base: { repo: { full_name: baseRepo } },
+      },
+    },
+  };
+  let caught = null;
+  try {
+    await execute(github, context, core, () => {
+      throw new Error('helper must not load');
+    });
+  } catch (err) {
+    caught = { status: err.status ?? null, message: String(err.message) };
+  }
+  return { warnings, summaryWrites, summaryRaw, caught };
+}
+
+const FORK = { headRepo: 'outside/repo', baseRepo: 'owner/repo' };
+const SAME = { headRepo: 'owner/repo', baseRepo: 'owner/repo' };
+
+(async () => {
+  for (const rateErr of [
+    makeError(429, 'Too many requests'),
+    makeError(403, 'API rate limit exceeded'),
+    makeError(403, 'Forbidden', { headers: { 'x-ratelimit-remaining': '0' } }),
+    makeError(403, 'Forbidden', { headers: { 'x-ratelimit-remaining': '42', 'retry-after': '60' } }),
+    makeError(403, 'Forbidden', { data: { message: 'Secondary rate limit exceeded' } }),
+  ]) {
+    const res = await runCase({ ...SAME, error: rateErr });
+    assert.equal(res.caught?.message, 'Gate PR metadata resolution did not succeed');
+    assert.equal(res.caught?.status, null);
+    assert.ok(res.warnings.some((w) => /Rate limit/i.test(w)), JSON.stringify(res));
+    assert.equal(res.summaryWrites, 0);
+  }
+
+  const fork403 = await runCase({
+    ...FORK,
+    error: makeError(403, 'Resource not accessible by integration'),
+  });
+  assert.equal(fork403.caught?.message, 'Gate PR metadata resolution did not succeed');
+  assert.equal(fork403.caught?.status, null);
+  assert.ok(fork403.warnings.some((w) => /read-only/i.test(w) && w.includes('Gate verdict for original-head')));
+  assert.equal(fork403.summaryWrites, 1);
+  const summaryText = fork403.summaryRaw.join(' ');
+  assert.ok(summaryText.includes('original-head'), summaryText);
+  assert.ok(summaryText.includes('Gate PR metadata resolution did not succeed'), summaryText);
+
+  const same403 = await runCase({
+    ...SAME,
+    error: makeError(403, 'Resource not accessible by integration'),
+  });
+  assert.equal(same403.caught?.status, 403);
+  assert.match(same403.caught?.message || '', /Resource not accessible by integration/);
+  assert.deepEqual(same403.warnings, []);
+  assert.equal(same403.summaryWrites, 0);
+
+  for (const repoPair of [FORK, SAME]) {
+    const err500 = await runCase({
+      ...repoPair,
+      error: makeError(500, 'Internal server error'),
+    });
+    assert.equal(err500.caught?.status, 500);
+    assert.match(err500.caught?.message || '', /Internal server error/);
+    assert.deepEqual(err500.warnings, []);
+    assert.equal(err500.summaryWrites, 0);
+  }
+})().catch((err) => { console.error(err); process.exit(1); });
+""".replace("SCRIPT", json.dumps(step["with"]["script"]))
+    result = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("workflow_path", GATE_FILES)

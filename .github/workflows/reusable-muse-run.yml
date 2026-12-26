@@ -166,6 +166,15 @@ on:
       files-changed:
         description: 'Number of files changed by Muse'
         value: ${{ jobs.muse.outputs.files-changed }}
+      push-outcome:
+        description: 'pushed, or workflow_file_refused when GitHub refused a .github/workflows/ file (push_agent_changes.py)'
+        value: ${{ jobs.muse.outputs.push-outcome }}
+      refused-files:
+        description: 'Comma-separated workflow files GitHub refused to accept from the App'
+        value: ${{ jobs.muse.outputs.refused-files }}
+      refusal-head-sha:
+        description: 'Verified delivery SHA a workflow-file refusal is bound to, or the exact rejected target head when nothing else was delivered'
+        value: ${{ jobs.muse.outputs.refusal-head-sha }}
       agent-execution-started:
         description: 'Whether the Run Muse step started'
         value: ${{ jobs.muse.outputs.agent-execution-started }}
@@ -245,6 +254,9 @@ jobs:
       changes-made: ${{ steps.commit.outputs.changes-made }}
       commit-sha: ${{ steps.commit.outputs.commit-sha }}
       files-changed: ${{ steps.commit.outputs.files-changed }}
+      push-outcome: ${{ steps.commit.outputs.push-outcome }}
+      refused-files: ${{ steps.commit.outputs.refused-files }}
+      refusal-head-sha: ${{ steps.commit.outputs.refusal-head-sha }}
       agent-execution-started: ${{ steps.run_muse.outputs.agent-execution-started }}
       duration-seconds: ${{ steps.run_muse.outputs.duration-seconds }}
       capability-id: ${{ steps.capability_evidence.outputs.capability-id }}
@@ -991,6 +1003,7 @@ jobs:
         id: commit
         if: always() && steps.capability_evidence.outcome != 'failure'
         env:
+          REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
           GIT_AUTHOR_NAME: muse
           GIT_AUTHOR_EMAIL: muse@users.noreply.github.com
           GIT_COMMITTER_NAME: muse
@@ -1066,31 +1079,12 @@ jobs:
               # Use plain push (not --force-with-lease) because git fetch <URL>
               # updates FETCH_HEAD but not the local tracking ref, causing
               # --force-with-lease to reject with "stale info".
-              for attempt in 1 2 3; do
-                echo "Push attempt ${attempt}/3 (unpushed commits path)..."
-                if git push "$REMOTE_URL" "HEAD:${target_branch}"; then
-                  echo "::notice::Pushed ${UNPUSHED_COMMITS} commit(s) from Muse "\
-                    "(attempt ${attempt}, SHA: ${COMMIT_SHA})"
-                  exit 0
-                fi
-                echo "::warning::Push failed (attempt ${attempt})"
-                if [ "$attempt" -lt 3 ]; then
-                  sleep $((attempt * 5))
-                  git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
-                  if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-                    if ! git rebase FETCH_HEAD; then
-                      echo "::warning::Rebase failed on retry; attempting merge."
-                      git rebase --abort 2>/dev/null || true
-                      git pull --no-rebase "$REMOTE_URL" "$target_branch" \
-                        --allow-unrelated-histories || true
-                    fi
-                    COMMIT_SHA="$(git rev-parse HEAD)"
-                    echo "commit-sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
-                  fi
-                fi
-              done
-              echo "::error::Failed to push unpushed commits after 3 attempts."
-              exit 1
+              # One push; a workflow-permission refusal is not retried. The refused files go to
+              # $REFUSED_PATCH and the remaining changes are pushed (#6138).
+              python3 .workflows-lib/scripts/push_agent_changes.py push \
+                --remote "$REMOTE_URL" --branch "$target_branch" \
+                --patch-file "$REFUSED_PATCH" || exit 1
+              exit 0
             fi
 
             echo "No uncommitted changes and no unpushed commits."
@@ -1161,30 +1155,12 @@ jobs:
               fi
               # Plain push with retry (not --force-with-lease, which fails
               # after bare fetch due to stale local tracking ref).
-              for attempt in 1 2 3; do
-                echo "Push attempt ${attempt}/3 (post-filter unpushed path)..."
-                if git push "$REMOTE_URL" "HEAD:${target_branch}"; then
-                  echo "::notice::Pushed ${UNPUSHED} commit(s) (attempt ${attempt}, SHA: ${sha})"
-                  exit 0
-                fi
-                echo "::warning::Push failed (attempt ${attempt})"
-                if [ "$attempt" -lt 3 ]; then
-                  sleep $((attempt * 5))
-                  git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
-                  if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-                    if ! git rebase FETCH_HEAD; then
-                      echo "::warning::Rebase failed on retry; attempting merge."
-                      git rebase --abort 2>/dev/null || true
-                      git pull --no-rebase "$REMOTE_URL" "$target_branch" \
-                        --allow-unrelated-histories || true
-                    fi
-                    sha="$(git rev-parse HEAD)"
-                    echo "commit-sha=${sha}" >> "$GITHUB_OUTPUT"
-                  fi
-                fi
-              done
-              echo "::error::Failed to push after 3 attempts (post-filter path)."
-              exit 1
+              # One push; a workflow-permission refusal is not retried. The refused files go to
+              # $REFUSED_PATCH and the remaining changes are pushed (#6138).
+              python3 .workflows-lib/scripts/push_agent_changes.py push \
+                --remote "$REMOTE_URL" --branch "$target_branch" \
+                --patch-file "$REFUSED_PATCH" || exit 1
+              exit 0
             fi
             echo "changes-made=false" >> "$GITHUB_OUTPUT"
             echo "commit-sha=" >> "$GITHUB_OUTPUT"
@@ -1231,30 +1207,40 @@ jobs:
 
           # Push with retry (3 attempts). On each retry, re-fetch and
           # re-rebase in case the branch advanced again.
-          for attempt in 1 2 3; do
-            echo "Push attempt ${attempt}/3..."
-            if git push "$REMOTE_URL" "HEAD:${target_branch}"; then
-              echo "::notice::Push succeeded (attempt ${attempt}, SHA: ${sha})"
-              exit 0
-            fi
-            echo "::warning::Push failed (attempt ${attempt})"
-            if [ "$attempt" -lt 3 ]; then
-              sleep $((attempt * 5))
-              git fetch "$REMOTE_URL" "$target_branch" 2>/dev/null || true
-              if git rev-parse "FETCH_HEAD" >/dev/null 2>&1; then
-                if ! git rebase FETCH_HEAD; then
-                  echo "::warning::Rebase failed on retry; attempting merge."
-                  git rebase --abort 2>/dev/null || true
-                  git pull --no-rebase "$REMOTE_URL" "$target_branch" \
-                    --allow-unrelated-histories || true
-                fi
-                sha="$(git rev-parse HEAD)"
-                echo "commit-sha=$sha" >> "$GITHUB_OUTPUT"
-              fi
-            fi
-          done
-          echo "::error::Failed to push after 3 attempts."
-          exit 1
+          # One push; a workflow-permission refusal is not retried. The refused files go to
+          # $REFUSED_PATCH and the remaining changes are pushed (#6138).
+          python3 .workflows-lib/scripts/push_agent_changes.py push \
+            --remote "$REMOTE_URL" --branch "$target_branch" \
+            --patch-file "$REFUSED_PATCH" || exit 1
+          exit 0
+
+      - name: Upload refused workflow files
+        if: always() && steps.commit.outputs.push-outcome == 'workflow_file_refused'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          retention-days: 30
+          name: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/refused-workflow-files.patch
+          if-no-files-found: ignore
+
+      - name: Report refused workflow files on the PR
+        if: >-
+          always() && steps.commit.outputs.push-outcome == 'workflow_file_refused' &&
+          inputs.pr_number != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          REFUSED_FILES: ${{ steps.commit.outputs.refused-files }}
+          HEAD_SHA: ${{ steps.commit.outputs.refusal-head-sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ARTIFACT: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
+        run: |
+          python3 .workflows-lib/scripts/push_agent_changes.py comment \
+            --repo "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
+            --patch-file "${{ runner.temp }}/refused-workflow-files.patch" \
+            --files "$REFUSED_FILES" --head-sha "$HEAD_SHA" \
+            --run-url "$RUN_URL" --artifact "$ARTIFACT"
 
       - name: Upload Muse output
         if: always()

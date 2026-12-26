@@ -763,6 +763,62 @@ def test_record_completion_cli_passes_models_into_the_receipt(monkeypatch, capsy
     assert result["reported_model"] == "claude-sonnet-5-0"
 
 
+@pytest.mark.parametrize(
+    ("observed", "refused_head", "productive"),
+    [("c" * 40, "b" * 40, True), ("aaa", "aaa", None)],
+    ids=["delivered", "refusal-only"],
+)
+def test_refusal_receipt_keeps_identity_apart_from_observed_head(
+    monkeypatch, capsys, observed, refused_head, productive
+) -> None:
+    records: dict[tuple[int, str], dict] = {}
+
+    class Storage:
+        def read_record(self, pr_number, provider):
+            return records.get((pr_number, provider))
+
+        def write_record(self, pr_number, provider, record):
+            records[(pr_number, provider)] = dict(record)
+
+    monkeypatch.setattr(core, "_storage_from_name", lambda _name: Storage())
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "201")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    common = ["--provider", "codex", "--pr-number", "42", "--head-sha", "aaa"]
+    assert core.main(["should-dispatch", *common]) == 0
+    assert (
+        core.main(
+            [
+                "record-completion",
+                *common,
+                "--summary",
+                "Pushed the rest",
+                "--observed-head-sha",
+                observed,
+                "--completion-reason",
+                "workflow_file_refused",
+                "--refused-files",
+                ".github/workflows/ci.yml,.github/workflows/a.yml",
+                "--refused-head-sha",
+                refused_head,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    record = records[(42, "codex")]
+    # Measured productivity does not rewrite a refusal into `progressed`, and the refusal identity
+    # is the delivered/rejected head, whatever head was observed afterwards.
+    assert record["completion"] == {
+        "reason": "workflow_file_refused",
+        "refused_files": [".github/workflows/a.yml", ".github/workflows/ci.yml"],
+        "refused_head_sha": refused_head,
+    }
+    assert record["observed_head_sha"] == observed
+    assert bool(record.get("productive")) is (productive is True)
+
+
 def test_codex_requested_model_falls_back_to_the_configured_model() -> None:
     """2026-11-16: 13 hosted codex rounds stopped at "Setup Codex auth" (expired CODEX_AUTH_JSON) before the
     CLI step, so run_codex never set requested-model and every receipt read requested_model="" (half of the

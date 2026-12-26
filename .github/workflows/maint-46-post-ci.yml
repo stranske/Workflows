@@ -23,6 +23,7 @@ jobs:
     name: post ci summary
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: write
       statuses: write
@@ -48,17 +49,26 @@ jobs:
                 };
             const { paginateWithRetry } = retryHelpers;
             const run = context.payload.workflow_run;
+            // `summarize` renders the summary: on recovery, and whenever the
+            // Gate run failed so the PR comment is refreshed from final data.
+            const setMode = (recover, refresh) => {
+              core.setOutput('recover', recover ? 'true' : 'false');
+              core.setOutput('refresh', refresh ? 'true' : 'false');
+              core.setOutput('summarize', recover || refresh ? 'true' : 'false');
+            };
             if (!run) {
               core.warning('No workflow_run payload; assuming recovery mode.');
-              core.setOutput('recover', 'true');
+              setMode(true, true);
               return;
             }
+            const failedGate = ['failure', 'timed_out', 'startup_failure']
+              .includes(String(run.conclusion || '').toLowerCase());
 
             const { owner, repo } = context.repo;
             const runId = run.id;
             if (!runId) {
               core.warning('Gate run id missing; running Maint 46 in recovery mode.');
-              core.setOutput('recover', 'true');
+              setMode(true, true);
               return;
             }
 
@@ -68,14 +78,14 @@ jobs:
               core.warning(
                 'Gate repository identity is incomplete; refusing Maint 46 recovery to avoid a competing status writer.',
               );
-              core.setOutput('recover', 'false');
+              setMode(false, false);
               return;
             }
             if (headRepoId !== baseRepoId) {
               core.notice(
                 'Fork Gate run is owned by Gate Fork Status Publisher; skipping Maint 46 recovery.',
               );
-              core.setOutput('recover', 'false');
+              setMode(false, false);
               return;
             }
 
@@ -101,8 +111,12 @@ jobs:
             }
 
             if (summaryJob && summaryJob.conclusion === 'success') {
-              core.notice('Gate summary job succeeded; skipping Maint 46 recovery run.');
-              core.setOutput('recover', 'false');
+              core.notice(
+                failedGate
+                  ? 'Gate summary job succeeded; Gate failed, so refreshing the summary comment.'
+                  : 'Gate summary job succeeded; skipping Maint 46 recovery run.',
+              );
+              setMode(false, failedGate);
               return;
             }
 
@@ -113,10 +127,10 @@ jobs:
               core.notice('Gate summary job not found; running recovery.');
             }
 
-            core.setOutput('recover', 'true');
+            setMode(true, true);
 
       - name: Checkout helpers
-        if: ${{ steps.gate_guard.outputs.recover == 'true' }}
+        if: ${{ steps.gate_guard.outputs.summarize == 'true' }}
         uses: actions/checkout@v7
         with:
           sparse-checkout: |
@@ -131,7 +145,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Setup API client
-        if: ${{ steps.gate_guard.outputs.recover == 'true' }}
+        if: ${{ steps.gate_guard.outputs.summarize == 'true' }}
         uses: ./.github/actions/setup-api-client
         with:
           # named inputs, not the whole secrets context (see #3185)
@@ -152,9 +166,12 @@ jobs:
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
 
       - name: Discover Gate workflow runs
-        if: ${{ steps.gate_guard.outputs.recover == 'true' }}
+        if: ${{ steps.gate_guard.outputs.summarize == 'true' }}
         id: discover
         uses: actions/github-script@v9
+        env:
+          GATE_BLOCKER_DATA: 'true'
+          GATE_JOB_LOGS_DIR: ${{ runner.temp }}/gate_job_logs
         with:
           script: |
             const { discoverWorkflowRuns } = require('./.github/scripts/maint-post-ci.js');
@@ -164,7 +181,7 @@ jobs:
         id: download_gate_artifacts
         if: >-
           ${{
-            steps.gate_guard.outputs.recover == 'true' &&
+            steps.gate_guard.outputs.summarize == 'true' &&
             steps.discover.outputs.gate_run_id != ''
           }}
         continue-on-error: true
@@ -188,7 +205,7 @@ jobs:
       - name: Collect coverage payloads
         if: >-
           ${{
-            steps.gate_guard.outputs.recover == 'true' &&
+            steps.gate_guard.outputs.summarize == 'true' &&
             steps.discover.outputs.gate_run_id != ''
           }}
         id: coverage_payloads
@@ -245,7 +262,7 @@ jobs:
           PY
 
       - name: Build summary body
-        if: ${{ steps.gate_guard.outputs.recover == 'true' && steps.discover.outputs.head_sha != '' }}
+        if: ${{ steps.gate_guard.outputs.summarize == 'true' && steps.discover.outputs.head_sha != '' }}
         id: render
         run: |
           python -m tools.post_ci_summary
@@ -256,33 +273,84 @@ jobs:
           COVERAGE_STATS: ${{ steps.coverage_payloads.outputs.stats_json }}
           COVERAGE_DELTA: ${{ steps.coverage_payloads.outputs.delta_json }}
           COVERAGE_SECTION: ${{ steps.coverage_payloads.outputs.coverage_section }}
+          COMMIT_STATUSES_JSON: ${{ steps.discover.outputs.statuses || '[]' }}
+          CHECK_RUNS_JSON: ${{ steps.discover.outputs.checks || '[]' }}
+          MERGEABLE_JSON: ${{ steps.discover.outputs.mergeable || '{}' }}
+          # On recovery the Gate / gate status is rewritten below from the run
+          # conclusion; show that verdict rather than the stale status.
+          GATE_STATE: >-
+            ${{
+              steps.gate_guard.outputs.recover == 'true' &&
+              (github.event.workflow_run.conclusion == 'success' && 'success' ||
+               github.event.workflow_run.conclusion == 'failure' && 'failure' ||
+               'error') || ''
+            }}
+          GATE_DESCRIPTION: >-
+            ${{
+              steps.gate_guard.outputs.recover == 'true' &&
+              format('Gate workflow concluded with {0}.', github.event.workflow_run.conclusion) || ''
+            }}
 
       - name: Publish summary
-        if: ${{ steps.gate_guard.outputs.recover == 'true' && steps.render.outputs.body != '' }}
-        run: |
-          python - <<'PY'
-          import os
-
-          body = os.environ.get('SUMMARY_BODY')
-          if not body:
-              raise SystemExit(0)
-
-          summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
-          if not summary_path:
-              raise SystemExit(0)
-
-          with open(summary_path, 'a', encoding='utf-8') as handle:
-              handle.write(body)
-              if not body.endswith('\n'):
-                  handle.write('\n')
-          PY
+        if: ${{ steps.gate_guard.outputs.summarize == 'true' && steps.render.outputs.body != '' }}
+        uses: actions/github-script@v9
         env:
           SUMMARY_BODY: ${{ steps.render.outputs.body }}
+          REFRESH_COMMENT: ${{ steps.gate_guard.outputs.refresh }}
+          PR_NUMBER: ${{ steps.discover.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.discover.outputs.head_sha }}
+        with:
+          script: |
+            const body = process.env.SUMMARY_BODY || '';
+            if (!body.trim()) return;
+            await core.summary.addRaw(body.endsWith('\n') ? body : `${body}\n`).write();
+            if (process.env.REFRESH_COMMENT !== 'true') return;
+
+            // Refresh the Gate summary comment from the finished run so it does
+            // not keep rows captured while jobs were still running.
+            const prNumber = Number(process.env.PR_NUMBER || 0);
+            const headSha = (process.env.HEAD_SHA || '').trim();
+            if (!prNumber || !headSha) {
+              core.notice('No PR number or head for this Gate run; summary comment not refreshed.');
+              return;
+            }
+            const { owner, repo } = context.repo;
+            const anchorPattern = /<!--\s*gate-summary:([^>]*)-->/i;
+            // Keep the keepalive checklist and status notes the Gate job appended.
+            let tail = '';
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner, repo, issue_number: prNumber, per_page: 100,
+              });
+              const existing = comments.filter(item => anchorPattern.test(item?.body || '')).pop();
+              const index = existing ? existing.body.indexOf('\n---\n### Keepalive checklist') : -1;
+              if (index >= 0) tail = existing.body.slice(index);
+            } catch (error) {
+              core.warning(`Could not read the existing Gate summary comment: ${error.message}`);
+            }
+            const marker = `<!-- gate-summary: pr=${prNumber} head=${headSha.slice(0, 12)} -->`;
+            const { upsertAnchoredComment } = require('./.github/scripts/comment-dedupe.js');
+            // The helper only writes for the PR's live head, read from this payload.
+            context.payload.pull_request = { number: prNumber, head: { sha: headSha } };
+            // The comment refresh is an optional API write: warn, never fail the step.
+            try {
+              await upsertAnchoredComment({
+                github,
+                context,
+                core,
+                prNumber,
+                body: `${[marker, body, ''].join('\n')}${tail}`,
+                anchorPattern,
+                fallbackMarker: '<!-- gate-summary:',
+              });
+            } catch (error) {
+              core.warning(`Could not refresh the Gate summary comment: ${error?.message || error}`);
+            }
 
       - name: Persist summary preview
         if: >-
           ${{
-            steps.gate_guard.outputs.recover == 'true' &&
+            steps.gate_guard.outputs.summarize == 'true' &&
             steps.render.outputs.body != ''
           }}
         run: |
@@ -304,7 +372,7 @@ jobs:
           PREVIEW_PATH: ${{ env.ARTIFACT_ROOT }}/post-ci-summary.md
 
       - name: Upload summary preview artifact
-        if: ${{ steps.gate_guard.outputs.recover == 'true' && steps.render.outputs.body != '' }}
+        if: ${{ steps.gate_guard.outputs.summarize == 'true' && steps.render.outputs.body != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: maint-46-post-ci-summary.md

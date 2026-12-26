@@ -139,6 +139,73 @@ jobs:
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
           github_token: ${{ github.token }}
 
+      - name: Handle agent:retry label
+        id: retry_label
+        if: >-
+          github.event_name == 'pull_request_target' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'agent:retry' &&
+          contains(github.event.pull_request.labels.*.name, 'agents:keepalive')
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'keepalive-gate-followups',
+              capabilities: ['issues:write'],
+            });
+            const prNumber = context.payload.pull_request.number;
+            core.info(`agent:retry label detected on PR #${prNumber} - cleaning up labels`);
+
+            try {
+              await withRetry((client) =>
+                client.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name: 'agent:retry',
+                })
+              );
+              core.info('Removed agent:retry label');
+            } catch (error) {
+              if (error.message.includes('rate limit') || error.status === 403) {
+                core.warning(
+                  `⚠️ Rate limited - could not remove agent:retry label: ` +
+                    `${error.message}`
+                );
+              } else if (!error.message.includes('Label does not exist')) {
+                core.warning(`Could not remove agent:retry: ${error.message}`);
+              }
+            }
+
+            try {
+              await withRetry((client) =>
+                client.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name: 'agent:rate-limited',
+                })
+              );
+              core.info('Removed agent:rate-limited label');
+            } catch (error) {
+              if (error.message.includes('rate limit') || error.status === 403) {
+                core.warning(
+                  `⚠️ Rate limited - could not remove agent:rate-limited label: ` +
+                    `${error.message}`
+                );
+              } else if (!error.message.includes('Label does not exist')) {
+                core.warning(`Could not remove agent:rate-limited: ${error.message}`);
+              }
+            }
+
+            core.info('Label cleanup complete - proceeding with keepalive evaluation');
+            core.setOutput('force_retry', 'true');
+
       - name: Compute state fingerprint
         id: fingerprint
         env:
@@ -152,7 +219,10 @@ jobs:
               ''
             }}
           GATE_CONCLUSION: ${{ github.event.workflow_run.conclusion || '' }}
-          FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          FORCE_RETRY: >-
+            ${{ steps.retry_label.outputs.force_retry ||
+                github.event.inputs.force_retry ||
+                'false' }}
           AUTHORITY_CHALLENGE_FINGERPRINT: >-
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
@@ -162,6 +232,7 @@ jobs:
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
               github.event.inputs.sweep_recheck == 'true' }}
+          EXPLICIT_RETRY_LABEL: ${{ steps.retry_label.outputs.force_retry || 'false' }}
         run: |
           if [ -z "${PR_NUMBER:-}" ]; then
             {
@@ -181,6 +252,16 @@ jobs:
               else
                 echo "reason=scheduled-sweep-recheck"
               fi
+              echo "current_hash="
+              echo "prior_hash="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${EXPLICIT_RETRY_LABEL:-false}" = "true" ]; then
+            {
+              echo "should_run=true"
+              echo "reason=explicit-retry-label"
               echo "current_hash="
               echo "prior_hash="
             } >> "$GITHUB_OUTPUT"
@@ -339,7 +420,14 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           INPUT_PR_NUMBER: ${{ github.event.inputs.pr_number || '' }}
-          INPUT_FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          INPUT_FORCE_RETRY: >-
+            ${{ steps.retry_label.outputs.force_retry ||
+                (github.event_name == 'pull_request_target' &&
+                 github.event.action == 'labeled' &&
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
+                github.event.inputs.force_retry ||
+                'false' }}
           INPUT_EXECUTION_PROFILE: ${{ github.event.inputs.execution_profile || '' }}
           HAS_CODEX_AUTH: ${{ secrets.CODEX_AUTH_JSON != '' }}
           HAS_CLAUDE_AUTH: ${{ secrets.CLAUDE_AUTH_JSON != '' }}
@@ -348,6 +436,7 @@ jobs:
           HAS_MUSE_AUTH: ${{ secrets.META_API_KEY != '' }}
           HAS_GEMINI_AUTH: ${{ secrets.GEMINI_OAUTH_CREDS != '' }}
           ROUTE_WEIGHTS_URL: ${{ vars.ROUTE_WEIGHTS_URL }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -1347,7 +1436,13 @@ jobs:
           EVALUATE_DELEGATION_REASON: ${{ needs.evaluate.outputs.delegation_reason }}
           EVALUATE_DELEGATION_SHOULD_SWITCH: ${{ needs.evaluate.outputs.delegation_should_switch }}
           EVALUATE_TRACE: ${{ needs.evaluate.outputs.trace }}
-          FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          FORCE_RETRY: >-
+            ${{ (github.event_name == 'pull_request_target' &&
+                 github.event.action == 'labeled' &&
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
+                github.event.inputs.force_retry ||
+                'false' }}
           AUTHORITY_CHALLENGE_FINGERPRINT: >-
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
@@ -1367,6 +1462,7 @@ jobs:
               'stranske-keepalive[bot]' ||
               'agents-workflows-bot[bot]'
             }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: >-
             ${{
@@ -1625,6 +1721,26 @@ jobs:
           REPORTED_MODEL: >-
             ${{ needs.run-codex.outputs.reported-model ||
                 needs.run-claude.outputs.reported-model || '' }}
+          # push_agent_changes.py: workflow_file_refused when GitHub refused a .github/workflows/
+          # file from the App and only the other changes were pushed (#6138).
+          PUSH_OUTCOME: >-
+            ${{ needs.run-codex.outputs.push-outcome ||
+                needs.run-claude.outputs.push-outcome ||
+                needs.run-cursor.outputs.push-outcome ||
+                needs.run-muse.outputs.push-outcome ||
+                needs.run-gemini.outputs.push-outcome || '' }}
+          REFUSED_FILES: >-
+            ${{ needs.run-codex.outputs.refused-files ||
+                needs.run-claude.outputs.refused-files ||
+                needs.run-cursor.outputs.refused-files ||
+                needs.run-muse.outputs.refused-files ||
+                needs.run-gemini.outputs.refused-files || '' }}
+          REFUSAL_HEAD_SHA: >-
+            ${{ needs.run-codex.outputs.refusal-head-sha ||
+                needs.run-claude.outputs.refusal-head-sha ||
+                needs.run-cursor.outputs.refusal-head-sha ||
+                needs.run-muse.outputs.refusal-head-sha ||
+                needs.run-gemini.outputs.refusal-head-sha || '' }}
           JOB_RESULT: >-
             ${{ needs.run-codex.result != 'skipped' && needs.run-codex.result ||
                 (needs.run-claude.result != 'skipped' && needs.run-claude.result ||
@@ -1646,8 +1762,16 @@ jobs:
           fi
           COMPLETION_REASON=$(node -e '
             const { classifyCompletion } = require("./.github/scripts/keepalive_loop.js");
-            process.stdout.write(classifyCompletion(process.env.SUMMARY, process.env.EXIT_CODE));
+            process.stdout.write(classifyCompletion(
+              process.env.SUMMARY, process.env.EXIT_CODE, false, process.env.PUSH_OUTCOME));
           ')
+          refused_args=()
+          if [ -n "${REFUSED_FILES:-}" ]; then
+            refused_args=(--refused-files "$REFUSED_FILES")
+            if [ -n "${REFUSAL_HEAD_SHA:-}" ]; then
+              refused_args+=(--refused-head-sha "$REFUSAL_HEAD_SHA")
+            fi
+          fi
           python -m scripts.runner_lib record-completion \
             --provider "$PROVIDER" \
             --pr-number "$PR_NUMBER" \
@@ -1660,6 +1784,7 @@ jobs:
             --task-progress-after "$TASK_PROGRESS_AFTER" \
             --requested-model "$REQUESTED_MODEL" \
             --reported-model "$REPORTED_MODEL" \
+            ${refused_args[@]+"${refused_args[@]}"} \
             --storage auto
 
   prepare:
@@ -2175,8 +2300,8 @@ jobs:
         id: runner_dispatch
         if: steps.evaluate.outputs.should_run == 'true'
         env:
-          GH_TOKEN: ${{ env.WRITE_TOKEN }}
-          GITHUB_TOKEN: ${{ env.WRITE_TOKEN }}
+          GH_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.evaluate.outputs.pr_number }}
           HEAD_SHA: ${{ steps.evaluate.outputs.head_sha }}
           PROVIDER: ${{ steps.evaluate.outputs.agent_type || 'codex' }}

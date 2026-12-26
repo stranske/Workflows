@@ -23,10 +23,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -87,6 +89,120 @@ def pinned_dev_tools(pins: dict[str, str]) -> dict[str, str]:
             + ", ".join(sorted(unknown))
         )
     return {key: DEV_TOOL_PACKAGES[key] for key in keys}
+
+
+# Lock refresh age limit (stranske/Workflows#6136). Renovate's minimumReleaseAge can
+# never clear on a whole-lock refresh, so the fleet preset drops it for pip-compile
+# lockFileMaintenance and uv enforces the same age while resolving instead. This value
+# MUST equal the preset's top-level minimumReleaseAge; tests/workflows/
+# test_renovate_fleet_policy.py::test_lock_refresh_age_limit_lives_in_uv ties the two.
+UV_EXCLUDE_NEWER = "3 days"
+# Dev tools are pinned by autofix-versions.env and may be newer than the limit.
+UV_EXCLUDE_NEWER_EXEMPT: tuple[str, ...] = tuple(
+    dict.fromkeys(name for names in TOOL_MAPPING.values() for name in names)
+)
+_UV_TABLE_HEADER = re.compile(r"^\[tool\.uv\][ \t]*(?:#.*)?$", re.MULTILINE)
+_TABLE_HEADER = re.compile(r"^[ \t]*\[", re.MULTILINE)
+_EXCLUDE_NEWER_LINE = re.compile(r"^exclude-newer[ \t]*=.*$", re.MULTILINE)
+_EXCLUDE_NEWER_PACKAGE_LINE = re.compile(r"^exclude-newer-package[ \t]*=.*$", re.MULTILINE)
+
+
+def _toml_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return json.dumps(str(value))
+
+
+def _render_exclude_newer_package(existing: dict[str, object]) -> str:
+    merged: dict[str, object] = dict(existing)
+    for name in UV_EXCLUDE_NEWER_EXEMPT:
+        merged[name] = False
+    # Keys are quoted so any package name is a valid TOML key.
+    entries = ", ".join(f"{json.dumps(k)} = {_toml_value(v)}" for k, v in merged.items())
+    return f"exclude-newer-package = {{ {entries} }}"
+
+
+def uv_age_limit_block(existing_exempt: dict[str, object] | None = None) -> str:
+    """Return the ``[tool.uv]`` table this script appends when a pyproject has none."""
+    return (
+        "[tool.uv]\n"
+        "# Managed by stranske/Workflows (scripts/sync_dev_dependencies.py): lock refreshes\n"
+        "# take no release younger than this; Workflows-pinned dev tools are exempt.\n"
+        f"exclude-newer = {json.dumps(UV_EXCLUDE_NEWER)}\n"
+        f"{_render_exclude_newer_package(existing_exempt or {})}\n"
+    )
+
+
+def sync_uv_age_limit(pyproject_path: Path, apply: bool = False) -> tuple[list[str], list[str]]:
+    """Ensure ``[tool.uv]`` carries the fleet lock-refresh age limit.
+
+    Writes ``exclude-newer = UV_EXCLUDE_NEWER`` and an ``exclude-newer-package`` inline
+    table exempting every Workflows-pinned dev tool. Consumer-owned exemptions in that
+    table are preserved. Returns (changes, errors).
+    """
+    if not pyproject_path.exists():
+        return [], []
+    content = pyproject_path.read_text(encoding="utf-8")
+    try:
+        data = tomllib.loads(content)
+    except tomllib.TOMLDecodeError as exc:
+        return [], [f"{pyproject_path}: cannot parse TOML ({exc})"]
+
+    uv = data.get("tool", {}).get("uv", {})
+    current_limit = uv.get("exclude-newer")
+    current_exempt = uv.get("exclude-newer-package", {})
+    if not isinstance(current_exempt, dict):
+        return [], [f"{pyproject_path}: [tool.uv] exclude-newer-package is not a table"]
+    missing = [name for name in UV_EXCLUDE_NEWER_EXEMPT if current_exempt.get(name) is not False]
+    if current_limit == UV_EXCLUDE_NEWER and not missing:
+        return [], []
+
+    limit_line = f"exclude-newer = {json.dumps(UV_EXCLUDE_NEWER)}"
+    package_line = _render_exclude_newer_package(current_exempt)
+    header = _UV_TABLE_HEADER.search(content)
+    if header is None:
+        if uv:
+            return [], [
+                f"{pyproject_path}: [tool.uv] is not a plain table header; add "
+                f"{limit_line!r} by hand"
+            ]
+        new_content = content.rstrip("\n") + "\n\n" + uv_age_limit_block(current_exempt)
+    else:
+        body_start = header.end()
+        next_header = _TABLE_HEADER.search(content, body_start)
+        body_end = next_header.start() if next_header else len(content)
+        body = content[body_start:body_end]
+        if "exclude-newer-package" in uv and not _EXCLUDE_NEWER_PACKAGE_LINE.search(body):
+            return [], [
+                f"{pyproject_path}: [tool.uv] exclude-newer-package is not a one-line "
+                "inline table; edit it by hand"
+            ]
+        if _EXCLUDE_NEWER_LINE.search(body):
+            body = _EXCLUDE_NEWER_LINE.sub(limit_line, body, count=1)
+        else:
+            body = "\n" + limit_line + body
+        if _EXCLUDE_NEWER_PACKAGE_LINE.search(body):
+            body = _EXCLUDE_NEWER_PACKAGE_LINE.sub(lambda _m: package_line, body, count=1)
+        else:
+            body = body.replace(limit_line, f"{limit_line}\n{package_line}", 1)
+        new_content = content[:body_start] + body + content[body_end:]
+
+    try:
+        written = tomllib.loads(new_content).get("tool", {}).get("uv", {})
+    except tomllib.TOMLDecodeError as exc:
+        return [], [f"{pyproject_path}: [tool.uv] edit would not parse ({exc}); edit it by hand"]
+    if written.get("exclude-newer") != UV_EXCLUDE_NEWER or any(
+        written.get("exclude-newer-package", {}).get(name) is not False
+        for name in UV_EXCLUDE_NEWER_EXEMPT
+    ):
+        return [], [f"{pyproject_path}: [tool.uv] edit did not take; edit it by hand"]
+
+    if apply:
+        pyproject_path.write_text(new_content, encoding="utf-8")
+    changes = [f"[tool.uv] exclude-newer: {current_limit or '(unset)'} -> {UV_EXCLUDE_NEWER}"]
+    if missing:
+        changes.append("[tool.uv] exclude-newer-package: exempt " + ", ".join(missing))
+    return changes, []
 
 
 # Only version pins for tools already governed by autofix-versions.env are managed.
@@ -888,6 +1004,10 @@ def main(argv: list[str] | None = None) -> int:
         use_exact_pins=use_exact_pins,
         create_if_missing=args.create_if_missing,
     )
+
+    uv_changes, uv_errors = sync_uv_age_limit(args.pyproject, apply=args.apply)
+    changes.extend(uv_changes)
+    errors.extend(uv_errors)
 
     for lockfile_path in LOCKFILE_FILES:
         lock_changes, lock_errors = sync_lockfile(lockfile_path, pins, apply=args.apply)

@@ -218,6 +218,10 @@ filterwarnings = [
     # The optional plugin bundled with the shared Anaconda runtime warns before
     # collection when no async fixture loop scope is set.
     'ignore:The configuration option "asyncio_default_fixture_loop_scope" is unset[.]:pytest.PytestDeprecationWarning:pytest_asyncio[.]plugin$',
+    # Python 3.13/3.14 + pytest-xdist: tempfile/scandir/subprocess teardown can raise during
+    # GC after the test body succeeds; the junit is green but exit status is 1, which fails
+    # Finalize check results (continue-on-error passes outcome=failure through).
+    "ignore::pytest.PytestUnraisableExceptionWarning",
 ]
 
 [tool.coverage.run]
@@ -245,3 +249,9 @@ skip_covered = false
 exclude_also = [
     "if __name__ == .__main__.:",
 ]
+
+[tool.uv]
+# Managed by stranske/Workflows (scripts/sync_dev_dependencies.py): lock refreshes
+# take no release younger than this; Workflows-pinned dev tools are exempt.
+exclude-newer = "3 days"
+exclude-newer-package = { "ruff" = false, "black" = false, "isort" = false, "mypy" = false, "pytest" = false, "pytest-cov" = false, "pytest-xdist" = false, "coverage" = false, "docformatter" = false, "hypothesis" = false }
