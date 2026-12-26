@@ -48,7 +48,7 @@ def monthly_review_due(path: Path, today: date) -> bool:
 
 
 def active_improvements_markdown(path: Path, today: date) -> Path | None:
-    """Return the active report link, restoring missing Markdown from the published list."""
+    """Return the active report link and refresh Markdown from the published JSON."""
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -56,8 +56,13 @@ def active_improvements_markdown(path: Path, today: date) -> Path | None:
     if today > date.fromisoformat(report["expires_on"]):
         return None
     markdown = path.with_suffix(".md")
-    if not markdown.is_file():
-        _write(markdown, _render_markdown(report))
+    content = _render_markdown(report)
+    try:
+        current = markdown.read_text(encoding="utf-8")
+    except (FileNotFoundError, UnicodeDecodeError):
+        current = None
+    if current != content:
+        _write(markdown, content)
     return markdown
 
 
@@ -93,7 +98,7 @@ def _render_markdown(report: dict[str, Any]) -> str:
 
 
 def write_improvements(path: Path, repos: list[str], today: date) -> int:
-    """Write the compact list last, after its supporting proposals are available."""
+    """Publish proposal details, the pick list, and its Markdown rendering in order."""
     if not monthly_review_due(path, today):
         return 0
     next_month = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
@@ -130,8 +135,8 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
     }
     for identifier, payload in proposal_payloads.items():
         _write(path.parent / "improvements-details" / f"{identifier}.json", payload)
-    _write(path.with_suffix(".md"), _render_markdown(report))
     _write(path, json.dumps(report, indent=2) + "\n")
+    _write(path.with_suffix(".md"), _render_markdown(report))
     return len(entries)
 
 

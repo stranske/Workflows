@@ -5,7 +5,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from scripts import repo_review_round1_runner, repo_review_round2_runner, upload_repo_review_issues
+from scripts import (
+    repo_review_improvements,
+    repo_review_round1_runner,
+    repo_review_round2_runner,
+    upload_repo_review_issues,
+)
 from scripts.repo_review_evaluator import build_approved_issue_queue, issue_candidate_records
 from scripts.repo_review_improvements import (
     active_improvements_markdown,
@@ -312,6 +317,47 @@ def test_active_improvements_restores_missing_markdown_from_published_list(tmp_p
     markdown.unlink()
     assert active_improvements_markdown(report, date(2027, 1, 1)) is None
     assert not markdown.exists()
+
+
+@pytest.mark.parametrize("failed_suffix", [".json", ".md"])
+def test_improvements_report_recovers_from_interrupted_publication(
+    tmp_path, monkeypatch, failed_suffix
+):
+    report = tmp_path / "docs/reports/repo-review/improvements.json"
+    markdown = report.with_suffix(".md")
+    converged = report.parent / "round2" / REPO.replace("/", "__") / "converged.json"
+    converged.parent.mkdir(parents=True)
+    converged.write_text(json.dumps({"extend_candidates": [proposal()]}))
+    assert write_improvements(report, [REPO], date(2026, 11, 26)) == 1
+    november_markdown = markdown.read_text()
+
+    today = date(2026, 12, 26)
+    write = repo_review_improvements._write
+    failed_path = report.with_suffix(failed_suffix)
+
+    def interrupt(path, content):
+        if path == failed_path:
+            raise OSError("disk full")
+        write(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo_review_improvements, "_write", interrupt)
+        with pytest.raises(OSError, match="disk full"):
+            write_improvements(report, [REPO], today)
+
+    assert markdown.read_text() == november_markdown
+    if failed_path == report:
+        assert monthly_review_due(report, today)
+        assert active_improvements_markdown(report, today) is None
+        assert write_improvements(report, [REPO], today) == 1
+    else:
+        assert not monthly_review_due(report, today)
+        converged.unlink()
+
+    assert active_improvements_markdown(report, today) == markdown
+    (entry,) = json.loads(report.read_text())["entries"]
+    assert entry["id"] in markdown.read_text()
+    assert "Picks expire after 2026-12-31." in markdown.read_text()
 
 
 def test_extend_item_needs_live_check():
