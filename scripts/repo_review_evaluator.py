@@ -3242,17 +3242,22 @@ def build_approved_issue_queue(
                     }
                 )
                 continue
+            item_priority = candidate_priority(candidate)
+            if not isinstance(converged, dict):
+                item_priority = min(item_priority, priority, key=PRIORITY_ORDER.__getitem__)
             issues.append(
                 {
                     "repo": state["repo"],
                     "local_path": state["local_path"],
-                    "priority": priority,
-                    "priority_rank": PRIORITY_ORDER[priority],
+                    "priority": item_priority,
+                    "priority_rank": PRIORITY_ORDER[item_priority],
                     "candidate_index": candidate["candidate_index"],
                     "source_type": candidate["type"],
                     "source": candidate["source"],
+                    "candidate_scope": str(candidate.get("scope") or "fix"),
+                    "round1_candidate": candidate.get("round1_candidate"),
                     "title": normalize_issue_title(candidate["title"]),
-                    "labels": ["repo-review-approved", f"priority:{priority}"],
+                    "labels": ["repo-review-approved", f"priority:{item_priority}"],
                     "body_format": list(ISSUE_BODY_REQUIRED_SECTIONS),
                     "body_valid": True,
                     "body_quality_errors": [],
@@ -3345,10 +3350,18 @@ def write_approved_issue_queue(
     except ModuleNotFoundError:  # pragma: no cover - direct script execution
         from repo_review_publication.approval_ledger import merge_approval_ledger
 
+    top_up_repos: set[str] = set()
+    if isinstance(feedback_config, dict):
+        top_up = feedback_config.get("top_up")
+        if isinstance(top_up, dict):
+            repos = top_up.get("repositories")
+            if isinstance(repos, list):
+                top_up_repos = {str(repo) for repo in repos if repo}
     queue = merge_approval_ledger(
         queue,
         output_dir / "approval-ledger.json",
         allowed_repos={state["repo"] for state in states if state["status"] == "active"},
+        top_up_repos=top_up_repos,
     )
     (output_dir / "approved-issue-queue.json").write_text(
         json.dumps(queue, indent=2) + "\n", encoding="utf-8"
