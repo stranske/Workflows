@@ -1978,6 +1978,26 @@ function mergeCanonicalAcceptanceSections(sections, deterministicGates) {
 }
 
 /**
+ * Surface canonical pytest acceptance in the agent appendix when the PR still
+ * uses legacy prose and deterministic gates are not active (for example Cursor
+ * dispatches before the pre-agent gate runner).
+ */
+async function resolveAppendixAcceptanceSections(normalisedSections, deterministicGates, pr) {
+  const merged = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
+  if (deterministicGates?.markdown) return merged;
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (!issueNumber || !merged?.acceptance) return merged;
+  const preliminary = await extractAcceptanceCommands(merged.acceptance);
+  if (preliminary.length > 0) return merged;
+  const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
+  const patchedSections = parseKeepaliveChecklistSections(patchedPr);
+  if (!patchedSections?.acceptance || patchedSections.acceptance === merged.acceptance) {
+    return merged;
+  }
+  return { ...merged, acceptance: patchedSections.acceptance };
+}
+
+/**
  * Build the task appendix that gets passed to the agent prompt.
  * This provides explicit, structured tasks and acceptance criteria.
  * @param {object} sections - Parsed scope/tasks/acceptance sections
@@ -3614,7 +3634,9 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const shouldStopForMaxIterations = reachedMaxIterations && !forceRetry;
 
     // Build task appendix for the agent prompt (after state load for reconciliation info)
-    const appendixSections = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
+    const appendixSections = await resolveAppendixAcceptanceSections(
+      normalisedSections, deterministicGates, pr,
+    );
     const taskAppendix = [
       deterministicGatePrompt(deterministicGates),
       buildTaskAppendix(appendixSections, checkboxCounts, state, { prBody: pr.body }),
@@ -6914,6 +6936,7 @@ module.exports = {
   parseConfig,
   buildTaskAppendix,
   mergeCanonicalAcceptanceSections,
+  resolveAppendixAcceptanceSections,
   buildTaskProgressSnapshot,
   extractSourceSection,
   resolvePrNumber,
