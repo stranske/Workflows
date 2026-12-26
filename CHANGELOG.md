@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.61.5](https://github.com/stranske/Workflows/compare/v1.61.4...v1.61.5) (2026-12-26)
+
+
+### Bug Fixes
+
+* **maint-76:** skip unlabelled PR jobs before runner allocation ([#6215](https://github.com/stranske/Workflows/issues/6215)) ([97407ad](https://github.com/stranske/Workflows/commit/97407ade60da7bd85842517fbb4891b557027292))
+
 ## [1.61.4](https://github.com/stranske/Workflows/compare/v1.61.3...v1.61.4) (2026-12-26)
 
 
