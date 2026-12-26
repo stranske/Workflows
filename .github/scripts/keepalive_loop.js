@@ -163,6 +163,7 @@ const {
 } = require('./issue_scope_parser');
 const { getGithubApiCache } = require('./github-api-cache-client');
 const {
+  isKeepaliveStateReadError,
   loadKeepaliveState,
   formatStateComment: encodeStateComment,
   upsertStateCommentBody,
@@ -3235,12 +3236,61 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       }
     }
 
-    const stateResult = await loadKeepaliveState({
-      github,
-      context,
-      prNumber,
-      trace: config.trace,
-    });
+    let stateResult;
+    try {
+      stateResult = await loadKeepaliveState({
+        github,
+        context,
+        prNumber,
+        trace: config.trace,
+      });
+    } catch (error) {
+      if (isKeepaliveStateReadError(error)) {
+        core?.warning?.(
+          `Keepalive state could not be read for PR #${prNumber}; ending round as wait (state-unreadable) without writing state: ${error.message}`,
+        );
+        return {
+          prNumber,
+          prRef: pr.head.ref || '',
+          baseRef: pr.base?.ref || '',
+          headSha: pr.head.sha || '',
+          action: 'wait',
+          reason: 'state-unreadable',
+          promptMode: 'normal',
+          promptFile: PROMPT_ROUTES.normal.file,
+          executionProfile: null,
+          gateConclusion,
+          config,
+          iteration: 0,
+          maxIterations: toPositiveInteger(config.max_iterations, 0) || 12,
+          failureThreshold: toNumber(config.failure_threshold, 3),
+          checkboxCounts,
+          taskProgressSnapshot,
+          hasAgentLabel,
+          hasHighPrivilege,
+          agentType,
+          agentRoutingMode,
+          delegationReason,
+          delegationShouldSwitch,
+          delegationSource,
+          policyVersion,
+          taskAppendix: '',
+          deterministicGates: null,
+          keepaliveEnabled,
+          stateCommentId: 0,
+          state: {},
+          forceRetry: Boolean(forceRetry),
+          hasConflict: false,
+          conflictSource: null,
+          conflictFiles: [],
+          needsProgressReview: false,
+          roundsWithoutTaskCompletion: 0,
+          rateLimitStatus,
+          scopeCompliance,
+        };
+      }
+      throw error;
+    }
     const state = stateResult.state || {};
     let completion = null;
     try {
@@ -4024,6 +4074,12 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const gateConclusion = normalise(inputs.gateConclusion || inputs.gate_conclusion);
     let action = normalise(inputs.action);
     let reason = normalise(inputs.reason);
+    if (action === 'wait' && reason === 'state-unreadable') {
+      core?.warning?.(
+        `Skipping keepalive summary update for PR #${prNumber}: state was unreadable; writing no state.`,
+      );
+      return { action: 'wait', reason: 'state-unreadable', stateWritten: false };
+    }
     const tasksTotalInput = inputs.tasksTotal ?? inputs.tasks_total;
     const tasksUncheckedInput = inputs.tasksUnchecked ?? inputs.tasks_unchecked;
     const keepaliveEnabledInput = inputs.keepaliveEnabled ?? inputs.keepalive_enabled;
@@ -4060,17 +4116,29 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       true,
     );
 
+    let loadedState;
+    try {
+      loadedState = await loadKeepaliveState({
+        github,
+        context,
+        prNumber,
+        trace: stateTrace,
+      });
+    } catch (error) {
+      if (isKeepaliveStateReadError(error)) {
+        core?.warning?.(
+          `Keepalive state could not be read for PR #${prNumber} during summary update; ending round as wait (state-unreadable) without writing state: ${error.message}`,
+        );
+        return { action: 'wait', reason: 'state-unreadable', stateWritten: false };
+      }
+      throw error;
+    }
     const {
       state: previousState,
       commentId,
       commentAuthorLogin,
       commentAuthorType,
-    } = await loadKeepaliveState({
-      github,
-      context,
-      prNumber,
-      trace: stateTrace,
-    });
+    } = loadedState;
     const trustedSummaryAuthor = normalise(
       inputs.trusted_summary_author ?? inputs.trustedSummaryAuthor,
     ).toLowerCase();

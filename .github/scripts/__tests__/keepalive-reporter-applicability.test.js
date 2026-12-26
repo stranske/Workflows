@@ -288,8 +288,12 @@ for (const status of ['released', 'reopened']) {
 test('404 reconciliation preserves the owner-attempt binding for normal reporting', async () => {
   const missing = new Error('not found');
   missing.status = 404;
+  const emptyCommentsGithub = {
+    rest: { issues: { listComments: async () => ({ data: [] }) } },
+    paginate: async (fn, params) => (await fn(params)).data,
+  };
   const result = await recoverReporterAuthority({
-    github: {}, context: { repo: { owner: 'stranske', repo: 'repo' } }, run,
+    github: emptyCommentsGithub, context: { repo: { owner: 'stranske', repo: 'repo' } }, run,
     workerEvidence: 'started', writerLogin: 'agents-workflows-bot[bot]', prNumber: 42,
     makeRequest: () => 'request',
     reconcileAttempt: async () => { throw missing; },
@@ -299,8 +303,12 @@ test('404 reconciliation preserves the owner-attempt binding for normal reportin
 });
 
 test('non-released reconciliation preserves the owner-attempt binding for normal reporting', async () => {
+  const emptyCommentsGithub = {
+    rest: { issues: { listComments: async () => ({ data: [] }) } },
+    paginate: async (fn, params) => (await fn(params)).data,
+  };
   const result = await recoverReporterAuthority({
-    github: {}, context: { repo: { owner: 'stranske', repo: 'repo' } }, run,
+    github: emptyCommentsGithub, context: { repo: { owner: 'stranske', repo: 'repo' } }, run,
     workerEvidence: 'started', writerLogin: 'agents-workflows-bot[bot]', prNumber: 42,
     makeRequest: () => 'request',
     reconcileAttempt: async () => ({ status: 'owned' }),
