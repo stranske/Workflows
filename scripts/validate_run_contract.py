@@ -254,7 +254,8 @@ def _load_schema(schema_dir: Path, name: str) -> dict[str, Any]:
 
 
 def _required_format_checker(*formats: str) -> FormatChecker:
-    """Fail closed when optional JSON Schema format implementations are absent."""
+    """Fail closed when optional JSON Schema format implementations are
+    absent."""
     missing = [name for name in formats if name not in FormatChecker.checkers]
     if missing:
         raise RuntimeError(
@@ -318,7 +319,8 @@ def _validator_for_schema(schema_dir: Path, name: str) -> Draft202012Validator:
 
 
 def _is_finite_number(value: Any) -> bool:
-    """Return True for finite JSON numbers without overflowing large integers."""
+    """Return True for finite JSON numbers without overflowing large
+    integers."""
     if isinstance(value, bool):
         return False
     if isinstance(value, int):
@@ -329,7 +331,8 @@ def _is_finite_number(value: Any) -> bool:
 
 
 def _check_document_page(document: Any, report: Report, prefix: str = "") -> None:
-    """Check document identity details that JSON Schema cannot compare or parse."""
+    """Check document identity details that JSON Schema cannot compare or
+    parse."""
     if not isinstance(document, dict):
         return
     doc_ref = document.get("document_ref")
@@ -384,7 +387,8 @@ def validate_evidence_objects(*, paths: list[Path], schema_dir: Path) -> Report:
 
 
 def validate_tracked_variables(*, paths: list[Path], schema_dir: Path) -> Report:
-    """Validate one or more tracked-variable/v1 JSON files against the schema."""
+    """Validate one or more tracked-variable/v1 JSON files against the
+    schema."""
     report = Report(repo="tracked-variable/v1")
     validator = _validator_for_schema(schema_dir, "tracked-variable-v1.schema.json")
     for path in paths:
@@ -409,7 +413,8 @@ def validate_fact_sets(
     schema_dir: Path,
     dictionary_path: Path,
 ) -> Report:
-    """Validate one or more fact-set/v1 JSON files against schema and term dictionary."""
+    """Validate one or more fact-set/v1 JSON files against schema and term
+    dictionary."""
     report = Report(repo="fact-set/v1")
     try:
         dictionary = _load_json(dictionary_path)
@@ -845,7 +850,8 @@ def validate_fact_sets(
 
 
 def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
-    """Validate one or more identity-map/v1 JSON files against the schema and conventions."""
+    """Validate one or more identity-map/v1 JSON files against the schema and
+    conventions."""
     report = Report(repo="identity-map/v1")
     validator = _validator_for_schema(schema_dir, "identity-map-v1.schema.json")
     for path in paths:
@@ -938,7 +944,8 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
 
 
 def validate_mirror_manifests(*, paths: list[Path], schema_dir: Path) -> Report:
-    """Validate one or more document-mirror/v1 JSON files against the schema."""
+    """Validate one or more document-mirror/v1 JSON files against the
+    schema."""
     report = Report(repo="document-mirror/v1")
     validator = _validator_for_schema(schema_dir, "document-mirror-v1.schema.json")
     for path in paths:
@@ -1009,11 +1016,12 @@ def _validate_consumer(
     entry: dict[str, Any],
     report: Report,
 ) -> Report:
-    """Consumer role: validate the document against ONE of the ingested schemas.
+    """Consumer role: validate the document against ONE of the ingested
+    schemas.
 
-    A consumer never emits a run envelope, so it is not required to satisfy the
-    full run-contract. It only proves the artifact it INGESTS conforms to the
-    satellite schema it declares.
+    A consumer never emits a run envelope, so it is not required to
+    satisfy the full run-contract. It only proves the artifact it
+    INGESTS conforms to the satellite schema it declares.
     """
     ingests = entry.get("ingests", []) or []
     if not ingests:
@@ -1063,7 +1071,8 @@ def _validate_consumer(
 
 
 def _sha256_file(path: Path) -> str:
-    """Return the SHA-256 of file bytes without loading an artifact into memory."""
+    """Return the SHA-256 of file bytes without loading an artifact into
+    memory."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -1074,7 +1083,8 @@ def _sha256_file(path: Path) -> str:
 def _safe_evidence_path(
     run_dir: Path, artifact: dict[str, Any], report: Report, index: int
 ) -> Path | None:
-    """Resolve one manifest evidence path without following a symlink or escaping its run."""
+    """Resolve one manifest evidence path without following a symlink or
+    escaping its run."""
     path_value = artifact.get("path")
     path_label = f"manifest.artifacts[{index}].path"
     if not isinstance(path_value, str) or not path_value or "\\" in path_value:
@@ -1301,15 +1311,18 @@ def validate_envelope(
 
 
 def _find_participant(registry: dict[str, Any], repo: str) -> dict[str, Any] | None:
-    """Look up a participant by repo in the registry. Returns None if not found."""
+    """Look up a participant by repo in the registry.
+
+    Returns None if not found.
+    """
     return _find_entry(registry, repo)
 
 
 def _is_missing_envelope_a_failure(entry: dict[str, Any] | None) -> bool:
     """Decide whether a missing envelope should fail (True) or skip (False).
 
-    An emitting or conformant participant MUST have an envelope; all others
-    (absent, candidate, none, planned) are opt-in skip.
+    An emitting or conformant participant MUST have an envelope; all
+    others (absent, candidate, none, planned) are opt-in skip.
     """
     return entry is not None and entry.get("status") in EMITTING_STATUSES
 
@@ -1317,15 +1330,16 @@ def _is_missing_envelope_a_failure(entry: dict[str, Any] | None) -> bool:
 def missing_envelope_report(registry: dict[str, Any], repo: str, run_json: Path) -> Report:
     """Decide what a MISSING run envelope means for ``repo``.
 
-    The caller's ``emit-reference-run`` job intentionally produces nothing until
-    a repo wires its emitter ("the conformance gate will skip (opt-in)"), and
-    the registry lifecycle is planned -> emitting -> conformant. So an absent
-    envelope is a clean opt-in SKIP for every repo EXCEPT a participant that has
-    already reached an emitting/conformant status -- for those a vanished input
-    artifact is a genuine regression and must fail. This keeps the opt-in
-    contract honest (a non-participant, candidate, or not-yet-emitting producer
-    is never failed just for lacking an envelope) without silencing a real
-    regression in an active participant.
+    The caller's ``emit-reference-run`` job intentionally produces
+    nothing until a repo wires its emitter ("the conformance gate will
+    skip (opt-in)"), and the registry lifecycle is planned -> emitting
+    -> conformant. So an absent envelope is a clean opt-in SKIP for
+    every repo EXCEPT a participant that has already reached an
+    emitting/conformant status -- for those a vanished input artifact is
+    a genuine regression and must fail. This keeps the opt-in contract
+    honest (a non-participant, candidate, or not-yet-emitting producer
+    is never failed just for lacking an envelope) without silencing a
+    real regression in an active participant.
     """
     entry = _find_participant(registry, repo)
     report = Report(repo=repo, role=entry.get("role", "") if entry else "")
@@ -1618,7 +1632,8 @@ def _self_smoke(
 ) -> int:
     """Offline self-check: schemas load and the bundled fixtures behave.
 
-    Schema-only exports can omit fixtures. CI can require the full bundled set.
+    Schema-only exports can omit fixtures. CI can require the full
+    bundled set.
     """
     registry = _load_json(registry_path)
     # Load EVERY bundled schema (must be valid Draft 2020-12). Discovering them

@@ -1,7 +1,8 @@
 """Issue #6199 acceptance criteria must expose extractable deterministic gates.
 
-Keepalive only runs checkbox backticks that match acceptance_gate.COMMAND_PREFIX
-(``pytest …``, ``python -m pytest …``, …). Bare node-id backticks yield 0/0 gates.
+Keepalive only runs checkbox backticks that match
+acceptance_gate.COMMAND_PREFIX (``pytest …``, ``python -m pytest …``,
+…). Bare node-id backticks yield 0/0 gates.
 """
 
 from __future__ import annotations

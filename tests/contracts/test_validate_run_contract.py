@@ -1,8 +1,9 @@
 """P0.2/P0.3 acceptance: validate_run_contract.py behavior over fixtures.
 
-Asserts the valid fixtures pass, each invalid fixture fails, the opt-in skip
-(absent / candidate participant) returns success, and the consumer role
-validates only its ingested schema. Fails today against an empty tree.
+Asserts the valid fixtures pass, each invalid fixture fails, the opt-in
+skip (absent / candidate participant) returns success, and the consumer
+role validates only its ingested schema. Fails today against an empty
+tree.
 """
 
 from __future__ import annotations
@@ -66,7 +67,8 @@ def test_valid_run_with_manifest_conforms() -> None:
 
 
 def test_cli_enforces_opt_in_manifest_evidence_closure(tmp_path: Path, capsys) -> None:
-    """The CLI supplies run_json context required by the evidence-file policy."""
+    """The CLI supplies run_json context required by the evidence-file
+    policy."""
     mod = _import_validator()
     evidence = {
         "schema_version": "evidence-object/v1",
@@ -184,7 +186,8 @@ def test_tracked_variable_cli_needs_no_participant_context(fixture, expected, ca
 
 
 def test_fact_set_validator_enforces_contract_and_dictionary(tmp_path: Path, capsys) -> None:
-    """Exercise --fact-set and validate_fact_sets on valid two-step facts and negative cases."""
+    """Exercise --fact-set and validate_fact_sets on valid two-step facts and
+    negative cases."""
     mod = _import_validator()
     dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
     doc_hash = "a" * 64
@@ -788,7 +791,8 @@ _PERIOD_VALUE_KIND_LINE = '            is_period_value = term_kind == "period_va
 
 
 def test_deliberate_break_period_value_branch_required(tmp_path: Path) -> None:
-    """Acceptance: period_value facts must not fall back to the as_of-only rule."""
+    """Acceptance: period_value facts must not fall back to the as_of-only
+    rule."""
     source = VALIDATOR.read_text(encoding="utf-8")
     assert _PERIOD_VALUE_KIND_LINE in source
     broken_path = tmp_path / "validate_run_contract_broken.py"
@@ -1175,7 +1179,8 @@ def _without_window_value_return_basis_check(source: str) -> str:
 
 
 def test_deliberate_break_window_value_return_basis_guard(tmp_path: Path) -> None:
-    """Deliberate-break guard: missing window_value return_basis validates when the check is removed."""
+    """Deliberate-break guard: missing window_value return_basis validates when
+    the check is removed."""
     broken_source = _without_window_value_return_basis_check(VALIDATOR.read_text(encoding="utf-8"))
     mod = _import_validator_variant(broken_source, tmp_path, "no_window_return_basis")
     dictionary_path = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"
@@ -1433,7 +1438,8 @@ def test_fact_set_validates_other_simulated_value_rules(tmp_path: Path) -> None:
 
 
 def test_tracked_variables_cli_works_with_two_schema_directory(tmp_path: Path, capsys) -> None:
-    """Legacy --tracked-variables must not require fact-set-v1.schema.json in --schema-dir."""
+    """Legacy --tracked-variables must not require fact-set-v1.schema.json in
+    --schema-dir."""
     mod = _import_validator()
     minimal_schema_dir = tmp_path / "schemas"
     minimal_schema_dir.mkdir()
@@ -1610,7 +1616,8 @@ def test_required_format_checker_rejects_registered_but_ineffective_provider(
 def test_required_format_checker_fails_closed_without_optional_provider_import(
     schema_name: str, missing_format: str, blocked_imports: tuple[str, ...]
 ) -> None:
-    """Exercise jsonschema registration in a fresh process without the provider."""
+    """Exercise jsonschema registration in a fresh process without the
+    provider."""
     code = f"""
 import builtins
 from pathlib import Path
@@ -1795,7 +1802,8 @@ def test_missing_envelope_decision_by_status() -> None:
 
 
 def test_consumer_convention_only_ingest_passes_without_schema_validation() -> None:
-    """Convention-only ingests declare a surface but skip JSON Schema validation."""
+    """Convention-only ingests declare a surface but skip JSON Schema
+    validation."""
     mod = _import_validator()
     document = {"note": "not a run envelope or evidence object"}
     registry = {
@@ -1823,7 +1831,8 @@ def test_consumer_convention_only_ingest_passes_without_schema_validation() -> N
 
 
 def test_consumer_reports_closest_schema_errors_when_no_ingest_matches() -> None:
-    """When none of several declared schemas match, surface the fewest-error schema."""
+    """When none of several declared schemas match, surface the fewest-error
+    schema."""
     mod = _import_validator()
     document = {
         "schema_version": "evidence-object/v1",
@@ -1859,7 +1868,8 @@ def test_consumer_reports_closest_schema_errors_when_no_ingest_matches() -> None
 
 
 def test_unsafe_raw_payload_fields_rejected_via_cli(tmp_path, capsys) -> None:
-    """Acceptance: CLI main path rejects unsafe raw payload fields in strict mode (exit 1) and warns in warn-only mode (exit 0)."""
+    """Acceptance: CLI main path rejects unsafe raw payload fields in strict
+    mode (exit 1) and warns in warn-only mode (exit 0)."""
     mod = _import_validator()
 
     # Create a temporary run envelope with an unsafe raw payload field (prompt)
@@ -1923,7 +1933,8 @@ def test_unsafe_raw_payload_fields_rejected_via_cli(tmp_path, capsys) -> None:
 
 
 def test_unsafe_raw_payload_validation_direct() -> None:
-    """Acceptance: validate_envelope rejects multiple unsafe raw payload fields and identifies them by name only."""
+    """Acceptance: validate_envelope rejects multiple unsafe raw payload fields
+    and identifies them by name only."""
     mod = _import_validator()
 
     # Test envelope with multiple unsafe fields
@@ -1974,7 +1985,8 @@ def test_unsafe_raw_payload_validation_direct() -> None:
 
 
 def test_consumer_mixed_unknown_ingest_token_fails() -> None:
-    """Unknown ingest tokens are invalid even when another declared token matches."""
+    """Unknown ingest tokens are invalid even when another declared token
+    matches."""
     mod = _import_validator()
     evidence = {
         "schema_version": "evidence-object/v1",
@@ -2100,8 +2112,8 @@ def test_self_smoke_loads_every_bundled_schema(capsys) -> None:
     """Self-smoke must discover schemas, not name a hardcoded subset.
 
     A hardcoded triple silently skipped tracked-variable-v1 and
-    capability-bundle-v1, so a malformed schema added to the directory would
-    have passed the gate.
+    capability-bundle-v1, so a malformed schema added to the directory
+    would have passed the gate.
     """
     mod = _import_validator()
     rc = mod._self_smoke(SCHEMA_DIR, REGISTRY)
@@ -2165,7 +2177,8 @@ def test_self_smoke_fails_when_a_registered_schema_is_missing(tmp_path, capsys) 
 
 
 def test_self_smoke_rejects_draft2020_invalid_schema_in_schema_dir(tmp_path) -> None:
-    """JSON-valid but Draft-2020-12-invalid schemas must fail via glob discovery."""
+    """JSON-valid but Draft-2020-12-invalid schemas must fail via glob
+    discovery."""
     mod = _import_validator()
     schema_dir = tmp_path / "schemas"
     schema_dir.mkdir()
@@ -2208,7 +2221,8 @@ def _valid_capability_bundle(**overrides):
 
 
 def test_capability_bundle_is_a_schema_validated_ingest_token() -> None:
-    """capability-bundle/v1 has a schema on disk and is enforced for consumers."""
+    """Capability-bundle/v1 has a schema on disk and is enforced for
+    consumers."""
     mod = _import_validator()
     assert mod.INGEST_SCHEMA_FILES["capability-bundle/v1"] == "capability-bundle-v1.schema.json"
     assert (SCHEMA_DIR / "capability-bundle-v1.schema.json").is_file()
@@ -2328,7 +2342,8 @@ def test_mosaic_consumer_rejects_invalid_timestamp(checked_at: str) -> None:
 
 
 def test_output_substrate_is_a_schema_validated_ingest_token() -> None:
-    """output-substrate/v1 has a schema on disk and is enforced for consumers."""
+    """Output-substrate/v1 has a schema on disk and is enforced for
+    consumers."""
     mod = _import_validator()
     assert mod.INGEST_SCHEMA_FILES["output-substrate/v1"] == "output-substrate-v1.schema.json"
     assert (SCHEMA_DIR / "output-substrate-v1.schema.json").is_file()
@@ -2493,7 +2508,8 @@ def test_document_mirror_standalone_validator_rejects_non_https_resolvers(tmp_pa
 
 
 def test_document_identity_cross_checks_reject_conflicting_or_noncanonical_values() -> None:
-    """Schema-valid document refs still need these cross-field identity guards."""
+    """Schema-valid document refs still need these cross-field identity
+    guards."""
     mod = _import_validator()
     report = mod.Report(repo="identity")
     mod._check_document_page(
@@ -2631,7 +2647,8 @@ def test_identity_map_validator_accepts_map_without_resolved(tmp_path: Path) -> 
 def test_standalone_validators_and_evidence_paths_fail_closed_on_unreadable_inputs(
     tmp_path: Path,
 ) -> None:
-    """Unreadable artifacts and escaping paths are violations, never skipped inputs."""
+    """Unreadable artifacts and escaping paths are violations, never skipped
+    inputs."""
     mod = _import_validator()
     missing = tmp_path / "missing.json"
     evidence = mod.validate_evidence_objects(paths=[missing], schema_dir=SCHEMA_DIR)

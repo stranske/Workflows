@@ -51,7 +51,8 @@ The PR is complete when ALL of these are satisfied:
 
 
 def _replace_section(body: str, heading_prefix: str, replacement: str) -> str:
-    """Replace a ``## Heading`` section up to the next heading of the same or higher level."""
+    """Replace a ``## Heading`` section up to the next heading of the same or
+    higher level."""
     lines = body.splitlines()
     heading_re = re.compile(rf"^(#{{1,6}})\s+{heading_prefix}\s*$", re.IGNORECASE)
     out: list[str] = []
@@ -82,5 +83,6 @@ def issue_body_with_keepalive_gates(body: str) -> str:
 
 
 def pr_body_with_keepalive_gates(body: str) -> str:
-    """Return PR body with pytest-backed ``### Acceptance Criteria`` checkboxes."""
+    """Return PR body with pytest-backed ``### Acceptance Criteria``
+    checkboxes."""
     return _replace_section(body, "Acceptance Criteria", PR_ACCEPTANCE_CRITERIA_SECTION.strip())
