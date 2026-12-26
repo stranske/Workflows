@@ -9,9 +9,9 @@
     "addopts=",
     "-m",
     "not slow",
-    "--junitxml=/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-additional-x42upscn/proof/root-test_unclosed_shebang_quote_has_no_probe/red.xml"
+    "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_unclosed_shebang_quote_has_no_probe/red.xml"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-elqo_pfg",
+  "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-v7i8lrlo",
   "exit": 1,
   "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[root]"
 }

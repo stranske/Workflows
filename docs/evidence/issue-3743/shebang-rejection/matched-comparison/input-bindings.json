@@ -4,8 +4,8 @@
     "bytes": 58206
   },
   "templates/consumer-repo/scripts/check_deliberate_break.py": {
-    "sha256": "26eb767388b1d74a1729b6c73676c1f13fdd6a59482d4b062cbb07d1a84fc85b",
-    "bytes": 57718
+    "sha256": "093dab0d9c93791d1582b5ac3213ec12ec17cdb856436cec9854fae96aa35f5d",
+    "bytes": 58206
   },
   "tests/scripts/test_check_deliberate_break.py": {
     "sha256": "224eefa9c921e53a974841bdaa0f525ad3116f7ed76b394adcdf5b0c3c3d7c25",

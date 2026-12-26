@@ -1266,7 +1266,17 @@ def _changed_assertions(
         and _test_function_added(base, head, test_file, deliberate_test_name, cwd)
         and _existing_tests_keep_checks(base, head, test_file, cwd)
     ):
-        return []
+        base_source = _git_show_file(_diff_base(base, head, cwd), test_file, cwd)
+        ranges = _test_function_line_ranges(base_source)
+        lineno_by_removed = _removed_assertion_base_lineno(completed.stdout)
+        return [
+            line
+            for line in removed
+            if not (
+                (lineno := lineno_by_removed.get(line)) is not None
+                and _lineno_in_test_function(lineno, ranges)
+            )
+        ]
     return removed
 
 
@@ -1319,7 +1329,9 @@ def verify_spec(
 
     try:
         if enforce_tamper:
-            deliberate_test_name = spec.test_id.split("[", 1)[0].rpartition("::")[2] or None
+            deliberate_test_name = (
+                spec.test_id.split("[", 1)[0].partition("::")[2].replace("::", ".") or None
+            )
             tampered = _changed_assertions(
                 base,
                 head,

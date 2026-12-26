@@ -8,8 +8,8 @@
       "bytes": 58206
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "26eb767388b1d74a1729b6c73676c1f13fdd6a59482d4b062cbb07d1a84fc85b",
-      "bytes": 57718
+      "sha256": "093dab0d9c93791d1582b5ac3213ec12ec17cdb856436cec9854fae96aa35f5d",
+      "bytes": 58206
     },
     "tests/scripts/test_check_deliberate_break.py": {
       "sha256": "224eefa9c921e53a974841bdaa0f525ad3116f7ed76b394adcdf5b0c3c3d7c25",
@@ -79,10 +79,10 @@
   "stop_rule": "One literal attempt per command, 120 seconds each; no interpreter substitution for literal acceptance. Independent validation commands have 180-second limits.",
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "5e6e3d667ac809622638ef550461c678bf96a8637f54168b62d8baa2590b76f1",
-    "bytes": 26802,
+    "sha256": "9214bee8afc4f3dfc90417f8e3002c868c0a6b9d1142fc847fb50de56173924e",
+    "bytes": 26719,
     "verified_manifest_members": 38,
-    "manifest_sha256": "aca75bb0897c31053649547b212ed1f1efa3107b74ba35898187fd097bfc0ff8"
+    "manifest_sha256": "70de1fadbc6a192259d84b15fc36a544569beeb933ab9ab2bad7d23ff6d47ff1"
   },
   "commands": {
     "literal-pytest": 127,
@@ -481,6 +481,6 @@
   },
   "binding_refresh": {
     "check_date": "2026-12-26",
-    "scope": "Refresh current bindings after deliberate-break tamper/selection fixes (#6265)."
+    "scope": "Post template-sync compare_matched re-capture (#6265)."
   }
 }

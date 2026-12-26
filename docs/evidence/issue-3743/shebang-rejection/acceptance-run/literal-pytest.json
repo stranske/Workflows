@@ -12,8 +12,8 @@
   "attempt": 1,
   "limit_seconds": 120,
   "exit": 0,
-  "stdout": "........                                                                 [100%]\n8 passed in 0.86s\n",
+  "stdout": "........                                                                 [100%]\n8 passed in 1.69s\n",
   "stderr": "",
   "stopped": null,
-  "duration_seconds": 1.751
+  "duration_seconds": 3.007
 }
