@@ -113,6 +113,14 @@ def test_evidence_job_receipts_parses_timestamped_marker(monkeypatch):
     assert evidence.job_receipts("o/r", 1, "PYTHON_MATRIX_RECEIPT") == [payload]
 
 
+def test_evidence_job_receipts_ignores_unmarked_log_lines(monkeypatch):
+    evidence = reporter.Evidence(lambda _: [])
+    payload = {"schema": "example/v1"}
+    log = f"noise line\nPYTHON_MATRIX_RECEIPT={json.dumps(payload)}\n"
+    monkeypatch.setattr(evidence, "job_log", lambda *a, **k: log)
+    assert evidence.job_receipts("o/r", 1) == [payload]
+
+
 def test_evidence_workflow_rejects_non_mapping_document():
     text = base64.b64encode(b"not-a-mapping\n").decode()
     evidence = reporter.Evidence(lambda _: [{"encoding": "base64", "content": text}])
@@ -180,6 +188,35 @@ def test_event_applies_paths_ignore_excludes_all_changed_paths():
         "opened",
         "main",
         ["src/a.py"],
+    )
+    assert not applies and "paths-ignore excludes all bound" in reason
+
+
+def test_event_applies_branches_filter_excludes_bound_branch():
+    applies, reason = reporter.event_applies(
+        {"on": {"pull_request": {"types": ["opened"], "branches": ["release/*"]}}},
+        "pull_request",
+        "opened",
+        "main",
+        [],
+    )
+    assert not applies and "branches excludes the bound branch/changed paths" in reason
+
+
+def test_event_applies_paths_ignore_requires_each_changed_path():
+    applies, reason = reporter.event_applies(
+        {
+            "on": {
+                "pull_request": {
+                    "types": ["opened"],
+                    "paths-ignore": ["docs/**", "src/**"],
+                }
+            }
+        },
+        "pull_request",
+        "opened",
+        "main",
+        ["docs/readme.md", "src/app.py"],
     )
     assert not applies and "paths-ignore excludes all bound" in reason
 
@@ -761,3 +798,343 @@ def test_main_incumbent_transport_requires_presence_reporter(tmp_path, monkeypat
     code = reporter.main()
     assert code == 2
     assert "requires --presence-reporter" in json.loads(output.read_text())["unknown"][0]
+
+
+def test_evidence_content_decodes_base64_bytes():
+    payload = base64.b64encode(b"hello").decode()
+    evidence = reporter.Evidence(lambda _: [{"encoding": "base64", "content": payload}])
+    assert evidence.content("o/r", "artifact.txt", BASE) == b"hello"
+
+
+def test_bind_python_matrix_rejects_failed_legacy_helper_checkout(monkeypatch):
+    evidence, workflow, job, run, inputs, _ = python_producer_fixture()
+    producer = workflow["jobs"]["select-scope"]
+    digest = hashlib.sha256(json.dumps(producer, sort_keys=True).encode()).hexdigest()
+    helper_digest = hashlib.sha256(
+        evidence.content("stranske/Workflows", "scripts/reusable_ci_scope.py", BASE)
+    ).hexdigest()
+    monkeypatch.setattr(reporter, "LEGACY_PRODUCER_SHA256", digest)
+    monkeypatch.setattr(reporter, "LEGACY_HELPER_SHA256", helper_digest)
+    run["jobs"][0]["steps"] = [
+        {"name": "Checkout Workflows helper", "conclusion": "failure"},
+        {"name": "Select Python version matrix", "conclusion": "success"},
+    ]
+    with pytest.raises(
+        reporter.UnknownEvidence, match="legacy Python helper checkout did not complete"
+    ):
+        reporter.bind_python_matrix(
+            evidence,
+            "stranske/Workflows",
+            ".github/workflows/reusable-10-ci-python.yml",
+            workflow,
+            job,
+            "ci / ",
+            run,
+            inputs,
+        )
+
+
+def test_root_topology_equivalent_restores_pinned_workflows_ref():
+    import copy
+
+    pinned = "c" * 40
+    base = {
+        "on": {"pull_request": None},
+        "jobs": {
+            "ci": {
+                "uses": "./.github/workflows/reusable-10-ci-python.yml",
+                "with": {"workflows_ref": pinned},
+            }
+        },
+    }
+    head = copy.deepcopy(base)
+    head["jobs"]["ci"]["with"]["workflows_ref"] = "${{ github.sha }}"
+    assert reporter.root_topology_equivalent(base, head, ".github/workflows/pr-00-gate.yml")
+
+
+def test_scenario_source_matrix_concatenates_constant_lists():
+    script = "\n".join(
+        [
+            "python - <<'PY'",
+            "matrix = ['selftest'] + ['compat']",
+            "PY",
+        ]
+    )
+    producer = {"steps": [{"name": "Select scenarios", "run": script}]}
+    assert reporter.scenario_source_matrix(producer) == ["selftest", "compat"]
+
+
+def test_scenario_source_matrix_reads_constant_dict_literals():
+    script = "\n".join(
+        [
+            "python - <<'PY'",
+            "matrix = {'a': 1, 'b': 2}",
+            "PY",
+        ]
+    )
+    producer = {"steps": [{"name": "Select scenarios", "run": script}]}
+    assert reporter.scenario_source_matrix(producer) == {"a": 1, "b": 2}
+
+
+def test_expected_jobs_rejects_duplicate_skipped_reusable_name():
+    child = {"on": {"workflow_call": {}}, "jobs": {"test": {"name": "test"}}}
+    evidence = reporter.Evidence(lambda _: [])
+    evidence.workflow = lambda *a, **k: child
+    root = {
+        "jobs": {
+            "plain": {"name": "call"},
+            "reuse": {
+                "name": "call",
+                "uses": "o/r/.github/workflows/child.yml@main",
+                "if": "false",
+            },
+        }
+    }
+    run = {
+        "referenced_workflows": [{"path": "o/r/.github/workflows/child.yml@main", "sha": BASE}],
+        "jobs": [{"name": "call", "conclusion": "skipped", "check_run_url": "url/1"}],
+    }
+    with pytest.raises(reporter.UnknownEvidence, match="duplicate expected job name"):
+        reporter.expected_jobs(evidence, "o/r", "gate.yml", HEAD, root, run=run)
+
+
+def test_expected_jobs_rejects_unparsed_external_uses():
+    root = {
+        "jobs": {
+            "reuse": {
+                "name": "call",
+                "uses": "o/r/.github/workflows/child.yml",
+            }
+        }
+    }
+    with pytest.raises(reporter.UnknownEvidence, match="unpinned/dynamic reusable workflow"):
+        reporter.expected_jobs(
+            reporter.Evidence(lambda _: []), "o/r", "gate.yml", HEAD, root, run=None
+        )
+
+
+def test_fork_publisher_provenance_rejects_ambiguous_check_binding():
+    packet = _contract.fork_status_packet()
+    fork = packet["fork_publishers"][0]
+    fork["checks"].append(dict(fork["checks"][0]))
+    assert (
+        reporter.fork_publisher_provenance(
+            packet["repo"], HEAD, packet["statuses"][0], packet["runs"][0], fork
+        )
+        is None
+    )
+
+
+def test_fork_publisher_provenance_rejects_step_time_ordering():
+    packet = _contract.fork_status_packet()
+    fork = packet["fork_publishers"][0]
+    fork["jobs"][0]["steps"][0]["started_at"] = "2026-10-06T22:30:05Z"
+    assert (
+        reporter.fork_publisher_provenance(
+            packet["repo"], HEAD, packet["statuses"][0], packet["runs"][0], fork
+        )
+        is None
+    )
+
+
+def test_collect_fork_publishers_without_gate_context_returns_empty():
+    assert reporter.collect_fork_publishers(reporter.Evidence(lambda _: []), "o/r", []) == []
+
+
+def test_fork_publisher_provenance_rejects_missing_step_timestamps():
+    packet = _contract.fork_status_packet()
+    fork = packet["fork_publishers"][0]
+    del fork["jobs"][0]["steps"][0]["started_at"]
+    assert (
+        reporter.fork_publisher_provenance(
+            packet["repo"], HEAD, packet["statuses"][0], packet["runs"][0], fork
+        )
+        is None
+    )
+
+
+def test_collect_fork_publishers_rejects_unparseable_gate_status_date():
+    packet = _contract.fork_status_packet()
+    statuses = [dict(packet["statuses"][0], created_at="not-a-date")]
+    with pytest.raises(reporter.UnknownEvidence, match="Gate status creation date unavailable"):
+        reporter.collect_fork_publishers(reporter.Evidence(lambda _: []), packet["repo"], statuses)
+
+
+def test_collect_fork_publishers_rejects_foreign_workflow_identity():
+    packet = _contract.fork_status_packet()
+    fork = packet["fork_publishers"][0]
+    run = dict(fork["run"], path=".github/workflows/decoy.yml@main")
+
+    def transport(endpoint):
+        if "/actions/workflows/pr-00-gate-fork-status.yml/runs?" in endpoint:
+            return [{"total_count": 1, "workflow_runs": [run]}]
+        raise AssertionError(endpoint)
+
+    with pytest.raises(reporter.UnknownEvidence, match="fork publisher run identity mismatch"):
+        reporter.collect_fork_publishers(
+            reporter.Evidence(transport), packet["repo"], packet["statuses"]
+        )
+
+
+def test_collect_fork_publishers_skips_incomplete_runs():
+    packet = _contract.fork_status_packet()
+    fork = packet["fork_publishers"][0]
+    run = dict(fork["run"], status="in_progress", conclusion=None)
+
+    def transport(endpoint):
+        if "/actions/workflows/pr-00-gate-fork-status.yml/runs?" in endpoint:
+            return [{"total_count": 1, "workflow_runs": [run]}]
+        raise AssertionError(endpoint)
+
+    assert (
+        reporter.collect_fork_publishers(
+            reporter.Evidence(transport), packet["repo"], packet["statuses"]
+        )
+        == []
+    )
+
+
+def test_collect_fork_publishers_skips_runs_outside_status_window():
+    packet = _contract.fork_status_packet()
+    fork = packet["fork_publishers"][0]
+    run = dict(
+        fork["run"],
+        run_started_at="2026-10-06T23:00:00Z",
+        updated_at="2026-10-06T23:05:00Z",
+    )
+
+    def transport(endpoint):
+        if "/actions/workflows/pr-00-gate-fork-status.yml/runs?" in endpoint:
+            return [{"total_count": 1, "workflow_runs": [run]}]
+        raise AssertionError(endpoint)
+
+    assert (
+        reporter.collect_fork_publishers(
+            reporter.Evidence(transport), packet["repo"], packet["statuses"]
+        )
+        == []
+    )
+
+
+def test_collect_fork_publishers_rejects_malformed_run_identity():
+    packet = _contract.fork_status_packet()
+    fork = packet["fork_publishers"][0]
+    run = dict(fork["run"], run_attempt=0)
+
+    def transport(endpoint):
+        if "/actions/workflows/pr-00-gate-fork-status.yml/runs?" in endpoint:
+            return [{"total_count": 1, "workflow_runs": [run]}]
+        raise AssertionError(endpoint)
+
+    with pytest.raises(
+        reporter.UnknownEvidence, match="fork publisher run/attempt/source identity"
+    ):
+        reporter.collect_fork_publishers(
+            reporter.Evidence(transport), packet["repo"], packet["statuses"]
+        )
+
+
+def test_collect_fork_publishers_skips_untrusted_workflow_bytes(monkeypatch):
+    packet = _contract.fork_status_packet()
+    fork = packet["fork_publishers"][0]
+
+    def transport(endpoint):
+        if "/actions/workflows/pr-00-gate-fork-status.yml/runs?" in endpoint:
+            return [{"total_count": 1, "workflow_runs": [fork["run"]]}]
+        raise AssertionError(endpoint)
+
+    evidence = reporter.Evidence(transport)
+    evidence.content = lambda *a, **k: b"not-the-audited-workflow"
+    assert reporter.collect_fork_publishers(evidence, packet["repo"], packet["statuses"]) == []
+
+
+def test_collect_rejects_stale_head_on_workflow_run_inventory():
+    transport = fixture_transport()
+    stale = {
+        "id": 99,
+        "workflow_id": 1,
+        "event": "pull_request",
+        "head_sha": BASE,
+        "run_number": 1,
+        "run_attempt": 1,
+        "path": ".github/workflows/gate.yml",
+        "check_suite_id": 1,
+    }
+
+    def wrapped(endpoint):
+        if endpoint.endswith(f"/commits/{HEAD}/check-suites?per_page=100"):
+            return [{"total_count": 1, "check_suites": [{"id": 1, "head_sha": HEAD}]}]
+        if "/actions/runs?" in endpoint and "workflow_id=1" not in endpoint:
+            return [{"total_count": 1, "workflow_runs": [stale]}]
+        if endpoint.endswith("/actions/runs/99"):
+            return [stale]
+        return transport(endpoint)
+
+    with pytest.raises(
+        reporter.UnknownEvidence, match="Actions returned a run for a different head"
+    ):
+        reporter.collect(reporter.Evidence(wrapped), "o/r", 1, HEAD, "pull_request", "opened")
+
+
+def test_collect_records_fork_publisher_discovery_errors():
+    packet = _contract.fork_status_packet()
+    fallback = _contract.status_collection_transport(packet)
+
+    def transport(endpoint):
+        if "/actions/workflows/pr-00-gate-fork-status.yml/runs?" in endpoint:
+            raise reporter.UnknownEvidence("fork inventory unavailable")
+        if endpoint.endswith("/pulls/1"):
+            pr = fallback(endpoint)[0]
+            pr["head"]["repo"] = {"full_name": "contributor/fork"}
+            return [pr]
+        return fallback(endpoint)
+
+    result = reporter.collect(
+        reporter.Evidence(transport),
+        packet["repo"],
+        1,
+        HEAD,
+        "pull_request",
+        "synchronize",
+    )
+    assert any("fork inventory unavailable" in item for item in result["unknown"])
+
+
+def test_main_native_gh_records_transport_digest(tmp_path, monkeypatch):
+    output = tmp_path / "out.json"
+
+    def fake_collect(evidence, repo, number, head, event, action):
+        assert evidence.transport is reporter.native_gh_pages
+        return {"verdict": "PASS", "unknown": []}
+
+    monkeypatch.setattr(reporter, "collect", fake_collect)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_checks_reported.py",
+            "--repo",
+            "o/r",
+            "--pr",
+            "1",
+            "--head",
+            HEAD,
+            "--event",
+            "pull_request",
+            "--action",
+            "opened",
+            "--transport",
+            "native-gh",
+            "--output",
+            str(output),
+        ],
+    )
+    assert reporter.main() == 0
+    receipt = json.loads(output.read_text())
+    assert receipt["transport"]["kind"] == "native-gh"
+    assert (
+        receipt["transport"]["sha256"]
+        == hashlib.sha256(
+            Path(__file__).parents[2].joinpath("scripts/check_checks_reported.py").read_bytes()
+        ).hexdigest()
+    )
