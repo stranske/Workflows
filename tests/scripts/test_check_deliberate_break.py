@@ -256,7 +256,7 @@ def _load_consumer_deliberate_break_helpers() -> dict[str, object]:
     )
     consumer_source = consumer_path.read_text(encoding="utf-8")
     namespace: dict[str, object] = {"re": __import__("re")}
-    extract_start = consumer_source.index("def _extract_fallback_test_name")
+    extract_start = consumer_source.index("_PYTEST_NODE_IN_BACKTICKS_RE = re.compile")
     extract_end = consumer_source.index("\ndef _fallback_marker", extract_start)
     exec(consumer_source[extract_start:extract_end], namespace, namespace)
     infer_start = consumer_source.index("def _infer_break_file")
@@ -520,7 +520,7 @@ def test_tamper_os_error_is_broken(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         deliberate_break,
         "_changed_assertions",
-        lambda *_args: (_ for _ in ()).throw(FileNotFoundError("git unavailable")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(FileNotFoundError("git unavailable")),
     )
 
     result = verify_spec(spec, base=base, cwd=repo)
@@ -541,7 +541,7 @@ def test_tamper_timeout_has_distinct_reason(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         deliberate_break,
         "_changed_assertions",
-        lambda *_args: (_ for _ in ()).throw(subprocess.TimeoutExpired(command, 17)),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(subprocess.TimeoutExpired(command, 17)),
     )
 
     result = verify_spec(spec, base=base, cwd=repo)
