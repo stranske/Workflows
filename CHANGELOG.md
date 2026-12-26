@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.61.3](https://github.com/stranske/Workflows/compare/v1.61.2...v1.61.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ci:** retry setup-uv once in reusable Python CI ([#6109](https://github.com/stranske/Workflows/issues/6109)) ([#6204](https://github.com/stranske/Workflows/issues/6204)) ([39df12b](https://github.com/stranske/Workflows/commit/39df12b26e0ac36fe3b7f3728f22c81f1d00bf93))
+* **runners:** keep agent work when GitHub refuses a workflow file ([#6138](https://github.com/stranske/Workflows/issues/6138)) ([5ab1e9e](https://github.com/stranske/Workflows/commit/5ab1e9eb899617b779dd016c7656d85b8a12061d))
+* **sync:** keep product edits instead of overwriting them in template copies ([#6134](https://github.com/stranske/Workflows/issues/6134)) ([#6209](https://github.com/stranske/Workflows/issues/6209)) ([a22218b](https://github.com/stranske/Workflows/commit/a22218bc8043cf45f551c07465440f0555a79bbd))
+
 ## [1.61.2](https://github.com/stranske/Workflows/compare/v1.61.1...v1.61.2) (2026-12-26)
 
 
