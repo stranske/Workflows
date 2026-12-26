@@ -66,6 +66,16 @@ def test_contract_check_reports_missing_file_and_missing_command() -> None:
     ]
 
 
+def test_contract_check_reports_empty_owning_files() -> None:
+    text = (
+        f"{TABLE_HEADING}\n\n"
+        f"| Function | User | Observable result | {COMMAND_COLUMN} | {OWNING_COLUMN} |\n"
+        "|---|---|---|---|---|\n"
+        "| Orphan | Maintainer | Something | `make it` | |\n"
+    )
+    assert _contract_problems(text, REPO_ROOT) == ["Orphan: no owning files"]
+
+
 def test_contract_is_linked_from_readmes() -> None:
     assert "docs/PRODUCT_CONTRACT.md" in (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "(PRODUCT_CONTRACT.md)" in (REPO_ROOT / "docs" / "README.md").read_text(encoding="utf-8")
