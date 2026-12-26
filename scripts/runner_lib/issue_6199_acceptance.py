@@ -11,23 +11,21 @@ import re
 ISSUE_NUMBER = 6199
 REPO = "stranske/Workflows"
 
+_CONTRACTS_VRC = "tests/contracts/test_validate_run_contract.py"
 WINDOW_VALUE_FAIL_GATES = (
-    "pytest tests/scripts/test_validate_run_contract.py::"
-    "test_window_value_without_return_basis_fails",
-    "pytest tests/scripts/test_validate_run_contract.py::"
-    "test_annualised_window_under_one_year_fails",
+    f"python -m pytest {_CONTRACTS_VRC}::test_window_value_without_return_basis_fails",
+    f"python -m pytest {_CONTRACTS_VRC}::test_annualised_window_under_one_year_fails",
 )
 WINDOW_VALUE_PASS_GATES = (
-    "pytest tests/scripts/test_validate_run_contract.py::test_one_year_window_with_basis_passes",
-    "pytest tests/scripts/test_validate_run_contract.py::"
-    "test_drawdown_window_under_one_year_passes",
+    f"python -m pytest {_CONTRACTS_VRC}::test_one_year_window_with_basis_passes",
+    f"python -m pytest {_CONTRACTS_VRC}::test_drawdown_window_under_one_year_passes",
 )
 LOCATION_GATE = (
-    "pytest tests/scripts/test_issue_6199_acceptance_gates.py::"
+    "python -m pytest tests/scripts/test_issue_6199_acceptance_gates.py::"
     "test_window_value_tests_are_implemented_in_contracts_module"
 )
 DELIBERATE_BREAK_GATE = (
-    "pytest tests/contracts/test_validate_run_contract.py::"
+    f"python -m pytest {_CONTRACTS_VRC}::"
     "test_deliberate_break_window_value_return_basis_guard"
 )
 
