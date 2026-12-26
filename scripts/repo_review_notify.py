@@ -993,7 +993,7 @@ def main() -> int:
         f"{r.split('/')[-1]} ({n})" for r, n in sorted(summary["by_repo"].items())
     )
     undecided_by_repo_str = ", ".join(
-        f"{r.split('/')[-1]} ({n})" for r, n in sorted(undecided_by_repo.items())
+        f"{repo} ({count})" for repo, count in sorted(undecided_by_repo.items())
     )
 
     # Auto-labeled items are FYI — they don't trigger an action-required ping.

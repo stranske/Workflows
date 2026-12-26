@@ -241,7 +241,10 @@ def test_held_approval_state_requires_review_on_both_surfaces(
     )
     assert notify.main() == 0
     assert notifications[0]["title"] == "Repo-review: approvals remain held"
-    assert "1 agreed candidate awaiting decision · Workflows (1)" in notifications[0]["subtitle"]
+    assert (
+        "1 agreed candidate awaiting decision · stranske/Workflows (1)"
+        in notifications[0]["subtitle"]
+    )
     assert str(packet_path.resolve()) in notifications[0]["message"]
     assert "do not upload" in notifications[0]["message"].lower()
     desktop = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text()
@@ -469,7 +472,10 @@ def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
     assert "## Next action — upload the queued issues" in note
     assert "1 issue to upload" in notifications[0]["title"]
     assert notifications[0]["title"].startswith(f"Repo-review: 1 issue to upload (+{waiting_text}")
-    assert notifications[0]["subtitle"] == "Beta (1) ready to upload · Alpha (2) awaiting decision"
+    assert (
+        notifications[0]["subtitle"]
+        == "Beta (1) ready to upload · stranske/Alpha (2) awaiting decision"
+    )
     assert str(packet_path.resolve()) in notifications[0]["message"]
     assert "candidate decisions" in notifications[0]["message"]
     if partial:
@@ -503,7 +509,7 @@ def test_undecided_agreed_candidates_change_the_headline(
     )
     _write_converged(
         out_waiting,
-        "stranske/Beta",
+        "another-owner/Alpha",
         [{"title": "Fix sync retry"}],
     )
 
@@ -543,14 +549,14 @@ def test_undecided_agreed_candidates_change_the_headline(
     assert "2 agreed candidates waiting for your decision" in headline_section
     assert f"- Decision packet: `{packet_waiting}`" in waiting_note.splitlines()[:5]
     assert "**stranske/Alpha**: 1" in headline_section
-    assert "**stranske/Beta**: 1" in headline_section
+    assert "**another-owner/Alpha**: 1" in headline_section
     assert "## Next action — decide on the agreed candidates" in headline_section
     assert "config/repo_review_feedback.json" in headline_section
     assert "## Next action — upload the queued issues" not in waiting_note
     assert "Clean week" not in waiting_note
     assert "No fresh design-vs-implementation gaps" not in waiting_note
     assert "2 agreed candidates awaiting decision" in notifications_waiting[0]["title"]
-    assert notifications_waiting[0]["subtitle"] == "Alpha (1), Beta (1)"
+    assert notifications_waiting[0]["subtitle"] == "another-owner/Alpha (1), stranske/Alpha (1)"
     assert packet_waiting in notifications_waiting[0]["message"]
     assert "decide on the agreed candidates" in notifications_waiting[0]["message"]
     assert "clean week" not in notifications_waiting[0]["title"].lower()
