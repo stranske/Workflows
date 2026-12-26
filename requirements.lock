@@ -179,7 +179,7 @@ langgraph-prebuilt==1.2.0
     # via langgraph
 langgraph-sdk==0.4.17
     # via langgraph
-langsmith==0.18.0
+langsmith==0.18.1
     # via
     #   langchain-classic
     #   langchain-community

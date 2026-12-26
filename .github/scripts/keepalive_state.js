@@ -7,6 +7,26 @@ const STATE_MARKER = 'keepalive-state';
 const STATE_VERSION = 'v1';
 const STATE_REGEX = /<!--\s*keepalive-state(?::([\w.-]+))?\s+(.*?)\s*-->/s;
 const LOG_PREFIX = '[keepalive_state]';
+
+class KeepaliveStateReadError extends Error {
+  constructor(message, options = {}) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'KeepaliveStateReadError';
+    if (options.code) {
+      this.code = options.code;
+    }
+    if (options.status !== undefined) {
+      this.status = options.status;
+    }
+    if (options.response !== undefined) {
+      this.response = options.response;
+    }
+  }
+}
+
+function isKeepaliveStateReadError(error) {
+  return error instanceof KeepaliveStateReadError || error?.name === 'KeepaliveStateReadError';
+}
 const TRUSTED_KEEPALIVE_STATE_AUTHORS = new Set([
   'stranske-keepalive[bot]',
   'agents-workflows-bot[bot]',
@@ -234,7 +254,10 @@ function upsertStateCommentBody(body, stateComment) {
 
 async function listAllComments({ github, owner, repo, prNumber }) {
   if (!github?.paginate || !github?.rest?.issues?.listComments) {
-    return [];
+    throw new KeepaliveStateReadError(
+      'Unable to read keepalive state: GitHub client does not support comment listing',
+      { code: 'missing-client-method' },
+    );
   }
   try {
     const comments = await github.paginate(github.rest.issues.listComments, {
@@ -243,9 +266,26 @@ async function listAllComments({ github, owner, repo, prNumber }) {
       issue_number: prNumber,
       per_page: 100,
     });
-    return Array.isArray(comments) ? comments : [];
+    if (!Array.isArray(comments)) {
+      throw new KeepaliveStateReadError(
+        `Unable to read keepalive state: comment listing returned ${typeof comments}`,
+        { code: 'invalid-comment-list' },
+      );
+    }
+    return comments;
   } catch (error) {
-    return [];
+    if (isKeepaliveStateReadError(error)) {
+      throw error;
+    }
+    throw new KeepaliveStateReadError(
+      `Failed to list comments for PR #${prNumber}: ${error?.message || String(error)}`,
+      {
+        code: 'comment-list-failed',
+        cause: error,
+        status: error?.status,
+        response: error?.response,
+      },
+    );
   }
 }
 
@@ -660,6 +700,8 @@ async function resetState({ github: rawGithub, context, prNumber, trace, round }
 }
 
 module.exports = {
+  KeepaliveStateReadError,
+  isKeepaliveStateReadError,
   projectRecoveredAuthorityState,
   createKeepaliveStateManager,
   saveKeepaliveState,

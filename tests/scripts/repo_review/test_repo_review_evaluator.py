@@ -1629,6 +1629,75 @@ def test_feedback_covers_converged_cycle_binding() -> None:
     assert evaluator.feedback_covers_converged({}, "not-a-date", converged) is False
 
 
+def test_packet_labels_feedback_from_an_earlier_cycle(tmp_path: Path) -> None:
+    state = _tiering_state(tmp_path)
+    synth = state["round2_converged"]["synthesized_at"]
+    output_dir = tmp_path / "out"
+
+    stale_feedback = {"decision": "approve", "priority": "high"}
+    stale_state = evaluator.collect_repo_state(
+        tmp_path,
+        evaluator.RepoConfig(
+            repo=state["repo"],
+            local_path="Trend_Model_Project",
+            status="active",
+            cadence="weekly",
+            decision_anchor="trend model workflow",
+        ),
+        review_profile=state["review_profile"],
+        feedback_decision=stale_feedback,
+        round2_converged=state["round2_converged"],
+        remote_progress={},
+    )
+    evaluator.write_packet(output_dir, [stale_state], generated_on="2026-06-01")
+    stale_packet = (output_dir / "human-decision-packet.md").read_text(encoding="utf-8")
+    assert "Recorded feedback for this cycle: none" in stale_packet
+    assert "Earlier cycle recorded feedback: `approve` / priority `high`" in stale_packet
+
+    pinned_feedback = {
+        "decision": "approve",
+        "priority": "high",
+        "approved_converged_synthesized_at": synth,
+    }
+    pinned_state = evaluator.collect_repo_state(
+        tmp_path,
+        evaluator.RepoConfig(
+            repo=state["repo"],
+            local_path="Trend_Model_Project",
+            status="active",
+            cadence="weekly",
+            decision_anchor="trend model workflow",
+        ),
+        review_profile=state["review_profile"],
+        feedback_decision=pinned_feedback,
+        round2_converged=state["round2_converged"],
+        remote_progress={},
+    )
+    evaluator.write_packet(output_dir / "pinned", [pinned_state], generated_on="2026-06-01")
+    pinned_packet = (output_dir / "pinned" / "human-decision-packet.md").read_text(encoding="utf-8")
+    assert "Recorded feedback for this cycle: `approve` / priority `high`" in pinned_packet
+    assert "Recorded feedback for this cycle: none" not in pinned_packet
+
+    auto_feedback = {"decision": "approve", "priority": "normal", "auto_approve_new": True}
+    auto_state = evaluator.collect_repo_state(
+        tmp_path,
+        evaluator.RepoConfig(
+            repo=state["repo"],
+            local_path="Trend_Model_Project",
+            status="active",
+            cadence="weekly",
+            decision_anchor="trend model workflow",
+        ),
+        review_profile=state["review_profile"],
+        feedback_decision=auto_feedback,
+        round2_converged=state["round2_converged"],
+        remote_progress={},
+    )
+    evaluator.write_packet(output_dir / "auto", [auto_state], generated_on="2026-06-01")
+    auto_packet = (output_dir / "auto" / "human-decision-packet.md").read_text(encoding="utf-8")
+    assert "This approval applies to new cycles (`auto_approve_new`)." in auto_packet
+
+
 def test_build_approved_issue_queue_includes_approved_scorecard_findings() -> None:
     from scripts.repo_review_scorecard import SCHEMA
 
@@ -2389,3 +2458,65 @@ def test_no_new_work_surfaces_agree_on_what_is_substantive(
     assert bool(section) is complete
     assert ("missing review evidence traces" in errors) is not complete
     assert f"Round 2 dual no-new-work justifications: `{substantive}`" in packet
+
+
+def test_write_packet_summary_reports_undecided_agreed_candidates_total_and_by_repo(
+    tmp_path: Path,
+) -> None:
+    alpha_dir = tmp_path / "Alpha"
+    beta_dir = tmp_path / "Beta"
+    alpha_dir.mkdir()
+    beta_dir.mkdir()
+    (alpha_dir / "README.md").write_text("# Alpha\n", encoding="utf-8")
+    (beta_dir / "README.md").write_text("# Beta\n", encoding="utf-8")
+
+    alpha_cfg = evaluator.RepoConfig("stranske/Alpha", "Alpha", "active", "weekly", "alpha anchor")
+    beta_cfg = evaluator.RepoConfig("stranske/Beta", "Beta", "active", "weekly", "beta anchor")
+    alpha_state = evaluator.collect_repo_state(
+        tmp_path,
+        alpha_cfg,
+        round2_converged={
+            "schema_version": "v1",
+            "repo": "stranske/Alpha",
+            "converged_candidates": [
+                {"title": "First alpha gap"},
+                {"title": "Second alpha gap"},
+            ],
+            "deadlocked_candidates": [],
+        },
+        remote_progress={},
+    )
+    beta_state = evaluator.collect_repo_state(
+        tmp_path,
+        beta_cfg,
+        round2_converged={
+            "schema_version": "v1",
+            "repo": "stranske/Beta",
+            "converged_candidates": [{"title": "Beta gap"}],
+            "deadlocked_candidates": [],
+        },
+        remote_progress={},
+    )
+
+    output_dir = tmp_path / "out"
+    evaluator.write_packet(
+        output_dir,
+        [alpha_state, beta_state],
+        generated_on="2026-12-23",
+        approved_queue={
+            "issues": [{"repo": "stranske/Alpha", "title": "First alpha gap"}],
+        },
+    )
+
+    packet = (output_dir / "human-decision-packet.md").read_text(encoding="utf-8")
+    summary_section = packet.split("## Summary", 1)[1].split("## Standard Review Process", 1)[0]
+    assert "- Undecided agreed candidates: `2` (across `2` repos)" in summary_section
+    assert "  - `stranske/Alpha`: `1`" in summary_section
+    assert "  - `stranske/Beta`: `1`" in summary_section
+
+    summary_json = json.loads((output_dir / "repo-review-summary.json").read_text(encoding="utf-8"))
+    assert summary_json["undecided_agreed_candidate_count"] == 2
+    assert summary_json["undecided_agreed_candidates_by_repo"] == {
+        "stranske/Alpha": 1,
+        "stranske/Beta": 1,
+    }

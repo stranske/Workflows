@@ -517,6 +517,90 @@ def test_completion_retry_never_edits_an_unmarked_json_comment():
     assert ordinary["body"].startswith("{")
 
 
+class MinimizingApi(CommentApi):
+    """Comment API that returns node ids for posted comments and accepts minimizeComment."""
+
+    def __init__(self, current, *, minimize_failure=None):
+        super().__init__(current)
+        self.minimized = []
+        self.minimize_failure = minimize_failure
+        self.served_minimized = []
+
+    def request(self, method, path, body=None):
+        if method == "POST" and path == "/graphql" and "minimizeComment" in body["query"]:
+            assert "classifier:OUTDATED" in body["query"]
+            if isinstance(self.minimize_failure, Exception):
+                raise self.minimize_failure
+            if self.minimize_failure is not None:
+                return self.minimize_failure
+            node_id = body["variables"]["id"]
+            self.minimized.append(node_id)
+            return {"data": {"minimizeComment": {"minimizedComment": {"isMinimized": True}}}}
+        response = super().request(method, path, body)
+        if method == "POST" and path == "/graphql":
+            # GitHub keeps minimized comments in the connection, flagged rather than removed.
+            for node in response["data"]["repository"]["pullRequest"]["comments"]["nodes"]:
+                node["isMinimized"] = f"IC_{node['databaseId']}" in self.minimized
+                if node["isMinimized"]:
+                    self.served_minimized.append(node["databaseId"])
+        elif method == "POST":
+            response["node_id"] = f"IC_{response['id']}"
+        return response
+
+
+def test_runner_records_are_minimized_after_posting():
+    api = MinimizingApi(reservation())
+    storage = core.PrCommentRunnerStorage(api)
+    storage.write_record(42, "codex", reservation("new"))
+    completed = {
+        **reservation("new"),
+        "status": "completed",
+        "completed_at": "2026-09-20T00:01:00Z",
+    }
+    storage.write_completion(42, "codex", completed)
+    posted = [item["id"] for item in api.receipts]
+    assert api.writes == ["POST", "POST"]
+    assert api.minimized == [f"IC_{comment_id}" for comment_id in posted]
+    # A retry edits its own receipt in place; nothing new is posted, so nothing new is minimized.
+    storage.write_completion(42, "codex", {**completed, "productive": False})
+    assert api.writes == ["POST", "POST", "PATCH"]
+    assert api.minimized == [f"IC_{comment_id}" for comment_id in posted]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("GitHub API POST /graphql failed: 403 {}"),
+        {"errors": [{"message": "Resource not accessible by integration"}]},
+    ],
+)
+def test_failed_minimize_does_not_fail_the_record(capsys, failure):
+    api = MinimizingApi(reservation(), minimize_failure=failure)
+    storage = core.PrCommentRunnerStorage(api)
+    storage.write_record(42, "codex", reservation("new"))
+    warnings = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("warning: runner record comment was not minimized")
+    assert api.minimized == []
+    assert storage.read_record(42, "codex") == reservation("new")
+
+
+def test_minimized_record_is_still_read_back():
+    api = MinimizingApi(reservation())
+    storage = core.PrCommentRunnerStorage(api)
+    storage.write_record(42, "codex", reservation("new"))
+    completed = {
+        **reservation("new"),
+        "status": "completed",
+        "completed_at": "2026-09-20T00:01:00Z",
+    }
+    storage.write_completion(42, "codex", completed)
+    assert len(api.minimized) == 2
+    api.served_minimized = []
+    assert storage.read_record(42, "codex") == completed
+    assert sorted(api.served_minimized) == sorted(item["id"] for item in api.receipts)
+
+
 def test_retry_gets_new_reservation_identity_with_same_head_attempt_and_time(monkeypatch):
     monkeypatch.setattr(core, "_workflow_attempt_id", lambda: "old")
     monkeypatch.setattr(core, "_utc_now", lambda: "2026-09-20T00:00:00Z")
@@ -677,6 +761,62 @@ def test_record_completion_cli_passes_models_into_the_receipt(monkeypatch, capsy
     result = records[(42, "claude")]["result"]
     assert result["requested_model"] == "claude-opus-5-5"
     assert result["reported_model"] == "claude-sonnet-5-0"
+
+
+@pytest.mark.parametrize(
+    ("observed", "refused_head", "productive"),
+    [("c" * 40, "b" * 40, True), ("aaa", "aaa", None)],
+    ids=["delivered", "refusal-only"],
+)
+def test_refusal_receipt_keeps_identity_apart_from_observed_head(
+    monkeypatch, capsys, observed, refused_head, productive
+) -> None:
+    records: dict[tuple[int, str], dict] = {}
+
+    class Storage:
+        def read_record(self, pr_number, provider):
+            return records.get((pr_number, provider))
+
+        def write_record(self, pr_number, provider, record):
+            records[(pr_number, provider)] = dict(record)
+
+    monkeypatch.setattr(core, "_storage_from_name", lambda _name: Storage())
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "201")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    common = ["--provider", "codex", "--pr-number", "42", "--head-sha", "aaa"]
+    assert core.main(["should-dispatch", *common]) == 0
+    assert (
+        core.main(
+            [
+                "record-completion",
+                *common,
+                "--summary",
+                "Pushed the rest",
+                "--observed-head-sha",
+                observed,
+                "--completion-reason",
+                "workflow_file_refused",
+                "--refused-files",
+                ".github/workflows/ci.yml,.github/workflows/a.yml",
+                "--refused-head-sha",
+                refused_head,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    record = records[(42, "codex")]
+    # Measured productivity does not rewrite a refusal into `progressed`, and the refusal identity
+    # is the delivered/rejected head, whatever head was observed afterwards.
+    assert record["completion"] == {
+        "reason": "workflow_file_refused",
+        "refused_files": [".github/workflows/a.yml", ".github/workflows/ci.yml"],
+        "refused_head_sha": refused_head,
+    }
+    assert record["observed_head_sha"] == observed
+    assert bool(record.get("productive")) is (productive is True)
 
 
 def test_codex_requested_model_falls_back_to_the_configured_model() -> None:

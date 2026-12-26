@@ -59,14 +59,21 @@ on:
         type: boolean
         default: false
 
-# NOTE: Top-level permissions block removed intentionally.
-# When caller workflows have top-level permissions AND call reusable workflows,
-# it can cause "startup_failure" with no jobs started.
-# Jobs that need specific permissions declare them at job level.
+permissions:
+  contents: read
 
 jobs:
   # Determine which mode to run
   route:
+    if: |
+      github.event_name != 'issues' ||
+      (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
+       contains(fromJSON('["github-actions[bot]","agents-workflows-bot[bot]","stranske-keepalive[bot]","renovate[bot]","dependabot[bot]"]'), github.event.issue.user.login) ||
+       (github.event.action != 'labeled' &&
+        github.event.sender.login == github.repository_owner) ||
+       (github.event.action == 'labeled' &&
+        github.event.sender.login != github.event.issue.user.login &&
+        startsWith(github.event.label.name, 'agent:')))
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.determine.outputs.mode }}
@@ -237,6 +244,10 @@ jobs:
     if: |
       needs.route.outputs.should_run_bridge == 'true' &&
       needs.check_labels.outputs.should_run == 'true'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     uses: stranske/Workflows/.github/workflows/reusable-agents-issue-bridge.yml@main
     with:
       agent: ${{ needs.check_labels.outputs.agent }}

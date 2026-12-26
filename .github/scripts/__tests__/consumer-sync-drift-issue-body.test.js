@@ -129,12 +129,12 @@ test('formatIssueBody renders coverage details while preserving actionable outpu
     sync_remediation: {
       ...report.sync_remediation,
       expected_branch: 'sync/workflows-aaaaaaaaaaaa',
-      coverage_lease_hours: 36,
+      coverage_lease_hours: 108,
     },
   });
   assert.match(covered, /covered by current, unexpired compiler-plan sync PRs/);
   assert.match(covered, /Current plan branch: `sync\/workflows-aaaaaaaaaaaa`/);
-  assert.match(covered, /Coverage lease: 36 hours/);
+  assert.match(covered, /Coverage lease: 108 hours/);
 
   const actionable = formatIssueBody(report);
   assert.match(actionable, /One or more consumer repos have actionable drift/);
@@ -191,7 +191,7 @@ function inFlight(repoStates) {
     counts: { drift: 8, missing: 0, errors: 0, obsolete: 0, unmeasured_create_only: 0 },
     sync_remediation: {
       state: 'drift',
-      coverage_lease_hours: 36,
+      coverage_lease_hours: 108,
       expected_branch: 'sync/workflows-delivery',
       repo_states: repoStates,
       open_prs: [],
@@ -213,7 +213,7 @@ test('in-flight delivery with every drifting repo covered reports uncovered 0 an
   const body = formatIssueBody(report, { now: NOW });
   assert.match(
     body,
-    /\*\*Coverage:\*\* covered by an open delivery PR: 2, waiting for the next Maint 68 delivery: 0, uncovered: 0 \(blocking, past the 36h lease: 0; draining, within the lease: 0\)/,
+    /\*\*Coverage:\*\* covered by an open delivery PR: 2, waiting for the next Maint 68 delivery: 0, uncovered: 0 \(blocking, past the 108h lease: 0; draining, within the lease: 0\)/,
   );
   assert.match(body, /### Required Actions\n- None\./);
   assert.doesNotMatch(body, /gh workflow run/);
@@ -228,7 +228,7 @@ test('uncovered drift younger than the lease drains without asking anyone', () =
   const previousMarker = parseIssueMarker(formatIssueBody(report, { now: hoursBefore(10) }));
   assert.equal(previousMarker.coverage.uncovered_since['o/b'], hoursBefore(10));
   const body = formatIssueBody(report, { now: NOW, previousMarker });
-  assert.match(body, /covered by an open delivery PR: 1, waiting for the next Maint 68 delivery: 0, uncovered: 1 \(blocking, past the 36h lease: 0; draining, within the lease: 1\)/);
+  assert.match(body, /covered by an open delivery PR: 1, waiting for the next Maint 68 delivery: 0, uncovered: 1 \(blocking, past the 108h lease: 0; draining, within the lease: 1\)/);
   assert.match(body, /- o\/b: untracked_drift, uncovered since .* \(10h, draining\)/);
   assert.match(body, /### Required Actions\n- None\./);
   assert.equal(formatIssueComment(report, { now: NOW, previousMarker }), '');
@@ -239,18 +239,18 @@ test('uncovered drift older than the lease becomes blocking and names the repo, 
     'o/a': coveredPr('o/a', 1),
     'o/b': { state: 'untracked_drift', reason: 'no open sync PR matches the current compiler plan' },
   });
-  const previousMarker = parseIssueMarker(formatIssueBody(report, { now: hoursBefore(40) }));
+  const previousMarker = parseIssueMarker(formatIssueBody(report, { now: hoursBefore(112) }));
   const ledger = coverageLedger(report, { now: NOW, previousMarker });
   assert.equal(ledger.blocking.length, 1);
   assert.equal(ledger.draining.length, 0);
   const body = formatIssueBody(report, { now: NOW, previousMarker });
-  assert.match(body, /uncovered: 1 \(blocking, past the 36h lease: 1; draining, within the lease: 0\)/);
-  assert.match(body, /- `o\/b`: drift with no delivery PR for the current plan for 40h, although Maint 68 runs daily/);
+  assert.match(body, /uncovered: 1 \(blocking, past the 108h lease: 1; draining, within the lease: 0\)/);
+  assert.match(body, /- `o\/b`: drift with no delivery PR for the current plan for 112h, although Maint 68 runs twice weekly \(Monday and Thursday\)/);
   assert.doesNotMatch(body, /gh workflow run/);
   // The age survives a further refresh: uncovered_since is carried, not reset.
-  assert.equal(parseIssueMarker(body).coverage.uncovered_since['o/b'], hoursBefore(40));
+  assert.equal(parseIssueMarker(body).coverage.uncovered_since['o/b'], hoursBefore(112));
   const comment = formatIssueComment(report, { now: NOW, previousMarker });
-  assert.match(comment, /blocking, past the 36h lease: 1/);
+  assert.match(comment, /blocking, past the 108h lease: 1/);
 });
 
 test('a stale delivery PR is blocking at once and a covered repo drops its age', () => {
@@ -282,7 +282,7 @@ test('a globally failed comparison (empty roster) is unmeasured, not a drained f
     status: 'drift',
     counts: { drift: 0, missing: 0, errors: 0, obsolete: 0, unmeasured_create_only: 0 },
     sync_remediation: {
-      coverage_lease_hours: 36,
+      coverage_lease_hours: 108,
       repo_states: {},
       global_errors: ['no registered consumer repositories supplied'],
     },
@@ -319,14 +319,14 @@ test('the report verdict and delivery-anchored age win over a new issue starting
     'o/b': {
       state: 'untracked_drift',
       blocking: true,
-      uncovered_since: hoursBefore(40),
+      uncovered_since: hoursBefore(112),
       reason: 'no open sync PR matches the current compiler plan, which Maint 68 first delivered',
     },
   });
   // No previous marker: before the delivery anchor, this started at "now" and could never block.
   const ledger = coverageLedger(report, { now: NOW });
   assert.equal(ledger.blocking.length, 1);
-  assert.equal(Math.floor(ledger.blocking[0].ageHours), 40);
+  assert.equal(Math.floor(ledger.blocking[0].ageHours), 112);
   const young = inFlight({
     'o/b': { state: 'untracked_drift', blocking: false, uncovered_since: hoursBefore(3) },
   });

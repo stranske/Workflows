@@ -29,7 +29,11 @@ jobs:
   auto-label:
     runs-on: ubuntu-latest
     # Skip issues already routed by agents or machine-managed campaign issues.
+    # Only a trusted account's issue is labelled for agents (docs/LABELS.md, "Whose issues start agent work").
     if: |
+      (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
+       contains(fromJSON('["github-actions[bot]","agents-workflows-bot[bot]","stranske-keepalive[bot]","renovate[bot]","dependabot[bot]"]'), github.event.issue.user.login) ||
+       github.event.sender.login == github.repository_owner) &&
       !contains(github.event.issue.labels.*.name, 'agents:formatted') &&
       !contains(github.event.issue.labels.*.name, 'agents:autofix') &&
       !contains(github.event.issue.labels.*.name, 'agent:codex') &&

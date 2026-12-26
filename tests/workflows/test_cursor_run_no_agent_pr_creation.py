@@ -12,6 +12,12 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/reusable-cursor-run.yml"
 
 
+def _pushes(step: dict) -> bool:
+    # push_agent_changes.py performs the push (and its workflow-refusal split) for the runner.
+    run = step.get("run", "")
+    return "git push " in run or "push_agent_changes.py push" in run
+
+
 def test_cursor_cannot_create_prs_and_every_push_requires_an_open_target():
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["cursor"]["steps"]
@@ -26,7 +32,7 @@ def test_cursor_cannot_create_prs_and_every_push_requires_an_open_target():
     assert gate["env"]["PR_NUMBER"] == "${{ inputs.pr_number }}"
     assert "github.rest.pulls.get" in gate["with"]["script"]
     assert "pull.state === 'open'" in gate["with"]["script"]
-    pushes = [i for i, step in enumerate(steps) if "git push " in step.get("run", "")]
+    pushes = [i for i, step in enumerate(steps) if _pushes(step)]
     assert pushes, "Expected the existing workflow push paths"
     for push_index in pushes:
         assert gate_index < push_index
@@ -301,7 +307,7 @@ def test_persisted_checkout_credentials_are_unusable_by_cursor(tmp_path):
     assert len(checkouts) == 2
     assert all(s["with"].get("persist-credentials", True) is not False for s in checkouts)
     # Post-run pushes keep their explicit-token URL.
-    pushes = [s for s in steps[isolation:] if "git push " in s.get("run", "")]
+    pushes = [s for s in steps[isolation:] if _pushes(s)]
     assert pushes
     for push in pushes:
         assert push["env"]["PUSH_TOKEN"].startswith("${{ steps.auth_token.outputs.push_token")

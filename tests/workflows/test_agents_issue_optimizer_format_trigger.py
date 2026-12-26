@@ -41,6 +41,13 @@ def test_issue_optimizer_filters_before_joining_issue_concurrency(path: Path) ->
     assert condition == (
         "github.event_name == 'workflow_dispatch' || "
         "(github.event_name == 'issues' && github.event.action == 'labeled' && "
+        """(contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), """
+        "github.event.issue.author_association) || "
+        """contains(fromJSON('["github-actions[bot]","agents-workflows-bot[bot]","""
+        """"stranske-keepalive[bot]","renovate[bot]","dependabot[bot]"]'), """
+        "github.event.issue.user.login) || "
+        "github.event.sender.login == github.repository_owner || "
+        "github.event.sender.login != github.event.issue.user.login) && "
         """contains(fromJSON('["agents:optimize","agents:apply-suggestions","agents:format"]'), """
         "github.event.label.name))"
     )

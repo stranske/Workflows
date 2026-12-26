@@ -554,9 +554,23 @@ jobs:
           node-version: "24"
 
       - name: Install uv
+        id: setup-uv
+        # setup-uv fetches its version manifest with a 5s timeout; one network blip
+        # failed Workflows-Integration-Tests run 51450232827 (#6109). Retry once.
+        continue-on-error: true
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           # The next step caches ~/.cache/uv; keep setup-uv from setting UV_CACHE_DIR.
+          enable-cache: false
+
+      - name: Wait before retrying uv install
+        if: ${{ steps.setup-uv.outcome == 'failure' }}
+        run: sleep 15
+
+      - name: Install uv (retry)
+        if: ${{ steps.setup-uv.outcome == 'failure' }}
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
           enable-cache: false
 
       - name: Cache uv artifacts
@@ -963,9 +977,23 @@ jobs:
           node-version: "24"
 
       - name: Install uv
+        id: setup-uv
+        # setup-uv fetches its version manifest with a 5s timeout; one network blip
+        # failed Workflows-Integration-Tests run 51450232827 (#6109). Retry once.
+        continue-on-error: true
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           # The next step caches ~/.cache/uv; keep setup-uv from setting UV_CACHE_DIR.
+          enable-cache: false
+
+      - name: Wait before retrying uv install
+        if: ${{ steps.setup-uv.outcome == 'failure' }}
+        run: sleep 15
+
+      - name: Install uv (retry)
+        if: ${{ steps.setup-uv.outcome == 'failure' }}
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
           enable-cache: false
 
       - name: Cache uv artifacts
@@ -1366,9 +1394,23 @@ jobs:
           node-version: "24"
 
       - name: Install uv
+        id: setup-uv
+        # setup-uv fetches its version manifest with a 5s timeout; one network blip
+        # failed Workflows-Integration-Tests run 51450232827 (#6109). Retry once.
+        continue-on-error: true
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           # The next step caches ~/.cache/uv; keep setup-uv from setting UV_CACHE_DIR.
+          enable-cache: false
+
+      - name: Wait before retrying uv install
+        if: ${{ steps.setup-uv.outcome == 'failure' }}
+        run: sleep 15
+
+      - name: Install uv (retry)
+        if: ${{ steps.setup-uv.outcome == 'failure' }}
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
           enable-cache: false
 
       - name: Cache uv artifacts
@@ -1809,9 +1851,23 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Install uv
+        id: setup-uv
+        # setup-uv fetches its version manifest with a 5s timeout; one network blip
+        # failed Workflows-Integration-Tests run 51450232827 (#6109). Retry once.
+        continue-on-error: true
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           # The next step caches ~/.cache/uv; keep setup-uv from setting UV_CACHE_DIR.
+          enable-cache: false
+
+      - name: Wait before retrying uv install
+        if: ${{ steps.setup-uv.outcome == 'failure' }}
+        run: sleep 15
+
+      - name: Install uv (retry)
+        if: ${{ steps.setup-uv.outcome == 'failure' }}
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
           enable-cache: false
 
       - name: Cache uv artifacts

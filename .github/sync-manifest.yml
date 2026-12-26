@@ -126,11 +126,6 @@ workflows:
     requires:
       - tools/requirements-llm.txt
 
-  - source: .github/workflows/agents-capability-check.yml
-    description: "Capability check - pre-flight agent feasibility gate (Phase 3A); installs exact-synced canonical LLM requirements independently of consumer optional extras"
-    requires:
-      - tools/requirements-llm.txt
-
   - source: .github/workflows/agents-dedup.yml
     description: "Duplicate detection - flags similar open issues (Phase 3C); installs exact-synced canonical LLM requirements independently of consumer optional extras"
     requires:
@@ -146,6 +141,12 @@ workflows:
   - source: .github/workflows/agents-pr-health.yml
     description: "PR health scanner - periodic conflict resolution and failing check re-dispatch"
 
+  - source: .github/workflows/agents-user-review.yml
+    description: "User review fallback - reviews product PRs skipped when CodeRabbit hits its spending cap; gated by USER_REVIEW_ENABLED and read-only model execution"
+    requires:
+      - .github/codex/prompts/user_review.md
+      - .github/scripts/post_user_review.js
+
   - source: .github/workflows/agents-weekly-metrics.yml
     description: "Weekly metrics - aggregates auto-pilot, keepalive, autofix and verifier metrics into summary reports"
 
@@ -157,7 +158,7 @@ workflows:
     description: "Claude Code review (opt-in) - Workflows owns the pinned action digest; runs only on labeled PRs or manual dispatch"
 
   - source: .github/workflows/maint-87-docs-drift-fix-agent.yml
-    description: "Docs drift fix agent - reports deterministic documentation drift weekly and creates idempotent repair issues only on an explicit apply dispatch"
+    description: "Docs drift fix agent - reports deterministic documentation drift weekly and files the worst page's repair, one open repair per repository at a time"
     template_sync: exact
 
   - source: .github/workflows/maint-94-interop-refresh-pins.yml
@@ -239,6 +240,10 @@ removals:
         reason: "The receiver owns agents-belt-scan.test.js, which still imports this helper."
   - target: .github/workflows/agents-autofix-dispatcher.yml
     description: "Remove the retired autofix dispatch bridge; Gate no longer sends autofix_gate_failure, and agents-81 starts Gate-driven repair from workflow_run"
+  - target: .github/workflows/agents-capability-check.yml
+    description: "Remove the retired pre-agent capability check; the opener and closer lanes decide what an agent can start and what is checked after the merge"
+  - target: scripts/langchain/capability_check.py
+    description: "Remove the script only the retired capability check workflow loaded"
   - target: .github/workflows/agents-decompose.yml
     description: "Remove the retired Task Decomposition workflow; Issue Optimizer retains task splitting and the shared decomposer"
   - target: .github/scripts/sync_tracker_state/index.js
@@ -251,6 +256,26 @@ removals:
     description: "Remove receiver-only duplicate; canonical Workflows checkout retains this correction helper and its offline API"
   - target: .github/scripts/verifier_correction_runtime.js
     description: "Remove receiver-only duplicate; canonical Workflows checkout retains this correction helper and its offline API"
+  - target: scripts/langchain/pr_verifier.py
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
+  - target: .github/scripts/verifier_issue_formatter.js
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
+  - target: .github/scripts/verifier_verdict_json.py
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
+  - target: tools/verifier_proof_resource_plan.py
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
+  - target: tools/verifier_artifact_capture.py
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
+  - target: tools/verifier_capture_obligation_manifest.py
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
+  - target: tools/verifier_semantic_acceptance.py
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
+  - target: tools/verifier_semantic_rules.py
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
+  - target: tools/verifier_semantic_execution.py
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
+  - target: config/verifier_semantic_rules.json
+    description: "Remove receiver-only duplicate; canonical Workflows checkout retains this shared verifier file"
   - target: .github/scripts/auto_pilot_transitions.js
     description: "Remove the Auto-Pilot transition helper; Auto-Pilot was retired"
   - target: .github/scripts/verifier_correction_autopilot.js
@@ -332,6 +357,11 @@ prompts:
 
   - source: .github/codex/prompts/fix_merge_conflicts.md
     description: "Conflict resolution prompt - instructs Codex to resolve merge conflicts"
+
+  - source: .github/codex/prompts/user_review.md
+    source_tree: root
+    template_sync: exact
+    description: "User review prompt - asks what goes wrong for the user with unusual but plausible input on PRs skipped by CodeRabbit"
 
 # Codex configuration
 codex_config:
@@ -657,17 +687,14 @@ scripts:
   - source: .github/scripts/post_completion_comment.js
     description: "Posts completion comments on PRs"
 
+  - source: .github/scripts/post_user_review.js
+    description: "Validates user-review JSON output and posts one review with marker-tagged threads or a No problems found comment"
+
   - source: .github/scripts/verifier_closure.js
     description: "Closes source issues only with nonempty exact-merge CI proof on PASS or successful exact-merge CI proof and deterministic gates for UNVERIFIABLE_INPUT"
 
   - source: .github/scripts/verifier_ci_query.js
     description: "Queries CI status for verifier workflow"
-
-  - source: .github/scripts/verifier_issue_formatter.js
-    description: "Formats issues for verifier output"
-
-  - source: .github/scripts/verifier_verdict_json.py
-    description: "Extracts structured post-merge verifier verdict JSON without trusting diff text"
 
   - source: .github/scripts/verifier_plan_fingerprint.js
     description: "Hashes canonical parsed Tasks/Acceptance Criteria and linked source lineage for consumer verifier deduplication"
@@ -808,15 +835,6 @@ scripts:
     delivery: copy
 
   # Agent capability and task management
-  - source: scripts/langchain/capability_check.py
-    description: "Capability check - pre-flight agent feasibility assessment"
-    delivery: copy
-    # Source-delta delivery must update the helper when an older consumer only
-    # has the pre-consolidation trace_utils module.
-    requires:
-      - scripts/langchain/trace_utils.py
-      - scripts/langchain/response_content.py
-
   - source: scripts/langchain/task_decomposer.py
     description: "Task decomposer - breaks large issues into sub-tasks"
     delivery: copy
@@ -829,92 +847,6 @@ scripts:
 
   - source: scripts/langchain/label_matcher.py
     description: "Label matcher - suggests labels based on semantic matching"
-    delivery: copy
-
-  # PR verification and follow-up
-  # Direct/pronoun/qualified proofs and CI/build/execution logs reuse shared governors;
-  # bounded concrete destination ORs preserve every independent AND obligation.
-  # Body-component alternatives and checklist nouns share polarity/modality boundaries.
-  # Blank paragraphs end checklist inheritance; optional either-in alternatives stay optional.
-  # All supported list markers and structurally product-owned terminal components share those guards.
-  # Temporal/relative qualifiers terminate recognized components without suppressing bare review destinations.
-  # OR expansion shares independent review-predicate boundaries with channel classification.
-  # Named checklist destinations retain channels before temporal/relative continuations;
-  # attached destination availability keeps OR alternatives without erasing independent proof.
-  # Postposed conditional/negative checklist qualifiers retain shared governor semantics.
-  # Shared independent actor boundaries preserve relative polarity and copular availability.
-  # Canonical shared operations and contrast-aware negative governors retain required destinations.
-  # Nominal exists-negation and review-comment product subjects preserve independent delivery floors.
-  # Product generation/structural destinations and always-qualified availability retain actor/OR boundaries.
-  # Canonical product operations and per-item coordination preserve bare sibling review obligations.
-  # Shared passive-agent normalization preserves actor, modality, aspect and review destinations in either word order.
-  # Shared progressive inflections and perfect aspects preserve product alternatives and independent relative body duties.
-  # Irregular left and channel-symmetric relative presence retain independent and parent alternative semantics.
-  # First/final relative attachments preserve the complete bounded parent destination tail and availability alternatives.
-  # Shared relative evidence conditions retain their own governor without consuming parent sibling destinations.
-  # Comma-relative attachments and qualified only-if/solely-when conditions share those parent-tail guards.
-  # Shared lexical aliases retain passive reviewer/product actors before channel and alternative classification.
-  # Component-qualified availability stays inside complete passive destination lists and preserves bare sibling floors.
-  # Shared presence relatives preserve parent lists; component content is not an extra review delivery, bare-channel duties remain independent.
-  # Parent trailing conditions and local relative conditions retain separate scope; availability metadata cannot obstruct either.
-  # Final availability metadata retains the trailing parent delivery condition in either voice and channel order.
-  # Passive both/either destination quantifiers preserve product actor binding and bare sibling obligations.
-  # Coordinated product destinations retain optional modality and independent reviewer obligations.
-  # Irregular perfect delivery and repeated product operations retain shared actor/polarity binding.
-  # Multi-operation chains inherit the latest explicit governor/aspect, never stale head state.
-  # Product-only AND/OR chains preserve latest state without changing genuine bare-destination alternatives.
-  # Passive agents respect unquoted criterion boundaries; object adjectives preserve mandatory governor and soft wraps.
-  # Component start/end guards reuse all destination prepositions, retaining bare review transport qualifiers.
-  # Criterion splitting protects multiline quoted literals, retaining only independent external delivery duties.
-  # Shared participial content boundaries preserve bare duties and terminate real product components symmetrically.
-  # Content-object negative adjectives share modality grammar without inventing overall proof obligations after passive agents.
-  # Passive quantifiers on either side of prepositions and blank-paragraph relative boundaries share both classifiers.
-  # Artifact payload relatives retain shared parent modality; PR presence relatives remain independent.
-  # Filename dots and opaque prose payload punctuation preserve siblings; embedded product nouns do not create channel duties.
-  # Counted standalone duties and pre-preposition both/either share the guarded channel and destination grammars.
-  # Coordinated counts retain real duties; proof-object and product-recipient guards prevent domain artifacts becoming evidence.
-  # Product actor normalization and channel suppression share one grammar.
-  # Proof pronouns retain artifact destinations; bounded pure grammar caching returns fresh containers.
-  - source: scripts/langchain/pr_verifier.py
-    # Strict semantic JSON rejects duplicate members at every object depth before schema validation.
-    # Original requirements and minimum evidence admission are shared by both
-    # judge modes; native counting covers generation, synthesis and schema repair.
-    # Evaluate CLI accepts the existing OpenAI, GitHub Models and Anthropic routes.
-    # Bare/qualified review-comment discovery and ORs share literal-safe normalization;
-    # copy delivery and destination-first checklists retain shared polarity floors.
-    # Repeated governors, object polarity, passive capabilities and channel-symmetric
-    # product coordination preserve independent mandatory delivery clauses.
-    # Bounded save/persist/log product storage keeps independent reviewer duties
-    # and canonicalizes only its already-bound shared review destinations.
-    # Passive capability normalization is shared before mixed artifact/PR ORs.
-    # Plain and qualified artifact OR members retain mandatory alternative floors.
-    # Bare artifact AND lists and reverse product ORs share destination normalization.
-    # Independent comma/and/but/while boundaries reuse shared qualified recipient
-    # prefixes, preserving product-domain nouns and genuine review delivery.
-    # Same-subject predicate boundaries retain real destination lists/delivery
-    # pronouns; hyphenated qualified review aliases keep mandatory comment floors.
-    # Negative-content conditions cannot migrate onto mandatory parent deliveries.
-    # Shared complete-object boundaries reject evidence/review-comment product compounds
-    # while retaining shared proof payloads, bounded content, inherited destination
-    # prepositions and independent proof antecedents through AND/OR lists.
-    # Expanded v5 comparison requires every configured provider/model arm to be
-    # complete, used_llm=true, error-free and PASS; no availability filtering.
-    # Expanded v9 preserves a valid configured FAIL despite incomplete sibling results.
-    # Source-owned exact Terra Responses and Sonnet native Models/count binding;
-    # explicit independent input/context/output facts and actual request reserve.
-    # Terra context 1050000/input 922000; Sonnet native input/context 1000000.
-    # Exact facts come from managed registry/helper validation; expanded v7 retains
-    # up to 524288 evidence characters before unchanged native capacity preflight.
-    # Reusable expanded aggregation imports the fresh Workflows checkout, not stale caller code.
-    # Standard review packs whole-file chunks; a required single file reaches native
-    # counting without rough-budget clipping. Descriptive evidence sentences do not
-    # inherit unrelated later mandates; abbreviation periods keep real duties.
-    # Fitted necessary proof above its soft bound also requires native admission;
-    # omitted optional history leaves bounded legacy compatibility unchanged.
-    # Opt-in expanded diagnostic partitions preserve all loaded input ranges and
-    # findings within native-count bounds; global dependencies always withhold PASS.
-    # Every diagnostic request repeats the complete governing plan without clipping.
-    description: "PR verifier - retains complete single-file requests for native capacity admission and scopes evidence mandates to their governing sentences, scopes chunk omissions to assigned paths, retains raw chunk evidence and reconciles explicitly attributed sibling concerns without waiving real findings; retains active as-artifact proof delivery, literal-safe PR/inline review-comment destinations and common-proof checklist nouns through shared polarity/product/OR grammar; normalizes actor-bound common test-result/log/screenshot/recording proof objects with early canonical contracted governors, offset-preserving literal-free proof contexts, bounded active/passive object qualifiers and literal-safe explicit pronoun antecedents across finite actor clause separators and shared negative-governor actor boundaries and structurally bounded PR-contained comment nouns through shared polarity/modality/product/literal grammar and validates independent acceptance-list items and destination-specific evidence with clause-bound mandatory evidence/artifact comment-presence predicates with shared negative requirement governors for bare be-in destinations, subject-level no polarity and canonical comment destinations, product permit capability and shared share/put/place/submit/deliver/supply and finite report/reports/reported/reporting aliases with shared finite compound-role subjects and possession-safe verbal guards with bounded adverb-and-polarity-aware optional-inspection noun spans and prove operations, contracted and bare prohibition polarity with additive not-only/not-merely/not-just and negative embedded-auxiliary guards with complete passive/active-perfect negative requirement actions, shared adverb-aware active-perfect/passive contrast-aware elided actor/governors and prohibition-safe checklist fallback, shared bounded multiword component and comma-availability grammar with order-symmetric single/coordinated destination OR options and actual floors and leading either alternatives, complete product-response vocabulary, bounded product-capability spans, qualified recipients and evidence-object modifiers, bound product storage/client aspects, optional-modal polarity, named and elided actor governor and finite-past sentence boundaries, attached reviewer predicates through shared destinations, complete body predicates, non-PASS concerns and rename-safe diff coverage; native-capable routes count complete standard/comparison/chunk/synthesis and schema-repair requests; registered standard routes without optional capacity facts preserve their original transport, while explicit expanded invocation always requires native capacity; evidence floors and isolated receipt I/O warnings remain"
     delivery: copy
 
   # NOTE (resolved: issue #2347): scripts/langchain/followup_issue_generator.py was MOVED
@@ -982,28 +914,6 @@ scripts:
   # Raw UTF-8 and CRLF identities must match loaded semantic inputs without newline normalization.
   - source: tools/verifier_gzip_assets.py
     description: "Validate exact Git gzip evidence identities, bounded single-member UTF-8 views and complete review coverage"
-
-  - source: tools/verifier_artifact_capture.py
-    description: "Verify immutable raw artifact sidecars independently from bounded rendering"
-
-  - source: tools/verifier_capture_obligation_manifest.py
-    description: "Capture obligations and context-bound snapshots; optional typed unrenderable media is availability, required media and integrity failures remain blocking"
-
-  - source: tools/verifier_semantic_acceptance.py
-    description: "Reviewed semantic closure, proof joins and exact judge matrix admission"
-
-  - source: tools/verifier_semantic_rules.py
-    description: "Fixed source-owned reviewed byte-span rules, grouped shared joins and complete per-package prompts"
-
-  - source: config/verifier_semantic_rules.json
-    description: "Reviewed immutable semantic decomposition registry; unknown captures retain an all-input residual"
-    template_sync: exact
-
-  - source: tools/verifier_semantic_execution.py
-    description: "Frozen all-cell native preflight and runner-owned semantic execution ledger"
-
-  - source: tools/verifier_proof_resource_plan.py
-    description: "Offline full-capture archive resource accounting; no semantic/native admission"
 
   - source: tools/embedding_provider.py
     description: "Embedding provider registry used by synced semantic matching helpers"
@@ -1412,6 +1322,12 @@ git_config:
 # copied and never drift-probed. Each entry MUST carry `delivery: runtime`.
 # Enforced by tests/workflows/test_sync_manifest_delivery.py.
 runtime_fetched:
+  - source: config/workflows_app_installation_permissions.json
+    delivery: runtime
+    description: >-
+      Documented GitHub App installation pull_requests grants for mint-scope refusal
+      messages. Runtime sparse-checkout only — reusable-bot-comment-handler dispatch
+      fetches stranske/Workflows; consumer trees do not install this file.
   - source: scripts/langchain/followup_issue_generator.py
     delivery: runtime
     description: "Follow-up issue generator - creates issues from verification feedback. Runtime-fetched only."

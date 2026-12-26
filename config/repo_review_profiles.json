@@ -157,6 +157,19 @@
       "Do not infer hosted-service behavior; the current contract is local files."
     ]
   },
+  "stranske/Manager-Diagnostics": {
+    "progress_summary": "Manager-Diagnostics is a set of small deterministic diagnostics for hedge fund manager selection: monthly returns and fee terms in, a formula workbook and a JSON file out. Review the calculations against hand-checked synthetic inputs and the workbook output.",
+    "readiness_summary": "Require each diagnostic to produce a workbook whose live formulas recompute to the same values as the Python calculation, with invalid inputs rejected with specific errors; do not count a schema or a workbook layout alone as a working diagnostic.",
+    "review_focus": [
+      "Verify calculation correctness against hand-computed results on synthetic monthly returns and fee terms.",
+      "Check that workbook formulas and the Python calculation agree on the same inputs, including edge months and fee terms.",
+      "Exercise input validation: missing months, malformed or out-of-range returns, and inconsistent fee terms."
+    ],
+    "concerns": [
+      "A workbook with hard-coded values rather than live formulas hides disagreement with the Python calculation.",
+      "Keep the tools deterministic; any model call changes the repository's observability and model-pin obligations."
+    ]
+  },
   "stranske/Manager-Mosaic": {
     "progress_summary": "Manager-Mosaic now implements fact/evidence and thesis-monitoring models with validation and contradiction handling. Review the product contract against real synthetic records and observable discrepancy output.",
     "readiness_summary": "Require source-linked facts, independent same-period contradictions, gap reporting, and multi-error validation to pass with synthetic/public inputs; do not count mere schema presence as a usable synthesis view.",

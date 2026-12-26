@@ -508,12 +508,8 @@ jobs:
         id: runner_dispatch
         if: steps.context.outputs.should_run == 'true'
         env:
-          GH_TOKEN: >-
-            ${{ secrets.AGENTS_AUTOMATION_PAT || secrets.ACTIONS_BOT_PAT ||
-                secrets.SERVICE_BOT_PAT || github.token }}
-          GITHUB_TOKEN: >-
-            ${{ secrets.AGENTS_AUTOMATION_PAT || secrets.ACTIONS_BOT_PAT ||
-                secrets.SERVICE_BOT_PAT || github.token }}
+          GH_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.context.outputs.pr_number }}
           HEAD_SHA: ${{ steps.context.outputs.head_sha }}
         run: |

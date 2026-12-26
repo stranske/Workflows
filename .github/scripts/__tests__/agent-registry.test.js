@@ -13,6 +13,7 @@ const {
   NON_ROUTING_AGENT_KEYS,
   PAUSE_LABELS,
   getRunnerWorkflow,
+  isAgentsPaused,
   isLocalLoopOwned,
   LOCAL_LOOP_LABEL,
   loadAgentRegistry,
@@ -390,6 +391,16 @@ test('isLocalLoopOwned reads the one agents:local-loop label in any label shape'
   assert.equal(isLocalLoopOwned(['agent:codex', 'agents:keepalive']), false);
   assert.equal(isLocalLoopOwned([]), false);
   assert.equal(isLocalLoopOwned(undefined), false);
+});
+
+test('isAgentsPaused reads agents:paused and its agents:pause alias in any label shape', () => {
+  assert.equal(isAgentsPaused(['agent:codex', 'agents:paused']), true);
+  assert.equal(isAgentsPaused(['agent:codex', 'agents:pause']), true);
+  assert.equal(isAgentsPaused([{ name: 'Agents:Paused' }]), true);
+  assert.equal(isAgentsPaused([{ name: ' AGENTS:PAUSE ' }]), true);
+  assert.equal(isAgentsPaused(['agent:codex', 'agents:keepalive']), false);
+  assert.equal(isAgentsPaused([]), false);
+  assert.equal(isAgentsPaused(undefined), false);
 });
 
 test('resolveAutofixAgent reads capabilities.pr_autofix and fails closed', () => {

@@ -128,12 +128,13 @@ jobs:
       pull-requests: write
       issues: read
     outputs:
-      comments_found: ${{ steps.collect.outputs.found }}
-      comments_count: ${{ steps.collect.outputs.count }}
+      comments_found: ${{ steps.collect.outputs.found || 'false' }}
+      comments_count: ${{ steps.collect.outputs.count || '0' }}
       head_sha: ${{ steps.collect.outputs.head_sha }}
       active_thread_fingerprint: ${{ steps.collect.outputs.active_thread_fingerprint }}
       agent: ${{ steps.agent.outputs.agent }}
       agent_workflow: ${{ steps.agent.outputs.workflow }}
+      stop_reason: ${{ steps.agent.outputs.stop_reason }}
       app_auth_mode: ${{ steps.app-creds.outputs.app_auth_mode }}
     steps:
       - name: Detect App credentials
@@ -318,6 +319,27 @@ jobs:
               return;
             }
 
+            const { isAgentsPaused, PAUSE_LABELS = ['agents:paused'] } = require(
+              './.github/scripts/agent_registry.js'
+            );
+            const paused = typeof isAgentsPaused === 'function'
+              ? isAgentsPaused(pr.labels)
+              : (Array.isArray(pr.labels) ? pr.labels : []).some((label) =>
+                  PAUSE_LABELS.includes(
+                    String(typeof label === 'string' ? label : label?.name || '')
+                      .trim()
+                      .toLowerCase()
+                  )
+                );
+            if (paused) {
+              core.setOutput('should_run', 'false');
+              core.setOutput('stop_reason', 'agents_paused');
+              core.setOutput('agent', '');
+              core.setOutput('workflow', '');
+              core.info('Bot comment handler skipped: agents:paused halts agent activity on this pull request.');
+              return;
+            }
+
             const botHandler = require('./.github/scripts/bot-comment-handler.js');
             let agent;
             let workflow;
@@ -342,12 +364,15 @@ jobs:
               }
             }
 
+            core.setOutput('should_run', 'true');
+            core.setOutput('stop_reason', '');
             core.setOutput('agent', agent);
             core.setOutput('workflow', workflow);
             console.log(`Detected agent: ${agent}, workflow: ${workflow}`);
 
       - name: Collect unresolved bot comments
         id: collect
+        if: steps.agent.outputs.stop_reason != 'agents_paused'
         uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
@@ -647,6 +672,49 @@ jobs:
               `${formatTerminalDispositionMarkdown([record])}\n`
             );
 
+      - name: Write paused terminal disposition
+        if: steps.agent.outputs.stop_reason == 'agents_paused'
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const dispositionHelperPath = './.github/scripts/terminal_disposition.js';
+          const {
+            normalizeTerminalDisposition,
+            formatTerminalDispositionMarkdown,
+          } = fs.existsSync(dispositionHelperPath)
+            ? require(dispositionHelperPath)
+            : {
+                normalizeTerminalDisposition: (value) => value,
+                formatTerminalDispositionMarkdown: () =>
+                  'Terminal disposition helper unavailable.',
+              };
+          const prNumber = Number.parseInt(process.env.PR_NUMBER || '', 10);
+          const record = normalizeTerminalDisposition({
+            source_type: 'review-thread',
+            source_id: prNumber,
+            pr_number: prNumber,
+            disposition: 'agents-paused',
+            reason: 'PR is paused (agents_paused); bot-comment dispatch halted.',
+            workflow: process.env.GITHUB_WORKFLOW || '',
+            run_id: process.env.GITHUB_RUN_ID || '',
+            run_attempt: process.env.GITHUB_RUN_ATTEMPT || '',
+            artifact_name: `review-thread-terminal-disposition-${process.env.GITHUB_RUN_ID || ''}`,
+            artifact_family: 'review-thread-terminal-disposition',
+            actor: process.env.GITHUB_ACTOR || '',
+          });
+          fs.mkdirSync('agent-metrics', { recursive: true });
+          fs.writeFileSync(
+            'agent-metrics/review-thread-terminal-disposition.ndjson',
+            `${JSON.stringify(record)}\n`
+          );
+          fs.writeFileSync(
+            'terminal-disposition-summary.md',
+            `${formatTerminalDispositionMarkdown([record])}\n`
+          );
+          NODE
+
       - name: Auto-dismiss review comments on ignored paths
         if: steps.collect.outputs.found == 'true'
         uses: actions/github-script@v9
@@ -737,6 +805,7 @@ jobs:
             await core.summary.addRaw(summary).write();
 
       - name: Upload bot comment thread context
+        if: steps.agent.outputs.stop_reason != 'agents_paused'
         uses: actions/upload-artifact@v7
         with:
           name: bot-comment-thread-context-${{ github.run_id }}-${{ github.run_attempt }}
@@ -769,7 +838,10 @@ jobs:
   prepare:
     name: Prepare agent prompt
     needs: collect
-    if: needs.collect.outputs.comments_found == 'true' && inputs.dry_run == false
+    if: >-
+      needs.collect.outputs.comments_found == 'true' &&
+      needs.collect.outputs.stop_reason != 'agents_paused' &&
+      inputs.dry_run == false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -869,7 +941,10 @@ jobs:
   dispatch:
     name: Dispatch to agent
     needs: [collect, prepare]
-    if: needs.collect.outputs.comments_found == 'true' && inputs.dry_run == false
+    if: >-
+      needs.collect.outputs.comments_found == 'true' &&
+      needs.collect.outputs.stop_reason != 'agents_paused' &&
+      inputs.dry_run == false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -928,7 +1003,7 @@ jobs:
           private-key: ${{ secrets.gh_app_private_key }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-issues: write
 
       - name: Generate token (if legacy App ID configured)
@@ -941,7 +1016,7 @@ jobs:
           private-key: ${{ secrets.gh_app_private_key }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-pull-requests: read
+          permission-pull-requests: write
           permission-issues: write
 
       - name: Resolve token
@@ -977,9 +1052,18 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
 
+      # Installation grants and helper scripts are authoritative in stranske/Workflows
+      # (runtime_fetched); consumer checkouts do not carry the JSON file.
+      # stranske/Workflows is public, so github.token suffices; an optional PAT must not
+      # take precedence here, or a revoked one fails checkout even when App auth works (#6106).
       - name: Checkout retry helpers
         uses: actions/checkout@v7
         with:
+          repository: stranske/Workflows
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+          token: ${{ github.token }}
           sparse-checkout: |
             .github/scripts/error_classifier.js
             .github/scripts/github-api-with-retry.js
@@ -987,6 +1071,7 @@ jobs:
             .github/actions/setup-api-client
             .github/scripts/github-rate-limited-wrapper.js
             .github/scripts/token_load_balancer.js
+            config/workflows_app_installation_permissions.json
           sparse-checkout-cone-mode: false
 
       - name: Setup API client
@@ -997,6 +1082,32 @@ jobs:
           service_bot_pat: ${{ secrets.service_bot_pat }}
           gh_app_id: ${{ secrets.gh_app_id }}
           gh_app_private_key: ${{ secrets.gh_app_private_key }}
+
+      - name: Load checked-in App installation grants
+        id: installation-grants
+        env:
+          AUTH_KIND: ${{ steps.auth.outputs.auth_kind }}
+        run: |
+          family=
+          granted=
+          minted_scope=
+          grants_file='config/workflows_app_installation_permissions.json'
+          if [ "$AUTH_KIND" = "app-installation" ]; then
+            family='GH_APP'
+            minted_scope='write'
+            if [ -f "$grants_file" ]; then
+              granted=$(
+                jq -r --arg family "${family}" \
+                  '.[$family].permissions.pull_requests // "unknown"' \
+                  "$grants_file"
+              )
+            else
+              granted=unknown
+            fi
+          fi
+          echo "app_family=${family}" >> "$GITHUB_OUTPUT"
+          echo "pull_requests_grant=${granted}" >> "$GITHUB_OUTPUT"
+          echo "minted_pull_requests_scope=${minted_scope}" >> "$GITHUB_OUTPUT"
 
       - name: Download bot comment thread context
         uses: actions/download-artifact@v8
@@ -1015,6 +1126,10 @@ jobs:
           ACTIVE_THREAD_FINGERPRINT: ${{ needs.collect.outputs.active_thread_fingerprint }}
           AUTH_KIND: ${{ steps.auth.outputs.auth_kind }}
           CONTROLLER_LOGIN: ${{ steps.auth.outputs.controller_login }}
+          MINTED_PULL_REQUESTS_SCOPE: ${{ steps.installation-grants.outputs.minted_pull_requests_scope }}
+          INSTALLATION_PULL_REQUESTS_GRANT: >-
+            ${{ steps.installation-grants.outputs.pull_requests_grant }}
+          APP_TOKEN_FAMILY: ${{ steps.installation-grants.outputs.app_family }}
         with:
           github-token: ${{ steps.auth.outputs.token }}
           script: |
@@ -1038,7 +1153,40 @@ jobs:
             const activeThreadFingerprint = process.env.ACTIVE_THREAD_FINGERPRINT || '';
             const authKind = process.env.AUTH_KIND || '';
             const controllerLogin = process.env.CONTROLLER_LOGIN || '';
+            const mintedPullRequestsScope = process.env.MINTED_PULL_REQUESTS_SCOPE || '';
+            const installationPullRequestsGrant =
+              process.env.INSTALLATION_PULL_REQUESTS_GRANT || '';
+            const appTokenFamily = process.env.APP_TOKEN_FAMILY || '';
             const {owner, repo} = context.repo;
+            const formatRefusedPostingMessage = (error) => {
+              const status = error?.status || error?.response?.status;
+              if (status !== 403) {
+                return null;
+              }
+              let scopeDetail = 'minted permission-pull-requests=' + mintedPullRequestsScope;
+              if (appTokenFamily && installationPullRequestsGrant) {
+                scopeDetail += '; ' + appTokenFamily + ' installation grants pull_requests=' +
+                  installationPullRequestsGrant + ' per ' +
+                  'config/workflows_app_installation_permissions.json';
+              }
+              return (
+                'Refused posting PR comment: token source=' + authKind + '; ' +
+                'missing scope pull_requests:write (' + scopeDetail + ')'
+              );
+            };
+            const invokePosting = async (operation) => {
+              try {
+                return await withRetry(operation);
+              } catch (error) {
+                const refused = formatRefusedPostingMessage(error);
+                if (refused) {
+                  core.setOutput('triggered', 'false');
+                  core.setFailed(refused);
+                  return false;
+                }
+                throw error;
+              }
+            };
             const botHandler = require('./.github/scripts/bot-comment-handler.js');
             const getBotCommentAssignees = botHandler.getBotCommentAssignees;
             const buildBotCommentDispatchComments = botHandler.buildBotCommentDispatchComments;
@@ -1129,25 +1277,31 @@ jobs:
             for (const [index, body] of controllerBodies.entries()) {
               const prior = existing[index];
               if (prior) {
-                await withRetry(() => github.rest.issues.updateComment({
+                const posted = await invokePosting(() => github.rest.issues.updateComment({
                   owner,
                   repo,
                   comment_id: prior.id,
                   body,
                 }));
+                if (posted === false) {
+                  return;
+                }
                 core.info(`Updated controller part ${index + 1} in comment #${prior.id}`);
               } else {
-                await withRetry(() => github.rest.issues.createComment({
+                const posted = await invokePosting(() => github.rest.issues.createComment({
                   owner,
                   repo,
                   issue_number: prNumber,
                   body,
                 }));
+                if (posted === false) {
+                  return;
+                }
                 core.info(`Created controller part ${index + 1} on PR #${prNumber}`);
               }
             }
             for (const stale of existing.slice(controllerBodies.length)) {
-              await withRetry(() => github.rest.issues.updateComment({
+              const posted = await invokePosting(() => github.rest.issues.updateComment({
                 owner,
                 repo,
                 comment_id: stale.id,
@@ -1157,6 +1311,9 @@ jobs:
                   'This controller part was superseded by a smaller exact-head thread set.'
                 ].join('\n'),
               }));
+              if (posted === false) {
+                return;
+              }
               core.info(`Retired stale controller comment #${stale.id}`);
             }
 

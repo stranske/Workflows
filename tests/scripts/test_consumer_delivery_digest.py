@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -165,6 +166,64 @@ def test_executable_mode_is_part_of_rendered_payload(source):
     second = digest.payload_at_ref(source, commit(source), ["owner/repo"])
     assert second["digest"] != first["digest"]
     assert second["files"]["owner/repo"]["scripts/rendered.js"]["executable"] is True
+
+
+@pytest.fixture
+def non_canary_only_manifest(source):
+    manifest = source / ".github/sync-manifest.yml"
+    manifest.write_text("""version: 1
+scripts:
+  - source: scripts/copied.js
+    target: scripts/rendered.js
+    description: test delivery
+    include_repos: [owner/lms]
+removals:
+  - target: obsolete.js
+    description: obsolete
+""")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "non-canary-only manifest")
+    return source
+
+
+def read_canary_refresh_scope(repo_root, baseline_sha, source_sha, registered, canaries):
+    harness = ROOT / "tests/scripts/fixtures/read_canary_refresh_harness.js"
+    payload = json.dumps(
+        {
+            "repoRoot": str(repo_root),
+            "baselineSha": baseline_sha,
+            "sourceSha": source_sha,
+            "registeredRepositories": registered,
+            "expectedCanaries": canaries,
+        }
+    )
+    env = {**os.environ, "PYTHON": sys.executable}
+    out = subprocess.check_output(
+        ["node", str(harness)],
+        input=payload,
+        text=True,
+        cwd=ROOT,
+        env=env,
+    )
+    return json.loads(out)
+
+
+def test_change_reaching_only_a_non_canary_advances_refresh(non_canary_only_manifest):
+    registered = ["owner/canary", "owner/lms"]
+    canaries = ["owner/canary"]
+    baseline_sha = git(non_canary_only_manifest, "rev-parse", "HEAD")
+    (non_canary_only_manifest / "scripts/copied.js").write_text("console.log('lms only');\n")
+    source_sha = commit(non_canary_only_manifest)
+    scope = read_canary_refresh_scope(
+        non_canary_only_manifest,
+        baseline_sha,
+        source_sha,
+        registered,
+        canaries,
+    )
+    assert scope["allowed"] is True
+    assert scope["delivery_repositories"] == ["owner/lms"]
+    assert scope["canary_digest_unchanged"] is True
 
 
 def test_removal_scope_changes_only_the_retained_recipients(source):

@@ -27,7 +27,10 @@ jobs:
     # Follow-ups use the owner-authenticated integration CI notifier's format.
     if: >-
       (
-        github.event_name == 'issues'
+        github.event_name == 'issues' &&
+        (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) ||
+         contains(fromJSON('["github-actions[bot]","agents-workflows-bot[bot]","stranske-keepalive[bot]","renovate[bot]","dependabot[bot]"]'), github.event.issue.user.login) ||
+         github.event.sender.login == github.repository_owner)
         && contains(github.event.issue.title, 'Integration CI failed')
       )
       || (

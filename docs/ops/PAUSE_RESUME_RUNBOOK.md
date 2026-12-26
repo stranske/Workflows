@@ -14,14 +14,43 @@ Use `agents:paused` when a single pull request should stop keepalive dispatch.
   keepalive event to run.
 - Pair with a PR comment when a human decision is required.
 
-## Former Repository-Wide Pause: `keepalive:paused`
+## Repository-Wide Pause (disable agent workflows)
 
-The retired Agents 70 resolver paused a repository's keepalive when this label
-existed, regardless of whether it was applied to a PR. Its summary exposed
-`keepalive_pause_label`.
+The retired `keepalive:paused` label path is gone with Agents 70. To pause agent
+automation for an entire repository today, disable the hosted entry-point
+workflows with `gh workflow disable`, then re-enable them with
+`gh workflow enable` when the incident is over.
 
-Restoring that repository-wide control remains open after Agents 70 retirement.
-The current keepalive routes have no verified equivalent for this label.
+**Workflows repository (`stranske/Workflows`)** — typical pause set:
+
+```bash
+gh workflow disable agents-keepalive-loop.yml -R stranske/Workflows
+gh workflow disable agents-63-issue-intake.yml -R stranske/Workflows
+gh workflow disable agents-keepalive-sweep.yml -R stranske/Workflows
+gh workflow disable agents-autofix-loop.yml -R stranske/Workflows
+```
+
+Resume:
+
+```bash
+gh workflow enable agents-keepalive-loop.yml -R stranske/Workflows
+gh workflow enable agents-63-issue-intake.yml -R stranske/Workflows
+gh workflow enable agents-keepalive-sweep.yml -R stranske/Workflows
+gh workflow enable agents-autofix-loop.yml -R stranske/Workflows
+```
+
+**Consumer repositories** — default distributed entry points:
+
+```bash
+gh workflow disable agents-issue-intake.yml -R owner/repo
+gh workflow disable agents-80-pr-event-hub.yml -R owner/repo
+gh workflow disable agents-81-gate-followups.yml -R owner/repo
+gh workflow disable agents-verifier.yml -R owner/repo
+gh workflow disable autofix.yml -R owner/repo
+```
+
+Resume with the same filenames and `gh workflow enable`. Pair with PR-level
+`agents:paused` when only one pull request should stop keepalive dispatch.
 
 ## Legacy Alias: `agents:pause`
 

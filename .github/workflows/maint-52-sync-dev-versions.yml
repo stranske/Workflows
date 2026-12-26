@@ -89,6 +89,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       repos: ${{ steps.repos.outputs.matrix }}
+      primary_repos: ${{ steps.repos.outputs.primary_matrix }}
+      paired_repos: ${{ steps.repos.outputs.paired_matrix }}
+      has_primary: ${{ steps.repos.outputs.has_primary }}
+      has_paired: ${{ steps.repos.outputs.has_paired }}
       versions_hash: ${{ steps.hash.outputs.hash }}
       canonical_source_sha: ${{ steps.source.outputs.sha }}
     steps:
@@ -99,22 +103,58 @@ jobs:
           sparse-checkout: |
             .github/workflows/autofix-versions.env
             .github/workflows/maint-68-sync-consumer-repos.yml
+            config/consumer_dev_pin_pairs.json
             scripts/list_registered_consumer_repos.py
+            scripts/pair_dev_pin_wave.py
             scripts/sync_dev_dependencies.py
           sparse-checkout-cone-mode: false
 
+      - name: Resolve pairing layout at settled source
+        id: layout
+        run: |
+          set -euo pipefail
+          has_script=false
+          has_config=false
+          if [ -f scripts/pair_dev_pin_wave.py ]; then has_script=true; fi
+          if [ -f config/consumer_dev_pin_pairs.json ]; then has_config=true; fi
+          if [ "$has_script" = true ] && [ "$has_config" = true ]; then
+            echo "mode=paired" >> "$GITHUB_OUTPUT"
+          elif [ "$has_script" = false ] && [ "$has_config" = false ]; then
+            echo "mode=legacy" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::pairing assets are partial at the settled source commit; refusing ambiguous layout"
+            exit 1
+          fi
+
       - name: Compute wave hash
         id: hash
+        env:
+          PAIRING_MODE: ${{ steps.layout.outputs.mode }}
         run: |
-          # Include the propagation implementation so a script-only repair opens
-          # a replacement wave instead of skipping PRs from the prior behavior.
-          hash=$(
-            sha256sum \
-              .github/workflows/autofix-versions.env \
-              scripts/sync_dev_dependencies.py \
-              | sha256sum \
-              | cut -d' ' -f1
-          )
+          set -euo pipefail
+          # Include the propagation implementation (and pair config when present) so a
+          # script or pairing-config repair opens a replacement wave instead of skipping
+          # PRs from the prior behavior. Legacy frozen replays hash only the pre-pair
+          # inputs that existed at their settled source commit.
+          if [ "$PAIRING_MODE" = "paired" ]; then
+            hash=$(
+              sha256sum \
+                .github/workflows/autofix-versions.env \
+                scripts/sync_dev_dependencies.py \
+                scripts/pair_dev_pin_wave.py \
+                config/consumer_dev_pin_pairs.json \
+                | sha256sum \
+                | cut -d' ' -f1
+            )
+          else
+            hash=$(
+              sha256sum \
+                .github/workflows/autofix-versions.env \
+                scripts/sync_dev_dependencies.py \
+                | sha256sum \
+                | cut -d' ' -f1
+            )
+          fi
           echo "hash=${hash:0:12}" >> "$GITHUB_OUTPUT"
           echo "Wave hash: ${hash:0:12}"
           echo ""
@@ -130,30 +170,53 @@ jobs:
         id: repos
         env:
           INPUT_REPOS: ${{ inputs.repos }}
+          PAIRING_MODE: ${{ steps.layout.outputs.mode }}
         run: |
+          set -euo pipefail
           if [ -n "$INPUT_REPOS" ]; then
             repos="$INPUT_REPOS"
           else
             repos=$(python scripts/list_registered_consumer_repos.py --separator ',')
           fi
-          json_array=$(echo "$repos" \
-            | tr ',' '\n' \
-            | grep -v '^$' \
-            | jq -R -s -c '
-              split("\n")
-              | map(select(. != ""))
-              | map(gsub("^\\s+|\\s+$"; ""))
-            ')
-          invalid_repos=$(jq -r '.[] | select(test("^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$") | not)' <<<"$json_array")
-          if [ -n "$invalid_repos" ]; then
-            echo "Invalid owner/repository value(s): $invalid_repos" >&2
-            exit 1
+          if [ "$PAIRING_MODE" = "paired" ]; then
+            plan_json=$(python scripts/pair_dev_pin_wave.py plan \
+              --config config/consumer_dev_pin_pairs.json \
+              --repos "$repos")
+            ordered_array=$(jq -c '.ordered_repos' <<<"$plan_json")
+            primary_array=$(jq -c '.primary_repos' <<<"$plan_json")
+            paired_array=$(jq -c '.paired_repos' <<<"$plan_json")
+            has_primary=$(jq -r 'if (.primary_repos | length) > 0 then "true" else "false" end' <<<"$plan_json")
+            has_paired=$(jq -r 'if (.paired_repos | length) > 0 then "true" else "false" end' <<<"$plan_json")
+          else
+            json_array=$(echo "$repos" \
+              | tr ',' '\n' \
+              | grep -v '^$' \
+              | jq -R -s -c '
+                split("\n")
+                | map(select(. != ""))
+                | map(gsub("^\\s+|\\s+$"; ""))
+              ')
+            invalid_repos=$(jq -r '.[] | select(test("^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$") | not)' <<<"$json_array")
+            if [ -n "$invalid_repos" ]; then
+              echo "Invalid owner/repository value(s): $invalid_repos" >&2
+              exit 1
+            fi
+            ordered_array="$json_array"
+            primary_array="$json_array"
+            paired_array='[]'
+            has_primary=$(jq -r 'if length > 0 then "true" else "false" end' <<<"$json_array")
+            has_paired=false
           fi
-          echo "matrix={\"repo\":$json_array}" >> "$GITHUB_OUTPUT"
-          echo "Repos to sync: $json_array"
+          echo "matrix={\"repo\":$ordered_array}" >> "$GITHUB_OUTPUT"
+          echo "primary_matrix={\"repo\":$primary_array}" >> "$GITHUB_OUTPUT"
+          echo "paired_matrix={\"repo\":$paired_array}" >> "$GITHUB_OUTPUT"
+          echo "has_primary=$has_primary" >> "$GITHUB_OUTPUT"
+          echo "has_paired=$has_paired" >> "$GITHUB_OUTPUT"
+          echo "Primary stage repos: $primary_array"
+          echo "Paired stage repos: $paired_array"
 
       - name: Upload sync script
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sync-script
           path: |
@@ -161,13 +224,24 @@ jobs:
             .github/workflows/autofix-versions.env
           retention-days: 1
 
+      - name: Upload pairing assets
+        if: steps.layout.outputs.mode == 'paired'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sync-pairing-assets
+          path: |
+            scripts/pair_dev_pin_wave.py
+            config/consumer_dev_pin_pairs.json
+          retention-days: 1
+
   sync:
     name: Sync ${{ matrix.repo }}
     needs: prepare
+    if: needs.prepare.outputs.has_primary == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.prepare.outputs.repos) }}
+      matrix: ${{ fromJson(needs.prepare.outputs.primary_repos) }}
     env:
       REPO_TOKEN: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT }}
       # Delivery lease for the generated PR. It must outlast the weekly cadence above
@@ -271,6 +345,10 @@ jobs:
           && steps.check.outputs.has_dev_deps != 'true'
         run: |
           set -euo pipefail
+          fail_with_cause() {
+            echo "::error::Sync check failed. Expected: $1; observed: $2; next action: $3"
+            exit 1
+          }
           # Copy pin file to expected location
           mkdir -p consumer/.github/workflows
           cp .github/workflows/autofix-versions.env consumer/.github/workflows/
@@ -295,7 +373,7 @@ jobs:
               echo "has_changes=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            exit 1
+            fail_with_cause "sync_dev_dependencies.py --create-if-missing to succeed and add the dev dependencies" "sync_dev_dependencies.py exited non-zero; see the sync output above" "fix the consumer pyproject.toml or the sync failure shown above, then re-run"
           fi
 
           # Save output for PR body
@@ -437,9 +515,216 @@ jobs:
             steps.sync.outputs.has_changes == 'true'
             || steps.add_deps.outputs.has_changes == 'true'
           )
+        env:
+          MATRIX_REPO: ${{ matrix.repo }}
         run: |
           {
-            echo "## Dry Run - ${{ matrix.repo }}"
+            echo "## Dry Run - $MATRIX_REPO"
+            echo ""
+            echo "Would update:"
+            echo "\`\`\`"
+            cat sync_summary.txt
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  sync-paired:
+    name: Sync paired ${{ matrix.repo }}
+    needs: [prepare, sync]
+    if: >-
+      always()
+      && needs.prepare.result == 'success'
+      && needs.prepare.outputs.has_paired == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.paired_repos) }}
+    env:
+      REPO_TOKEN: ${{ secrets.OWNER_PR_PAT || secrets.SERVICE_BOT_PAT }}
+      DELIVERY_LEASE_HOURS: '192'
+    steps:
+      - name: Clone consumer repo
+        env:
+          GH_TOKEN: ${{ env.REPO_TOKEN }}
+          MATRIX_REPO: ${{ matrix.repo }}
+        run: |
+          gh repo clone "$MATRIX_REPO" consumer -- --depth=1
+
+      - name: Download sync script
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: sync-script
+
+      - name: Download pairing assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: sync-pairing-assets
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14'
+
+      - name: Sync versions and pair cross-repo producer
+        id: sync
+        env:
+          GH_TOKEN: ${{ env.REPO_TOKEN }}
+          MATRIX_REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          mkdir -p consumer/.github/workflows
+          cp .github/workflows/autofix-versions.env consumer/.github/workflows/
+
+          cd consumer
+
+          python -m pip install --disable-pip-version-check 'uv>=0.5' pyyaml packaging
+          python ../scripts/sync_dev_dependencies.py --apply --pre-commit --resolve-locks 2>&1 \
+            | tee /tmp/sync_output.txt
+          if [ -f uv.lock ]; then uv lock; fi
+
+          # Pair with the configured producer's accepted default-branch HEAD.
+          # Exit 3 defers delivery rather than publishing a PR whose pinned
+          # producer revision cannot co-resolve with the new dev-tool pins.
+          pair_status=0
+          python ../scripts/pair_dev_pin_wave.py pair \
+            --repo "$MATRIX_REPO" \
+            --config ../config/consumer_dev_pin_pairs.json \
+            --touched-out ../pair_touched.txt 2>&1 \
+            | tee /tmp/pair_output.txt || pair_status=$?
+          cat /tmp/pair_output.txt >> /tmp/sync_output.txt
+          cat /tmp/pair_output.txt >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$pair_status" -eq 3 ]; then
+            echo "::warning::Dev-tool wave deferred for $MATRIX_REPO until its configured producer default-branch HEAD co-resolves"
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          elif [ "$pair_status" -ne 0 ]; then
+            exit "$pair_status"
+          elif ! git diff --quiet || [ -s ../pair_touched.txt ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          cat /tmp/sync_output.txt > ../sync_summary.txt
+
+      - name: Create paired sync PR
+        if: >-
+          steps.sync.outputs.has_changes == 'true'
+          && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ env.REPO_TOKEN }}
+          DELIVERY_PLAN_ID: dev-tool-${{ needs.prepare.outputs.versions_hash }}
+          DELIVERY_GENERATION: ${{ needs.prepare.outputs.versions_hash }}
+          DELIVERY_REPOSITORY: ${{ matrix.repo }}
+          CANONICAL_SOURCE_SHA: ${{ needs.prepare.outputs.canonical_source_sha }}
+        run: |
+          set -euo pipefail
+          cd consumer
+
+          branch_name="deps/sync-dev-versions-$DELIVERY_GENERATION"
+          existing_pr=$(gh pr list --head "$branch_name" --json number -q '.[0].number' || echo "")
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # shellcheck disable=SC2016 # GH_TOKEN expands at runtime
+          credential_helper='!f() { echo "username=x-access-token";'
+          credential_helper+=" echo \"password=${GH_TOKEN}\";"
+          credential_helper+=' }; f'
+          git config credential.helper "$credential_helper"
+
+          base_sha=$(git rev-parse HEAD)
+          git checkout -B "$branch_name"
+          git add pyproject.toml .github/workflows/autofix-versions.env
+          if [ -f requirements.lock ]; then git add requirements.lock; fi
+          if [ -f requirements-dev.lock ]; then git add requirements-dev.lock; fi
+          if [ -f requirements-dev.txt ]; then git add requirements-dev.txt; fi
+          if [ -f uv.lock ]; then git add uv.lock; fi
+          if [ -f .pre-commit-config.yaml ]; then git add .pre-commit-config.yaml; fi
+          if [ -f .github/workflows/pages-wasm-demo.yml ]; then git add .github/workflows/pages-wasm-demo.yml; fi
+          if [ -s ../pair_touched.txt ]; then git add --pathspec-from-file=../pair_touched.txt; fi
+
+          matching_existing=false
+          if [ -n "$existing_pr" ]; then
+            git fetch origin "$branch_name"
+            existing_head=$(git rev-parse FETCH_HEAD)
+            existing_base=$(git rev-parse "${existing_head}^")
+            existing_tree=$(git rev-parse "${existing_head}^{tree}")
+            desired_tree=$(git write-tree)
+            if [ "$existing_base" = "$base_sha" ] && [ "$existing_tree" = "$desired_tree" ]; then
+              matching_existing=true
+              echo "Existing PR #$existing_pr already matches current main and generated files; refreshing lease"
+            fi
+          fi
+
+          if [ "$matching_existing" != "true" ]; then
+            commit_msg="deps: sync dev tool versions from Workflows
+
+            Automated sync from stranske/Workflows autofix-versions.env
+            Versions hash: $DELIVERY_GENERATION
+
+            This ensures consistent dev tool versions across all repos."
+            git commit -m "$commit_msg"
+            git push --force -u origin "$branch_name"
+          fi
+
+          changed_files="$(git show --name-only --format= HEAD)"
+          if printf '%s\n' "$changed_files" | grep -qx 'pyproject.toml'; then
+            paired_pr_scope="This PR updates dev tool versions in \`pyproject.toml\` and related generated dependency files (including paired cross-repo producer pin and snapshot updates) to match the central version pins from [stranske/Workflows](https://github.com/stranske/Workflows)."
+          else
+            paired_pr_scope="This PR updates generated dev-tool pin files (including paired cross-repo producer pin and snapshot updates) to match the central version pins from [stranske/Workflows](https://github.com/stranske/Workflows)."
+          fi
+
+          desired_tree_hash=${desired_tree:-$(git rev-parse 'HEAD^{tree}')}
+          lease_expires_at=$(date -u -d "+${DELIVERY_LEASE_HOURS} hours" +%Y-%m-%dT%H:%M:%SZ)
+          delivery_marker=$(jq -nc \
+            --arg schema "sync-pr-delivery-record/v1" \
+            --arg durable_issue_url "https://github.com/stranske/Workflows/issues/1836" \
+            --arg plan_id "$DELIVERY_PLAN_ID" \
+            --arg generation "$DELIVERY_GENERATION" \
+            --arg repository "$DELIVERY_REPOSITORY" \
+            --arg desired_tree_hash "$desired_tree_hash" \
+            --arg source_commit "$CANONICAL_SOURCE_SHA" \
+            --arg lease_expires_at "$lease_expires_at" \
+            '{schema:$schema,durable_issue_url:$durable_issue_url,plan_id:$plan_id,generation:$generation,repository:$repository,desired_tree_hash:$desired_tree_hash,source_commit:$source_commit,lease_expires_at:$lease_expires_at,predecessor_prs:[],successor_prs:[]}')
+          pr_body="## Dev Tool Version Sync
+
+          ${paired_pr_scope}
+
+          ### Changes
+          \`\`\`
+          $(cat ../sync_summary.txt)
+          \`\`\`
+
+          ### Why
+          Consistent dev tool versions across repos ensures:
+          - CI behaviors match between repos
+          - No surprises from version drift
+          - Easier debugging when tools behave the same everywhere
+
+          ---
+          **Source:** \`.github/workflows/autofix-versions.env\`
+          **Settled source commit:** \`$CANONICAL_SOURCE_SHA\`
+
+          <!-- sync-pr-delivery-record:v1 $delivery_marker -->"
+
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" --body "$pr_body"
+            echo "Refreshed delivery lease for existing PR #$existing_pr"
+          else
+            gh pr create \
+              --head "$branch_name" \
+              --title "deps: sync dev tool versions" \
+              --body "$pr_body"
+          fi
+
+      - name: Dry run summary
+        if: >-
+          inputs.dry_run == true
+          && steps.sync.outputs.has_changes == 'true'
+        env:
+          MATRIX_REPO: ${{ matrix.repo }}
+        run: |
+          {
+            echo "## Dry Run - $MATRIX_REPO"
             echo ""
             echo "Would update:"
             echo "\`\`\`"
@@ -449,7 +734,7 @@ jobs:
 
   summary:
     name: Summary
-    needs: [prepare, sync]
+    needs: [prepare, sync, sync-paired]
     runs-on: ubuntu-latest
     if: always()
     steps:

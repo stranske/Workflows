@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeGuard
 
@@ -1293,20 +1293,50 @@ class PrCommentRunnerStorage:
                     {"body": body},
                 )
                 return True
-        self.api.request(
-            "POST",
-            f"/repos/{self.api.repo}/issues/{pr_number}/comments",
-            {"body": body},
-        )
+        self._post_record(pr_number, body)
         return True
 
     def write_record(self, pr_number: int, provider: str, record: dict[str, Any]) -> None:
         body = _build_marker(pr_number, provider, record, marker_prefix=RESERVATION_MARKER_PREFIX)
-        self.api.request(
+        self._post_record(pr_number, body)
+
+    def _post_record(self, pr_number: int, body: str) -> None:
+        posted = self.api.request(
             "POST",
             f"/repos/{self.api.repo}/issues/{pr_number}/comments",
             {"body": body},
         )
+        self._minimize_record(posted)
+
+    def _minimize_record(self, posted: Any) -> None:
+        # Records stay append-only and readable through the API; collapsing them
+        # only keeps the machine text from burying the readable PR conversation.
+        # The record is already persisted, so a failure here never fails the run.
+        node_id = posted.get("node_id") if isinstance(posted, dict) else None
+        try:
+            if not isinstance(node_id, str) or not node_id:
+                raise RuntimeError("posted comment has no node_id")
+            response = self.api.request(
+                "POST",
+                "/graphql",
+                {
+                    "query": (
+                        "mutation($id:ID!){minimizeComment(input:{subjectId:$id,"
+                        "classifier:OUTDATED}){minimizedComment{isMinimized}}}"
+                    ),
+                    "variables": {"id": node_id},
+                },
+            )
+            if not isinstance(response, dict) or response.get("errors"):
+                raise RuntimeError("GraphQL error")
+        except Exception as exc:
+            code = getattr(exc.__cause__, "code", None)
+            status = str(code) if isinstance(code, int) else "unknown"
+            print(
+                f"warning: runner record comment was not minimized: "
+                f"error_type={type(exc).__name__} http_status={status}",
+                file=sys.stderr,
+            )
 
 
 class RepoVariableRunnerStorage:
@@ -1959,6 +1989,11 @@ def _authority_challenge_command(
 
 
 STORAGE_FAILURE_MESSAGE_MAX_CHARS = 200
+# Accepted runner completion reasons. workflow_file_refused: GitHub refused the push of a
+# `.github/workflows/` file from the App; the other changes were pushed (#6138).
+COMPLETION_REASONS = frozenset(
+    {"rate_limited", "failed", "progressed", "no_progress", "workflow_file_refused"}
+)
 # API message text is untrusted. Discard credential-bearing diagnostics entirely:
 # guessing value boundaries can leave spaced, quoted or multiword secrets behind.
 # Match marker substrings deliberately: camel-case and underscore/prefixed field
@@ -2099,6 +2134,8 @@ def record_completion(
     completion_reason: str = "",
     requested_model: str = "",
     reported_model: str = "",
+    refused_files: Sequence[str] = (),
+    refused_head_sha: str = "",
 ) -> dict[str, Any]:
     """Persist terminal runner state after a dispatch finishes.
 
@@ -2154,11 +2191,15 @@ def record_completion(
         task_progress_after=task_progress_after,
         fallback=produced_work,
     )
-    if completion_reason not in {"", "rate_limited", "failed", "progressed", "no_progress"}:
+    if completion_reason and completion_reason not in COMPLETION_REASONS:
         raise ValueError("Invalid runner completion reason")
     # Only measured branch/checklist progress clears a provider backoff marker.
     # The JS classifier supplies provider failures; productivity is reconciled here.
-    if produced_work is True:
+    # A workflow-file refusal stays visible even when the rest of the work was pushed: keepalive
+    # uses it to stop re-running a hosted agent on work only a local agent can push (#6138).
+    if completion_reason == "workflow_file_refused":
+        pass  # keep the refusal; productivity_fields still record whether the head moved
+    elif produced_work is True:
         completion_reason = "progressed"
     elif completion_reason not in {"rate_limited", "failed"}:
         completion_reason = "no_progress" if result_payload.get("success") else "failed"
@@ -2181,6 +2222,14 @@ def record_completion(
         "completion": {"reason": completion_reason},
         **productivity_fields,
     }
+    if completion_reason == "workflow_file_refused":
+        record["completion"]["refused_files"] = sorted(
+            {str(path).strip() for path in refused_files if str(path).strip()}
+        )
+        # The refusal binds to the verified delivery SHA, or for a refusal-only round to the exact
+        # remote head the rejected push targeted. ``observed_head_sha`` stays the productivity
+        # evidence and may be a later head.
+        record["completion"]["refused_head_sha"] = str(refused_head_sha or "").strip()
     if completion_reason == "rate_limited":
         ttl_config = json.loads(
             (
@@ -2462,6 +2511,8 @@ def _cmd_record_completion(args: argparse.Namespace) -> int:
         completion_reason=args.completion_reason,
         requested_model=args.requested_model,
         reported_model=args.reported_model,
+        refused_files=[path for path in re.split(r"[,\n]", args.refused_files or "") if path],
+        refused_head_sha=args.refused_head_sha,
     )
     outputs = {
         "recorded": "false" if record.get("completion_recorded") is False else "true",
@@ -2594,9 +2645,19 @@ def build_parser() -> argparse.ArgumentParser:
     complete.add_argument("--exit-code", default=None)
     complete.add_argument(
         "--completion-reason",
-        choices=["rate_limited", "failed", "progressed", "no_progress"],
+        choices=sorted(COMPLETION_REASONS),
         default="",
         help="provider completion classification from keepalive_loop.classifyCompletion",
+    )
+    complete.add_argument(
+        "--refused-files",
+        default="",
+        help="comma-separated workflow files GitHub refused (with workflow_file_refused)",
+    )
+    complete.add_argument(
+        "--refused-head-sha",
+        default="",
+        help="SHA a workflow-file refusal is bound to (verified delivery or rejected target head)",
     )
     complete.add_argument(
         "--produced-work",

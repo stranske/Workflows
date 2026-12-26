@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -28,6 +29,8 @@ try:
         ISSUE_BODY_REQUIRED_SECTIONS,
         issue_body_is_agent_ready,
         issue_body_quality_errors,
+        issue_title_match_key,
+        normalize_issue_title,
         review_evidence_trace_errors,
     )
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
@@ -35,6 +38,8 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
         ISSUE_BODY_REQUIRED_SECTIONS,
         issue_body_is_agent_ready,
         issue_body_quality_errors,
+        issue_title_match_key,
+        normalize_issue_title,
         review_evidence_trace_errors,
     )
 
@@ -1691,26 +1696,6 @@ def archive_files(paths: list[Path]) -> list[Path]:
     return sorted(set(files))
 
 
-def normalize_issue_title(text: str, max_length: int = 200) -> str:
-    title = text.strip().rstrip(".")
-    title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title)
-    title = re.sub(r"`([^`]+)`", r"\1", title)
-    title = re.sub(r"\s+", " ", title)
-    title = re.sub(r"^(?:then\s+)", "", title, flags=re.I)
-    title = title.strip(" -–—|:")
-    if len(title) <= max_length:
-        return title
-
-    sentence = re.split(r"(?<=[.!?])\s+", title, maxsplit=1)[0].rstrip(".")
-    if 12 <= len(sentence) <= max_length:
-        return sentence
-
-    shortened = title[:max_length].rsplit(" ", 1)[0].strip(" -–—|:")
-    if shortened:
-        return shortened
-    return title
-
-
 def title_from_recommendation(text: str) -> str:
     title = normalize_issue_title(text, max_length=400)
     first_sentence = re.split(r"(?<=[.!?])\s+", title, maxsplit=1)[0].rstrip(".")
@@ -2926,6 +2911,38 @@ def feedback_covers_converged(
     return bool(synth) and pinned == synth
 
 
+def recorded_feedback_slot_lines(
+    state: dict[str, Any], feedback_generated_on: str = ""
+) -> list[str]:
+    """Render packet/brief feedback lines bound to the current converged source set."""
+    decision = state.get("feedback_decision") or {}
+    converged = state.get("round2_converged")
+    decision_value = str(decision.get("decision") or "none").strip() or "none"
+    priority_value = str(decision.get("priority") or "unset").strip() or "unset"
+    auto_approve_new = bool(decision.get("auto_approve_new", False))
+    covers = feedback_covers_converged(decision, feedback_generated_on, converged)
+    lines: list[str] = []
+    if covers:
+        lines.append(
+            f"Recorded feedback for this cycle: `{decision_value}` / priority `{priority_value}`"
+        )
+    elif auto_approve_new and decision_value not in {"none"}:
+        lines.append(
+            f"Recorded feedback for this cycle: `{decision_value}` / priority `{priority_value}`"
+        )
+        lines.append("This approval applies to new cycles (`auto_approve_new`).")
+    else:
+        lines.append("Recorded feedback for this cycle: none")
+        if decision_value not in {"none"}:
+            lines.append(
+                "Earlier cycle recorded feedback: "
+                f"`{decision_value}` / priority `{priority_value}`"
+            )
+    if auto_approve_new and covers:
+        lines.append("This approval applies to new cycles (`auto_approve_new`).")
+    return lines
+
+
 def candidate_priority(candidate: dict[str, Any]) -> str:
     """Normalized priority of a single candidate.
 
@@ -3535,8 +3552,7 @@ def write_decision_brief(repo_dir: Path, state: dict[str, Any]) -> None:
         "",
         "## Feedback Slot",
         "",
-        f"Recorded feedback: `{brief['recorded_feedback'].get('decision', 'none')}`"
-        f" / priority `{brief['recorded_feedback'].get('priority', 'unset')}`",
+        *recorded_feedback_slot_lines(state),
         "",
         "```text",
         f"repo: {state['repo']}",
@@ -4078,11 +4094,53 @@ def write_repo_artifacts(output_dir: Path, state: dict[str, Any], max_drafts: in
     (repo_dir / "issue-drafts.md").write_text("\n".join(draft_lines), encoding="utf-8")
 
 
+def summarize_undecided_agreed_candidates(
+    active_states: list[dict[str, Any]],
+    approved_queue: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, int]]:
+    """Count round-2 `converged_candidates` per active repo not yet in `approved_queue`."""
+    approved_counts: Counter[tuple[str, str]] = Counter()
+    if isinstance(approved_queue, dict):
+        for field in ("issues", "held_approved_issues"):
+            for item in approved_queue.get(field, []) or []:
+                if not isinstance(item, dict):
+                    continue
+                repo = str(item.get("repo") or "").strip().lower()
+                title = issue_title_match_key(str(item.get("title") or ""))
+                if repo and title:
+                    approved_counts[(repo, title)] += 1
+
+    by_repo: dict[str, int] = {}
+    for state in active_states:
+        converged = state.get("round2_converged")
+        if not isinstance(converged, dict):
+            continue
+        candidates = converged.get("converged_candidates")
+        if not isinstance(candidates, list):
+            continue
+        repo_name = str(state.get("repo") or "").strip()
+        repo_key = repo_name.lower()
+        undecided_count = 0
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            title_key = issue_title_match_key(str(candidate.get("title") or ""))
+            if repo_key and title_key and approved_counts[(repo_key, title_key)] > 0:
+                approved_counts[(repo_key, title_key)] -= 1
+                continue
+            undecided_count += 1
+        if undecided_count > 0:
+            by_repo[repo_name] = by_repo.get(repo_name, 0) + undecided_count
+
+    return sum(by_repo.values()), by_repo
+
+
 def write_packet(
     output_dir: Path,
     states: list[dict[str, Any]],
     generated_on: str,
     gitnexus_preflight_result: dict[str, Any] | None = None,
+    approved_queue: dict[str, Any] | None = None,
 ) -> None:
     gitnexus_preflight_result = gitnexus_preflight_result or {"warnings": [], "refreshed": []}
     active = [state for state in states if state["status"] == "active"]
@@ -4101,6 +4159,27 @@ def write_packet(
         state for state in active if state["review_execution"]["status"] == "executed"
     ]
     automated_gap_repos = [state for state in active if state["review_execution"]["gap_count"] > 0]
+    if approved_queue is None:
+        queue_path = output_dir / "approved-issue-queue.json"
+        if queue_path.is_file():
+            try:
+                loaded_queue = json.loads(queue_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_queue, dict):
+                    approved_queue = loaded_queue
+            except (OSError, json.JSONDecodeError):
+                approved_queue = None
+    undecided_total, undecided_by_repo = summarize_undecided_agreed_candidates(
+        active, approved_queue
+    )
+    undecided_summary_lines = [
+        f"- Undecided agreed candidates: `{undecided_total}`"
+        + (
+            f" (across `{len(undecided_by_repo)}` repo{'s' if len(undecided_by_repo) != 1 else ''})"
+            if undecided_by_repo
+            else ""
+        ),
+        *[f"  - `{repo}`: `{count}`" for repo, count in sorted(undecided_by_repo.items())],
+    ]
 
     lines = [
         f"# Weekly Design Review Decision Packet - {generated_on}",
@@ -4114,6 +4193,7 @@ def write_packet(
         f"- Active repos with automated review execution: `{len(executed_reviews)}`",
         f"- Active repos blocked before review: `{len(blocked)}`",
         f"- Active repos with issue-draft inputs: `{len(issue_candidate_repos)}`",
+        *undecided_summary_lines,
         f"- Active repos with automated material/blocking gaps: `{len(automated_gap_repos)}`",
         f"- GitNexus maps refreshed before review: `{len(gitnexus_preflight_result.get('refreshed', []))}`",
         f"- GitNexus preflight warnings: `{len(gitnexus_preflight_result.get('warnings', []))}`",
@@ -4252,8 +4332,7 @@ def write_packet(
                 *no_new_work_justifications_section(state),
                 "#### Feedback Slot",
                 "",
-                f"Recorded feedback: `{brief['recorded_feedback'].get('decision', 'none')}`"
-                f" / priority `{brief['recorded_feedback'].get('priority', 'unset')}`",
+                *recorded_feedback_slot_lines(state),
                 "",
                 "```text",
                 f"repo: {state['repo']}",
@@ -4276,6 +4355,8 @@ def write_packet(
                 "review_execution_count": len(executed_reviews),
                 "blocked_review_count": len(blocked),
                 "issue_candidate_repo_count": len(issue_candidate_repos),
+                "undecided_agreed_candidate_count": undecided_total,
+                "undecided_agreed_candidates_by_repo": undecided_by_repo,
                 "automated_gap_repo_count": len(automated_gap_repos),
                 "gitnexus_preflight": gitnexus_preflight_result,
                 "repos": [
@@ -4373,8 +4454,15 @@ def main() -> None:
     ]
     for state in states:
         write_repo_artifacts(output_dir, state, max_drafts=args.max_drafts_per_repo)
-    write_packet(output_dir, states, generated_on, preflight_result)
+    output_dir.mkdir(parents=True, exist_ok=True)
     approved_queue = write_approved_issue_queue(output_dir, states, feedback_config, generated_on)
+    write_packet(
+        output_dir,
+        states,
+        generated_on,
+        preflight_result,
+        approved_queue=approved_queue,
+    )
 
     print(
         json.dumps(

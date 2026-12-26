@@ -1,0 +1,639 @@
+"""push_agent_changes.py against a real bare remote that refuses workflow files (#6138)."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from scripts import push_agent_changes as pac
+from scripts.runner_lib import record_completion, should_dispatch
+
+# Mirrors GitHub's refusal for a GitHub App without the `workflows` permission, and counts each
+# refused push so the test can tell one refusal from three retries.
+PRE_RECEIVE = """#!/bin/sh
+zero=0000000000000000000000000000000000000000
+while read old new ref; do
+  if [ "$old" = "$zero" ]; then range="$new"; else range="$old..$new"; fi
+  files=$(git -c core.quotePath=false log --format= --name-only "$range" | grep '^\\.github/workflows/' | sort -u)
+  if [ -n "$files" ]; then
+    echo refused >> "$GIT_DIR/refusals.log"
+    first=$(echo "$files" | head -n 1)
+    echo "refusing to allow a GitHub App to create or update workflow \\`$first\\` \
+without \\`workflows\\` permission" >&2
+    exit 1
+  fi
+done
+exit 0
+"""
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def agent_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "agent")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "agent@example.com")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "agent")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "agent@example.com")
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "feature", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "feature", str(work)], check=True)
+    (work / ".github/workflows").mkdir(parents=True)
+    (work / "src").mkdir()
+    (work / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
+    (work / "src/app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "base")
+    _git(work, "push", "-q", str(remote), "HEAD:refs/heads/feature")
+    base = _git(work, "rev-parse", "HEAD")
+
+    hook = remote / "hooks/pre-receive"
+    hook.write_text(PRE_RECEIVE, encoding="utf-8")
+    hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
+
+    # The agent's finished work: a source fix plus workflow edits GitHub will refuse, including a
+    # non-YAML file in the workflows directory.
+    (work / "src/app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    (work / "src/new_module.py").write_text("NEW = True\n", encoding="utf-8")
+    (work / ".github/workflows/ci.yml").write_text("name: CI\non: push\n", encoding="utf-8")
+    (work / ".github/workflows/autofix-versions.env").write_text("RUFF=0.9\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "Agent update for PR #7")
+
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.chdir(work)
+    return {
+        "remote": remote,
+        "work": work,
+        "base": base,
+        "output": output,
+        "patch": tmp_path / "out" / pac.PATCH_NAME,
+    }
+
+
+def _outputs(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition("=")
+        values[key] = value  # later writes win, as in GitHub Actions
+    return values
+
+
+def _refusals(remote: Path) -> int:
+    log = remote / "refusals.log"
+    return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+
+def test_refused_workflow_file_keeps_other_changes(agent_repo: dict[str, Any]) -> None:
+    remote: Path = agent_repo["remote"]
+
+    status = pac.push_agent_changes(
+        str(remote), "feature", agent_repo["patch"], attempts=3, sleep_seconds=0
+    )
+
+    assert status == 0
+    assert _refusals(remote) == 1
+    tip = _git(remote, "rev-parse", "refs/heads/feature")
+    assert tip != agent_repo["base"]
+    # The other changes reached the branch ...
+    assert _git(remote, "show", f"{tip}:src/app.py") == "VALUE = 2"
+    assert _git(remote, "show", f"{tip}:src/new_module.py") == "NEW = True"
+    # ... and the workflow files stayed at the branch version.
+    assert _git(remote, "show", f"{tip}:.github/workflows/ci.yml") == "name: CI"
+    tree = _git(remote, "ls-tree", "-r", "--name-only", tip)
+    assert ".github/workflows/autofix-versions.env" not in tree.splitlines()
+    # The patch holds the refused workflow changes, and applies on the pushed branch.
+    patch = agent_repo["patch"].read_text(encoding="utf-8")
+    assert "+on: push" in patch
+    assert "+RUFF=0.9" in patch
+    assert "src/app.py" not in patch
+    work: Path = agent_repo["work"]
+    subprocess.run(["git", "apply", "--check", str(agent_repo["patch"])], cwd=work, check=True)
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+    assert outputs["commit-sha"] == tip
+    # The refusal is bound to the verified delivery, not to the head the agent started from.
+    assert outputs["refusal-head-sha"] == tip
+    assert outputs["refused-files"].split(",") == [
+        ".github/workflows/autofix-versions.env",
+        ".github/workflows/ci.yml",
+    ]
+
+
+def test_refused_workflow_file_is_not_no_progress(agent_repo: dict[str, Any]) -> None:
+    assert (
+        pac.push_agent_changes(
+            str(agent_repo["remote"]), "feature", agent_repo["patch"], sleep_seconds=0
+        )
+        == 0
+    )
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["push-outcome"] == "workflow_file_refused"
+
+    class Storage:
+        def __init__(self) -> None:
+            self.records: dict[tuple[int, str], dict[str, Any]] = {}
+
+        def read_record(self, pr_number: int, provider: str) -> dict[str, Any] | None:
+            record = self.records.get((pr_number, provider))
+            return dict(record) if record else None
+
+        def write_record(self, pr_number: int, provider: str, record: dict[str, Any]) -> None:
+            self.records[(pr_number, provider)] = dict(record)
+
+    base = agent_repo["base"]
+    for produced_work, observed in ((True, outputs["commit-sha"]), (None, "")):
+        storage = Storage()
+        should_dispatch(7, base, "claude", storage=storage)
+        record = record_completion(
+            7,
+            base,
+            "claude",
+            {"success": True},
+            storage=storage,
+            produced_work=produced_work,
+            observed_head_sha=observed,
+            completion_reason=outputs["push-outcome"],
+            refused_files=outputs["refused-files"].split(","),
+        )
+        assert record["completion"]["reason"] == "workflow_file_refused"
+        assert record["completion"]["refused_files"] == [
+            ".github/workflows/autofix-versions.env",
+            ".github/workflows/ci.yml",
+        ]
+
+
+def test_only_refused_files_pushes_nothing_and_reports_refusal(
+    agent_repo: dict[str, Any],
+) -> None:
+    work: Path = agent_repo["work"]
+    _git(work, "reset", "-q", "--hard", agent_repo["base"])
+    (work / ".github/workflows/ci.yml").write_text("name: Changed\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "workflow only")
+
+    status = pac.push_agent_changes(
+        str(agent_repo["remote"]), "feature", agent_repo["patch"], sleep_seconds=0
+    )
+
+    assert status == 0
+    assert _refusals(agent_repo["remote"]) == 1
+    assert _git(agent_repo["remote"], "rev-parse", "refs/heads/feature") == agent_repo["base"]
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["push-outcome"] == "workflow_file_refused"
+    assert outputs["commit-sha"] == ""
+    # Nothing was delivered: the refusal is bound to the exact head the rejected push targeted.
+    assert outputs["refusal-head-sha"] == agent_repo["base"]
+    assert "+name: Changed" in agent_repo["patch"].read_text(encoding="utf-8")
+
+
+def test_reverted_workflow_edit_squashes_and_pushes_the_rest(
+    agent_repo: dict[str, Any],
+) -> None:
+    work: Path = agent_repo["work"]
+    _git(work, "reset", "-q", "--hard", agent_repo["base"])
+    (work / ".github/workflows/ci.yml").write_text("name: Changed\n", encoding="utf-8")
+    (work / "src/app.py").write_text("VALUE = 3\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "edit workflow and source")
+    (work / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "revert workflow edit")
+
+    status = pac.push_agent_changes(
+        str(agent_repo["remote"]), "feature", agent_repo["patch"], sleep_seconds=0
+    )
+
+    assert status == 0
+    assert _refusals(agent_repo["remote"]) == 1
+    tip = _git(agent_repo["remote"], "rev-parse", "refs/heads/feature")
+    assert _git(agent_repo["remote"], "show", f"{tip}:src/app.py") == "VALUE = 3"
+    assert _git(agent_repo["remote"], "rev-parse", f"{tip}^") == agent_repo["base"]
+    assert not agent_repo["patch"].exists()
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["push-outcome"] == "pushed"
+    assert outputs["commit-sha"] == tip
+    assert "refused-files" not in outputs
+
+
+def test_split_command_reads_a_codex_publisher_log(
+    agent_repo: dict[str, Any], tmp_path: Path
+) -> None:
+    log = tmp_path / "push.log"
+    log.write_text("fatal: unable to access remote\n", encoding="utf-8")
+    args = ["--remote", str(agent_repo["remote"]), "--branch", "feature"]
+    patch = ["--patch-file", str(agent_repo["patch"])]
+    assert pac.main(["split", *args, *patch, "--push-log", str(log)]) == pac.SPLIT_NOT_REFUSAL
+
+    log.write_text(
+        "! refs/heads/feature:refs/heads/feature [remote rejected] (refusing to allow a GitHub "
+        "App to create or update workflow `.github/workflows/ci.yml` without `workflows` "
+        "permission)\n",
+        encoding="utf-8",
+    )
+    assert pac.main(["split", *args, *patch, "--push-log", str(log)]) == pac.SPLIT_REMAINING
+    assert pac.push_once(str(agent_repo["remote"]), "feature")[0] is True
+    assert _refusals(agent_repo["remote"]) == 0
+
+
+def test_comment_body_lists_files_and_collapses_patch() -> None:
+    body = pac.build_comment(
+        [".github/workflows/ci.yml"],
+        "diff --git a/x b/x\n+```\n",
+        run_url="https://example.invalid/run/1",
+        head_sha="abc",
+        artifact="refused-workflow-files-7-1",
+    )
+    assert body.startswith(pac.COMMENT_MARKER)
+    assert "- `.github/workflows/ci.yml`" in body
+    assert "A local agent must apply this patch" in body
+    assert "<details>" in body and "````diff" in body
+
+
+def _reset_to_base(agent_repo: dict[str, Any]) -> Path:
+    work: Path = agent_repo["work"]
+    _git(work, "reset", "-q", "--hard", agent_repo["base"])
+    return work
+
+
+def test_non_ascii_and_special_names_keep_patch_bytes_and_ordinary_changes(
+    agent_repo: dict[str, Any],
+) -> None:
+    work = _reset_to_base(agent_repo)
+    refused = [
+        ".github/workflows/déploiement (été).yml",
+        ".github/workflows/with space.yml",
+        ".github/workflows/star*.yml",
+        ".github/workflows/日本語.env",
+    ]
+    ordinary = ["src/naïve ünï.py", "src/[bracket] file.py", "docs/日本語.md"]
+    (work / "docs").mkdir()
+    for name in refused + ordinary:
+        (work / name).write_text(f"{name}\n", encoding="utf-8")
+    # Bytes that are not valid UTF-8 must reach the patch untouched.
+    (work / ".github/workflows/binary.bin").write_bytes(b"\xff\xfe\x00\x01")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "agent: unusual file names")
+
+    status = pac.push_agent_changes(
+        str(agent_repo["remote"]), "feature", agent_repo["patch"], sleep_seconds=0
+    )
+
+    assert status == 0
+    assert _refusals(agent_repo["remote"]) == 1
+    tip = _git(agent_repo["remote"], "rev-parse", "refs/heads/feature")
+    tree = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", tip],
+        cwd=agent_repo["remote"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert sorted(name for name in tree if name.startswith(".github/workflows/")) == [
+        ".github/workflows/ci.yml"
+    ]
+    for name in ordinary:
+        assert name in tree
+    outputs = _outputs(agent_repo["output"])
+    assert sorted(outputs["refused-files"].split(",")) == sorted(
+        refused + [".github/workflows/binary.bin"]
+    )
+    patch = agent_repo["patch"].read_bytes()
+    assert b"\xff\xfe\x00\x01" not in patch  # --binary encodes it, losslessly
+    assert "ordinary" not in patch.decode("utf-8", "replace")
+    assert b"src/na" not in patch
+    # The saved patch applies byte-for-byte on the delivered branch.
+    _git(work, "reset", "-q", "--hard", tip)
+    subprocess.run(["git", "apply", str(agent_repo["patch"])], cwd=work, check=True)
+    for name in refused:
+        assert (work / name).read_text(encoding="utf-8") == f"{name}\n"
+    assert (work / ".github/workflows/binary.bin").read_bytes() == b"\xff\xfe\x00\x01"
+
+
+def test_crlf_workflow_patch_applies_unchanged(agent_repo: dict[str, Any]) -> None:
+    work = _reset_to_base(agent_repo)
+    crlf = b"name: CI\r\non: push\r\njobs: {}\r\n"
+    (work / ".github/workflows/ci.yml").write_bytes(crlf)
+    (work / "src/app.py").write_text("VALUE = 5\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "crlf workflow edit")
+    expected = subprocess.run(
+        [
+            "git",
+            "diff",
+            "--binary",
+            "--no-renames",
+            agent_repo["base"],
+            "HEAD",
+            "--",
+            ".github/workflows/",
+        ],
+        cwd=work,
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert b"\r\n" in expected
+
+    assert (
+        pac.push_agent_changes(
+            str(agent_repo["remote"]), "feature", agent_repo["patch"], sleep_seconds=0
+        )
+        == 0
+    )
+
+    saved = agent_repo["patch"].read_bytes()
+    assert saved == expected
+    assert b"+on: push\r\n" in saved
+    tip = _git(agent_repo["remote"], "rev-parse", "refs/heads/feature")
+    _git(work, "reset", "-q", "--hard", tip)
+    subprocess.run(["git", "apply", "--check", str(agent_repo["patch"])], cwd=work, check=True)
+    subprocess.run(["git", "apply", str(agent_repo["patch"])], cwd=work, check=True)
+    assert (work / ".github/workflows/ci.yml").read_bytes() == crlf
+
+
+def _fake_gh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, existing: str, fail: str = ""
+) -> Path:
+    """A `gh` that records its calls, lists ``existing`` comment ids, and can fail one verb."""
+    calls = tmp_path / "gh-calls.log"
+    body = tmp_path / "gh-last-body.json"
+    gh = tmp_path / "bin" / "gh"
+    gh.parent.mkdir(parents=True, exist_ok=True)
+    gh.write_text(
+        "#!/bin/sh\n"
+        'echo "$*" >> "$GH_CALLS"\n'
+        'case "$*" in\n'
+        '  *--paginate*) printf "%s" "$GH_EXISTING"; exit 0 ;;\n'
+        "esac\n"
+        'cat > "$GH_BODY"\n'
+        'case "$*" in *"$GH_FAIL"*) echo "HTTP 403" >&2; exit 1 ;; esac\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{gh.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GH_CALLS", str(calls))
+    monkeypatch.setenv("GH_BODY", str(body))
+    monkeypatch.setenv("GH_EXISTING", existing)
+    monkeypatch.setenv("GH_FAIL", fail or "never-matches-anything")
+    return calls
+
+
+def _comment_args(patch: Path, head: str = "abc") -> list[str]:
+    return [
+        "comment",
+        "--repo", "o/r",
+        "--pr-number", "7",
+        "--patch-file", str(patch),
+        "--files", ".github/workflows/ci.yml",
+        "--run-url", "https://example.invalid/run/1",
+        "--head-sha", head,
+    ]  # fmt: skip
+
+
+def test_comment_is_created_once_then_edited_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    patch = tmp_path / pac.PATCH_NAME
+    patch.write_bytes(b"diff --git a/x b/x\r\n+crlf line\r\n")
+
+    calls = _fake_gh(tmp_path, monkeypatch, existing="")
+    assert pac.main(_comment_args(patch)) == 0
+    assert "Refused-files comment created." in capsys.readouterr().out
+    assert any(
+        "--method POST" in line and "issues/7/comments" in line
+        for line in calls.read_text().splitlines()
+    )
+    created = json.loads(Path(os.environ["GH_BODY"]).read_text(encoding="utf-8"))["body"]
+    assert created.startswith(pac.COMMENT_MARKER)
+    assert "+crlf line" in created
+
+    calls = _fake_gh(tmp_path / "second", monkeypatch, existing="4242\n")
+    assert pac.main(_comment_args(patch, head="def")) == 0
+    assert "Refused-files comment edited." in capsys.readouterr().out
+    lines = calls.read_text().splitlines()
+    assert any("--method PATCH" in line and "issues/comments/4242" in line for line in lines)
+    assert not any("--method POST" in line for line in lines)
+    assert (
+        "head `def`" in json.loads(Path(os.environ["GH_BODY"]).read_text(encoding="utf-8"))["body"]
+    )
+
+
+@pytest.mark.parametrize(("existing", "verb"), [("", "POST"), ("4242\n", "PATCH")])
+def test_comment_api_failure_is_reported_without_crashing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    existing: str,
+    verb: str,
+) -> None:
+    patch = tmp_path / pac.PATCH_NAME
+    patch.write_bytes(b"diff --git a/x b/x\n+x\n")
+    _fake_gh(tmp_path, monkeypatch, existing=existing, fail=f"--method {verb}")
+
+    assert pac.main(_comment_args(patch)) == 1
+
+    err = capsys.readouterr().err
+    assert "::warning::Could not publish the refused-files comment" in err
+    assert "HTTP 403" in err
+
+
+PINNED_PUBLISHER = (
+    'if [ "${5:-}" = verify ]; then exit 0; fi; '
+    'git push "$4" "HEAD:refs/heads/$3" >&2 || exit 1; git rev-parse HEAD'
+)
+
+
+def _publish(
+    agent_repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    *extra: str,
+    publisher: str = PINNED_PUBLISHER,
+) -> int:
+    monkeypatch.setenv("PUSH_CODEX_BRANCH", publisher)
+    return pac.main(
+        [
+            "publish",
+            "--remote", str(agent_repo["remote"]),
+            "--branch", "feature",
+            "--mode", "keepalive",
+            "--pr-number", "7",
+            "--patch-file", str(agent_repo["patch"]),
+            *extra,
+        ]
+    )  # fmt: skip
+
+
+def test_final_publish_reports_refusal_with_the_delivered_sha(
+    agent_repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _publish(agent_repo, monkeypatch) == 0
+
+    tip = _git(agent_repo["remote"], "rev-parse", "refs/heads/feature")
+    assert capsys.readouterr().out.strip() == tip
+    assert _refusals(agent_repo["remote"]) == 1  # the refused push is not repeated
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+    assert outputs["refusal-head-sha"] == tip
+    assert (
+        outputs["refused-files"]
+        == ".github/workflows/autofix-versions.env,.github/workflows/ci.yml"
+    )
+
+
+def test_watchdog_publish_prefixes_outputs_and_final_publish_carries_the_refusal(
+    agent_repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert (
+        _publish(agent_repo, monkeypatch, "--require-publisher", "--output-prefix", "watchdog-")
+        == 0
+    )
+    watchdog_sha = capsys.readouterr().out.strip()
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["watchdog-push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+    assert outputs["watchdog-refusal-head-sha"] == watchdog_sha
+    assert "push-outcome" not in outputs  # the final step's own outputs stay untouched
+
+    # Later the agent adds an ordinary change; the final publisher must not turn the refusal into
+    # a plain `pushed`, and rebinds the refusal to the head it delivers.
+    work: Path = agent_repo["work"]
+    (work / "src/later.py").write_text("LATER = 1\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "later work")
+    monkeypatch.setenv("CARRIED_REFUSED_FILES", outputs["watchdog-refused-files"])
+    assert _publish(agent_repo, monkeypatch) == 0
+    final = _outputs(agent_repo["output"])
+    tip = _git(agent_repo["remote"], "rev-parse", "refs/heads/feature")
+    assert tip != watchdog_sha
+    assert final["push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+    assert final["refused-files"] == outputs["watchdog-refused-files"]
+    assert final["refusal-head-sha"] == tip
+
+
+def test_second_refusal_in_a_job_keeps_the_watchdog_patch_and_files(
+    agent_repo: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert (
+        _publish(agent_repo, monkeypatch, "--require-publisher", "--output-prefix", "watchdog-")
+        == 0
+    )
+    capsys.readouterr()
+    watchdog = _outputs(agent_repo["output"])
+
+    # After the watchdog, the agent re-edits one refused file, adds a new workflow, and fixes code.
+    work: Path = agent_repo["work"]
+    (work / ".github/workflows/ci.yml").write_text("name: CI\non: pull_request\n", encoding="utf-8")
+    (work / ".github/workflows/release.yml").write_text("name: Release\n", encoding="utf-8")
+    (work / "src/later.py").write_text("LATER = 1\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "later work")
+    monkeypatch.setenv("CARRIED_REFUSED_FILES", watchdog["watchdog-refused-files"])
+    assert _publish(agent_repo, monkeypatch) == 0
+
+    tip = _git(agent_repo["remote"], "rev-parse", "refs/heads/feature")
+    assert _refusals(agent_repo["remote"]) == 2
+    assert _git(agent_repo["remote"], "show", f"{tip}:src/later.py") == "LATER = 1"
+    final = _outputs(agent_repo["output"])
+    assert final["push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+    assert final["refusal-head-sha"] == tip
+    assert final["refused-files"].split(",") == [
+        ".github/workflows/autofix-versions.env",
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+    ]
+    # The watchdog's refused file survives; the re-edited file carries only its latest change.
+    patch = agent_repo["patch"].read_text(encoding="utf-8")
+    assert "+RUFF=0.9" in patch
+    assert "+name: Release" in patch
+    assert "+on: pull_request" in patch
+    assert "+on: push" not in patch
+    subprocess.run(["git", "apply", "--check", str(agent_repo["patch"])], cwd=work, check=True)
+
+
+def test_normal_and_squash_only_publication_emit_pushed(
+    agent_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = _reset_to_base(agent_repo)
+    (work / "src/app.py").write_text("VALUE = 9\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "ordinary change")
+    assert _publish(agent_repo, monkeypatch) == 0
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["push-outcome"] == "pushed"
+    assert "refused-files" not in outputs
+    assert _refusals(agent_repo["remote"]) == 0
+
+    # Squash-only: a workflow edit that was reverted still makes GitHub refuse the history.
+    (work / ".github/workflows/ci.yml").write_text("name: Tmp\n", encoding="utf-8")
+    (work / "src/app.py").write_text("VALUE = 10\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "edit workflow and source")
+    (work / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "revert workflow edit")
+    assert _publish(agent_repo, monkeypatch) == 0
+    outputs = _outputs(agent_repo["output"])
+    assert _refusals(agent_repo["remote"]) == 1
+    assert outputs["push-outcome"] == "pushed"
+    assert not agent_repo["patch"].exists()
+
+
+def test_refusal_only_publish_binds_to_the_rejected_target_head(
+    agent_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    work = _reset_to_base(agent_repo)
+    (work / ".github/workflows/ci.yml").write_text("name: Changed\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "workflow only")
+    # Another writer advances the branch while the agent works.
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(agent_repo["remote"]), str(other)], check=True)
+    (other / "src/teammate.py").write_text("T = 1\n", encoding="utf-8")
+    _git(other, "add", "-A")
+    _git(other, "commit", "-q", "-m", "teammate")
+    _git(other, "push", "-q", "origin", "HEAD:refs/heads/feature")
+    advanced = _git(other, "rev-parse", "HEAD")
+    refusing = (
+        'if [ "${5:-}" = verify ]; then exit 0; fi; '
+        'echo "refusing to allow a GitHub App to create or update workflow '
+        '\\`.github/workflows/ci.yml\\` without \\`workflows\\` permission" >&2; exit 1'
+    )
+
+    assert _publish(agent_repo, monkeypatch, publisher=refusing) == 78
+
+    outputs = _outputs(agent_repo["output"])
+    assert outputs["push-outcome"] == pac.WORKFLOW_FILE_REFUSED
+    # The refused change was written against the original head, not the one that advanced after.
+    assert outputs["refusal-head-sha"] == agent_repo["base"] != advanced
+    assert _git(agent_repo["remote"], "rev-parse", "refs/heads/feature") == advanced
+
+
+def test_publish_does_not_split_for_other_failures_or_verification(
+    agent_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    failing = 'echo "fatal: unable to access remote" >&2; exit 1'
+    assert _publish(agent_repo, monkeypatch, publisher=failing) == 1
+    assert "push-outcome" not in _outputs(agent_repo["output"])
+    assert _publish(agent_repo, monkeypatch, "--operation", "verify") == 0
+    assert capsys.readouterr().out == ""
+    assert _refusals(agent_repo["remote"]) == 0
+    monkeypatch.delenv("PUSH_CODEX_BRANCH")
+    assert (
+        pac.main(
+            ["publish", "--remote", "x", "--branch", "feature", "--mode", "keepalive",
+             "--pr-number", "7", "--require-publisher"]
+        )
+        == 79
+    )  # fmt: skip

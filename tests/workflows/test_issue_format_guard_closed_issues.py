@@ -66,7 +66,9 @@ def _cleanup_step_script(path: Path) -> str:
     raise AssertionError(f"'Clear stale format lease from exempt issues' step not found in {path}")
 
 
-def _run_resolve_step(tmp_path: Path, script: str, issue_json: str) -> dict[str, str]:
+def _run_resolve_step(
+    tmp_path: Path, script: str, issue_json: str, action: str = "opened"
+) -> dict[str, str]:
     """Run the real step with `gh` stubbed to return the fixture payload."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -92,6 +94,7 @@ def _run_resolve_step(tmp_path: Path, script: str, issue_json: str) -> dict[str,
             "GITHUB_REPOSITORY": "stranske/Fine-Art-Archive",
             "NUMBER": "464",
             "GH_TOKEN": "stub",
+            "EVENT_ACTION": action,
         },
     )
     assert completed.returncode == 0, f"step failed: {completed.stderr}"
@@ -180,6 +183,16 @@ def test_closed_state_is_matched_case_insensitively(tmp_path: Path, guard_path: 
     lowercase = CLOSED_ISSUE.replace('"state": "CLOSED"', '"state": "closed"')
     outputs = _run_resolve_step(tmp_path, _resolve_step_script(guard_path), lowercase)
     assert outputs["exempt"] == "true"
+
+
+@skip_if_no_jq
+@pytest.mark.parametrize("guard_path", GUARD_PATHS, ids=lambda p: str(p.relative_to(REPO_ROOT)))
+def test_a_close_event_on_a_reopened_issue_formats_nothing(
+    tmp_path: Path, guard_path: Path
+) -> None:
+    """A close runs for any author, so it must never lead to formatting; the reopen has its own run."""
+    out = _run_resolve_step(tmp_path, _resolve_step_script(guard_path), OPEN_ISSUE, "closed")
+    assert out["exempt"] == "true" and out["state"] == "OPEN"
 
 
 def test_both_guard_copies_carry_the_closed_check() -> None:

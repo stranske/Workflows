@@ -252,6 +252,75 @@ from the evaluator's cycle-bound approved count.
 
 The `docs/reports/repo-review/` directory is ephemeral output and is ignored by git.
 
+## Product User Sessions
+
+The weekly review reads the products; a product user session uses one. On 2026-12-24
+agents used eight products as their owner would, with their own inputs and the right
+answers worked out separately. All eight gave a wrong or missing result, nearly always
+with exit code 0 and no warning, and the review's queue had not listed the main faults.
+The session complements the weekly review; it does not replace it.
+
+Roster and state live in `config/product_user_sessions.json`: the 14 product
+repositories (the active registry repos except `stranske/Workflows` and
+`stranske/Orchestrator`), each with `last_session` (`null` when never used) and
+`pinned_commit` (the commit the next or latest session runs at; `null` when not recorded),
+plus `enabled`, `interval_days` (28), `max_products_per_run` (3) and `stop_rule`.
+
+One session per due product, run by the local caller (which also starts the agents and
+checks model capacity; the script does neither):
+
+1. `python scripts/product_user_session.py next` prints the up to 3 products whose last
+   session is oldest and more than 28 days ago, never-used products first, with the pinned
+   commit. With nothing to do it prints `0 products due`. If `pinned_commit` is `null`, pin
+   the default-branch HEAD and record it.
+2. The user agent gets `docs/ops/PRODUCT_USER_SESSION_PROMPT.md`. In a scratch copy at the
+   pinned commit, with invented data, no network service and no real records, it reads only
+   the README and linked user documents (never issues or reviews), writes scenarios and
+   expected results before the first run, varies one input at a time, and records each wrong
+   or missing result as a claim in a `product-user-session/v1` file.
+3. The second tester gets `docs/ops/PRODUCT_SECOND_TESTER_PROMPT.md` and the claims only. It
+   tries to disprove each with its own input, and records `confirmed`, `partly_confirmed`
+   (with the `confirmed_part`) or `refuted`, plus `intended_by`: the `path:line` of a document
+   that declares the behaviour intended, or `null`.
+4. `python scripts/product_user_session.py check --session S --second-tester D` refuses any
+   claim without a command, a raw output line, a `path:line` location and a verdict, naming
+   the missing field, and any session claim the second tester did not judge.
+5. `python scripts/product_user_session.py queue --session S --second-tester D --output Q`
+   writes review items in the uploader's queue format (`issues` list, quality-checked). It
+   leaves out claims the second tester did not confirm, claims a document declares intended,
+   and claims matching an open issue (per-item marker, exact title, or an issue citing the
+   same file with at least half of the claim's distinctive title words). A partly confirmed
+   claim is queued as its confirmed part only. A claim matching only a closed issue is kept,
+   because it reproduced again: the item names the closed issue in its title and body, so the
+   uploader's marker and exact-title checks do not treat it as already filed. Reasons for
+   every left-out claim are kept in the queue file's `left_out` list.
+6. File with `scripts/upload_repo_review_issues.py --queue Q`. The intake hold and duplicate
+   checks still apply. What limits filing is the top-up rule of #6074: at most 2 open review
+   items per repository, and a closed issue makes room whether or not a session runs. Until
+   that `--top-up` mode lands, note that the uploader's word-similarity check also consults
+   closed review issues and can hold back a reproduced fault; #6074 specifies skipping only
+   on marker or exact title.
+7. Update `last_session` and `pinned_commit` for each product used.
+
+`python scripts/product_user_session.py report --queue Q1 --queue Q2 …` prints products
+used, claims, confirmed, already known (matched an open issue), new (queued), filed (an
+issue carries the item's marker) and closed with a merged pull request, per product and in
+total, followed by the stop-rule result.
+
+**Stop rule.** The owner decided on 2026-12-24 that the six products not yet used go first
+(Doc-Lineage, Fine-Art-Archive, learning-management-system, Manager-Database, Ready,
+trip-planner). Sessions continue monthly only if those six give at least 4 new confirmed
+faults (`stop_rule.min_new_confirmed_faults`); a fault that reproduced after its issue
+closed counts as new. `report` prints `pass: continue monthly`, `pending` while some of the
+six are unused, or `below the pass number: set enabled to false`.
+
+**Switching it off.** Set `"enabled": false` in `config/product_user_sessions.json`. `next`
+then prints `0 products due (switched off: enabled is false)` and the caller starts no
+session. Setting it back to `true` resumes with the oldest products.
+
+Measured cost on 2026-12-24: 3 to 18 minutes and about 100,000 to 300,000 tokens per
+product, plus the second tester.
+
 ## Local Signals
 
 Local changes are split by how they affect the review:

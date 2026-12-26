@@ -15,9 +15,10 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agent:cursor` | Issue or PR labeled | Routes keepalive (`agents-keepalive-loop.yml` / `agents-81-gate-followups.yml`) and autofix to the Cursor runner
 | `agent:muse` | Issue or PR labeled | Routes keepalive (`agents-keepalive-loop.yml` / `agents-81-gate-followups.yml`) and autofix to the Muse runner (subscription login key)
 | `agent:gemini` | Issue or PR labeled | Routes keepalive (`agents-keepalive-loop.yml` / `agents-81-gate-followups.yml`) to the Gemini runner
+| `agent:vibe` | Issue or PR labeled | Local opener/closer lanes (`stranske/Orchestrator`) recognize the family; no hosted keepalive runner exists in `.github/agents/registry.yml`, so hosted keepalive and autofix refuse the label
 | `agent:copilot` | Issue labeled | Assigns GitHub Copilot (synced via `.github/labels-core.yml`)
 | `agent:auto` | Issue or PR labeled | Delegates routing to the auto-delegation policy; may sit alongside one concrete `agent:<name>` label, which keepalive routing overrides
-| `agent:retry` | PR labeled | Consolidated consumers require a manual Gate-followups dispatch; the root/non-consolidated keepalive workflow forces a retry and clears recovery labels
+| `agent:retry` | PR labeled | Forces a bounded keepalive retry and clears recovery labels when `agents:keepalive` is present (`agents-81-gate-followups.yml` in consolidated consumers; `agents-keepalive-loop.yml` at the Workflows root)
 | `agent:rate-limited` | Auto-applied | Marks a PR as backing off from a rate-limit failure
 | ~~`agent:codex-invite`~~ | *(deprecated)* | No workflow, script, or tool references this label by name; the generic `agent:<name>-invite` mechanism in `reusable-agents-issue-bridge.yml` still works but this specific label is unmaintained — see detail section below
 | `agent:needs-attention` | Auto-applied | Indicates agent needs human intervention
@@ -31,6 +32,16 @@ This document describes all labels that trigger automated workflows or affect CI
 | `agents:auto-pilot-pause` | Issue labeled | Format-guard hold: the issue body does not validate against AGENT_ISSUE_FORMAT; the opener lane rewrites it and clears the label (name kept from the retired Auto-Pilot)
 | `agents:pause` | Issue or PR labeled | Pauses agent work (synced via `.github/labels-core.yml`)
 | `agents:paused` | PR labeled | Pauses keepalive loop on PR
+| `agent:paused` | PR labeled (local automation) | Closer-core hold: the local closer skips the PR until the label clears (`docs/ops/LOCAL_LANES.md`)
+| `intake:held` | Issue labeled (local automation) | Opener-core hold: the opener and range-lane rollout skip intake (`OPENER_HOLD_LABELS` in `stranske/Orchestrator`)
+| `do-not-merge` | Issue or PR labeled (local automation) | Opener-core skips starting the issue; closer-core skips driving the PR (`docs/ops/LOCAL_LANES.md`)
+| `hold` | PR labeled (local automation) | Closer-core hold alongside other pause labels (`docs/ops/LOCAL_LANES.md`)
+| `goal-drift` | Issue labeled (local automation) | Feature-goals ledger owns drift and recovery; closer-core and keepalive supervisor refuse to close the issue as delivered from a mentioning PR (`stranske/Orchestrator` `feature_goals.py`, `keepalive_supervisor.py`; hosted PR-meta preamble rules in `.github/scripts/agents_pr_meta_update_body.js`)
+| `tracker:durable` | Issue labeled | Marks a permanently open tracker excluded from backlog counts (detail under Routing Labels below)
+| `instrument-finding` | Issue labeled (local automation) | Instrument-findings ledger owns lifecycle; closer-core and keepalive supervisor hold closure (`stranske/Orchestrator` `instrument_findings.py`)
+| `agents:auto-pilot` | Issue labeled | Retired Auto-Pilot family marker; excluded from campaign-trial and research feeds (`stranske/Orchestrator`)
+| `agents:tried-<agent>` | Auto-applied | `agent:auto` rotation records a runner already attempted on the PR or issue (`stranske/Orchestrator` / keepalive delegation policy)
+| `runtime-ac:reopened` | Issue auto-applied | Post-merge runtime AC failed and reopened the linked issue; closer-core stub-repair path (`stranske/Orchestrator` `durability_sweep.py`, `docs/ops/LOCAL_LANES.md`)
 | `agents:keepalive` | PR labeled | Enables keepalive loop on PR
 | `agents:local-loop` | PR labeled (local automation) | The local Orchestrator keepalive loop owns the PR; hosted keepalive stays off it
 | `agents:max-runs:<K>` | PR labeled | Caps keepalive run count; `agents:max-runs:0` is an explicit hold
@@ -51,6 +62,33 @@ This document describes all labels that trigger automated workflows or affect CI
 | `verify:compare` | PR labeled | Runs verifier comparison mode after merge
 | `verify:create-issue` | PR labeled | Creates follow-up issue from verification
 | `verify:create-new-pr` | PR labeled | Creates follow-up issue and PR from verification
+
+## Labels read by the local lanes
+
+`agent:auto`
+`agent:claude`
+`agent:codex`
+`agent:copilot`
+`agent:cursor`
+`agent:gemini`
+`agent:muse`
+`agent:paused`
+`agent:vibe`
+`agents:auto-pilot`
+`agents:auto-pilot-pause`
+`agents:keepalive`
+`agents:local-loop`
+`agents:paused`
+`agents:tried-<agent>`
+`automerge`
+`do-not-merge`
+`goal-drift`
+`hold`
+`instrument-finding`
+`intake:held`
+`needs-human`
+`runtime-ac:reopened`
+`tracker:durable`
 
 ---
 
@@ -152,6 +190,26 @@ must not carry this label.
 ---
 
 ## Agent Labels
+
+### Whose issues start agent work
+
+An issue wakes the labelling, duplicate, format, optimizer and intake workflows only when one of
+these holds:
+
+- its author is the repository owner, a member or a collaborator;
+- its author is a fleet app (`github-actions[bot]`, `agents-workflows-bot[bot]`, `stranske-keepalive[bot]`,
+  `renovate[bot]`, `dependabot[bot]`);
+- the repository owner caused the event, for example by adding a label to someone else's issue;
+- for the optimizer, which reacts only to a label: anyone but the issue's author added it,
+  which takes triage rights.
+
+Any other issue stays open and unprocessed until the repository owner adds a label (that `labeled` event is
+owner-caused and satisfies the trust rule above). Consumer intake skips its routing job entirely until then.
+Closing an issue always runs the format guard,
+for its label cleanup only. To add an account, change the list in every
+workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails while they differ.
+
+---
 
 ### `agent:codex`
 
@@ -272,7 +330,7 @@ must not carry this label.
 
 **Lifecycle:** Applied at PR creation by the opener lane, alongside the concrete `agent:<name>` label that records which seat opened the PR, or manually or by the closer when a PR is capacity-stuck. The delegation policy reads it on keepalive ticks and either keeps the current runner choice or switches the runner decision for that dispatch.
 
-**Workflow:** `agents-auto-label.yml`, `agents-keepalive-loop.yml`, `agents-81-gate-followups.yml`, `reusable-pr-context.yml`, `agents-capability-check.yml`, `agents-guard.yml`; policy implementation is `.github/scripts/agent_delegation_policy.js`.
+**Workflow:** `agents-auto-label.yml`, `agents-keepalive-loop.yml`, `agents-81-gate-followups.yml`, `reusable-pr-context.yml`, `agents-guard.yml`; policy implementation is `.github/scripts/agent_delegation_policy.js`.
 
 ---
 
@@ -280,23 +338,20 @@ must not carry this label.
 
 **Applies to:** Pull Requests
 
-**Trigger:** Topology-dependent:
-
-- Consolidated consumer (`agents-81-gate-followups.yml`): the label is a recovery marker and does not trigger a retry by itself
-- Root/non-consolidated (`agents-keepalive-loop.yml`): a `pull_request:labeled` event triggers a forced retry
+**Trigger:** When applied to a PR with `agents:keepalive`, a `pull_request` / `pull_request_target` `labeled` event for `agent:retry` starts a forced keepalive evaluation.
 
 **Effect:**
-1. Records that a retry was requested in both topologies
-2. Consolidated consumer: does not set `force_retry` or remove recovery labels merely by being applied
-3. Root/non-consolidated: sets `force_retry=true` and attempts to remove both `agent:retry` and `agent:rate-limited`
+1. Sets `force_retry=true` for the evaluation path so iteration/failure guards and deferred Gate handling can be bypassed within normal policy limits
+2. Attempts to remove both `agent:retry` and `agent:rate-limited` after consumption
+3. Does not bypass `needs-human`, `agents:paused`, or other human/operator stop labels
 
 **Prerequisites:**
 - PR has a concrete registry-backed `agent:<name>` label (`agent:codex`, `agent:claude`, `agent:cursor`, `agent:muse`, or `agent:gemini`) so a runner can be re-dispatched
 - PR has `agents:keepalive`
 
-**Recovery:** In a consolidated consumer, force a bounded retry by manually dispatching `agents-81-gate-followups.yml` with `pr_number=<PR>` and `force_retry=true`; after the run is confirmed, remove stale recovery labels manually if they remain. In the root/non-consolidated topology, applying `agent:retry` invokes the label handler automatically.
+**Recovery:** Add `agent:retry` to the PR, or manually dispatch the keepalive workflow with `force_retry=true` (`agents-81-gate-followups.yml` in consolidated consumers; `agents-keepalive-loop.yml` in the Workflows root).
 
-**Workflow:** `agents-81-gate-followups.yml` accepts the explicit `force_retry` dispatch input for consolidated consumers. `.github/workflows/agents-keepalive-loop.yml` implements label-driven retry and cleanup for the root/non-consolidated topology.
+**Workflow:** Consumer `agents-81-gate-followups.yml` and root `.github/workflows/agents-keepalive-loop.yml` both implement label-driven retry and cleanup. Either workflow also accepts an explicit `force_retry` `workflow_dispatch` input.
 
 ---
 
@@ -625,6 +680,19 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 
 ---
 
+### `agent:paused`
+
+**Applies to:** Pull Requests (local automation)
+
+**Trigger:** When applied to a PR
+
+**Effect:** The local closer-core lane in `stranske/Orchestrator` skips driving the PR until the label is
+removed. Hosted keepalive in this repository is unchanged; use `agents:paused` to pause hosted keepalive on a PR.
+
+**To resume:** Remove the `agent:paused` label (local Orchestrator).
+
+---
+
 ### `agents:paused`
 
 **Applies to:** Pull Requests
@@ -688,15 +756,14 @@ when the Orchestrator router starts the work on the owner's machine (`router.cho
 1. Stops automation until a human removes the label.
 2. Marks an independently confirmed policy, product, or external authority
    blocker; automation failure or exhausted retries alone are insufficient.
-3. May be applied by verifier follow-up policy, and
-   capability checks only after they record the exact human action. Keepalive
+3. May be applied by verifier follow-up policy, only after it records the exact
+   human action. Keepalive
    failures use automation-owned retry state or `agent:needs-attention` (only a
    confirmed signed authority challenge escalates to `needs-human`), not
    failure-count inference.
 
 **Consumers:** `.github/scripts/keepalive_loop.js`,
-`.github/workflows/agents-verify-to-new-pr.yml`,
-`.github/workflows/agents-capability-check.yml`.
+`.github/workflows/agents-verify-to-new-pr.yml`.
 
 **Issue intake holds:** issue intake does not start the agent bridge while `needs-human`,
 `agents:paused`, `agents:pause`, `agents:auto-pilot-pause` or `intake:held` is on the issue
@@ -902,8 +969,8 @@ These labels are used for categorization but do not trigger workflows.
 | `agent:codex` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:codex` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:claude` | `agent:auto` | `agent:auto` wins: when no current agent is recorded, the available `agent:claude` label seeds initial selection; subsequent routing uses `agent_delegation_policy.js`; keep both labels
 | `agent:codex` | `agent:claude` | Invalid mixed routing: two concrete labels resolve no route, so keepalive does not dispatch; keep exactly one concrete label
-| `agent:<name>` + `agents:keepalive` | `agent:retry` | Consolidated: records a recovery request; root/non-consolidated: forces the keepalive retry and cleanup handler
-| `agent:retry` | Manual Gate-followups dispatch | Consolidated only: forces the retry and does not imply automatic label cleanup
+| `agent:<name>` + `agents:keepalive` | `agent:retry` | Forces keepalive retry with `force_retry=true`; the label is consumed and removed after dispatch
+| `agent:retry` | Manual keepalive dispatch with `force_retry=true` | Same forced retry path (`agents-81-gate-followups.yml` or `agents-keepalive-loop.yml`) without relying on the label event
 | `agent:rate-limited` | Later progressed completion | Keepalive automatically removes the provider backoff marker
 | `agent:codex` | `agent:codex-invite` | Selects issue-bridge `invite` mode for `agent:codex` when `force_mode: false`; with the default forced input mode, the requested mode still wins
 | `agent:codex` | `status:ready` | Historical marker only; start depends on current opener admission

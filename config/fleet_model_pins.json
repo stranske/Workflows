@@ -60,6 +60,11 @@
       },
       "not_pin_prefixes": {}
     },
+    "stranske/Manager-Diagnostics": {
+      "pin_sources": {},
+      "not_pin_sources": {},
+      "not_pin_prefixes": {}
+    },
     "stranske/Manager-Mosaic": {
       "pin_sources": {
         "config/llm_slots.json": "api"

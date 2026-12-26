@@ -127,6 +127,76 @@ test('authored refresh holds blocked peers and dispatches only verified receiver
   assert.deepEqual(full.posts.map(request => request.inputs.repos), [registered.join(',')]);
 });
 
+test('authored refresh holds campaign commit when registered fleet lacks no-change evidence', async (t) => {
+  const campaign = require('../consumer_sync/sync_dependency_campaign');
+  const now = '2026-12-23T18:00:00.000Z';
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(now) });
+  const binding = {
+    lane: 'sync', plan_id: 'sha256:6027-no-pr', plan_scope: 'full', scope_base_sha: '',
+    source_commit: 'b'.repeat(40), review_state: 'clear', check_state: 'ready',
+    observed_at: '2026-12-23T17:50:00.000Z', delivery_generation: '6027nopr',
+  };
+  const candidate = (repository, pr, head) => ({
+    schema: 'workflows-generated-delivery-handoff/v1', ...binding, repository, pr,
+    branch: 'sync/workflows-candidate', head_sha: head, disposition: 'current',
+    blocker_owner: 'maint-71', next_command: 'merge-current-delivery',
+    campaign_no_change_evidence_json: '',
+    continuation: {
+      class: 'terminal', lane: 'candidate', reason: 'campaign_prepared', resume_after: '', key: `k${pr}`,
+    },
+  });
+  const records = [
+    candidate('stranske/Portable-Alpha-Extension-Model', 2493, 'e'.repeat(40)),
+    candidate('stranske/Travel-Plan-Permission', 1739, 'f'.repeat(40)),
+    candidate('stranske/trip-planner', 2024, 'g'.repeat(40)),
+  ];
+  const registeredRepos = [
+    ...records.map((record) => record.repository),
+    'stranske/Manager-Mosaic',
+  ];
+  let summaryMarkdown = '';
+  const outputs = {};
+  await refresh(name => name === 'fs' ? {
+    writeFileSync(file, body) { if (file === 'sync-dependabot-campaign-summary.md') summaryMarkdown = body; },
+  } : {
+    ...campaign,
+    runCampaign: async () => ({
+      state: { delivery_handoffs: records, stats: {}, updated_at: now },
+      issue: { html_url: 'https://example.test/campaign' },
+    }),
+  }, { env: { REGISTERED_REPOS: registeredRepos.join(',') } },
+  {}, { payload: {} }, {
+    setOutput(key, value) { outputs[key] = JSON.parse(value); },
+    summary: { addHeading() { return this; }, addList() { return this; }, async write() {} },
+  });
+  assert.equal(outputs.maint71_continuations.length, 0);
+  assert.match(
+    summaryMarkdown,
+    /status=no_change_evidence_missing; planner=waiting:no_change_evidence_missing/,
+  );
+  const withEvidence = records.map((record, index) => (index === 0
+    ? { ...record, campaign_no_change_evidence_json: '{"results":[]}' }
+    : record));
+  summaryMarkdown = '';
+  await refresh(name => name === 'fs' ? {
+    writeFileSync(file, body) { if (file === 'sync-dependabot-campaign-summary.md') summaryMarkdown = body; },
+  } : {
+    ...campaign,
+    runCampaign: async () => ({
+      state: { delivery_handoffs: withEvidence, stats: {}, updated_at: now },
+      issue: { html_url: 'https://example.test/campaign' },
+    }),
+  }, { env: { REGISTERED_REPOS: registeredRepos.join(',') } },
+  {}, { payload: {} }, {
+    setOutput(key, value) { outputs[key] = value; },
+    summary: { addHeading() { return this; }, addList() { return this; }, async write() {} },
+  });
+  const continuations = JSON.parse(outputs.maint71_continuations);
+  const campaignRows = continuations.filter((row) => row.lane === 'campaign');
+  assert.equal(campaignRows.length, 1);
+  assert.equal(campaignRows[0].reason, 'candidate_commit_ready');
+});
+
 test('retired LMS continuation cannot dispatch while ordinary work remains eligible', async () => {
   const retired = {
     ...continuation, repository: 'stranske/learning-management-system', pr: 894, lane: 'campaign',
