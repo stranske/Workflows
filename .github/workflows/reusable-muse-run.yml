@@ -172,6 +172,9 @@ on:
       refused-files:
         description: 'Comma-separated workflow files GitHub refused to accept from the App'
         value: ${{ jobs.muse.outputs.refused-files }}
+      refusal-head-sha:
+        description: 'Verified delivery SHA a workflow-file refusal is bound to, or the exact rejected target head when nothing else was delivered'
+        value: ${{ jobs.muse.outputs.refusal-head-sha }}
       agent-execution-started:
         description: 'Whether the Run Muse step started'
         value: ${{ jobs.muse.outputs.agent-execution-started }}
@@ -253,6 +256,7 @@ jobs:
       files-changed: ${{ steps.commit.outputs.files-changed }}
       push-outcome: ${{ steps.commit.outputs.push-outcome }}
       refused-files: ${{ steps.commit.outputs.refused-files }}
+      refusal-head-sha: ${{ steps.commit.outputs.refusal-head-sha }}
       agent-execution-started: ${{ steps.run_muse.outputs.agent-execution-started }}
       duration-seconds: ${{ steps.run_muse.outputs.duration-seconds }}
       capability-id: ${{ steps.capability_evidence.outputs.capability-id }}
@@ -1453,14 +1457,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr_number }}
           REFUSED_FILES: ${{ steps.commit.outputs.refused-files }}
-          HEAD_SHA: ${{ steps.commit.outputs.commit-sha }}
+          HEAD_SHA: ${{ steps.commit.outputs.refusal-head-sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ARTIFACT: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
         run: |
           python3 .workflows-lib/scripts/push_agent_changes.py comment \
             --repo "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
             --patch-file "${{ runner.temp }}/refused-workflow-files.patch" \
-            --files "$REFUSED_FILES" --head-sha "${HEAD_SHA:-$(git rev-parse HEAD)}" \
+            --files "$REFUSED_FILES" --head-sha "$HEAD_SHA" \
             --run-url "$RUN_URL" --artifact "$ARTIFACT"
 
       - name: Upload Muse output

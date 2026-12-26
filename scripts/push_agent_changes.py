@@ -21,9 +21,16 @@ Subcommands:
 ``comment``
     Create or edit the one pull request comment that carries the refused patch.
 
-Outputs (appended to ``$GITHUB_OUTPUT`` when set): ``push-outcome`` (``pushed`` or
-``workflow_file_refused``), ``refused-files`` (comma-separated), ``refused-patch`` and
-``commit-sha``.
+``publish``
+    Run the Codex runner's pinned publisher once, and on that refusal strip the refused files and
+    run the pinned publisher again, so its guards apply to the retry. Shared by the pre-timeout
+    watchdog and the final publisher. Prints the verified commit SHA on stdout. Exit 78: nothing
+    but refused files changed.
+
+Outputs (appended to ``$GITHUB_OUTPUT`` when set, each name prefixed by ``$PUSH_OUTPUT_PREFIX``):
+``push-outcome`` (``pushed`` or ``workflow_file_refused``), ``refused-files`` (comma-separated),
+``refusal-head-sha`` (the verified delivery SHA, or for a refusal-only round the exact remote head
+the rejected push targeted), ``refused-patch`` and ``commit-sha``.
 """
 
 from __future__ import annotations
@@ -37,6 +44,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 WORKFLOW_DIR = ".github/workflows/"
 PATCH_NAME = "refused-workflow-files.patch"
@@ -67,26 +75,76 @@ class Split:
     files: list[str]
     patch_path: Path
     remaining: bool
+    rejected_head: str = ""
 
 
 def is_workflow_refusal(log: str) -> bool:
     return bool(REFUSAL_RE.search(log or ""))
 
 
+def _git_env() -> dict[str, str]:
+    # Every path handed to git here is a literal file name, never a glob.
+    return {**os.environ, "GIT_LITERAL_PATHSPECS": "1"}
+
+
 def _git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        ["git", *args], capture_output=True, text=True, check=False, env=_git_env()
+    )
     if check and proc.returncode != 0:
         raise PushError(f"git {args[0]} failed: {proc.stderr.strip()}")
     return proc
+
+
+def _git_bytes(*args: str) -> bytes:
+    """Run git and return stdout unchanged: no decoding and no newline translation."""
+    proc = subprocess.run(["git", *args], capture_output=True, check=False, env=_git_env())
+    if proc.returncode != 0:
+        raise PushError(f"git {args[0]} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    return proc.stdout
+
+
+def _output_name(key: str) -> str:
+    return f"{os.environ.get('PUSH_OUTPUT_PREFIX', '')}{key.replace('_', '-')}"
 
 
 def _write_outputs(**values: str) -> None:
     path = os.environ.get("GITHUB_OUTPUT")
     if not path:
         return
-    with open(path, "a", encoding="utf-8") as handle:
+    with open(path, "a", encoding="utf-8", errors="backslashreplace") as handle:
         for key, value in values.items():
-            handle.write(f"{key.replace('_', '-')}={value}\n")
+            handle.write(f"{_output_name(key)}={value}\n")
+
+
+def _carried_refusal() -> list[str]:
+    """Files an earlier publication in this step, or the watchdog, already reported as refused."""
+    files = [path for path in os.environ.get("CARRIED_REFUSED_FILES", "").split(",") if path]
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path and Path(path).is_file():
+        outcome = _output_name("push_outcome")
+        names = _output_name("refused_files")
+        values: dict[str, str] = {}
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+            key, _, value = line.partition("=")
+            values[key] = value  # later writes win, as in GitHub Actions
+        if values.get(outcome) == WORKFLOW_FILE_REFUSED and values.get(names):
+            files = [name for name in values[names].split(",") if name]
+    return files
+
+
+def _record_delivery(split: Split | None, sha: str) -> None:
+    """Report a verified delivery without losing a refusal it follows."""
+    files = split.files if split and split.files else _carried_refusal()
+    if files:
+        # The refusal is bound to the head this delivery produced.
+        _write_outputs(
+            push_outcome=WORKFLOW_FILE_REFUSED,
+            refused_files=",".join(files),
+            refusal_head_sha=sha,
+        )
+    else:
+        _write_outputs(push_outcome="pushed")
 
 
 def push_once(remote: str, branch: str) -> tuple[bool, str]:
@@ -126,13 +184,11 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
     if tip is None:
         raise PushError(f"cannot read {branch} on the remote to separate the refused files")
     base = _git("merge-base", "HEAD", tip).stdout.strip()
-    files = [
-        line
-        for line in _git(
-            "diff", "--name-only", "--no-renames", base, "HEAD", "--", WORKFLOW_DIR
-        ).stdout.splitlines()
-        if line
-    ]
+    # NUL-separated names are never quoted or re-encoded, whatever characters they hold.
+    names = _git_bytes(
+        "diff", "--name-only", "-z", "--no-renames", base, "HEAD", "--", WORKFLOW_DIR
+    )
+    files = [os.fsdecode(name) for name in names.split(b"\0") if name]
     if not files:
         # The agent edited a workflow file and later reverted it. GitHub still refuses the
         # intermediate commit, so squash the history; nothing is refused and no patch is written.
@@ -142,9 +198,10 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
                 "push was refused for a workflow file, but no unpushed commit touches one"
             )
     else:
-        patch = _git("diff", "--binary", "--no-renames", base, "HEAD", "--", WORKFLOW_DIR).stdout
+        # Save the exact bytes before the index changes: CRLF and non-UTF-8 content must survive.
+        patch = _git_bytes("diff", "--binary", "--no-renames", base, "HEAD", "--", WORKFLOW_DIR)
         patch_path.parent.mkdir(parents=True, exist_ok=True)
-        patch_path.write_text(patch, encoding="utf-8")
+        patch_path.write_bytes(patch)
     message = _git("log", "-1", "--format=%B", "HEAD").stdout.strip() or "Agent update"
 
     # One new commit replaces the agent's commits: GitHub checks every pushed commit, so a later
@@ -172,11 +229,14 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
             "no workflow change is refused.",
             file=sys.stderr,
         )
-        return Split(files=files, patch_path=patch_path, remaining=remaining)
+        return Split(files=files, patch_path=patch_path, remaining=remaining, rejected_head=base)
+    # The rejected push targeted ``base``: the remote head the agent's commits sit on. A round with
+    # nothing else to deliver keeps this identity; a delivery replaces it with the delivered SHA.
     _write_outputs(
         push_outcome=WORKFLOW_FILE_REFUSED,
         refused_files=",".join(files),
         refused_patch=str(patch_path),
+        refusal_head_sha=base,
     )
     print(
         f"::warning::GitHub refused {len(files)} workflow file(s) without the workflows "
@@ -184,7 +244,7 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
         "the patch.",
         file=sys.stderr,
     )
-    return Split(files=files, patch_path=patch_path, remaining=remaining)
+    return Split(files=files, patch_path=patch_path, remaining=remaining, rejected_head=base)
 
 
 def push_agent_changes(
@@ -202,10 +262,8 @@ def push_agent_changes(
         ok, log = push_once(remote, branch)
         if ok:
             sha = _git("rev-parse", "HEAD").stdout.strip()
-            _write_outputs(
-                commit_sha=sha,
-                push_outcome=WORKFLOW_FILE_REFUSED if split and split.files else "pushed",
-            )
+            _write_outputs(commit_sha=sha)
+            _record_delivery(split, sha)
             print(f"::notice::Push succeeded (SHA: {sha})", file=sys.stderr)
             return 0
         if is_workflow_refusal(log):
@@ -229,6 +287,74 @@ def push_agent_changes(
             return 1
         time.sleep(failures * sleep_seconds)
         sync_onto_remote(remote, branch)
+
+
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _run_publisher(
+    remote: str, branch: str, *, mode: str, pr_number: str, operation: str, require_publisher: bool
+) -> tuple[int, str, str]:
+    """Run the pinned Codex publisher once: (status, verified SHA, git/publisher log)."""
+    publisher = os.environ.get("PUSH_CODEX_BRANCH", "")
+    if not publisher:
+        if require_publisher or (mode == "keepalive" and pr_number):
+            return 79, "", "::error::Codex publisher definition is unavailable.\n"
+        if operation == "verify":
+            return 0, "", ""
+        proc = _git("push", remote, f"HEAD:{branch}", check=False)
+        log = f"{proc.stdout}{proc.stderr}"
+        if proc.returncode != 0:
+            return proc.returncode, "", log
+        return 0, _git("rev-parse", "HEAD").stdout.strip(), log
+    command = ["bash", "-c", publisher, "--", mode, pr_number, branch, remote]
+    if operation == "verify":
+        command.append("verify")
+    proc = subprocess.run(command, capture_output=True, text=True, check=False)
+    return proc.returncode, proc.stdout.strip(), proc.stderr
+
+
+def publish_with_refusal_recovery(
+    remote: str,
+    branch: str,
+    patch_path: Path,
+    *,
+    mode: str,
+    pr_number: str,
+    operation: str = "push",
+    require_publisher: bool = False,
+) -> tuple[int, str]:
+    """Publish through the pinned publisher; a workflow refusal is split off and published once.
+
+    The pinned publisher runs again for the remaining changes, so its pull request and
+    fast-forward guards apply to them exactly as to the first push.
+    """
+    kwargs: dict[str, Any] = {
+        "mode": mode,
+        "pr_number": pr_number,
+        "operation": operation,
+        "require_publisher": require_publisher,
+    }
+    status, sha, log = _run_publisher(remote, branch, **kwargs)
+    if log:
+        sys.stderr.write(log if log.endswith("\n") else f"{log}\n")
+    split: Split | None = None
+    if status != 0 and operation != "verify" and is_workflow_refusal(log):
+        try:
+            split = split_refused(remote, branch, patch_path)
+        except PushError as exc:
+            print(f"::error::{exc}", file=sys.stderr)
+            return 1, ""
+        if not split.remaining:
+            return 78, ""
+        status, sha, log = _run_publisher(remote, branch, **kwargs)
+        if log:
+            sys.stderr.write(log if log.endswith("\n") else f"{log}\n")
+    if status != 0:
+        return status, ""
+    if operation != "verify" and _SHA_RE.fullmatch(sha):
+        _record_delivery(split, sha)
+    return 0, sha
 
 
 def _fence(text: str) -> str:
@@ -316,6 +442,22 @@ def _cmd_push(args: argparse.Namespace) -> int:
     )
 
 
+def _cmd_publish(args: argparse.Namespace) -> int:
+    os.environ["PUSH_OUTPUT_PREFIX"] = args.output_prefix
+    status, sha = publish_with_refusal_recovery(
+        args.remote,
+        args.branch,
+        Path(args.patch_file),
+        mode=args.mode,
+        pr_number=args.pr_number,
+        operation=args.operation,
+        require_publisher=args.require_publisher,
+    )
+    if status == 0 and sha:
+        print(sha)
+    return status
+
+
 def _cmd_split(args: argparse.Namespace) -> int:
     log = Path(args.push_log).read_text(encoding="utf-8", errors="replace")
     if not is_workflow_refusal(log):
@@ -339,12 +481,18 @@ def _cmd_comment(args: argparse.Namespace) -> int:
         return 0
     body = build_comment(
         files,
-        patch_path.read_text(encoding="utf-8", errors="replace"),
+        patch_path.read_bytes().decode("utf-8", errors="replace"),
         run_url=args.run_url,
         head_sha=args.head_sha,
         artifact=args.artifact,
     )
-    print(f"Refused-files comment {upsert_comment(args.repo, args.pr_number, body)}.")
+    try:
+        outcome = upsert_comment(args.repo, args.pr_number, body)
+    except PushError as exc:
+        # The patch is still in the run artifact; losing the comment must not hide that.
+        print(f"::warning::Could not publish the refused-files comment: {exc}", file=sys.stderr)
+        return 1
+    print(f"Refused-files comment {outcome}.")
     return 0
 
 
@@ -364,6 +512,17 @@ def main(argv: list[str] | None = None) -> int:
     split = sub.choices["split"]
     split.add_argument("--push-log", required=True)
     split.set_defaults(func=_cmd_split)
+
+    publish = sub.add_parser("publish")
+    publish.add_argument("--remote", required=True)
+    publish.add_argument("--branch", required=True)
+    publish.add_argument("--patch-file", default=PATCH_NAME)
+    publish.add_argument("--mode", default="")
+    publish.add_argument("--pr-number", default="")
+    publish.add_argument("--operation", choices=["push", "verify"], default="push")
+    publish.add_argument("--require-publisher", action="store_true")
+    publish.add_argument("--output-prefix", default="")
+    publish.set_defaults(func=_cmd_publish)
 
     comment = sub.add_parser("comment")
     comment.add_argument("--repo", required=True)

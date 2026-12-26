@@ -202,26 +202,76 @@ function classifyCompletion(output, exitCode, producedWork = false, pushOutcome 
 }
 
 /**
- * True when the latest completion was a workflow-file refusal on the PR's current head and every
- * unchecked task names a refused file or the workflows directory. Another hosted round could only
- * write the same refused change again, so it waits for a local agent or a new head (#6138).
+ * A receipt measured productive work. A workflow-file refusal keeps its own reason, so its measured
+ * productivity (the branch head moved or checklist progress was observed) is read from `productive`.
+ */
+function completionProducedWork(record) {
+  const reason = record?.completion?.reason;
+  return reason === 'progressed' ||
+    (reason === 'workflow_file_refused' && record?.productive === true);
+}
+
+const REFUSAL_PATH_BEFORE = String.raw`(?<![\p{L}\p{N}_\-/.])`;
+const REFUSAL_PATH_AFTER = String.raw`(?![\p{L}\p{N}_\-/]|\.[\p{L}\p{N}_])`;
+
+function refusalPathPattern(path) {
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`${REFUSAL_PATH_BEFORE}${escaped}${REFUSAL_PATH_AFTER}`, 'gu');
+}
+
+/** Qualified paths (a directory separator and a file extension) left in free text. */
+function qualifiedPathsIn(text) {
+  return (String(text).match(/[\p{L}\p{N}_\-./]+/gu) || [])
+    .map(token => token.replace(/\.+$/, ''))
+    .filter(token => token.includes('/') && !token.startsWith('/') &&
+      /\/[^/]*\.[\p{L}\p{N}_]+$/u.test(token));
+}
+
+/**
+ * True when one open task needs only the refused files: it names at least one exactly (qualified
+ * path, or a basename that identifies a single refused file) and names no other qualified path.
+ */
+function taskNeedsOnlyRefusedFiles(task, refused) {
+  let rest = ` ${task} `.replace(/(^|[^\p{L}\p{N}_\-/.])\.\//gu, '$1');
+  let named = false;
+  const take = path => {
+    rest = rest.replace(refusalPathPattern(path), () => {
+      named = true;
+      return ' ';
+    });
+  };
+  [...refused].sort((a, b) => b.length - a.length).forEach(take);
+  const basenames = new Map();
+  for (const path of refused) {
+    const name = path.split('/').pop();
+    basenames.set(name, (basenames.get(name) || 0) + 1);
+  }
+  for (const [name, count] of basenames) {
+    if (count === 1 && name) take(name);
+  }
+  return named && qualifiedPathsIn(rest).length === 0;
+}
+
+/**
+ * True when the latest completion was a workflow-file refusal bound to the PR's current head and
+ * every unchecked task needs only the refused files. Another hosted round could only write the same
+ * refused change again, so it waits for a local agent or a new head (#6138). The refusal is bound to
+ * the verified delivery SHA (or the rejected target head of a refusal-only round), not to the later
+ * head observed for productivity.
  */
 function workflowRefusalBlocksHead(completion, headSha, tasksText) {
   if (completion?.completion?.reason !== 'workflow_file_refused') return false;
   const head = String(headSha || '').trim();
-  const refusedHead = String(completion.observed_head_sha || completion.head_sha || '').trim();
-  if (!head || head !== refusedHead) return false;
-  const refused = (completion.completion.refused_files || []).map(String).filter(Boolean);
-  const needles = [...new Set([
-    '.github/workflows/',
-    ...refused,
-    ...refused.map(path => path.split('/').pop()).filter(Boolean),
-  ])].map(needle => needle.toLowerCase());
+  const boundHead = String(completion.completion.refused_head_sha || '').trim();
+  if (!head || !boundHead || head !== boundHead) return false;
+  const refused = [...new Set((completion.completion.refused_files || [])
+    .map(path => String(path).trim()).filter(Boolean))];
+  if (refused.length === 0) return false;
   const open = String(tasksText || '').split(/\r?\n/)
     .map(line => /^\s*(?:[-*+]|\d+[.)])\s+\[\s\]\s+(.*)$/.exec(line))
     .filter(Boolean)
-    .map(match => match[1].toLowerCase());
-  return open.length > 0 && open.every(task => needles.some(needle => task.includes(needle)));
+    .map(match => match[1]);
+  return open.length > 0 && open.every(task => taskNeedsOnlyRefusedFiles(task, refused));
 }
 
 /** Read the latest terminal record bound to its authoritative runner reservation. */
@@ -283,14 +333,14 @@ async function loadLatestCompletion({ github, context, prNumber }) {
   // An in-flight newer reservation must not expose an older provider's success
   // as fresh cleanup evidence, or replay an old rate-limit decision.
   if (!latest || Date.parse(latest.completed_at) < newestPendingAt) return null;
-  const progressedAt = Math.max(0, ...records.filter(r => r.completion?.reason === 'progressed')
+  const progressedAt = Math.max(0, ...records.filter(completionProducedWork)
     .map(r => Date.parse(r.completed_at)));
   const { isAgentInstallFailure } = require('./agent_delegation_policy.js');
   return {
     ...latest,
     install_failure_receipts: records.filter(isAgentInstallFailure),
     successful_completion_receipts: records.filter(r => r.status === 'completed' &&
-      (r.completion?.reason === 'progressed' || r.result?.success === true)),
+      (completionProducedWork(r) || r.result?.success === true)),
     rate_limit_receipts: records.filter(r =>
       r.completion?.reason === 'rate_limited' && Date.parse(r.completed_at) > progressedAt),
   };
@@ -3198,10 +3248,11 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       const backoffs = completion?.rate_limit_receipts || [];
       const expired = backoffs.filter(record => rateLimitExpired(record));
       const active = backoffs.filter(record => !rateLimitExpired(record));
-      const drained = completionReason === 'progressed' ||
+      const producedWork = completionProducedWork(completion);
+      const drained = producedWork ||
         (expired.length > 0 && active.length === 0);
       const clearTried = labels.filter(label => label.startsWith('agents:tried-') &&
-        (completionReason === 'progressed' || expired.some(record =>
+        (producedWork || expired.some(record =>
           label === `agents:tried-${record.provider}`)));
       for (const label of clearTried) {
         try {
@@ -3674,14 +3725,23 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     } else if (tasksRemaining) {
       action = 'run';
       reason = 'ready';
-      if (workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks || '')) {
-        action = 'skip';
-        reason = 'workflow-file-refused';
-        core?.info?.(
-          `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +
-            'task needs those files; a local agent must apply refused-workflow-files.patch.',
-        );
-      }
+    }
+
+    // Another hosted round would repeat work GitHub already refused for this exact head, whether it
+    // would be reached as a normal round, a Gate-failure fix, or a Gate bypass. Forced retries stay.
+    if (
+      ['run', 'fix'].includes(action) &&
+      !forceRetry &&
+      tasksRemaining &&
+      workflowRefusalBlocksHead(completion, pr.head.sha, normalisedSections?.tasks || '')
+    ) {
+      core?.info?.(
+        `Head ${pr.head.sha} already had its workflow-file changes refused and every open ` +
+          `task needs those files (was ${action}: ${reason}); a local agent must apply ` +
+          'refused-workflow-files.patch.',
+      );
+      action = 'skip';
+      reason = 'workflow-file-refused';
     }
 
     // Scope enforcement: if all tasks appear complete but there are scope
@@ -6770,6 +6830,7 @@ module.exports = {
   heldAgentsFromRouteWeights,
   classifyCompletion,
   workflowRefusalBlocksHead,
+  completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
   renderDeterministicGates,

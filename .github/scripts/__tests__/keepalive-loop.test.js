@@ -9863,25 +9863,138 @@ print(json.dumps(dict(comments=api.comments, record=record)))
   return JSON.parse(result.stdout);
 }
 
-test('workflow-file refusal is recorded and blocks only a same-head round needing those files', () => {
-  const { classifyCompletion, workflowRefusalBlocksHead } = require('../keepalive_loop.js');
+test('workflow-file refusal is recorded by the shared classifier', () => {
+  const { classifyCompletion } = require('../keepalive_loop.js');
   assert.equal(classifyCompletion('Pushed the rest', 0, true, 'workflow_file_refused'), 'workflow_file_refused');
   assert.equal(classifyCompletion('', 0, false, 'workflow_file_refused'), 'workflow_file_refused');
   assert.equal(classifyCompletion('', 0, false, 'pushed'), 'no_progress');
-  const completion = {
-    head_sha: 'aaa', observed_head_sha: 'bbb',
-    completion: { reason: 'workflow_file_refused', refused_files: ['.github/workflows/autofix-versions.env'] },
-  };
-  const tasks = '- [ ] Pin ruff in autofix-versions.env\n- [x] Update src/app.py';
-  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', tasks), true);
-  assert.equal(workflowRefusalBlocksHead(completion, 'ccc', tasks), false);
-  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', `${tasks}\n- [ ] Fix src/app.py`), false);
-  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', '- [x] all done'), false);
-  const numbered = '1. [ ] Pin ruff in autofix-versions.env\n2) [x] Update src/app.py';
-  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', numbered), true);
-  assert.equal(workflowRefusalBlocksHead(completion, 'bbb', `${numbered}\n3. [ ] Fix src/app.py`), false);
-  assert.equal(workflowRefusalBlocksHead({ ...completion, completion: { reason: 'progressed' } }, 'bbb', tasks), false);
 });
+
+for (const loopPath of ['../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js']) {
+  const refusal = (overrides = {}) => ({
+    head_sha: 'aaa', observed_head_sha: 'later-observed',
+    completion: {
+      reason: 'workflow_file_refused',
+      refused_files: ['.github/workflows/autofix-versions.env'],
+      refused_head_sha: 'bbb',
+      ...overrides,
+    },
+  });
+
+  test(`a refusal binds to the verified delivery head, not the later observed head (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const tasks = '- [ ] Pin ruff in `.github/workflows/autofix-versions.env`\n- [x] Update src/app.py';
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', tasks), true);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'later-observed', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'ccc', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal({ refused_head_sha: '' }), 'bbb', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal({ refused_files: [] }), 'bbb', tasks), false);
+    assert.equal(workflowRefusalBlocksHead(refusal(), 'bbb', '- [x] all done'), false);
+    assert.equal(
+      workflowRefusalBlocksHead({ ...refusal(), completion: { reason: 'progressed' } }, 'bbb', tasks), false);
+  });
+
+  test(`refusal matching is exact for qualified paths and unambiguous for basenames (${loopPath})`, () => {
+    const { workflowRefusalBlocksHead } = require(loopPath);
+    const blocks = (tasks, files = ['.github/workflows/ci.yml']) => workflowRefusalBlocksHead(
+      refusal({ refused_files: files }), 'bbb', tasks);
+    assert.equal(blocks('- [ ] Fix .github/workflows/ci.yml'), true);
+    assert.equal(blocks('- [ ] Fix ci.yml.'), true, 'a standalone basename identifies the one refused file');
+    assert.equal(blocks('1. [ ] Fix `ci.yml`\n2) [ ] Add a job to .github/workflows/ci.yml'), true);
+    // Qualified paths must match exactly: neither a different workflow nor a same-named file elsewhere.
+    assert.equal(blocks('- [ ] Fix .github/workflows/other.yml'), false);
+    assert.equal(blocks('- [ ] Fix docs/ci.yml'), false);
+    assert.equal(blocks('- [ ] Fix scripts/ci.yml and .github/workflows/ci.yml'), false);
+    assert.equal(blocks('- [ ] Fix .github/workflows/ci.yml and src/app.py'), false);
+    assert.equal(blocks('- [ ] Fix ci.yml.bak'), false);
+    assert.equal(blocks('- [ ] Fix myci.yml'), false);
+    assert.equal(blocks('- [ ] Review everything under .github/workflows/'), false);
+    assert.equal(blocks('- [ ] Fix ci.yml\n- [ ] Fix src/app.py'), false);
+    // Two refused files with the same basename make the bare name ambiguous; qualified names still work.
+    const twin = ['.github/workflows/ci.yml', '.github/workflows/nested/ci.yml'];
+    assert.equal(blocks('- [ ] Fix ci.yml', twin), false);
+    assert.equal(blocks('- [ ] Fix .github/workflows/nested/ci.yml', twin), true);
+    // Names with spaces, non-ASCII characters, and regex metacharacters match literally.
+    const odd = ['.github/workflows/déploiement (été).yml', '.github/workflows/a+b.yml'];
+    assert.equal(blocks('- [ ] Edit `.github/workflows/déploiement (été).yml`', odd), true);
+    assert.equal(blocks('- [ ] Edit déploiement (été).yml and a+b.yml', odd), true);
+    assert.equal(blocks('- [ ] Edit aab.yml', odd), false);
+  });
+
+  const refusalComments = ({ prNumber, refusedHead, files, productive, observed = 'sha-observed' }) => {
+    const record = { provider: 'codex', pr_number: prNumber, reservation_id: 'refusal-attempt',
+      status: 'completed', completed_at: new Date().toISOString(), head_sha: 'sha-before',
+      observed_head_sha: observed, productive,
+      completion: { reason: 'workflow_file_refused', refused_files: files, refused_head_sha: refusedHead },
+      result: { success: true, summary: 'Pushed the rest' } };
+    return ['reservation', 'completion'].map((kind, index) => ({
+      id: index + 1, user: { login: 'github-actions[bot]' },
+      body: `<!-- runner-${kind}:codex:${prNumber}:v1 base64:${Buffer.from(JSON.stringify(
+        kind === 'reservation' ? record : { provider: 'codex', schema: 'runner-completion-receipt/v1',
+          reservation_id: 'refusal-attempt', record })).toString('base64')} -->`,
+    }));
+  };
+  const lintFailure = (github) => {
+    github.rest.actions.listJobsForWorkflowRun = async () => ({
+      data: { jobs: [{ name: 'lint (ruff)', status: 'completed', conclusion: 'failure' }] },
+    });
+    return github;
+  };
+  const refusedFile = '.github/workflows/autofix-versions.env';
+
+  test(`a failed Gate does not redispatch work only the refused files can satisfy (${loopPath})`, async () => {
+    const { evaluateKeepaliveLoop } = require(loopPath);
+    const pr = (head) => ({ number: 6138, head: { ref: 'feature/refused', sha: head },
+      labels: [{ name: 'agent:codex' }],
+      body: `## Tasks\n- [ ] Pin ruff in ${refusedFile}\n## Acceptance Criteria\n- [ ] a` });
+    const run = async ({ head, consecutiveFixRounds = 0, forceRetry = false, tasks }) => {
+      const body = tasks ? `## Tasks\n${tasks}\n## Acceptance Criteria\n- [ ] a` : pr(head).body;
+      const comments = refusalComments({ prNumber: 6138, refusedHead: 'sha-delivered', files: [refusedFile], productive: true });
+      if (consecutiveFixRounds) {
+        comments.push({ id: 33, body: formatStateComment({ trace: '', iteration: 3,
+          consecutive_fix_rounds: consecutiveFixRounds }), html_url: 'https://example.com/33' });
+      }
+      const github = lintFailure(buildGithubStub({ pr: { ...pr(head), body }, comments,
+        workflowRuns: [{ id: 3001, head_sha: head, conclusion: 'failure' }] }));
+      return evaluateKeepaliveLoop({ github, context: buildContext(6138), core: buildCore(), forceRetry });
+    };
+    // Normal fix round and the bypass that continues with the tasks both repeat the refused work.
+    for (const consecutiveFixRounds of [0, 2]) {
+      const blocked = await run({ head: 'sha-delivered', consecutiveFixRounds });
+      assert.equal(blocked.action, 'skip', `fix rounds ${consecutiveFixRounds}`);
+      assert.equal(blocked.reason, 'workflow-file-refused');
+    }
+    // The head moved (a concurrent push or a local agent's commit): the refusal no longer applies.
+    assert.equal((await run({ head: 'sha-advanced' })).reason, 'fix-lint');
+    assert.equal((await run({ head: 'sha-advanced', consecutiveFixRounds: 2 })).reason, 'bypass-fix-lint');
+    // The observed (later) head is only productivity evidence, never the refusal identity.
+    assert.equal((await run({ head: 'sha-observed' })).reason, 'fix-lint');
+    // An unrelated open task still needs a hosted round.
+    const mixed = await run({ head: 'sha-delivered',
+      tasks: `- [ ] Pin ruff in ${refusedFile}\n- [ ] Fix src/app.py` });
+    assert.equal(mixed.reason, 'fix-lint');
+    // An explicit retry is a user override.
+    assert.notEqual((await run({ head: 'sha-delivered', forceRetry: true })).reason, 'workflow-file-refused');
+  });
+
+  test(`a productive refusal receipt clears tried labels and stale backoff (${loopPath})`, async () => {
+    const { evaluateKeepaliveLoop } = require(loopPath);
+    const labels = [{ name: 'agent:codex' }, { name: 'agent:rate-limited' },
+      { name: 'agents:tried-codex' }, { name: 'agents:tried-claude' }];
+    const evaluate = async (productive) => {
+      const pr = { number: 6139, head: { ref: 'feature/refused', sha: 'sha-delivered' }, labels,
+        body: '## Tasks\n- [ ] Fix src/app.py\n## Acceptance Criteria\n- [ ] a' };
+      const github = buildGithubStub({ pr, workflowRuns: [{ head_sha: 'sha-delivered', conclusion: 'success' }],
+        comments: refusalComments({ prNumber: 6139, refusedHead: 'sha-delivered', files: [refusedFile], productive }) });
+      await evaluateKeepaliveLoop({ github, context: buildContext(6139), core: buildCore() });
+      return github.actions.filter(a => a.type === 'remove-label').map(a => a.name).sort();
+    };
+    assert.deepEqual(await evaluate(true),
+      ['agent:rate-limited', 'agents:tried-claude', 'agents:tried-codex']);
+    assert.deepEqual(await evaluate(false), [], 'an unmeasured or unproductive refusal clears nothing');
+  });
+}
 
 test('classifyCompletion covers provider quota, HTTP 429, failure and clean success', () => {
   const { classifyCompletion } = require('../keepalive_loop.js');

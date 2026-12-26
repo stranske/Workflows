@@ -2225,6 +2225,12 @@ jobs:
                 needs.run-cursor.outputs.refused-files ||
                 needs.run-muse.outputs.refused-files ||
                 needs.run-gemini.outputs.refused-files || '' }}
+          REFUSAL_HEAD_SHA: >-
+            ${{ needs.run-codex.outputs.refusal-head-sha ||
+                needs.run-claude.outputs.refusal-head-sha ||
+                needs.run-cursor.outputs.refusal-head-sha ||
+                needs.run-muse.outputs.refusal-head-sha ||
+                needs.run-gemini.outputs.refusal-head-sha || '' }}
           JOB_RESULT: >-
             ${{ needs.run-codex.result != 'skipped' &&
                 needs.run-codex.result ||
@@ -2255,6 +2261,9 @@ jobs:
           refused_args=()
           if [ -n "${REFUSED_FILES:-}" ]; then
             refused_args=(--refused-files "$REFUSED_FILES")
+            if [ -n "${REFUSAL_HEAD_SHA:-}" ]; then
+              refused_args+=(--refused-head-sha "$REFUSAL_HEAD_SHA")
+            fi
           fi
           python -m scripts.runner_lib record-completion \
             --provider "$PROVIDER" \

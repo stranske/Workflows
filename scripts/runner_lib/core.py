@@ -2135,6 +2135,7 @@ def record_completion(
     requested_model: str = "",
     reported_model: str = "",
     refused_files: Sequence[str] = (),
+    refused_head_sha: str = "",
 ) -> dict[str, Any]:
     """Persist terminal runner state after a dispatch finishes.
 
@@ -2225,6 +2226,10 @@ def record_completion(
         record["completion"]["refused_files"] = sorted(
             {str(path).strip() for path in refused_files if str(path).strip()}
         )
+        # The refusal binds to the verified delivery SHA, or for a refusal-only round to the exact
+        # remote head the rejected push targeted. ``observed_head_sha`` stays the productivity
+        # evidence and may be a later head.
+        record["completion"]["refused_head_sha"] = str(refused_head_sha or "").strip()
     if completion_reason == "rate_limited":
         ttl_config = json.loads(
             (
@@ -2507,6 +2512,7 @@ def _cmd_record_completion(args: argparse.Namespace) -> int:
         requested_model=args.requested_model,
         reported_model=args.reported_model,
         refused_files=[path for path in re.split(r"[,\n]", args.refused_files or "") if path],
+        refused_head_sha=args.refused_head_sha,
     )
     outputs = {
         "recorded": "false" if record.get("completion_recorded") is False else "true",
@@ -2647,6 +2653,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--refused-files",
         default="",
         help="comma-separated workflow files GitHub refused (with workflow_file_refused)",
+    )
+    complete.add_argument(
+        "--refused-head-sha",
+        default="",
+        help="SHA a workflow-file refusal is bound to (verified delivery or rejected target head)",
     )
     complete.add_argument(
         "--produced-work",

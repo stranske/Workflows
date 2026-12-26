@@ -68,9 +68,15 @@ which does not retry that refusal. It saves the refused changes to
 the rest. The runner uploads the patch as a run artifact and keeps it in one PR comment
 that later rounds edit. A local agent has to apply the patch. The round records
 `workflow_file_refused`, which measured progress does not override, together with the
-refused files. Keepalive skips the next hosted round (`workflow-file-refused`) while the
-PR head is still the refused round's head and every unchecked task names a refused file
-or `.github/workflows/`.
+refused files and the head the refusal is bound to: the verified delivery SHA, or for a
+refusal-only round the exact remote head the rejected push targeted. The later head observed
+for productivity is recorded separately, and a receipt that measured productive work still clears
+the provider backoff marker and `agents:tried-*` labels. Keepalive skips the next hosted round
+(`workflow-file-refused`), including an automatic failed-Gate fix or bypass round, while the PR
+head is still the refusal's head and every unchecked task needs only refused files. A task
+needs a refused file when it names it by its exact qualified path, or by a basename that
+identifies a single refused file, and names no other qualified path. Mentioning
+`.github/workflows/` alone does not match. An explicit retry bypasses the skip.
 
 On an eligible stalled PR carrying `agent:auto`, the [delegation policy](../../.github/scripts/agent_delegation_policy.js) chooses an untried, runnable provider. The tried labels and rate-limit receipts above govern subsequent selection.
 

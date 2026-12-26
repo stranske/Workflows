@@ -199,6 +199,9 @@ on:
       refused-files:
         description: 'Comma-separated workflow files GitHub refused to accept from the App'
         value: ${{ jobs.codex.outputs.refused-files }}
+      refusal-head-sha:
+        description: 'Verified delivery SHA a workflow-file refusal is bound to, or the exact rejected target head when nothing else was delivered'
+        value: ${{ jobs.codex.outputs.refusal-head-sha }}
       agent-execution-started:
         description: 'Whether the Run Codex step started'
         value: ${{ jobs.codex.outputs.agent-execution-started }}
@@ -323,6 +326,7 @@ jobs:
       files-changed: ${{ steps.commit.outputs.files-changed }}
       push-outcome: ${{ steps.commit.outputs.push-outcome }}
       refused-files: ${{ steps.commit.outputs.refused-files }}
+      refusal-head-sha: ${{ steps.commit.outputs.refusal-head-sha }}
       agent-execution-started: ${{ steps.run_codex.outputs.agent-execution-started }}
       capability-id: ${{ steps.capability_evidence.outputs.capability-id }}
       effect-fingerprint: ${{ steps.capability_evidence.outputs.effect-fingerprint }}
@@ -1203,6 +1207,7 @@ jobs:
           TARGET_BRANCH: ${{ inputs.pr_ref || github.ref_name }}
           PUSH_CODEX_BRANCH: ${{ steps.branch_publisher.outputs.shell }}
           CODEX_API_CLIENT: ${{ steps.branch_publisher.outputs.api_client }}
+          REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
         run: |
           set -euo pipefail
 
@@ -1379,14 +1384,17 @@ jobs:
                       --allow-unrelated-histories 2>/dev/null || true
                   fi
                 fi
+                # The same refusal-aware publication as the final publisher; its outputs are
+                # prefixed so the final step can carry a refusal recorded here.
                 watchdog_publish() {
-                  if [ -z "${PUSH_CODEX_BRANCH:-}" ]; then
-                    echo "::error::Codex publisher definition is unavailable." >&2
-                    return 79
-                  fi
                   local saved_sha
-                  saved_sha=$(PUSH_TOKEN="$PUSH_TOKEN" bash -c "$PUSH_CODEX_BRANCH" -- \
-                    "$MODE" "$PR_NUM" "$TARGET_BRANCH" "$REMOTE_URL") || return $?
+                  saved_sha=$(PUSH_TOKEN="$PUSH_TOKEN" \
+                    python3 .workflows-lib/scripts/push_agent_changes.py publish \
+                    --require-publisher --output-prefix watchdog- \
+                    --remote "$REMOTE_URL" --branch "$TARGET_BRANCH" \
+                    --mode "$MODE" --pr-number "$PR_NUM" \
+                    --patch-file "${REFUSED_PATCH:-${RUNNER_TEMP:-/tmp}/refused-workflow-files.patch}") ||
+                    return $?
                   [[ "$saved_sha" =~ ^[0-9a-f]{40}$ ]] || return 79
                 }
 
@@ -2060,6 +2068,11 @@ jobs:
         if: always()
         env:
           REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
+          # A refusal the pre-timeout watchdog recorded; the final report must not lose it.
+          CARRIED_REFUSED_FILES: >-
+            ${{ steps.run_codex.outputs.watchdog-push-outcome == 'workflow_file_refused' &&
+                steps.run_codex.outputs.watchdog-refused-files || '' }}
+          CARRIED_REFUSAL_HEAD_SHA: ${{ steps.run_codex.outputs.watchdog-refusal-head-sha }}
           MODE: ${{ inputs.mode }}
           PR_NUMBER: ${{ inputs.pr_number }}
           PR_REF: ${{ inputs.pr_ref }}
@@ -2072,6 +2085,19 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # A watchdog refusal with nothing left to publish here is still this run's outcome.
+          carry_watchdog_refusal() {
+            if [ -n "${CARRIED_REFUSED_FILES:-}" ] && [ -n "${GITHUB_OUTPUT:-}" ] &&
+              ! grep -q '^push-outcome=' "$GITHUB_OUTPUT"; then
+              {
+                echo "push-outcome=workflow_file_refused"
+                echo "refused-files=${CARRIED_REFUSED_FILES}"
+                echo "refusal-head-sha=${CARRIED_REFUSAL_HEAD_SHA:-}"
+              } >> "$GITHUB_OUTPUT"
+            fi
+          }
+          trap carry_watchdog_refusal EXIT
 
           if [ "${MODE}" = "e2e-test" ]; then
             git checkout -- codex-output*.md codex-prompt*.md 2>/dev/null || true
@@ -2109,45 +2135,15 @@ jobs:
 
           REMOTE_URL="https://x-access-token:${PUSH_TOKEN}@github.com/${{ github.repository }}"
           # GitHub refuses .github/workflows/ files from the App without the workflows
-          # permission. That refusal is not retried: push_agent_changes.py moves the refused
-          # files to $REFUSED_PATCH, re-commits the rest, and the rest is published once (#6138).
+          # permission. That refusal is not retried: push_agent_changes.py publish runs the pinned
+          # publisher, moves the refused files to $REFUSED_PATCH, re-commits the rest, and runs the
+          # pinned publisher once more for the rest (#6138). The watchdog uses the same command.
           publish() {
-            local push_log status=0 split_status=0
-            push_log="$(mktemp)"
-            publish_once "$@" 2>"$push_log" || status=$?
-            cat "$push_log" >&2
-            if [ "$status" -eq 0 ] || [ "${1:-push}" = verify ] ||
-              ! grep -qi 'to create or update workflow' "$push_log"; then
-              rm -f "$push_log"
-              return "$status"
-            fi
-            python3 .workflows-lib/scripts/push_agent_changes.py split \
+            python3 .workflows-lib/scripts/push_agent_changes.py publish \
               --remote "$REMOTE_URL" --branch "$TARGET_BRANCH" \
+              --mode "$MODE" --pr-number "$PR_NUMBER" \
               --patch-file "${REFUSED_PATCH:-${RUNNER_TEMP:-/tmp}/refused-workflow-files.patch}" \
-              --push-log "$push_log" >&2 || split_status=$?
-            rm -f "$push_log"
-            case "$split_status" in
-              0) publish_once "$@" ;;
-              2) return "$status" ;;
-              # Only refused workflow files changed: nothing else to publish.
-              3) return 78 ;;
-              *) return 1 ;;
-            esac
-          }
-
-          publish_once() {
-            if [ -z "${PUSH_CODEX_BRANCH:-}" ]; then
-              # The always-run final publisher can execute after a prior step is skipped.
-              if [ "$MODE" = keepalive ] && [ -n "$PR_NUMBER" ]; then
-                echo "::error::Codex publisher definition is unavailable." >&2
-                return 79
-              fi
-              if [ "${1:-push}" = verify ]; then return 0; fi
-              git push "$REMOTE_URL" "HEAD:$TARGET_BRANCH" >&2 || return $?
-              git rev-parse HEAD
-              return $?
-            fi
-            bash -c "$PUSH_CODEX_BRANCH" -- "$MODE" "$PR_NUMBER" "$TARGET_BRANCH" "$REMOTE_URL" "$@"
+              --operation "${1:-push}"
           }
 
           record_publication() {
@@ -2347,14 +2343,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr_number }}
           REFUSED_FILES: ${{ steps.commit.outputs.refused-files }}
-          HEAD_SHA: ${{ steps.commit.outputs.commit-sha }}
+          HEAD_SHA: ${{ steps.commit.outputs.refusal-head-sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ARTIFACT: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
         run: |
           python3 .workflows-lib/scripts/push_agent_changes.py comment \
             --repo "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
             --patch-file "${{ runner.temp }}/refused-workflow-files.patch" \
-            --files "$REFUSED_FILES" --head-sha "${HEAD_SHA:-$(git rev-parse HEAD)}" \
+            --files "$REFUSED_FILES" --head-sha "$HEAD_SHA" \
             --run-url "$RUN_URL" --artifact "$ARTIFACT"
 
       - name: Upload Codex output
