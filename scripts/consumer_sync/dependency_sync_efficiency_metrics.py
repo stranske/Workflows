@@ -433,9 +433,21 @@ def calculate(snapshot: dict[str, Any], now: datetime) -> dict[str, Any]:
 
 
 def fingerprint(report: dict[str, Any]) -> str:
+    # Hash the objective results and the collection status only. The sampling
+    # window bounds (metrics.period) and generation timestamps change on every
+    # run even when the underlying result is identical, so including them made
+    # the tracker marker differ on every run (#6043).
+    collection = report["collection"]
     evidence = {
-        "collection": report["collection"],
-        "metrics": report["metrics"],
+        "collection": {
+            "history_complete": bool(collection.get("history_complete", False)),
+            "window_complete": bool(collection.get("window_complete", False)),
+            "failures": sorted(str(failure) for failure in collection.get("failures", [])),
+            "limitations": sorted(
+                str(limitation) for limitation in collection.get("limitations", [])
+            ),
+        },
+        "metrics": {key: value for key, value in report["metrics"].items() if key != "period"},
         "advisory_slo": report["advisory_slo"],
     }
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()[:16]
