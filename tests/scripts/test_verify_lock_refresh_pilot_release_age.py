@@ -169,11 +169,15 @@ def test_verify_pilots_local_fixture_passes_uv_gate(tmp_path: Path) -> None:
 
 
 def test_main_live_pilots_blocked_on_uv_sync() -> None:
+    import os
+
+    import pytest
+
+    if not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"):
+        pytest.skip("GH_TOKEN/GITHUB_TOKEN not set; skipping live GitHub test")
     from scripts.verify_lock_refresh_pilot_release_age import main
 
     exit_code = main([])
     if exit_code == 0:
-        import pytest
-
         pytest.fail("pilots ready for release-age; update test to assert exit 0 only")
     assert exit_code == 1
