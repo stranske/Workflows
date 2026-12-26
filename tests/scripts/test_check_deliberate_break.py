@@ -554,6 +554,46 @@ def test_tamper_timeout_has_distinct_reason(tmp_path, monkeypatch) -> None:
     }
 
 
+def test_nested_function_assertions_do_not_preserve_parent_counts() -> None:
+    source = (
+        "def test_outer():\n" "    def _helper():\n" "        assert False\n" "    assert True\n"
+    )
+    relocated = (
+        "def test_outer():\n" "    def _helper():\n" "        assert False\n" "    _helper()\n"
+    )
+    base = deliberate_break._test_function_checks(source)
+    head = deliberate_break._test_function_checks(relocated)
+    assert base is not None and head is not None
+    assert base["test_outer"] == 1
+    assert head["test_outer"] == 0
+
+
+def test_module_level_assertion_removal_still_reported_with_new_deliberate_test(
+    tmp_path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(exist_ok=True)
+    test_file.write_text(
+        "assert setup_complete\n\n\n" "def test_existing():\n" "    assert True\n",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base test")
+    test_file.write_text(
+        "def test_existing():\n" "    assert True\n\n\n" "def test_new():\n" "    assert False\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "module invariant removed while adding deliberate test")
+    monkeypatch.chdir(repo)
+
+    removed = deliberate_break._changed_assertions(
+        base, "HEAD", "tests/test_app.py", repo, deliberate_test_name="test_new"
+    )
+    assert removed == ["-assert setup_complete"]
+
+
 def test_new_assertion_in_existing_test_file_is_not_tamper(tmp_path, monkeypatch) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()

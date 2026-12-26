@@ -233,6 +233,25 @@ def _break_line_failing_tests(break_line: str) -> list[str]:
     return failing
 
 
+def _break_line_passing_controls(break_line: str) -> list[str]:
+    """Return break-line test names tied to a passing expectation."""
+
+    matches = list(re.finditer(r"`(test_[A-Za-z_][A-Za-z0-9_]*)`", break_line))
+    passing: list[str] = []
+    for index, match in enumerate(matches):
+        stop = matches[index + 1].start() if index + 1 < len(matches) else len(break_line)
+        following = break_line[match.end() : stop]
+        if _PASSING_CONTROL_RE.search(following) and match.group(1) not in passing:
+            passing.append(match.group(1))
+    return passing
+
+
+def _named_line_is_passing_control(line: str, control_names: set[str]) -> bool:
+    if not control_names or "passes" not in line.lower():
+        return False
+    return any(re.search(rf"\b{re.escape(name)}\b", line) for name in control_names)
+
+
 def _fallback_named_test_line(section: str, break_line: str) -> str:
     """Pick the acceptance line for the deliberate-break named test."""
 
@@ -246,7 +265,8 @@ def _fallback_named_test_line(section: str, break_line: str) -> str:
     if not break_tests:
         return named_lines[0]
     failing = _break_line_failing_tests(break_line)
-    candidates = failing or break_tests
+    controls = _break_line_passing_controls(break_line)
+    candidates = failing or [name for name in break_tests if name not in controls]
     picked: list[str] = []
     for test_name in candidates:
         pattern = re.compile(rf"\b{re.escape(test_name)}\b")
@@ -255,6 +275,11 @@ def _fallback_named_test_line(section: str, break_line: str) -> str:
                 picked.append(line)
                 break
     if not picked:
+        control_set = set(controls)
+        for line in named_lines:
+            if _named_line_is_passing_control(line, control_set):
+                continue
+            return line
         return named_lines[0]
     # Several candidates are all expected to fail: any of them proves the break, so run the
     # first rather than returning nothing (which would skip verification silently).
@@ -1081,6 +1106,21 @@ def _is_assertion_check(node: ast.AST) -> bool:
     return False
 
 
+def _count_direct_body_assertions(node: ast.AST) -> int:
+    """Count assert/raises in a test function body, excluding nested ``def`` bodies."""
+
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return 0
+    count = 0
+    for child in node.body:
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for sub in ast.walk(child):
+            if _is_assertion_check(sub):
+                count += 1
+    return count
+
+
 def _test_function_checks(source: str | None) -> dict[str, int] | None:
     """Map each top-level (and class-level) test function to its assert/raises count."""
 
@@ -1093,7 +1133,7 @@ def _test_function_checks(source: str | None) -> dict[str, int] | None:
     functions: dict[str, int] = {}
 
     def _record(name: str, node: ast.AST) -> None:
-        functions[name] = sum(1 for child in ast.walk(node) if _is_assertion_check(child))
+        functions[name] = _count_direct_body_assertions(node)
 
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1141,6 +1181,62 @@ def _existing_tests_keep_checks(base: str, head: str, test_file: str, cwd: Path)
     return all(head_functions.get(name, 0) >= count for name, count in base_functions.items())
 
 
+def _removed_assertion_base_lineno(diff_text: str) -> dict[str, int]:
+    """Map each removed assertion diff line to its 1-based base line number."""
+
+    lineno_by_removed: dict[str, int] = {}
+    base_line = 0
+    for line in diff_text.splitlines():
+        if line.startswith("@@"):
+            match = re.match(r"@@ -(\d+)(?:,\d+)? \+", line)
+            if match:
+                base_line = int(match.group(1))
+            continue
+        if line.startswith("-") and not line.startswith("---"):
+            if ASSERTION_DIFF_RE.search(line):
+                lineno_by_removed[line[:240]] = base_line
+            base_line += 1
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            continue
+        if line.startswith(" "):
+            base_line += 1
+    return lineno_by_removed
+
+
+def _test_function_line_ranges(source: str | None) -> dict[str, tuple[int, int]]:
+    """Map tracked test functions to inclusive (start, end) line ranges."""
+
+    if source is None:
+        return {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+
+    ranges: dict[str, tuple[int, int]] = {}
+
+    def _record(name: str, node: ast.AST) -> None:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return
+        end = node.end_lineno or node.lineno
+        start = node.body[0].lineno if node.body else node.lineno
+        ranges[name] = (start, end)
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _record(node.name, node)
+        elif isinstance(node, ast.ClassDef):
+            for member in node.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _record(f"{node.name}.{member.name}", member)
+    return ranges
+
+
+def _lineno_in_test_function(lineno: int, ranges: dict[str, tuple[int, int]]) -> bool:
+    return any(start <= lineno <= end for start, end in ranges.values())
+
+
 def _changed_assertions(
     base: str,
     head: str,
@@ -1170,7 +1266,17 @@ def _changed_assertions(
         and _test_function_added(base, head, test_file, deliberate_test_name, cwd)
         and _existing_tests_keep_checks(base, head, test_file, cwd)
     ):
-        return []
+        base_source = _git_show_file(_diff_base(base, head, cwd), test_file, cwd)
+        ranges = _test_function_line_ranges(base_source)
+        lineno_by_removed = _removed_assertion_base_lineno(completed.stdout)
+        return [
+            line
+            for line in removed
+            if not (
+                (lineno := lineno_by_removed.get(line)) is not None
+                and _lineno_in_test_function(lineno, ranges)
+            )
+        ]
     return removed
 
 
@@ -1223,7 +1329,9 @@ def verify_spec(
 
     try:
         if enforce_tamper:
-            deliberate_test_name = spec.test_id.split("[", 1)[0].rpartition("::")[2] or None
+            deliberate_test_name = (
+                spec.test_id.split("[", 1)[0].partition("::")[2].replace("::", ".") or None
+            )
             tampered = _changed_assertions(
                 base,
                 head,

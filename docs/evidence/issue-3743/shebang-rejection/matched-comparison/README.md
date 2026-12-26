@@ -11,8 +11,8 @@ with only `tests/scripts/test_check_deliberate_break_shebang_rejection.py`
 added for the candidate. Both phases use `coverage.ini`, `-q -o addopts=`,
 and `-m not slow`.
 
-Baseline nodes: 342 (342 passed)
-Candidate nodes: 350 (350 passed)
+Baseline nodes: 344 (344 passed)
+Candidate nodes: 352 (352 passed)
 Added passing nodes: 8
 Removed nodes: 0
 Changed old outcomes: 0

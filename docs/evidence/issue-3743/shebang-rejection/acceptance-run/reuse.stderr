@@ -9,4 +9,4 @@ Traceback (most recent call last):
     output.mkdir(parents=True, exist_ok=False)
   File "/opt/anaconda3/lib/python3.12/pathlib.py", line 1311, in mkdir
     os.mkdir(self, mode)
-FileExistsError: [Errno 17] File exists: '/private/tmp/fresh-shebang-rejection-proof'
+FileExistsError: [Errno 17] File exists: '/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-additional-x42upscn/proof'

@@ -4,16 +4,16 @@
   "interpreter": "/opt/hostedtoolcache/Python/3.14.10/x64/bin/python",
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "a9aaa208191e6f4aa13df634353c1ab5bc16a09fe49e413eda650ffd586bb48c",
-      "bytes": 54154
+      "sha256": "093dab0d9c93791d1582b5ac3213ec12ec17cdb856436cec9854fae96aa35f5d",
+      "bytes": 58206
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "a9aaa208191e6f4aa13df634353c1ab5bc16a09fe49e413eda650ffd586bb48c",
-      "bytes": 54154
+      "sha256": "26eb767388b1d74a1729b6c73676c1f13fdd6a59482d4b062cbb07d1a84fc85b",
+      "bytes": 57718
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "d713db502e862561bf57648b14aa416eb789f612cfe0c4592e2917701d6f1acf",
-      "bytes": 102229
+      "sha256": "224eefa9c921e53a974841bdaa0f525ad3116f7ed76b394adcdf5b0c3c3d7c25",
+      "bytes": 103690
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -72,17 +72,17 @@
       "bytes": 6394
     },
     "tests/scripts/test_check_deliberate_break_named_test_selection.py": {
-      "sha256": "dec88624577b362fb19f4742ed3fe7182127e4c541fc22ec12254017c0aaac0f",
-      "bytes": 3901
+      "sha256": "343bf83c0d965149b56f43d577d93e10f09ab0f01d11460c167ea7c57a0c410a",
+      "bytes": 4531
     }
   },
   "stop_rule": "One literal attempt per command, 120 seconds each; no interpreter substitution for literal acceptance. Independent validation commands have 180-second limits.",
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "aedfc1cc4c3fcae636f69a1153a00f96fc4999c969fc160204c91b40df6830dc",
-    "bytes": 26701,
+    "sha256": "5e6e3d667ac809622638ef550461c678bf96a8637f54168b62d8baa2590b76f1",
+    "bytes": 26802,
     "verified_manifest_members": 38,
-    "manifest_sha256": "de865f88c9d01487278095bd85a86ccb1a21a1f30575bd109a42c52768f2319d"
+    "manifest_sha256": "aca75bb0897c31053649547b212ed1f1efa3107b74ba35898187fd097bfc0ff8"
   },
   "commands": {
     "literal-pytest": 127,
@@ -481,6 +481,6 @@
   },
   "binding_refresh": {
     "check_date": "2026-12-26",
-    "scope": "Refresh current bindings after the named-test helper patch in check_deliberate_break.py (#6265). Command receipts remain historical."
+    "scope": "Refresh current bindings after deliberate-break tamper/selection fixes (#6265)."
   }
 }

@@ -1,0 +1,16 @@
+{
+  "argv": [
+    "/opt/anaconda3/bin/python3",
+    "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6265__closer/docs/evidence/issue-3743/shebang-rejection/replay.py",
+    "--output",
+    "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-additional-x42upscn/proof"
+  ],
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6265__closer",
+  "attempt": 1,
+  "limit_seconds": 600,
+  "exit": 0,
+  "stdout": "{\"pair_count\": 8, \"output\": \"/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-additional-x42upscn/proof\"}\n",
+  "stderr": "",
+  "stopped": null,
+  "duration_seconds": 16.425
+}

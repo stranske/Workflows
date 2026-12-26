@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 342,
-  "candidate_nodes": 350,
-  "baseline_pass": 342,
-  "candidate_pass": 350,
+  "baseline_nodes": 344,
+  "candidate_nodes": 352,
+  "baseline_pass": 344,
+  "candidate_pass": 352,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -52,26 +52,26 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 755,
-      "candidate_statements": 755,
-      "baseline_branches": 346,
-      "candidate_branches": 346,
-      "statement_universe": 755,
-      "candidate_statement_universe": 755,
-      "branch_universe": 346,
-      "candidate_branch_universe": 346,
+      "baseline_statements": 831,
+      "candidate_statements": 831,
+      "baseline_branches": 394,
+      "candidate_branches": 394,
+      "statement_universe": 831,
+      "candidate_statement_universe": 831,
+      "branch_universe": 394,
+      "candidate_branch_universe": 394,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 755,
-      "candidate_statements": 755,
-      "baseline_branches": 346,
-      "candidate_branches": 346,
-      "statement_universe": 755,
-      "candidate_statement_universe": 755,
-      "branch_universe": 346,
-      "candidate_branch_universe": 346,
+      "baseline_statements": 828,
+      "candidate_statements": 828,
+      "baseline_branches": 394,
+      "candidate_branches": 394,
+      "statement_universe": 828,
+      "candidate_statement_universe": 828,
+      "branch_universe": 394,
+      "candidate_branch_universe": 394,
       "statements_identical": true,
       "branches_identical": true
     }
@@ -85,76 +85,76 @@
       "removed_lines": [],
       "added_branches": [
         [
-          832,
-          839
+          857,
+          864
         ]
       ],
       "removed_branches": []
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "added_lines": [
-        772,
-        773,
-        775,
-        778,
-        779,
-        785,
-        831,
-        832
+        797,
+        798,
+        800,
+        803,
+        804,
+        810,
+        856,
+        857
       ],
       "removed_lines": [],
       "added_branches": [
         [
-          774,
-          775
+          799,
+          800
         ],
         [
-          784,
-          785
+          809,
+          810
         ],
         [
-          830,
-          831
+          855,
+          856
         ],
         [
-          832,
-          839
+          857,
+          864
         ]
       ],
       "removed_branches": []
     }
   },
   "baseline_totals": {
-    "covered_lines": 1198,
-    "num_statements": 1510,
-    "percent_covered": 76.74841053587647,
-    "percent_covered_display": "77",
-    "missing_lines": 312,
+    "covered_lines": 1259,
+    "num_statements": 1659,
+    "percent_covered": 72.78299959133633,
+    "percent_covered_display": "73",
+    "missing_lines": 400,
     "excluded_lines": 0,
-    "percent_statements_covered": 79.33774834437087,
-    "percent_statements_covered_display": "79",
-    "num_branches": 692,
-    "num_partial_branches": 80,
-    "covered_branches": 492,
-    "missing_branches": 200,
-    "percent_branches_covered": 71.09826589595376,
-    "percent_branches_covered_display": "71"
+    "percent_statements_covered": 75.88908981314044,
+    "percent_statements_covered_display": "76",
+    "num_branches": 788,
+    "num_partial_branches": 86,
+    "covered_branches": 522,
+    "missing_branches": 266,
+    "percent_branches_covered": 66.24365482233503,
+    "percent_branches_covered_display": "66"
   },
   "candidate_totals": {
-    "covered_lines": 1206,
-    "num_statements": 1510,
-    "percent_covered": 77.33878292461398,
-    "percent_covered_display": "77",
-    "missing_lines": 304,
+    "covered_lines": 1267,
+    "num_statements": 1659,
+    "percent_covered": 73.31426236207601,
+    "percent_covered_display": "73",
+    "missing_lines": 392,
     "excluded_lines": 0,
-    "percent_statements_covered": 79.86754966887418,
-    "percent_statements_covered_display": "80",
-    "num_branches": 692,
-    "num_partial_branches": 77,
-    "covered_branches": 497,
-    "missing_branches": 195,
-    "percent_branches_covered": 71.82080924855491,
-    "percent_branches_covered_display": "72"
+    "percent_statements_covered": 76.37130801687763,
+    "percent_statements_covered_display": "76",
+    "num_branches": 788,
+    "num_partial_branches": 83,
+    "covered_branches": 527,
+    "missing_branches": 261,
+    "percent_branches_covered": 66.87817258883248,
+    "percent_branches_covered_display": "67"
   },
   "expected_added_nodes": [
     [
@@ -834,12 +834,22 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_module_level_assertion_removal_still_reported_with_new_deliberate_test",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_named_pytest_command_ignores_suite_wide_addopts[]",
         "passed"
       ],
       [
         "tests.scripts.test_check_deliberate_break",
         "test_named_pytest_command_ignores_suite_wide_addopts[templates/consumer-repo/]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_nested_function_assertions_do_not_preserve_parent_counts",
         "passed"
       ],
       [
@@ -2546,12 +2556,22 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_module_level_assertion_removal_still_reported_with_new_deliberate_test",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_named_pytest_command_ignores_suite_wide_addopts[]",
         "passed"
       ],
       [
         "tests.scripts.test_check_deliberate_break",
         "test_named_pytest_command_ignores_suite_wide_addopts[templates/consumer-repo/]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_nested_function_assertions_do_not_preserve_parent_counts",
         "passed"
       ],
       [

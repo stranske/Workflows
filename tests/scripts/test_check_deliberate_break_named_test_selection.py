@@ -51,6 +51,21 @@ def test_fallback_named_test_line_prefers_confirm_named_test(prefix: str) -> Non
 
 
 @pytest.mark.parametrize("prefix", _COPIES)
+def test_fallback_named_test_line_ignores_passing_control_when_break_line_names_only_that(
+    prefix: str,
+) -> None:
+    pick = _helper(prefix)["_fallback_named_test_line"]
+    section = (
+        "- Named test: `tests/store/test_docs.py::test_every_page_linked` passes.\n"
+        "- Named test: a new `tests/store/test_facts.py::test_text_names_basis`.\n"
+    )
+    break_line = "Deliberate-break: confirm `test_every_page_linked` still passes."
+    picked = pick(section, break_line)
+    assert "test_text_names_basis" in picked
+    assert "test_every_page_linked" not in picked
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
 def test_fallback_named_test_line_skips_passing_control_listed_first(prefix: str) -> None:
     pick = _helper(prefix)["_fallback_named_test_line"]
     section = (

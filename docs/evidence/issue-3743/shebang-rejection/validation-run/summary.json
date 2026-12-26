@@ -1,6 +1,6 @@
 {
   "role": "Current validation receipts for full-repository Black, focused Ruff, strict template completeness, and git diff --check. Historical README.md, summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are earlier receipts. acceptance-run/ retains the eight-case pytest and replay commands.",
-  "check_date": "2026-11-06",
+  "check_date": "2026-12-26",
   "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__4472__closer",
   "interpreters": {
     "python": {
@@ -187,20 +187,20 @@
     },
     "docs/evidence/issue-3743/shebang-rejection/acceptance-run": {
       "kind": "tree",
-      "sha256": "7345a0e8f2442e885f5d32af3b080bbc6e3e70b4459c32568a6b9de9610df2af",
-      "bytes": 1527731,
-      "files": 111
+      "sha256": "dd2b880b02e7420c3fd60165103989a0bd70e30fa012844dd40b0f3352aa4353",
+      "bytes": 1631725,
+      "files": 114
     },
     "scripts/check_deliberate_break.py": {
       "kind": "file",
-      "sha256": "a9aaa208191e6f4aa13df634353c1ab5bc16a09fe49e413eda650ffd586bb48c",
-      "bytes": 54154,
+      "sha256": "093dab0d9c93791d1582b5ac3213ec12ec17cdb856436cec9854fae96aa35f5d",
+      "bytes": 58206,
       "files": 1
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "kind": "file",
-      "sha256": "a9aaa208191e6f4aa13df634353c1ab5bc16a09fe49e413eda650ffd586bb48c",
-      "bytes": 54154,
+      "sha256": "26eb767388b1d74a1729b6c73676c1f13fdd6a59482d4b062cbb07d1a84fc85b",
+      "bytes": 57718,
       "files": 1
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
