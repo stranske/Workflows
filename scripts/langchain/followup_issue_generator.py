@@ -1252,20 +1252,52 @@ def _invoke_llm(
 
 
 def _extract_json(text: str) -> dict[str, Any]:
-    """Extract JSON from LLM response, handling markdown code blocks."""
+    """Extract JSON from LLM response, handling markdown code blocks.
+
+    Tries to find valid JSON by:
+    1. First looking for a ```json or ``` fence and decoding from within
+    2. Otherwise, trying all { positions to find a valid JSON object
+
+    This preserves literal ``` inside JSON string values and handles prose
+    containing {...} before the actual JSON block.
+    """
+    decoder = json.JSONDecoder()
+
+    # Try to find a fenced JSON block first
+    fence_match = re.search(r"^```(?:json)?\s*\n([\s\S]*?)\n```\s*$", text.strip(), re.MULTILINE)
+    if fence_match:
+        try:
+            obj, _end = decoder.raw_decode(fence_match.group(1))
+            if isinstance(obj, dict):
+                return cast(dict[str, Any], obj)
+        except json.JSONDecodeError as exc:
+            LOGGER.warning("Failed to parse JSON from LLM response: %s", exc)
+
+    # Search through all { positions to find a valid JSON object
     start = text.find("{")
     if start < 0:
         LOGGER.warning("No JSON object found in LLM response")
         return {}
 
-    decoder = json.JSONDecoder()
-    try:
-        obj, _end = decoder.raw_decode(text, start)
-    except json.JSONDecodeError as exc:
-        LOGGER.warning("Failed to parse JSON from LLM response: %s", exc)
-        return {}
+    # Try each { position until we find a valid dict
+    has_tried_decode = False
+    while start >= 0:
+        try:
+            obj, _end = decoder.raw_decode(text, start)
+            if isinstance(obj, dict):
+                return cast(dict[str, Any], obj)
+            has_tried_decode = True
+        except json.JSONDecodeError as exc:
+            if not has_tried_decode:
+                LOGGER.warning("Failed to parse JSON from LLM response: %s", exc)
+                has_tried_decode = True
 
-    return cast(dict[str, Any], obj)
+        # Find the next {
+        start = text.find("{", start + 1)
+
+    if has_tried_decode:
+        LOGGER.warning("No valid JSON object found in LLM response")
+    return {}
 
 
 def _strip_markdown_fence(text: str) -> str:

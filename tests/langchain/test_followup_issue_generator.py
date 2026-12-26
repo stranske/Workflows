@@ -2182,6 +2182,24 @@ def test_extract_json_logs_when_object_cannot_be_decoded(caplog: pytest.LogCaptu
     assert any("Failed to parse JSON" in record.message for record in caplog.records)
 
 
+def test_extract_json_with_prose_containing_braces_before_json() -> None:
+    """Regression for #6041: _extract_json must handle prose containing {...} before valid JSON."""
+    # Prose with invalid braces followed by valid JSON
+    text1 = 'The analysis shows: {the result} and then the JSON: {"key": "value"}'
+    assert followup_issue_generator._extract_json(text1) == {"key": "value"}
+
+    # Prose with braces and then fenced JSON with fence chars in string
+    text2 = """Some text with {curly braces} before the JSON
+```json
+{"msg": "value with ``` fence chars"}
+```"""
+    assert followup_issue_generator._extract_json(text2) == {"msg": "value with ``` fence chars"}
+
+    # Multiple invalid braces before valid JSON
+    text3 = '{invalid} {also invalid} {"valid": "data"}'
+    assert followup_issue_generator._extract_json(text3) == {"valid": "data"}
+
+
 def _legacy_extract_json_without_raw_decode(text: str) -> dict[str, object]:
     """Pre-#6041 JSON extraction that splits at the first closing fence."""
     json_match = re.search(r"```(?:json)?\s*\n?([\s\S]*?)\n?```", text)
