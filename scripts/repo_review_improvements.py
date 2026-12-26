@@ -71,6 +71,7 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
     expires_on = (next_month - timedelta(days=1)).isoformat()
     previous = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
     entries = []
+    proposal_payloads: dict[str, str] = {}
     lines = [
         "# Monthly product improvements",
         "",
@@ -92,6 +93,7 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
         details = {"repo": repo, "expires_on": expires_on, "candidate": candidate}
         payload = json.dumps(details, indent=2, sort_keys=True) + "\n"
         identifier = "extend-" + hashlib.sha256(payload.encode()).hexdigest()[:16]
+        proposal_payloads[identifier] = payload
         title = " ".join(candidate["title"].split()[:20])
         words = candidate["required_change"].split()
         summary = " ".join(words[:34]) + ("…" if len(words) > 34 else "")
@@ -100,7 +102,6 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
             f"- [`{identifier}`](improvements-details/{identifier}.json) · "
             f"**{_markdown_text(repo)}** · **{_markdown_text(title)}** · {_markdown_text(summary)}"
         )
-        _write(path.parent / "improvements-details" / f"{identifier}.json", payload)
 
     if entries:
         lines.extend(
@@ -117,6 +118,8 @@ def write_improvements(path: Path, repos: list[str], today: date) -> int:
         "prior_unpicked_cycles": _unpicked_cycles(path, previous) if previous is not None else 0,
         "entries": entries,
     }
+    for identifier, payload in proposal_payloads.items():
+        _write(path.parent / "improvements-details" / f"{identifier}.json", payload)
     _write(path.with_suffix(".md"), "\n".join(lines) + "\n")
     _write(path, json.dumps(report, indent=2) + "\n")
     return len(entries)

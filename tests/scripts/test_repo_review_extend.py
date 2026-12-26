@@ -321,3 +321,32 @@ def test_improvements_report_refuses_incomplete_proposals(tmp_path, field, inval
 
     assert not report.exists()
     assert not report.with_suffix(".md").exists()
+
+
+def test_improvements_report_validates_every_repo_before_writing(tmp_path):
+    report = tmp_path / "docs/reports/repo-review/improvements.json"
+    other_repo = "stranske/trip-planner"
+    repos = [REPO, other_repo]
+    for repo in repos:
+        converged = report.parent / "round2" / repo.replace("/", "__") / "converged.json"
+        converged.parent.mkdir(parents=True)
+        candidate = proposal() if repo == REPO else {**proposal(), "live_check": {}}
+        converged.write_text(json.dumps({"extend_candidates": [candidate]}))
+
+    review_date = date(2026, 12, 26)
+    with pytest.raises(ValueError, match=rf"{other_repo}: extend_candidates\[0\]\.live_check:"):
+        write_improvements(report, repos, review_date)
+
+    assert not report.exists()
+    assert not report.with_suffix(".md").exists()
+    assert not list(report.parent.glob("improvements-details/*.json"))
+
+    converged.write_text(json.dumps({"extend_candidates": [proposal()]}))
+    assert write_improvements(report, repos, review_date) == 2
+    entries = json.loads(report.read_text())["entries"]
+    assert [entry["repo"] for entry in entries] == repos
+    markdown = report.with_suffix(".md").read_text()
+    for entry in entries:
+        details = report.parent / "improvements-details" / f"{entry['id']}.json"
+        assert details.is_file()
+        assert entry["id"] in markdown
