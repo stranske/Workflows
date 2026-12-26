@@ -9,6 +9,7 @@ claude ran a CLI that was never installed ("claude: command not found"). 11 of 1
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -26,7 +27,10 @@ PIP_ERROR = "ERROR: Package 'demo' requires a different Python: 3.14.10 not in '
 def _shared_script(run: str) -> str:
     """The step runs a shared script from the .workflows-lib checkout; run this repo's copy of it."""
     assert run.startswith("bash .workflows-lib/scripts/runner_lib/"), run
-    return run.replace(".workflows-lib/", f"{ROOT}/", 1)
+    parts = shlex.split(run)
+    assert len(parts) == 2 and parts[0] == "bash", run
+    relative = parts[1].removeprefix(".workflows-lib/")
+    return f"bash {shlex.quote(str(ROOT / relative))}"
 
 
 def _job(agent: str) -> dict:
