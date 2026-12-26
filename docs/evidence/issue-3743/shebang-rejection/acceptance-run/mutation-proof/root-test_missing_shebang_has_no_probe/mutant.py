@@ -1259,14 +1259,14 @@ def _lineno_in_nested_def(lineno: int, source: str | None) -> bool:
         return False
 
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            # Check if this is a nested function (not at module level)
-            # A nested function has a parent that is also a function or class
-            if not _is_top_level_or_class_member(node, tree):
-                start = node.lineno
-                end = node.end_lineno or node.lineno
-                if start <= lineno <= end:
-                    return True
+        # A nested function has a parent that is also a function or class.
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ) and not _is_top_level_or_class_member(node, tree):
+            start = node.lineno
+            end = node.end_lineno or node.lineno
+            if start <= lineno <= end:
+                return True
     return False
 
 
@@ -1274,7 +1274,6 @@ def _is_top_level_or_class_member(node: ast.AST, tree: ast.AST) -> bool:
     """Check if a node is at module level or a direct member of a class."""
     # Walk from the node up to the root, checking if we hit a FunctionDef/AsyncFunctionDef
     # before hitting the root or a ClassDef
-    current = node
     parent = None
 
     # Try to find the parent by walking the tree

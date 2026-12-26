@@ -5,7 +5,7 @@
     "coverage",
     "run",
     "--rcfile=docs/evidence/issue-3743/shebang-rejection/coverage.ini",
-    "--data-file=/Users/teacher/.codex/orchestrator/agent-runtime/claude/tmp/shebang-matched-comparison-o4rjelq3/candidate.coverage",
+    "--data-file=/Users/teacher/.codex/orchestrator/agent-runtime/claude/tmp/shebang-matched-comparison-95d5y0by/candidate.coverage",
     "-m",
     "pytest",
     "tests/scripts/test_check_deliberate_break.py",
@@ -30,7 +30,7 @@
   ],
   "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6277__closer",
   "exit": 0,
-  "duration_seconds": 132.665,
+  "duration_seconds": 130.024,
   "env_overrides": {
     "PYTEST_ADDOPTS": null,
     "COVERAGE_FILE": null
