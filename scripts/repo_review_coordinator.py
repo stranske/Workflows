@@ -1348,10 +1348,12 @@ def run(args: argparse.Namespace) -> int:
     improvements_path = output_dir / "improvements.json"
     review_date = date.today()
     monthly = False
+    improvements_failed = False
     if not args.repos:
         try:
             monthly = monthly_review_due(improvements_path, review_date)
         except (OSError, ValueError, KeyError, TypeError) as exc:
+            improvements_failed = True
             print(f"[coordinator] monthly improvements unavailable: {exc}", file=sys.stderr)
     target_repos: list[str]
     if args.repos:
@@ -1814,6 +1816,7 @@ def run(args: argparse.Namespace) -> int:
         if active_report is not None:
             notify_cmd.extend(["--improvements", str(active_report)])
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        improvements_failed = True
         print(f"[coordinator] monthly improvements failed: {exc}", file=sys.stderr)
     notify_result = run_subprocess(
         notify_cmd,
@@ -1864,6 +1867,7 @@ def run(args: argparse.Namespace) -> int:
             for r in reports
         )
         and final_result.succeeded
+        and not improvements_failed
         else 1
     )
 

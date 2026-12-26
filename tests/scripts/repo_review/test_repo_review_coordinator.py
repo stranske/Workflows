@@ -254,6 +254,7 @@ def test_coordinate_repo_allows_mocked_round1_to_round2_state_progression(
 
 
 def test_run_orders_docs_drift_between_backlog_and_notify(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(coordinator, "monthly_review_due", lambda *_: False)
     registry_path = tmp_path / "config" / "repo_review_registry.json"
     registry_path.parent.mkdir(parents=True, exist_ok=True)
     registry_path.write_text("{}", encoding="utf-8")
@@ -416,6 +417,7 @@ repos:
 
 
 def test_run_orders_scorecard_before_final_evaluator(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(coordinator, "monthly_review_due", lambda *_: False)
     registry_path = tmp_path / "config" / "repo_review_registry.json"
     registry_path.parent.mkdir(parents=True, exist_ok=True)
     registry_path.write_text("{}", encoding="utf-8")
@@ -478,6 +480,7 @@ def test_run_orders_scorecard_before_final_evaluator(tmp_path: Path, monkeypatch
 
 
 def test_run_keeps_scorecard_failure_non_fatal(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(coordinator, "monthly_review_due", lambda *_: False)
     registry_path = tmp_path / "config" / "repo_review_registry.json"
     registry_path.parent.mkdir(parents=True, exist_ok=True)
     registry_path.write_text("{}", encoding="utf-8")
@@ -2487,12 +2490,12 @@ def test_run_returns_one_when_preflight_fails(
     assert "preflight FAILED" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("improvements_published", [False, True])
+@pytest.mark.parametrize("improvements_state", ["due", "published", "write-error"])
 def test_run_archives_prior_cycle_and_summarizes_skip_gate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    improvements_published: bool,
+    improvements_state: str,
 ) -> None:
     registry_path = tmp_path / "config" / "repo_review_registry.json"
     registry_path.parent.mkdir(parents=True)
@@ -2506,8 +2509,14 @@ def test_run_archives_prior_cycle_and_summarizes_skip_gate(
         "{}", encoding="utf-8"
     )
     report_path = output_dir / "improvements.json"
-    if improvements_published:
+    if improvements_state == "published":
         coordinator.write_improvements(report_path, ["stranske/Example"], coordinator.date.today())
+    if improvements_state == "write-error":
+
+        def fail_write(*_args):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(coordinator, "write_improvements", fail_write)
 
     monkeypatch.setattr(
         coordinator,
@@ -2521,7 +2530,7 @@ def test_run_archives_prior_cycle_and_summarizes_skip_gate(
     )
 
     def skip_repo(*, repo, output_dir, extend, **_):
-        assert extend is not improvements_published
+        assert extend == (improvements_state != "published")
         coordinator.write_skip_converged(output_dir, repo, "unchanged fingerprint")
         return {
             "repo": repo,
@@ -2566,7 +2575,7 @@ def test_run_archives_prior_cycle_and_summarizes_skip_gate(
         repair_attempts=0,
         docs_drift_timeout=None,
     )
-    assert coordinator.run(args) == 0
+    assert coordinator.run(args) == (1 if improvements_state == "write-error" else 0)
     captured = capsys.readouterr()
     assert "queue-builder preview" not in captured.out
     assert [name for name, _ in calls].count("final-evaluator") == 1
@@ -2575,9 +2584,15 @@ def test_run_archives_prior_cycle_and_summarizes_skip_gate(
         output_dir / "approved-issue-queue.json"
     )
     markdown_path = report_path.with_suffix(".md")
-    assert notify_cmd[notify_cmd.index("--improvements") + 1] == str(markdown_path)
-    assert markdown_path.is_file()
-    assert json.loads(report_path.read_text())["entries"] == []
+    if improvements_state == "write-error":
+        assert "monthly improvements failed: disk full" in captured.err
+        assert "--improvements" not in notify_cmd
+        assert not markdown_path.exists()
+        assert not report_path.exists()
+    else:
+        assert notify_cmd[notify_cmd.index("--improvements") + 1] == str(markdown_path)
+        assert markdown_path.is_file()
+        assert json.loads(report_path.read_text())["entries"] == []
     assert "auto-archive:" in captured.out
     assert "SKIP gate fired" in captured.out
     assert "backlog-scan FAILED" in captured.err

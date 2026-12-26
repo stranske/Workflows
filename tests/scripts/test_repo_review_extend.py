@@ -56,6 +56,8 @@ def proposal():
 
 
 def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
+    output_dir = tmp_path / "docs/reports/repo-review"
+
     def propose(agent, prompt, *, progress_files, **kwargs):
         assert agent == "codex"
         assert '"scope": "extend"' in prompt
@@ -96,7 +98,7 @@ def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
         agent="codex",
         repo=REPO,
         repo_path=tmp_path,
-        output_dir=tmp_path,
+        output_dir=output_dir,
         workspace_root=tmp_path,
         template_path=tmp_path / "prompt.md",
         log_dir=tmp_path,
@@ -110,7 +112,7 @@ def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
     round2 = repo_review_round2_runner
     findings = {
         "codex": result.findings_path,
-        "claude": repo_review_round1_runner.round1_findings_path(tmp_path, "claude", REPO),
+        "claude": repo_review_round1_runner.round1_findings_path(output_dir, "claude", REPO),
     }
     findings["claude"].parent.mkdir(parents=True)
     findings["claude"].write_text(json.dumps({"candidates": []}))
@@ -134,7 +136,7 @@ def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
     def write_turn(**kwargs):
         results = {}
         for agent in kwargs["agents"]:
-            output = round2.round2_turn_path(tmp_path, REPO, kwargs["turn"], agent)
+            output = round2.round2_turn_path(output_dir, REPO, kwargs["turn"], agent)
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps({**turns[0], "agent": agent}))
             results[agent] = round2.AgentTurnResult(agent, kwargs["turn"], output, True, True)
@@ -147,10 +149,22 @@ def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(round2, "validate_reviewed_source_commit", lambda *_: "")
     monkeypatch.setattr(round2, "run_one_turn", write_turn)
-    args = round2.parse_args(["--repo", REPO, "--output-dir", str(tmp_path), "--dry-run"])
+    args = round2.parse_args(["--repo", REPO, "--output-dir", str(output_dir), "--dry-run"])
     assert round2.run(args) == 0
-    converged = json.loads(round2.round2_converged_path(tmp_path, REPO).read_text())
+    converged = json.loads(round2.round2_converged_path(output_dir, REPO).read_text())
     assert converged["extend_candidates"][0]["scope"] == "extend"
+
+    report_path = output_dir / "improvements.json"
+    assert write_improvements(report_path, [REPO], date(2026, 12, 26)) == 1
+    report = json.loads(report_path.read_text())
+    (entry,) = report["entries"]
+    assert entry["repo"] == REPO
+    assert entry["title"] == proposal()["title"]
+    assert report["expires_on"] == "2026-12-31"
+    markdown = report_path.with_suffix(".md").read_text()
+    assert entry["title"] in markdown
+    assert entry["id"] in markdown
+    assert "Picks expire after 2026-12-31." in markdown
 
     def converge(outputs, expected_agents=("codex", "claude")):
         resolutions = compute_convergence(
@@ -160,7 +174,7 @@ def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
         )
         return synthesize_converged(
             repo=REPO,
-            output_dir=tmp_path,
+            output_dir=output_dir,
             round1_paths=findings,
             turn_outputs=outputs,
             turns_completed=1,
