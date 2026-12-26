@@ -2374,3 +2374,28 @@ class TestRemainingProviderPaths:
         provider = get_llm_provider(force_provider="regex-fallback")
 
         assert type(provider) is RegexFallbackProvider
+
+    def test_setup_langsmith_tracing_disabled_explicitly(self, monkeypatch):
+        from tools import llm_provider
+
+        monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+        monkeypatch.setenv("LANGCHAIN_PROJECT", "test-project")
+
+        assert llm_provider._setup_langsmith_tracing() is False
+
+    def test_setup_langsmith_tracing_enabled(self, monkeypatch):
+        from tools import llm_provider
+
+        monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+        monkeypatch.setenv("LANGCHAIN_PROJECT", "test-project")
+
+        assert llm_provider._setup_langsmith_tracing() is True
+
+    def test_setup_langsmith_tracing_missing_api_key(self, monkeypatch):
+        from tools import llm_provider
+
+        monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+
+        assert llm_provider._setup_langsmith_tracing() is False

@@ -1805,3 +1805,128 @@ def test_long_recovery_window_does_not_count_duplicate_producer(tmp_path, monkey
     )
     assert not closed
     assert len(coverage_guard._load_ndjson(history)) == 30
+
+
+def test_compute_top_files_skips_non_dict_filepath():
+    coverage_data = {
+        "files": {
+            "not-a-string": {"summary": {"percent_covered": 50.0}},
+            "path1.py": {
+                "summary": {
+                    "percent_covered": 50.0,
+                    "covered_lines": 10,
+                    "missing_lines": 10,
+                    "num_statements": 20,
+                }
+            },
+        }
+    }
+    result = coverage_guard.compute_top_files(coverage_data)
+    assert len(result) == 1
+    assert result[0].path == "path1.py"
+
+
+def test_compute_top_files_skips_non_dict_data():
+    coverage_data = {
+        "files": {
+            "path1.py": "not-a-dict",
+            "path2.py": {
+                "summary": {
+                    "percent_covered": 50.0,
+                    "covered_lines": 10,
+                    "missing_lines": 10,
+                    "num_statements": 20,
+                }
+            },
+        }
+    }
+    result = coverage_guard.compute_top_files(coverage_data)
+    assert len(result) == 1
+    assert result[0].path == "path2.py"
+
+
+def test_compute_top_files_skips_missing_summary():
+    coverage_data = {
+        "files": {
+            "path1.py": {},
+            "path2.py": {
+                "summary": {
+                    "percent_covered": 50.0,
+                    "covered_lines": 10,
+                    "missing_lines": 10,
+                    "num_statements": 20,
+                }
+            },
+        }
+    }
+    result = coverage_guard.compute_top_files(coverage_data)
+    assert len(result) == 1
+    assert result[0].path == "path2.py"
+
+
+def test_compute_top_files_skips_non_dict_summary():
+    coverage_data = {
+        "files": {
+            "path1.py": {"summary": "not-a-dict"},
+            "path2.py": {
+                "summary": {
+                    "percent_covered": 50.0,
+                    "covered_lines": 10,
+                    "missing_lines": 10,
+                    "num_statements": 20,
+                }
+            },
+        }
+    }
+    result = coverage_guard.compute_top_files(coverage_data)
+    assert len(result) == 1
+    assert result[0].path == "path2.py"
+
+
+def test_compute_top_files_skips_missing_percent_covered():
+    coverage_data = {
+        "files": {
+            "path1.py": {"summary": {}},
+            "path2.py": {
+                "summary": {
+                    "percent_covered": 50.0,
+                    "covered_lines": 10,
+                    "missing_lines": 10,
+                    "num_statements": 20,
+                }
+            },
+        }
+    }
+    result = coverage_guard.compute_top_files(coverage_data)
+    assert len(result) == 1
+    assert result[0].path == "path2.py"
+
+
+def test_compute_top_files_fallback_total():
+    coverage_data = {
+        "files": {
+            "path1.py": {
+                "summary": {
+                    "percent_covered": 50.0,
+                    "covered_lines": 10,
+                    "missing_lines": 10,
+                    "num_statements": 0,
+                }
+            },
+        }
+    }
+    result = coverage_guard.compute_top_files(coverage_data)
+    assert len(result) == 1
+    assert result[0].total == 20  # covered + missing = 10 + 10
+
+
+def test_parse_finite_float_non_finite():
+    assert coverage_guard._parse_finite_float(float("inf")) is None
+    assert coverage_guard._parse_finite_float(float("-inf")) is None
+    assert coverage_guard._parse_finite_float(float("nan")) is None
+
+
+def test_to_int_non_finite():
+    assert coverage_guard._to_int(float("inf"), default=0) == 0
+    assert coverage_guard._to_int(float("-inf"), default=0) == 0
+    assert coverage_guard._to_int(float("nan"), default=0) == 0
