@@ -38,6 +38,8 @@ const LEGACY_ALLOW_REMOVED_PATHS = [
   '.github/workflows/agents-belt-dispatcher.yml',
   '.github/workflows/agents-belt-worker.yml',
   '.github/workflows/agents-belt-conveyor.yml',
+  // Issue 6174 retired the Auto-Label Issues workflow across Workflows and consumers.
+  '.github/workflows/agents-auto-label.yml',
 ];
 
 const CONSUMER_ONLY_ALLOW_REMOVED_PATHS = [
