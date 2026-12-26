@@ -12,6 +12,9 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Missing result reporting is confined to the summary job, which previews skip.
+  // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
   // Guard-slot and PR-number failure diagnostics (#6048).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
@@ -194,6 +197,9 @@ const SOURCE_WORKFLOWS = new Set([
   // Guard-slot and PR-number failure diagnostics (#6048).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '31128b569a559f5915bcf3a0ae7585e9acebfbc30214423e5df652cca00acdc7',
+  // The summary job reports missing result names and fails after publishing its report.
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {

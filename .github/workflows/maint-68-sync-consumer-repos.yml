@@ -2352,6 +2352,8 @@ jobs:
           const report = buildSyncRunReport({
             results,
             targetRepos: parseRepos(process.env.TARGET_REPOS_JSON || ''),
+            // A deliberately skipped sync job produces no results by design.
+            resultsExpected: process.env.SYNC_JOB_RESULT !== 'skipped',
             registeredRepos,
             templateHash: process.env.TEMPLATE_HASH || '',
             dryRun: process.env.DRY_RUN === 'true',
@@ -2375,6 +2377,7 @@ jobs:
           REPORT_SCRIPT
         env:
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos || '{"repo":[]}' }}
+          SYNC_JOB_RESULT: ${{ needs.sync.result }}
           TEMPLATE_HASH: ${{ needs.prepare.outputs.template_hash || '' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           FORCE: ${{ inputs.force || 'false' }}
@@ -2451,6 +2454,17 @@ jobs:
           path: ${{ env.CONSUMER_SYNC_RUN_REPORT_JSON }}
           retention-days: 14
           if-no-files-found: warn
+
+      - name: Fail when sync results are missing
+        run: |
+          missing="$(jq -r '(.missing_results // [])[]' "$CONSUMER_SYNC_RUN_REPORT_JSON")"
+          if [ -n "$missing" ]; then
+            echo "::error::Sync results are missing for these target repositories:"
+            printf '%s\n' "$missing" | while read -r repo; do
+              echo "::error::missing sync result: $repo"
+            done
+            exit 1
+          fi
 
   continue-delivery:
     name: Start generated delivery reconciliation
