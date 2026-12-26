@@ -1276,26 +1276,26 @@ def _is_top_level_or_class_member(node: ast.AST, tree: ast.AST) -> bool:
     # before hitting the root or a ClassDef
     current = node
     parent = None
-    
+
     # Try to find the parent by walking the tree
     for potential_parent in ast.walk(tree):
         if isinstance(potential_parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if node in potential_parent.body:
                 parent = potential_parent
                 break
-    
+
     if parent is None:
         # Node is at module level
         return True
-    
+
     if isinstance(parent, ast.ClassDef):
         # Node is a class member
         return True
-    
+
     if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
         # Node is nested inside another function
         return False
-    
+
     return True
 
 
@@ -1341,7 +1341,7 @@ def _changed_assertions(
             if line not in lineno_map:
                 lineno_map[line] = []
             lineno_map[line].append(lineno)
-        
+
         def _can_exempt(line: str) -> bool:
             """Check if a removed assertion line can be exempted from tamper reporting."""
             linenos = lineno_map.get(line)
@@ -1356,12 +1356,8 @@ def _changed_assertions(
                     return False
             # All occurrences are in test function direct bodies
             return True
-        
-        return [
-            line
-            for line in removed
-            if not _can_exempt(line)
-        ]
+
+        return [line for line in removed if not _can_exempt(line)]
     return removed
 
 

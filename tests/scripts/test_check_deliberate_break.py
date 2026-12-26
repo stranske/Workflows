@@ -2889,7 +2889,7 @@ def test_real_custom_command_collection_text_preserves_nonzero_contract(
 @pytest.mark.parametrize("prefix", ["", "templates/consumer-repo/"])
 def test_removed_assertion_module_level_and_in_test_identical(tmp_path, prefix, monkeypatch):
     """Test that module-level and in-test identical removed assertions are handled correctly.
-    
+
     When there are identical assertion lines removed at both module level and inside a test,
     the _removed_assertion_base_lineno function should return a list of tuples to preserve
     the base line numbers for each occurrence, not a dict that overwrites duplicates.
@@ -2897,7 +2897,7 @@ def test_removed_assertion_module_level_and_in_test_identical(tmp_path, prefix, 
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_repo(repo)
-    
+
     # Create a test file with an assertion at module level and the same one inside a test
     test_file = repo / "tests" / "test_example.py"
     test_file.parent.mkdir(exist_ok=True)
@@ -2915,7 +2915,7 @@ def test_function():
         encoding="utf-8",
     )
     base = _commit(repo, "base with assertions")
-    
+
     # Remove both assertions
     test_file.write_text(
         """import pytest
@@ -2928,12 +2928,12 @@ def test_function():
     )
     _commit(repo, "remove assertions")
     monkeypatch.chdir(repo)
-    
+
     # Load the helper from the appropriate location
     helper = runpy.run_path(
         str(Path(__file__).resolve().parents[2] / prefix / "scripts/check_deliberate_break.py")
     )
-    
+
     # Get the diff
     completed = subprocess.run(
         ["git", "diff", "--no-ext-diff", "--unified=0", f"{base}...HEAD", "--", test_file],
@@ -2942,10 +2942,10 @@ def test_function():
         capture_output=True,
         text=True,
     )
-    
+
     # Call _removed_assertion_base_lineno
     removed_with_lineno = helper["_removed_assertion_base_lineno"](completed.stdout)
-    
+
     # Should return a list of tuples, not a dict
     assert isinstance(removed_with_lineno, list)
     # Should have 2 entries (module-level and in-test)
@@ -2961,7 +2961,7 @@ def test_function():
 @pytest.mark.parametrize("prefix", ["", "templates/consumer-repo/"])
 def test_removed_assertion_nested_helper(tmp_path, prefix, monkeypatch):
     """Test that removed assertions in nested helpers are not exempted.
-    
+
     Assertions removed from nested function definitions should be reported
     as tamper, not exempted, because the exemption only applies to assertions
     in the direct body of test functions.
@@ -2969,7 +2969,7 @@ def test_removed_assertion_nested_helper(tmp_path, prefix, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_repo(repo)
-    
+
     # Create a test file with a nested helper
     test_file = repo / "tests" / "test_example.py"
     test_file.parent.mkdir(exist_ok=True)
@@ -2986,7 +2986,7 @@ def test_function():
         encoding="utf-8",
     )
     base = _commit(repo, "base with nested helper")
-    
+
     # Remove assertion from nested helper
     test_file.write_text(
         """def helper():
@@ -3001,17 +3001,15 @@ def test_function():
     )
     _commit(repo, "remove nested assertion")
     monkeypatch.chdir(repo)
-    
+
     # Load the helper from the appropriate location
     helper_module = runpy.run_path(
         str(Path(__file__).resolve().parents[2] / prefix / "scripts/check_deliberate_break.py")
     )
-    
+
     # Check that the removed assertion is reported
-    changed = helper_module["_changed_assertions"](
-        base, "HEAD", str(test_file), repo
-    )
-    
+    changed = helper_module["_changed_assertions"](base, "HEAD", str(test_file), repo)
+
     # Should report the removed assertion from the nested helper
     assert len(changed) == 1
     assert "helper assertion" in changed[0]
