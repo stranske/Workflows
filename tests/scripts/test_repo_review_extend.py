@@ -661,6 +661,13 @@ def test_extend_pick_apply_records_marker_and_resets_unpicked_cycles(tmp_path, m
     queue.write_text(json.dumps({"issues": []}))
     upload = Mock(return_value={"created": [{"repo": REPO}], "skipped_duplicates": []})
     monkeypatch.setattr(upload_repo_review_issues, "upload_issues", upload)
+
+    class ReviewDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 26)
+
+    monkeypatch.setattr(upload_repo_review_issues, "date", ReviewDate)
     monkeypatch.setattr(
         sys,
         "argv",

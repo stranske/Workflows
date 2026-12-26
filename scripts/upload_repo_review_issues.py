@@ -809,7 +809,9 @@ def main() -> int:
     improvements = args.queue.with_name("improvements.json")
     try:
         picked_issue = (
-            resolve_extend_pick(improvements, extend_pick, date.today()) if extend_pick else None
+            resolve_extend_pick(improvements, extend_pick, date.today())
+            if extend_pick is not None
+            else None
         )
         metadata = json.loads(args.queue.read_text(encoding="utf-8"))
         hold = metadata.get("intake_hold", {})
