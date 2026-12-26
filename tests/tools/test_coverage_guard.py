@@ -1084,6 +1084,19 @@ def test_get_hotspots_handles_unexpected_payloads() -> None:
     )
 
 
+def test_get_hotspots_skips_entries_with_non_dict_summary() -> None:
+    coverage_data = {
+        "files": {
+            "bad.py": {"summary": "not-a-dict"},
+            "good.py": {"summary": {"percent_covered": 40.0, "missing_lines": 12}},
+        }
+    }
+
+    hotspots = coverage_guard._get_hotspots(coverage_data)
+
+    assert hotspots == [{"file": "good.py", "coverage": 40.0, "missing_lines": 12}]
+
+
 def test_main_skips_when_trend_payload_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

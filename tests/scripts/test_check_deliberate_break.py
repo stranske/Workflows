@@ -422,6 +422,55 @@ def test_parse_pytest_node_id_in_backticks_rejects_partial_or_non_node_ids(line:
     assert deliberate_break._parse_pytest_node_id_in_backticks(line) is None
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- [ ] Named test: `tests/foo.py::`.",
+        "- [ ] Named test: `::test_widget`.",
+    ],
+)
+def test_parse_pytest_node_id_in_backticks_rejects_empty_file_or_name(line: str) -> None:
+    assert deliberate_break._parse_pytest_node_id_in_backticks(line) is None
+
+
+def test_uv_run_pytest_prefix_collects_uv_options_before_pytest() -> None:
+    command = ("uv", "run", "--frozen", "--with", "pkg", "pytest", "-q", "tests")
+    assert deliberate_break._uv_run_pytest_prefix(command) == (
+        "uv",
+        "run",
+        "--frozen",
+        "--with",
+        "pkg",
+    )
+
+
+def test_uv_run_pytest_prefix_ignores_uv_run_that_delegates_to_python_module() -> None:
+    assert deliberate_break._uv_run_pytest_prefix(("uv", "run", "python", "-m", "pytest")) is None
+
+
+def test_uv_module_pytest_prefix_returns_none_when_module_operand_is_not_pytest() -> None:
+    assert deliberate_break._uv_module_pytest_prefix(("uv", "run", "-m", "python")) is None
+
+
+def test_is_assertion_check_treats_bare_raises_name_as_assertion() -> None:
+    tree = ast.parse("def test_case():\n    raises(ValueError)\n")
+    call = tree.body[0].body[0].value
+    assert deliberate_break._is_assertion_check(call)
+
+
+def test_test_function_checks_counts_class_level_test_methods() -> None:
+    source = """
+class TestCase:
+    def test_method(self):
+        assert True
+"""
+    assert deliberate_break._test_function_checks(source) == {"TestCase.test_method": 1}
+
+
+def test_test_function_added_rejects_empty_pytest_parametrize_name(tmp_path) -> None:
+    assert not deliberate_break._test_function_added("base", "HEAD", "tests/t.py", "[", tmp_path)
+
+
 def test_break_line_failing_tests_ignore_passing_controls() -> None:
     break_line = (
         "- [ ] Deliberate break: revert `app.py`; `test_controls` still passes "
