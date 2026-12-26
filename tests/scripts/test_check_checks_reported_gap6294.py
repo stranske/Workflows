@@ -727,7 +727,12 @@ def test_legacy_python_matrix_binding_uses_audited_transcript(monkeypatch):
         run,
         inputs,
     )
-    assert "matrix" in bound["strategy"]
+    assert bound["strategy"]["matrix"] == {
+        "include": [
+            {"python-version": "3.12"},
+            {"python-version": "3.13"},
+        ]
+    }
     assert run["matrix_evidence"][0]["receipt_source"] == "audited legacy step transcript"
 
 
