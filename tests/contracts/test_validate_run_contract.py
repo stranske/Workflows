@@ -1138,6 +1138,109 @@ def test_one_year_window_with_basis_passes(tmp_path: Path) -> None:
     assert report.conformant, [v.message for v in report.violations]
 
 
+def test_annualised_window_year_9999_full_calendar_year_passes(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            variable_id="var:ann-ret-9999",
+            window_start="9999-01-01",
+            window_end="9999-12-31",
+            fact_refs=["var:ret-9999-01", "var:ret-9999-12"],
+        )
+    )
+    report = _report_for(_write("window_9999_full_year.json", payload))
+    assert report.conformant, [v.message for v in report.violations]
+
+
+def test_annualised_window_year_9999_under_one_year_fails(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            variable_id="var:ann-ret-9999-short",
+            window_start="9999-01-01",
+            window_end="9999-12-30",
+            fact_refs=["var:ret-9999-01", "var:ret-9999-12"],
+        )
+    )
+    path = _write("window_9999_short.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert [(v.path, v.message) for v in report.violations] == [
+        (
+            f"{path}:/facts/0/window_end",
+            "annualised window_value facts need a window of at least one year "
+            "(GIPS); got 9999-01-01 to 9999-12-30",
+        )
+    ]
+
+
+def test_annualised_leap_day_window_one_year_passes(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            window_start="2024-02-29",
+            window_end="2025-02-28",
+            fact_refs=["var:ret-2024-02", "var:ret-2025-02"],
+        )
+    )
+    report = _report_for(_write("window_leap_full_year.json", payload))
+    assert report.conformant, [v.message for v in report.violations]
+
+
+def test_annualised_leap_day_window_one_day_short_fails(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    payload = _valid_window_payload(
+        _make_window_fact(
+            window_start="2024-02-29",
+            window_end="2025-02-27",
+            fact_refs=["var:ret-2024-02", "var:ret-2025-02"],
+        )
+    )
+    path = _write("window_leap_one_day_short.json", payload)
+    report = _report_for(path)
+    assert not report.conformant
+    assert [(v.path, v.message) for v in report.violations] == [
+        (
+            f"{path}:/facts/0/window_end",
+            "annualised window_value facts need a window of at least one year "
+            "(GIPS); got 2024-02-29 to 2025-02-27",
+        )
+    ]
+
+
+def test_window_value_currency_rejection(tmp_path: Path) -> None:
+    _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
+        _window_value_fact_set_helpers(tmp_path)
+    )
+    currency_message = "currency must match ^[A-Z]{3}$"
+
+    def _assert_currency_failure(label: str, mutator) -> None:
+        payload = _valid_window_payload(_make_window_fact())
+        mutator(payload)
+        path = _write(f"window_currency_{label}.json", payload)
+        report = _report_for(path)
+        assert not report.conformant, label
+        currency_violations = [
+            v
+            for v in report.violations
+            if v.path.endswith("/facts/0/currency") and v.message == currency_message
+        ]
+        assert len(currency_violations) == 1, (label, [v.path for v in report.violations])
+
+    _assert_currency_failure("omitted", lambda p: p["facts"][0].pop("currency", None))
+    _assert_currency_failure("null", lambda p: p["facts"][0].__setitem__("currency", None))
+    _assert_currency_failure("lowercase", lambda p: p["facts"][0].__setitem__("currency", "usd"))
+    _assert_currency_failure("malformed", lambda p: p["facts"][0].__setitem__("currency", "US"))
+
+
 def test_drawdown_window_under_one_year_passes(tmp_path: Path) -> None:
     _, _, _make_window_fact, _valid_window_payload, _write, _report_for = (
         _window_value_fact_set_helpers(tmp_path)

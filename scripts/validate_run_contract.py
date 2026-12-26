@@ -155,15 +155,17 @@ def _validate_iso_calendar_date_field(
     return True
 
 
-def _add_one_calendar_year(start: date) -> date:
+def _day_after_one_calendar_year(start: date) -> date:
     try:
-        return start.replace(year=start.year + 1)
+        return date(start.year + 1, start.month, start.day)
     except ValueError:
-        return start.replace(year=start.year + 1, month=2, day=28)
+        return date(start.year + 1, 3, 1)
 
 
 def _min_annual_window_end(window_start: date) -> date:
-    return _add_one_calendar_year(window_start) - timedelta(days=1)
+    if window_start.year == 9999:
+        return date(9999, 12, 31)
+    return _day_after_one_calendar_year(window_start) - timedelta(days=1)
 
 
 def _validate_fact_set_evidence_locator(
