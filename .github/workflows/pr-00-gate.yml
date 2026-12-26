@@ -18,6 +18,9 @@ concurrency:
   group: pr-${{ github.event.pull_request.number || inputs.pr_number || github.ref_name }}-gate
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
+permissions:
+  contents: read
+
 jobs:
   resolve-pr:
     name: resolve Gate PR context
@@ -83,6 +86,9 @@ jobs:
     needs: resolve-pr
     name: detect changed files
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       doc_only: >-
         ${{ github.event_name == 'pull_request' && steps.classify.outputs.is-docs-only == 'true' }}
@@ -805,21 +811,41 @@ jobs:
             event.pull_request = JSON.parse(process.env.GATE_PR_JSON);
             event.number = event.pull_request.number;
             fs.writeFileSync(process.env.GITHUB_EVENT_PATH, JSON.stringify(event));
+      - name: Mint GitHub App Token
+        id: app_token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        continue-on-error: true
+        with:
+          client-id: ${{ secrets.WORKFLOWS_APP_ID || '0' }}
+          private-key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || 'dummy' }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-pull-requests: write
+
       - name: Apply runtime acceptance-criteria label
         env:
           PR_NUMBER: ${{ fromJSON(needs.resolve-pr.outputs.pull_request).number }}
+          GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          github-token: ${{ steps.app_token.outputs.token || secrets.ACTIONS_BOT_PAT || secrets.SERVICE_BOT_PAT || github.token }}
           script: |
             const issue_number = Number(process.env.PR_NUMBER);
+            const labelNames = (labels) =>
+              labels.map((label) => (typeof label === 'string' ? label : label.name));
+            // The resolved PR snapshot already carries the label: make zero API calls.
+            const snapshot = JSON.parse(process.env.GATE_PR_JSON || 'null');
+            if (labelNames((snapshot && snapshot.labels) || []).includes('acceptance-criteria')) {
+              return;
+            }
+            // Snapshot lacks the label: read live labels before adding it.
             const { data: issue } = await github.rest.issues.get({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number,
             });
-            const labels = issue.labels.map((label) =>
-              typeof label === 'string' ? label : label.name
-            );
+            const labels = labelNames(issue.labels);
             if (!labels.includes('acceptance-criteria')) {
               await github.rest.issues.addLabels({
                 owner: context.repo.owner,
@@ -842,6 +868,8 @@ jobs:
         fromJSON(needs.detect.outputs.run_core || 'true') &&
         fromJSON(needs.detect.outputs.docker_changed || 'false')
       }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/reusable-12-ci-docker.yml
 
   ledger-validation:

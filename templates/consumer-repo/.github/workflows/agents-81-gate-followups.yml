@@ -1721,6 +1721,26 @@ jobs:
           REPORTED_MODEL: >-
             ${{ needs.run-codex.outputs.reported-model ||
                 needs.run-claude.outputs.reported-model || '' }}
+          # push_agent_changes.py: workflow_file_refused when GitHub refused a .github/workflows/
+          # file from the App and only the other changes were pushed (#6138).
+          PUSH_OUTCOME: >-
+            ${{ needs.run-codex.outputs.push-outcome ||
+                needs.run-claude.outputs.push-outcome ||
+                needs.run-cursor.outputs.push-outcome ||
+                needs.run-muse.outputs.push-outcome ||
+                needs.run-gemini.outputs.push-outcome || '' }}
+          REFUSED_FILES: >-
+            ${{ needs.run-codex.outputs.refused-files ||
+                needs.run-claude.outputs.refused-files ||
+                needs.run-cursor.outputs.refused-files ||
+                needs.run-muse.outputs.refused-files ||
+                needs.run-gemini.outputs.refused-files || '' }}
+          REFUSAL_HEAD_SHA: >-
+            ${{ needs.run-codex.outputs.refusal-head-sha ||
+                needs.run-claude.outputs.refusal-head-sha ||
+                needs.run-cursor.outputs.refusal-head-sha ||
+                needs.run-muse.outputs.refusal-head-sha ||
+                needs.run-gemini.outputs.refusal-head-sha || '' }}
           JOB_RESULT: >-
             ${{ needs.run-codex.result != 'skipped' && needs.run-codex.result ||
                 (needs.run-claude.result != 'skipped' && needs.run-claude.result ||
@@ -1742,8 +1762,16 @@ jobs:
           fi
           COMPLETION_REASON=$(node -e '
             const { classifyCompletion } = require("./.github/scripts/keepalive_loop.js");
-            process.stdout.write(classifyCompletion(process.env.SUMMARY, process.env.EXIT_CODE));
+            process.stdout.write(classifyCompletion(
+              process.env.SUMMARY, process.env.EXIT_CODE, false, process.env.PUSH_OUTCOME));
           ')
+          refused_args=()
+          if [ -n "${REFUSED_FILES:-}" ]; then
+            refused_args=(--refused-files "$REFUSED_FILES")
+            if [ -n "${REFUSAL_HEAD_SHA:-}" ]; then
+              refused_args+=(--refused-head-sha "$REFUSAL_HEAD_SHA")
+            fi
+          fi
           python -m scripts.runner_lib record-completion \
             --provider "$PROVIDER" \
             --pr-number "$PR_NUMBER" \
@@ -1756,6 +1784,7 @@ jobs:
             --task-progress-after "$TASK_PROGRESS_AFTER" \
             --requested-model "$REQUESTED_MODEL" \
             --reported-model "$REPORTED_MODEL" \
+            ${refused_args[@]+"${refused_args[@]}"} \
             --storage auto
 
   prepare:
@@ -2271,8 +2300,8 @@ jobs:
         id: runner_dispatch
         if: steps.evaluate.outputs.should_run == 'true'
         env:
-          GH_TOKEN: ${{ env.WRITE_TOKEN }}
-          GITHUB_TOKEN: ${{ env.WRITE_TOKEN }}
+          GH_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.evaluate.outputs.pr_number }}
           HEAD_SHA: ${{ steps.evaluate.outputs.head_sha }}
           PROVIDER: ${{ steps.evaluate.outputs.agent_type || 'codex' }}

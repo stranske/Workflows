@@ -122,6 +122,7 @@ env:
     stranske/Doc-Lineage
     stranske/Deliverable-Render
     stranske/Manager-Mosaic
+    stranske/Manager-Diagnostics
 
 # Maint 68 and Maint 71 are both whole-body/head writers for the same stable
 # consumer PRs.  The shared repository-scoped group is the serialization
@@ -565,6 +566,7 @@ jobs:
           FORCE: ${{ inputs.force || false }}
           REQUESTED_REPOS: ${{ inputs.repos || '' }}
           CLEANUP_BRANCHES: ${{ inputs.cleanup_branches }}
+          URGENT_REASON: ${{ inputs.urgent_reason || '' }}
           REGISTERED_CONSUMER_REPOS: ${{ env.REGISTERED_CONSUMER_REPOS }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
@@ -663,6 +665,15 @@ jobs:
             }
             core.notice(line);
             await core.summary.addRaw(`${line}\n`).write();
+            if (state.state === 'writer-active'
+                && (context.eventName === 'schedule' || process.env.URGENT_REASON)) {
+              const other = (state.runs || []).find(run => Number(run.id) === Number(state.run_id));
+              const warning = `Nothing was delivered: this ${context.eventName === 'schedule' ? 'scheduled' : 'urgent'} `
+                + `Maint 68 run stood aside because another Maint 68 run is writing (run ${state.run_id}${other?.html_url ? `, ${other.html_url}` : ''}); `
+                + `changed repos ${changedCount} are waiting for the next delivery.`;
+              core.warning(warning);
+              await core.summary.addRaw(`${warning}\n`).write();
+            }
             core.setOutput('allowed', String(state.eligible));
 
       - name: Authorize canary payload mutation
@@ -2352,6 +2363,8 @@ jobs:
           const report = buildSyncRunReport({
             results,
             targetRepos: parseRepos(process.env.TARGET_REPOS_JSON || ''),
+            // A deliberately skipped sync job produces no results by design.
+            resultsExpected: process.env.SYNC_JOB_RESULT !== 'skipped',
             registeredRepos,
             templateHash: process.env.TEMPLATE_HASH || '',
             dryRun: process.env.DRY_RUN === 'true',
@@ -2375,6 +2388,7 @@ jobs:
           REPORT_SCRIPT
         env:
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos || '{"repo":[]}' }}
+          SYNC_JOB_RESULT: ${{ needs.sync.result }}
           TEMPLATE_HASH: ${{ needs.prepare.outputs.template_hash || '' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           FORCE: ${{ inputs.force || 'false' }}
@@ -2451,6 +2465,17 @@ jobs:
           path: ${{ env.CONSUMER_SYNC_RUN_REPORT_JSON }}
           retention-days: 14
           if-no-files-found: warn
+
+      - name: Fail when sync results are missing
+        run: |
+          missing="$(jq -r '(.missing_results // [])[]' "$CONSUMER_SYNC_RUN_REPORT_JSON")"
+          if [ -n "$missing" ]; then
+            echo "::error::Sync results are missing for these target repositories:"
+            printf '%s\n' "$missing" | while read -r repo; do
+              echo "::error::missing sync result: $repo"
+            done
+            exit 1
+          fi
 
   continue-delivery:
     name: Start generated delivery reconciliation

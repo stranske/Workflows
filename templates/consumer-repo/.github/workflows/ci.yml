@@ -7,10 +7,6 @@
 # - Type checking (mypy)
 # - Tests (pytest) on Python 3.13 and 3.14
 #
-# NOTE: Do NOT add a top-level 'permissions:' block here. It causes
-# startup_failure when calling reusable workflows. The reusable workflow
-# defines its own permissions.
-#
 # NOTE: Do NOT add a 'pull_request:' trigger here. Gate (pr-00-gate.yml)
 # already runs the same reusable Python CI on every pull request. Adding
 # a parallel pull_request trigger here causes a second concurrent
@@ -28,9 +24,15 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   python:
     name: Python CI
+    permissions:
+      contents: read
+      actions: read
     uses: stranske/Workflows/.github/workflows/reusable-10-ci-python.yml@main
     with:
       python-versions: '["3.13", "3.14"]'
