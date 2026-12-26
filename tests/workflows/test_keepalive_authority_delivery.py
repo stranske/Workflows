@@ -340,15 +340,7 @@ def _discover_reservation_cases() -> list[tuple[str, dict[str, object] | None]]:
 RESERVATION_CASES = _discover_reservation_cases()
 
 
-@pytest.mark.parametrize(
-    ("caller", "step"),
-    RESERVATION_CASES,
-    ids=[caller for caller, _ in RESERVATION_CASES],
-)
-@pytest.mark.parametrize("alias", ("GH_TOKEN", "GITHUB_TOKEN"))
-def test_every_reservation_caller_uses_the_service_bot_token(
-    caller: str, step: dict[str, object] | None, alias: str
-) -> None:
+def _assert_reservation_alias(caller: str, step: dict[str, object] | None, alias: str) -> None:
     expected = "${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}"
     if step is None:
         pytest.fail(f"no should-dispatch caller found in {caller}", pytrace=False)
@@ -358,6 +350,36 @@ def test_every_reservation_caller_uses_the_service_bot_token(
     actual = " ".join(str(env.get(alias, "")).split())
     if actual != expected:
         pytest.fail(f"{caller} uses an unexpected expression for {alias}", pytrace=False)
+
+
+@pytest.mark.parametrize(
+    ("caller", "step"),
+    RESERVATION_CASES,
+    ids=[caller for caller, _ in RESERVATION_CASES],
+)
+@pytest.mark.parametrize("alias", ("GH_TOKEN", "GITHUB_TOKEN"))
+def test_every_reservation_caller_uses_the_service_bot_token(
+    caller: str, step: dict[str, object] | None, alias: str
+) -> None:
+    _assert_reservation_alias(caller, step, alias)
+
+
+@pytest.mark.parametrize(
+    ("changed_alias", "unchanged_alias"),
+    [("GH_TOKEN", "GITHUB_TOKEN"), ("GITHUB_TOKEN", "GH_TOKEN")],
+)
+def test_reservation_check_rejects_a_change_to_either_alias(
+    changed_alias: str, unchanged_alias: str
+) -> None:
+    path = ROOT / ".github/workflows/autofix.yml"
+    step = _reservation_steps(path)[0]
+    env = step["env"]
+    assert isinstance(env, dict)
+    env[changed_alias] = "unexpected-reservation-expression"
+
+    _assert_reservation_alias(path.name, step, unchanged_alias)
+    with pytest.raises(pytest.fail.Exception, match=f"unexpected expression for {changed_alias}"):
+        _assert_reservation_alias(path.name, step, changed_alias)
 
 
 def test_runner_reservation_uses_service_bot_token_without_weakening_storage(
