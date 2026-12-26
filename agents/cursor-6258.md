@@ -17,6 +17,11 @@
 
 **Blocked on live fleet (not completable here):** T2–T4, A1–A3 (first post-sync `lockFileMaintenance` PR per pilot, release-age checks, post-setting 6-PR merge/lane-close counts, 4-run Renovate rule).
 
+## T1 automation (2026-12-26 ~19:30 UTC)
+
+- **Command:** `python scripts/verify_lock_refresh_pilot_uv_settings.py` (pilot list from `renovate-presets/fleet.json`; fetches `pyproject.toml` on `main`).
+- **Result:** exit **1** — both pilots still missing `[tool.uv] exclude-newer` / exemptions (same first break as below). Re-checked with `python scripts/sync_dev_dependencies.py --check --pyproject <fetched copy>`: exit **1** for Doc-Lineage and Manager-Mosaic.
+
 ## Re-verification & Fleet Scope Check (2026-12-26 ~19:16 UTC)
 
 - **Pilot dev-tool sync PRs (`deps: sync dev tool versions in:title`):** unchanged — **0** PRs created or merged after `2026-12-26T02:51:36Z` (`stranske/Workflows#6212`). Latest remain `Doc-Lineage#288` (`MERGED` `2026-12-23T23:33:50Z`) and `Manager-Mosaic#256` (`MERGED` `2026-12-23T23:34:03Z`). Both pilots' `pyproject.toml` on `main` still lack `[tool.uv]` / `exclude-newer`.

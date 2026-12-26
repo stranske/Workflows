@@ -1,0 +1,56 @@
+"""Tests for scripts/verify_lock_refresh_pilot_uv_settings.py (#6258 task 1)."""
+
+from pathlib import Path
+
+import pytest
+
+from scripts import sync_dev_dependencies as sdd
+from scripts.verify_lock_refresh_pilot_uv_settings import (
+    lock_refresh_pilot_repositories,
+    verify_pilots,
+)
+
+
+def test_lock_refresh_pilot_repositories_match_fleet_preset() -> None:
+    repos = lock_refresh_pilot_repositories()
+    assert set(repos) == {"stranske/Doc-Lineage", "stranske/Manager-Mosaic"}
+
+
+def test_verify_pilots_passes_when_uv_limit_present(tmp_path: Path) -> None:
+    root = tmp_path / "doc"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "doc"\nversion = "0"\n\n' + sdd.uv_age_limit_block(),
+        encoding="utf-8",
+    )
+    breaks, ok = verify_pilots(
+        ("stranske/Doc-Lineage",),
+        local_repos={"stranske/Doc-Lineage": root},
+    )
+    assert breaks == []
+    assert len(ok) == 1
+
+
+def test_verify_pilots_reports_missing_uv_table(tmp_path: Path) -> None:
+    root = tmp_path / "doc"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "doc"\nversion = "0"\n', encoding="utf-8"
+    )
+    breaks, ok = verify_pilots(
+        ("stranske/Doc-Lineage",),
+        local_repos={"stranske/Doc-Lineage": root},
+    )
+    assert ok == []
+    assert len(breaks) == 1
+    assert "exclude-newer" in breaks[0]
+
+
+def test_main_live_pilots_currently_missing_limit() -> None:
+    """Document current fleet state: main lacks [tool.uv] until Maint 52 lands post-#6212."""
+    from scripts.verify_lock_refresh_pilot_uv_settings import main
+
+    exit_code = main([])
+    if exit_code == 0:
+        pytest.fail("pilots now have exclude-newer on main; update test to assert exit 0 only")
+    assert exit_code == 1
