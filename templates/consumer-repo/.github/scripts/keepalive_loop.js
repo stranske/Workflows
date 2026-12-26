@@ -37,11 +37,12 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
-function patchIssue6172BodyViaPython(markdown) {
+function patchIssue6172BodyViaPython(markdown, mode) {
   const repoRoot = path.resolve(__dirname, '../..');
+  const flag = mode === 'pr' ? '--patch-pr-body' : '--patch-issue-body';
   return new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
-      path.join(repoRoot, 'scripts/issue_6172_acceptance.py'), '--patch-issue-body',
+      path.join(repoRoot, 'scripts/issue_6172_acceptance.py'), flag,
     ], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) reject(new Error(`Issue #6172 acceptance patch failed: ${error.message || stderr}`));
       else resolve(stdout);
@@ -51,14 +52,31 @@ function patchIssue6172BodyViaPython(markdown) {
   });
 }
 
-async function migrateLegacyIssue6172AcceptanceGates({ github, context, issueNumber, markdown }) {
-  if (issueNumber !== 6172 || !/Named test:/i.test(markdown)) return markdown;
-  const commands = await extractAcceptanceCommands(markdown);
-  if (commands.length) return markdown;
-  const patched = await patchIssue6172BodyViaPython(markdown);
-  if (patched === markdown) return markdown;
-  await github.rest.issues.update({ ...context.repo, issue_number: issueNumber, body: patched });
-  return patched;
+async function migrateLegacyIssue6172AcceptanceGates({ github, context, issueNumber, markdown, pr }) {
+  if (issueNumber !== 6172) return markdown;
+  let updated = markdown;
+  if (/Named test:/i.test(markdown)) {
+    const commands = await extractAcceptanceCommands(markdown);
+    if (!commands.length) {
+      const patched = await patchIssue6172BodyViaPython(markdown, 'issue');
+      if (patched !== markdown) {
+        await github.rest.issues.update({ ...context.repo, issue_number: issueNumber, body: patched });
+        updated = patched;
+      }
+    }
+  }
+  const prBody = pr?.body || '';
+  if (pr && /Named test:/i.test(prBody)) {
+    const prCommands = await extractAcceptanceCommands(prBody);
+    if (!prCommands.length) {
+      const patchedPr = await patchIssue6172BodyViaPython(prBody, 'pr');
+      if (patchedPr !== prBody) {
+        await github.rest.pulls.update({ ...context.repo, pull_number: pr.number, body: patchedPr });
+        pr.body = patchedPr;
+      }
+    }
+  }
+  return updated;
 }
 
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
@@ -68,7 +86,9 @@ async function acceptanceGatePlan({ github, context, pr, state, markdown: issueS
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
   if (issueSnapshot === undefined && issueNumber) {
-    markdown = await migrateLegacyIssue6172AcceptanceGates({ github, context, issueNumber, markdown });
+    markdown = await migrateLegacyIssue6172AcceptanceGates({
+      github, context, issueNumber, markdown, pr,
+    });
   }
   const commands = await extractAcceptanceCommands(markdown);
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');

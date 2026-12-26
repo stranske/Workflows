@@ -770,6 +770,45 @@ test('issue #6172 legacy acceptance prose is migrated to runnable pytest gates',
   assert.match(plan.commands[0].command, /test_altered_assertion_is_reported$/);
 });
 
+test('issue #6172 legacy acceptance prose is migrated on the pull request body too', async () => {
+  const legacyPrAcceptance = [
+    '### Acceptance Criteria',
+    '- [ ] Named test: `tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported` weakens assert.',
+    '- [ ] Deliberate break and revert — compare only the number of assertions.',
+  ].join('\n');
+  const pr = {
+    number: 6224,
+    head: { ref: 'orch/issue-6172', sha: 'gate-head' },
+    labels: [{ name: 'agent:cursor' }],
+    body: `Closes #6172\n${legacyPrAcceptance}`,
+  };
+  const context = buildContext(pr.number);
+  const issueBody = `## Tasks
+- [ ] Add checker.
+
+## Acceptance Criteria
+- [ ] Named test: \`tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported\` weakens assert.
+- [ ] Deliberate break and revert — compare only the number of assertions.
+`;
+  const prUpdates = [];
+  let issueBodyLive = issueBody;
+  const github = buildGithubStub({ pr, comments: [] });
+  github.rest.issues.get = async () => ({ data: { body: issueBodyLive } });
+  github.rest.issues.update = async (params) => {
+    issueBodyLive = params.body;
+    return { data: { body: params.body } };
+  };
+  github.rest.pulls.update = async (params) => {
+    prUpdates.push(params.body);
+    pr.body = params.body;
+    return { data: { body: params.body } };
+  };
+  const plan = await acceptanceGatePlan({ github, context, pr, state: {} });
+  assert.equal(prUpdates.length, 1);
+  assert.match(prUpdates[0], /pytest tests\/scripts\/test_check_test_reversal.py::test_altered_assertion_is_reported/);
+  assert.equal(plan.commands.length, 4);
+});
+
 test('deterministic verification falls back to PR criteria only without a linked issue', async () => {
   const pr = {
     number: 3979, head: { sha: 'gate-head' },
