@@ -457,9 +457,7 @@ jobs:
           do
             if [ ! -f ".workflows-lib/$script" ]; then
               echo "::error::workflows_ref (${WORKFLOWS_REF}) must include $script (issue #6144); pin workflows_ref to a commit on or after the runner_lib extraction merge."
-              if [ "$fail_on_missing" = "true" ]; then
-                exit 1
-              fi
+              exit 1
             fi
           done
 

@@ -314,3 +314,42 @@ def test_extracted_setup_steps_not_duplicated_in_runners(workflow_rel: str) -> N
         f"{workflow_rel}: expected exactly one setup-api-client call to remain "
         "(the .workflows-lib install); the bare call was extracted"
     )
+
+
+RUNNER_LIB_SCRIPTS = [
+    "scripts/runner_lib/install_python_deps.sh",
+    "scripts/runner_lib/surface_merge_conflicts.sh",
+]
+
+
+@pytest.mark.parametrize("missing_script", RUNNER_LIB_SCRIPTS)
+@pytest.mark.parametrize("workflow_rel", REUSABLE_RUN_WORKFLOWS)
+def test_validate_tooling_fails_closed_on_missing_runner_lib_script_in_e2e_mode(
+    tmp_path: Path, workflow_rel: str, missing_script: str
+) -> None:
+    """A missing runner_lib script must fail the run even when e2e-test relaxes other checks."""
+    step = next(
+        s for s in _workflow_steps(workflow_rel) if s.get("name") == "Validate workflows tooling"
+    )
+    agent = Path(workflow_rel).name.removeprefix("reusable-").removesuffix("-run.yml")
+    lib = tmp_path / ".workflows-lib"
+    (lib / ".github/scripts/node_modules").mkdir(parents=True)
+    (lib / "tools").mkdir()
+    (lib / "tools/codex_jsonl_parser.py").write_text("")
+    for script in RUNNER_LIB_SCRIPTS:
+        if script != missing_script:
+            (lib / script).parent.mkdir(parents=True, exist_ok=True)
+            (lib / script).write_text("")
+    env = os.environ | {f"{agent.upper()}_MODE": "e2e-test", "WORKFLOWS_REF": "old-ref"}
+
+    result = subprocess.run(
+        ["bash", "-c", step["run"]],
+        check=False,
+        capture_output=True,
+        cwd=tmp_path,
+        env=env,
+        text=True,
+    )
+
+    assert result.returncode != 0, f"{workflow_rel}: missing {missing_script} did not fail"
+    assert f"::error::workflows_ref (old-ref) must include {missing_script}" in result.stdout
