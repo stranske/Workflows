@@ -40,8 +40,10 @@ def preserve_scope_conflicts(
     ledger_path: Path,
     originals: dict[str, dict[str, Any]],
     allowed_repos: set[str],
+    filed_digests: dict[str, str] | None = None,
 ) -> None:
     """Retain unresolved new approval snapshots independently of generated queues."""
+    filed = filed_digests or {}
     path = ledger_path.with_name("approval-scope-conflicts.json")
     incoming = result.get("approval_scope_conflicts", [])
     if not incoming and not path.exists():
@@ -68,10 +70,14 @@ def preserve_scope_conflicts(
             # Retained history must validate even while its repository is paused.
             original = originals.get(conflict.get("finding_id"))
             current_digest = item_digest(issue)
+            # A top-up filing is the original record for an item it filed.
+            original_digest = filed.get(conflict.get("finding_id")) or (
+                item_digest(original) if original is not None else None
+            )
             if (
-                original is None
+                original_digest is None
                 or conflict.get("current_approved_item_sha256") != current_digest
-                or conflict.get("original_approved_item_sha256") != item_digest(original)
+                or conflict.get("original_approved_item_sha256") != original_digest
             ):
                 raise ValueError("Persistent approval conflict snapshot digest differs")
             key = (conflict["finding_id"], current_digest)
@@ -288,6 +294,21 @@ def merge_approval_ledger(
     for item in result["issues"]:
         identity = finding_id(item["repo"], item["title"])
         if identity in filed_top_up:
+            filing = filings[identity]
+            filed_scope = filing.get("approved_scope_sha256")
+            if filed_scope is not None and scope_digest(item) != filed_scope:
+                # A changed approval for an already-filed item is new scope,
+                # not the filed finding: keep it for reconciliation, never drop it.
+                result.setdefault("approval_scope_conflicts", []).append(
+                    {
+                        "finding_id": identity,
+                        "original_filing_status": "filed",
+                        "original_approved_item_sha256": filing["approved_item_sha256"],
+                        "current_approved_issue": copy.deepcopy(item),
+                        "current_approved_item_sha256": item_digest(item),
+                        "disposition": "reconciliation_required",
+                    }
+                )
             continue
         if identity not in suppressed:
             current.append(item)
@@ -310,7 +331,17 @@ def merge_approval_ledger(
     if not isinstance(hold, dict) or not isinstance(hold.get("active"), bool):
         raise ValueError("Approval ledger requires an explicit intake hold state")
     result["intake_hold"] = copy.deepcopy(hold)
-    preserve_scope_conflicts(result, ledger_path, originals, allowed_repos)
+    preserve_scope_conflicts(
+        result,
+        ledger_path,
+        originals,
+        allowed_repos,
+        {
+            identity: filing["approved_item_sha256"]
+            for identity, filing in filings.items()
+            if filing.get("approved_item_sha256")
+        },
+    )
     result["issues"].sort(
         key=lambda item: (
             item.get("priority_rank", 1),
@@ -354,6 +385,7 @@ def record_top_up_filing(
         "repo": original["repo"],
         "title": original["title"],
         "approved_item_sha256": item_digest(original),
+        "approved_scope_sha256": scope_digest(original),
         "source_queue_sha256": hashlib.sha256(raw).hexdigest(),
         "source_cycle": source_cycle,
         "authority": authority,

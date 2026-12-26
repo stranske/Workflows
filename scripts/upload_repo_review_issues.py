@@ -349,7 +349,8 @@ def load_top_up_config(feedback_path: Path) -> dict[str, Any]:
         raise ValueError("top_up.repositories must be a non-empty list")
     return {
         "target": target,
-        "repositories": [str(repo) for repo in repos],
+        # Duplicate slugs would plan the same repository's slots twice.
+        "repositories": list(dict.fromkeys(str(repo) for repo in repos)),
     }
 
 

@@ -549,7 +549,13 @@ any GitHub mutation; it validates issue bodies like the ordinary upload path.
 Filed items are recorded
 in the approval ledger only after GitHub creation succeeds. Unfiled ledger rows
 for top-up repositories are replaced each cycle rather than preserved across
-regeneration.
+regeneration. A later approval whose scope differs from an item top-up already
+filed is recorded in `approval_scope_conflicts`, not dropped. Repeated slugs in
+`top_up.repositories` are counted once.
+
+Overlapping `--top-up --apply` runs are unsupported: each run reads the open
+count before filing, so two concurrent runs can file past `target`. Run one at
+a time (the scheduled job is the only writer).
 
 To stop automatic top-up for a repository, remove it from `top_up.repositories`
 (and commit the config change). To pause the entire mode, clear the repository

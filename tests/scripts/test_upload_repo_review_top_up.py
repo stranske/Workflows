@@ -381,6 +381,48 @@ def test_changed_unfiled_item_does_not_block(tmp_path: Path, monkeypatch) -> Non
     assert regenerated["approval_ledger"]["counts"] == {"unfiled": 0, "filed": 1, "unknown": 0}
 
 
+def test_changed_approval_of_filed_top_up_item_is_a_scope_conflict(tmp_path: Path) -> None:
+    filed = queue_issue("Filed title", priority="high")
+    queue = tmp_path / "approved-issue-queue.json"
+    queue.write_text(json.dumps({"issues": [filed]}), encoding="utf-8")
+    ledger_path = tmp_path / "approval-ledger.json"
+    identity = ledger.finding_id(REPO, filed["title"])
+    ledger.record_top_up_filing(
+        ledger_path,
+        identity=identity,
+        issue_url="https://github.test/issues/5",
+        source_queue_path=queue,
+        source_cycle="top-up",
+        authority="owner",
+    )
+    unchanged = ledger.merge_approval_ledger(
+        {"issues": [filed]}, ledger_path, allowed_repos={REPO}, top_up_repos={REPO}
+    )
+    assert unchanged["issues"] == []
+    assert not unchanged.get("approval_scope_conflicts")
+
+    changed = dict(filed, body=filed["body"] + "\nNew scope paragraph.\n")
+    for _ in range(2):  # the persisted conflict must re-validate on the next merge
+        merged = ledger.merge_approval_ledger(
+            {"issues": [changed]}, ledger_path, allowed_repos={REPO}, top_up_repos={REPO}
+        )
+        assert merged["issues"] == []
+        conflicts = merged["approval_scope_conflicts"]
+        assert [c["finding_id"] for c in conflicts] == [identity]
+        assert conflicts[0]["original_filing_status"] == "filed"
+        assert conflicts[0]["current_approved_issue"]["body"] == changed["body"]
+        assert merged["upload_allowed"] is False
+
+
+def test_duplicate_top_up_repositories_are_counted_once(tmp_path: Path) -> None:
+    feedback = tmp_path / "feedback.json"
+    feedback.write_text(
+        json.dumps({"top_up": {"target": 2, "repositories": [REPO, "o/other", REPO]}}),
+        encoding="utf-8",
+    )
+    assert uploader.load_top_up_config(feedback)["repositories"] == [REPO, "o/other"]
+
+
 def test_empty_repository_reports_zero_left(tmp_path: Path, monkeypatch, capsys) -> None:
     top_up_patches(monkeypatch, tmp_path)
     summary = uploader.upload_top_up_issues([], prefix=["gh"], apply=False, top_up=TOP_UP)
