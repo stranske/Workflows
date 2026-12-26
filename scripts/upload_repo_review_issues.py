@@ -365,6 +365,58 @@ def count_open_repo_review_markers(existing_issues: list[dict[str, Any]]) -> int
     return count
 
 
+_TASK_PATH_SPAN = re.compile(r"`([^`\n]+)`")
+_TASK_UNQUOTED_PATH = re.compile(
+    r"(?<![\w./-])((?:\./)?(?:[\w.-]+/)+[\w.-]+|[\w.-]+\.[A-Za-z0-9]+)(?![\w./-])"
+)
+_TASK_LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
+_TASK_NODE_SUFFIX = re.compile(r"::.+$")
+_TASK_PATHISH_EXT = (
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".sh",
+    ".rb",
+    ".go",
+    ".rs",
+    ".java",
+    ".yml",
+    ".yaml",
+    ".json",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".md",
+    ".sql",
+    ".html",
+    ".css",
+    ".xml",
+    ".txt",
+    ".lock",
+    ".env",
+)
+
+
+def _normalise_task_path(raw: str) -> str | None:
+    candidate = _TASK_NODE_SUFFIX.sub("", raw.strip())
+    candidate = _TASK_LINE_SUFFIX.sub("", candidate)
+    if candidate.startswith("./"):
+        candidate = candidate[2:]
+    if not candidate or " " in candidate:
+        return None
+    if candidate.startswith("/") or any(part == ".." for part in candidate.split("/")):
+        return None
+    if "://" in candidate or candidate.startswith(("-", "@", "#", "$")):
+        return None
+    if any(char in candidate for char in "*?<>|"):
+        return None
+    if "/" not in candidate and not candidate.endswith(_TASK_PATHISH_EXT):
+        return None
+    return candidate
+
+
 def _task_paths_from_body(body: str) -> list[str]:
     paths: list[str] = []
     in_tasks = False
@@ -375,8 +427,15 @@ def _task_paths_from_body(body: str) -> list[str]:
             continue
         if not in_tasks or not re.search(r"\[\s\]", stripped):
             continue
-        for match in re.finditer(r"`([^`]+)`", stripped):
-            paths.append(match.group(1).strip())
+        seen: set[str] = set()
+        for match in _TASK_PATH_SPAN.finditer(stripped):
+            if (path := _normalise_task_path(match.group(1))) and path not in seen:
+                seen.add(path)
+                paths.append(path)
+        for match in _TASK_UNQUOTED_PATH.finditer(stripped):
+            if (path := _normalise_task_path(match.group(1))) and path not in seen:
+                seen.add(path)
+                paths.append(path)
     return paths
 
 
@@ -1087,15 +1146,10 @@ def main() -> int:
             raise ValueError("Invalid intake hold state; upload refused")
         if "upload_allowed" in metadata and not isinstance(metadata["upload_allowed"], bool):
             raise ValueError("Invalid upload permission; upload refused")
-        if not args.top_up:
-            if args.apply and (
-                hold.get("active") is True or metadata.get("upload_allowed") is False
-            ):
-                raise ValueError(
-                    "Owner intake hold active; upload refused before any GitHub mutation"
-                )
-            if args.apply and metadata.get("approval_scope_conflicts"):
-                raise ValueError("Unresolved approved scope conflicts; reconcile before upload")
+        if args.apply and (hold.get("active") is True or metadata.get("upload_allowed") is False):
+            raise ValueError("Owner intake hold active; upload refused before any GitHub mutation")
+        if args.apply and metadata.get("approval_scope_conflicts"):
+            raise ValueError("Unresolved approved scope conflicts; reconcile before upload")
         issues = load_queue(args.queue)
         if args.top_up:
             top_up = load_top_up_config(args.feedback)

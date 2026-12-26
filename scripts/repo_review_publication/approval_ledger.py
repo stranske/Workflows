@@ -234,14 +234,14 @@ def merge_approval_ledger(
         status = filing.get("status")
         if status not in counts:
             raise ValueError("Approval ledger filing status must be filed, unfiled or unknown")
-        if status == "unfiled" and repo_name in top_up:
-            # Top-up filing replaces unfiled snapshots each cycle; only filed rows bind history.
-            continue
-        identities.add(identity)
         if status == "filed" and not filing.get("issues"):
             raise ValueError("Filed ledger entry lacks issue evidence")
         if status == "unfiled" and filing.get("issues"):
             raise ValueError("Unfiled ledger entry contains conflicting filing evidence")
+        if status == "unfiled" and repo_name in top_up:
+            # Top-up filing replaces unfiled snapshots each cycle; only filed rows bind history.
+            continue
+        identities.add(identity)
         counts[status] += 1
         suppressed.add(identity)
         if status != "unfiled":

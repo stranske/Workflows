@@ -474,8 +474,10 @@ python scripts/upload_repo_review_issues.py \
 python scripts/upload_repo_review_issues.py ... --top-up --apply
 ```
 
-Top-up bypasses the owner intake hold and unresolved-scope holds that block the
-ordinary upload path; it still validates issue bodies. Filed items are recorded
+`--top-up --apply` still refuses queues when `intake_hold.active` is true,
+`upload_allowed` is false, or `approval_scope_conflicts` is unresolved, before
+any GitHub mutation; it validates issue bodies like the ordinary upload path.
+Filed items are recorded
 in the approval ledger only after GitHub creation succeeds. Unfiled ledger rows
 for top-up repositories are replaced each cycle rather than preserved across
 regeneration.

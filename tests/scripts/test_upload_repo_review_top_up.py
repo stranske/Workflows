@@ -447,3 +447,136 @@ def test_deliberate_break_count_closed_as_open_zeroes_top_up_slots() -> None:
     assert broken_open_count == 2
     assert max(0, target - open_count) == 1
     assert max(0, target - broken_open_count) == 0
+
+
+def _top_up_main_argv(tmp_path: Path, queue: Path) -> list[str]:
+    feedback = tmp_path / "feedback.json"
+    feedback.write_text(json.dumps({"top_up": TOP_UP}), encoding="utf-8")
+    return [
+        "upload_repo_review_issues.py",
+        "--top-up",
+        "--apply",
+        "--queue",
+        str(queue),
+        "--feedback",
+        str(feedback),
+        "--authoring-dir",
+        str(tmp_path / "evidence"),
+    ]
+
+
+def test_top_up_apply_refuses_intake_hold_before_github(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    queue = tmp_path / "queue.json"
+    queue.write_text(
+        json.dumps({"issues": [], "intake_hold": {"active": True}, "upload_allowed": True})
+    )
+    monkeypatch.setattr(sys, "argv", _top_up_main_argv(tmp_path, queue))
+    monkeypatch.setattr(
+        uploader,
+        "upload_top_up_issues",
+        lambda *a, **k: pytest.fail("must not upload"),
+    )
+    assert uploader.main() == 2
+    assert "hold active" in capsys.readouterr().err
+
+
+def test_top_up_apply_refuses_approval_scope_conflicts_before_github(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    queue = tmp_path / "queue.json"
+    queue.write_text(
+        json.dumps(
+            {
+                "issues": [],
+                "intake_hold": {"active": False},
+                "upload_allowed": True,
+                "approval_scope_conflicts": [{"disposition": "reconciliation_required"}],
+            }
+        )
+    )
+    monkeypatch.setattr(sys, "argv", _top_up_main_argv(tmp_path, queue))
+    monkeypatch.setattr(
+        uploader,
+        "upload_top_up_issues",
+        lambda *a, **k: pytest.fail("must not upload"),
+    )
+    assert uploader.main() == 2
+    assert "scope conflicts" in capsys.readouterr().err
+
+
+def test_task_paths_from_body_ignores_flags_and_collects_bare_paths() -> None:
+    body = (
+        "## Tasks\n"
+        "- [ ] Wire src/app/workflow.py to the existing runner.\n"
+        "- [ ] Update docs/ops/REPO_REVIEW_PROCESS.md for operators.\n"
+        "- [ ] Add support for `--top-up` in the uploader.\n"
+    )
+    assert uploader._task_paths_from_body(body) == [
+        "src/app/workflow.py",
+        "docs/ops/REPO_REVIEW_PROCESS.md",
+    ]
+
+    mixed_body = PRODUCTION_BODY.replace(
+        "Implement the smoke in `src/app/workflow.py` using existing public APIs.",
+        "Implement the smoke in src/app/workflow.py using existing public APIs.",
+    )
+    assert "src/app/workflow.py" in uploader._task_paths_from_body(mixed_body)
+    assert uploader.top_up_item_eligible(queue_issue("Production path", body=mixed_body), "high")
+    assert not uploader.top_up_item_eligible(
+        queue_issue(
+            "Docs only paths",
+            body=(
+                "## Tasks\n"
+                "- [ ] Update docs/ops/REPO_REVIEW_PROCESS.md\n"
+                "- [ ] Extend docs/local-testing.md\n"
+            ),
+        ),
+        "high",
+    )
+    flag_body = (
+        "## Tasks\n"
+        "- [ ] Enable `--top-up` on the weekly uploader.\n"
+        "- [ ] Ship src/app/workflow.py changes.\n"
+    )
+    assert uploader.top_up_item_eligible(queue_issue("Flag task", body=flag_body), "high")
+
+
+def test_top_up_unfiled_ledger_with_issues_raises(tmp_path: Path) -> None:
+    item = queue_issue("Ledger conflict item")
+    source = tmp_path / "source-queue.json"
+    source.write_text(json.dumps({"issues": [item]}), encoding="utf-8")
+    ledger_path = tmp_path / "approval-ledger.json"
+    ledger_path.write_text(
+        json.dumps(
+            {
+                "schema": ledger.SCHEMA,
+                "source_queue_path": str(source),
+                "source_queue_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "source_cycle": "earlier",
+                "authority": "owner",
+                "intake_hold": {"active": False},
+                "entries": [
+                    {
+                        "repo": REPO,
+                        "title": item["title"],
+                        "finding_id": ledger.finding_id(REPO, item["title"]),
+                        "approved_item_sha256": ledger.item_digest(item),
+                        "filing": {
+                            "status": "unfiled",
+                            "issues": ["https://github.test/issues/1"],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="conflicting filing evidence"):
+        ledger.merge_approval_ledger(
+            {"issues": [item]},
+            ledger_path,
+            allowed_repos={REPO},
+            top_up_repos={REPO},
+        )
