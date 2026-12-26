@@ -104,6 +104,9 @@ def _run_with_fake_python(script: str, tmp_path: Path, *, name: str, pyproject: 
     log = case / "install.log"
     env = {
         **os.environ,
+        # Template install guards branch on GITHUB_EVENT_NAME; keepalive runners use
+        # workflow_dispatch, but these tests assert PR-time editable-install behavior.
+        "GITHUB_EVENT_NAME": "pull_request",
         "INSTALL_LOG": str(log),
         "REAL_PYTHON": sys.executable,
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
