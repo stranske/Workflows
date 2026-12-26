@@ -1902,6 +1902,51 @@ def test_label_added_during_evaluation_is_reevaluated(workflow_path):
 
 
 @pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
+@pytest.mark.parametrize("repo_name", ["Workflows", "Template"])
+def test_reevaluation_allows_retired_auto_label_workflow_deletion(workflow_path, repo_name):
+    """Re-evaluation keeps the canonical removal allowlist (issue 6174 retired auto-label)."""
+    codex_allow_fp = hashlib.sha256(b"agent:codex\nagents:allow-change").hexdigest()
+    result = _run_publisher_sequence(
+        workflow_path,
+        {
+            "runs": [
+                {
+                    "prNumber": 6174,
+                    "repoName": repo_name,
+                    "eventName": "pull_request_target",
+                    "action": "labeled",
+                    "authorLogin": "contributor",
+                    "snapshotLabels": [{"name": "agent:codex"}],
+                    "labelReads": [
+                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                        [{"name": "agent:codex"}, {"name": "agents:allow-change"}],
+                    ],
+                    "files": [
+                        {"filename": ".github/workflows/agents-auto-label.yml", "status": "removed"}
+                    ],
+                    "reviews": [],
+                    "codeowners": "/.github/workflows/** @stranske\n",
+                    "env": {
+                        "ELIGIBLE": "true",
+                        "EVALUATE_OUTCOME": "success",
+                        "BLOCKED": "false",
+                        "JOB_STATUS": "success",
+                        "EVALUATED_LABELS": json.dumps([{"name": "agent:codex"}]),
+                    },
+                },
+            ],
+        },
+    )
+    run = result["history"][0]
+    assert run["failures"] == []
+    assert run["outputs"]["reevaluated"] == "true"
+    assert run["outputs"]["blocked"] == "false"
+    assert len(run["writes"]) == 1
+    assert run["writes"][0]["state"] == "success"
+    assert run["writes"][0]["description"].endswith(f" [guard-policy-sha256:{codex_allow_fp}]")
+
+
+@pytest.mark.parametrize("workflow_path", GUARD_WORKFLOW_COPIES)
 def test_head_moving_after_file_listing_fails_closed(workflow_path):
     """The PR head and base must still match after listFiles returns (CodeRabbit head binding)."""
     moved_head = "c" * 40
