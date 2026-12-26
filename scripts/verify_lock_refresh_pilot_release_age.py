@@ -260,6 +260,69 @@ def lock_refresh_inventory(
     }
 
 
+@dataclass(frozen=True)
+class LockRefreshTerminalCounts:
+    """Terminal outcomes for lock refresh PRs (merged vs lane-closed)."""
+
+    merged: int
+    lane_closed: int
+    open: int
+
+    @property
+    def terminal(self) -> int:
+        return self.merged + self.lane_closed
+
+
+def terminal_counts(pulls: list[LockRefreshPull]) -> LockRefreshTerminalCounts:
+    """Count merged, lane-closed (closed without merge), and still-open PRs."""
+    merged = lane_closed = open_count = 0
+    for pull in pulls:
+        if pull.merged_at is not None:
+            merged += 1
+        elif pull.state == "open":
+            open_count += 1
+        elif pull.closed_at is not None or pull.state == "closed":
+            lane_closed += 1
+        else:
+            open_count += 1
+    return LockRefreshTerminalCounts(merged=merged, lane_closed=lane_closed, open=open_count)
+
+
+def summarize_inventories(
+    repos: tuple[str, ...],
+    inventories: dict[str, list[LockRefreshPull]],
+    *,
+    since: datetime = WORKFLOWS_6212_MERGED_AT,
+) -> dict[str, dict[str, object]]:
+    """Merge/lane-close counts per pilot, split pre- and post-#6212."""
+    summary: dict[str, dict[str, object]] = {}
+    for repo in repos:
+        pulls = inventories.get(repo, [])
+        pre = [pull for pull in pulls if pull.created_at <= since]
+        post = [pull for pull in pulls if pull.created_at > since]
+        summary[repo] = {
+            "all_time": terminal_counts(pulls).__dict__,
+            "pre_sync": terminal_counts(pre).__dict__,
+            "post_sync": terminal_counts(post).__dict__,
+            "pull_count": len(pulls),
+        }
+    combined_pre = terminal_counts(
+        [pull for repo in repos for pull in inventories.get(repo, []) if pull.created_at <= since]
+    )
+    combined_post = terminal_counts(
+        [pull for repo in repos for pull in inventories.get(repo, []) if pull.created_at > since]
+    )
+    summary["combined"] = {
+        "pre_sync": combined_pre.__dict__,
+        "post_sync": combined_post.__dict__,
+    }
+    return summary
+
+
+def fetch_inventories(repos: tuple[str, ...], token: str) -> dict[str, list[LockRefreshPull]]:
+    return {repo: search_lock_refresh_pulls(repo, token) for repo in repos}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -267,9 +330,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print lockFileMaintenance PR inventory JSON and skip release-age checks",
     )
+    parser.add_argument(
+        "--inventory-summary",
+        action="store_true",
+        help="print merged vs lane-closed counts for follow-up (#6258 task 3)",
+    )
     args = parser.parse_args(argv)
     token = _github_token()
     repos = lock_refresh_pilot_repositories()
+
+    if args.inventory_summary:
+        inventories = fetch_inventories(repos, token)
+        print(json.dumps(summarize_inventories(repos, inventories), indent=2, sort_keys=True))
+        return 0
 
     if args.inventory_only:
         print(json.dumps(lock_refresh_inventory(repos, token), indent=2, sort_keys=True))

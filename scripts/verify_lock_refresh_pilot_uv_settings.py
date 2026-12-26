@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -73,12 +75,40 @@ def check_pyproject_uv_settings(pyproject_path: Path) -> tuple[list[str], list[s
     return sync_uv_age_limit(pyproject_path, apply=False)
 
 
+def sync_dev_dependencies_check(pyproject_path: Path) -> tuple[int, str]:
+    """Run ``sync_dev_dependencies.py --check`` on an isolated copy (task 1 parity)."""
+    script = REPO_ROOT / "scripts" / "sync_dev_dependencies.py"
+    pin_file = REPO_ROOT / ".github" / "workflows" / "autofix-versions.env"
+    with tempfile.TemporaryDirectory(prefix="pilot-sync-check-") as tmp:
+        root = Path(tmp)
+        isolated = root / "pyproject.toml"
+        isolated.write_text(pyproject_path.read_text(encoding="utf-8"), encoding="utf-8")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--check",
+                "--pyproject",
+                str(isolated),
+                "--pin-file",
+                str(pin_file),
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        combined = (proc.stdout or "") + (proc.stderr or "")
+        return proc.returncode, combined.strip()
+
+
 def verify_pilots(
     repos: tuple[str, ...],
     *,
     ref: str = "main",
     local_repos: dict[str, Path] | None = None,
     fetcher=fetch_pyproject_text,
+    with_sync_check: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Check every pilot; return (break_messages, ok_messages)."""
     local_repos = local_repos or {}
@@ -100,6 +130,9 @@ def verify_pilots(
             pyproject.parent.mkdir(parents=True, exist_ok=True)
             pyproject.write_text(text, encoding="utf-8")
         changes, errors = check_pyproject_uv_settings(pyproject)
+        sync_exit: int | None = None
+        if with_sync_check:
+            sync_exit, _ = sync_dev_dependencies_check(pyproject)
         if errors:
             breaks.extend(errors)
         elif changes:
@@ -107,8 +140,22 @@ def verify_pilots(
             breaks.append(
                 f"{label}: [tool.uv] age limit not applied on main " f"({'; '.join(changes)})"
             )
+            if with_sync_check and sync_exit == 0:
+                breaks.append(
+                    f"{label}: sync_dev_dependencies.py --check unexpectedly passed while "
+                    "sync_uv_age_limit reported pending changes"
+                )
+            elif with_sync_check and sync_exit not in (0, 1):
+                breaks.append(
+                    f"{label}: sync_dev_dependencies.py --check exited {sync_exit} (expected 0 or 1)"
+                )
         else:
             ok.append(f"{repo}: [tool.uv] exclude-newer and exemptions match fleet sync rule")
+            if with_sync_check and sync_exit != 0:
+                breaks.append(
+                    f"{repo}: sync_uv_age_limit passed but sync_dev_dependencies.py --check "
+                    f"exited {sync_exit}"
+                )
     return breaks, ok
 
 
@@ -126,6 +173,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="OWNER/REPO=PATH",
         help="use a local clone instead of fetching (repeatable)",
     )
+    parser.add_argument(
+        "--with-sync-check",
+        action="store_true",
+        help="also run scripts/sync_dev_dependencies.py --check on each pyproject.toml",
+    )
     args = parser.parse_args(argv)
 
     local_repos: dict[str, Path] = {}
@@ -136,7 +188,12 @@ def main(argv: list[str] | None = None) -> int:
         local_repos[repo] = Path(path)
 
     repos = lock_refresh_pilot_repositories()
-    breaks, ok = verify_pilots(repos, ref=args.ref, local_repos=local_repos)
+    breaks, ok = verify_pilots(
+        repos,
+        ref=args.ref,
+        local_repos=local_repos,
+        with_sync_check=args.with_sync_check,
+    )
 
     for message in ok:
         print(message)

@@ -46,3 +46,15 @@
   - `FIRST BREAK: stranske/Doc-Lineage: post-sync lock refresh blocked — uv age limit not on main (…)`
   - same for `stranske/Manager-Mosaic`.
 - **Inventory (`--inventory-only`):** matches `lockFileMaintenance in:title,body` baseline — Doc-Lineage 3 PRs (#226 merged, #239/#271 closed); Manager-Mosaic 3 PRs (#195 merged, #242/#253 closed); **0** PRs created after `2026-12-26T02:51:36Z`.
+
+## T1 re-check (2026-12-26 ~21:30 UTC)
+
+- **Commands:** `python scripts/verify_lock_refresh_pilot_uv_settings.py --with-sync-check` → exit **1**; `python scripts/sync_dev_dependencies.py --check --pyproject <fetched pilot copy>` → exit **1** for both pilots (via `--with-sync-check`).
+- **First break (unchanged):** both pilots' `main` still lack `[tool.uv] exclude-newer = "3 days"` and dev-tool `exclude-newer-package` exemptions. Post-#6212 Maint 52 sync has not landed in pilots yet.
+
+## T3 — merge / lane-close counts (2026-12-26 ~21:30 UTC)
+
+- **Command:** `python scripts/verify_lock_refresh_pilot_release_age.py --inventory-summary` (same PR search as `gh pr list … lockFileMaintenance in:title,body`).
+- **Pre-#6212 baseline (`combined.pre_sync`):** merged **2**, lane-closed **4**, open **0** (6 terminal PRs across pilots).
+- **Post-#6212 window (`combined.post_sync`):** merged **0**, lane-closed **0**, open **0** — acceptance A2 not started until post-sync refreshes appear.
+- **Per pilot (`all_time`):** Doc-Lineage merged 1 / lane-closed 2; Manager-Mosaic merged 1 / lane-closed 2.

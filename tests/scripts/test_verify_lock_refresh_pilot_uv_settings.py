@@ -6,6 +6,7 @@ import pytest
 from scripts import sync_dev_dependencies as sdd
 from scripts.verify_lock_refresh_pilot_uv_settings import (
     lock_refresh_pilot_repositories,
+    sync_dev_dependencies_check,
     verify_pilots,
 )
 
@@ -28,6 +29,16 @@ def test_verify_pilots_passes_when_uv_limit_present(tmp_path: Path) -> None:
     )
     assert breaks == []
     assert len(ok) == 1
+
+
+def test_sync_dev_dependencies_check_flags_missing_uv_limit(tmp_path: Path) -> None:
+    template = Path("templates/integration-repo/pyproject.toml").read_text(encoding="utf-8")
+    without_uv = template.split("[tool.uv]")[0].rstrip() + "\n"
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(without_uv, encoding="utf-8")
+    exit_code, output = sync_dev_dependencies_check(pyproject)
+    assert exit_code == 1
+    assert "exclude-newer" in output
 
 
 def test_verify_pilots_reports_missing_uv_table(tmp_path: Path) -> None:

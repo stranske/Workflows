@@ -11,6 +11,8 @@ from scripts.verify_lock_refresh_pilot_release_age import (
     first_post_sync_lock_pull,
     pilot_sync_ready,
     run_release_age_on_pr_head,
+    summarize_inventories,
+    terminal_counts,
     verify_release_age,
 )
 from scripts.verify_lock_refresh_pilot_uv_settings import verify_pilots
@@ -28,6 +30,45 @@ def _pull(number: int, created: datetime, **kwargs: object) -> LockRefreshPull:
         closed_at=kwargs.get("closed_at"),  # type: ignore[arg-type]
         author=str(kwargs.get("author", "app/renovate")),
     )
+
+
+def test_terminal_counts_merged_vs_lane_closed() -> None:
+    pulls = [
+        _pull(1, datetime(2026, 12, 1, tzinfo=UTC), merged_at=datetime(2026, 12, 2, tzinfo=UTC)),
+        _pull(
+            2,
+            datetime(2026, 12, 3, tzinfo=UTC),
+            state="closed",
+            closed_at=datetime(2026, 12, 4, tzinfo=UTC),
+        ),
+        _pull(3, datetime(2026, 12, 5, tzinfo=UTC), state="open"),
+    ]
+    counts = terminal_counts(pulls)
+    assert counts.merged == 1
+    assert counts.lane_closed == 1
+    assert counts.open == 1
+    assert counts.terminal == 2
+
+
+def test_summarize_inventories_splits_pre_and_post_sync() -> None:
+    repo = "stranske/Doc-Lineage"
+    inventories = {
+        repo: [
+            _pull(
+                1, datetime(2026, 12, 20, tzinfo=UTC), merged_at=datetime(2026, 12, 21, tzinfo=UTC)
+            ),
+            _pull(
+                2,
+                datetime(2026, 12, 27, tzinfo=UTC),
+                state="closed",
+                closed_at=datetime(2026, 12, 28, tzinfo=UTC),
+            ),
+        ],
+    }
+    summary = summarize_inventories((repo,), inventories, since=SINCE)
+    assert summary[repo]["pre_sync"]["merged"] == 1
+    assert summary[repo]["post_sync"]["lane_closed"] == 1
+    assert summary["combined"]["pre_sync"]["merged"] == 1
 
 
 def test_first_post_sync_lock_pull_picks_earliest_after_cutoff() -> None:
