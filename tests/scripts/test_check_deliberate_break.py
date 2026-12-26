@@ -256,7 +256,7 @@ def _load_consumer_deliberate_break_helpers() -> dict[str, object]:
     )
     consumer_source = consumer_path.read_text(encoding="utf-8")
     namespace: dict[str, object] = {"re": __import__("re")}
-    extract_start = consumer_source.index("def _extract_fallback_test_name")
+    extract_start = consumer_source.index("_PYTEST_NODE_IN_BACKTICKS_RE = re.compile")
     extract_end = consumer_source.index("\ndef _fallback_marker", extract_start)
     exec(consumer_source[extract_start:extract_end], namespace, namespace)
     infer_start = consumer_source.index("def _infer_break_file")
@@ -520,7 +520,7 @@ def test_tamper_os_error_is_broken(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         deliberate_break,
         "_changed_assertions",
-        lambda *_args: (_ for _ in ()).throw(FileNotFoundError("git unavailable")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(FileNotFoundError("git unavailable")),
     )
 
     result = verify_spec(spec, base=base, cwd=repo)
@@ -541,7 +541,7 @@ def test_tamper_timeout_has_distinct_reason(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         deliberate_break,
         "_changed_assertions",
-        lambda *_args: (_ for _ in ()).throw(subprocess.TimeoutExpired(command, 17)),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(subprocess.TimeoutExpired(command, 17)),
     )
 
     result = verify_spec(spec, base=base, cwd=repo)
@@ -552,6 +552,46 @@ def test_tamper_timeout_has_distinct_reason(tmp_path, monkeypatch) -> None:
         "command": command,
         "timeout": 17,
     }
+
+
+def test_nested_function_assertions_do_not_preserve_parent_counts() -> None:
+    source = (
+        "def test_outer():\n" "    def _helper():\n" "        assert False\n" "    assert True\n"
+    )
+    relocated = (
+        "def test_outer():\n" "    def _helper():\n" "        assert False\n" "    _helper()\n"
+    )
+    base = deliberate_break._test_function_checks(source)
+    head = deliberate_break._test_function_checks(relocated)
+    assert base is not None and head is not None
+    assert base["test_outer"] == 1
+    assert head["test_outer"] == 0
+
+
+def test_module_level_assertion_removal_still_reported_with_new_deliberate_test(
+    tmp_path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(exist_ok=True)
+    test_file.write_text(
+        "assert setup_complete\n\n\n" "def test_existing():\n" "    assert True\n",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base test")
+    test_file.write_text(
+        "def test_existing():\n" "    assert True\n\n\n" "def test_new():\n" "    assert False\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "module invariant removed while adding deliberate test")
+    monkeypatch.chdir(repo)
+
+    removed = deliberate_break._changed_assertions(
+        base, "HEAD", "tests/test_app.py", repo, deliberate_test_name="test_new"
+    )
+    assert removed == ["-assert setup_complete"]
 
 
 def test_new_assertion_in_existing_test_file_is_not_tamper(tmp_path, monkeypatch) -> None:
@@ -2844,3 +2884,134 @@ def test_real_custom_command_collection_text_preserves_nonzero_contract(
     assert executions.read_text().splitlines() == ["1", "0"]
     assert result["verdict"] == VERDICT_PASS
     assert result["reason"] == "head-passed-base-failed"
+
+
+@pytest.mark.parametrize("prefix", ["", "templates/consumer-repo/"])
+def test_removed_assertion_module_level_and_in_test_identical(tmp_path, prefix, monkeypatch):
+    """Test that module-level and in-test identical removed assertions are handled correctly.
+    
+    When there are identical assertion lines removed at both module level and inside a test,
+    the _removed_assertion_base_lineno function should return a list of tuples to preserve
+    the base line numbers for each occurrence, not a dict that overwrites duplicates.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    
+    # Create a test file with an assertion at module level and the same one inside a test
+    test_file = repo / "tests" / "test_example.py"
+    test_file.parent.mkdir(exist_ok=True)
+    test_file.write_text(
+        """import pytest
+
+# Module-level assertion
+assert True, "module level assertion"
+
+
+def test_function():
+    # In-test assertion with the same text
+    assert True, "module level assertion"
+""",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base with assertions")
+    
+    # Remove both assertions
+    test_file.write_text(
+        """import pytest
+
+
+def test_function():
+    pass
+""",
+        encoding="utf-8",
+    )
+    _commit(repo, "remove assertions")
+    monkeypatch.chdir(repo)
+    
+    # Load the helper from the appropriate location
+    helper = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / prefix / "scripts/check_deliberate_break.py")
+    )
+    
+    # Get the diff
+    completed = subprocess.run(
+        ["git", "diff", "--no-ext-diff", "--unified=0", f"{base}...HEAD", "--", test_file],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    
+    # Call _removed_assertion_base_lineno
+    removed_with_lineno = helper["_removed_assertion_base_lineno"](completed.stdout)
+    
+    # Should return a list of tuples, not a dict
+    assert isinstance(removed_with_lineno, list)
+    # Should have 2 entries (module-level and in-test)
+    assert len(removed_with_lineno) == 2
+    # Both should have the same line text (truncated to 240 chars) but different line numbers
+    # The line is "-assert True, \"module level assertion\"" or "-    assert True, ..."
+    # Both contain "module level assertion"
+    assert "module level assertion" in removed_with_lineno[0][0]
+    assert "module level assertion" in removed_with_lineno[1][0]
+    assert removed_with_lineno[0][1] != removed_with_lineno[1][1]
+
+
+@pytest.mark.parametrize("prefix", ["", "templates/consumer-repo/"])
+def test_removed_assertion_nested_helper(tmp_path, prefix, monkeypatch):
+    """Test that removed assertions in nested helpers are not exempted.
+    
+    Assertions removed from nested function definitions should be reported
+    as tamper, not exempted, because the exemption only applies to assertions
+    in the direct body of test functions.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    
+    # Create a test file with a nested helper
+    test_file = repo / "tests" / "test_example.py"
+    test_file.parent.mkdir(exist_ok=True)
+    test_file.write_text(
+        """def helper():
+    # Assertion in nested function
+    assert True, "helper assertion"
+
+
+def test_function():
+    helper()
+    assert True, "test assertion"
+""",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base with nested helper")
+    
+    # Remove assertion from nested helper
+    test_file.write_text(
+        """def helper():
+    pass
+
+
+def test_function():
+    helper()
+    assert True, "test assertion"
+""",
+        encoding="utf-8",
+    )
+    _commit(repo, "remove nested assertion")
+    monkeypatch.chdir(repo)
+    
+    # Load the helper from the appropriate location
+    helper_module = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / prefix / "scripts/check_deliberate_break.py")
+    )
+    
+    # Check that the removed assertion is reported
+    changed = helper_module["_changed_assertions"](
+        base, "HEAD", str(test_file), repo
+    )
+    
+    # Should report the removed assertion from the nested helper
+    assert len(changed) == 1
+    assert "helper assertion" in changed[0]
