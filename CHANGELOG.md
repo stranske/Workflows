@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.62.1](https://github.com/stranske/Workflows/compare/v1.62.0...v1.62.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **codex-run:** keep Run Codex script under GitHub's expression limit ([#6284](https://github.com/stranske/Workflows/issues/6284)) ([9fb20d9](https://github.com/stranske/Workflows/commit/9fb20d9b0ee759f72d78e564e91a3c600027f4cc)), refs [#6282](https://github.com/stranske/Workflows/issues/6282)
+
 ## [1.62.0](https://github.com/stranske/Workflows/compare/v1.61.7...v1.62.0) (2026-12-26)
 
 
