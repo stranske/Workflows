@@ -105,14 +105,14 @@ def _assert_retired_manifest_targets(manifest_path: Path) -> None:
             source = item.get("source")
             target = item.get("target")
             if isinstance(source, str):
-                delivered_paths.add(source.rstrip("/"))
+                delivered_paths.add(source.strip().rstrip("/"))
             if isinstance(target, str):
-                delivered_paths.add(target.rstrip("/"))
+                delivered_paths.add(target.strip().rstrip("/"))
             requires = item.get("requires")
             if isinstance(requires, list):
                 for req in requires:
                     if isinstance(req, str):
-                        delivered_paths.add(req.rstrip("/"))
+                        delivered_paths.add(req.strip().rstrip("/"))
 
     for target in RETIRED_TARGETS:
         assert target not in delivered_paths, f"Manifest still delivers retired target: {target}"
@@ -145,10 +145,15 @@ def _assert_retired_manifest_targets(manifest_path: Path) -> None:
 
 
 @pytest.mark.parametrize("target", RETIRED_TARGETS)
-def test_retirement_check_rejects_restored_delivery_entry(tmp_path: Path, target: str) -> None:
+@pytest.mark.parametrize("padding", ["", " "], ids=["literal-path", "padded-path"])
+def test_retirement_check_rejects_restored_delivery_entry(
+    tmp_path: Path, target: str, padding: str
+) -> None:
     manifest = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
     section = "workflows" if target.startswith(".github/workflows/") else "scripts"
-    manifest[section].append({"source": target})
+    manifest[section].append(
+        {"source": f"{padding}{target}{padding}", "description": "Restore retired delivery"}
+    )
     modified_manifest = tmp_path / MANIFEST_PATH.name
     modified_manifest.write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
