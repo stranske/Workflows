@@ -402,6 +402,7 @@ def write_desktop_reminder(
     queue_path: Path,
     output_dir: Path,
     workflows_steward_root: Path,
+    improvements: Path | None = None,
 ) -> Path:
     """Write a persistent reminder file to the user's desktop.
 
@@ -532,6 +533,9 @@ def write_desktop_reminder(
 """
     )
 
+    improvements_link = (
+        f"- Monthly product improvements: `{improvements}`\n" if improvements else ""
+    )
     body = f"""# Weekly repo-review packet ready — {today}
 
 {headline}
@@ -550,7 +554,7 @@ rm "{target}"
 
 - Packet: `{packet_path}`
 - Queue: `{queue_path}`
-- Output dir: `{output_dir}`
+{improvements_link}- Output dir: `{output_dir}`
 - Generated: {today} (UTC)
 
 If this file isn't deleted by next Wednesday's cron run, that run will overwrite it with the next cycle's summary.
@@ -561,6 +565,7 @@ If this file isn't deleted by next Wednesday's cron run, that run will overwrite
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--improvements", type=Path, help="Link to the separate monthly list.")
     parser.add_argument(
         "--output-dir",
         type=Path,
@@ -709,6 +714,7 @@ def main() -> int:
             queue_path=queue_path,
             output_dir=output_dir,
             workflows_steward_root=workflows_steward_root,
+            improvements=args.improvements,
         )
         print(f"[notify] wrote {target}")
 

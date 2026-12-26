@@ -488,8 +488,9 @@ Inputs you must read in order:
 Procedure:
 
 1. **Per-candidate marks** — for EVERY round-1 candidate from BOTH agents, record exactly one mark (agree-keep | agree-merge | disagree-drop | disagree-revise | abstain) with a substantive reason ≥30 chars. `disagree-drop` reasons must cite a file ref, test ref, open issue, or merged PR. `agree-merge` requires `merge_proposal`; `disagree-revise` requires `revision_proposal`.
+   If a findings file includes `extend_proposal`, review it at index `len(candidates) + 1` for its author. Independently rerun the searches and inspect the contract and adjacent code. Use `agree-keep` with concrete evidence only if the capability is missing and the live check is credible. Keep this proposal out of merges and systemic audits.
 2. **Own-candidate revisions** — if reading the counterpart's findings made you re-evaluate one of your own round-1 candidates, record the revision under `own_candidates_revisions`.
-3. **Meta-candidate detection** — look across the union of all candidates for a systemic pattern (≥2 candidates pointing to the same class of bug, the same architectural seam, or the same incomplete migration). The validator enforces: `scope=audit`, ≥3 tasks (enumerate, classify, file follow-up issues), ≥3 acceptance criteria (must reference an audit-report artifact path AND per-instance follow-up filing), ≥1 non-goal explicitly forbidding bundling per-instance fixes into a single PR, priority=normal-or-low, confidence=medium-or-lower (high requires ≥4 supporting candidates). If you don't see a pattern, set `proposed: false`. Do NOT invent a pattern.
+3. **Meta-candidate detection** — look across the union of the regular candidates for a systemic pattern (≥2 candidates pointing to the same class of bug, the same architectural seam, or the same incomplete migration). The validator enforces: `scope=audit`, ≥3 tasks (enumerate, classify, file follow-up issues), ≥3 acceptance criteria (must reference an audit-report artifact path AND per-instance follow-up filing), ≥1 non-goal explicitly forbidding bundling per-instance fixes into a single PR, priority=normal-or-low, confidence=medium-or-lower (high requires ≥4 supporting candidates). If you don't see a pattern, set `proposed: false`. Do NOT invent a pattern.
 4. **Write turn output** to `<TURN_OUTPUT_PATH>` conforming to the round-2 schema. The runner validates with `python {schema_validator} <TURN_OUTPUT_PATH>` and rejects malformed output.
 
 Out of scope: do NOT modify the repo, do NOT commit, do NOT touch the counterpart's round-1 findings, do NOT write anywhere besides `<TURN_OUTPUT_PATH>`.
@@ -1353,7 +1354,10 @@ def index_round1_candidates(
     index: dict[CandidateKey, dict[str, Any]] = {}
     for agent, path in round1_paths.items():
         data = json.loads(path.read_text(encoding="utf-8"))
-        for i, candidate in enumerate(data.get("candidates") or [], start=1):
+        candidates = list(data.get("candidates") or [])
+        if data.get("extend_proposal") is not None:
+            candidates.append(data["extend_proposal"])
+        for i, candidate in enumerate(candidates, start=1):
             if isinstance(candidate, dict):
                 index[CandidateKey(agent, i)] = candidate
     return index
@@ -1604,7 +1608,6 @@ def candidate_for_resolution(
         # Should not happen — every key comes from a round-1 finding.
         raise SystemExit(f"BUG: round-1 candidate {resolution.key} missing from index")
     cand = dict(base)
-    cand["scope"] = "fix"
     cand["origin"] = {
         "source_agent": resolution.key.source_agent,
         "round1_index": resolution.key.candidate_index,
@@ -1615,6 +1618,7 @@ def candidate_for_resolution(
         # etc. while letting the merged framing override title/gap/etc.
         cand.update({k: v for k, v in resolution.merge_proposal.items() if v is not None})
         cand["origin"]["merged_from"] = [resolution.merge_proposal.get("source", "")]
+    cand["scope"] = base.get("scope", "fix")
     return cand
 
 
@@ -1723,6 +1727,7 @@ def synthesize_converged(
     round1_index = index_round1_candidates(round1_paths)
 
     converged_candidates: list[dict[str, Any]] = []
+    extend_candidates: list[dict[str, Any]] = []
     deadlocked_candidates: list[dict[str, Any]] = []
     dropped_candidates: list[dict[str, Any]] = []
 
@@ -1734,6 +1739,20 @@ def synthesize_converged(
     merge_title_to_index: dict[str, int] = {}
 
     for key, resolution in final_resolutions.items():
+        if round1_index[key].get("scope") == "extend":
+            latest_by_family = {}
+            for mark in sorted(resolution.marks_history, key=lambda entry: entry["turn"]):
+                latest_by_family[mark["from_agent"].removeprefix("pilot-")] = mark["mark"]
+            if (
+                resolution.status == "converged-keep"
+                and any(
+                    family != key.source_agent.removeprefix("pilot-") and mark == "agree-keep"
+                    for family, mark in latest_by_family.items()
+                )
+                and not extend_candidates
+            ):
+                extend_candidates.append(candidate_for_resolution(resolution, round1_index))
+            continue
         if resolution.status in ("converged-keep", "converged-merge"):
             cand = candidate_for_resolution(resolution, round1_index)
             if resolution.status == "converged-merge":
@@ -1788,6 +1807,11 @@ def synthesize_converged(
                 }
             )
 
+    if meta_proposal and any(
+        round1_index.get(CandidateKey(agent, index), {}).get("scope") == "extend"
+        for agent, index in supporting_set(meta_proposal)
+    ):
+        meta_proposal, meta_status = None, "absent"
     meta_candidate: dict[str, Any] | None = None
     deadlocked_meta: dict[str, Any] | None = None
     if meta_proposal is not None and meta_status in ("converged", "single-side"):
@@ -1849,6 +1873,7 @@ def synthesize_converged(
             for agent, path in round1_paths.items()
         ],
         "converged_candidates": converged_candidates,
+        **({"extend_candidates": extend_candidates} if extend_candidates else {}),
         "deadlocked_candidates": deadlocked_candidates,
         "dropped_candidates": dropped_candidates,
         "meta_candidate": meta_candidate,
@@ -1913,7 +1938,8 @@ def run(args: argparse.Namespace) -> int:
     )
 
     turn_outputs: list[dict[str, Any]] = []
-    candidate_keys = list(index_round1_candidates(round1_paths).keys())
+    candidate_index = index_round1_candidates(round1_paths)
+    candidate_keys = list(candidate_index)
     final_resolutions: dict[CandidateKey, CandidateResolution] = {}
     turns_completed = 0
     fully_converged = False
@@ -1986,7 +2012,11 @@ def run(args: argparse.Namespace) -> int:
         meta_by_agent = meta_proposals(turn_outputs)
         meta_proposal, meta_status = converge_meta(meta_by_agent, expected_marker_agents)
 
-        pending = [r for r in final_resolutions.values() if r.status == "pending"]
+        pending = [
+            r
+            for r in final_resolutions.values()
+            if r.status == "pending" and candidate_index[r.key].get("scope") != "extend"
+        ]
         meta_pending = meta_status not in ("converged", "absent", "deadlocked", "single-side")
         if not pending and not meta_pending:
             print(

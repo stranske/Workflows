@@ -42,7 +42,7 @@ import tomllib
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +50,7 @@ import yaml
 
 try:
     from scripts.repo_review_evaluator import load_registry
+    from scripts.repo_review_improvements import monthly_review_due, write_improvements
     from scripts.repo_review_round1_schema import validate_findings
     from scripts.repo_review_round2_schema import validate_converged_set
     from scripts.repo_review_state import (
@@ -62,6 +63,7 @@ try:
     )
 except ModuleNotFoundError:  # pragma: no cover - direct script execution
     from repo_review_evaluator import load_registry  # type: ignore[no-redef]
+    from repo_review_improvements import monthly_review_due, write_improvements  # type: ignore[no-redef]
     from repo_review_round1_schema import validate_findings  # type: ignore[no-redef]
     from repo_review_round2_schema import validate_converged_set  # type: ignore[no-redef]
     from repo_review_state import (  # type: ignore[no-redef]
@@ -1011,6 +1013,7 @@ def coordinate_repo(
     max_turns: int,
     skip_gate_enabled: bool,
     repair_attempts: int = 2,
+    extend: bool = False,
 ) -> dict[str, Any]:
     """Run the full Phase-4 flow for one repo. Returns a small report dict."""
     safe = repo.replace("/", "__")
@@ -1042,6 +1045,8 @@ def coordinate_repo(
         "--turn-timeout",
         str(round1_timeout),
     ]
+    if extend:
+        r1_cmd.append("--extend")
     r1_result, r1_attempts, r1_repairs = run_subprocess_with_repairs(
         r1_cmd,
         cwd=workflows_steward_root,
@@ -1063,7 +1068,14 @@ def coordinate_repo(
         return report
 
     # 2. Skip-this-cycle gate (after round-1, before round-2).
-    if skip_gate_enabled:
+    # A monthly proposal has its own negotiation even if all repair findings
+    # match last week's fingerprint.
+    has_extend = False
+    if extend:
+        proposer_findings = output_dir / "round1" / agents[0] / safe / "findings.json"
+        findings, _ = _load_json_object(proposer_findings, label="proposer findings")
+        has_extend = bool((findings or {}).get("extend_proposal"))
+    if skip_gate_enabled and not has_extend:
         should_skip, reason = should_skip_cycle(output_dir, repo, agents)
         report["skip_gate_fired"] = should_skip
         report["skip_reason"] = reason
@@ -1197,6 +1209,7 @@ def coordinate_repo_with_restarts(
     max_turns: int,
     skip_gate_enabled: bool,
     repair_attempts: int = 2,
+    extend: bool = False,
 ) -> dict[str, Any]:
     """Coordinate a repo, restarting the full provenance chain on head drift."""
     restarts: list[dict[str, Any]] = []
@@ -1216,6 +1229,7 @@ def coordinate_repo_with_restarts(
             max_turns=max_turns,
             skip_gate_enabled=skip_gate_enabled,
             repair_attempts=repair_attempts,
+            extend=extend,
         )
         failed_phase = failed_repo_phase(report)
         if failed_phase is None:
@@ -1323,6 +1337,14 @@ def run(args: argparse.Namespace) -> int:
     workflows_steward_root = registry_path.parent.parent
 
     workspace_root, _excluded, repos, _archive_paths = load_registry(registry_path)
+    improvements_path = output_dir / "improvements.json"
+    review_date = date.today()
+    monthly = False
+    if not args.repos:
+        try:
+            monthly = monthly_review_due(improvements_path, review_date)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"[coordinator] monthly improvements unavailable: {exc}", file=sys.stderr)
     target_repos: list[str]
     if args.repos:
         active_registry_set = {r.repo for r in repos if r.status == "active"}
@@ -1421,6 +1443,7 @@ def run(args: argparse.Namespace) -> int:
             max_turns=args.max_turns,
             skip_gate_enabled=not args.disable_skip_gate,
             repair_attempts=getattr(args, "repair_attempts", 2),
+            extend=monthly,
         )
         reports.append(report)
         failed_phase = failed_repo_phase(report)
@@ -1774,6 +1797,13 @@ def run(args: argparse.Namespace) -> int:
         "--workflows-steward-root",
         str(workflows_steward_root),
     ]
+    if monthly and date.today().replace(day=1) == review_date.replace(day=1):
+        try:
+            count = write_improvements(improvements_path, target_repos, review_date)
+            print(f"[coordinator] monthly improvements: {count} entries at {improvements_path}")
+            notify_cmd.extend(["--improvements", str(improvements_path.with_suffix(".md"))])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"[coordinator] monthly improvements failed: {exc}", file=sys.stderr)
     notify_result = run_subprocess(
         notify_cmd,
         cwd=workflows_steward_root,

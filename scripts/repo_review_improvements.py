@@ -1,0 +1,168 @@
+"""Publish the monthly product list and resolve explicit picks."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import date, timedelta
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Any
+
+try:
+    from scripts.repo_review_queue_builder import labels_for, trace_for
+    from scripts.repo_review_round2_schema import validate_extend_candidate
+except ModuleNotFoundError:  # pragma: no cover - direct script execution
+    from repo_review_queue_builder import labels_for, trace_for  # type: ignore[no-redef]
+    from repo_review_round2_schema import validate_extend_candidate  # type: ignore[no-redef]
+
+
+def _write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(content)
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _unpicked_cycles(path: Path, report: dict[str, Any]) -> int:
+    if any(
+        (path.parent / "improvements-details" / f"{entry['id']}.picked").is_file()
+        for entry in report["entries"]
+    ):
+        return 0
+    return report["prior_unpicked_cycles"] + 1
+
+
+def monthly_review_due(path: Path, today: date) -> bool:
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    return today > date.fromisoformat(report["expires_on"]) and _unpicked_cycles(path, report) < 2
+
+
+def write_improvements(path: Path, repos: list[str], today: date) -> int:
+    """Write the compact list last, after its supporting proposals are available."""
+    if not monthly_review_due(path, today):
+        return 0
+    next_month = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
+    expires_on = (next_month - timedelta(days=1)).isoformat()
+    previous = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    entries = []
+    lines = [
+        "# Monthly product improvements",
+        "",
+        f"Published {today.isoformat()}. Picks expire after {expires_on}.",
+        "",
+    ]
+    for repo in sorted(set(repos)):
+        converged_path = path.parent / "round2" / repo.replace("/", "__") / "converged.json"
+        converged = json.loads(converged_path.read_text(encoding="utf-8"))
+        candidates = converged.get("extend_candidates") or []
+        if not candidates:
+            continue
+        candidate = candidates[0]
+        details = {"repo": repo, "expires_on": expires_on, "candidate": candidate}
+        payload = json.dumps(details, indent=2, sort_keys=True) + "\n"
+        identifier = "extend-" + hashlib.sha256(payload.encode()).hexdigest()[:16]
+        title = " ".join(candidate["title"].split()[:20])
+        words = candidate["required_change"].split()
+        summary = " ".join(words[:34]) + ("…" if len(words) > 34 else "")
+        entries.append({"id": identifier, "repo": repo, "title": title, "summary": summary})
+        lines.append(
+            f"- [`{identifier}`](improvements-details/{identifier}.json) · **{repo}** · **{title}** · {summary}"
+        )
+        _write(path.parent / "improvements-details" / f"{identifier}.json", payload)
+
+    if entries:
+        lines.extend(
+            [
+                "",
+                "Run `python scripts/upload_repo_review_issues.py --extend-pick <id> --apply` to file a pick.",
+            ]
+        )
+    else:
+        lines.append("No proposals were confirmed this month.")
+    report = {
+        "generated_on": today.isoformat(),
+        "expires_on": expires_on,
+        "prior_unpicked_cycles": _unpicked_cycles(path, previous) if previous is not None else 0,
+        "entries": entries,
+    }
+    _write(path.with_suffix(".md"), "\n".join(lines) + "\n")
+    _write(path, json.dumps(report, indent=2) + "\n")
+    return len(entries)
+
+
+def resolve_extend_pick(path: Path, identifier: str, today: date) -> dict[str, Any]:
+    if not re.fullmatch(r"extend-[a-f0-9]{16}", identifier):
+        raise ValueError(f"Invalid extend identifier: {identifier}")
+    proposal_path = path.parent / "improvements-details" / f"{identifier}.json"
+    payload = proposal_path.read_text(encoding="utf-8")
+    if identifier != "extend-" + hashlib.sha256(payload.encode()).hexdigest()[:16]:
+        raise ValueError(f"Proposal evidence changed for {identifier}")
+    details = json.loads(payload)
+    expires_on = details["expires_on"]
+    if today > date.fromisoformat(expires_on):
+        raise ValueError(f"{identifier} expired after {expires_on}")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if not any(entry["id"] == identifier for entry in report["entries"]):
+        raise ValueError(f"{identifier} is absent from the published monthly list")
+    candidate = details["candidate"]
+    errors = validate_extend_candidate(candidate, identifier)
+    if candidate.get("scope") != "extend" or errors:
+        raise ValueError(f"Invalid proposal {identifier}: {'; '.join(errors)}")
+    check = candidate["live_check"]
+    tasks = "\n".join(f"- [ ] {task}" for task in candidate["tasks"])
+    acceptance = "\n".join(f"- [ ] {item}" for item in candidate["acceptance_criteria"])
+    non_goals = "\n".join(f"- {item}" for item in candidate["non_goals"])
+    searches = "\n".join(f"- {search}" for search in candidate["searches"])
+    body = f"""## Why
+
+{candidate['gap']}
+
+## Scope
+
+{candidate['required_change']}
+
+## Non-Goals
+
+{non_goals}
+
+## Tasks
+
+{tasks}
+
+## Acceptance Criteria
+
+{acceptance}
+- [ ] Run the live check with {check['input']} and verify the output is {check['expected_output']}.
+
+## Implementation Notes
+
+- Product contract: `{candidate['product_contract']}`
+- Closest implementation: `{candidate['closest_code']}`
+- Strongest reason to defer: {candidate['strongest_objection']}
+
+Search evidence:
+{searches}
+"""
+    return {
+        "scope": "extend",
+        "extend_id": identifier,
+        "repo": details["repo"],
+        "title": candidate["title"],
+        "body": body,
+        "labels": labels_for(candidate),
+        "review_evidence_trace": trace_for(candidate),
+    }
+
+
+def record_extend_pick(path: Path, identifier: str) -> None:
+    _write(path.parent / "improvements-details" / f"{identifier}.picked", "picked\n")

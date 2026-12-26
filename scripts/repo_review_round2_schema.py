@@ -31,7 +31,7 @@ ALLOWED_MARKS = {
 }
 ALLOWED_PRIORITIES = {"high", "normal", "low"}
 ALLOWED_CONFIDENCE = {"high", "medium", "low"}
-ALLOWED_SCOPES = {"fix", "audit"}
+ALLOWED_SCOPES = {"fix", "audit", "extend"}
 
 REASON_MIN_CHARS = 30
 META_TASKS_MIN = 3
@@ -257,6 +257,27 @@ def validate_turn_output(data: Any, *, expected_repo: str | None = None) -> list
     return errors
 
 
+def validate_extend_candidate(candidate: dict[str, Any], prefix: str) -> list[str]:
+    errors = []
+    for field, pattern in (
+        ("product_contract", r"docs/PRODUCT_CONTRACT\.md:[1-9][0-9]*"),
+        ("closest_code", r"(?!/)(?!.*(?:^|/)\.\.(?:/|:))[^:\s]+:[1-9][0-9]*"),
+    ):
+        value = candidate.get(field)
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            errors.append(f"{prefix}.{field}: must be a repository-relative file:line")
+    if not _is_str_list(candidate.get("searches")):
+        errors.append(f"{prefix}.searches: provide the searches that establish the gap")
+    check = candidate.get("live_check")
+    if not isinstance(check, dict) or not all(
+        _is_nonempty_str(check.get(field)) for field in ("input", "expected_output")
+    ):
+        errors.append(f"{prefix}.live_check: requires input and expected_output")
+    if not _is_nonempty_str(candidate.get("strongest_objection")):
+        errors.append(f"{prefix}.strongest_objection: give the strongest reason to skip the work")
+    return errors
+
+
 def validate_converged_set(data: Any, *, expected_repo: str | None = None) -> list[str]:
     errors: list[str] = []
     if not isinstance(data, dict):
@@ -287,10 +308,22 @@ def validate_converged_set(data: Any, *, expected_repo: str | None = None) -> li
             errors.append(f"converged_candidates[{index}]: must be an object")
             continue
         scope = candidate.get("scope", "fix")
-        if scope not in ALLOWED_SCOPES:
+        if not isinstance(scope, str) or scope not in ALLOWED_SCOPES:
             errors.append(
                 f"converged_candidates[{index}].scope: must be one of {sorted(ALLOWED_SCOPES)}"
             )
+        elif scope == "extend":
+            errors.extend(validate_extend_candidate(candidate, f"converged_candidates[{index}]"))
+
+    extensions = data.get("extend_candidates", [])
+    if not isinstance(extensions, list) or len(extensions) > 1:
+        errors.append("extend_candidates: expected at most one proposal per repository")
+    elif extensions:
+        proposal = extensions[0]
+        if not isinstance(proposal, dict) or proposal.get("scope") != "extend":
+            errors.append("extend_candidates[0].scope: must be 'extend'")
+        else:
+            errors.extend(validate_extend_candidate(proposal, "extend_candidates[0]"))
 
     if not isinstance(data.get("deadlocked_candidates"), list):
         errors.append("deadlocked_candidates: must be a list (may be empty)")

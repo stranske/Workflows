@@ -1,0 +1,228 @@
+import json
+import sys
+from datetime import date
+from unittest.mock import Mock
+
+from scripts import repo_review_round1_runner, upload_repo_review_issues
+from scripts.repo_review_evaluator import build_approved_issue_queue, issue_candidate_records
+from scripts.repo_review_improvements import monthly_review_due, write_improvements
+from scripts.repo_review_round2_runner import (
+    collect_marks_per_candidate,
+    compute_convergence,
+    index_round1_candidates,
+    synthesize_converged,
+)
+from scripts.repo_review_round2_schema import validate_converged_set
+
+REPO = "stranske/Counter_Risk"
+
+
+def proposal():
+    return {
+        "scope": "extend",
+        "title": "Expose remaining capacity below exposure limits",
+        "gap": "The calculator discards exposures below the limit before preparing its report.",
+        "current_state": "Each exposure is already compared with its configured limit.",
+        "required_change": "Show remaining capacity for exposures below their configured limits.",
+        "product_contract": "docs/PRODUCT_CONTRACT.md:12",
+        "closest_code": "src/exposure.py:40",
+        "searches": ["rg -n 'headroom|remaining_capacity' src (no matches)"],
+        "live_check": {"input": "Exposure 80, limit 100", "expected_output": "Headroom 20"},
+        "strongest_objection": "Displaying headroom may encourage users to treat limits as targets.",
+        "design_refs": ["docs/PRODUCT_CONTRACT.md:12"],
+        "implementation_refs": ["src/exposure.py:40"],
+        "test_refs": ["tests/test_exposure.py:10"],
+        "non_goals": ["Keep the existing breach alerts and limit calculation."],
+        "tasks": [
+            "Retain each result below its limit.",
+            "Calculate remaining capacity from existing inputs.",
+            "Expose capacity in the current report.",
+            "Check the report with a recorded exposure.",
+        ],
+        "acceptance_criteria": [
+            "A below-limit exposure shows its remaining capacity.",
+            "The current breach report still displays exceeded limits.",
+            "The report ties capacity to its exposure input.",
+        ],
+        "priority": "high",
+        "confidence": "high",
+    }
+
+
+def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
+    def propose(agent, prompt, *, progress_files, **kwargs):
+        assert agent == "codex"
+        assert '"scope": "extend"' in prompt
+        assert "two weeks" in prompt
+        progress_files[0].write_text(
+            json.dumps(
+                {
+                    "agent": agent,
+                    "repo": REPO,
+                    "design_summary": (
+                        "The product compares each counterparty exposure with the assigned risk "
+                        "limit and presents the resulting breaches for portfolio oversight."
+                    ),
+                    "readiness_summary": (
+                        "The breach path has exposure calculation tests and report checks. "
+                        "The current report only includes results that exceed the applicable limit."
+                    ),
+                    "implementation_classification": [
+                        {
+                            "piece": "Exposure against risk limits",
+                            "status": "partial",
+                            "evidence": ["src/exposure.py:40"],
+                        }
+                    ],
+                    "remote_progress_check": "Reviewed 2 open items.",
+                    "archive_dedup_check": "Compared 3 archived findings.",
+                    "candidates": [],
+                    "deeper_review_needed": False,
+                    "no_new_work_justification": "Open repairs already cover the breach reports.",
+                    "extend_proposal": proposal(),
+                }
+            )
+        )
+        return False, "Reviewer timed out after writing a complete findings file."
+
+    monkeypatch.setattr(repo_review_round1_runner, "invoke_agent", propose)
+    result = repo_review_round1_runner.invoke_round1_agent(
+        agent="codex",
+        repo=REPO,
+        repo_path=tmp_path,
+        output_dir=tmp_path,
+        workspace_root=tmp_path,
+        template_path=tmp_path / "prompt.md",
+        log_dir=tmp_path,
+        timeout=1,
+        retries=0,
+        workflows_steward_root=tmp_path,
+        source_commit="reviewed-commit",
+        extend=True,
+    )
+    assert result.succeeded, result.error
+    findings = {"codex": result.findings_path, "claude": tmp_path / "claude.json"}
+    findings["claude"].write_text(json.dumps({"candidates": []}))
+    turns = [
+        {
+            "agent": "claude",
+            "turn": 1,
+            "marks": [
+                {
+                    "source_agent": "codex",
+                    "candidate_index": 1,
+                    "mark": "agree-keep",
+                    "reason": "src/exposure.py:40 discards results below the limit.",
+                }
+            ],
+        }
+    ]
+
+    def converge(outputs, expected_agents=("codex", "claude")):
+        resolutions = compute_convergence(
+            list(index_round1_candidates(findings)),
+            collect_marks_per_candidate(outputs),
+            set(expected_agents),
+        )
+        result = synthesize_converged(
+            repo=REPO,
+            output_dir=tmp_path,
+            round1_paths=findings,
+            turn_outputs=outputs,
+            turns_completed=1,
+            final_resolutions=resolutions,
+            meta_proposal=None,
+            meta_status="absent",
+            deadlocked_reason_max_turns_exhausted=False,
+        )
+        return json.loads(json.dumps(result))
+
+    converged = converge(turns)
+    assert converged["extend_candidates"][0]["scope"] == "extend"
+    assert not validate_converged_set(converged, expected_repo=REPO)
+    assert not converge([]).get("extend_candidates")
+    same_family = converge([{**turns[0], "agent": "pilot-codex"}], ("codex", "pilot-codex"))
+    assert not same_family.get("extend_candidates")
+
+
+def test_unpicked_extend_item_is_never_queued():
+    candidate = proposal()
+    state = {
+        "repo": REPO,
+        "status": "active",
+        "decision_brief": {},
+        "round2_converged": {"converged_candidates": [candidate], "extend_candidates": [candidate]},
+    }
+    feedback = {
+        "defaults": {"approved_candidates": "all"},
+        "decisions": {
+            REPO: {
+                "decision": "approve",
+                "approved_candidates": "all",
+                "auto_approve_new": True,
+                "auto_approve_high": True,
+            }
+        },
+    }
+    assert issue_candidate_records(state) == []
+    queue = build_approved_issue_queue([state], feedback, "2026-12-25")
+    assert queue["issues"] == []
+    assert queue["deeper_review"] == []
+
+
+def test_expired_item_cannot_be_picked(tmp_path, monkeypatch, capsys):
+    review_date = date(2020, 1, 2)
+    report = tmp_path / "improvements.json"
+    converged = tmp_path / "round2" / REPO.replace("/", "__") / "converged.json"
+    converged.parent.mkdir(parents=True)
+    converged.write_text(json.dumps({"extend_candidates": [proposal()]}))
+    assert write_improvements(report, [REPO, REPO], review_date) == 1
+    entries = json.loads(report.read_text())["entries"]
+    assert len(entries) == 1
+    assert len(report.with_suffix(".md").read_text().splitlines()[4].split()) <= 60
+    identifier = entries[0]["id"]
+    assert not monthly_review_due(report, date(2020, 1, 31))
+    assert monthly_review_due(report, date(2020, 2, 1))
+
+    queue = tmp_path / "approved-issue-queue.json"
+    queue.write_text(json.dumps({"issues": []}))
+    monkeypatch.setattr(sys, "argv", ["upload", "--queue", str(queue), "--extend-pick", identifier])
+    upload = Mock(return_value={"would_create": [{"repo": REPO}]})
+    monkeypatch.setattr(upload_repo_review_issues, "upload_issues", upload)
+
+    assert upload_repo_review_issues.main() == 2
+    assert "expired after 2020-01-31" in capsys.readouterr().err
+    upload.assert_not_called()
+
+    class LastValidDay(date):
+        @classmethod
+        def today(cls):
+            return cls(2020, 1, 31)
+
+    monkeypatch.setattr(upload_repo_review_issues, "date", LastValidDay)
+    assert upload_repo_review_issues.main() == 0
+    picked = upload.call_args.args[0]
+    assert [issue["extend_id"] for issue in picked] == [identifier]
+    assert "Headroom 20" in picked[0]["body"]
+
+    assert write_improvements(report, [REPO], date(2020, 2, 5)) == 1
+    assert not monthly_review_due(report, date(2020, 3, 1))
+
+
+def test_extend_item_needs_live_check():
+    candidate = proposal()
+    del candidate["live_check"]
+    data = {
+        "schema_version": "v1",
+        "repo": REPO,
+        "turns_completed": 1,
+        "round1_sources": [{"agent": "codex"}],
+        "converged_candidates": [],
+        "extend_candidates": [candidate],
+        "deadlocked_candidates": [],
+        "dropped_candidates": [],
+        "negotiation_log": [],
+    }
+    assert validate_converged_set(data) == [
+        "extend_candidates[0].live_check: requires input and expected_output"
+    ]
