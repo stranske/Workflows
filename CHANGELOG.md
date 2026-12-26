@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.60.2](https://github.com/stranske/Workflows/compare/v1.60.1...v1.60.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **sync:** print cause on guard failures ([#6190](https://github.com/stranske/Workflows/issues/6190)) ([b09b85a](https://github.com/stranske/Workflows/commit/b09b85a1c552bbc51df2a1d84a02f59616308b0e))
+
+## [1.60.1](https://github.com/stranske/Workflows/compare/v1.60.0...v1.60.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **#6184:** keep acceptance helper out of synced runner_lib ([#6226](https://github.com/stranske/Workflows/issues/6226)) ([1994693](https://github.com/stranske/Workflows/commit/19946933691a0cc20126b8ae51a7590809a4c346))
+* **docs:** repair operator doc links ([#6047](https://github.com/stranske/Workflows/issues/6047)) ([818aac0](https://github.com/stranske/Workflows/commit/818aac0de91d1674e3de0fbe5e02b413f80374ed))
+* finish consumer registration guide checks ([#6225](https://github.com/stranske/Workflows/issues/6225)) ([38486ab](https://github.com/stranske/Workflows/commit/38486abfd0183618279047bc3b6f566621889eb6))
+* finish stranske/Workflows[#6047](https://github.com/stranske/Workflows/issues/6047) (closer repair) ([#6235](https://github.com/stranske/Workflows/issues/6235)) ([9e1506d](https://github.com/stranske/Workflows/commit/9e1506d8d1cf2fe154906b9a6011348a88b08393))
+* **sync:** credit merged deliveries in campaign no-change evidence gate ([#6203](https://github.com/stranske/Workflows/issues/6203)) ([7fab8b3](https://github.com/stranske/Workflows/commit/7fab8b3991a8dc0c4e16b0a5da7168dfb2fe742a))
+* **workflows:** constrain trust-gate labeled fallback to agent: labels ([#6227](https://github.com/stranske/Workflows/issues/6227)) ([f6f0922](https://github.com/stranske/Workflows/commit/f6f09222baa06f0544bad70f7edee3e5984ada6d))
+
 ## [1.60.0](https://github.com/stranske/Workflows/compare/v1.59.0...v1.60.0) (2026-12-25)
 
 
