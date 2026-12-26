@@ -22,8 +22,12 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from scripts.repo_review_publication.issue_quality import extend_candidate_item_quality_errors
     from scripts.repo_review_round1_schema import validate_candidate
 except ModuleNotFoundError:  # pragma: no cover - direct script execution
+    from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
+        extend_candidate_item_quality_errors,
+    )
     from repo_review_round1_schema import validate_candidate  # type: ignore[no-redef]
 
 ALLOWED_AGENTS = {"codex", "claude"}
@@ -287,6 +291,7 @@ def validate_extend_candidate(candidate: Any, prefix: str) -> list[str]:
         errors.append(f"{prefix}.live_check: requires input and expected_output")
     if not _is_nonempty_str(candidate.get("strongest_objection")):
         errors.append(f"{prefix}.strongest_objection: give the strongest reason to skip the work")
+    errors.extend(extend_candidate_item_quality_errors(candidate, prefix))
     return errors
 
 

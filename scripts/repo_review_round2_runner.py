@@ -1618,8 +1618,35 @@ def candidate_for_resolution(
         # etc. while letting the merged framing override title/gap/etc.
         cand.update({k: v for k, v in resolution.merge_proposal.items() if v is not None})
         cand["origin"]["merged_from"] = [resolution.merge_proposal.get("source", "")]
-    cand["scope"] = base.get("scope", "fix")
+    cand["scope"] = base.get("scope") or "fix"
     return cand
+
+
+def _resolution_without_extend_merge(
+    resolution: CandidateResolution,
+    round1_index: dict[CandidateKey, dict[str, Any]],
+) -> CandidateResolution:
+    """Drop extend-shaped merges; keep the regular round-1 candidate as agree-keep."""
+    if resolution.status != "converged-merge" or not resolution.merge_proposal:
+        return resolution
+    proposal = resolution.merge_proposal
+    if proposal.get("scope") == "extend":
+        return CandidateResolution(
+            key=resolution.key,
+            status="converged-keep",
+            marks_history=resolution.marks_history,
+        )
+    ref_agent = proposal.get("source_agent")
+    ref_idx = proposal.get("candidate_index")
+    if ref_agent is not None and ref_idx is not None:
+        ref = round1_index.get(CandidateKey(str(ref_agent), int(ref_idx)))
+        if ref and ref.get("scope") == "extend":
+            return CandidateResolution(
+                key=resolution.key,
+                status="converged-keep",
+                marks_history=resolution.marks_history,
+            )
+    return resolution
 
 
 def meta_to_candidate(
@@ -1754,6 +1781,7 @@ def synthesize_converged(
                 extend_candidates.append(candidate_for_resolution(resolution, round1_index))
             continue
         if resolution.status in ("converged-keep", "converged-merge"):
+            resolution = _resolution_without_extend_merge(resolution, round1_index)
             cand = candidate_for_resolution(resolution, round1_index)
             if resolution.status == "converged-merge":
                 merge_title = (

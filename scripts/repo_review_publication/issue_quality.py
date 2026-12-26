@@ -32,6 +32,11 @@ FRAGMENT_TASKS = {
     "normalize apostrophes/hyphens where appropriate",
 }
 
+ISSUE_TASK_CHECKBOX_MIN = 4
+ISSUE_ACCEPTANCE_CHECKBOX_MIN = 3
+ISSUE_TASK_MIN_WORDS = 4
+ISSUE_ACCEPTANCE_MIN_WORDS = 6
+
 
 def issue_title_match_key(text: str) -> str:
     """Stable lowercase key for matching queue titles to converged candidates."""
@@ -91,10 +96,10 @@ def issue_body_quality_errors(body: str) -> list[str]:
 
     tasks = checklist_items(markdown_section(body, "## Tasks"))
     acceptance = checklist_items(markdown_section(body, "## Acceptance Criteria"))
-    if len(tasks) < 4:
-        errors.append("fewer than 4 task checkboxes")
-    if len(acceptance) < 3:
-        errors.append("fewer than 3 acceptance-criteria checkboxes")
+    if len(tasks) < ISSUE_TASK_CHECKBOX_MIN:
+        errors.append(f"fewer than {ISSUE_TASK_CHECKBOX_MIN} task checkboxes")
+    if len(acceptance) < ISSUE_ACCEPTANCE_CHECKBOX_MIN:
+        errors.append(f"fewer than {ISSUE_ACCEPTANCE_CHECKBOX_MIN} acceptance-criteria checkboxes")
 
     for item in tasks:
         lowered = item.lower().strip()
@@ -102,13 +107,13 @@ def issue_body_quality_errors(body: str) -> list[str]:
             errors.append(f"task checkbox is a fragment ending with colon: {item}")
         if lowered in FRAGMENT_TASKS:
             errors.append(f"task checkbox is a fragment: {item}")
-        if len(item.split()) < 4:
+        if len(item.split()) < ISSUE_TASK_MIN_WORDS:
             errors.append(f"task checkbox is too terse: {item}")
 
     for item in acceptance:
         if item.endswith(":"):
             errors.append(f"acceptance checkbox is a fragment ending with colon: {item}")
-        if len(item.split()) < 6:
+        if len(item.split()) < ISSUE_ACCEPTANCE_MIN_WORDS:
             errors.append(f"acceptance checkbox is too terse: {item}")
 
     implementation_notes = markdown_section(body, "## Implementation Notes")
@@ -118,6 +123,39 @@ def issue_body_quality_errors(body: str) -> list[str]:
         if not re.search(r"`[^`]+`", implementation_notes):
             errors.append("implementation notes do not include concrete path/code references")
 
+    return errors
+
+
+def extend_candidate_item_quality_errors(candidate: dict, prefix: str) -> list[str]:
+    """Apply the uploader's task and acceptance wording rules to extend candidates."""
+    errors: list[str] = []
+    tasks = candidate.get("tasks")
+    if isinstance(tasks, list):
+        if len(tasks) < ISSUE_TASK_CHECKBOX_MIN:
+            errors.append(f"{prefix}.tasks: requires at least {ISSUE_TASK_CHECKBOX_MIN} items")
+        for index, item in enumerate(tasks):
+            if not isinstance(item, str):
+                continue
+            if len(item.split()) < ISSUE_TASK_MIN_WORDS:
+                errors.append(
+                    f"{prefix}.tasks[{index}]: task must be at least "
+                    f"{ISSUE_TASK_MIN_WORDS} words (got {len(item.split())})"
+                )
+    acceptance = candidate.get("acceptance_criteria")
+    if isinstance(acceptance, list):
+        if len(acceptance) < ISSUE_ACCEPTANCE_CHECKBOX_MIN:
+            errors.append(
+                f"{prefix}.acceptance_criteria: requires at least "
+                f"{ISSUE_ACCEPTANCE_CHECKBOX_MIN} items"
+            )
+        for index, item in enumerate(acceptance):
+            if not isinstance(item, str):
+                continue
+            if len(item.split()) < ISSUE_ACCEPTANCE_MIN_WORDS:
+                errors.append(
+                    f"{prefix}.acceptance_criteria[{index}]: criterion must be at least "
+                    f"{ISSUE_ACCEPTANCE_MIN_WORDS} words (got {len(item.split())})"
+                )
     return errors
 
 

@@ -17,15 +17,44 @@ from scripts.repo_review_improvements import (
     monthly_review_due,
     write_improvements,
 )
+from scripts.repo_review_queue_builder import build_queue
 from scripts.repo_review_round2_runner import (
     collect_marks_per_candidate,
     compute_convergence,
     index_round1_candidates,
+    round2_converged_path,
     synthesize_converged,
 )
 from scripts.repo_review_round2_schema import validate_converged_set
 
 REPO = "stranske/Counter_Risk"
+
+
+def regular_fix_candidate(title: str = "Repair exposure filtering in reports") -> dict:
+    return {
+        "scope": None,
+        "title": title,
+        "gap": "The report path drops below-limit exposures before formatting results.",
+        "current_state": "Exposure comparison against limits already runs for every row.",
+        "required_change": "Keep below-limit exposures in the report with their limit context.",
+        "design_refs": ["docs/PRODUCT_CONTRACT.md:12"],
+        "implementation_refs": ["src/exposure.py:40"],
+        "test_refs": ["tests/test_exposure.py:10"],
+        "non_goals": ["Do not change breach alerting behavior."],
+        "tasks": [
+            "Retain each below-limit exposure in the report builder.",
+            "Format remaining capacity beside each retained exposure row.",
+            "Add a regression test for a below-limit exposure row.",
+            "Document the report field in the product contract section.",
+        ],
+        "acceptance_criteria": [
+            "A below-limit exposure appears in the report with its limit shown.",
+            "Breach rows still surface when exposure exceeds the configured limit.",
+            "The regression test fails when below-limit rows are filtered out.",
+        ],
+        "priority": "normal",
+        "confidence": "high",
+    }
 
 
 def proposal():
@@ -432,3 +461,216 @@ def test_improvements_report_validates_every_repo_before_writing(tmp_path):
         details = report.parent / "improvements-details" / f"{entry['id']}.json"
         assert details.is_file()
         assert entry["id"] in markdown
+
+
+def test_null_round_one_scope_survives_round_two(tmp_path, monkeypatch):
+    output_dir = tmp_path / "docs/reports/repo-review"
+    fix = regular_fix_candidate()
+    round2 = repo_review_round2_runner
+    findings = {}
+    round1_payload = {
+        "repo": REPO,
+        "design_summary": (
+            "The product compares each counterparty exposure with the assigned risk "
+            "limit and presents the resulting breaches for portfolio oversight."
+        ),
+        "readiness_summary": (
+            "The breach path has exposure calculation tests and report checks. "
+            "The current report only includes results that exceed the applicable limit."
+        ),
+        "implementation_classification": [
+            {
+                "piece": "Exposure against risk limits",
+                "status": "partial",
+                "evidence": ["src/exposure.py:40"],
+            }
+        ],
+        "remote_progress_check": "Reviewed 2 open items.",
+        "archive_dedup_check": "Compared 3 archived findings.",
+    }
+    for agent in ("codex", "claude"):
+        path = repo_review_round1_runner.round1_findings_path(output_dir, agent, REPO)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    **round1_payload,
+                    "agent": agent,
+                    "candidates": [fix] if agent == "codex" else [],
+                    "deeper_review_needed": False,
+                    "no_new_work_justification": "Open repairs already cover the breach reports.",
+                }
+            )
+        )
+        findings[agent] = path
+    turn = {
+        "agent": "claude",
+        "repo": REPO,
+        "turn": 1,
+        "meta_candidate_proposal": {"proposed": False},
+        "marks": [
+            {
+                "source_agent": "codex",
+                "candidate_index": 1,
+                "mark": "agree-keep",
+                "reason": "src/exposure.py:40 drops below-limit rows before the report renders.",
+            }
+        ],
+    }
+
+    def write_turn(**kwargs):
+        results = {}
+        for agent in kwargs["agents"]:
+            output = round2.round2_turn_path(output_dir, REPO, kwargs["turn"], agent)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps({**turn, "agent": agent}))
+            results[agent] = round2.AgentTurnResult(agent, kwargs["turn"], output, True, True)
+        return results
+
+    monkeypatch.setattr(
+        round2,
+        "load_registry",
+        lambda _: (tmp_path, [], [SimpleNamespace(repo=REPO, local_path=".")], []),
+    )
+    monkeypatch.setattr(round2, "validate_reviewed_source_commit", lambda *_: "")
+    monkeypatch.setattr(round2, "run_one_turn", write_turn)
+    args = round2.parse_args(["--repo", REPO, "--output-dir", str(output_dir), "--dry-run"])
+    assert round2.run(args) == 0
+    converged_path = round2_converged_path(output_dir, REPO)
+    converged = json.loads(converged_path.read_text())
+    assert converged["converged_candidates"][0]["scope"] == "fix"
+    assert validate_converged_set(converged, expected_repo=REPO) == []
+
+
+def test_extend_merge_proposal_stays_out_of_regular_queue(tmp_path):
+    output_dir = tmp_path / "docs/reports/repo-review"
+    fix_title = "Repair exposure filtering in reports"
+    fix = {**regular_fix_candidate(fix_title), "scope": "fix"}
+    extend = proposal()
+    findings = {}
+    for agent in ("codex", "claude"):
+        path = repo_review_round1_runner.round1_findings_path(output_dir, agent, REPO)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "agent": agent,
+                    "repo": REPO,
+                    "design_summary": "x" * 120,
+                    "readiness_summary": "y" * 120,
+                    "candidates": [fix, extend] if agent == "codex" else [],
+                }
+            )
+        )
+        findings[agent] = path
+    marks = collect_marks_per_candidate(
+        [
+            {
+                "agent": "claude",
+                "turn": 1,
+                "marks": [
+                    {
+                        "source_agent": "codex",
+                        "candidate_index": 1,
+                        "mark": "agree-merge",
+                        "reason": (
+                            "src/exposure.py:40 should not absorb the monthly extension proposal."
+                        ),
+                        "merge_proposal": {**extend, "scope": "extend"},
+                    }
+                ],
+            }
+        ]
+    )
+    keys = list(index_round1_candidates(findings))
+    resolutions = compute_convergence(keys, marks, {"codex", "claude"})
+    payload = synthesize_converged(
+        repo=REPO,
+        output_dir=output_dir,
+        round1_paths=findings,
+        turn_outputs=[],
+        turns_completed=1,
+        final_resolutions=resolutions,
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+    converged = payload["converged_candidates"]
+    assert converged
+    assert all(candidate.get("scope") != "extend" for candidate in converged)
+    assert converged[0]["title"] == fix_title
+    assert extend["title"] not in {candidate["title"] for candidate in converged}
+
+    round2_dir = output_dir / "round2"
+    repo_dir = round2_dir / REPO.replace("/", "__")
+    repo_dir.mkdir(parents=True)
+    (repo_dir / "converged.json").write_text(json.dumps(payload))
+    feedback = tmp_path / "feedback.json"
+    feedback.write_text(
+        json.dumps(
+            {
+                "decisions": {
+                    REPO: {
+                        "decision": "approve",
+                        "approved_candidates": "all",
+                    }
+                }
+            }
+        )
+    )
+    queue = build_queue(round2_dir, feedback)
+    titles = [issue["title"] for issue in queue["issues"]]
+    assert extend["title"] not in titles
+    assert all(issue.get("scope") != "extend" for issue in queue["issues"])
+
+
+def test_short_extend_task_rejected_before_publication(tmp_path):
+    report = tmp_path / "docs/reports/repo-review/improvements.json"
+    converged = report.parent / "round2" / REPO.replace("/", "__") / "converged.json"
+    converged.parent.mkdir(parents=True)
+    candidate = {
+        **proposal(),
+        "tasks": [
+            "Expose remaining capacity",
+            "Calculate remaining capacity from existing inputs.",
+            "Expose capacity in the current report.",
+            "Check the report with a recorded exposure.",
+        ],
+    }
+    converged.write_text(json.dumps({"extend_candidates": [candidate]}))
+
+    with pytest.raises(ValueError, match=r"extend_candidates\[0\]\.tasks\[0\]"):
+        write_improvements(report, [REPO], date(2026, 12, 26))
+
+    assert not report.exists()
+    assert not report.with_suffix(".md").exists()
+
+
+def test_extend_pick_apply_records_marker_and_resets_unpicked_cycles(tmp_path, monkeypatch):
+    review_date = date(2026, 12, 26)
+    report = tmp_path / "docs/reports/repo-review/improvements.json"
+    converged = report.parent / "round2" / REPO.replace("/", "__") / "converged.json"
+    converged.parent.mkdir(parents=True)
+    converged.write_text(json.dumps({"extend_candidates": [proposal()]}))
+    assert write_improvements(report, [REPO], review_date) == 1
+    identifier = json.loads(report.read_text())["entries"][0]["id"]
+    picked_marker = report.parent / "improvements-details" / f"{identifier}.picked"
+    assert not picked_marker.is_file()
+
+    queue = report.with_name("approved-issue-queue.json")
+    queue.write_text(json.dumps({"issues": []}))
+    upload = Mock(return_value={"created": [{"repo": REPO}], "skipped_duplicates": []})
+    monkeypatch.setattr(upload_repo_review_issues, "upload_issues", upload)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["upload", "--queue", str(queue), "--extend-pick", identifier, "--apply"],
+    )
+    assert upload_repo_review_issues.main() == 0
+    assert picked_marker.is_file()
+
+    expired = date(2027, 2, 1)
+    assert monthly_review_due(report, expired)
+    assert write_improvements(report, [REPO], expired) == 1
+    refreshed = json.loads(report.read_text())
+    assert refreshed["prior_unpicked_cycles"] == 0

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -659,3 +660,40 @@ def test_summarize_undecided_candidates_subtracts_approved_queue_items(tmp_path:
     assert summary["readable"] is True
     assert summary["total"] == 1
     assert summary["by_repo"] == {"stranske/Alpha": 1}
+
+
+def test_notify_main_forwards_improvements_link(tmp_path: Path, monkeypatch) -> None:
+    from scripts import repo_review_notify as notify
+
+    output_dir = tmp_path / "docs/reports/repo-review"
+    output_dir.mkdir(parents=True)
+    queue_path = output_dir / "approved-issue-queue.json"
+    queue_path.write_text(
+        json.dumps({"issues": [], "skipped": []}),
+        encoding="utf-8",
+    )
+    improvements = output_dir / "improvements.md"
+    improvements.write_text("# Monthly product improvements\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(notify, "display_notification", lambda *_, **__: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "notify",
+            "--output-dir",
+            str(output_dir),
+            "--queue",
+            str(queue_path),
+            "--improvements",
+            str(improvements),
+            "--skip-notification",
+            "--workflows-steward-root",
+            str(tmp_path),
+        ],
+    )
+
+    assert notify.main() == 0
+    desktop = tmp_path / "Desktop" / notify.DESKTOP_FILENAME
+    body = desktop.read_text(encoding="utf-8")
+    assert f"Monthly product improvements: `{improvements}`" in body
