@@ -15,7 +15,7 @@ ACCEPTANCE_CRITERIA_SECTION = """## Acceptance Criteria
 
 - [ ] `pytest tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::test_recorded_concern_survives_an_unparseable_sibling_reply -m "not slow"` asserts CONCERNS when a provider has recorded concerns and a parse error.
 - [ ] `pytest tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::test_unparseable_reply_without_concerns_stays_unverifiable -m "not slow"` stays UNVERIFIABLE_INPUT when a parse error leaves no concerns.
-- [ ] `pytest tests/scripts/test_issue_6067_acceptance_gates.py::test_issue_6067_deliberate_break_proof -m "not slow"` covers deliberate break: reverting `scripts/langchain/pr_verifier.py` comparison_verdict to require `not result.error` makes the first test fail on `origin/main`. <!-- deliberate-break: test=tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::test_recorded_concern_survives_an_unparseable_sibling_reply test-file=tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py break-file=scripts/langchain/pr_verifier.py -->
+- [ ] `pytest tests/scripts/test_issue_6067_acceptance_gates.py::test_issue_6067_deliberate_break_proof -m "not slow"` covers deliberate break: reverting `scripts/langchain/pr_verifier.py` comparison_verdict to require `not result.error` makes the first test fail on the pre-fix parent of #6254. <!-- deliberate-break: test=tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::test_recorded_concern_survives_an_unparseable_sibling_reply test-file=tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py break-file=scripts/langchain/pr_verifier.py -->
 """
 
 COMPLETED_TASKS_SECTION = """## Tasks
@@ -29,7 +29,7 @@ The PR is complete when ALL of these are satisfied:
 
 - [ ] `pytest tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::test_recorded_concern_survives_an_unparseable_sibling_reply -m "not slow"` asserts CONCERNS when a provider has recorded concerns and a parse error.
 - [ ] `pytest tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::test_unparseable_reply_without_concerns_stays_unverifiable -m "not slow"` stays UNVERIFIABLE_INPUT when a parse error leaves no concerns.
-- [ ] `pytest tests/scripts/test_issue_6067_acceptance_gates.py::test_issue_6067_deliberate_break_proof -m "not slow"` covers deliberate break: reverting `scripts/langchain/pr_verifier.py` comparison_verdict to require `not result.error` makes the first test fail on `origin/main`. <!-- deliberate-break: test=tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::test_recorded_concern_survives_an_unparseable_sibling_reply test-file=tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py break-file=scripts/langchain/pr_verifier.py -->
+- [ ] `pytest tests/scripts/test_issue_6067_acceptance_gates.py::test_issue_6067_deliberate_break_proof -m "not slow"` covers deliberate break: reverting `scripts/langchain/pr_verifier.py` comparison_verdict to require `not result.error` makes the first test fail on the pre-fix parent of #6254. <!-- deliberate-break: test=tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::test_recorded_concern_survives_an_unparseable_sibling_reply test-file=tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py break-file=scripts/langchain/pr_verifier.py -->
 """
 
 
