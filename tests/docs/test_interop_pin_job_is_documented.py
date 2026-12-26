@@ -86,8 +86,27 @@ def test_f3_does_not_link_closed_maint_94_defect() -> None:
 def test_f3_evidence_states_hand_raised_pin_readers() -> None:
     f3 = _f3_body()
     evidence = f3.split("*Evidence:*", 1)[1]
+    evidence_plain = evidence.replace("`", "")
     assert f"`{HAND_PIN_READER}`" in evidence
     assert "by hand" in evidence
     for repo in _readers_named_for_refresh_workflow(f3):
         assert repo in evidence
-        assert f"{repo} still raises" not in evidence
+        assert f"{repo} still raises" not in evidence_plain
+        assert "Maint 94" in evidence or "maint-94" in evidence.lower()
+
+
+def test_f3_evidence_rejects_manifest_reader_claiming_hand_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    f3 = _f3_body()
+    evidence = f3.split("*Evidence:*", 1)[1]
+    reader = _readers_named_for_refresh_workflow(f3)[0]
+    broken = evidence.replace(
+        reader,
+        f"{reader} still raises its pin by hand",
+        1,
+    )
+    broken_f3 = f3.split("*Evidence:*", 1)[0] + "*Evidence:*" + broken
+    monkeypatch.setattr(sys.modules[__name__], "_f3_body", lambda: broken_f3)
+    with pytest.raises(AssertionError):
+        test_f3_evidence_states_hand_raised_pin_readers()

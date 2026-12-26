@@ -2,26 +2,21 @@
 
 from __future__ import annotations
 
-import importlib
 import sys
 from collections.abc import Callable
+from types import ModuleType
 
+from scripts import issue_6054_acceptance
 from scripts.runner_lib.acceptance_gate import extract_commands
 
+# Static allowlist: issue number -> canonical acceptance module (no dynamic imports).
+_ISSUE_ACCEPTANCE_MODULES: dict[int, ModuleType] = {
+    6054: issue_6054_acceptance,
+}
 
-def _acceptance_module_names(issue_number: int) -> tuple[str, ...]:
-    """Prefer top-level scripts modules; runner_lib is a transitional fallback."""
-    stem = f"issue_{issue_number}_acceptance"
-    return (f"scripts.{stem}", f"scripts.runner_lib.{stem}")
 
-
-def _import_acceptance_module(issue_number: int):
-    for module_name in _acceptance_module_names(issue_number):
-        try:
-            return importlib.import_module(module_name)
-        except ModuleNotFoundError:
-            continue
-    return None
+def _import_acceptance_module(issue_number: int) -> ModuleType | None:
+    return _ISSUE_ACCEPTANCE_MODULES.get(issue_number)
 
 
 def _patch_body_for_extractable_gates(

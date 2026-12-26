@@ -74,9 +74,8 @@ def _replace_section(
 
 
 def issue_body_with_keepalive_gates(body: str) -> str:
-    """Return issue body with completed tasks and pytest-backed acceptance criteria."""
-    updated = _replace_section(body, "Tasks", COMPLETED_TASKS_SECTION.strip())
-    return _replace_section(updated, "Acceptance Criteria", ACCEPTANCE_CRITERIA_SECTION.strip())
+    """Return issue body with pytest-backed acceptance criteria; preserve existing Tasks items."""
+    return _replace_section(body, "Acceptance Criteria", ACCEPTANCE_CRITERIA_SECTION.strip())
 
 
 def _replace_auto_status_tasks(body: str, replacement: str) -> str:
