@@ -69,6 +69,11 @@ def _replace_section(body: str, heading_prefix: str, replacement: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def issue_body_with_keepalive_gates(body: str) -> str:
+    """Return issue body with pytest-backed ``## Acceptance Criteria`` checkboxes."""
+    return _replace_section(body, "Acceptance Criteria", ACCEPTANCE_CRITERIA_SECTION.strip())
+
+
 def pr_body_with_keepalive_gates(body: str) -> str:
     """Return PR body with pytest-backed ``### Acceptance Criteria`` checkboxes."""
     return _replace_section(body, "Acceptance Criteria", PR_ACCEPTANCE_CRITERIA_SECTION.strip())

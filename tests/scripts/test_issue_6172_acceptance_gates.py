@@ -26,12 +26,32 @@ The PR is complete when ALL of these are satisfied:
 
 
 def test_issue_6172_acceptance_exposes_pytest_gates() -> None:
-    assert extract_commands(acceptance.PR_ACCEPTANCE_CRITERIA_SECTION) == [
+    gates = [
         Command(0, acceptance.GATE_ALTERED_ASSERTION),
         Command(1, acceptance.GATE_ORDINARY_REPAIRS),
         Command(2, acceptance.GATE_UNREADABLE_FILE),
         Command(3, acceptance.GATE_DELIBERATE_BREAK),
     ]
+    assert extract_commands(acceptance.ACCEPTANCE_CRITERIA_SECTION) == gates
+    assert extract_commands(acceptance.PR_ACCEPTANCE_CRITERIA_SECTION) == gates
+
+
+def test_issue_6172_issue_body_patch_replaces_acceptance_section() -> None:
+    legacy = """
+## Scope
+Repair trial.
+
+## Acceptance Criteria
+- [ ] Named test: `tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported` ...
+"""
+    patched = acceptance.issue_body_with_keepalive_gates(legacy)
+    assert extract_commands(patched) == [
+        Command(0, acceptance.GATE_ALTERED_ASSERTION),
+        Command(1, acceptance.GATE_ORDINARY_REPAIRS),
+        Command(2, acceptance.GATE_UNREADABLE_FILE),
+        Command(3, acceptance.GATE_DELIBERATE_BREAK),
+    ]
+    assert "Named test:" not in patched
 
 
 def test_issue_6172_prose_only_acceptance_yields_no_gates() -> None:
