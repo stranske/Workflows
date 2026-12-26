@@ -25,8 +25,7 @@ LOCATION_GATE = (
     "test_window_value_tests_are_implemented_in_contracts_module"
 )
 DELIBERATE_BREAK_GATE = (
-    f"python -m pytest {_CONTRACTS_VRC}::"
-    "test_deliberate_break_window_value_return_basis_guard"
+    f"python -m pytest {_CONTRACTS_VRC}::" "test_deliberate_break_window_value_return_basis_guard"
 )
 
 ACCEPTANCE_CRITERIA_SECTION = f"""## Acceptance Criteria
