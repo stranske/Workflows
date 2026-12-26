@@ -12,6 +12,8 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048) and missing-result reporting; leaves preview admission and publication intact.
+  '511040404b21f594dab30c3a845c00b475340fc2befafc53e1dbc20426368faf',
   // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves preview admission and publication intact.
   '345573c0f0df74151ea9b7ca1d3b39ce6e24a3eb2706566176e90b5a2800d183',
   '63fc175f63fce871798e07ba8667607e136f2b1a333673257038860bba553b14',
@@ -129,6 +131,8 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
+  // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048) and missing-result reporting; leaves scoped source binding and authorization intact.
+  '511040404b21f594dab30c3a845c00b475340fc2befafc53e1dbc20426368faf',
   // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves scoped source binding and authorization intact.
   '345573c0f0df74151ea9b7ca1d3b39ce6e24a3eb2706566176e90b5a2800d183',
   '63fc175f63fce871798e07ba8667607e136f2b1a333673257038860bba553b14',
