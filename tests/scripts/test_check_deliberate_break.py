@@ -549,6 +549,30 @@ def test_test_function_checks_rejects_invalid_python_source() -> None:
     assert deliberate_break._test_function_checks("def broken(:\n") is None
 
 
+def test_test_function_line_ranges_include_class_members() -> None:
+    source = (
+        "class Suite:\n"
+        "    def test_member(self):\n"
+        "        assert True\n\n"
+        "def test_top_level(self):\n"
+        "    assert True\n"
+    )
+    ranges = deliberate_break._test_function_line_ranges(source)
+    assert "Suite.test_member" in ranges
+    assert "test_top_level" in ranges
+
+
+def test_lineno_in_nested_def_distinguishes_helper_bodies() -> None:
+    source = (
+        "def test_outer():\n" "    def _helper():\n" "        assert True\n" "    assert False\n"
+    )
+    nested_line = source.splitlines().index("        assert True") + 1
+    outer_line = source.splitlines().index("    assert False") + 1
+    assert deliberate_break._lineno_in_nested_def(nested_line, source) is True
+    assert deliberate_break._lineno_in_nested_def(outer_line, source) is False
+    assert deliberate_break._lineno_in_nested_def(99, None) is False
+
+
 def test_nested_helper_assertion_changes_do_not_waive_tamper_for_outer_test(
     tmp_path, monkeypatch
 ) -> None:
