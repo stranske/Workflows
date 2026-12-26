@@ -1272,6 +1272,7 @@ jobs:
                 '.github/workflows/agents-belt-dispatcher.yml',
                 '.github/workflows/agents-belt-worker.yml',
                 '.github/workflows/agents-belt-conveyor.yml',
+                '.github/workflows/agents-auto-label.yml',
               ]);
               const consumerOnlyAllowRemovedPaths = new Set([
                 '.github/workflows/agents-autofix-loop.yml',
