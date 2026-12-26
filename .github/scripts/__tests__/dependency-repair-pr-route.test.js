@@ -23,6 +23,7 @@ function routeFixture(pull, run, attempt, workflow) {
     getAttempt: async () => attempt,
     getWorkflow: async () => workflow,
     loadPull: async () => pull,
+    listPullsForCommit: async () => [pull],
   };
 }
 
@@ -104,6 +105,41 @@ test('missing, mixed or inconsistent Gate evidence stops before the branch looku
   await assert.rejects(resolveTargets({
     ...request, getAttempt: async () => ({ ...emptyGate, run_attempt: 2 }), listOpenPullsByHead,
   }), /attempt or exact head is unavailable/);
+});
+
+test('a Gate whose PR finished between the event and the API reads ends without error', async () => {
+  const { pr, opts } = sampleRoute();
+  const run = await opts.getRun();
+  const lostAssociation = async () => ({ ...run, pull_requests: [] });
+  const logs = [];
+  const merged = { ...pr, state: 'closed', merged_at: '2026-12-25T00:00:00Z' };
+  const closed = { ...pr, number: pr.number + 1, state: 'closed' };
+  const finished = (pulls) => ({
+    ...opts, getAttempt: lostAssociation,
+    listPullsForCommit: async head => {
+      assert.equal(head, run.head_sha);
+      return pulls;
+    },
+    log: (line) => logs.push(line),
+  });
+  assert.deepEqual(await resolveTargets(finished([merged, closed])), []);
+  assert.match(logs[0], /merged or closed/);
+  for (const pulls of [[pr], [merged, { ...closed, state: 'open' }], [closed], []]) {
+    await assert.rejects(resolveTargets(finished(pulls)), /exactly one pull request/);
+  }
+  await assert.rejects(resolveTargets({
+    ...finished([merged]),
+    getRun: async () => ({ ...run, pull_requests: [{ ...run.pull_requests[0], number: closed.number }] }),
+    listPullsForCommit: async () => assert.fail('conflicting PR numbers must stop before commit lookup'),
+  }), /exactly one pull request/);
+  // Evidence that names a different head never counts as a finished PR.
+  const otherHead = { ...run, pull_requests: [{ ...run.pull_requests[0],
+    head: { ...pr.head, sha: 'c'.repeat(40) } }] };
+  await assert.rejects(resolveTargets({
+    ...finished([merged]), getRun: async () => ({ ...run, pull_requests: [] }), getAttempt: async () => otherHead,
+    context: { ...opts.context, payload: { ...opts.context.payload,
+      workflow_run: { ...opts.context.payload.workflow_run, pull_requests: [] } } },
+  }), /exactly one pull request/);
 });
 
 test('an ordinary superseded Gate produces no target when the live PR confirms the updated association', async () => {

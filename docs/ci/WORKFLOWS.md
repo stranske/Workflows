@@ -186,6 +186,7 @@ shared `.github/workflows/ci-python-versions.env` is managed.
 | Keepalive Loop Reporter | [`agents-keepalive-loop-reporter.yml`](../../templates/consumer-repo/.github/workflows/agents-keepalive-loop-reporter.yml) | Managed | Reconciles completion or reports an attributed diagnostic when an attempt's normal summary is missing. |
 | Agents Keepalive Sweep | [`agents-keepalive-sweep.yml`](../../templates/consumer-repo/.github/workflows/agents-keepalive-sweep.yml) | Managed | Rechecks eligible open PRs periodically and wakes Agents Gate Followups. |
 | Agents PR Health | [`agents-pr-health.yml`](../../templates/consumer-repo/.github/workflows/agents-pr-health.yml) | Managed | Calls shared PR health scanning for conflicts and failing checks. |
+| Agents User Review | [`agents-user-review.yml`](../../templates/consumer-repo/.github/workflows/agents-user-review.yml) | Managed | Reviews product PRs skipped when CodeRabbit hits its spending cap using read-only Claude execution and posts `<!-- user-review:v1 -->` threads (advisory, non-gating). |
 | Agents Verifier | [`agents-verifier.yml`](../../templates/consumer-repo/.github/workflows/agents-verifier.yml) | Managed | Runs checkbox, evaluate and compare modes against a merged PR and records the evidence-bound result. |
 | Create New PR from Verification | [`agents-verify-to-new-pr.yml`](../../templates/consumer-repo/.github/workflows/agents-verify-to-new-pr.yml) | Managed | Publishes or reuses a deduplicated follow-up issue for shared opener intake. |
 | agents-weekly-metrics | [`agents-weekly-metrics.yml`](../../templates/consumer-repo/.github/workflows/agents-weekly-metrics.yml) | Managed | Aggregates agent activity into a weekly report. |
@@ -203,6 +204,13 @@ shared `.github/workflows/ci-python-versions.env` is managed.
 | Gate | [`pr-00-gate.yml`](../../templates/consumer-repo/.github/workflows/pr-00-gate.yml) | Create-only | Runs PR CI and publishes the aggregate summary and status under the receiver's policy. |
 | PR 46 Dependency Repair Contract | [`pr-46-dependency-repair-contract.yml`](../../templates/consumer-repo/.github/workflows/pr-46-dependency-repair-contract.yml) | Managed | Checks bot ownership and agent promotion provenance on dependency PRs. |
 | Reusable PR Context Fetcher | [`reusable-pr-context.yml`](../../templates/consumer-repo/.github/workflows/reusable-pr-context.yml) | Managed | Exposes PR metadata and check context to callers via `workflow_call`. |
+
+#### Agents User Review (consumer fallback for CodeRabbit cap notices)
+
+The consumer template [`agents-user-review.yml`](../../templates/consumer-repo/.github/workflows/agents-user-review.yml) runs on `issue_comment` (`created`, `edited`) and starts a runner only when the comment belongs to a pull request, its author is `coderabbitai[bot]`, and its body contains `rate limited by coderabbit.ai`. It is advisory and never a required merge check. The `prepare` job stops with a printed reason when the PR is closed or a draft, comes from another repository, was opened by a dependency or sync bot, carries a sync label from `.coderabbit.yaml`, or already has a `<!-- user-review:v1 -->` review/comment for the same head commit. The model job (`review`) runs pinned `anthropics/claude-code-action` with `contents: read` only, no write token, credential-free head checkout, and read-only tools (`Read`, `Grep`, `Glob`) using `.github/codex/prompts/user_review.md`; a separate `post-review` job validates the JSON and posts threads via `.github/scripts/post_user_review.js`.
+
+- **Switch (`USER_REVIEW_ENABLED`):** Set the repository variable `USER_REVIEW_ENABLED` to `false` to disable the consumer workflow cleanly (it prints the stop reason and skips the model run).
+- **Pass number and stop rule:** Measure outcomes across the last 40 reviewed pull requests with `scripts/user_review_report.py`. Pass requires at least 20 points answered with a code change before merge over the first 40 reviewed PRs. If fewer than 8 points are answered with a code change, or more than 1 in 5 points are answered as wrong, set `USER_REVIEW_ENABLED` to `false`.
 
 ### Integration test repository
 
