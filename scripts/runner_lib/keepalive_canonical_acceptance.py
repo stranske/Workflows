@@ -2,21 +2,43 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from types import ModuleType
 
-from scripts import issue_6054_acceptance
-from scripts.runner_lib.acceptance_gate import extract_commands
 
-# Static allowlist: issue number -> canonical acceptance module (no dynamic imports).
-_ISSUE_ACCEPTANCE_MODULES: dict[int, ModuleType] = {
-    6054: issue_6054_acceptance,
-}
+def _load_extract_commands():
+    """Load ``extract_commands`` without importing ``runner_lib`` package ``__init__``."""
+    gate_path = Path(__file__).resolve().with_name("acceptance_gate.py")
+    spec = importlib.util.spec_from_file_location("_keepalive_acceptance_gate", gate_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load acceptance gate from {gate_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.extract_commands
+
+
+extract_commands = _load_extract_commands()
+
+# Issue numbers that may use Workflows-local canonical acceptance modules (lazy-loaded).
+_CANONICAL_ACCEPTANCE_ISSUES: frozenset[int] = frozenset({6054})
 
 
 def _import_acceptance_module(issue_number: int) -> ModuleType | None:
-    return _ISSUE_ACCEPTANCE_MODULES.get(issue_number)
+    if issue_number not in _CANONICAL_ACCEPTANCE_ISSUES:
+        return None
+    try:
+        from scripts import issue_6054_acceptance as mod
+    except ImportError:
+        return None
+    current_repo = os.environ.get("GITHUB_REPOSITORY", "stranske/Workflows")
+    if current_repo != mod.REPO:
+        return None
+    return mod
 
 
 def _patch_body_for_extractable_gates(

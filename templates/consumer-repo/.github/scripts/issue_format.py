@@ -253,6 +253,11 @@ _PATHISH_EXT = (
     ".txt",
     ".lock",
     ".env",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".h",
+    ".hpp",
 )
 # Below this many citations the sample is too small to conclude "wrong repo" —
 # a single path in a prose aside must not fail an otherwise sound issue.
@@ -278,10 +283,55 @@ def _guide_path(repo_root: Path | None) -> str:
     return _CONSUMER_GUIDE.as_posix()
 
 
-def _normalise_cited_path(raw: str) -> str | None:
+_KNOWN_TOP_LEVEL_DIRS = {
+    "src",
+    "lib",
+    "app",
+    "apps",
+    "packages",
+    "pkg",
+    "docs",
+    "doc",
+    "tests",
+    "test",
+    "scripts",
+    "templates",
+    "template",
+    "config",
+    "configs",
+    ".github",
+    ".gitlab",
+    "bin",
+    "cmd",
+    "tools",
+    "agents",
+    "evidence",
+    "recipes",
+    "renovate-presets",
+    "workflows",
+}
+
+
+def _has_matching_top_level_dir(first: str, repo_root: Path | None) -> bool:
+    if first in _KNOWN_TOP_LEVEL_DIRS:
+        return True
+    if repo_root is None:
+        # Without a checkout there is no directory to match against. Falling
+        # back to the process working directory made citation results depend
+        # on where the caller happened to run (repo root in CI, a temp dir
+        # under pytest-xdist), so the same body could cite different paths.
+        return False
+    try:
+        return (repo_root / first).is_dir()
+    except OSError:
+        return False
+
+
+def _normalise_cited_path(raw: str, repo_root: Path | None = None) -> str | None:
     """Return a safe repo-relative citation, or None for non-path text."""
     candidate = _NODE_SUFFIX.sub("", raw.strip())
     candidate = _LINE_SUFFIX.sub("", candidate)
+    candidate = candidate.strip("'\"")
     if candidate.startswith("./"):
         candidate = candidate[2:]
     if not candidate or " " in candidate:
@@ -294,8 +344,26 @@ def _normalise_cited_path(raw: str) -> str | None:
         return None
     if any(ch in candidate for ch in "*?<>|"):  # globs and placeholders
         return None
+    if "..." in candidate:
+        return None
+    candidate = candidate.rstrip(".,;:!?")
+    if "@" in candidate:
+        base = candidate.partition("@")[0]
+        if "/" in base:
+            return None
     if "/" not in candidate and not candidate.endswith(_PATHISH_EXT):
         return None
+    segments = candidate.split("/")
+    if len(segments) == 2:
+        first, second = segments
+        # A dot alone is not a file extension: repository names such as
+        # `stranske/Workflows.github.io` carry one too. Only a recognised
+        # path extension (or a matching top-level directory) makes a
+        # two-segment token a cited file instead of an owner/name pair.
+        if not second.lower().endswith(_PATHISH_EXT) and not _has_matching_top_level_dir(
+            first, repo_root
+        ):
+            return None
     return candidate
 
 
@@ -320,20 +388,20 @@ _EXPLICIT_CREATE_PREFIX = re.compile(
 )
 
 
-def _cited_paths(body: str) -> list[str]:
+def _cited_paths(body: str, repo_root: Path | None = None) -> list[str]:
     """Safe repo-relative citations, including unquoted task paths."""
     seen: dict[str, None] = {}
     for raw in _PATH_SPAN.findall(body or ""):
-        if candidate := _normalise_cited_path(raw):
+        if candidate := _normalise_cited_path(raw, repo_root):
             seen.setdefault(candidate, None)
     for item in _task_items(body):
         for raw in _UNQUOTED_PATH.findall(item):
-            if candidate := _normalise_cited_path(raw):
+            if candidate := _normalise_cited_path(raw, repo_root):
                 seen.setdefault(candidate, None)
     return list(seen)
 
 
-def _created_paths(body: str) -> set[str]:
+def _created_paths(body: str, repo_root: Path | None = None) -> set[str]:
     """Paths explicitly created by a task are not pre-existing evidence."""
     created: set[str] = set()
     for item in _task_items(body):
@@ -341,7 +409,7 @@ def _created_paths(body: str) -> set[str]:
         previous_end = 0
         seen_in_item: set[str] = set()
         for start, end, raw in _candidate_matches(item):
-            candidate = _normalise_cited_path(raw)
+            candidate = _normalise_cited_path(raw, repo_root)
             if candidate is None or candidate in seen_in_item:
                 continue
             seen_in_item.add(candidate)
@@ -388,7 +456,7 @@ def _resolve_citations(body: str, repo_root: Path) -> tuple[list[str], list[str]
     roots = _search_roots(repo_root)
     resolved: list[str] = []
     unresolved: list[str] = []
-    for candidate in _cited_paths(body):
+    for candidate in _cited_paths(body, repo_root):
         found = any((root / candidate).exists() for root in roots)
         (resolved if found else unresolved).append(candidate)
     return resolved, unresolved
@@ -613,7 +681,9 @@ def validate(body: str, repo_root: Path | None = None) -> Report:
             )
     if repo_root is not None:
         resolved, unresolved = _resolve_citations(body, repo_root)
-        unresolved_evidence = [path for path in unresolved if path not in _created_paths(body)]
+        unresolved_evidence = [
+            path for path in unresolved if path not in _created_paths(body, repo_root)
+        ]
         cited = len(resolved) + len(unresolved_evidence)
         if cited >= _MIN_CITATIONS_TO_JUDGE and not resolved:
             report.problems.append(

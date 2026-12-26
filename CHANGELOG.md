@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.61.7](https://github.com/stranske/Workflows/compare/v1.61.6...v1.61.7) (2026-12-26)
+
+
+### Bug Fixes
+
+* **issue-format:** ignore action and repo names as cited paths ([#6120](https://github.com/stranske/Workflows/issues/6120)) ([bdb5f4e](https://github.com/stranske/Workflows/commit/bdb5f4e5a2a93784d6f52c801e04248a008ce393))
+* **keepalive:** lazy-load [#6054](https://github.com/stranske/Workflows/issues/6054) acceptance for consumer sync layouts ([#6273](https://github.com/stranske/Workflows/issues/6273)) ([1a1dd2f](https://github.com/stranske/Workflows/commit/1a1dd2fe84c231ed197e0b94ec06181e131329ec))
+
+## [1.61.6](https://github.com/stranske/Workflows/compare/v1.61.5...v1.61.6) (2026-12-26)
+
+
+### Bug Fixes
+
+* **langsmith-fleet:** roll aliased surfaces into canonical registry rows ([#6044](https://github.com/stranske/Workflows/issues/6044)) ([#6267](https://github.com/stranske/Workflows/issues/6267)) ([e0edf3f](https://github.com/stranske/Workflows/commit/e0edf3f098b7510aacea60a2d80dfac26cc75261))
+
+## [1.61.5](https://github.com/stranske/Workflows/compare/v1.61.4...v1.61.5) (2026-12-26)
+
+
+### Bug Fixes
+
+* **maint-76:** skip unlabelled PR jobs before runner allocation ([#6215](https://github.com/stranske/Workflows/issues/6215)) ([97407ad](https://github.com/stranske/Workflows/commit/97407ade60da7bd85842517fbb4891b557027292))
+
+## [1.61.4](https://github.com/stranske/Workflows/compare/v1.61.3...v1.61.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ci:** declare explicit read permissions on eight workflows ([#6050](https://github.com/stranske/Workflows/issues/6050)) ([#6192](https://github.com/stranske/Workflows/issues/6192)) ([d94760b](https://github.com/stranske/Workflows/commit/d94760bea4f3d0c3341428a28c60a8c863b5e831))
+* **verifier:** union PR refs with labelled issue runs ([#6259](https://github.com/stranske/Workflows/issues/6259)) ([90afdef](https://github.com/stranske/Workflows/commit/90afdefec296e194c97d7f493e4b2e672f5fae53))
+
 ## [1.61.3](https://github.com/stranske/Workflows/compare/v1.61.2...v1.61.3) (2026-12-26)
 
 
