@@ -248,7 +248,9 @@ EXPECTED_RESERVATION_WORKFLOW_PATHS = (
     TEMPLATE / ".github/workflows/agents-81-gate-followups.yml",
 )
 RESERVATION_COMMAND = re.compile(
-    r"(?<!\S)-m[ \t]*(?P<module_quote>['\"]?)scripts\.runner_lib(?P=module_quote)"
+    r"(?<!\S)(?:(?P<option_quote>['\"]?)-m(?P=option_quote)"
+    r"[ \t]*(?P<module_quote>['\"]?)scripts\.runner_lib(?P=module_quote)"
+    r"|(?P<attached_quote>['\"])-mscripts\.runner_lib(?P=attached_quote))"
     r"[ \t]+(?P<command_quote>['\"]?)should-dispatch(?P=command_quote)(?=[ \t\r\n;&|()<>]|$)"
 )
 
@@ -266,6 +268,8 @@ def _runs_reservation_command(script: str) -> bool:
     [
         ("python -m scripts.runner_lib should-dispatch --storage auto", True),
         ("python -mscripts.runner_lib should-dispatch --storage auto", True),
+        ("python '-m' scripts.runner_lib should-dispatch", True),
+        ('python "-mscripts.runner_lib" should-dispatch', True),
         ("python -m 'scripts.runner_lib' \\\n  \"should-dispatch\" --storage auto", True),
         ("python -m scripts.runner_lib should-\\\ndispatch", True),
         ("python -m scripts.runner_lib\nshould-dispatch", False),
