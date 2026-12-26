@@ -268,7 +268,7 @@ _BOOKKEEPING_PATTERNS = re.compile(
     r"claude-(?:prompt|output)-\d+\.md"
     r"|codex-(?:prompt|output)-\d+\.md"
     r"|claude-(?:session|analysis)-\d+\.(?:jsonl|json)"
-    r"|agents/(?:claude|codex)-\d+\.md"
+    r"|agents/(?:claude|codex|gemini)-\d+\.md"
     r"|\.agents/"
     r"|autofix-[^/]+\.patch$"
     r"|autofix-metrics\.ndjson$"
