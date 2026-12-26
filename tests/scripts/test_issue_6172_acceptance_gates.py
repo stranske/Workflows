@@ -90,6 +90,18 @@ def test_issue_6172_pr_body_patch_replaces_auto_status_acceptance_section() -> N
     ]
 
 
+def test_issue_6172_patch_appends_gates_when_acceptance_heading_missing() -> None:
+    legacy = """## Scope
+Trial on six PRs.
+
+- [ ] Named test: `tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported` weakens assert.
+- [ ] Deliberate break and revert — compare only the number of assertions.
+"""
+    patched = acceptance.issue_body_with_keepalive_gates(legacy)
+    assert extract_commands(patched) == extract_commands(acceptance.ACCEPTANCE_CRITERIA_SECTION)
+    assert "Named test:" not in patched
+
+
 def test_issue_6172_pr_body_patch_replaces_acceptance_section() -> None:
     legacy = (
         """

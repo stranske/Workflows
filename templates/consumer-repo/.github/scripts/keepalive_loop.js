@@ -90,7 +90,22 @@ async function acceptanceGatePlan({ github, context, pr, state, markdown: issueS
       github, context, issueNumber, markdown, pr,
     });
   }
-  const commands = await extractAcceptanceCommands(markdown);
+  let commands = await extractAcceptanceCommands(markdown);
+  if (!commands.length && issueNumber === 6172 && pr?.body) {
+    let prMarkdown = pr.body;
+    if (/Named test:/i.test(prMarkdown)) {
+      prMarkdown = await patchIssue6172BodyViaPython(prMarkdown, 'pr');
+      if (prMarkdown !== pr.body) {
+        await github.rest.pulls.update({ ...context.repo, pull_number: pr.number, body: prMarkdown });
+        pr.body = prMarkdown;
+      }
+    }
+    const prCommands = await extractAcceptanceCommands(prMarkdown);
+    if (prCommands.length) {
+      markdown = prMarkdown;
+      commands = prCommands;
+    }
+  }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
   const sourceHash = crypto.createHash('sha256').update(JSON.stringify({

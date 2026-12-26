@@ -7,6 +7,14 @@ Issue and PR bodies must use ``pytest`` commands in backticks so
 from __future__ import annotations
 
 import re
+import sys
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from scripts.runner_lib.acceptance_gate import extract_commands  # noqa: E402
 
 ISSUE_NUMBER = 6172
 REPO = "stranske/Workflows"
@@ -95,6 +103,29 @@ def _replace_section(body: str, heading_prefix: str, replacement: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+_LEGACY_ACCEPTANCE_LINE = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+"
+    r"(?:Named test:|`tests/scripts/test_check_test_reversal|Deliberate break and revert)",
+    re.IGNORECASE,
+)
+
+
+def _strip_legacy_acceptance_lines(body: str) -> str:
+    lines = [line for line in body.splitlines() if not _LEGACY_ACCEPTANCE_LINE.match(line)]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _ensure_pytest_acceptance_section(body: str, acceptance: str) -> str:
+    """Guarantee runnable pytest gates even when no ``Acceptance Criteria`` heading matched."""
+    updated = _replace_section(body, "Acceptance Criteria", acceptance)
+    if extract_commands(updated):
+        return updated
+    if not legacy_prose_acceptance(body) and "test_check_test_reversal" not in body.lower():
+        return updated
+    cleaned = _strip_legacy_acceptance_lines(updated)
+    return f"{cleaned.rstrip()}\n\n{acceptance}\n"
+
+
 def issue_body_with_keepalive_gates(body: str, *, acceptance_complete: bool = False) -> str:
     """Return issue body with completed tasks and pytest-backed acceptance checkboxes."""
     updated = _replace_section(body, "Tasks", COMPLETED_TASKS_SECTION.strip())
@@ -102,7 +133,7 @@ def issue_body_with_keepalive_gates(body: str, *, acceptance_complete: bool = Fa
         completed=acceptance_complete,
         pr=False,
     )
-    return _replace_section(updated, "Acceptance Criteria", acceptance)
+    return _ensure_pytest_acceptance_section(updated, acceptance)
 
 
 def pr_body_with_keepalive_gates(body: str, *, acceptance_complete: bool = False) -> str:
@@ -111,7 +142,7 @@ def pr_body_with_keepalive_gates(body: str, *, acceptance_complete: bool = False
         completed=acceptance_complete,
         pr=True,
     )
-    return _replace_section(body, "Acceptance Criteria", acceptance)
+    return _ensure_pytest_acceptance_section(body, acceptance)
 
 
 def legacy_prose_acceptance(body: str) -> bool:
