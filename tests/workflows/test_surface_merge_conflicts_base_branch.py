@@ -12,6 +12,7 @@ branch into a PR that targets another branch would publish unrelated changes to 
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -27,7 +28,10 @@ IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
 def _shared_script(run: str) -> str:
     """The step runs a shared script from the .workflows-lib checkout; run this repo's copy of it."""
     assert run.startswith("bash .workflows-lib/scripts/runner_lib/"), run
-    return run.replace(".workflows-lib/", f"{ROOT}/", 1)
+    parts = shlex.split(run)
+    assert len(parts) == 2 and parts[0] == "bash", run
+    relative = parts[1].removeprefix(".workflows-lib/")
+    return f"bash {shlex.quote(str(ROOT / relative))}"
 
 
 def _surface_step(agent: str) -> dict:
