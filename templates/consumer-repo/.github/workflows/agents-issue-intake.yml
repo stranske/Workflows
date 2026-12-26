@@ -59,10 +59,8 @@ on:
         type: boolean
         default: false
 
-# NOTE: Top-level permissions block removed intentionally.
-# When caller workflows have top-level permissions AND call reusable workflows,
-# it can cause "startup_failure" with no jobs started.
-# Jobs that need specific permissions declare them at job level.
+permissions:
+  contents: read
 
 jobs:
   # Determine which mode to run
@@ -246,6 +244,10 @@ jobs:
     if: |
       needs.route.outputs.should_run_bridge == 'true' &&
       needs.check_labels.outputs.should_run == 'true'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     uses: stranske/Workflows/.github/workflows/reusable-agents-issue-bridge.yml@main
     with:
       agent: ${{ needs.check_labels.outputs.agent }}

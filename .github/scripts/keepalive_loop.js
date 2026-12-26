@@ -37,13 +37,126 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
+async function patchMarkdownForCanonicalGates(issueNumber, markdown, mode) {
+  if (!issueNumber || !markdown) return markdown;
+  const preliminary = await extractAcceptanceCommands(markdown);
+  if (preliminary.length > 0) return markdown;
+  const repoRoot = path.resolve(__dirname, '../..');
+  const helper = path.join(repoRoot, 'scripts/runner_lib/keepalive_canonical_acceptance.py');
+  if (!fs.existsSync(helper)) return markdown;
+  const flag = mode === 'pr' ? '--patch-pr' : '--patch';
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [helper, flag, String(issueNumber)], {
+      encoding: 'utf8',
+      timeout: 30000,
+      cwd: repoRoot,
+      env: { ...process.env, PYTHONPATH: repoRoot },
+    }, (error, output, stderr) => {
+      if (error) {
+        reject(new Error(`Canonical acceptance patch failed: ${error.message || stderr}`));
+      } else {
+        resolve(output);
+      }
+    });
+    child.stdin.on('error', (error) => {
+      reject(new Error(`Canonical acceptance patch failed: ${error.message}`));
+    });
+    child.stdin.end(markdown);
+  });
+  return stdout || markdown;
+}
+
+async function patchIssueMarkdownForCanonicalGates(issueNumber, markdown) {
+  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'issue');
+}
+
+async function patchPullMarkdownForCanonicalGates(issueNumber, markdown) {
+  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'pr');
+}
+
+/**
+ * When a linked issue defines repo-local canonical acceptance (pytest gates) but GitHub
+ * still has legacy prose, persist patched issue/PR bodies so extractAcceptanceCommands and
+ * operators see the same runnable commands.
+ */
+async function persistCanonicalAcceptanceBodiesIfNeeded({ github, context, core, pr }) {
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (!issueNumber) return pr;
+
+  if ((await extractAcceptanceCommands(pr.body || '')).length > 0) {
+    return pr;
+  }
+
+  let patchedIssueBody = null;
+  try {
+    const { data: issue } = await github.rest.issues.get({
+      ...context.repo,
+      issue_number: issueNumber,
+    });
+    const issueBody = issue.body || '';
+    const candidate = await patchIssueMarkdownForCanonicalGates(issueNumber, issueBody);
+    if (
+      candidate !== issueBody
+      && (await extractAcceptanceCommands(candidate)).length > 0
+    ) {
+      patchedIssueBody = candidate;
+    }
+  } catch (error) {
+    core?.warning?.(
+      `Could not load issue #${issueNumber} for canonical acceptance refresh: ${error.message}`,
+    );
+  }
+
+  const patchedPrBody = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
+  const prHasGates = (await extractAcceptanceCommands(patchedPrBody)).length > 0;
+  const prNeedsUpdate = prHasGates && patchedPrBody !== (pr.body || '');
+
+  if (!patchedIssueBody && !prNeedsUpdate) {
+    return pr;
+  }
+
+  if (patchedIssueBody) {
+    await github.rest.issues.update({
+      ...context.repo,
+      issue_number: issueNumber,
+      body: patchedIssueBody,
+    });
+    core?.info?.(
+      `Updated issue #${issueNumber} acceptance criteria with extractable pytest gates.`,
+    );
+  }
+  if (prNeedsUpdate) {
+    const { data: updatedPull } = await github.rest.pulls.update({
+      ...context.repo,
+      pull_number: pr.number,
+      body: patchedPrBody,
+    });
+    core?.info?.(
+      `Updated PR #${pr.number} acceptance criteria with extractable pytest gates.`,
+    );
+    return { ...pr, body: updatedPull.body || patchedPrBody };
+  }
+  return pr;
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  const markdown = issueSnapshot ?? (issueNumber
+  let markdown = issueSnapshot ?? (issueNumber
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
-  const commands = await extractAcceptanceCommands(markdown);
+  if (issueNumber) {
+    markdown = await patchIssueMarkdownForCanonicalGates(issueNumber, markdown);
+  }
+  let commands = await extractAcceptanceCommands(markdown);
+  if (commands.length === 0 && issueNumber && pr.body) {
+    const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body);
+    const prCommands = await extractAcceptanceCommands(patchedPr);
+    if (prCommands.length > 0) {
+      markdown = patchedPr;
+      commands = prCommands;
+    }
+  }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
   const sourceHash = crypto.createHash('sha256').update(JSON.stringify({
@@ -2044,6 +2157,39 @@ function validateScopeCompliance(filesChanged, scopePatterns) {
 }
 
 /**
+ * When deterministic gates canonicalise acceptance criteria, surface that wording
+ * in the agent appendix instead of legacy PR prose that yields zero extractable gates.
+ */
+function mergeCanonicalAcceptanceSections(sections, deterministicGates) {
+  if (!sections || !deterministicGates?.markdown) return sections;
+  const gated = parseKeepaliveChecklistSections(deterministicGates.markdown);
+  if (!gated?.acceptance) return sections;
+  return { ...sections, acceptance: gated.acceptance };
+}
+
+/**
+ * Surface canonical pytest acceptance in the agent appendix when the PR still
+ * uses legacy prose and deterministic gates are not active (for example Cursor
+ * dispatches before the pre-agent gate runner).
+ */
+async function resolveAppendixAcceptanceSections(normalisedSections, deterministicGates, pr) {
+  const merged = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
+  if (deterministicGates?.markdown) return merged;
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (!issueNumber || !merged?.acceptance) return merged;
+  const gateScript = path.join(path.resolve(__dirname, '../..'), 'scripts/runner_lib/acceptance_gate.py');
+  if (!fs.existsSync(gateScript)) return merged;
+  const preliminary = await extractAcceptanceCommands(merged.acceptance);
+  if (preliminary.length > 0) return merged;
+  const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
+  const patchedSections = parseKeepaliveChecklistSections(patchedPr);
+  if (!patchedSections?.acceptance || patchedSections.acceptance === merged.acceptance) {
+    return merged;
+  }
+  return { ...merged, acceptance: patchedSections.acceptance };
+}
+
+/**
  * Build the task appendix that gets passed to the agent prompt.
  * This provides explicit, structured tasks and acceptance criteria.
  * @param {object} sections - Parsed scope/tasks/acceptance sections
@@ -3462,8 +3608,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     }
     // Only callers with the pre-agent execution step may enable this contract.
     // Consumer event hubs activate it when their corresponding runner is shipped.
+    let prForAcceptanceGates = pr;
+    if (deterministicGatesEnabled && allTasksDone && tasksPresent) {
+      prForAcceptanceGates = await persistCanonicalAcceptanceBodiesIfNeeded({
+        github, context, core, pr,
+      });
+    }
     const deterministicGates = deterministicGatesEnabled && allTasksDone && tasksPresent
-      ? await acceptanceGatePlan({ github, context, pr, state }) : null;
+      ? await acceptanceGatePlan({ github, context, pr: prForAcceptanceGates, state }) : null;
 
     // Sweep and event wakeups share startup recovery and agent:auto delegation.
     const { recentInstallFailures } = require('./agent_delegation_policy.js');
@@ -3730,9 +3882,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const shouldStopForMaxIterations = reachedMaxIterations && !forceRetry;
 
     // Build task appendix for the agent prompt (after state load for reconciliation info)
+    const appendixSections = await resolveAppendixAcceptanceSections(
+      normalisedSections,
+      deterministicGates,
+      prForAcceptanceGates.body !== pr.body ? { ...prForAcceptanceGates } : pr,
+    );
     const taskAppendix = [
       deterministicGatePrompt(deterministicGates),
-      buildTaskAppendix(normalisedSections, checkboxCounts, state, { prBody: pr.body }),
+      buildTaskAppendix(appendixSections, checkboxCounts, state, { prBody: pr.body }),
     ].filter(Boolean).join('\n\n');
 
     // Check for merge conflicts - this takes priority over other work
@@ -7060,11 +7217,14 @@ module.exports = {
   completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
+  persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
   countCheckboxes,
   cascadeParentCheckboxes,
   parseConfig,
   buildTaskAppendix,
+  mergeCanonicalAcceptanceSections,
+  resolveAppendixAcceptanceSections,
   buildTaskProgressSnapshot,
   extractSourceSection,
   resolvePrNumber,

@@ -18,6 +18,9 @@ concurrency:
   group: pr-${{ github.event.pull_request.number || inputs.pr_number || github.ref_name }}-gate
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
+permissions:
+  contents: read
+
 jobs:
   resolve-pr:
     name: resolve Gate PR context
@@ -83,6 +86,9 @@ jobs:
     needs: resolve-pr
     name: detect changed files
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       doc_only: >-
         ${{ github.event_name == 'pull_request' && steps.classify.outputs.is-docs-only == 'true' }}
@@ -862,6 +868,8 @@ jobs:
         fromJSON(needs.detect.outputs.run_core || 'true') &&
         fromJSON(needs.detect.outputs.docker_changed || 'false')
       }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/reusable-12-ci-docker.yml
 
   ledger-validation:

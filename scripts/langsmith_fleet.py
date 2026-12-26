@@ -212,8 +212,7 @@ def _repos_with_unmatched_artifact_surfaces(
             or not surface.strip()
         ):
             continue
-        normalized_surface = surface.strip()
-        if (repo, normalized_surface) in registered:
+        if resolve_registry_entry(registry, repo, surface) is not None:
             continue
         identity = json.dumps(record, sort_keys=True)
         if identity in seen:
@@ -606,7 +605,12 @@ def summarize_fleet_records(
     now = now or datetime.now(UTC)
     by_repo_surface: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for record in records:
-        key = (str(record.get("repo", "")), str(record.get("surface", "")))
+        entry = resolve_registry_entry(
+            registry, str(record.get("repo", "")), str(record.get("surface", ""))
+        )
+        if entry is None:
+            continue
+        key = (str(entry.get("repo", "")).strip(), str(entry.get("surface", "")).strip())
         by_repo_surface.setdefault(key, []).append(record)
 
     registry_entries = registry_surfaces(registry)
@@ -770,7 +774,7 @@ def format_unmatched_surfaces(records: list[dict[str, Any]], registry: dict[str,
             or repo not in artifact_repos
             or not isinstance(surface, str)
             or not surface.strip()
-            or (repo, surface) in registered
+            or resolve_registry_entry(registry, repo, surface) is not None
         ):
             continue
         # Deduplicate repeated artifact lines without collapsing distinct observations
