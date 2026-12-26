@@ -415,6 +415,7 @@ jobs:
           mode_env_name: CODEX_MODE
           pr_number_env_name: CODEX_PR_NUMBER
           target_checkout_ready: true
+          bootstrap_token: ${{ steps.bootstrap_app_token.outputs.token || '' }}
 
       - name: Cache Workflows Octokit dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -498,6 +499,8 @@ jobs:
           install_dir: ${{ github.workspace }}/.workflows-lib/.github/scripts
 
       - name: Validate workflows tooling
+        env:
+          WORKFLOWS_REF: ${{ inputs.workflows_ref }}
         run: |
           set -euo pipefail
           fail_on_missing=true
@@ -524,7 +527,17 @@ jobs:
               exit 1
             fi
           fi
-
+          for script in \
+            scripts/runner_lib/install_python_deps.sh \
+            scripts/runner_lib/surface_merge_conflicts.sh
+          do
+            if [ ! -f ".workflows-lib/$script" ]; then
+              echo "::error::workflows_ref (${WORKFLOWS_REF}) must include $script (issue #6144); pin workflows_ref to a commit on or after the runner_lib extraction merge."
+              if [ "$fail_on_missing" = "true" ]; then
+                exit 1
+              fi
+            fi
+          done
 
       - name: Set up Python
         uses: actions/setup-python@v7
