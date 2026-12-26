@@ -320,7 +320,8 @@ def _write_pyproject(path: Path, ruff_version: str, black_version: str) -> None:
             "",
         ]
     )
-    path.write_text(content, encoding="utf-8")
+    # Carry the managed uv age limit (#6136) so these tests isolate the dev-pin sync.
+    path.write_text(content + "\n" + sdd.uv_age_limit_block(), encoding="utf-8")
 
 
 def test_sync_lockfile_skips_missing_file(tmp_path: Path) -> None:
@@ -450,7 +451,7 @@ def test_main_preserves_tool_only_pyproject_and_updates_lockfile(
     pyproject_path = tmp_path / "pyproject.toml"
     lockfile = tmp_path / "requirements.lock"
     _write_env_file(env_path, {"RUFF_VERSION": "1.0.0"})
-    tool_config = "[tool.ruff]\nline-length = 99\n"
+    tool_config = "[tool.ruff]\nline-length = 99\n\n" + sdd.uv_age_limit_block()
     pyproject_path.write_text(tool_config, encoding="utf-8")
     lockfile.write_text("ruff==0.9.0\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
@@ -479,7 +480,8 @@ def test_maint52_preserves_orchestrator_runtime_only_lock(tmp_path, monkeypatch)
     env_path.parent.mkdir(parents=True)
     _write_env_file(env_path, {"RUFF_VERSION": "0.17.4"})
     project = Path("pyproject.toml")
-    project.write_text("[tool.ruff]\nline-length = 100\n")
+    project_text = "[tool.ruff]\nline-length = 100\n\n" + sdd.uv_age_limit_block()
+    project.write_text(project_text)
     lock = Path("requirements.lock")
     original = (
         "PyYAML==6.0.3\nrequests==2.34.2\njsonschema==4.26.0\npsutil==7.2.2\n"
@@ -492,7 +494,7 @@ def test_maint52_preserves_orchestrator_runtime_only_lock(tmp_path, monkeypatch)
 
     assert sdd.main(["--apply", "--create-if-missing", "--resolve-locks", "--pre-commit"]) == 0
     assert lock.read_text() == original
-    assert project.read_text() == "[tool.ruff]\nline-length = 100\n"
+    assert project.read_text() == project_text
     resolver.assert_not_called()
     # Includes or unrecognized syntax do not prove a runtime-only scope.
     for ambiguous in (
@@ -815,6 +817,7 @@ def test_reported_split_rewrites_wasm_install_to_development_pin(
         '[project]\nname = "consumer"\nversion = "1.0"\n'
         "[project.optional-dependencies]\n"
         f'dev = ["pytest=={development_version}", "pytest-xdist=={xdist_version}"]\n'
+        "\n" + sdd.uv_age_limit_block()
     )
     pyproject_path.write_text(pyproject_before, encoding="utf-8")
     workflow = workflow_dir / "pages-wasm-demo.yml"

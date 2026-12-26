@@ -156,7 +156,7 @@ def load_registry(
 
 
 def registry_surfaces(registry: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
-    """Index registry entries by (repo, surface)."""
+    """Index registry entries by canonical (repo, surface) name."""
     indexed: dict[tuple[str, str], dict[str, Any]] = {}
     for entry in registry.get("repos", []):
         if not isinstance(entry, dict):
@@ -166,6 +166,61 @@ def registry_surfaces(registry: dict[str, Any]) -> dict[tuple[str, str], dict[st
         if repo and surface:
             indexed[(repo, surface)] = entry
     return indexed
+
+
+def resolve_registry_entry(
+    registry: dict[str, Any], repo: str, surface: str
+) -> dict[str, Any] | None:
+    """Return the registry row for a repo/surface or a declared surface alias."""
+    normalized_repo = repo.strip()
+    normalized_surface = surface.strip()
+    if not normalized_repo or not normalized_surface:
+        return None
+    direct = registry_surfaces(registry).get((normalized_repo, normalized_surface))
+    if direct is not None:
+        return direct
+    for entry in registry.get("repos", []):
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("repo", "")).strip() != normalized_repo:
+            continue
+        aliases = entry.get("aliases", [])
+        if not isinstance(aliases, list):
+            continue
+        if normalized_surface in {str(item).strip() for item in aliases if str(item).strip()}:
+            return entry
+    return None
+
+
+def _repos_with_unmatched_artifact_surfaces(
+    records: list[dict[str, Any]], registry: dict[str, Any]
+) -> set[str]:
+    """Repositories whose downloaded artifacts use surfaces not in the registry index."""
+    registered = registry_surfaces(registry)
+    artifact_repos = {
+        repo for (repo, _), entry in registered.items() if entry.get("evidence_mode") == "artifact"
+    }
+    repos_with_unmatched: set[str] = set()
+    seen: set[str] = set()
+    for record in records:
+        repo = record.get("repo")
+        surface = record.get("surface")
+        if (
+            not isinstance(repo, str)
+            or repo not in artifact_repos
+            or not isinstance(surface, str)
+            or not surface.strip()
+        ):
+            continue
+        normalized_surface = surface.strip()
+        if (repo, normalized_surface) in registered:
+            continue
+        identity = json.dumps(record, sort_keys=True)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        repos_with_unmatched.add(repo)
+    return repos_with_unmatched
 
 
 def validate_allowlist(allowlist: dict[str, Any]) -> None:
@@ -319,6 +374,35 @@ def validate_registry(
             raise ValueError(
                 f"registry repos[{index}].required_domain_fields must contain non-empty strings"
             )
+
+        aliases = entry.get("aliases", [])
+        if aliases is not None and aliases != []:
+            if not isinstance(aliases, list):
+                raise ValueError(f"registry repos[{index}].aliases must be a list when present")
+            normalized_aliases: list[str] = []
+            for alias_index, alias in enumerate(aliases):
+                if not isinstance(alias, str) or not alias.strip():
+                    raise ValueError(
+                        f"registry repos[{index}].aliases[{alias_index}] "
+                        "must be a non-empty string"
+                    )
+                normalized_alias = alias.strip()
+                if normalized_alias == surface.strip():
+                    raise ValueError(
+                        f"registry repos[{index}].aliases cannot repeat the canonical surface"
+                    )
+                alias_key = (repo.strip(), normalized_alias)
+                if alias_key in seen_keys:
+                    raise ValueError(
+                        f"registry has duplicate repo/surface mapping for "
+                        f"{repo.strip()}/{normalized_alias}"
+                    )
+                seen_keys.add(alias_key)
+                normalized_aliases.append(normalized_alias)
+            if len(set(normalized_aliases)) != len(normalized_aliases):
+                raise ValueError(f"registry repos[{index}].aliases must not contain duplicates")
+        elif "aliases" in entry and entry["aliases"] is not None:
+            raise ValueError(f"registry repos[{index}].aliases must be a list when present")
 
     missing_required = [
         f"{repo}#{issue_number}"
@@ -475,10 +559,9 @@ def validate_record(
         errors.append(ValidationError(line, "trace_id must be a string when present"))
 
     if registry:
-        entries = registry_surfaces(registry)
         repo = str(record.get("repo", "")).strip()
         surface = str(record.get("surface", "")).strip()
-        entry = entries.get((repo, surface))
+        entry = resolve_registry_entry(registry, repo, surface)
         if not entry:
             errors.append(ValidationError(line, f"{repo}/{surface} is not in registry"))
         elif isinstance(domain, dict):
@@ -527,6 +610,7 @@ def summarize_fleet_records(
         by_repo_surface.setdefault(key, []).append(record)
 
     registry_entries = registry_surfaces(registry)
+    unmatched_artifact_repos = _repos_with_unmatched_artifact_surfaces(records, registry)
     statuses: dict[str, int] = Counter()
     rows: list[dict[str, Any]] = []
 
@@ -548,7 +632,14 @@ def summarize_fleet_records(
             latest_recorded_at = _latest_recorded_at(matching)
             reason = None
             if not matching:
-                status = "missing"
+                if repo in unmatched_artifact_repos:
+                    status = "surface name mismatch"
+                    reason = (
+                        "Downloaded artifact records use surface name(s) that do not match the "
+                        f"registered surface `{surface}`."
+                    )
+                else:
+                    status = "missing"
             elif validation_errors:
                 status = "invalid"
             elif (
@@ -632,6 +723,7 @@ def format_fleet_summary(summary: dict[str, Any]) -> str:
     lines.append(f"- Allowlisted repositories: {summary.get('total_allowlisted_repos', 0)}")
     lines.append(f"- Valid: {counts.get('valid', 0)}")
     lines.append(f"- Missing: {counts.get('missing', 0)}")
+    lines.append(f"- Surface name mismatch: {counts.get('surface name mismatch', 0)}")
     lines.append(f"- Stale: {counts.get('stale', 0)}")
     lines.append(f"- Invalid: {counts.get('invalid', 0)}")
     lines.append(f"- Direct evidence: {counts.get('direct', 0)}")
