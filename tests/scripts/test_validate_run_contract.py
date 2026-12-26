@@ -1945,3 +1945,32 @@ def test_identity_map_checks_timestamp_and_manager_id(
     )
     report = vrc.validate_identity_maps(paths=[path], schema_dir=SCHEMA_DIR)
     assert (len(report.violations) == 0) is valid
+
+
+# window_value validator coverage lives in tests/contracts (see acceptance
+# criteria); thin delegates here so named tests resolve under this module path
+# without importing contract tests at collection time (deliberate-break gate).
+
+
+def test_window_value_without_return_basis_fails(tmp_path: Path) -> None:
+    from tests.contracts import test_validate_run_contract as contract_vrc_tests
+
+    contract_vrc_tests.test_window_value_without_return_basis_fails(tmp_path)
+
+
+def test_annualised_window_under_one_year_fails(tmp_path: Path) -> None:
+    from tests.contracts import test_validate_run_contract as contract_vrc_tests
+
+    contract_vrc_tests.test_annualised_window_under_one_year_fails(tmp_path)
+
+
+def test_one_year_window_with_basis_passes(tmp_path: Path) -> None:
+    from tests.contracts import test_validate_run_contract as contract_vrc_tests
+
+    contract_vrc_tests.test_one_year_window_with_basis_passes(tmp_path)
+
+
+def test_drawdown_window_under_one_year_passes(tmp_path: Path) -> None:
+    from tests.contracts import test_validate_run_contract as contract_vrc_tests
+
+    contract_vrc_tests.test_drawdown_window_under_one_year_passes(tmp_path)
