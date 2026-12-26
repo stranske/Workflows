@@ -159,8 +159,26 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
     return None
 
 
+_PYTEST_NODE_IN_BACKTICKS_RE = re.compile(
+    r"`((?:[^`]*(?:test|tests)[^`]*/)?[^`]+\.py)::(test_[A-Za-z_][A-Za-z0-9_]*)`"
+)
+
+
+def _parse_pytest_node_from_named_line(named_line: str) -> tuple[str, str] | None:
+    """Return (test_file, test_name) when acceptance prose cites a full pytest node id."""
+
+    match = _PYTEST_NODE_IN_BACKTICKS_RE.search(named_line)
+    if not match:
+        return None
+    return match.group(1), match.group(2)
+
+
 def _extract_fallback_test_name(named_line: str) -> str | None:
     """Extract a pytest test name from acceptance-criteria prose."""
+
+    node = _parse_pytest_node_from_named_line(named_line)
+    if node:
+        return node[1]
 
     quoted_with = re.search(r"\bwith\s+`([^`]+)`", named_line)
     if quoted_with:
@@ -199,13 +217,19 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
     if not named_line or not break_line:
         return None
 
-    test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-    test_name = _extract_fallback_test_name(named_line)
     break_file = _infer_break_file(break_line, named_line, markdown)
-    if not test_file_match or not test_name or not break_file:
+    node = _parse_pytest_node_from_named_line(named_line)
+    if node:
+        test_file, test_name = node
+    else:
+        test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
+        fallback_name = _extract_fallback_test_name(named_line)
+        if not test_file_match or fallback_name is None:
+            return None
+        test_file = test_file_match.group(1)
+        test_name = fallback_name
+    if not break_file:
         return None
-
-    test_file = test_file_match.group(1)
     test_id = f"{test_file}::{test_name}"
     return DeliberateBreakSpec(test_id, test_file, break_file, _pytest_command(test_id))
 
