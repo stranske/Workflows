@@ -116,7 +116,7 @@
     "bytes": 1455
   },
   "input-bindings.json": {
-    "sha256": "0255a4628eeca40653285bb1d53c17a92ff665d5b11d0e81203b979a9fc2c2f4",
+    "sha256": "5b9e968a3024c6668b4f53e0e7a5ed7fa9231b52aaabbc69aa7c3ff1572352aa",
     "bytes": 2881
   },
   "literal-pytest.json": {
@@ -152,8 +152,8 @@
     "bytes": 50557
   },
   "previous-input-bindings.json": {
-    "sha256": "e21210197b5612796a2599e4f929139598beb650bbf9ea8ca2de57afad2bd51b",
-    "bytes": 2879
+    "sha256": "c36b603de321ca203e989a298f9c8df1be85bd394d28cc814677654dcdfce86b",
+    "bytes": 2881
   },
   "prior-archive-verification.json": {
     "sha256": "6c42551fff2c8b420ec51d68e5e7327a115059ad93a79e6ef21f27ec3e0e4865",

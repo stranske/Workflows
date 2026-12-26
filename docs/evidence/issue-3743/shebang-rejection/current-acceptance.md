@@ -20,12 +20,12 @@ Current input bindings in those records match the files in this tree.
 
 ## Measured validation file counts
 
-- Black files left unchanged: 928
+- Black files left unchanged: 1043
 - Focused Ruff paths: 15
-- Workflow directory YAML files: 130
-- Template workflow YAML files: 35
-- Manifest workflow targets: 35
-- Strict validation input files: 166
+- Workflow directory YAML files: 112
+- Template workflow YAML files: 30
+- Manifest workflow targets: 30
+- Strict validation input files: 143
 
 ## Delivered archives
 

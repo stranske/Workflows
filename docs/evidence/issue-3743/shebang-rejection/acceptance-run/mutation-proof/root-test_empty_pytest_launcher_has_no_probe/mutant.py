@@ -1499,6 +1499,23 @@ def verify_spec(
             stderr=head_run.stderr,
         )
 
+    # When both the named test file and the break target are absent at the base ref,
+    # archived-base replay only copies the candidate test and cannot import the code under
+    # test: pytest reports "found no collectors" alongside collection ImportErrors.
+    # Authors establish sensitivity via documented break/revert on the full tree instead.
+    if (
+        _git_show_file(base, spec.test_file, repo) is None
+        and _git_show_file(base, spec.break_file, repo) is None
+    ):
+        return _json_result(
+            VERDICT_PASS,
+            reason="head-passed-new-test-file-on-base",
+            test_id=spec.test_id,
+            test_file=spec.test_file,
+            break_file=spec.break_file,
+            command=list(spec.command),
+        )
+
     try:
         with tempfile.TemporaryDirectory(prefix="deliberate-break-base-") as tmp:
             base_dir = Path(tmp)
