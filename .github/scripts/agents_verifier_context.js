@@ -1558,12 +1558,9 @@ async function fetchVerifierEvidence({
     }
   }
   const selectedRunIds = new Set(artifactSelectors.map(row => row.run_id));
-  const issueLabelledRunIds = [...sourceIssueLabelledRunIds];
   const allRunIds = (explicitEvidenceRunIds.size
     ? [...explicitEvidenceRunIds]
-    : issueLabelledRunIds.length
-      ? issueLabelledRunIds
-      : allReferencedRunIds).sort((left,right) =>
+    : allReferencedRunIds).sort((left,right) =>
       Number(selectedRunIds.has(right))-Number(selectedRunIds.has(left)));
   // Named material has its own validated finite (20-selector) bound. Optional
   // discovery limits must not silently discard one of those required runs.
