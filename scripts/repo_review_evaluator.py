@@ -29,6 +29,7 @@ try:
         ISSUE_BODY_REQUIRED_SECTIONS,
         issue_body_is_agent_ready,
         issue_body_quality_errors,
+        issue_title_match_key,
         normalize_issue_title,
         review_evidence_trace_errors,
     )
@@ -37,6 +38,7 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
         ISSUE_BODY_REQUIRED_SECTIONS,
         issue_body_is_agent_ready,
         issue_body_quality_errors,
+        issue_title_match_key,
         normalize_issue_title,
         review_evidence_trace_errors,
     )
@@ -4060,7 +4062,7 @@ def summarize_undecided_agreed_candidates(
                 if not isinstance(item, dict):
                     continue
                 repo = str(item.get("repo") or "").strip().lower()
-                title = normalize_issue_title(str(item.get("title") or "")).lower()
+                title = issue_title_match_key(str(item.get("title") or ""))
                 if repo and title:
                     approved_counts[(repo, title)] += 1
 
@@ -4078,7 +4080,7 @@ def summarize_undecided_agreed_candidates(
         for candidate in candidates:
             if not isinstance(candidate, dict):
                 continue
-            title_key = normalize_issue_title(str(candidate.get("title") or "")).lower()
+            title_key = issue_title_match_key(str(candidate.get("title") or ""))
             if repo_key and title_key and approved_counts[(repo_key, title_key)] > 0:
                 approved_counts[(repo_key, title_key)] -= 1
                 continue
@@ -4409,6 +4411,7 @@ def main() -> None:
     ]
     for state in states:
         write_repo_artifacts(output_dir, state, max_drafts=args.max_drafts_per_repo)
+    output_dir.mkdir(parents=True, exist_ok=True)
     approved_queue = write_approved_issue_queue(output_dir, states, feedback_config, generated_on)
     write_packet(
         output_dir,

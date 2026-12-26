@@ -33,6 +33,11 @@ FRAGMENT_TASKS = {
 }
 
 
+def issue_title_match_key(text: str) -> str:
+    """Stable lowercase key for matching queue titles to converged candidates."""
+    return normalize_issue_title(normalize_issue_title(text)).lower()
+
+
 def normalize_issue_title(text: str, max_length: int = 200) -> str:
     title = text.strip().rstrip(".")
     title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title)

@@ -41,9 +41,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.repo_review_publication.issue_quality import normalize_issue_title
+    from scripts.repo_review_publication.issue_quality import issue_title_match_key
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
-    from repo_review_publication.issue_quality import normalize_issue_title
+    from repo_review_publication.issue_quality import issue_title_match_key
 
 DESKTOP_FILENAME = "REPO-REVIEW-ACTION-NEEDED.md"
 UNREADABLE_CONVERGED_STATUS = "could_not_read"
@@ -58,7 +58,7 @@ def _approved_title_counts(queue: dict[str, Any] | None) -> Counter[tuple[str, s
             if not isinstance(item, dict):
                 continue
             repo = str(item.get("repo") or "").strip().lower()
-            title = normalize_issue_title(str(item.get("title") or "")).lower()
+            title = issue_title_match_key(str(item.get("title") or ""))
             if repo and title:
                 counts[(repo, title)] += 1
     return counts
@@ -202,7 +202,7 @@ def summarize_undecided_candidates(
         repo_key = repo_name.lower()
         undecided_for_repo = 0
         for candidate in candidates:
-            title_key = normalize_issue_title(str(candidate.get("title") or "")).lower()
+            title_key = issue_title_match_key(str(candidate.get("title") or ""))
             if title_key and approved_counts[(repo_key, title_key)] > 0:
                 approved_counts[(repo_key, title_key)] -= 1
                 continue
