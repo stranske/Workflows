@@ -1278,24 +1278,16 @@ def _is_top_level_or_class_member(node: ast.AST, tree: ast.AST) -> bool:
 
     # Try to find the parent by walking the tree
     for potential_parent in ast.walk(tree):
-        if isinstance(potential_parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if node in potential_parent.body:
-                parent = potential_parent
-                break
+        if (
+            isinstance(potential_parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node in potential_parent.body
+        ):
+            parent = potential_parent
+            break
 
-    if parent is None:
-        # Node is at module level
-        return True
-
-    if isinstance(parent, ast.ClassDef):
-        # Node is a class member
-        return True
-
-    if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        # Node is nested inside another function
-        return False
-
-    return True
+    # Module-level nodes and class members are top level; a node nested inside
+    # another function is not.
+    return not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
 
 
 def _lineno_in_test_function(lineno: int, ranges: dict[str, tuple[int, int]]) -> bool:
