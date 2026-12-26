@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -598,3 +599,101 @@ def test_followup_issue_formatting_and_creation_paths(monkeypatch, capsys):
         verifier._create_followup_issue(result, "no pr metadata", labels=[], run_url=None) is None
     )
     assert "failed to create follow-up issue: API 503" in capsys.readouterr().err
+
+
+def test_invoke_llm_derives_langsmith_trace_urls(monkeypatch) -> None:
+    """Trace extraction must not block evaluation when LangSmith helpers are available."""
+
+    client = Mock()
+    client.invoke.return_value = {"text": "ok"}
+
+    def fake_prepare(candidate):
+        return candidate
+
+    monkeypatch.setattr(verifier, "_prepare_capacity_client", fake_prepare)
+    monkeypatch.setattr(verifier, "_legacy_capacity_route", lambda _client: True)
+    monkeypatch.setattr(verifier, "_build_llm_config", lambda **_kwargs: {})
+    monkeypatch.setattr(verifier, "build_prompt_inputs", lambda *_args, **_kwargs: None)
+
+    class TraceTools:
+        @staticmethod
+        def extract_trace_id(_response):
+            return "trace-abc"
+
+        @staticmethod
+        def derive_langsmith_trace_url(trace_id):
+            return f"https://smith.langchain.com/o/x/r/{trace_id}"
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "tools.llm_provider",
+        TraceTools,
+    )
+
+    response, trace_id, trace_url = verifier._invoke_llm(
+        client, "prompt", operation="evaluate_pr_chunk"
+    )
+
+    assert response == {"text": "ok"}
+    assert trace_id == "trace-abc"
+    assert trace_url.endswith("/trace-abc")
+
+
+def test_invoke_llm_continues_when_langsmith_helpers_are_unavailable(monkeypatch) -> None:
+    import sys
+
+    client = Mock()
+    client.invoke.return_value = {"text": "ok"}
+    monkeypatch.setattr(verifier, "_prepare_capacity_client", lambda candidate: candidate)
+    monkeypatch.setattr(verifier, "_legacy_capacity_route", lambda _client: True)
+    monkeypatch.setattr(verifier, "_build_llm_config", lambda **_kwargs: {})
+    monkeypatch.setattr(verifier, "build_prompt_inputs", lambda *_args, **_kwargs: None)
+    monkeypatch.delitem(sys.modules, "tools.llm_provider", raising=False)
+    real_import = builtins.__import__
+
+    def blocking_import(name, *args, **kwargs):
+        if name == "tools.llm_provider":
+            raise ImportError("langsmith helpers unavailable")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocking_import)
+
+    response, trace_id, trace_url = verifier._invoke_llm(
+        client, "prompt", operation="evaluate_pr_chunk"
+    )
+
+    assert response == {"text": "ok"}
+    assert trace_id is None
+    assert trace_url is None
+
+
+def test_invoke_llm_survives_trace_extraction_failures(monkeypatch) -> None:
+    client = Mock()
+    client.invoke.return_value = {"text": "ok"}
+    monkeypatch.setattr(verifier, "_prepare_capacity_client", lambda candidate: candidate)
+    monkeypatch.setattr(verifier, "_legacy_capacity_route", lambda _client: True)
+    monkeypatch.setattr(verifier, "_build_llm_config", lambda **_kwargs: {})
+    monkeypatch.setattr(verifier, "_preflight_input_capacity", lambda *_args, **_kwargs: None)
+
+    class BrokenTraceTools:
+        @staticmethod
+        def extract_trace_id(_response):
+            raise RuntimeError("trace parser unavailable")
+
+        @staticmethod
+        def derive_langsmith_trace_url(_trace_id):
+            raise AssertionError("must not be called")
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "tools.llm_provider",
+        BrokenTraceTools,
+    )
+
+    response, trace_id, trace_url = verifier._invoke_llm(
+        client, "prompt", operation="evaluate_pr_chunk", context="", diff=""
+    )
+
+    assert response == {"text": "ok"}
+    assert trace_id is None
+    assert trace_url is None

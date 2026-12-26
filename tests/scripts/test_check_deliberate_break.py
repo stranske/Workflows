@@ -394,6 +394,194 @@ def test_fallback_marker_accepts_root_level_line_range_path() -> None:
     assert spec.break_file == "app.py"
 
 
+# =================================================================================================
+# Fallback prose parsing — which named test runs, and which file gets reverted.
+#
+# Ranked by escaped_defect_priority and still thin in the full Gate run: the helpers below decide
+# whether a PR body without an HTML marker still names a reproducible break, and whether a break
+# line that names several backticked tests picks the one that is expected to fail rather than a
+# control that must keep passing.
+# =================================================================================================
+
+
+def test_parse_pytest_node_id_in_backticks_accepts_full_node_ids() -> None:
+    node = deliberate_break._parse_pytest_node_id_in_backticks(
+        "- [ ] Named test: `tests/foo/test_bar.py::test_widget` must fail."
+    )
+    assert node == ("tests/foo/test_bar.py", "test_widget")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- [ ] Named test: `tests/foo.py` with `test_widget`.",
+        "- [ ] Named test: `not_a_node_id`.",
+    ],
+)
+def test_parse_pytest_node_id_in_backticks_rejects_partial_or_non_node_ids(line: str) -> None:
+    assert deliberate_break._parse_pytest_node_id_in_backticks(line) is None
+
+
+def test_break_line_failing_tests_ignore_passing_controls() -> None:
+    break_line = (
+        "- [ ] Deliberate break: revert `app.py`; `test_controls` still passes "
+        "while `test_break_target` fails."
+    )
+    assert deliberate_break._break_line_failing_tests(break_line) == ["test_break_target"]
+    assert deliberate_break._break_line_passing_controls(break_line) == ["test_controls"]
+
+
+def test_break_line_passing_controls_can_appear_without_a_failure_peer() -> None:
+    break_line = "- [ ] Deliberate break: prove `test_smoke` still passes after the edit."
+    assert deliberate_break._break_line_failing_tests(break_line) == []
+    assert deliberate_break._break_line_passing_controls(break_line) == ["test_smoke"]
+
+
+def test_named_line_is_passing_control_matches_named_tests_only() -> None:
+    line = "- [ ] Named test: `test_smoke` still passes as a control."
+    assert deliberate_break._named_line_is_passing_control(line, {"test_smoke"}) is True
+    assert deliberate_break._named_line_is_passing_control(line, {"other_test"}) is False
+    assert (
+        deliberate_break._named_line_is_passing_control("no passes wording", {"test_smoke"})
+        is False
+    )
+
+
+def test_fallback_named_test_line_prefers_explicit_failure_candidates() -> None:
+    section = "\n".join(
+        [
+            "- [ ] Named test: add `tests/test_a.py` with `test_first`.",
+            "- [ ] Named test: extend `tests/test_b.py` with `test_second`.",
+        ]
+    )
+    break_line = "- [ ] Deliberate break: `test_first` fails and `test_control` still passes."
+    picked = deliberate_break._fallback_named_test_line(section, break_line)
+    assert "test_first" in picked
+
+
+def test_fallback_named_test_line_skips_passing_control_named_lines() -> None:
+    section = "\n".join(
+        [
+            "- [ ] Named test: `tests/test_control.py` with `test_control` still passes.",
+            "- [ ] Named test: add `tests/test_target.py` with `test_target`.",
+        ]
+    )
+    break_line = "- [ ] Deliberate break: change `src/widget.py` so `test_target` fails."
+    picked = deliberate_break._fallback_named_test_line(section, break_line)
+    assert "test_target" in picked
+    assert "test_control" not in picked
+
+
+def test_fallback_marker_accepts_full_pytest_node_id_in_named_line() -> None:
+    spec = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/workflows/test_example.py::test_deliberate`.\n"
+        "- [ ] Deliberate break: temporarily revert `scripts/example.py`.\n"
+    )
+    assert spec is not None
+    assert spec.test_id == "tests/workflows/test_example.py::test_deliberate"
+
+
+def test_infer_break_file_prefers_metric_facts_on_text_mutation_wording() -> None:
+    markdown = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/test_metrics.py` with `test_values`.\n"
+        "- [ ] Implementation lives in `src/core/metric_facts.py`.\n"
+    )
+    break_line = "- [ ] Deliberate break: drop `required_field` from the text and prove the named test fails."
+    assert (
+        deliberate_break._infer_break_file(break_line, named_line="", markdown=markdown)
+        == "src/core/metric_facts.py"
+    )
+
+
+def test_infer_break_file_text_mutation_falls_back_to_first_implementation_path() -> None:
+    markdown = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/test_app.py` with `test_app`.\n"
+        "- [ ] Update `src/widget/core.py` and `src/widget/util.py`.\n"
+    )
+    break_line = "- [ ] Deliberate break: remove `KEY` from the text and prove failure."
+    assert (
+        deliberate_break._infer_break_file(break_line, named_line="", markdown=markdown)
+        == "src/widget/core.py"
+    )
+
+
+def test_infer_break_file_prefers_workflow_yaml_when_no_explicit_break_path() -> None:
+    markdown = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/test_ci.py` with `test_ci`.\n"
+        "- [ ] Update `.github/workflows/ci.yml` for the check.\n"
+    )
+    break_line = "- [ ] Deliberate break: prove the named test fails."
+    named_line = "- [ ] Named test: add `tests/test_ci.py` with `test_ci`."
+    assert (
+        deliberate_break._infer_break_file(break_line, named_line, markdown)
+        == ".github/workflows/ci.yml"
+    )
+
+
+def test_infer_break_file_snippet_break_routes_to_pr_verifier_when_named() -> None:
+    markdown = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: extend `tests/scripts/pr_verifier/test_sample.py`.\n"
+        "- [ ] Touch `scripts/langchain/pr_verifier.py` only.\n"
+    )
+    break_line = (
+        "- [ ] Deliberate break: change comparison_verdict handling and prove the named test fails."
+    )
+    named_line = "- [ ] Named test: `tests/scripts/pr_verifier/test_sample.py` with `test_sample`."
+    assert (
+        deliberate_break._infer_break_file(break_line, named_line, markdown)
+        == "scripts/langchain/pr_verifier.py"
+    )
+
+
+def test_git_show_file_returns_none_when_ref_has_no_such_path(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    assert deliberate_break._git_show_file("HEAD", "does-not-exist.py", repo) is None
+
+
+def test_test_function_checks_rejects_invalid_python_source() -> None:
+    assert deliberate_break._test_function_checks("def broken(:\n") is None
+
+
+def test_nested_helper_assertion_changes_do_not_waive_tamper_for_outer_test(
+    tmp_path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(exist_ok=True)
+    test_file.write_text(
+        "def test_deliberate():\n"
+        "    def _helper():\n"
+        "        assert True\n"
+        "    assert _helper() is None\n",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base nested helper assertion")
+    test_file.write_text(
+        "def test_deliberate():\n"
+        "    def _helper():\n"
+        "        pass\n"
+        "    assert _helper() is None\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "drop nested assertion inside deliberate test")
+    monkeypatch.chdir(repo)
+
+    removed = deliberate_break._changed_assertions(
+        base, "HEAD", "tests/test_app.py", repo, deliberate_test_name="test_deliberate"
+    )
+
+    assert removed, "nested assertions inside the deliberate test must still count as tamper"
+
+
 def test_assertion_replacement_removal_is_detected() -> None:
     old = "assert validate_store(without_page).valid  # validator allows document-only citations"
     new = "assert not validate_store(without_page).valid"
