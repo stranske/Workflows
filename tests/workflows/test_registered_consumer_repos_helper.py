@@ -47,7 +47,9 @@ def test_manager_diagnostics_is_registered_everywhere():
     profiles = json.loads(Path("config/repo_review_profiles.json").read_text(encoding="utf-8"))
     assert MANAGER_DIAGNOSTICS in profiles
     # Check ACTIVE_CODE_REPOS in test_repo_review_registry_active_code_repos.py
-    active_code_test = Path("tests/scripts/repo_review/test_repo_review_registry_active_code_repos.py").read_text(encoding="utf-8")
+    active_code_test = Path(
+        "tests/scripts/repo_review/test_repo_review_registry_active_code_repos.py"
+    ).read_text(encoding="utf-8")
     assert MANAGER_DIAGNOSTICS in active_code_test
 
     # T6: README.md consumer list
@@ -55,7 +57,9 @@ def test_manager_diagnostics_is_registered_everywhere():
     assert MANAGER_DIAGNOSTICS in readme
 
     # T7: renovate-presets/consumer-managed-paths.json
-    renovate = json.loads(Path("renovate-presets/consumer-managed-paths.json").read_text(encoding="utf-8"))
+    renovate = json.loads(
+        Path("renovate-presets/consumer-managed-paths.json").read_text(encoding="utf-8")
+    )
     match_repos = set()
     for rule in renovate["packageRules"]:
         match_repos.update(rule.get("matchRepositories", []))
