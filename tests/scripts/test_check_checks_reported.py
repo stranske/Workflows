@@ -2961,3 +2961,153 @@ def test_native_mode_binds_required_gate_publisher_identity(monkeypatch):
     assert result["verdict"] == "PASS", result["unknown"]
     assert result["expected_names"] == ["Gate / gate"]
     assert {"apps/github-actions", "users/github-actions[bot]"}.issubset(calls)
+
+
+def test_actions_str_bool():
+    assert reporter.actions_str(True) == "true"
+    assert reporter.actions_str(False) == "false"
+
+
+def test_actions_str_non_bool():
+    assert reporter.actions_str("hello") == "hello"
+    assert reporter.actions_str(42) == "42"
+    assert reporter.actions_str(None) == "None"
+    assert reporter.actions_str([1, 2, 3]) == "[1, 2, 3]"
+
+
+def test_validate_event_context_unsupported_event():
+    with pytest.raises(reporter.UnknownEvidence, match="unsupported event context"):
+        reporter.validate_event_context("push", "opened")
+
+
+def test_validate_event_context_unsupported_action():
+    with pytest.raises(reporter.UnknownEvidence, match="unsupported event action"):
+        reporter.validate_event_context("pull_request", "pushed")
+
+
+def test_validate_event_context_valid():
+    reporter.validate_event_context("pull_request", "opened")
+    reporter.validate_event_context("pull_request_target", "synchronize")
+
+
+def test_paths_from_files_empty():
+    assert reporter.paths_from_files([]) == []
+
+
+def test_paths_from_files_simple():
+    files = [{"filename": "a.py"}, {"filename": "b.py"}]
+    assert reporter.paths_from_files(files) == ["a.py", "b.py"]
+
+
+def test_paths_from_files_with_renames():
+    files = [
+        {"filename": "new_name.py", "previous_filename": "old_name.py"},
+        {"filename": "other.py"},
+    ]
+    result = reporter.paths_from_files(files)
+    assert "new_name.py" in result
+    assert "old_name.py" in result
+    assert "other.py" in result
+    assert len(result) == 3
+
+
+def test_paths_from_files_duplicate_normalized():
+    files = [
+        {"filename": "a.py"},
+        {"filename": "a.py"},
+    ]
+    result = reporter.paths_from_files(files)
+    assert result == ["a.py"]
+
+
+def test_latest_checks_basic():
+    checks = [
+        {
+            "name": "ci",
+            "conclusion": "success",
+            "status": "completed",
+            "id": 1,
+            "html_url": "url1",
+            "app": {"id": 1},
+        },
+        {
+            "name": "lint",
+            "conclusion": "success",
+            "status": "completed",
+            "id": 2,
+            "html_url": "url2",
+            "app": {"id": 2},
+        },
+    ]
+    statuses = []
+    result = reporter.latest_checks(checks, statuses)
+    assert "ci" in result
+    assert "lint" in result
+    assert result["ci"]["state"] == "success"
+    assert result["lint"]["state"] == "success"
+
+
+def test_latest_checks_multiple_attempts():
+    checks = [
+        {
+            "name": "ci",
+            "conclusion": "failure",
+            "status": "completed",
+            "id": 1,
+            "started_at": "2026-01-01T00:00:00Z",
+            "html_url": "url1",
+            "app": {"id": 1},
+        },
+        {
+            "name": "ci",
+            "conclusion": "success",
+            "status": "completed",
+            "id": 2,
+            "started_at": "2026-01-01T01:00:00Z",
+            "html_url": "url2",
+            "app": {"id": 1},
+        },
+    ]
+    statuses = []
+    result = reporter.latest_checks(checks, statuses)
+    assert result["ci"]["state"] == "success"
+
+
+def test_latest_checks_with_statuses():
+    checks = [
+        {
+            "name": "ci",
+            "conclusion": "success",
+            "status": "completed",
+            "id": 1,
+            "html_url": "url1",
+            "app": {"id": 1},
+        },
+    ]
+    statuses = [
+        {"context": "ci", "state": "success", "target_url": "url1", "id": 100},
+    ]
+    status_provenance = {100: {"app_id": 1}}
+    result = reporter.latest_checks(checks, statuses, status_provenance)
+    assert "ci" in result
+    assert result["ci"]["state"] == "success"
+
+
+def test_latest_checks_status_cannot_erase_failing_check():
+    checks = [
+        {
+            "name": "ci",
+            "conclusion": "failure",
+            "status": "completed",
+            "id": 1,
+            "html_url": "url1",
+            "app": {"id": 1},
+        },
+    ]
+    statuses = [
+        {"context": "ci", "state": "success", "target_url": "url1", "id": 100},
+    ]
+    status_provenance = {100: {"app_id": 1}}
+    result = reporter.latest_checks(checks, statuses, status_provenance)
+    assert "ci" in result
+    assert result["ci"]["state"] == "failure"
