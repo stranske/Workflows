@@ -139,6 +139,73 @@ jobs:
           app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
           github_token: ${{ github.token }}
 
+      - name: Handle agent:retry label
+        id: retry_label
+        if: >-
+          github.event_name == 'pull_request_target' &&
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'agent:retry' &&
+          contains(github.event.pull_request.labels.*.name, 'agents:keepalive')
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({
+              github,
+              core,
+              env: process.env,
+              task: 'keepalive-gate-followups',
+              capabilities: ['issues:write'],
+            });
+            const prNumber = context.payload.pull_request.number;
+            core.info(`agent:retry label detected on PR #${prNumber} - cleaning up labels`);
+
+            try {
+              await withRetry((client) =>
+                client.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name: 'agent:retry',
+                })
+              );
+              core.info('Removed agent:retry label');
+            } catch (error) {
+              if (error.message.includes('rate limit') || error.status === 403) {
+                core.warning(
+                  `⚠️ Rate limited - could not remove agent:retry label: ` +
+                    `${error.message}`
+                );
+              } else if (!error.message.includes('Label does not exist')) {
+                core.warning(`Could not remove agent:retry: ${error.message}`);
+              }
+            }
+
+            try {
+              await withRetry((client) =>
+                client.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name: 'agent:rate-limited',
+                })
+              );
+              core.info('Removed agent:rate-limited label');
+            } catch (error) {
+              if (error.message.includes('rate limit') || error.status === 403) {
+                core.warning(
+                  `⚠️ Rate limited - could not remove agent:rate-limited label: ` +
+                    `${error.message}`
+                );
+              } else if (!error.message.includes('Label does not exist')) {
+                core.warning(`Could not remove agent:rate-limited: ${error.message}`);
+              }
+            }
+
+            core.info('Label cleanup complete - proceeding with keepalive evaluation');
+            core.setOutput('force_retry', 'true');
+
       - name: Compute state fingerprint
         id: fingerprint
         env:
@@ -152,7 +219,10 @@ jobs:
               ''
             }}
           GATE_CONCLUSION: ${{ github.event.workflow_run.conclusion || '' }}
-          FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          FORCE_RETRY: >-
+            ${{ steps.retry_label.outputs.force_retry ||
+                github.event.inputs.force_retry ||
+                'false' }}
           AUTHORITY_CHALLENGE_FINGERPRINT: >-
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
@@ -162,6 +232,7 @@ jobs:
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
               github.event.inputs.sweep_recheck == 'true' }}
+          EXPLICIT_RETRY_LABEL: ${{ steps.retry_label.outputs.force_retry || 'false' }}
         run: |
           if [ -z "${PR_NUMBER:-}" ]; then
             {
@@ -181,6 +252,16 @@ jobs:
               else
                 echo "reason=scheduled-sweep-recheck"
               fi
+              echo "current_hash="
+              echo "prior_hash="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${EXPLICIT_RETRY_LABEL:-false}" = "true" ]; then
+            {
+              echo "should_run=true"
+              echo "reason=explicit-retry-label"
               echo "current_hash="
               echo "prior_hash="
             } >> "$GITHUB_OUTPUT"
@@ -339,7 +420,14 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           INPUT_PR_NUMBER: ${{ github.event.inputs.pr_number || '' }}
-          INPUT_FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          INPUT_FORCE_RETRY: >-
+            ${{ steps.retry_label.outputs.force_retry ||
+                (github.event_name == 'pull_request_target' &&
+                 github.event.action == 'labeled' &&
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
+                github.event.inputs.force_retry ||
+                'false' }}
           INPUT_EXECUTION_PROFILE: ${{ github.event.inputs.execution_profile || '' }}
           HAS_CODEX_AUTH: ${{ secrets.CODEX_AUTH_JSON != '' }}
           HAS_CLAUDE_AUTH: ${{ secrets.CLAUDE_AUTH_JSON != '' }}
@@ -348,6 +436,7 @@ jobs:
           HAS_MUSE_AUTH: ${{ secrets.META_API_KEY != '' }}
           HAS_GEMINI_AUTH: ${{ secrets.GEMINI_OAUTH_CREDS != '' }}
           ROUTE_WEIGHTS_URL: ${{ vars.ROUTE_WEIGHTS_URL }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -1347,7 +1436,13 @@ jobs:
           EVALUATE_DELEGATION_REASON: ${{ needs.evaluate.outputs.delegation_reason }}
           EVALUATE_DELEGATION_SHOULD_SWITCH: ${{ needs.evaluate.outputs.delegation_should_switch }}
           EVALUATE_TRACE: ${{ needs.evaluate.outputs.trace }}
-          FORCE_RETRY: ${{ github.event.inputs.force_retry || 'false' }}
+          FORCE_RETRY: >-
+            ${{ (github.event_name == 'pull_request_target' &&
+                 github.event.action == 'labeled' &&
+                 github.event.label.name == 'agent:retry' &&
+                 contains(github.event.pull_request.labels.*.name, 'agents:keepalive')) ||
+                github.event.inputs.force_retry ||
+                'false' }}
           AUTHORITY_CHALLENGE_FINGERPRINT: >-
             ${{ github.event_name == 'workflow_dispatch' &&
               github.actor == 'github-actions[bot]' &&
@@ -1367,6 +1462,7 @@ jobs:
               'stranske-keepalive[bot]' ||
               'agents-workflows-bot[bot]'
             }}
+          USE_CONSOLIDATED_WORKFLOWS: ${{ vars.USE_CONSOLIDATED_WORKFLOWS || '' }}
         with:
           github-token: >-
             ${{
@@ -1625,6 +1721,26 @@ jobs:
           REPORTED_MODEL: >-
             ${{ needs.run-codex.outputs.reported-model ||
                 needs.run-claude.outputs.reported-model || '' }}
+          # push_agent_changes.py: workflow_file_refused when GitHub refused a .github/workflows/
+          # file from the App and only the other changes were pushed (#6138).
+          PUSH_OUTCOME: >-
+            ${{ needs.run-codex.outputs.push-outcome ||
+                needs.run-claude.outputs.push-outcome ||
+                needs.run-cursor.outputs.push-outcome ||
+                needs.run-muse.outputs.push-outcome ||
+                needs.run-gemini.outputs.push-outcome || '' }}
+          REFUSED_FILES: >-
+            ${{ needs.run-codex.outputs.refused-files ||
+                needs.run-claude.outputs.refused-files ||
+                needs.run-cursor.outputs.refused-files ||
+                needs.run-muse.outputs.refused-files ||
+                needs.run-gemini.outputs.refused-files || '' }}
+          REFUSAL_HEAD_SHA: >-
+            ${{ needs.run-codex.outputs.refusal-head-sha ||
+                needs.run-claude.outputs.refusal-head-sha ||
+                needs.run-cursor.outputs.refusal-head-sha ||
+                needs.run-muse.outputs.refusal-head-sha ||
+                needs.run-gemini.outputs.refusal-head-sha || '' }}
           JOB_RESULT: >-
             ${{ needs.run-codex.result != 'skipped' && needs.run-codex.result ||
                 (needs.run-claude.result != 'skipped' && needs.run-claude.result ||
@@ -1646,8 +1762,16 @@ jobs:
           fi
           COMPLETION_REASON=$(node -e '
             const { classifyCompletion } = require("./.github/scripts/keepalive_loop.js");
-            process.stdout.write(classifyCompletion(process.env.SUMMARY, process.env.EXIT_CODE));
+            process.stdout.write(classifyCompletion(
+              process.env.SUMMARY, process.env.EXIT_CODE, false, process.env.PUSH_OUTCOME));
           ')
+          refused_args=()
+          if [ -n "${REFUSED_FILES:-}" ]; then
+            refused_args=(--refused-files "$REFUSED_FILES")
+            if [ -n "${REFUSAL_HEAD_SHA:-}" ]; then
+              refused_args+=(--refused-head-sha "$REFUSAL_HEAD_SHA")
+            fi
+          fi
           python -m scripts.runner_lib record-completion \
             --provider "$PROVIDER" \
             --pr-number "$PR_NUMBER" \
@@ -1660,6 +1784,7 @@ jobs:
             --task-progress-after "$TASK_PROGRESS_AFTER" \
             --requested-model "$REQUESTED_MODEL" \
             --reported-model "$REPORTED_MODEL" \
+            ${refused_args[@]+"${refused_args[@]}"} \
             --storage auto
 
   prepare:
@@ -2175,8 +2300,8 @@ jobs:
         id: runner_dispatch
         if: steps.evaluate.outputs.should_run == 'true'
         env:
-          GH_TOKEN: ${{ env.WRITE_TOKEN }}
-          GITHUB_TOKEN: ${{ env.WRITE_TOKEN }}
+          GH_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.evaluate.outputs.pr_number }}
           HEAD_SHA: ${{ steps.evaluate.outputs.head_sha }}
           PROVIDER: ${{ steps.evaluate.outputs.agent_type || 'codex' }}
@@ -2674,6 +2799,254 @@ jobs:
             }));
             if (outcome !== SKIPPED_UNAUTHORIZED) {
               core.notice(`Woke Maint 71 lane ${activeSyncHash} from ${branch}`);
+            }
+
+  user-review-test-reversal:
+    name: User-review assertion guard
+    if: >-
+      ${{ github.event_name == 'pull_request_target' &&
+          github.event.action == 'synchronize' }}
+    runs-on: ubuntu-latest
+    environment: agent-standard
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout trusted assertion guard helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          sparse-checkout: |
+            scripts/check_test_reversal.py
+            .github/scripts/error_classifier.js
+            .github/scripts/github-api-with-retry.js
+            .github/scripts/token_load_balancer.js
+          sparse-checkout-cone-mode: false
+
+      - name: Fetch pull request head for git comparison
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${HEAD_REPO}" = "${GITHUB_REPOSITORY}" ]; then
+            git fetch --no-tags origin "${HEAD_SHA}"
+          else
+            git fetch --no-tags "https://github.com/${HEAD_REPO}.git" "${HEAD_SHA}"
+          fi
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14'
+
+      - name: Compare reviewed assertions and reply on marked threads
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          github-token: ${{ env.WRITE_TOKEN }}
+          script: |
+            const { execFileSync } = require('child_process');
+            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { withRetry } = await createTokenAwareRetry({ github, core });
+            const prNumber = Number(process.env.PR_NUMBER);
+            const headSha = String(process.env.HEAD_SHA || '');
+            const reviewMarker = '<!-- user-review:v1 -->';
+            const noticePrefix = '<!-- test-reversal-notice:v1 head=';
+
+            const { owner, repo } = context.repo;
+            const { data: pr } = await withRetry((client) => client.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            }));
+            const labels = (pr.labels || []).map((label) => label.name);
+            const hasAgentLabel = labels.some(
+              (name) => String(name || '').startsWith('agent:')
+                && name !== 'agent:needs-attention'
+                && name !== 'agent:rate-limited',
+            );
+            if (!hasAgentLabel) {
+              core.info('Skipping assertion guard: pull request has no agent routing label.');
+              return;
+            }
+
+            async function loadThreadComments(threadId, firstPage) {
+              let commentsPage = firstPage;
+              const comments = [...(commentsPage?.nodes || [])];
+              while (commentsPage?.pageInfo?.hasNextPage) {
+                const commentData = await withRetry((client) => client.graphql(
+                  `query($threadId:ID!, $cursor:String) {
+                    node(id:$threadId) {
+                      ... on PullRequestReviewThread {
+                        comments(first:50, after:$cursor) {
+                          pageInfo { hasNextPage endCursor }
+                          nodes {
+                            body
+                            pullRequestReview { commit { oid } }
+                          }
+                        }
+                      }
+                    }
+                  }`,
+                  { threadId, cursor: commentsPage.pageInfo.endCursor },
+                ));
+                commentsPage = commentData?.node?.comments;
+                if (!commentsPage) {
+                  throw new Error(`Review thread ${threadId} comment pagination failed`);
+                }
+                comments.push(...(commentsPage.nodes || []));
+              }
+              return comments;
+            }
+
+            async function listMarkedThreads() {
+              const marked = [];
+              let cursor = null;
+              let hasNextPage = true;
+              const query = `query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
+                repository(owner:$owner, name:$repo) {
+                  pullRequest(number:$number) {
+                    reviewThreads(first:100, after:$cursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        id
+                        isResolved
+                        comments(first:50) {
+                          pageInfo { hasNextPage endCursor }
+                          nodes {
+                            body
+                            pullRequestReview { commit { oid } }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }`;
+              while (hasNextPage) {
+                const result = await withRetry((client) => client.graphql(query, {
+                  owner,
+                  repo,
+                  number: prNumber,
+                  cursor,
+                }));
+                const connection = result?.repository?.pullRequest?.reviewThreads;
+                if (!connection) {
+                  throw new Error('Unable to read review threads for assertion guard.');
+                }
+                for (const thread of connection.nodes || []) {
+                  const comments = await loadThreadComments(thread.id, thread?.comments);
+                  const hasMarker = comments.some(
+                    (comment) => String(comment?.body || '').includes(reviewMarker),
+                  );
+                  if (!hasMarker) continue;
+                  const reviewedCommit = comments
+                    .map((comment) => comment?.pullRequestReview?.commit?.oid)
+                    .find((sha) => sha);
+                  marked.push({ id: thread.id, comments, reviewedCommit });
+                }
+                hasNextPage = connection.pageInfo?.hasNextPage;
+                cursor = connection.pageInfo?.endCursor;
+              }
+              return marked;
+            }
+
+            function alreadyNotified(thread, sha) {
+              const expected = `${noticePrefix}${sha} -->`;
+              return (thread.comments || []).some(
+                (comment) => String(comment?.body || '').includes(expected),
+              );
+            }
+
+            function buildReplyBody(payload, sha) {
+              const lines = [
+                `${noticePrefix}${sha} -->`,
+                '',
+                'An existing pytest assertion changed after the user review. Restore it and answer with the test that decides the point, or show in the linked issue where the change is asked for.',
+                '',
+              ];
+              for (const removed of payload.removed_tests || []) {
+                lines.push(`- Removed test: \`${removed}\``);
+              }
+              for (const change of payload.assertion_changes || []) {
+                const after = change.after == null ? '(gone)' : `\`${change.after}\``;
+                lines.push(
+                  `- Test \`${change.test}\`: before \`${change.before}\` after ${after}`,
+                );
+              }
+              lines.push('', `Summary: ${payload.summary}`);
+              return lines.join('\n');
+            }
+
+            const markedThreads = await listMarkedThreads();
+            if (!markedThreads.length) {
+              core.info('No <!-- user-review:v1 --> threads; skipping assertion guard.');
+              return;
+            }
+            const reviewedBase = markedThreads
+              .map((thread) => thread.reviewedCommit)
+              .find((sha) => sha);
+            if (!reviewedBase) {
+              core.warning('Marked user-review threads did not expose a reviewed commit.');
+              return;
+            }
+
+            const headRepo = context.payload.pull_request.head.repo.full_name;
+            const fetchRevision = (sha) => {
+              const args = headRepo === `${owner}/${repo}`
+                ? ['fetch', '--no-tags', 'origin', sha]
+                : ['fetch', '--no-tags', `https://github.com/${headRepo}.git`, sha];
+              execFileSync('git', args, { stdio: 'pipe' });
+            };
+            fetchRevision(reviewedBase);
+
+            let payload;
+            try {
+              const output = execFileSync(
+                'python',
+                ['scripts/check_test_reversal.py', reviewedBase, headSha, '--json'],
+                { encoding: 'utf8' },
+              );
+              payload = JSON.parse(output);
+            } catch (error) {
+              const exitCode = typeof error.status === 'number' ? error.status : 1;
+              const stderr = String(error.stderr || error.message || error);
+              const stdout = String(error.stdout || '');
+              if (exitCode === 1 && stdout.trim()) {
+                payload = JSON.parse(stdout);
+              } else if (exitCode === 2) {
+                core.warning(`Assertion guard could not parse tests: ${stderr}`);
+                return;
+              } else {
+                throw error;
+              }
+            }
+
+            const removedTests = Array.isArray(payload.removed_tests) ? payload.removed_tests : [];
+            if (
+              !Number(payload.changed_assertions)
+              && removedTests.length === 0
+            ) {
+              core.info(payload.summary || 'No assertion reversals detected.');
+              return;
+            }
+
+            const replyBody = buildReplyBody(payload, headSha);
+            for (const thread of markedThreads) {
+              if (alreadyNotified(thread, headSha)) {
+                continue;
+              }
+              await withRetry((client) => client.graphql(
+                `mutation($threadId:ID!, $body:String!) {
+                  addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId, body:$body}) {
+                    comment { id }
+                  }
+                }`,
+                { threadId: thread.id, body: replyBody },
+              ));
             }
 
   guarded-merge:
