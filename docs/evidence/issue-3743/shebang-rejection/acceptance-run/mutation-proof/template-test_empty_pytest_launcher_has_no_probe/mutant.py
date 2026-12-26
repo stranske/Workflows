@@ -1259,14 +1259,14 @@ def _lineno_in_nested_def(lineno: int, source: str | None) -> bool:
         return False
 
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            # Check if this is a nested function (not at module level)
-            # A nested function has a parent that is also a function or class
-            if not _is_top_level_or_class_member(node, tree):
-                start = node.lineno
-                end = node.end_lineno or node.lineno
-                if start <= lineno <= end:
-                    return True
+        # A nested function has a parent that is also a function or class.
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ) and not _is_top_level_or_class_member(node, tree):
+            start = node.lineno
+            end = node.end_lineno or node.lineno
+            if start <= lineno <= end:
+                return True
     return False
 
 
@@ -1274,29 +1274,20 @@ def _is_top_level_or_class_member(node: ast.AST, tree: ast.AST) -> bool:
     """Check if a node is at module level or a direct member of a class."""
     # Walk from the node up to the root, checking if we hit a FunctionDef/AsyncFunctionDef
     # before hitting the root or a ClassDef
-    current = node
     parent = None
-    
+
     # Try to find the parent by walking the tree
     for potential_parent in ast.walk(tree):
-        if isinstance(potential_parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if node in potential_parent.body:
-                parent = potential_parent
-                break
-    
-    if parent is None:
-        # Node is at module level
-        return True
-    
-    if isinstance(parent, ast.ClassDef):
-        # Node is a class member
-        return True
-    
-    if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        # Node is nested inside another function
-        return False
-    
-    return True
+        if (
+            isinstance(potential_parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node in potential_parent.body
+        ):
+            parent = potential_parent
+            break
+
+    # Module-level nodes and class members are top level; a node nested inside
+    # another function is not.
+    return not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
 
 
 def _lineno_in_test_function(lineno: int, ranges: dict[str, tuple[int, int]]) -> bool:
@@ -1341,7 +1332,7 @@ def _changed_assertions(
             if line not in lineno_map:
                 lineno_map[line] = []
             lineno_map[line].append(lineno)
-        
+
         def _can_exempt(line: str) -> bool:
             """Check if a removed assertion line can be exempted from tamper reporting."""
             linenos = lineno_map.get(line)
@@ -1356,12 +1347,8 @@ def _changed_assertions(
                     return False
             # All occurrences are in test function direct bodies
             return True
-        
-        return [
-            line
-            for line in removed
-            if not _can_exempt(line)
-        ]
+
+        return [line for line in removed if not _can_exempt(line)]
     return removed
 
 
