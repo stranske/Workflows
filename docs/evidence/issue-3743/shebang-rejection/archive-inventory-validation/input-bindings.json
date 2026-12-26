@@ -1,11 +1,11 @@
 {
   "scripts/check_deliberate_break.py": {
-    "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
-    "bytes": 46557
+    "sha256": "1349b582d0b2fe62c3a441ff9a1b7e896064e44743a54e4087ecbe4876011723",
+    "bytes": 61365
   },
   "templates/consumer-repo/scripts/check_deliberate_break.py": {
-    "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
-    "bytes": 46557
+    "sha256": "1349b582d0b2fe62c3a441ff9a1b7e896064e44743a54e4087ecbe4876011723",
+    "bytes": 61365
   },
   "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
     "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",

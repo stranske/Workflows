@@ -1,0 +1,111 @@
+"""Named-test selection helpers that consumer tests import from the synced helper.
+
+Deliverable-Render's ``tests/test_deliberate_break_helper.py`` imports
+``_fallback_named_test_line`` and ``_parse_pytest_node_id_in_backticks`` from
+``scripts/check_deliberate_break.py``. ``template_sync: exact`` overwrote the consumer
+copy with one that lacked them, so its ``python ci`` job failed on import
+(stranske/Deliverable-Render#260 / #261). Both delivered copies must keep them.
+"""
+
+from __future__ import annotations
+
+import runpy
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+_COPIES = ["", "templates/consumer-repo/"]
+
+
+def _helper(prefix: str) -> dict[str, object]:
+    return runpy.run_path(str(_ROOT / prefix / "scripts/check_deliberate_break.py"))
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_consumer_imported_helpers_exist(prefix: str) -> None:
+    helper = _helper(prefix)
+    for name in (
+        "_assertion_diff_lines",
+        "_fallback_marker",
+        "_fallback_named_test_line",
+        "_parse_pytest_node_id_in_backticks",
+        "parse_deliberate_break_spec",
+    ):
+        assert callable(helper.get(name)), name
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_fallback_named_test_line_prefers_confirm_named_test(prefix: str) -> None:
+    pick = _helper(prefix)["_fallback_named_test_line"]
+    section = (
+        "- Named test: `tests/store/test_docs.py::test_every_page_linked` passes.\n"
+        "- Named test: a new `tests/store/test_facts.py::test_text_names_basis`.\n"
+    )
+    break_line = (
+        "Deliberate-break: drop the basis. Confirm `test_text_names_basis` fails, then revert."
+    )
+    picked = pick(section, break_line)
+    assert "test_text_names_basis" in picked
+    assert "test_every_page_linked" not in picked
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_fallback_named_test_line_ignores_passing_control_when_break_line_names_only_that(
+    prefix: str,
+) -> None:
+    pick = _helper(prefix)["_fallback_named_test_line"]
+    section = (
+        "- Named test: `tests/store/test_docs.py::test_every_page_linked` passes.\n"
+        "- Named test: a new `tests/store/test_facts.py::test_text_names_basis`.\n"
+    )
+    break_line = "Deliberate-break: confirm `test_every_page_linked` still passes."
+    picked = pick(section, break_line)
+    assert "test_text_names_basis" in picked
+    assert "test_every_page_linked" not in picked
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_fallback_named_test_line_skips_passing_control_listed_first(prefix: str) -> None:
+    pick = _helper(prefix)["_fallback_named_test_line"]
+    section = (
+        "- Named test: `tests/store/test_facts.py::test_text_names_basis`.\n"
+        "- Named test: `tests/store/test_docs.py::test_every_page_linked` passes.\n"
+    )
+    break_line = (
+        "Deliberate-break: drop the basis. Confirm `test_every_page_linked` still passes "
+        "and `test_text_names_basis` fails."
+    )
+    picked = pick(section, break_line)
+    assert "test_text_names_basis" in picked
+    assert "test_every_page_linked" not in picked
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_fallback_named_test_line_matches_exact_identifier(prefix: str) -> None:
+    pick = _helper(prefix)["_fallback_named_test_line"]
+    section = (
+        "- Named test: `tests/a_test.py::test_alpha_extra`.\n"
+        "- Named test: `tests/a_test.py::test_alpha`.\n"
+    )
+    picked = pick(section, "Deliberate-break: confirm `test_alpha` fails.")
+    assert picked.endswith("`tests/a_test.py::test_alpha`.")
+
+
+@pytest.mark.parametrize("prefix", _COPIES)
+def test_parse_deliberate_break_spec_uses_confirm_test_name(prefix: str) -> None:
+    parse = _helper(prefix)["parse_deliberate_break_spec"]
+    body = """\
+## Acceptance criteria
+- [ ] Named test: `tests/store/test_join_trend_metrics_real_documents.py::test_real_document_metrics_link_every_return_page` passes.
+- [ ] Named test: a new `tests/store/test_metric_facts.py::test_metric_text_names_basis_currency_and_window`.
+- [ ] Deliberate-break → revert: drop `return_basis` from the text. Confirm `test_metric_text_names_basis_currency_and_window` fails, then revert.
+
+`src/deliverable_render/store/metric_facts.py:224-235`: build the text.
+"""
+    spec = parse(body)
+    assert spec is not None
+    assert spec.test_id == (
+        "tests/store/test_metric_facts.py::test_metric_text_names_basis_currency_and_window"
+    )
+    assert spec.break_file == "src/deliverable_render/store/metric_facts.py"

@@ -1756,10 +1756,17 @@ def run(args: argparse.Namespace) -> int:
     # 5.5 Publish the monthly improvements report if due.
     improvements_path = output_dir / "improvements.json"
     try:
-        from scripts.repo_review_improvements import write_improvements
+        from scripts.repo_review_improvements import (
+            active_improvements_markdown,
+            write_improvements,
+        )
     except ModuleNotFoundError:
-        from repo_review_improvements import write_improvements  # type: ignore[no-redef]
+        from repo_review_improvements import (  # type: ignore[no-redef]
+            active_improvements_markdown,
+            write_improvements,
+        )
     num_improvements = write_improvements(improvements_path, target_repos, date.today())
+    improvements_md_path = active_improvements_markdown(improvements_path, date.today())
     if num_improvements > 0:
         print(f"[coordinator] published {num_improvements} improvement(s) to {improvements_path}")
 
@@ -1783,9 +1790,9 @@ def run(args: argparse.Namespace) -> int:
         str(scorecard_path),
         "--workflows-steward-root",
         str(workflows_steward_root),
-        "--improvements",
-        str(improvements_path),
     ]
+    if improvements_md_path is not None:
+        notify_cmd.extend(["--improvements", str(improvements_md_path)])
     notify_result = run_subprocess(
         notify_cmd,
         cwd=workflows_steward_root,

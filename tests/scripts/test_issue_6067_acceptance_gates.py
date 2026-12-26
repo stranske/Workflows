@@ -13,6 +13,10 @@ from scripts.check_deliberate_break import VERDICT_PASS
 from scripts.runner_lib.acceptance_gate import Command, extract_commands
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# main immediately before #6254 landed the comparison_verdict fix. Once the fix is on
+# origin/main, comparing against origin/main can only read HOLLOW, so the proof is
+# bound to this immutable pre-fix revision. A shallow clone lacks it and skips.
+PRE_FIX_BASE = "bdb5f4e5a2a93784d6f52c801e04248a008ce393"
 
 CONCERN_SURVIVES_GATE = (
     "pytest tests/scripts/pr_verifier/test_pr_verifier_file_chunks.py::"
@@ -80,10 +84,10 @@ def test_issue_6067_canonical_gate_commands_pass_on_repository(command: str) -> 
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
-def _fix_already_on_base(base: str) -> bool:
-    """True once #6067's change is in ``base``, which leaves no pre-fix base to break."""
+def _commit_available(rev: str) -> bool:
+    """True when ``rev`` is in the local object store (a shallow clone may lack it)."""
     probe = subprocess.run(
-        ["git", "cat-file", "-e", f"{base}:scripts/issue_6067_acceptance.py"],
+        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
         cwd=REPO_ROOT,
         capture_output=True,
         check=False,
@@ -92,15 +96,13 @@ def _fix_already_on_base(base: str) -> bool:
 
 
 def test_issue_6067_deliberate_break_proof() -> None:
-    if _fix_already_on_base("origin/main"):
-        pytest.skip(
-            "#6067 fix is on origin/main; the base-vs-head break proof applies pre-merge only"
-        )
+    if not _commit_available(PRE_FIX_BASE):
+        pytest.skip(f"pre-fix base {PRE_FIX_BASE} is not in this clone's history")
     spec = deliberate_break.parse_deliberate_break_spec(acceptance.PR_ACCEPTANCE_CRITERIA_SECTION)
     assert spec is not None
     result = deliberate_break.verify_spec(
         spec,
-        base="origin/main",
+        base=PRE_FIX_BASE,
         head="HEAD",
         cwd=REPO_ROOT,
         enforce_tamper=False,
