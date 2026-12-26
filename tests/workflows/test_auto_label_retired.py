@@ -146,14 +146,21 @@ def _assert_retired_manifest_targets(manifest_path: Path) -> None:
 
 @pytest.mark.parametrize("target", RETIRED_TARGETS)
 @pytest.mark.parametrize("padding", ["", " "], ids=["literal-path", "padded-path"])
+@pytest.mark.parametrize("field", ["source", "target", "requires"])
 def test_retirement_check_rejects_restored_delivery_entry(
-    tmp_path: Path, target: str, padding: str
+    tmp_path: Path, target: str, padding: str, field: str
 ) -> None:
     manifest = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
     section = "workflows" if target.startswith(".github/workflows/") else "scripts"
-    manifest[section].append(
-        {"source": f"{padding}{target}{padding}", "description": "Restore retired delivery"}
-    )
+    retired_path = f"{padding}{target}{padding}"
+    if field == "source":
+        manifest[section].append({"source": retired_path, "description": "Restore retired source"})
+    else:
+        item = manifest[section][0]
+        if field == "target":
+            item["target"] = retired_path
+        else:
+            item.setdefault("requires", []).append(retired_path)
     modified_manifest = tmp_path / MANIFEST_PATH.name
     modified_manifest.write_text(yaml.safe_dump(manifest), encoding="utf-8")
 
