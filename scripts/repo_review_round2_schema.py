@@ -21,6 +21,15 @@ import re
 from pathlib import Path
 from typing import Any
 
+try:
+    from scripts.repo_review_publication.issue_quality import extend_candidate_item_quality_errors
+    from scripts.repo_review_round1_schema import validate_candidate
+except ModuleNotFoundError:  # pragma: no cover - direct script execution
+    from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
+        extend_candidate_item_quality_errors,
+    )
+    from repo_review_round1_schema import validate_candidate  # type: ignore[no-redef]
+
 ALLOWED_AGENTS = {"codex", "claude"}
 ALLOWED_MARKS = {
     "agree-keep",
@@ -31,7 +40,7 @@ ALLOWED_MARKS = {
 }
 ALLOWED_PRIORITIES = {"high", "normal", "low"}
 ALLOWED_CONFIDENCE = {"high", "medium", "low"}
-ALLOWED_SCOPES = {"fix", "audit"}
+ALLOWED_SCOPES = {"fix", "audit", "extend"}
 
 REASON_MIN_CHARS = 30
 META_TASKS_MIN = 3
@@ -257,6 +266,35 @@ def validate_turn_output(data: Any, *, expected_repo: str | None = None) -> list
     return errors
 
 
+def validate_extend_candidate(candidate: Any, prefix: str) -> list[str]:
+    if not isinstance(candidate, dict) or candidate.get("scope") != "extend":
+        return [f"{prefix}.scope: must be 'extend'"]
+
+    errors = validate_candidate(candidate, prefix=prefix)
+    for field, minimum in (("tasks", 4), ("acceptance_criteria", 3)):
+        items = candidate.get(field)
+        if isinstance(items, list) and 2 <= len(items) < minimum:
+            errors.append(f"{prefix}.{field}: requires at least {minimum} items")
+    for field, pattern in (
+        ("product_contract", r"docs/PRODUCT_CONTRACT\.md:[1-9][0-9]*"),
+        ("closest_code", r"(?!/)(?!.*(?:^|/)\.\.(?:/|:))[^:\s\\]+:[1-9][0-9]*"),
+    ):
+        value = candidate.get(field)
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            errors.append(f"{prefix}.{field}: must be a repository-relative file:line")
+    if not _is_str_list(candidate.get("searches")):
+        errors.append(f"{prefix}.searches: provide the searches that establish the gap")
+    check = candidate.get("live_check")
+    if not isinstance(check, dict) or not all(
+        _is_nonempty_str(check.get(field)) for field in ("input", "expected_output")
+    ):
+        errors.append(f"{prefix}.live_check: requires input and expected_output")
+    if not _is_nonempty_str(candidate.get("strongest_objection")):
+        errors.append(f"{prefix}.strongest_objection: give the strongest reason to skip the work")
+    errors.extend(extend_candidate_item_quality_errors(candidate, prefix))
+    return errors
+
+
 def validate_converged_set(data: Any, *, expected_repo: str | None = None) -> list[str]:
     errors: list[str] = []
     if not isinstance(data, dict):
@@ -287,10 +325,18 @@ def validate_converged_set(data: Any, *, expected_repo: str | None = None) -> li
             errors.append(f"converged_candidates[{index}]: must be an object")
             continue
         scope = candidate.get("scope", "fix")
-        if scope not in ALLOWED_SCOPES:
+        if not isinstance(scope, str) or scope not in ALLOWED_SCOPES:
             errors.append(
                 f"converged_candidates[{index}].scope: must be one of {sorted(ALLOWED_SCOPES)}"
             )
+        elif scope == "extend":
+            errors.extend(validate_extend_candidate(candidate, f"converged_candidates[{index}]"))
+
+    extensions = data.get("extend_candidates", [])
+    if not isinstance(extensions, list) or len(extensions) > 1:
+        errors.append("extend_candidates: expected at most one proposal per repository")
+    elif extensions:
+        errors.extend(validate_extend_candidate(extensions[0], "extend_candidates[0]"))
 
     if not isinstance(data.get("deadlocked_candidates"), list):
         errors.append("deadlocked_candidates: must be a list (may be empty)")

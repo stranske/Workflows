@@ -127,6 +127,8 @@ def build_queue(
 
         # converged candidates
         for i, c in enumerate(data.get("converged_candidates", []) or []):
+            if c.get("scope") == "extend":
+                continue
             ok, why = is_uploadable_body(c.get("body"))
             if not ok:
                 skipped.append(

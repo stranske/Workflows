@@ -1353,7 +1353,10 @@ def index_round1_candidates(
     index: dict[CandidateKey, dict[str, Any]] = {}
     for agent, path in round1_paths.items():
         data = json.loads(path.read_text(encoding="utf-8"))
-        for i, candidate in enumerate(data.get("candidates") or [], start=1):
+        candidates = list(data.get("candidates") or [])
+        if data.get("extend_proposal") is not None:
+            candidates.append(data["extend_proposal"])
+        for i, candidate in enumerate(candidates, start=1):
             if isinstance(candidate, dict):
                 index[CandidateKey(agent, i)] = candidate
     return index
@@ -1604,7 +1607,7 @@ def candidate_for_resolution(
         # Should not happen — every key comes from a round-1 finding.
         raise SystemExit(f"BUG: round-1 candidate {resolution.key} missing from index")
     cand = dict(base)
-    cand["scope"] = "fix"
+    cand["scope"] = base.get("scope") or "fix"
     cand["origin"] = {
         "source_agent": resolution.key.source_agent,
         "round1_index": resolution.key.candidate_index,
@@ -1616,6 +1619,33 @@ def candidate_for_resolution(
         cand.update({k: v for k, v in resolution.merge_proposal.items() if v is not None})
         cand["origin"]["merged_from"] = [resolution.merge_proposal.get("source", "")]
     return cand
+
+
+def _resolution_without_extend_merge(
+    resolution: CandidateResolution,
+    round1_index: dict[CandidateKey, dict[str, Any]],
+) -> CandidateResolution:
+    """Drop extend-shaped merges; keep the regular round-1 candidate as agree-keep."""
+    if resolution.status != "converged-merge" or not resolution.merge_proposal:
+        return resolution
+    proposal = resolution.merge_proposal
+    if proposal.get("scope") == "extend":
+        return CandidateResolution(
+            key=resolution.key,
+            status="converged-keep",
+            marks_history=resolution.marks_history,
+        )
+    ref_agent = proposal.get("source_agent")
+    ref_idx = proposal.get("candidate_index")
+    if ref_agent is not None and ref_idx is not None:
+        ref = round1_index.get(CandidateKey(str(ref_agent), int(ref_idx)))
+        if ref and ref.get("scope") == "extend":
+            return CandidateResolution(
+                key=resolution.key,
+                status="converged-keep",
+                marks_history=resolution.marks_history,
+            )
+    return resolution
 
 
 def meta_to_candidate(
@@ -1723,6 +1753,7 @@ def synthesize_converged(
     round1_index = index_round1_candidates(round1_paths)
 
     converged_candidates: list[dict[str, Any]] = []
+    extend_candidates: list[dict[str, Any]] = []
     deadlocked_candidates: list[dict[str, Any]] = []
     dropped_candidates: list[dict[str, Any]] = []
 
@@ -1734,6 +1765,21 @@ def synthesize_converged(
     merge_title_to_index: dict[str, int] = {}
 
     for key, resolution in final_resolutions.items():
+        if round1_index[key].get("scope") == "extend":
+            latest_by_family = {}
+            for mark in sorted(resolution.marks_history, key=lambda entry: entry["turn"]):
+                latest_by_family[mark["from_agent"].removeprefix("pilot-")] = mark["mark"]
+            if (
+                resolution.status == "converged-keep"
+                and any(
+                    family != key.source_agent.removeprefix("pilot-") and mark == "agree-keep"
+                    for family, mark in latest_by_family.items()
+                )
+                and not extend_candidates
+            ):
+                extend_candidates.append(candidate_for_resolution(resolution, round1_index))
+            continue
+        resolution = _resolution_without_extend_merge(resolution, round1_index)
         if resolution.status in ("converged-keep", "converged-merge"):
             cand = candidate_for_resolution(resolution, round1_index)
             if resolution.status == "converged-merge":
@@ -1790,6 +1836,11 @@ def synthesize_converged(
 
     meta_candidate: dict[str, Any] | None = None
     deadlocked_meta: dict[str, Any] | None = None
+    if meta_proposal and any(
+        round1_index.get(CandidateKey(agent, index), {}).get("scope") == "extend"
+        for agent, index in supporting_set(meta_proposal)
+    ):
+        meta_proposal, meta_status = None, "absent"
     if meta_proposal is not None and meta_status in ("converged", "single-side"):
         primary_agent = meta_proposal.get("primary_source_agent") or next(
             (
@@ -1849,6 +1900,7 @@ def synthesize_converged(
             for agent, path in round1_paths.items()
         ],
         "converged_candidates": converged_candidates,
+        **({"extend_candidates": extend_candidates} if extend_candidates else {}),
         "deadlocked_candidates": deadlocked_candidates,
         "dropped_candidates": dropped_candidates,
         "meta_candidate": meta_candidate,
@@ -1913,7 +1965,8 @@ def run(args: argparse.Namespace) -> int:
     )
 
     turn_outputs: list[dict[str, Any]] = []
-    candidate_keys = list(index_round1_candidates(round1_paths).keys())
+    round1_index = index_round1_candidates(round1_paths)
+    candidate_keys = list(round1_index.keys())
     final_resolutions: dict[CandidateKey, CandidateResolution] = {}
     turns_completed = 0
     fully_converged = False
@@ -1986,7 +2039,11 @@ def run(args: argparse.Namespace) -> int:
         meta_by_agent = meta_proposals(turn_outputs)
         meta_proposal, meta_status = converge_meta(meta_by_agent, expected_marker_agents)
 
-        pending = [r for r in final_resolutions.values() if r.status == "pending"]
+        pending = [
+            r
+            for r in final_resolutions.values()
+            if r.status == "pending" and round1_index[r.key].get("scope") != "extend"
+        ]
         meta_pending = meta_status not in ("converged", "absent", "deadlocked", "single-side")
         if not pending and not meta_pending:
             print(

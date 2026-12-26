@@ -20,15 +20,18 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 try:
+    from scripts.repo_review_improvements import record_extend_pick, resolve_extend_pick
     from scripts.repo_review_publication.issue_quality import (
         issue_body_quality_errors,
         review_evidence_trace_errors,
     )
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
+    from repo_review_improvements import record_extend_pick, resolve_extend_pick  # type: ignore[no-redef]
     from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
         issue_body_quality_errors,
         review_evidence_trace_errors,
@@ -164,7 +167,11 @@ def load_queue(path: Path) -> list[dict[str, Any]]:
     issues = data.get("issues", [])
     if not isinstance(issues, list):
         raise ValueError(f"{path} does not contain an issues list")
-    loaded = [issue for issue in issues if isinstance(issue, dict)]
+    loaded = [
+        issue
+        for issue in issues
+        if isinstance(issue, dict) and issue.get("scope") != "extend" and "extend_id" not in issue
+    ]
     validate_issue_queue(loaded)
     return loaded
 
@@ -792,12 +799,18 @@ def parse_args() -> argparse.Namespace:
         "--authoring-dir", type=Path, help="Retain optional role bodies and failure manifests here."
     )
     parser.add_argument("--apply", action="store_true", help="Create/edit issues on GitHub.")
+    parser.add_argument("--extend-pick", metavar="ID", help="Upload only this monthly proposal.")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    extend_pick = getattr(args, "extend_pick", None)
+    improvements = args.queue.with_name("improvements.json")
     try:
+        picked_issue = (
+            resolve_extend_pick(improvements, extend_pick, date.today()) if extend_pick else None
+        )
         metadata = json.loads(args.queue.read_text(encoding="utf-8"))
         hold = metadata.get("intake_hold", {})
         if not isinstance(hold, dict):
@@ -810,8 +823,12 @@ def main() -> int:
             raise ValueError("Owner intake hold active; upload refused before any GitHub mutation")
         if args.apply and metadata.get("approval_scope_conflicts"):
             raise ValueError("Unresolved approved scope conflicts; reconcile before upload")
-        issues = load_queue(args.queue)
-    except ValueError as exc:
+        issues = [picked_issue] if picked_issue is not None else load_queue(args.queue)
+        if picked_issue is not None:
+            if args.repo and picked_issue["repo"] not in args.repo:
+                raise ValueError(f"{extend_pick} is outside the requested repository filter")
+            validate_issue_queue(issues)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     summary = upload_issues(
@@ -821,6 +838,8 @@ def main() -> int:
         repo_filter=set(args.repo) if args.repo else None,
         authoring_dir=getattr(args, "authoring_dir", None),
     )
+    if extend_pick and args.apply and (summary["created"] or summary["skipped_duplicates"]):
+        record_extend_pick(improvements, extend_pick)
     print(json.dumps(summary, indent=2))
     return 0
 
