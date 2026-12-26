@@ -308,34 +308,40 @@ def test_reservation_step_discovery_handles_a_continued_module_name(tmp_path: Pa
     assert _reservation_steps(path) == [step]
 
 
-def _discover_reservation_workflow_paths() -> tuple[Path, ...]:
-    discovered = [path for path in _workflow_files_in_scope() if _reservation_steps(path)]
-    # Keep every expected workflow in the parametrized set so dropping a caller fails loudly.
-    return tuple(sorted({*discovered, *EXPECTED_RESERVATION_WORKFLOW_PATHS}))
+def _discover_reservation_cases() -> list[tuple[str, dict[str, object] | None]]:
+    cases: list[tuple[str, dict[str, object] | None]] = []
+    paths = sorted({*_workflow_files_in_scope(), *EXPECTED_RESERVATION_WORKFLOW_PATHS})
+    for path in paths:
+        workflow = path.relative_to(ROOT).as_posix()
+        steps = _reservation_steps(path) if path.is_file() else []
+        for index, step in enumerate(steps, start=1):
+            cases.append((f"{workflow}:{index}:{step.get('name', 'unnamed')}", step))
+        if not steps and path in EXPECTED_RESERVATION_WORKFLOW_PATHS:
+            cases.append((workflow, None))
+    return cases
 
 
-RESERVATION_WORKFLOW_PATHS = _discover_reservation_workflow_paths()
+RESERVATION_CASES = _discover_reservation_cases()
 
 
 @pytest.mark.parametrize(
-    "path",
-    RESERVATION_WORKFLOW_PATHS,
-    ids=[path.relative_to(ROOT).as_posix() for path in RESERVATION_WORKFLOW_PATHS],
+    ("caller", "step"),
+    RESERVATION_CASES,
+    ids=[caller for caller, _ in RESERVATION_CASES],
 )
-def test_every_reservation_caller_uses_the_service_bot_token(path: Path) -> None:
+@pytest.mark.parametrize("alias", ("GH_TOKEN", "GITHUB_TOKEN"))
+def test_every_reservation_caller_uses_the_service_bot_token(
+    caller: str, step: dict[str, object] | None, alias: str
+) -> None:
     expected = "${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}"
-    steps = _reservation_steps(path)
-    assert steps, f"no should-dispatch caller found in {path}"
-    for step in steps:
-        env = step.get("env") or {}
-        assert isinstance(env, dict), f"{path}: step {step.get('name')!r} has non-mapping env"
-        for alias in ("GH_TOKEN", "GITHUB_TOKEN"):
-            actual = " ".join(str(env.get(alias, "")).split())
-            if actual != expected:
-                pytest.fail(
-                    f"{path}: step {step.get('name')!r} uses an unexpected expression for {alias}",
-                    pytrace=False,
-                )
+    if step is None:
+        pytest.fail(f"no should-dispatch caller found in {caller}", pytrace=False)
+    env = step.get("env", {})
+    if not isinstance(env, dict):
+        pytest.fail(f"{caller} has non-mapping env", pytrace=False)
+    actual = " ".join(str(env.get(alias, "")).split())
+    if actual != expected:
+        pytest.fail(f"{caller} uses an unexpected expression for {alias}", pytrace=False)
 
 
 def test_runner_reservation_uses_service_bot_token_without_weakening_storage(
