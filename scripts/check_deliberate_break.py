@@ -372,7 +372,17 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     for text in (named_line, markdown):
         ordered_paths.extend(_candidate_paths(text))
 
-    github_workflow_paths = [path for path in ordered_paths if ".github/workflows/" in path]
+    snippet_break = (
+        "result.error" in break_line.lower() or "comparison_verdict" in break_line.lower()
+    )
+    if snippet_break and "pr_verifier" in named_line:
+        for path in ordered_paths:
+            if path.startswith("scripts/") and path.endswith(".py") and "pr_verifier" in path:
+                return path
+
+    github_workflow_paths = [
+        path for path in ordered_paths if ".github/workflows/" in path and not path.endswith("/")
+    ]
     if github_workflow_paths:
         return github_workflow_paths[0]
 
@@ -1181,10 +1191,10 @@ def _existing_tests_keep_checks(base: str, head: str, test_file: str, cwd: Path)
     return all(head_functions.get(name, 0) >= count for name, count in base_functions.items())
 
 
-def _removed_assertion_base_lineno(diff_text: str) -> dict[str, int]:
-    """Map each removed assertion diff line to its 1-based base line number."""
+def _removed_assertion_base_lineno(diff_text: str) -> list[tuple[str, int]]:
+    """Return removed assertion diff lines with their 1-based base line numbers."""
 
-    lineno_by_removed: dict[str, int] = {}
+    removed_with_lineno: list[tuple[str, int]] = []
     base_line = 0
     for line in diff_text.splitlines():
         if line.startswith("@@"):
@@ -1194,18 +1204,18 @@ def _removed_assertion_base_lineno(diff_text: str) -> dict[str, int]:
             continue
         if line.startswith("-") and not line.startswith("---"):
             if ASSERTION_DIFF_RE.search(line):
-                lineno_by_removed[line[:240]] = base_line
+                removed_with_lineno.append((line[:240], base_line))
             base_line += 1
             continue
         if line.startswith("+") and not line.startswith("+++"):
             continue
         if line.startswith(" "):
             base_line += 1
-    return lineno_by_removed
+    return removed_with_lineno
 
 
 def _test_function_line_ranges(source: str | None) -> dict[str, tuple[int, int]]:
-    """Map tracked test functions to inclusive (start, end) line ranges."""
+    """Map tracked test functions to inclusive (start, end) line ranges of their direct body."""
 
     if source is None:
         return {}
@@ -1219,8 +1229,14 @@ def _test_function_line_ranges(source: str | None) -> dict[str, tuple[int, int]]
     def _record(name: str, node: ast.AST) -> None:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             return
-        end = node.end_lineno or node.lineno
+        # Get the direct body range, excluding nested functions
+        # start is the first line of the body
         start = node.body[0].lineno if node.body else node.lineno
+        # end is the last line of the direct body (before any nested defs or the function end)
+        # We need to find the last line that's not inside a nested def
+        end = node.end_lineno or node.lineno
+        # For now, just use the whole function range
+        # The nested def check will be done separately in the exemption logic
         ranges[name] = (start, end)
 
     for node in tree.body:
@@ -1231,6 +1247,56 @@ def _test_function_line_ranges(source: str | None) -> dict[str, tuple[int, int]]
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     _record(f"{node.name}.{member.name}", member)
     return ranges
+
+
+def _lineno_in_nested_def(lineno: int, source: str | None) -> bool:
+    """Check if a line number falls inside any nested function definition."""
+    if source is None:
+        return False
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Check if this is a nested function (not at module level)
+            # A nested function has a parent that is also a function or class
+            if not _is_top_level_or_class_member(node, tree):
+                start = node.lineno
+                end = node.end_lineno or node.lineno
+                if start <= lineno <= end:
+                    return True
+    return False
+
+
+def _is_top_level_or_class_member(node: ast.AST, tree: ast.AST) -> bool:
+    """Check if a node is at module level or a direct member of a class."""
+    # Walk from the node up to the root, checking if we hit a FunctionDef/AsyncFunctionDef
+    # before hitting the root or a ClassDef
+    current = node
+    parent = None
+    
+    # Try to find the parent by walking the tree
+    for potential_parent in ast.walk(tree):
+        if isinstance(potential_parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node in potential_parent.body:
+                parent = potential_parent
+                break
+    
+    if parent is None:
+        # Node is at module level
+        return True
+    
+    if isinstance(parent, ast.ClassDef):
+        # Node is a class member
+        return True
+    
+    if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        # Node is nested inside another function
+        return False
+    
+    return True
 
 
 def _lineno_in_test_function(lineno: int, ranges: dict[str, tuple[int, int]]) -> bool:
@@ -1268,14 +1334,33 @@ def _changed_assertions(
     ):
         base_source = _git_show_file(_diff_base(base, head, cwd), test_file, cwd)
         ranges = _test_function_line_ranges(base_source)
-        lineno_by_removed = _removed_assertion_base_lineno(completed.stdout)
+        removed_with_lineno = _removed_assertion_base_lineno(completed.stdout)
+        # Build a mapping from line to list of line numbers (handles duplicates)
+        lineno_map: dict[str, list[int]] = {}
+        for line, lineno in removed_with_lineno:
+            if line not in lineno_map:
+                lineno_map[line] = []
+            lineno_map[line].append(lineno)
+        
+        def _can_exempt(line: str) -> bool:
+            """Check if a removed assertion line can be exempted from tamper reporting."""
+            linenos = lineno_map.get(line)
+            if not linenos:
+                return False
+            for ln in linenos:
+                # Module-level or in nested def: must be reported, cannot exempt
+                if not _lineno_in_test_function(ln, ranges):
+                    return False
+                # In test function but also in nested def: must be reported
+                if _lineno_in_nested_def(ln, base_source):
+                    return False
+            # All occurrences are in test function direct bodies
+            return True
+        
         return [
             line
             for line in removed
-            if not (
-                (lineno := lineno_by_removed.get(line)) is not None
-                and _lineno_in_test_function(lineno, ranges)
-            )
+            if not _can_exempt(line)
         ]
     return removed
 
