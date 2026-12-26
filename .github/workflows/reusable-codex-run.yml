@@ -1208,11 +1208,100 @@ jobs:
           PUSH_CODEX_BRANCH: ${{ steps.branch_publisher.outputs.shell }}
           CODEX_API_CLIENT: ${{ steps.branch_publisher.outputs.api_client }}
           REFUSED_PATCH: ${{ runner.temp }}/refused-workflow-files.patch
+        # Notes for the Run Codex script, kept here as YAML comments so the run: text stays
+        # well under GitHub's 21,000-character expression limit (stranske/Workflows#6282).
+        # tests/workflows/test_workflow_expression_footguns.py enforces the limit.
+        #
+        # Note 1: A consumer with the previous registry can pass an explicit empty
+        # effort while the source runner has already advanced at @main.
+        #
+        # Note 2: --- Codex Linux sandbox repair (openai/codex#15982, #17337, #19235) ---
+        # codex's workspace-write sandbox shells out to bubblewrap, which unshares the
+        # network namespace and then brings up loopback. Bringing up `lo` needs CAP_NET_ADMIN
+        # inside that namespace, and Ubuntu 24.04+ images ship
+        # kernel.apparmor_restrict_unprivileged_userns=1, which withholds it. Every shell
+        # command then dies before it runs with:
+        #     bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted
+        # codex reports that as a SUCCESSFUL turn with no files changed, so from the outside
+        # a totally blocked agent is indistinguishable from one that had nothing to do.
+        # Measured 2026-09-13: every codex keepalive run across the fleet was inert this way.
+        #
+        # First try to restore the capability, which keeps the sandbox exactly as designed.
+        # Runners grant passwordless sudo; if that ever stops being true, this is a no-op and
+        # the network-access fallback below still rescues the run.
+        # Scoped to workspace-write: a read-only run never needs the capability, and the
+        # sysctl is a host-wide mitigation that would then stay off for the rest of the
+        # runner's life for no benefit. The keepalive E2E caller runs read-only.
+        # Matches the bubblewrap startup diagnostic on its own stderr line. Anchoring to the
+        # start of a line is what keeps it from firing on the agent's own prose: codex writes
+        # its --json event stream into the same capture file, one JSON object per line, so
+        # every agent_message line begins with '{'. An unanchored "bwrap:" would let a run
+        # that merely DISCUSSES this incident trigger the retry and then be forced to exit 1.
+        #
+        # Note 3: --- Pre-timeout watchdog ---
+        # When the job approaches the timeout limit, this background process
+        # commits and pushes any uncommitted work so it isn't lost to the
+        # job cancellation.  It fires once, 5 minutes before max_runtime.
+        #
+        # Note 4: The same refusal-aware publication as the final publisher; its outputs are
+        # prefixed so the final step can carry a refusal recorded here.
+        #
+        # Note 5: requested-model is what the CLI is asked for: caller extra args come after the
+        # pinned --model on the command line, so their last --model wins.
+        #
+        # Note 6: A model fallback reruns the same prompt in the same checkout, so it may start only on
+        # evidence that the model was refused before the agent did anything. model_fallback_verdict
+        # prints "allowed" only when all three hold, and otherwise the reason it refused:
+        #   1. the attempt's session matches the unavailable-model pattern;
+        #   2. the session holds no agent-work item (session_shows_no_agent_work), so the match came
+        #      from Codex's own error lines, not from text the agent read or printed;
+        #   3. the checkout is as the attempt found it (workspace_snapshot), a backstop for work the
+        #      session does not record.
+        #
+        # Note 7: HEAD plus every tracked and untracked file git does not ignore, except the runner's own
+        # codex-output*/codex-session* files. "unmeasured" is never treated as unchanged.
+        #
+        # Note 8: Agent work reaches the session as item.* events: reasoning, messages, commands, file
+        # changes, tool calls. A model refused at its first request leaves none of them, only Codex's
+        # own error lines (an "error" item is not work). Succeeds only when the session was read and
+        # shows no work; an unreadable session or a failed check counts as work.
+        #
+        # Note 9: Usage: model_fallback_verdict <session> <snapshot before the attempt> [<earlier session>...]
+        # <session> is the attempt's last run, whose failure is being judged; an earlier session is a
+        # run of the same attempt that a retry overwrote (the sandbox network retry). Work recorded in
+        # any of them stops the fallback.
+        #
+        # Note 10: A bwrap startup failure is NOT a model problem and does NOT set a non-zero
+        # exit code — codex exits 0 having run nothing. Detect it explicitly and retry the
+        # same model once with network access enabled in the workspace-write sandbox, which
+        # makes bwrap share the host network namespace instead of unsharing it, so the
+        # loopback setup that fails is never attempted. Filesystem confinement — the part
+        # that actually matters on an ephemeral runner — is unchanged.
+        #
+        # The retry reruns the prompt, which is safe because under a sandbox that never started every
+        # shell command died before it ran. Work items are no signal here: a real startup failure
+        # always records the commands the agent tried (#3438). What could repeat is an edit made
+        # outside the sandbox, so the retry also needs the checkout as the run found it; a checkout
+        # that changed or could not be compared gets no retry, and the run then fails below.
+        #
+        # Note 11: The retry overwrites this attempt's session. Keep the first run's copy so the model
+        # fallback decision still sees any work it recorded before the bwrap line.
+        #
+        # Note 12: Never report a sandbox that never started as a successful run. Reporting success
+        # here is what let the dispatch debounce record a terminal completion for a run
+        # that produced nothing, latching the keepalive loop shut (#3433).
+        #
+        # Note 13: Kill watchdog only if it hasn't fired yet. If it has already
+        # fired (flag file exists), it may be committing/pushing — let it finish.
+        #
+        # Note 14: Codex
+        # may fail before writing --output-last-message; in that case parse
+        # the captured JSONL/stderr stream so bookkeeping does not collapse
+        # to "No output captured".
         run: |
           set -euo pipefail
 
-          # A consumer with the previous registry can pass an explicit empty
-          # effort while the source runner has already advanced at @main.
+          # Note 1 above run:.
           REASONING_EFFORT="${REASONING_EFFORT:-high}"
           case "$REASONING_EFFORT" in
             low|medium|high|xhigh|max) ;;
@@ -1239,28 +1328,7 @@ jobs:
             SANDBOX="workspace-write"
           fi
 
-          # --- Codex Linux sandbox repair (openai/codex#15982, #17337, #19235) ---
-          # codex's workspace-write sandbox shells out to bubblewrap, which unshares the
-          # network namespace and then brings up loopback. Bringing up `lo` needs CAP_NET_ADMIN
-          # inside that namespace, and Ubuntu 24.04+ images ship
-          # kernel.apparmor_restrict_unprivileged_userns=1, which withholds it. Every shell
-          # command then dies before it runs with:
-          #     bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted
-          # codex reports that as a SUCCESSFUL turn with no files changed, so from the outside
-          # a totally blocked agent is indistinguishable from one that had nothing to do.
-          # Measured 2026-09-13: every codex keepalive run across the fleet was inert this way.
-          #
-          # First try to restore the capability, which keeps the sandbox exactly as designed.
-          # Runners grant passwordless sudo; if that ever stops being true, this is a no-op and
-          # the network-access fallback below still rescues the run.
-          # Scoped to workspace-write: a read-only run never needs the capability, and the
-          # sysctl is a host-wide mitigation that would then stay off for the rest of the
-          # runner's life for no benefit. The keepalive E2E caller runs read-only.
-          # Matches the bubblewrap startup diagnostic on its own stderr line. Anchoring to the
-          # start of a line is what keeps it from firing on the agent's own prose: codex writes
-          # its --json event stream into the same capture file, one JSON object per line, so
-          # every agent_message line begins with '{'. An unanchored "bwrap:" would let a run
-          # that merely DISCUSSES this incident trigger the retry and then be forced to exit 1.
+          # Note 2 above run:.
           SANDBOX_STARTUP_FAILURE_RE='^bwrap: '
           SANDBOX_USERNS_RELAXED="no"
           if [ "$SANDBOX" = "workspace-write" ] &&
@@ -1332,10 +1400,7 @@ jobs:
             echo "Extra args: provided (${#EXTRA_ARGS[@]} arg(s))"
           fi
 
-          # --- Pre-timeout watchdog ---
-          # When the job approaches the timeout limit, this background process
-          # commits and pushes any uncommitted work so it isn't lost to the
-          # job cancellation.  It fires once, 5 minutes before max_runtime.
+          # Note 3 above run:.
           GRACE_MIN=5
           WATCHDOG_DELAY=$(( (MAX_RUNTIME_MIN - GRACE_MIN) * 60 ))
           echo "watchdog-saved=false" >> "$GITHUB_OUTPUT"
@@ -1384,8 +1449,7 @@ jobs:
                       --allow-unrelated-histories 2>/dev/null || true
                   fi
                 fi
-                # The same refusal-aware publication as the final publisher; its outputs are
-                # prefixed so the final step can carry a refusal recorded here.
+                # Note 4 above run:.
                 watchdog_publish() {
                   local saved_sha
                   saved_sha=$(PUSH_TOKEN="$PUSH_TOKEN" \
@@ -1455,8 +1519,7 @@ jobs:
             echo "::error::No Codex model candidates resolved."
           fi
 
-          # requested-model is what the CLI is asked for: caller extra args come after the
-          # pinned --model on the command line, so their last --model wins.
+          # Note 5 above run:.
           requested_model="${codex_models[0]:-}"
           for ((i = 0; i < ${#EXTRA_ARGS[@]}; i++)); do
             case "${EXTRA_ARGS[i]}" in
@@ -1467,19 +1530,11 @@ jobs:
           done
           echo "requested-model=$requested_model" >> "$GITHUB_OUTPUT"
 
-          # A model fallback reruns the same prompt in the same checkout, so it may start only on
-          # evidence that the model was refused before the agent did anything. model_fallback_verdict
-          # prints "allowed" only when all three hold, and otherwise the reason it refused:
-          #   1. the attempt's session matches the unavailable-model pattern;
-          #   2. the session holds no agent-work item (session_shows_no_agent_work), so the match came
-          #      from Codex's own error lines, not from text the agent read or printed;
-          #   3. the checkout is as the attempt found it (workspace_snapshot), a backstop for work the
-          #      session does not record.
+          # Note 6 above run:.
           unavailable_model_re="model.*(not supported|not available|unsupported|unavailable)"
           unavailable_model_re+="|not compatible"
 
-          # HEAD plus every tracked and untracked file git does not ignore, except the runner's own
-          # codex-output*/codex-session* files. "unmeasured" is never treated as unchanged.
+          # Note 7 above run:.
           workspace_snapshot() {
             local index head tree
             index="${RUNNER_TEMP:-/tmp}/codex-attempt-index"
@@ -1499,10 +1554,7 @@ jobs:
             fi
           }
 
-          # Agent work reaches the session as item.* events: reasoning, messages, commands, file
-          # changes, tool calls. A model refused at its first request leaves none of them, only Codex's
-          # own error lines (an "error" item is not work). Succeeds only when the session was read and
-          # shows no work; an unreadable session or a failed check counts as work.
+          # Note 8 above run:.
           session_shows_no_agent_work() {
             local status=0
             python3 -I - "$1" <<'PY' || status=$?
@@ -1529,10 +1581,7 @@ jobs:
             [ "$status" -eq 10 ]
           }
 
-          # Usage: model_fallback_verdict <session> <snapshot before the attempt> [<earlier session>...]
-          # <session> is the attempt's last run, whose failure is being judged; an earlier session is a
-          # run of the same attempt that a retry overwrote (the sandbox network retry). Work recorded in
-          # any of them stops the fallback.
+          # Note 9 above run:.
           model_fallback_verdict() {
             local session="$1" before="$2" run worked=no
             shift 2
@@ -1579,18 +1628,7 @@ jobs:
             cat "$attempt_session" >> "$SESSION_JSONL"
             selected_model="$codex_model"
 
-            # A bwrap startup failure is NOT a model problem and does NOT set a non-zero
-            # exit code — codex exits 0 having run nothing. Detect it explicitly and retry the
-            # same model once with network access enabled in the workspace-write sandbox, which
-            # makes bwrap share the host network namespace instead of unsharing it, so the
-            # loopback setup that fails is never attempted. Filesystem confinement — the part
-            # that actually matters on an ephemeral runner — is unchanged.
-            #
-            # The retry reruns the prompt, which is safe because under a sandbox that never started every
-            # shell command died before it ran. Work items are no signal here: a real startup failure
-            # always records the commands the agent tried (#3438). What could repeat is an edit made
-            # outside the sandbox, so the retry also needs the checkout as the run found it; a checkout
-            # that changed or could not be compared gets no retry, and the run then fails below.
+            # Note 10 above run:.
             if grep -Eq "$SANDBOX_STARTUP_FAILURE_RE" "$attempt_session" 2>/dev/null &&
               [ "${SANDBOX_NETWORK_FALLBACK_USED:-no}" = "no" ] &&
               [ "$SANDBOX" = "workspace-write" ]; then
@@ -1602,8 +1640,7 @@ jobs:
                 echo "::warning::codex sandbox failed to start (bwrap); retrying with " \
                   "sandbox network access enabled."
                 SANDBOX_NETWORK_FALLBACK_USED="yes"
-                # The retry overwrites this attempt's session. Keep the first run's copy so the model
-                # fallback decision still sees any work it recorded before the bwrap line.
+                # Note 11 above run:.
                 cp "$attempt_session" "${attempt_session%.jsonl}-before-sandbox-retry.jsonl"
                 attempt_earlier_sessions+=("${attempt_session%.jsonl}-before-sandbox-retry.jsonl")
                 rm -f "$OUTPUT_FILE"
@@ -1614,9 +1651,7 @@ jobs:
               fi
             fi
 
-            # Never report a sandbox that never started as a successful run. Reporting success
-            # here is what let the dispatch debounce record a terminal completion for a run
-            # that produced nothing, latching the keepalive loop shut (#3433).
+            # Note 12 above run:.
             if grep -Eq "$SANDBOX_STARTUP_FAILURE_RE" "$attempt_session" 2>/dev/null; then
               echo "::error::codex sandbox failed to start; the agent executed no commands. " \
                 "See openai/codex#15982."
@@ -1655,8 +1690,7 @@ jobs:
             break
           done
 
-          # Kill watchdog only if it hasn't fired yet. If it has already
-          # fired (flag file exists), it may be committing/pushing — let it finish.
+          # Note 13 above run:.
           if [ -n "${WATCHDOG_PID:-}" ]; then
             if [ ! -f "${WATCHDOG_FIRED_FLAG:-/tmp/.no-such-flag}" ]; then
               kill "$WATCHDOG_PID" 2>/dev/null || true
@@ -1696,10 +1730,7 @@ jobs:
             echo "e2e-ping-reply-matched=$ping_reply_matched" >> "$GITHUB_OUTPUT"
           fi
 
-          # Set outputs for downstream steps through the shared parser.  Codex
-          # may fail before writing --output-last-message; in that case parse
-          # the captured JSONL/stderr stream so bookkeeping does not collapse
-          # to "No output captured".
+          # Set outputs for downstream steps through the shared parser (Note 14 above run:).
           PARSE_SOURCE=""
           if [ -s "$OUTPUT_FILE" ]; then
             PARSE_SOURCE="$OUTPUT_FILE"
