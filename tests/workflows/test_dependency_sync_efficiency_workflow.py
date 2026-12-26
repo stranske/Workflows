@@ -44,6 +44,9 @@ def test_efficiency_workflow_collects_fixture_backed_report_and_dedupes_tracker_
         not in text
     )
     assert "issues.createComment" in text
+    assert "issues.updateComment" in text
+    assert "comment_id: latestHealth83.id" in text
+    assert "previousState === sloState(newBody)" in text
     # Renovate liveness needs every repository read, including ones with no PRs.
     assert "              repos,\n              pulls, workflow_runs, timeline_events," in text
     assert "EFFICIENCY_TRACKER_ISSUE: '2897'" in text
