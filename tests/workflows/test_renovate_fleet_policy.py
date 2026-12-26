@@ -203,6 +203,7 @@ def test_lock_refresh_age_limit_lives_in_uv(
     rule = dropped[0]
     assert rule["matchUpdateTypes"] == ["lockFileMaintenance"]
     assert rule["matchManagers"] == ["pip-compile"]
+    assert rule["matchRepositories"] == ["stranske/Doc-Lineage", "stranske/Manager-Mosaic"]
     assert set(rule) <= {
         "description",
         "matchRepositories",

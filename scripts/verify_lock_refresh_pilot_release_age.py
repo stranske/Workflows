@@ -288,6 +288,80 @@ def terminal_counts(pulls: list[LockRefreshPull]) -> LockRefreshTerminalCounts:
     return LockRefreshTerminalCounts(merged=merged, lane_closed=lane_closed, open=open_count)
 
 
+POST_SYNC_MERGE_GOAL = 3
+POST_SYNC_TERMINAL_WINDOW = 6
+
+
+@dataclass(frozen=True)
+class AcceptanceA2Verdict:
+    """Whether at least ``POST_SYNC_MERGE_GOAL`` post-sync refreshes merged cleanly."""
+
+    satisfied: bool
+    merged: int
+    lane_closed: int
+    open: int
+    terminal: int
+    message: str
+
+
+def evaluate_acceptance_a2(
+    post_sync: LockRefreshTerminalCounts,
+    *,
+    merge_goal: int = POST_SYNC_MERGE_GOAL,
+    terminal_window: int = POST_SYNC_TERMINAL_WINDOW,
+) -> AcceptanceA2Verdict:
+    """#6258 acceptance A2: ≥3 merges among the next 6 terminal post-sync lock PRs."""
+    terminal = post_sync.terminal
+    merged = post_sync.merged
+    lane_closed = post_sync.lane_closed
+    open_count = post_sync.open
+    if terminal == 0 and open_count == 0:
+        return AcceptanceA2Verdict(
+            satisfied=False,
+            merged=merged,
+            lane_closed=lane_closed,
+            open=open_count,
+            terminal=terminal,
+            message=("no post-#6212 lockFileMaintenance PR has reached merged or closed state yet"),
+        )
+    if terminal > terminal_window:
+        return AcceptanceA2Verdict(
+            satisfied=False,
+            merged=merged,
+            lane_closed=lane_closed,
+            open=open_count,
+            terminal=terminal,
+            message=(
+                f"post-sync terminal PR count {terminal} exceeds window {terminal_window}; "
+                "re-evaluate with ordered PR slice"
+            ),
+        )
+    satisfied = merged >= merge_goal
+    if satisfied:
+        msg = (
+            f"post-sync merged {merged}/{terminal} terminal PRs "
+            f"(goal ≥{merge_goal} merges within first {terminal_window})"
+        )
+    elif terminal < terminal_window and open_count > 0:
+        msg = (
+            f"post-sync merged {merged}, lane-closed {lane_closed}, open {open_count} "
+            f"— waiting for up to {terminal_window} terminal outcomes (need ≥{merge_goal} merges)"
+        )
+    else:
+        msg = (
+            f"post-sync merged {merged}/{terminal} terminal PRs "
+            f"— need ≥{merge_goal} merges within {terminal_window} (A2 not met)"
+        )
+    return AcceptanceA2Verdict(
+        satisfied=satisfied,
+        merged=merged,
+        lane_closed=lane_closed,
+        open=open_count,
+        terminal=terminal,
+        message=msg,
+    )
+
+
 def summarize_inventories(
     repos: tuple[str, ...],
     inventories: dict[str, list[LockRefreshPull]],
@@ -312,9 +386,18 @@ def summarize_inventories(
     combined_post = terminal_counts(
         [pull for repo in repos for pull in inventories.get(repo, []) if pull.created_at > since]
     )
+    a2 = evaluate_acceptance_a2(combined_post)
     summary["combined"] = {
         "pre_sync": combined_pre.__dict__,
         "post_sync": combined_post.__dict__,
+        "acceptance_a2": {
+            "satisfied": a2.satisfied,
+            "merged": a2.merged,
+            "lane_closed": a2.lane_closed,
+            "open": a2.open,
+            "terminal": a2.terminal,
+            "message": a2.message,
+        },
     }
     return summary
 

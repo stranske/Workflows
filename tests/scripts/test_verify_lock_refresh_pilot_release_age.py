@@ -8,6 +8,8 @@ from pathlib import Path
 from scripts import sync_dev_dependencies as sdd
 from scripts.verify_lock_refresh_pilot_release_age import (
     LockRefreshPull,
+    LockRefreshTerminalCounts,
+    evaluate_acceptance_a2,
     first_post_sync_lock_pull,
     pilot_sync_ready,
     run_release_age_on_pr_head,
@@ -30,6 +32,29 @@ def _pull(number: int, created: datetime, **kwargs: object) -> LockRefreshPull:
         closed_at=kwargs.get("closed_at"),  # type: ignore[arg-type]
         author=str(kwargs.get("author", "app/renovate")),
     )
+
+
+def test_evaluate_acceptance_a2_no_post_sync_terminal_yet() -> None:
+    verdict = evaluate_acceptance_a2(LockRefreshTerminalCounts(merged=0, lane_closed=0, open=0))
+    assert verdict.satisfied is False
+    assert "no post-#6212" in verdict.message
+
+
+def test_evaluate_acceptance_a2_met_when_three_merged() -> None:
+    verdict = evaluate_acceptance_a2(
+        LockRefreshTerminalCounts(merged=3, lane_closed=2, open=0),
+        terminal_window=6,
+    )
+    assert verdict.satisfied is True
+    assert verdict.terminal == 5
+
+
+def test_evaluate_acceptance_a2_not_met_with_too_few_merges() -> None:
+    verdict = evaluate_acceptance_a2(
+        LockRefreshTerminalCounts(merged=2, lane_closed=4, open=0),
+        terminal_window=6,
+    )
+    assert verdict.satisfied is False
 
 
 def test_terminal_counts_merged_vs_lane_closed() -> None:
@@ -69,6 +94,9 @@ def test_summarize_inventories_splits_pre_and_post_sync() -> None:
     assert summary[repo]["pre_sync"]["merged"] == 1
     assert summary[repo]["post_sync"]["lane_closed"] == 1
     assert summary["combined"]["pre_sync"]["merged"] == 1
+    a2 = summary["combined"]["acceptance_a2"]
+    assert a2["satisfied"] is False
+    assert a2["merged"] == 0
 
 
 def test_first_post_sync_lock_pull_picks_earliest_after_cutoff() -> None:

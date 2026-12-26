@@ -64,3 +64,9 @@
 - **T1:** `python scripts/verify_lock_refresh_pilot_uv_settings.py --with-sync-check` → exit **1**. First break unchanged — both pilots' `main` still lack `[tool.uv] exclude-newer = "3 days"` and dev-tool `exclude-newer-package` exemptions (`sync_dev_dependencies.py --check` on fetched copies exits **1** via `--with-sync-check`). `python scripts/sync_dev_dependencies.py --check` on Workflows: exit **0**.
 - **T3:** `python scripts/verify_lock_refresh_pilot_release_age.py --inventory-summary` → unchanged vs 21:30 UTC (`combined.pre_sync` merged **2** / lane-closed **4**; `combined.post_sync` all zero). `python scripts/verify_lock_refresh_pilot_release_age.py --inventory-only` lists 3 PRs per pilot (#226/#239/#271 Doc-Lineage; #195/#242/#253 Manager-Mosaic), all pre-#6212, author `app/renovate`.
 - **Task 1:** complete — missing `[tool.uv]` recorded as first break; **Task 3:** complete — merge/lane-close counts recorded for follow-up until post-sync PRs exist.
+
+## T1 + T3 re-check (2026-12-26 ~23:15 UTC)
+
+- **T1:** `python scripts/verify_lock_refresh_pilot_uv_settings.py --with-sync-check` → exit **1** (first break unchanged).
+- **T3 / A2 helper:** `python scripts/verify_lock_refresh_pilot_release_age.py --inventory-summary` → `combined.post_sync` still all zero; `acceptance_a2.satisfied` **false** — *"no post-#6212 lockFileMaintenance PR has reached merged or closed state yet"*.
+- **Fleet scope (A3):** `renovate-presets/fleet.json` lock refresh rule still `matchRepositories` = Doc-Lineage + Manager-Mosaic only (guarded in `test_renovate_fleet_policy.py`).
