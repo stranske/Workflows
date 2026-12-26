@@ -305,12 +305,23 @@ def _reservation_steps(path: Path) -> list[dict[str, object]]:
     return steps
 
 
-def test_reservation_step_discovery_handles_a_continued_module_name(tmp_path: Path) -> None:
+def test_reservation_step_discovery_collects_all_callers_across_jobs(tmp_path: Path) -> None:
     path = tmp_path / "workflow.yml"
-    step = {"run": "python -m scripts.runner_\\\nlib should-dispatch"}
-    path.write_text(yaml.safe_dump({"jobs": {"dispatch": {"steps": [step]}}}))
+    ordinary = {"run": "python -m scripts.runner_lib should-dispatch --storage auto"}
+    continued = {"run": "python -m scripts.runner_\\\nlib should-dispatch"}
+    autofix = {"run": "python -m scripts.runner_lib should-dispatch --provider autofix"}
+    workflow = {
+        "jobs": {
+            "dispatch": {
+                "steps": [ordinary, {"run": "python -m scripts.runner_lib --help"}, continued]
+            },
+            "reuse": {"uses": "./.github/workflows/shared.yml"},
+            "autofix": {"steps": [autofix]},
+        }
+    }
+    path.write_text(yaml.safe_dump(workflow, sort_keys=False))
 
-    assert _reservation_steps(path) == [step]
+    assert _reservation_steps(path) == [ordinary, continued, autofix]
 
 
 def _discover_reservation_cases() -> list[tuple[str, dict[str, object] | None]]:
