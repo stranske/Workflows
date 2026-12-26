@@ -74,6 +74,71 @@ async function patchPullMarkdownForCanonicalGates(issueNumber, markdown) {
   return patchMarkdownForCanonicalGates(issueNumber, markdown, 'pr');
 }
 
+/**
+ * When a linked issue defines repo-local canonical acceptance (pytest gates) but GitHub
+ * still has legacy prose, persist patched issue/PR bodies so extractAcceptanceCommands and
+ * operators see the same runnable commands.
+ */
+async function persistCanonicalAcceptanceBodiesIfNeeded({ github, context, core, pr }) {
+  const issueNumber = extractIssueNumberFromPull(pr);
+  if (!issueNumber) return pr;
+
+  if ((await extractAcceptanceCommands(pr.body || '')).length > 0) {
+    return pr;
+  }
+
+  let patchedIssueBody = null;
+  try {
+    const { data: issue } = await github.rest.issues.get({
+      ...context.repo,
+      issue_number: issueNumber,
+    });
+    const issueBody = issue.body || '';
+    const candidate = await patchIssueMarkdownForCanonicalGates(issueNumber, issueBody);
+    if (
+      candidate !== issueBody
+      && (await extractAcceptanceCommands(candidate)).length > 0
+    ) {
+      patchedIssueBody = candidate;
+    }
+  } catch (error) {
+    core?.warning?.(
+      `Could not load issue #${issueNumber} for canonical acceptance refresh: ${error.message}`,
+    );
+  }
+
+  const patchedPrBody = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
+  const prHasGates = (await extractAcceptanceCommands(patchedPrBody)).length > 0;
+  const prNeedsUpdate = prHasGates && patchedPrBody !== (pr.body || '');
+
+  if (!patchedIssueBody && !prNeedsUpdate) {
+    return pr;
+  }
+
+  if (patchedIssueBody) {
+    await github.rest.issues.update({
+      ...context.repo,
+      issue_number: issueNumber,
+      body: patchedIssueBody,
+    });
+    core?.info?.(
+      `Updated issue #${issueNumber} acceptance criteria with extractable pytest gates.`,
+    );
+  }
+  if (prNeedsUpdate) {
+    const { data: updatedPull } = await github.rest.pulls.update({
+      ...context.repo,
+      pull_number: pr.number,
+      body: patchedPrBody,
+    });
+    core?.info?.(
+      `Updated PR #${pr.number} acceptance criteria with extractable pytest gates.`,
+    );
+    return { ...pr, body: updatedPull.body || patchedPrBody };
+  }
+  return pr;
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
@@ -3368,8 +3433,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     }
     // Only callers with the pre-agent execution step may enable this contract.
     // Consumer event hubs activate it when their corresponding runner is shipped.
+    let prForAcceptanceGates = pr;
+    if (deterministicGatesEnabled && allTasksDone && tasksPresent) {
+      prForAcceptanceGates = await persistCanonicalAcceptanceBodiesIfNeeded({
+        github, context, core, pr,
+      });
+    }
     const deterministicGates = deterministicGatesEnabled && allTasksDone && tasksPresent
-      ? await acceptanceGatePlan({ github, context, pr, state }) : null;
+      ? await acceptanceGatePlan({ github, context, pr: prForAcceptanceGates, state }) : null;
 
     // Sweep and event wakeups share startup recovery and agent:auto delegation.
     const { recentInstallFailures } = require('./agent_delegation_policy.js');
@@ -3637,7 +3708,9 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
 
     // Build task appendix for the agent prompt (after state load for reconciliation info)
     const appendixSections = await resolveAppendixAcceptanceSections(
-      normalisedSections, deterministicGates, pr,
+      normalisedSections,
+      deterministicGates,
+      prForAcceptanceGates.body !== pr.body ? { ...prForAcceptanceGates } : pr,
     );
     const taskAppendix = [
       deterministicGatePrompt(deterministicGates),
@@ -6932,6 +7005,7 @@ module.exports = {
   classifyCompletion,
   loadLatestCompletion,
   acceptanceGatePlan,
+  persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
   countCheckboxes,
   cascadeParentCheckboxes,

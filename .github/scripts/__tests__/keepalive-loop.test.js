@@ -22,6 +22,7 @@ const {
   buildAuthorityChallengeEvidence,
   selectEscalationDisposition,
   acceptanceGatePlan,
+  persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
   mergeCanonicalAcceptanceSections,
   resolveAppendixAcceptanceSections,
@@ -777,6 +778,49 @@ The PR is complete when ALL of these are satisfied:
   assert.match(plan.commands[0].command, /test_f3_names_the_refresh_workflow/);
   assert.match(plan.commands[1].command, /test_deliberate_break_f3_without_workflow_name_fails_named_test/);
   assert.equal(plan.complete, false);
+});
+
+test('persistCanonicalAcceptanceBodiesIfNeeded patches legacy PR and issue bodies on GitHub', async () => {
+  const legacyPrBody = `Closes #6054
+<!-- auto-status-summary:start -->
+#### Tasks
+- [x] Update F3.
+#### Acceptance criteria
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+<!-- auto-status-summary:end -->`;
+  const legacyIssueBody = `## Tasks
+- [x] Update F3.
+## Acceptance Criteria
+- [ ] Named test: \`tests/docs/test_interop_pin_job_is_documented.py::test_f3_names_the_refresh_workflow\` asserts F3 names the workflow.
+`;
+  const pr = { number: 6194, body: legacyPrBody, head: { sha: 'gate-head' } };
+  let issueBody = legacyIssueBody;
+  let pullBody = legacyPrBody;
+  const github = {
+    rest: {
+      issues: {
+        get: async () => ({ data: { body: issueBody } }),
+        update: async ({ body }) => {
+          issueBody = body;
+          return { data: { body } };
+        },
+      },
+      pulls: {
+        update: async ({ body }) => {
+          pullBody = body;
+          return { data: { body } };
+        },
+      },
+    },
+  };
+  const core = { info() {}, warning() {} };
+  const context = { repo: { owner: 'stranske', repo: 'Workflows' } };
+  const updated = await persistCanonicalAcceptanceBodiesIfNeeded({
+    github, context, core, pr,
+  });
+  assert.match(pullBody, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.match(issueBody, /`pytest tests\/docs\/test_interop_pin_job_is_documented\.py::test_f3_names_the_refresh_workflow`/);
+  assert.match(updated.body, /test_f3_names_the_refresh_workflow/);
 });
 
 test('task appendix patches legacy PR acceptance without deterministic gates enabled', async () => {
