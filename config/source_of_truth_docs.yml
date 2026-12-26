@@ -218,3 +218,12 @@ repos:
         focus: the fact, evidence and thesis model and how it joins the document tools
       - path: docs/TARGET_WORK_ENVIRONMENT.md
         focus: confirmed work-environment delivery constraints for fleet design
+  stranske/Manager-Diagnostics:
+    local_path: Manager-Diagnostics
+    docs:
+      - path: README.md
+        focus: scope of the deterministic hedge fund manager-selection diagnostics, their inputs and the workbook and JSON outputs
+      - path: docs/DESIGN.md
+        focus: design of the diagnostics, the calculation definitions and the agreement required between workbook formulas and the Python calculation
+      - path: docs/TARGET_WORK_ENVIRONMENT.md
+        focus: confirmed work-environment delivery constraints for fleet design
