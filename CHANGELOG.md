@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.61.4](https://github.com/stranske/Workflows/compare/v1.61.3...v1.61.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ci:** declare explicit read permissions on eight workflows ([#6050](https://github.com/stranske/Workflows/issues/6050)) ([#6192](https://github.com/stranske/Workflows/issues/6192)) ([d94760b](https://github.com/stranske/Workflows/commit/d94760bea4f3d0c3341428a28c60a8c863b5e831))
+* **verifier:** union PR refs with labelled issue runs ([#6259](https://github.com/stranske/Workflows/issues/6259)) ([90afdef](https://github.com/stranske/Workflows/commit/90afdefec296e194c97d7f493e4b2e672f5fae53))
+
 ## [1.61.3](https://github.com/stranske/Workflows/compare/v1.61.2...v1.61.3) (2026-12-26)
 
 
