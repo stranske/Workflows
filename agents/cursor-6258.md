@@ -33,3 +33,16 @@
 - **All-17 registered consumer repos `pyproject.toml` audit (`exclude-newer`):** **0 of 17** consumer repos currently have `exclude-newer` on `main` (checked all 17 repos listed in `maint-68-sync-consumer-repos.yml`: `Travel-Plan-Permission`, `Template`, `Counter_Risk`, `Pension-Data`, `Inv-Man-Intake`, `Ready`, `trip-planner`, `Manager-Database`, `Portable-Alpha-Extension-Model`, `Trend_Model_Project`, `learning-management-system`, `Fine-Art-Archive`, `Orchestrator`, `Doc-Lineage`, `Deliverable-Render`, `Manager-Mosaic`, `Manager-Diagnostics`).
 - **Pilot-scope mismatch flagged before Sunday's Maint 52 run:** `renovate-presets/fleet.json` scopes `minimumReleaseAge: null` (`pip-compile` + `lockFileMaintenance`) exclusively to `["stranske/Doc-Lineage", "stranske/Manager-Mosaic"]`. However, `scripts/sync_dev_dependencies.py` calls `sync_uv_age_limit()` unconditionally and `maint-52-sync-dev-versions.yml` runs across all 17 registered repos on Sunday `05:00Z`. That will add `[tool.uv] exclude-newer = "3 days"` to **all 17** consumer repos (not only the two pilots) before hosted Renovate's `uv` version is verified against relative duration `"3 days"` in the pilots.
 - **Unfinished (blocked on live fleet events outside coding-agent control):** post-6212 Maint 52 sync merge in both pilots, post-sync `lockFileMaintenance` PRs and `check_lock_release_age.py` runs (T2 / A1), post-setting 6-PR merge/lane-close counts (T3 / A2), and 4-run Renovate / pilot-only `exclude-newer` confirmation (A3).
+
+## T1 verified complete (2026-12-26 ~19:45 UTC)
+
+- **Task:** `python scripts/verify_lock_refresh_pilot_uv_settings.py` → exit **1** (first break unchanged: both pilots lack `[tool.uv] exclude-newer` on `main`).
+- **Marked complete:** missing setting recorded as first break; tool + live test cover ongoing re-check until Maint 52 lands.
+
+## T2 / T3 helper (2026-12-26 ~19:50 UTC)
+
+- **New script:** `python scripts/verify_lock_refresh_pilot_release_age.py` (tasks 2–3).
+- **Release-age run:** exit **1** — blocked on uv sync, not on lock content yet:
+  - `FIRST BREAK: stranske/Doc-Lineage: post-sync lock refresh blocked — uv age limit not on main (…)`
+  - same for `stranske/Manager-Mosaic`.
+- **Inventory (`--inventory-only`):** matches `lockFileMaintenance in:title,body` baseline — Doc-Lineage 3 PRs (#226 merged, #239/#271 closed); Manager-Mosaic 3 PRs (#195 merged, #242/#253 closed); **0** PRs created after `2026-12-26T02:51:36Z`.

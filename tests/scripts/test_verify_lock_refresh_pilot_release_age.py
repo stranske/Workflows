@@ -1,0 +1,138 @@
+"""Tests for scripts/verify_lock_refresh_pilot_release_age.py (#6258 tasks 2–3)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+from scripts import sync_dev_dependencies as sdd
+from scripts.verify_lock_refresh_pilot_release_age import (
+    LockRefreshPull,
+    first_post_sync_lock_pull,
+    pilot_sync_ready,
+    run_release_age_on_pr_head,
+    verify_release_age,
+)
+from scripts.verify_lock_refresh_pilot_uv_settings import verify_pilots
+
+BUILT = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
+SINCE = datetime(2026, 12, 26, 2, 51, 36, tzinfo=UTC)
+
+
+def _pull(number: int, created: datetime, **kwargs: object) -> LockRefreshPull:
+    return LockRefreshPull(
+        number=number,
+        state=str(kwargs.get("state", "open")),
+        created_at=created,
+        merged_at=kwargs.get("merged_at"),  # type: ignore[arg-type]
+        closed_at=kwargs.get("closed_at"),  # type: ignore[arg-type]
+        author=str(kwargs.get("author", "app/renovate")),
+    )
+
+
+def test_first_post_sync_lock_pull_picks_earliest_after_cutoff() -> None:
+    pulls = [
+        _pull(10, datetime(2026, 12, 20, tzinfo=UTC)),
+        _pull(11, datetime(2026, 12, 27, tzinfo=UTC)),
+        _pull(12, datetime(2026, 12, 28, tzinfo=UTC)),
+    ]
+    chosen = first_post_sync_lock_pull(pulls, sync_ready=True, since=SINCE)
+    assert chosen is not None
+    assert chosen.number == 11
+
+
+def test_first_post_sync_lock_pull_none_when_sync_not_ready() -> None:
+    pulls = [_pull(11, datetime(2026, 12, 27, tzinfo=UTC))]
+    assert first_post_sync_lock_pull(pulls, sync_ready=False, since=SINCE) is None
+
+
+def test_pilot_sync_ready_detects_repo_specific_break() -> None:
+    breaks = [
+        "stranske/Doc-Lineage@main: [tool.uv] age limit not applied",
+        "other: unrelated",
+    ]
+    assert pilot_sync_ready("stranske/Doc-Lineage", breaks) is False
+    assert pilot_sync_ready("stranske/Manager-Mosaic", breaks) is True
+
+
+def test_run_release_age_on_pr_head_uses_downloaded_files(tmp_path: Path, monkeypatch) -> None:
+    repo = "stranske/Example"
+    pull = _pull(42, datetime(2026, 12, 27, tzinfo=UTC))
+    lock_text = "young-pkg==2.0.0\n"
+    pyproject_text = '[project]\nname = "ex"\nversion = "0"\n\n' + sdd.uv_age_limit_block()
+
+    def fake_request_json_once(
+        method: str, path: str, token: str | None = None, **kwargs
+    ):  # noqa: ARG001
+        if path.endswith("/pulls/42"):
+            return {"head": {"sha": "deadbeef"}}
+        if "commits?path=requirements.lock" in path:
+            return [{"commit": {"author": {"date": BUILT.isoformat().replace("+00:00", "Z")}}}]
+        raise AssertionError(path)
+
+    def fake_fetch(repo: str, ref: str, path: str) -> bytes:  # noqa: ARG001
+        if path == "requirements.lock":
+            return lock_text.encode()
+        if path == "pyproject.toml":
+            return pyproject_text.encode()
+        raise AssertionError((repo, ref, path))
+
+    def lookup(name: str, version: str) -> datetime | None:  # noqa: ARG001
+        return BUILT
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.api_client.request_json_once",
+        fake_request_json_once,
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.fetch_raw_ref",
+        fake_fetch,
+    )
+    exit_code, err = run_release_age_on_pr_head(repo, pull, "", lookup=lookup)
+    assert err == ""
+    assert exit_code == 1  # young pin is not exempt
+
+
+def test_verify_release_age_reports_uv_missing_on_main(monkeypatch) -> None:
+    repos = ("stranske/Doc-Lineage",)
+
+    def fake_verify(repos_arg, **kwargs):  # noqa: ARG001
+        return ["stranske/Doc-Lineage@main: missing exclude-newer"], []
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.verify_pilots",
+        fake_verify,
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.search_lock_refresh_pulls",
+        lambda repo, token: [],  # noqa: ARG005
+    )
+    breaks, ok = verify_release_age(repos, "", lookup=lambda n, v: BUILT)  # noqa: ARG005
+    assert ok == []
+    assert len(breaks) == 1
+    assert "uv age limit not on main" in breaks[0]
+
+
+def test_verify_pilots_local_fixture_passes_uv_gate(tmp_path: Path) -> None:
+    root = tmp_path / "doc"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "doc"\nversion = "0"\n\n' + sdd.uv_age_limit_block(),
+        encoding="utf-8",
+    )
+    breaks, ok = verify_pilots(
+        ("stranske/Doc-Lineage",), local_repos={"stranske/Doc-Lineage": root}
+    )
+    assert breaks == []
+    assert ok
+
+
+def test_main_live_pilots_blocked_on_uv_sync() -> None:
+    from scripts.verify_lock_refresh_pilot_release_age import main
+
+    exit_code = main([])
+    if exit_code == 0:
+        import pytest
+
+        pytest.fail("pilots ready for release-age; update test to assert exit 0 only")
+    assert exit_code == 1

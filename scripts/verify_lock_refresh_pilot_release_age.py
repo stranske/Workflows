@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Run the #6136 release-age check on post-sync lock refresh PRs in the pilots.
+
+Keepalive helper for stranske/Workflows#6258 tasks 2–3. After ``[tool.uv] exclude-newer``
+lands on a pilot's ``main`` (via Maint 52), this finds the first ``lockFileMaintenance``
+pull request opened afterward, runs ``check_lock_release_age`` on its ``requirements.lock``,
+and can print the ``gh pr list``-style inventory used for merge/lane-close counts.
+
+Usage:
+    python scripts/verify_lock_refresh_pilot_release_age.py
+    python scripts/verify_lock_refresh_pilot_release_age.py --inventory-only
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import quote
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import api_client  # noqa: E402
+from scripts import check_lock_release_age as clra  # noqa: E402
+from scripts.verify_lock_refresh_pilot_uv_settings import (  # noqa: E402
+    lock_refresh_pilot_repositories,
+    verify_pilots,
+)
+
+LOCK_SEARCH = "lockFileMaintenance in:title,body"
+WORKFLOWS_6212_MERGED_AT = datetime(2026, 12, 26, 2, 51, 36, tzinfo=UTC)
+
+
+def _github_token() -> str:
+    return os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+
+
+def _parse_github_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class LockRefreshPull:
+    number: int
+    state: str
+    created_at: datetime
+    merged_at: datetime | None
+    closed_at: datetime | None
+    author: str
+
+    def as_inventory_row(self) -> dict[str, str | int | None]:
+        return {
+            "number": self.number,
+            "state": self.state,
+            "mergedAt": (
+                self.merged_at.isoformat().replace("+00:00", "Z") if self.merged_at else None
+            ),
+            "closedAt": (
+                self.closed_at.isoformat().replace("+00:00", "Z") if self.closed_at else None
+            ),
+            "author": {"login": self.author},
+        }
+
+
+def search_lock_refresh_pulls(repo: str, token: str) -> list[LockRefreshPull]:
+    """Return lockFileMaintenance PRs newest-first (GitHub search order)."""
+    query = quote(f"repo:{repo} is:pr {LOCK_SEARCH}")
+    data = api_client.request_json_once(
+        "GET",
+        f"/search/issues?q={query}&sort=created&order=desc&per_page=30",
+        token or None,
+    )
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    pulls: list[LockRefreshPull] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        number = item.get("number")
+        if not isinstance(number, int):
+            continue
+        detail = api_client.request_json_once("GET", f"/repos/{repo}/pulls/{number}", token or None)
+        if not isinstance(detail, dict):
+            continue
+        user = detail.get("user") if isinstance(detail.get("user"), dict) else {}
+        login = user.get("login") if isinstance(user.get("login"), str) else "unknown"
+        created = _parse_github_time(detail.get("created_at"))
+        if created is None:
+            continue
+        pulls.append(
+            LockRefreshPull(
+                number=number,
+                state=str(detail.get("state") or item.get("state") or "unknown"),
+                created_at=created,
+                merged_at=_parse_github_time(detail.get("merged_at")),
+                closed_at=_parse_github_time(detail.get("closed_at")),
+                author=login,
+            )
+        )
+    return pulls
+
+
+def first_post_sync_lock_pull(
+    pulls: list[LockRefreshPull],
+    *,
+    sync_ready: bool,
+    since: datetime = WORKFLOWS_6212_MERGED_AT,
+) -> LockRefreshPull | None:
+    """Return the earliest lock refresh PR strictly after ``since`` when sync is ready."""
+    if not sync_ready:
+        return None
+    candidates = [pull for pull in pulls if pull.created_at > since]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda pull: pull.created_at)
+
+
+def fetch_raw_ref(repo: str, ref: str, path: str) -> bytes:
+    owner, name = repo.split("/", 1)
+    url = f"https://raw.githubusercontent.com/{owner}/{name}/{ref}/{path}"
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310
+            return response.read()
+    except urllib.error.HTTPError as exc:
+        raise OSError(f"{repo}@{ref}: HTTP {exc.code} fetching {path}") from exc
+
+
+def lock_built_at(repo: str, ref: str, token: str) -> datetime:
+    """Use the latest commit touching ``requirements.lock`` on ``ref``."""
+    data = api_client.request_json_once(
+        "GET",
+        f"/repos/{repo}/commits?path=requirements.lock&sha={quote(ref, safe='')}&per_page=1",
+        token or None,
+    )
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        commit = data[0].get("commit")
+        if isinstance(commit, dict):
+            author = commit.get("author")
+            if isinstance(author, dict):
+                parsed = _parse_github_time(author.get("date"))
+                if parsed:
+                    return parsed
+    return datetime.now(UTC).replace(microsecond=0)
+
+
+def run_release_age_on_pr_head(
+    repo: str,
+    pull: LockRefreshPull,
+    token: str,
+    *,
+    lookup=clra.pypi_upload_time,
+) -> tuple[int, str]:
+    """Download PR head lock files into a temp dir and run ``check_lock_release_age``."""
+    detail = api_client.request_json_once(
+        "GET", f"/repos/{repo}/pulls/{pull.number}", token or None
+    )
+    if not isinstance(detail, dict):
+        return 1, f"{repo}#{pull.number}: could not load pull request"
+    head = detail.get("head")
+    if not isinstance(head, dict):
+        return 1, f"{repo}#{pull.number}: missing head ref"
+    ref = head.get("sha")
+    if not isinstance(ref, str) or not ref:
+        ref = head.get("ref") if isinstance(head.get("ref"), str) else ""
+    if not ref:
+        return 1, f"{repo}#{pull.number}: missing head sha/ref"
+
+    built_at = lock_built_at(repo, ref, token)
+    with tempfile.TemporaryDirectory(prefix="lock-refresh-pilot-") as tmp:
+        root = Path(tmp)
+        try:
+            lock_bytes = fetch_raw_ref(repo, ref, "requirements.lock")
+            pyproject_bytes = fetch_raw_ref(repo, ref, "pyproject.toml")
+        except OSError as exc:
+            return 1, str(exc)
+        lock_path = root / "requirements.lock"
+        pyproject_path = root / "pyproject.toml"
+        lock_path.write_bytes(lock_bytes)
+        pyproject_path.write_bytes(pyproject_bytes)
+        exit_code = clra.main(
+            [
+                str(lock_path),
+                "--built-at",
+                built_at.isoformat().replace("+00:00", "Z"),
+                "--pyproject",
+                str(pyproject_path),
+            ],
+            lookup=lookup,
+        )
+        return exit_code, ""
+
+
+def pilot_sync_ready(repo: str, breaks: list[str]) -> bool:
+    prefix = f"{repo}@"
+    return not any(
+        message.startswith(repo + ":") or message.startswith(prefix) for message in breaks
+    )
+
+
+def verify_release_age(
+    repos: tuple[str, ...],
+    token: str,
+    *,
+    lookup=clra.pypi_upload_time,
+) -> tuple[list[str], list[str]]:
+    """Return (break_messages, ok_output_lines)."""
+    uv_breaks, _uv_ok = verify_pilots(repos, ref="main", local_repos={})
+    breaks: list[str] = []
+    ok: list[str] = []
+
+    for repo in repos:
+        sync_ready = pilot_sync_ready(repo, uv_breaks)
+        pulls = search_lock_refresh_pulls(repo, token)
+        post_sync = first_post_sync_lock_pull(pulls, sync_ready=sync_ready)
+        if not sync_ready:
+            for message in uv_breaks:
+                if message.startswith(repo + ":") or message.startswith(f"{repo}@"):
+                    breaks.append(
+                        f"{repo}: post-sync lock refresh blocked — uv age limit not on main ({message})"
+                    )
+                    break
+            else:
+                breaks.append(f"{repo}: post-sync lock refresh blocked — uv age limit not on main")
+            continue
+        if post_sync is None:
+            breaks.append(
+                f"{repo}: no lockFileMaintenance PR after {WORKFLOWS_6212_MERGED_AT.isoformat().replace('+00:00', 'Z')}"
+            )
+            continue
+        exit_code, err = run_release_age_on_pr_head(repo, post_sync, token, lookup=lookup)
+        label = f"{repo}#{post_sync.number} (created {post_sync.created_at.isoformat().replace('+00:00', 'Z')})"
+        if err:
+            breaks.append(f"{label}: {err}")
+        elif exit_code != 0:
+            breaks.append(f"{label}: check_lock_release_age exited {exit_code}")
+        else:
+            ok.append(f"{label}: release-age check passed")
+
+    return breaks, ok
+
+
+def lock_refresh_inventory(
+    repos: tuple[str, ...], token: str
+) -> dict[str, list[dict[str, object]]]:
+    return {
+        repo: [pull.as_inventory_row() for pull in search_lock_refresh_pulls(repo, token)]
+        for repo in repos
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--inventory-only",
+        action="store_true",
+        help="print lockFileMaintenance PR inventory JSON and skip release-age checks",
+    )
+    args = parser.parse_args(argv)
+    token = _github_token()
+    repos = lock_refresh_pilot_repositories()
+
+    if args.inventory_only:
+        print(json.dumps(lock_refresh_inventory(repos, token), indent=2, sort_keys=True))
+        return 0
+
+    breaks, ok = verify_release_age(repos, token)
+    for message in ok:
+        print(message)
+    for index, message in enumerate(breaks):
+        prefix = "FIRST BREAK: " if index == 0 else ""
+        print(f"{prefix}{message}")
+    if breaks:
+        print(
+            f"\n{len(breaks)} pilot(s) not ready for post-sync release-age verification.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"\n✓ Release-age checks passed for all {len(repos)} pilot(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
