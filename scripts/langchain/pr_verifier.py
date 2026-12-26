@@ -6649,15 +6649,12 @@ def comparison_verdict(results: list[EvaluationResult]) -> str:
     }
     if any(result.verdict == "FAIL" and id(result) not in retrieval_failures for result in results):
         return "FAIL"
-    if any(
-        result.verdict == "CONCERNS" and (result.concerns or not result.error) for result in results
-    ):
+    if any(result.verdict == "CONCERNS" and not result.error for result in results):
         return "CONCERNS"
     if (
         retrieval_failures
         or not results
-        or any(result.verdict == "UNVERIFIABLE_INPUT" for result in results)
-        or any(result.error for result in results)
+        or any(result.verdict == "UNVERIFIABLE_INPUT" or result.error for result in results)
     ):
         return "UNVERIFIABLE_INPUT"
     return "PASS" if all(result.used_llm for result in results) else "UNVERIFIABLE_INPUT"
@@ -9424,9 +9421,7 @@ def format_comparison_report(results: list[EvaluationResult]) -> str:
             lines.append("- **Concerns:**")
             for concern in result.concerns:
                 lines.append(f"  - {concern}")
-            if result.error:
-                lines.append(f"  - Response parse error: {result.error}")
-        elif result.error:
+        if result.error:
             lines.append(f"- **Error:** {result.error}")
         lines.append("")
     lines.append("</details>")
