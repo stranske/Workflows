@@ -2148,7 +2148,7 @@ def _records_from_round2_candidates(
     records: list[dict[str, Any]] = []
     source_path = str(converged.get("__source_path", ""))
     for candidate in raw_candidates:
-        if not isinstance(candidate, dict):
+        if not isinstance(candidate, dict) or candidate.get("scope") == "extend":
             continue
         title = str(candidate.get("title") or "").strip()
         if not title:
@@ -2217,6 +2217,9 @@ def issue_candidate_records(
     if not isinstance(raw_candidates, list):
         return []
     records: list[dict[str, Any]] = []
+    for candidate in raw_candidates:
+        if not isinstance(candidate, dict) or candidate.get("scope") == "extend":
+            continue
     for candidate in raw_candidates:
         if not isinstance(candidate, dict):
             continue
