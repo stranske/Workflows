@@ -333,7 +333,7 @@ def format_auto_labeled_section(backlog: dict[str, Any]) -> str:
         return ""
     apply_mode = backlog.get("apply_mode", False)
     note = (
-        "These were auto-labeled by the cron (the opener will pick them up " "on its next pass)."
+        "These were auto-labeled by the cron (the opener will pick them up on its next pass)."
         if apply_mode
         else "These WOULD be auto-labeled if the cron ran with --apply (the "
         "current run was dry-run only — the labels are NOT on the issues yet)."
@@ -353,7 +353,7 @@ def format_auto_labeled_section(backlog: dict[str, Any]) -> str:
         applied = item.get("applied", False)
         applied_marker = "" if applied else " _(dry-run; not yet applied)_"
         lines.append(
-            f"- {repo}#{num} → **{prio}**{applied_marker} — _{title[:80]}_ " f"({age:.0f}d stale)"
+            f"- {repo}#{num} → **{prio}**{applied_marker} — _{title[:80]}_ ({age:.0f}d stale)"
         )
     return header + "\n".join(lines) + "\n"
 
@@ -716,7 +716,7 @@ def write_desktop_reminder(
             detail_parts = []
             if needs_human_count:
                 detail_parts.append(
-                    f"{needs_human_count} backlog item" f"{'s' if needs_human_count != 1 else ''}"
+                    f"{needs_human_count} backlog item{'s' if needs_human_count != 1 else ''}"
                 )
             if docs_drift_signal_count:
                 detail_parts.append(
@@ -778,7 +778,7 @@ def write_desktop_reminder(
         detail_parts = []
         if needs_human_count:
             detail_parts.append(
-                f"{needs_human_count} backlog item" f"{'s' if needs_human_count != 1 else ''}"
+                f"{needs_human_count} backlog item{'s' if needs_human_count != 1 else ''}"
             )
         if docs_drift_signal_count:
             detail_parts.append(
@@ -1022,8 +1022,7 @@ def main() -> int:
     if not args.skip_notification:
         count_prefix = "" if undecided_readable else "at least "
         candidate_label = (
-            f"{count_prefix}{undecided_count} agreed candidate"
-            f"{'s' if undecided_count != 1 else ''}"
+            f"{count_prefix}{undecided_count} agreed candidate{'s' if undecided_count != 1 else ''}"
         )
         waiting_text = f"{candidate_label} awaiting decision"
         if held_count or conflict_count:
