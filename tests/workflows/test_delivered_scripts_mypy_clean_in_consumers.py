@@ -245,21 +245,31 @@ def synced_script_sources() -> dict[str, str]:
 
 
 @pytest.mark.parametrize(
-    "target",
+    ("target", "restore_missing_narrowing"),
     [
-        "scripts/check_docs_drift.py",
-        "scripts/sync_status_file_ignores.py",
-        "scripts/check_test_reversal.py",
+        pytest.param("scripts/check_docs_drift.py", False, id="check-docs-drift"),
+        pytest.param("scripts/sync_status_file_ignores.py", False, id="sync-status-file-ignores"),
+        pytest.param("scripts/check_test_reversal.py", False, id="check-test-reversal"),
+        pytest.param("scripts/check_test_reversal.py", True, id="check-test-reversal-pre-fix"),
     ],
-    ids=["check-docs-drift", "sync-status-file-ignores", "check-test-reversal"],
 )
 def test_manifest_synced_helpers_typecheck_without_repo_overrides(
-    tmp_path: Path, target: str, synced_script_sources: dict[str, str]
+    tmp_path: Path,
+    target: str,
+    restore_missing_narrowing: bool,
+    synced_script_sources: dict[str, str],
 ) -> None:
-    """Type-check each shipped helper as trip-planner's Python 3.14 job does."""
+    """Reproduce trip-planner #2185 under the consumer's Python 3.14 mypy settings."""
     delivered = tmp_path / target
     delivered.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / synced_script_sources[target], delivered)
+    if restore_missing_narrowing:
+        # Restore the bool return annotation from before Workflows #6387 in the copy.
+        source = delivered.read_text(encoding="utf-8")
+        delivered.write_text(
+            source.replace("-> TypeGuard[_TestFunc]:", "-> bool:", 1), encoding="utf-8"
+        )
+
     (tmp_path / "pyproject.toml").write_text(
         "[tool.mypy]\nexplicit_package_bases = true\nnamespace_packages = true\n",
         encoding="utf-8",
@@ -285,9 +295,22 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
         env=env,
         capture_output=True,
         text=True,
+        timeout=60,
     )
 
-    assert result.returncode == 0, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    if restore_missing_narrowing:
+        assert result.returncode == 1, output
+        errors = [line for line in result.stdout.splitlines() if ": error:" in line]
+        assert len(errors) == 4 and all(line.startswith(f"{target}:") for line in errors), output
+        assert (
+            sum("[attr-defined]" in line and 'has no attribute "name"' in line for line in errors)
+            == 2
+        ), output
+        assert sum('Incompatible types in "yield"' in line for line in errors) == 2, output
+        return
+
+    assert result.returncode == 0, output
     assert "Success: no issues found in 1 source file" in result.stdout
 
 
