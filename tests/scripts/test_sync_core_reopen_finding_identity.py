@@ -10,8 +10,10 @@ SYNC_CORE_ROOT = Path(__file__).resolve().parents[2] / "sync-core"
 
 
 def test_sync_core_reopen_finding_identity() -> None:
-    subprocess.run(
+    assert SYNC_CORE_ROOT.name == "sync-core"
+    completed = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-k", "sync_core_reopen_finding_identity"],
         cwd=SYNC_CORE_ROOT,
-        check=True,
+        check=False,
     )
+    assert completed.returncode == 0
