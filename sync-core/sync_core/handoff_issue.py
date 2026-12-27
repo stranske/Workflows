@@ -8,6 +8,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 _HANDOFF_MARKER_PREFIX = "<!-- sync-core/v1 handoff fp="
+_HANDOFF_COMMENT_PREFIX = "<!-- sync-core/v1 handoff"
+_HANDOFF_FP_RE = re.compile(r"fp=([a-f0-9]+)")
+_HANDOFF_CONSUMER_RE = re.compile(r"Still present on (stranske/[A-Za-z0-9_.-]+#\d+)")
+_GITHUB_URL_RE = re.compile(r"https://github\.com/\S+")
 _DISCUSSION_THREAD_RE = re.compile(r"#discussion_(r\d+)\b")
 _ISSUE_COMMENT_THREAD_RE = re.compile(r"#issuecomment-(\d+)\b")
 
@@ -90,6 +94,55 @@ def findings_share_handoff_identity(
     ):
         return False
     return bool(original.thread_ids or original.thread_fingerprint or original.finding_kind)
+
+
+def _evidence_urls_from_handoff_body(body: str) -> tuple[str, ...]:
+    if "Threads/checks:" in body:
+        tail = body.split("Threads/checks:", 1)[1]
+        urls = _GITHUB_URL_RE.findall(tail)
+    else:
+        urls = _GITHUB_URL_RE.findall(body)
+    return tuple(dict.fromkeys(urls))
+
+
+def handoff_finding_from_comment_body(
+    body: str,
+    *,
+    finding_kind: str | None = None,
+    thread_fingerprint: str | None = None,
+) -> HandoffFindingRecord | None:
+    """Parse a ``sync-core/v1 handoff fp=`` comment into a finding record."""
+    if not body.lstrip().startswith(_HANDOFF_COMMENT_PREFIX):
+        return None
+    fp_match = _HANDOFF_FP_RE.search(body)
+    consumer_match = _HANDOFF_CONSUMER_RE.search(body)
+    if fp_match is None or consumer_match is None:
+        return None
+    return HandoffFindingRecord.from_evidence(
+        fingerprint=fp_match.group(1),
+        consumer=consumer_match.group(1),
+        evidence_urls=_evidence_urls_from_handoff_body(body),
+        thread_fingerprint=thread_fingerprint,
+        finding_kind=finding_kind,
+    )
+
+
+def decide_reopen_from_handoff_comment(
+    issue: HandoffIssueState,
+    handoff_comment_body: str,
+    *,
+    new_finding_kind: str | None = None,
+    new_thread_fingerprint: str | None = None,
+) -> tuple[bool, str]:
+    """Reopen decision for a rendered handoff comment (sync-core round job entry point)."""
+    new_finding = handoff_finding_from_comment_body(
+        handoff_comment_body,
+        finding_kind=new_finding_kind,
+        thread_fingerprint=new_thread_fingerprint,
+    )
+    if new_finding is None:
+        return False, "invalid_handoff_comment"
+    return decide_closed_handoff_issue_reopen(issue, new_finding)
 
 
 def decide_closed_handoff_issue_reopen(
