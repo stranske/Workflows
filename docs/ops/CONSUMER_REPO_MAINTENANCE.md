@@ -3488,6 +3488,10 @@ the preview and PR change summary for transitive-only updates.
 The propagation-script digest participates in the wave hash, so this repair
 produces a replacement wave even when the canonical tool versions are unchanged.
 
+Maint 52 installs uv 0.9.25 or later at every lock-refresh entrypoint. That is
+the first version that parses the generated `[tool.uv.exclude-newer-package]`
+table; an older uv can warn and continue without applying the age-limit policy.
+
 Consumer repos receive those pins through `maint-52-sync-dev-versions.yml`, not
 the general `maint-68-sync-consumer-repos.yml` template sync. Keep
 `.github/workflows/autofix-versions.env` out of `.github/sync-manifest.yml` so a
