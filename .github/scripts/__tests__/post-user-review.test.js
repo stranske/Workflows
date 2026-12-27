@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  REVIEW_PUBLISHER,
+  hasExistingReviewForHead,
   USER_REVIEW_MARKER,
   headMarker,
   postUserReview,
@@ -217,6 +219,7 @@ test('posts nothing on a second run for the same head commit', async () => {
       {
         commit_id: 'samehead1',
         body: `User review found 1 point.\n\n${USER_REVIEW_MARKER}\n${headMarker('samehead1')}`,
+        user: { login: REVIEW_PUBLISHER },
       },
     ],
   });
@@ -252,6 +255,7 @@ test('posts nothing on a second run for the same head commit', async () => {
     issueComments: [
       {
         body: `No problems found.\n\n${USER_REVIEW_MARKER}\n${headMarker('samehead2')}`,
+        user: { login: REVIEW_PUBLISHER },
       },
     ],
   });
@@ -270,4 +274,33 @@ test('posts nothing on a second run for the same head commit', async () => {
   assert.equal(resB.reason, 'already_reviewed');
   assert.equal(existingCommentCase.createdReviews.length, 0);
   assert.equal(existingCommentCase.createdComments.length, 0);
+});
+
+test('markers posted by another account do not count as a completed review', async () => {
+  const body = `No problems found.\n\n${USER_REVIEW_MARKER}\n${headMarker('head3')}`;
+  const surfaces = ['reviews', 'reviewComments', 'issueComments'];
+  const seen = async (surface, login) => {
+    const entry = { body, commit_id: 'head3', user: { login } };
+    const list = (name) => async () => ({ data: name === surface ? [entry] : [] });
+    return hasExistingReviewForHead({
+      github: {
+        rest: {
+          pulls: {
+            listReviews: list('reviews'),
+            listReviewComments: list('reviewComments'),
+          },
+          issues: { listComments: list('issueComments') },
+        },
+      },
+      core: { info() {}, warning() {}, debug() {} },
+      owner: 'o',
+      repo: 'r',
+      pullNumber: 1,
+      headSha: 'head3',
+    });
+  };
+  for (const surface of surfaces) {
+    assert.equal(await seen(surface, 'someone-else'), false, `${surface}: forged marker`);
+    assert.equal(await seen(surface, REVIEW_PUBLISHER), true, `${surface}: published marker`);
+  }
 });

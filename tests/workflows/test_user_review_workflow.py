@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -427,3 +428,39 @@ console.log(JSON.stringify({{ encodedBytes, length: sliced.length }}));
     result = json.loads(completed.stdout.strip())
     assert 0 < result["encodedBytes"] <= 48000
     assert result["length"] > 0
+
+
+def test_prepare_job_ignores_review_markers_from_other_accounts() -> None:
+    """Run the eligibility script: a typed marker must not stop the review (#6395)."""
+    steps = _load_workflow()["jobs"]["prepare"]["steps"]
+    script = next(step for step in steps if step.get("id") == "eligibility")["with"]["script"]
+    harness = """
+const [source, login] = JSON.parse(process.argv[1]);
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const sha = 'a'.repeat(40);
+const body = `<!-- user-review:v1 -->\\n<!-- user-review-head:${sha} -->`;
+const pr = { state: 'open', draft: false, user: { login: 'author' }, labels: [],
+  head: { sha, repo: { full_name: 'o/r' } } };
+const listComments = Symbol('comments');
+const github = { rest: { pulls: { get: async () => ({ data: pr }) }, issues: { listComments } },
+  paginate: async (method) => (method === listComments ? [{ body, user: { login } }] : []) };
+const outputs = {};
+const core = { info() {}, setOutput: (key, value) => { outputs[key] = value; } };
+const context = { repo: { owner: 'o', repo: 'r' }, payload: { issue: { number: 1 } } };
+const load = () => ({ ensureRateLimitWrapped: async () => github });
+new AsyncFunction('github', 'core', 'context', 'require', source)(github, core, context, load)
+  .then(() => console.log(outputs.reason));
+"""
+
+    def reason(login: str) -> str:
+        completed = subprocess.run(
+            ["node", "-e", harness, json.dumps([script, login])],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={"PATH": os.environ["PATH"], "HAS_CLAUDE_TOKEN": "true"},
+        )
+        return completed.stdout.strip()
+
+    assert reason("someone-else") == "eligible"
+    assert reason("github-actions[bot]") == "already_reviewed"
