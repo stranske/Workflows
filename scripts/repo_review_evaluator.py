@@ -3014,6 +3014,23 @@ def candidate_explicitly_named(
     return index in parse_candidate_indexes(approved)
 
 
+def top_up_repositories(feedback_config: Any) -> set[str]:
+    """Repos under the standing top-up policy (``feedback_config['top_up']``)."""
+    if not isinstance(feedback_config, dict):
+        return set()
+    top_up = feedback_config.get("top_up")
+    if not isinstance(top_up, dict):
+        return set()
+    repos = top_up.get("repositories")
+    if not isinstance(repos, list):
+        return set()
+    return {str(repo) for repo in repos if repo}
+
+
+# Explicit human routings that the top-up policy never overrides.
+TOP_UP_RESPECTED_DECISIONS = frozenset({"drop", "deeper-review"})
+
+
 def build_approved_issue_queue(
     states: list[dict[str, Any]],
     feedback_config: dict[str, Any],
@@ -3029,6 +3046,7 @@ def build_approved_issue_queue(
     dropped: list[dict[str, Any]] = []
     deeper_review: list[dict[str, Any]] = []
     warnings: list[str] = []
+    top_up_repos = top_up_repositories(feedback_config)
 
     for state in states:
         if state["status"] != "active":
@@ -3069,7 +3087,20 @@ def build_approved_issue_queue(
                     }
                 )
 
-        if "approve" not in parts:
+        # Standing top-up policy (owner decision of 2026-12-23, #6074): every agreed
+        # round-2 candidate of a repo in top_up.repositories is queued without a
+        # per-cycle approval, approval pin or auto_approve_high opt-in.
+        # upload_top_up_issues caps open filings per repo. Explicit drops and
+        # deeper-review routings, and every quality/evidence/meta/deadlock guard
+        # below, still apply.
+        converged = state.get("round2_converged")
+        top_up = (
+            state["repo"] in top_up_repos
+            and isinstance(converged, dict)
+            and not parts & TOP_UP_RESPECTED_DECISIONS
+        )
+
+        if "approve" not in parts and not top_up:
             continue
 
         review_quality_errors = state["decision_brief"].get("review_quality_errors", [])
@@ -3103,10 +3134,10 @@ def build_approved_issue_queue(
         # matching titles cannot override an approval pinned to another source set.
         # Keep old approvals in the persistent ledger instead of reinterpreting them.
         auto_approve_new = bool(decision.get("auto_approve_new", False))
-        converged = state.get("round2_converged")
-        if not auto_approve_new and not feedback_covers_converged(
+        feedback_current = auto_approve_new or feedback_covers_converged(
             decision, feedback_config.get("generated_on", ""), converged
-        ):
+        )
+        if not top_up and not feedback_current:
             synth = str((converged or {}).get("synthesized_at") or "").strip()
             warnings.append(
                 f"{state['repo']}: approval feedback is not bound to the current "
@@ -3132,9 +3163,12 @@ def build_approved_issue_queue(
             )
             continue
 
-        selected_indexes = approved_candidate_indexes(
-            decision, len(candidates), defaults, candidates
-        )
+        if top_up:
+            selected_indexes = {candidate["candidate_index"] for candidate in candidates}
+        else:
+            selected_indexes = approved_candidate_indexes(
+                decision, len(candidates), defaults, candidates
+            )
         missing_indexes = sorted(index for index in selected_indexes if index > len(candidates))
         if missing_indexes:
             warnings.append(
@@ -3155,10 +3189,18 @@ def build_approved_issue_queue(
             # opted in with auto_approve_high: true. low/normal non-meta keep
             # auto-approving.
             tier = high_stakes_tier(candidate)
+            if top_up and tier == "high-priority":
+                # #6074 includes priority:high in the top-up policy; meta-audit and
+                # deadlock-derived candidates stay held back.
+                tier = None
             if (
                 tier is not None
                 and not auto_approve_high
-                and not candidate_explicitly_named(decision, candidate, candidates)
+                # Under top-up, a stale (other-cycle) index or title selector must
+                # not exempt whatever meta/deadlock candidate now holds that slot.
+                and not (
+                    feedback_current and candidate_explicitly_named(decision, candidate, candidates)
+                )
             ):
                 warnings.append(
                     f"{state['repo']} candidate {candidate['candidate_index']} "
@@ -3350,13 +3392,7 @@ def write_approved_issue_queue(
     except ModuleNotFoundError:  # pragma: no cover - direct script execution
         from repo_review_publication.approval_ledger import merge_approval_ledger
 
-    top_up_repos: set[str] = set()
-    if isinstance(feedback_config, dict):
-        top_up = feedback_config.get("top_up")
-        if isinstance(top_up, dict):
-            repos = top_up.get("repositories")
-            if isinstance(repos, list):
-                top_up_repos = {str(repo) for repo in repos if repo}
+    top_up_repos = top_up_repositories(feedback_config)
     queue = merge_approval_ledger(
         queue,
         output_dir / "approval-ledger.json",
