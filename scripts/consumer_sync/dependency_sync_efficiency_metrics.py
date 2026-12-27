@@ -431,6 +431,10 @@ def calculate(snapshot: dict[str, Any], now: datetime) -> dict[str, Any]:
     # an unexplained incomplete window or any eligible failure stays unknown.
     if original_failures and not collection["failures"]:
         collection["window_complete"] = True
+    if not collection.get("window_complete", False) or collection.get("failures"):
+        advisory_state = "unknown"
+    else:
+        advisory_state = "breach" if any(breaches.values()) else "baseline-pass"
     return {
         "schema": "dependency-sync-efficiency/v1",
         "generated_at": now.isoformat().replace("+00:00", "Z"),
@@ -444,11 +448,7 @@ def calculate(snapshot: dict[str, Any], now: datetime) -> dict[str, Any]:
         "thresholds": THRESHOLDS,
         "advisory_slo": {
             "breaches": breaches,
-            "state": (
-                "unknown"
-                if not collection.get("window_complete", False) or collection.get("failures")
-                else "breach" if any(breaches.values()) else "baseline-pass"
-            ),
+            "state": advisory_state,
         },
     }
 
