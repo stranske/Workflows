@@ -20,8 +20,8 @@
     "bytes": 13804
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-    "sha256": "b2cccd0507d1fcfe1a9a2b0c19130c64ea62d12b922839e98ce44396b5309c16",
-    "bytes": 138968
+    "sha256": "2604fd3d0548df732c9b8ff20b35b5f975af411eccb35b3d5862e6cbda60fea4",
+    "bytes": 138794
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
     "sha256": "6790822fc0ab9f3cb9a422c08724b5ab51376454ec086f8d1608c05b8bdce9aa",
