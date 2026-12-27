@@ -336,3 +336,367 @@ def test_scoped_removals_preview_only_the_applicable_paths() -> None:
         PhaseSelectionError, match="removal_skip_repos_contains_unregistered_repository"
     ):
         select_phase(compiled, phase="preview", registered_repos=REGISTERED, canaries=CANARIES)
+
+
+# Tests for uncovered helper functions
+
+
+def test_read_json_valid(tmp_path) -> None:
+    """Test _read_json with valid JSON."""
+    from scripts.select_consumer_sync_phase import _read_json
+
+    path = tmp_path / "test.json"
+    path.write_text('{"key": "value"}', encoding="utf-8")
+    result = _read_json(path)
+    assert result == {"key": "value"}
+
+
+def test_read_json_invalid_json(tmp_path) -> None:
+    """Test _read_json with invalid JSON."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _read_json
+
+    path = tmp_path / "test.json"
+    path.write_text("{invalid}", encoding="utf-8")
+    with pytest.raises(PhaseSelectionError, match="invalid_json"):
+        _read_json(path)
+
+
+def test_read_json_missing_file(tmp_path) -> None:
+    """Test _read_json with missing file."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _read_json
+
+    path = tmp_path / "missing.json"
+    with pytest.raises(PhaseSelectionError, match="invalid_json"):
+        _read_json(path)
+
+
+def test_parse_repos_valid() -> None:
+    """Test _parse_repos with valid repos."""
+    from scripts.select_consumer_sync_phase import _parse_repos
+
+    result = _parse_repos("stranske/Repo1,stranske/Repo2")
+    assert result == ["stranske/Repo1", "stranske/Repo2"]
+
+
+def test_parse_repos_with_excluded() -> None:
+    """Test _parse_repos filters out excluded repos."""
+    from scripts.select_consumer_sync_phase import _parse_repos
+
+    result = _parse_repos("stranske/Repo1,STRANSKE/cOLLAB-aDMIN,stranske/Repo2")
+    assert result == ["stranske/Repo1", "stranske/Repo2"]
+
+
+def test_parse_repos_empty() -> None:
+    """Test _parse_repos with empty string."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _parse_repos
+
+    with pytest.raises(PhaseSelectionError, match="registered_repos_must_be_nonempty_and_unique"):
+        _parse_repos("")
+
+
+def test_parse_repos_duplicate() -> None:
+    """Test _parse_repos with duplicates."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _parse_repos
+
+    with pytest.raises(PhaseSelectionError, match="registered_repos_must_be_nonempty_and_unique"):
+        _parse_repos("stranske/Repo1,stranske/Repo1")
+
+
+def test_parse_repos_whitespace() -> None:
+    """Test _parse_repos handles whitespace."""
+    from scripts.select_consumer_sync_phase import _parse_repos
+
+    result = _parse_repos("  stranske/Repo1  ,  stranske/Repo2  ")
+    assert result == ["stranske/Repo1", "stranske/Repo2"]
+
+
+def test_load_canaries_valid(tmp_path) -> None:
+    """Test _load_canaries with valid config."""
+    from scripts.select_consumer_sync_phase import _load_canaries
+
+    config = {
+        "schema": "workflows.consumer-sync-canaries/v1",
+        "canaries": [
+            {"repo": "stranske/Repo1", "capabilities": ["cap1"]},
+            {"repo": "stranske/Repo2", "capabilities": ["cap2"]},
+        ],
+    }
+    path = tmp_path / "canaries.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    result = _load_canaries(path, ["stranske/Repo1", "stranske/Repo2"])
+    assert len(result) == 2
+    assert result[0]["repo"] == "stranske/Repo1"
+    assert result[1]["repo"] == "stranske/Repo2"
+
+
+def test_load_canaries_invalid_schema(tmp_path) -> None:
+    """Test _load_canaries with invalid schema."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _load_canaries
+
+    config = {"schema": "wrong", "canaries": []}
+    path = tmp_path / "canaries.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(PhaseSelectionError, match="unsupported_canary_config_schema"):
+        _load_canaries(path, ["stranske/Repo1"])
+
+
+def test_load_canaries_not_list(tmp_path) -> None:
+    """Test _load_canaries when canaries is not a list."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _load_canaries
+
+    config = {"schema": "workflows.consumer-sync-canaries/v1", "canaries": "not a list"}
+    path = tmp_path / "canaries.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(PhaseSelectionError, match="canary_config_requires_two_or_three_repos"):
+        _load_canaries(path, ["stranske/Repo1"])
+
+
+def test_load_canaries_invalid_entry(tmp_path) -> None:
+    """Test _load_canaries with invalid canary entry."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _load_canaries
+
+    config = {
+        "schema": "workflows.consumer-sync-canaries/v1",
+        "canaries": ["not a dict"],
+    }
+    path = tmp_path / "canaries.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(PhaseSelectionError, match="invalid_canary_entry"):
+        _load_canaries(path, ["stranske/Repo1"])
+
+
+def test_load_canaries_repo_not_in_registered(tmp_path) -> None:
+    """Test _load_canaries when canary repo is not in registered repos."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _load_canaries
+
+    config = {
+        "schema": "workflows.consumer-sync-canaries/v1",
+        "canaries": [
+            {"repo": "stranske/Repo1", "capabilities": ["cap1"]},
+            {"repo": "stranske/Unregistered", "capabilities": ["cap2"]},
+        ],
+    }
+    path = tmp_path / "canaries.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(PhaseSelectionError, match="invalid_canary_entry"):
+        _load_canaries(path, ["stranske/Repo1"])
+
+
+def test_load_canaries_duplicate_repo(tmp_path) -> None:
+    """Test _load_canaries with duplicate repos."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _load_canaries
+
+    config = {
+        "schema": "workflows.consumer-sync-canaries/v1",
+        "canaries": [
+            {"repo": "stranske/Repo1", "capabilities": ["cap1"]},
+            {"repo": "stranske/Repo1", "capabilities": ["cap2"]},
+        ],
+    }
+    path = tmp_path / "canaries.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(PhaseSelectionError, match="duplicate_canary_repo"):
+        _load_canaries(path, ["stranske/Repo1", "stranske/Repo2"])
+
+
+def test_load_canaries_less_than_two(tmp_path) -> None:
+    """Test _load_canaries with less than 2 canaries."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _load_canaries
+
+    config = {
+        "schema": "workflows.consumer-sync-canaries/v1",
+        "canaries": [
+            {"repo": "stranske/Repo1", "capabilities": ["cap1"]},
+        ],
+    }
+    path = tmp_path / "canaries.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(PhaseSelectionError, match="canary_config_requires_two_or_three_repos"):
+        _load_canaries(path, ["stranske/Repo1"])
+
+
+def test_load_canaries_filters_excluded_repos(tmp_path) -> None:
+    """Test _load_canaries filters out owner-excluded repos."""
+    from scripts.select_consumer_sync_phase import _load_canaries
+
+    config = {
+        "schema": "workflows.consumer-sync-canaries/v1",
+        "canaries": [
+            {"repo": "stranske/Repo1", "capabilities": ["cap1"]},
+            {"repo": "STRANSKE/cOLLAB-aDMIN", "capabilities": ["cap2"]},
+            {"repo": "stranske/Repo2", "capabilities": ["cap3"]},
+        ],
+    }
+    path = tmp_path / "canaries.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    result = _load_canaries(path, ["stranske/Repo1", "stranske/Repo2"])
+    # Should filter out STRANSKE/cOLLAB-aDMIN and only have 2 repos
+    assert len(result) == 2
+    assert result[0]["repo"] == "stranske/Repo1"
+    assert result[1]["repo"] == "stranske/Repo2"
+
+
+def test_validate_plan_invalid_schema() -> None:
+    """Test _validate_plan with invalid schema."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, select_phase
+
+    test_plan = {"schema": "wrong", "plan_id": "sha256:abc", "entries": [], "removals": []}
+    with pytest.raises(PhaseSelectionError, match="unsupported_consumer_sync_plan"):
+        select_phase(test_plan, phase="preview", registered_repos=REGISTERED, canaries=CANARIES)
+
+
+def test_validate_plan_invalid_plan_id() -> None:
+    """Test _validate_plan with invalid plan_id."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, select_phase
+
+    test_plan = {
+        "schema": "workflows.consumer-sync-plan/v1",
+        "plan_id": "invalid",
+        "entries": [],
+        "removals": [],
+    }
+    with pytest.raises(PhaseSelectionError, match="invalid_consumer_sync_plan_id"):
+        select_phase(test_plan, phase="preview", registered_repos=REGISTERED, canaries=CANARIES)
+
+
+def test_validate_plan_invalid_collections() -> None:
+    """Test _validate_plan with invalid entries/removals collections."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, select_phase
+
+    test_plan = {
+        "schema": "workflows.consumer-sync-plan/v1",
+        "plan_id": "sha256:abc",
+        "entries": "not a list",
+        "removals": [],
+    }
+    with pytest.raises(PhaseSelectionError, match="invalid_consumer_sync_plan_collections"):
+        select_phase(test_plan, phase="preview", registered_repos=REGISTERED, canaries=CANARIES)
+
+
+def test_select_phase_invalid_phase() -> None:
+    """Test select_phase with invalid phase."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, select_phase
+
+    test_plan = plan()
+    with pytest.raises(PhaseSelectionError, match="unsupported_sync_phase"):
+        select_phase(test_plan, phase="invalid", registered_repos=REGISTERED, canaries=CANARIES)
+
+
+def test_select_phase_canaries_filtered_to_less_than_two() -> None:
+    """Test select_phase when canaries are filtered to less than 2."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, select_phase
+
+    test_plan = plan()
+    # All canaries are owner-excluded, so after filtering there are 0
+    excluded_canaries = [
+        {"repo": "STRANSKE/cOLLAB-aDMIN", "capabilities": ["manual"]},
+    ]
+    with pytest.raises(PhaseSelectionError, match="canary_config_requires_two_or_three_repos"):
+        select_phase(
+            test_plan,
+            phase="preview",
+            registered_repos=REGISTERED,
+            canaries=excluded_canaries,
+        )
+
+
+def test_evidence_rows_valid() -> None:
+    """Test _evidence_rows with valid JSON."""
+    from scripts.select_consumer_sync_phase import _evidence_rows
+
+    raw = '{"results": [{"repo": "r1", "plan_id": "p1"}, {"repo": "r2", "plan_id": "p2"}]}'
+    result = _evidence_rows(raw)
+    assert len(result) == 2
+    assert result[0]["repo"] == "r1"
+
+
+def test_evidence_rows_list() -> None:
+    """Test _evidence_rows with list input."""
+    from scripts.select_consumer_sync_phase import _evidence_rows
+
+    raw = '[{"repo": "r1", "plan_id": "p1"}, {"repo": "r2", "plan_id": "p2"}]'
+    result = _evidence_rows(raw)
+    assert len(result) == 2
+
+
+def test_evidence_rows_invalid_json() -> None:
+    """Test _evidence_rows with invalid JSON."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _evidence_rows
+
+    with pytest.raises(PhaseSelectionError, match="invalid_canary_evidence_json"):
+        _evidence_rows("{invalid")
+
+
+def test_evidence_rows_not_list() -> None:
+    """Test _evidence_rows when parsed JSON is not a list."""
+    from scripts.select_consumer_sync_phase import PhaseSelectionError, _evidence_rows
+
+    with pytest.raises(PhaseSelectionError, match="invalid_canary_evidence_json"):
+        _evidence_rows('{"repo": "r1"}')
+
+
+def test_evidence_rows_empty() -> None:
+    """Test _evidence_rows with empty input."""
+    from scripts.select_consumer_sync_phase import _evidence_rows
+
+    result = _evidence_rows("")
+    assert result == []
+
+
+def test_evidence_rows_whitespace() -> None:
+    """Test _evidence_rows with whitespace only."""
+    from scripts.select_consumer_sync_phase import _evidence_rows
+
+    result = _evidence_rows("   ")
+    assert result == []
+
+
+def test_cli_main(tmp_path) -> None:
+    """Test main function."""
+    from scripts.select_consumer_sync_phase import main
+
+    compiled_plan = plan()
+    canaries_config = {
+        "schema": "workflows.consumer-sync-canaries/v1",
+        "canaries": [
+            {"repo": "stranske/Travel-Plan-Permission", "capabilities": ["custom-gate"]},
+            {"repo": "stranske/trip-planner", "capabilities": ["lock-heavy"]},
+        ],
+    }
+
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(compiled_plan), encoding="utf-8")
+    canaries_path = tmp_path / "canaries.json"
+    canaries_path.write_text(json.dumps(canaries_config), encoding="utf-8")
+    output_path = tmp_path / "output.json"
+
+    # Use all REGISTERED repos to avoid validation errors
+    registered_repos_str = ",".join(REGISTERED)
+
+    result = main(
+        [
+            "--plan",
+            str(plan_path),
+            "--phase",
+            "preview",
+            "--registered-repos",
+            registered_repos_str,
+            "--canaries",
+            str(canaries_path),
+            "--output",
+            str(output_path),
+        ]
+    )
+
+    assert result == 0
+    assert output_path.exists()
+    output = json.loads(output_path.read_text())
+    assert output["phase"] == "preview"

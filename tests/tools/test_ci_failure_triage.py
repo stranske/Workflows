@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import sys
 import types
 from pathlib import Path
@@ -220,6 +221,92 @@ def test_triage_helpers_handle_unknown_and_malformed_llm_data(monkeypatch) -> No
         )
         == "one\n- error_type: test\n  root_cause: cause\n  suggested_fix: fix"
     )
+
+
+def test_extract_relevant_files_handles_missing_path_group() -> None:
+    """Test _extract_relevant_files when regex match has no 'path' group."""
+    # Create regexes without a 'path' named group that still matches the evidence
+    regexes = (re.compile(r"test\.py"),)  # Has no named groups, matches "test.py"
+    evidence = ["test.py"]
+    result = ci_failure_triage._extract_relevant_files(evidence, regexes)
+    # Should fall back to _DEFAULT_FILE_REGEX
+    assert "test.py" in result
+
+
+def test_extract_relevant_files_handles_none_path_from_groupdict() -> None:
+    """Test _extract_relevant_files when groupdict().get('path') returns None."""
+    regexes = (re.compile(r"(?P<other>test)\.py"),)  # Has 'other' group, not 'path'
+    evidence = ["test.py"]
+    result = ci_failure_triage._extract_relevant_files(evidence, regexes)
+    # Should fall back to _DEFAULT_FILE_REGEX
+    assert "test.py" in result
+
+
+def test_extract_pytest_failures_handles_empty_payload() -> None:
+    """Test extract_pytest_failures when FAILED line has no content after 'FAILED '."""
+    log_text = "FAILED "
+    failures = ci_failure_triage.extract_pytest_failures(log_text)
+    assert failures == []
+
+
+def test_extract_pytest_failures_handles_failed_with_only_whitespace() -> None:
+    """Test extract_pytest_failures when FAILED line has only whitespace after 'FAILED '."""
+    log_text = "FAILED    \nFAILED \t"
+    failures = ci_failure_triage.extract_pytest_failures(log_text)
+    assert failures == []
+
+
+def test_get_llm_client_handles_none_github_token(monkeypatch) -> None:
+    """Test _get_llm_client when GITHUB_TOKEN is not set but OPENAI_API_KEY is empty."""
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    assert ci_failure_triage._get_llm_client() is None
+
+
+def test_get_llm_client_skips_to_openai_when_github_model_not_configured(monkeypatch) -> None:
+    """Test _get_llm_client when github_token exists but model returns None."""
+    import types
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+    monkeypatch.setitem(
+        sys.modules, "langchain_openai", types.SimpleNamespace(ChatOpenAI=FakeChatOpenAI)
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "github-token")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-token")
+    monkeypatch.setattr(
+        llm_registry,
+        "configured_model_for_provider",
+        lambda _provider: "" if _provider == "github-models" else "gpt-5-mini",
+    )
+
+    result = ci_failure_triage._get_llm_client()
+    assert result is not None
+    client, provider = result
+    assert provider == "openai"
+
+
+def test_parse_llm_findings_handles_none_playbook_url() -> None:
+    """Test _parse_llm_findings when playbook_url is None."""
+    findings = ci_failure_triage._parse_llm_findings(
+        json.dumps(
+            {
+                "findings": [
+                    {
+                        "error_type": "test",
+                        "root_cause": "cause",
+                        "suggested_fix": "fix",
+                        "relevant_files": ["file.py"],
+                        "playbook_url": None,
+                    }
+                ]
+            }
+        )
+    )
+    assert len(findings) == 1
+    assert findings[0].playbook_url is None
 
 
 def test_llm_prompt_client_and_cli_paths(monkeypatch, tmp_path: Path, capsys) -> None:
