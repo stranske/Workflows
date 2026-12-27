@@ -1943,7 +1943,14 @@ def test_long_recovery_window_does_not_count_duplicate_producer(tmp_path, monkey
 def test_compute_top_files_skips_non_dict_filepath():
     coverage_data = {
         "files": {
-            "not-a-string": {"summary": {"percent_covered": 50.0}},
+            42: {
+                "summary": {
+                    "percent_covered": 10.0,
+                    "covered_lines": 1,
+                    "missing_lines": 90,
+                    "num_statements": 91,
+                }
+            },
             "path1.py": {
                 "summary": {
                     "percent_covered": 50.0,
@@ -2063,3 +2070,212 @@ def test_to_int_non_finite():
     assert coverage_guard._to_int(float("inf"), default=0) == 0
     assert coverage_guard._to_int(float("-inf"), default=0) == 0
     assert coverage_guard._to_int(float("nan"), default=0) == 0
+
+
+# Remaining branches in coverage_guard helpers and main (follow-up of #6296).
+
+
+def test_get_hotspots_skips_non_dict_summary() -> None:
+    coverage_data = {
+        "files": {
+            "bad.py": {"summary": ["not", "a", "dict"]},
+            "good.py": {"summary": {"percent_covered": 40.0, "missing_lines": 6}},
+        }
+    }
+
+    assert coverage_guard._get_hotspots(coverage_data) == [
+        {"file": "good.py", "coverage": 40.0, "missing_lines": 6}
+    ]
+
+
+def test_normalize_labels_drops_blank_and_duplicate_labels() -> None:
+    assert coverage_guard._normalize_labels(["coverage", " ", "coverage ", "ci", "ci"]) == [
+        "coverage",
+        "ci",
+    ]
+
+
+def test_find_existing_issue_raises_when_unlabeled_search_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=1, stdout="", stderr="  ")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    with pytest.raises(RuntimeError, match="gh issue list failed"):
+        coverage_guard._find_existing_issue("octo/repo", "title", labels=[])
+
+    # No labels: there is no title-only retry, so exactly one search runs.
+    assert len(calls) == 1
+    assert "--label" not in calls[0]
+    assert "Failed to search for existing issues: unknown gh error" in capsys.readouterr().err
+
+
+def test_find_existing_issue_invalid_json_reports_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout="not json", stderr="gh warning: deprecated\n"
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="invalid JSON"):
+        coverage_guard._find_existing_issue("octo/repo", "title")
+
+    err = capsys.readouterr().err
+    assert "Failed to parse gh issue list output as JSON." in err
+    assert "gh warning: deprecated" in err
+
+
+def test_find_or_create_issue_reraises_unlabeled_create_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(coverage_guard, "_find_existing_issue", lambda *a, **k: None)
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        raise subprocess.CalledProcessError(1, args, stderr="create rejected")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        coverage_guard._find_or_create_issue("octo/repo", "title", "body", labels=[" "])
+
+    # Without labels there is nothing to drop, so no retry is attempted.
+    assert calls == [
+        ["gh", "issue", "create", "--repo", "octo/repo", "--title", "title", "--body", "body"]
+    ]
+
+
+def test_close_existing_issue_reports_when_no_issue_found(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(coverage_guard, "_find_existing_issue", lambda *a, **k: None)
+
+    def fail_run(*args, **kwargs):
+        raise AssertionError("gh must not run when no issue exists")
+
+    monkeypatch.setattr("subprocess.run", fail_run)
+
+    coverage_guard._close_existing_issue("octo/repo", "title", "body", labels=["coverage"])
+
+    assert capsys.readouterr().out == "Coverage recovered; no existing breach issue found\n"
+
+
+def test_coverage_value_for_recovery_returns_none_without_numeric_fields() -> None:
+    assert coverage_guard._coverage_value_for_recovery({"current": "n/a", "run_id": 3}) is None
+    assert coverage_guard._coverage_value_for_recovery({"coverage": "71.5"}) == 71.5
+
+
+def test_recovery_window_treats_non_list_history_as_empty() -> None:
+    # A non-iterable history would raise TypeError without the list check, and a
+    # non-list iterable of dicts (e.g. a tuple) would wrongly satisfy window=2.
+    non_iterable = {"current": 75.0, "history": 123}
+    tuple_history = {
+        "current": 75.0,
+        "run_id": "r2",
+        "history": ({"current": 75.0, "run_id": "r1"},),
+    }
+
+    assert coverage_guard._recovery_window_satisfied(non_iterable, 70.0, 2) is False
+    assert coverage_guard._recovery_window_satisfied(tuple_history, 70.0, 2) is False
+    assert coverage_guard._recovery_window_satisfied(non_iterable, 70.0, 1) is True
+
+
+def test_accumulate_recovery_history_skips_non_dict_records() -> None:
+    trend = {"current": 72.0, "run_id": "r3", "history": []}
+    previous = [{"current": 70.0, "run_id": "r1"}, "garbage", 5, {"current": 71.0, "run_id": "r2"}]
+
+    records = coverage_guard._accumulate_recovery_history(trend, previous, "")
+
+    assert records == [
+        {"current": 70.0, "run_id": "r1"},
+        {"current": 71.0, "run_id": "r2"},
+        {"current": 72.0, "run_id": "r3"},
+    ]
+
+
+def _main_args(tmp_path: Path, trend: dict, baseline: dict) -> list[str]:
+    trend_path = tmp_path / "trend.json"
+    baseline_path = tmp_path / "baseline.json"
+    _write_json(trend_path, trend)
+    _write_json(baseline_path, baseline)
+    return [
+        "--repo",
+        "octo/repo",
+        "--trend-path",
+        str(trend_path),
+        "--baseline-path",
+        str(baseline_path),
+        "--history-path",
+        str(tmp_path / "history.ndjson"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeError("gh issue list failed"), subprocess.CalledProcessError(1, ["gh"])],
+)
+def test_main_returns_one_when_issue_update_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    def failing_issue(**kwargs):
+        raise error
+
+    monkeypatch.setattr(coverage_guard, "_find_or_create_issue", failing_issue)
+
+    exit_code = coverage_guard.main(
+        _main_args(
+            tmp_path,
+            {"current": 60.0, "baseline": 70.0},
+            {"line": 70.0, "recovery_window": 1},
+        )
+    )
+
+    assert exit_code == 1
+    assert capsys.readouterr().err == f"Failed to create or update coverage issue: {error}\n"
+    assert [
+        json.loads(line)
+        for line in (tmp_path / "history.ndjson").read_text(encoding="utf-8").splitlines()
+    ] == [{"current": 60.0, "baseline": 70.0}]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeError("gh issue list failed"), subprocess.CalledProcessError(1, ["gh"])],
+)
+def test_main_returns_one_when_recovery_close_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    def failing_close(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(coverage_guard, "_close_existing_issue", failing_close)
+
+    exit_code = coverage_guard.main(
+        _main_args(
+            tmp_path,
+            {"current": 75.0, "baseline": 70.0},
+            {"line": 70.0, "recovery_window": 1},
+        )
+    )
+
+    assert exit_code == 1
+    assert capsys.readouterr().err == f"Failed to close recovered coverage issue: {error}\n"
+    assert [
+        json.loads(line)
+        for line in (tmp_path / "history.ndjson").read_text(encoding="utf-8").splitlines()
+    ] == [{"current": 75.0, "baseline": 70.0}]
