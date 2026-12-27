@@ -319,69 +319,94 @@ def find_run(
     raise UnknownEvidence(message)
 
 
-def _strip_inline_code(line: str) -> str:
-    """Replace Markdown inline code spans with spaces while preserving unmatched backticks."""
-    out: list[str] = []
-    idx = 0
-    length = len(line)
-    while idx < length:
-        if line[idx] != "`":
-            out.append(line[idx])
-            idx += 1
-            continue
-        end_ticks = idx
-        while end_ticks < length and line[end_ticks] == "`":
-            end_ticks += 1
-        tick_len = end_ticks - idx
-        search = end_ticks
-        closing_end: int | None = None
-        while search < length:
-            pos = line.find("`", search)
-            if pos == -1:
-                break
-            run_end = pos
-            while run_end < length and line[run_end] == "`":
-                run_end += 1
-            if run_end - pos == tick_len:
-                closing_end = run_end
-                break
-            search = run_end
-        if closing_end is not None:
-            out.append(" ")
-            idx = closing_end
-        else:
-            out.append(line[idx:end_ticks])
-            idx = end_ticks
-    return "".join(out)
+def _find_inline_code_end(text: str, start: int, tick_len: int) -> int | None:
+    """Return the index after the matching closing backtick run, or None if unmatched."""
+    length = len(text)
+    search = start
+    while search < length:
+        pos = text.find("`", search)
+        if pos == -1:
+            return None
+        # Do not span across a blank line (paragraph break).
+        if "\n\n" in text[start:pos]:
+            return None
+        run_end = pos
+        while run_end < length and text[run_end] == "`":
+            run_end += 1
+        if run_end - pos == tick_len:
+            return run_end
+        search = run_end
+    return None
 
 
 def _strip_non_closing_markdown(text: str) -> str:
     """Strip Markdown fenced code blocks, inline code spans, and HTML comments."""
-    lines: list[str] = []
-    fence_char: str | None = None
-    fence_len = 0
-    for line in text.splitlines():
-        if fence_char is not None:
-            stripped = line.lstrip(" ")
-            leading_spaces = len(line) - len(stripped)
-            if (
-                leading_spaces <= 3
-                and stripped.startswith(fence_char * fence_len)
-                and stripped.lstrip(fence_char).strip() == ""
-            ):
-                fence_char = None
-                fence_len = 0
-            continue
-        match = _FENCE_OPEN_RE.match(line)
-        if match:
-            marker = match.group(1)
-            if marker[0] != "`" or "`" not in line[match.end() :]:
-                fence_char = marker[0]
-                fence_len = len(marker)
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    out: list[str] = []
+    idx = 0
+    length = len(normalized)
+    at_line_start = True
+
+    while idx < length:
+        if at_line_start:
+            line_end = normalized.find("\n", idx)
+            if line_end == -1:
+                line_end = length
+            line = normalized[idx:line_end]
+            match = _FENCE_OPEN_RE.match(line)
+            if match:
+                marker = match.group(1)
+                if marker[0] != "`" or "`" not in line[match.end() :]:
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    idx = line_end + 1 if line_end < length else length
+                    while idx < length:
+                        next_end = normalized.find("\n", idx)
+                        if next_end == -1:
+                            next_end = length
+                        fence_line = normalized[idx:next_end]
+                        idx = next_end + 1 if next_end < length else length
+                        stripped = fence_line.lstrip(" ")
+                        leading_spaces = len(fence_line) - len(stripped)
+                        if (
+                            leading_spaces <= 3
+                            and stripped.startswith(fence_char * fence_len)
+                            and stripped.lstrip(fence_char).strip() == ""
+                        ):
+                            break
+                    out.append("\n")
+                    at_line_start = True
+                    continue
+
+        if normalized.startswith("<!--", idx):
+            comment_end = normalized.find("-->", idx + 4)
+            if comment_end != -1:
+                out.append(" ")
+                idx = comment_end + 3
+                at_line_start = False
                 continue
-        lines.append(_strip_inline_code(line))
-    without_code = "\n".join(lines)
-    return re.sub(r"<!--[\s\S]*?-->", " ", without_code)
+
+        if normalized[idx] == "`":
+            end_ticks = idx
+            while end_ticks < length and normalized[end_ticks] == "`":
+                end_ticks += 1
+            closing_end = _find_inline_code_end(normalized, end_ticks, end_ticks - idx)
+            if closing_end is not None:
+                out.append(" ")
+                idx = closing_end
+                at_line_start = False
+                continue
+            out.append(normalized[idx:end_ticks])
+            idx = end_ticks
+            at_line_start = False
+            continue
+
+        ch = normalized[idx]
+        out.append(ch)
+        idx += 1
+        at_line_start = ch == "\n"
+
+    return "".join(out)
 
 
 def body_closes_issue(body: str, *, issue_number: int = TRACKING_ISSUE) -> bool:
@@ -398,9 +423,9 @@ def body_closes_issue(body: str, *, issue_number: int = TRACKING_ISSUE) -> bool:
         raise ValueError("issue_number must be a positive integer")
     cleaned = _strip_non_closing_markdown(body)
     pattern = re.compile(
-        rf"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
+        rf"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+"
         rf"(?:(?:{re.escape(REPO)})?#{issue_number}\b|"
-        rf"https://github\.com/{re.escape(REPO)}/issues/{issue_number}(?![0-9A-Za-z_/#-]))"
+        rf"https://github\.com/{re.escape(REPO)}/issues/{issue_number}(?![0-9A-Za-z_/#?-]))"
     )
     return pattern.search(cleaned) is not None
 
@@ -526,8 +551,16 @@ def enforce_closure_rule(
     passes. Otherwise raises :class:`ClosureNotReady` unless both A3 (all three
     distinct agents) and A4 (>=10 qualifying commits) are verified complete.
     """
+    if type(issue_number) is not int or issue_number < 1:
+        raise ValueError("issue_number must be a positive integer")
     if pr_body is not None and not body_closes_issue(pr_body, issue_number=issue_number):
         return
+    evaluated_issue = readiness.get("issue")
+    if evaluated_issue is not None and evaluated_issue != issue_number:
+        raise ClosureNotReady(
+            f"Readiness report is for #{evaluated_issue}, not #{issue_number} "
+            "(docs/evidence/issue-6318/verification.md:17)"
+        )
     if readiness.get("closure_allowed"):
         return
     missing = readiness.get("missing") or ["A3 and A4 must both be complete"]
@@ -584,6 +617,13 @@ def main() -> None:
             parser.error("--issue-number must be a positive integer")
         if args.run_id is not None or args.exclude_run_id:
             parser.error("run_id and --exclude-run-id cannot be used with closure mode")
+        for flag, value in (
+            ("--cursor-run-id", args.cursor_run_id),
+            ("--gemini-run-id", args.gemini_run_id),
+            ("--muse-run-id", args.muse_run_id),
+        ):
+            if value is not None and value < 1:
+                parser.error(f"{flag} must be a positive integer")
         run_ids = {
             agent: value
             for agent, value in (
@@ -593,9 +633,12 @@ def main() -> None:
             )
             if value is not None
         }
-        pr_body = (
-            args.pr_body_file.read_text(encoding="utf-8") if args.pr_body_file is not None else None
-        )
+        pr_body: str | None = None
+        if args.pr_body_file is not None:
+            try:
+                pr_body = args.pr_body_file.read_text(encoding="utf-8")
+            except OSError as exc:
+                parser.error(f"Could not read --pr-body-file {args.pr_body_file}: {exc}")
         evidence = Evidence(native_gh_pages)
         readiness = evaluate_closure_readiness(
             evidence, run_ids=run_ids, issue_number=args.issue_number

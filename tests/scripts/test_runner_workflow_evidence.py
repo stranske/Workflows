@@ -802,7 +802,13 @@ def _three_agent_evidence(
         "Fixes stranske/Workflows#6318",
         "Resolves https://github.com/stranske/Workflows/issues/6318.",
         "<!-- pr-preamble:start -->\n<!-- meta:issue:6318 -->\nCloses #6318\n<!-- pr-preamble:end -->",
+        "<!-- pr-preamble:start -->\r\nCloses #6318\r\n<!-- pr-preamble:end -->",
         "do not close #6318",
+        "<!--\n```\n-->\nCloses #6318",
+        "<!-- ` --> Closes #6318 `",
+        "```html\n<!--\n```\nCloses #6318\n<!-- -->",
+        "Example: `<!--` Closes #6318 `-->`",
+        "<!-- unclosed comment\nCloses #6318",
     ],
 )
 def test_body_closes_issue_detects_github_closing_directives(body):
@@ -818,8 +824,14 @@ def test_body_closes_issue_detects_github_closing_directives(body):
         "Closes #63180",
         "Closes other/repo#6318",
         "Closes https://github.com/stranske/Workflows/issues/6318#issuecomment-123",
+        "Closes https://github.com/stranske/Workflows/issues/6318?tab=1",
+        "Once the PR closes\n\n#6318 remains open.",
+        "Once the PR closes\n#6318 remains open.",
         "Example: `Closes #6318`",
+        "Example: ``Closes ` #6318``",
         "```markdown\nCloses #6318\n```",
+        "```markdown\r\nCloses #6318\r\n```",
+        "~~~markdown\nCloses #6318\n~~~",
         "<!-- Closes #6318 -->",
     ],
 )
@@ -954,6 +966,18 @@ def test_closure_rule_allows_closes_6318_only_when_both_a3_and_a4_are_complete(m
     proof.enforce_closure_rule(readiness, pr_body="Closes #6318")
 
 
+def test_enforce_closure_rule_validates_issue_number_and_readiness_target():
+    with pytest.raises(ValueError, match="positive integer"):
+        proof.enforce_closure_rule({"closure_allowed": True}, issue_number=0)
+
+    with pytest.raises(proof.ClosureNotReady, match="Readiness report is for #6391, not #6318"):
+        proof.enforce_closure_rule(
+            {"issue": 6391, "closure_allowed": True},
+            pr_body="Closes #6318",
+            issue_number=6318,
+        )
+
+
 def test_cli_closure_mode_blocks_incomplete_closing_pr_and_allows_non_closing_or_complete(
     monkeypatch, tmp_path, capsys
 ):
@@ -1035,6 +1059,9 @@ def test_cli_closure_mode_blocks_incomplete_closing_pr_and_allows_non_closing_or
         ["runner_workflow_evidence", "closure", "52069685690"],
         ["runner_workflow_evidence", "closure", "--exclude-run-id", "52069685690"],
         ["runner_workflow_evidence", "closure", "--issue-number", "0"],
+        ["runner_workflow_evidence", "closure", "--cursor-run-id", "0"],
+        ["runner_workflow_evidence", "closure", "--gemini-run-id", "-1"],
+        ["runner_workflow_evidence", "closure", "--muse-run-id", "0"],
         ["runner_workflow_evidence", "cursor", "--cursor-run-id", "52069685690"],
         ["runner_workflow_evidence", "cursor", "--issue-number", "6391"],
     ],
@@ -1044,3 +1071,15 @@ def test_cli_rejects_invalid_closure_flag_combinations(monkeypatch, argv):
     with pytest.raises(SystemExit) as exc_info:
         proof.main()
     assert exc_info.value.code == 2
+
+
+def test_cli_closure_mode_rejects_unreadable_pr_body_file(monkeypatch, tmp_path, capsys):
+    missing_file = tmp_path / "does-not-exist.md"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["runner_workflow_evidence", "closure", "--pr-body-file", str(missing_file)],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        proof.main()
+    assert exc_info.value.code == 2
+    assert "Could not read --pr-body-file" in capsys.readouterr().err
