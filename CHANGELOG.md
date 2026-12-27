@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.63.1](https://github.com/stranske/Workflows/compare/v1.63.0...v1.63.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **agents-guard:** clear ineligible foreign-receipt reds and re-evaluate mid-flight label changes ([#6135](https://github.com/stranske/Workflows/issues/6135)) ([79c39a1](https://github.com/stranske/Workflows/commit/79c39a10bd82079605c5741789ef5ca1e52aada4))
+
 ## [1.63.0](https://github.com/stranske/Workflows/compare/v1.62.6...v1.63.0) (2026-12-27)
 
 
