@@ -157,6 +157,18 @@ def test_regenerate_lock_rejects_unsupported_provenance(tmp_path, monkeypatch, c
     run.assert_not_called()
 
 
+def test_regenerate_runtime_only_lock_without_provenance_leaves_it_untouched(tmp_path, monkeypatch):
+    lock = tmp_path / "requirements.lock"
+    original = "# Runtime dependencies\npackaging==25.0\n"
+    lock.write_text(original, encoding="utf-8")
+    run = Mock()
+    monkeypatch.setattr(sdd.subprocess, "run", run)
+
+    assert sdd.regenerate_lockfile(lock, {"MYPY_VERSION": "2.4.0"}) == ([], [])
+    run.assert_not_called()
+    assert lock.read_text(encoding="utf-8") == original
+
+
 @pytest.mark.parametrize("hashed", [False, True])
 @pytest.mark.parametrize("recorded_upgrade", [False, True])
 def test_regenerate_lock_replays_own_canonical_upgrade(

@@ -380,6 +380,21 @@ def test_unresolved_explicit_slot_pin_fails_closed(
     assert registry.configured_model_for_provider("openai") == ""
 
 
+def test_explicit_slot_pin_matching_reviewed_profile_is_retained(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    registry_path = tmp_path / "registry.json"
+    slots_path = tmp_path / "slots.json"
+    _write_registry(registry_path, selected="model-frontier")
+    _write_slots(slots_path, model="model-frontier", profile="verifier-balanced")
+    monkeypatch.setenv(registry.ENV_MODEL_REGISTRY_CONFIG, str(registry_path))
+    monkeypatch.setenv(registry.ENV_SLOT_CONFIG, str(slots_path))
+
+    assert registry.load_slot_config() == [
+        registry.SlotDefinition(name="slot1", provider="openai", model="model-frontier")
+    ]
+
+
 def test_bundled_stale_slot_pin_uses_reviewed_registry_selection(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

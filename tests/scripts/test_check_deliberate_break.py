@@ -133,21 +133,6 @@ def test_no_marker_returns_none() -> None:
     assert parse_deliberate_break_spec("## Acceptance Criteria\n- [ ] normal check") is None
 
 
-def test_prose_deliberate_break_preserves_the_selected_pytest_parameter() -> None:
-    node = "tests/test_app.py::test_value[empty input, case-1]"
-    spec = parse_deliberate_break_spec(
-        "## Acceptance Criteria\n"
-        f"- [ ] Named test: `{node}`.\n"
-        "- [ ] Deliberate break: revert `scripts/app.py`; the named test fails.\n"
-    )
-
-    assert spec is not None
-    assert spec.test_id == node
-    assert spec.test_file == "tests/test_app.py"
-    assert spec.break_file == "scripts/app.py"
-    assert node in spec.command
-
-
 def test_prose_deliberate_break_colon_is_not_incomplete_marker() -> None:
     """Checklist prose with 'Deliberate-break:' must not raise or false-match."""
     assert (

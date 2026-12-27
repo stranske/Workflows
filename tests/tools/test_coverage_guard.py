@@ -1016,6 +1016,16 @@ def test_recovery_window_accepts_aggregate_history_records() -> None:
     )
 
 
+def test_recovery_window_requires_prior_samples_when_history_is_null() -> None:
+    trend_data = {"current": 72.0, "run_id": "run-2", "history": None}
+
+    assert not coverage_guard._recovery_window_satisfied(
+        trend_data,
+        baseline=70.0,
+        recovery_window=2,
+    )
+
+
 def test_recovery_window_uses_worst_job_before_average() -> None:
     trend_data = {"current": 72.0, "run_id": "run-2"}
     history_records = [{"avg_coverage": 80.0, "worst_job_coverage": 69.0, "run_id": "run-1"}]
