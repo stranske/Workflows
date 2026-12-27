@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -12,6 +13,7 @@ import pytest
 import scripts.check_deliberate_break as deliberate_break
 import scripts.langchain.issue_pr_context as issue_pr_context
 import scripts.langchain.pr_verifier as pr_verifier
+import scripts.runner_lib.core as runner_core
 import scripts.sync_test_dependencies as sync_deps
 from scripts.check_deliberate_break import parse_deliberate_break_spec
 from scripts.langchain.issue_pr_context import (
@@ -521,3 +523,410 @@ def test_sync_main_without_project_table_advises_lock_maintenance(
 
 def test_extract_requirement_name_returns_none_for_whitespace_token() -> None:
     assert sync_deps._extract_requirement_name("   ") is None
+
+
+def test_fallback_marker_parses_node_id_without_test_directory_segment() -> None:
+    body = """\
+## Acceptance Criteria
+- Named test: run `lib/check.py::test_check` for coverage.
+- Deliberate-break: revert `lib/check.py`.
+"""
+    spec = parse_deliberate_break_spec(body)
+    assert spec is not None
+    assert spec.test_id == "lib/check.py::test_check"
+    assert spec.break_file == "lib/check.py"
+
+
+def test_infer_break_file_ignores_label_like_backticks() -> None:
+    break_line = "Deliberate-break: tweak `Note: internal` then revert `src/widget.py`."
+    named = "Named test: `tests/test_widget.py::test_widget`."
+    assert deliberate_break._infer_break_file(break_line, named, "") == "src/widget.py"
+
+
+def test_infer_break_file_text_mutation_uses_first_src_path_without_metric_facts() -> None:
+    break_line = "Deliberate-break: drop `basis` from the text."
+    named = "Named test: `tests/test_m.py::test_m`."
+    markdown = (
+        "`src/app/other.py:1-2`: unrelated.\n" "`src/app/handler.py:10-20`: build the handler.\n"
+    )
+    assert deliberate_break._infer_break_file(break_line, named, markdown) == "src/app/other.py"
+
+
+def test_infer_break_file_prefers_workflow_path_over_generic_yaml() -> None:
+    break_line = "Deliberate-break: break the gate."
+    named = "Named test: `tests/t.py::test_t` cites `.github/workflows/ci.yml`."
+    markdown = "`config/settings.yaml`: settings."
+    assert deliberate_break._infer_break_file(break_line, named, markdown) == (
+        ".github/workflows/ci.yml"
+    )
+
+
+def test_fallback_named_test_line_returns_first_matching_failing_candidate() -> None:
+    section = (
+        "- Named test: `tests/a.py::test_alpha` fails when broken.\n"
+        "- Named test: `tests/a.py::test_beta` also fails when broken.\n"
+    )
+    break_line = "Deliberate-break: confirm `test_alpha` fails and `test_beta` fails when reverted."
+    picked = deliberate_break._fallback_named_test_line(section, break_line)
+    assert "test_alpha" in picked
+
+
+def test_extract_fallback_test_name_supports_with_backtick_and_bare_test_prefix() -> None:
+    assert (
+        deliberate_break._extract_fallback_test_name(
+            "Named test: add `tests/t.py` with `test_widget`."
+        )
+        == "test_widget"
+    )
+    assert (
+        deliberate_break._extract_fallback_test_name("Named test: exercise test `test_plain` next.")
+        == "test_plain"
+    )
+
+
+def test_uv_module_pytest_prefix_handles_pytest_and_rejects_other_modules() -> None:
+    assert deliberate_break._uv_module_pytest_prefix(
+        ("uv", "run", "--frozen", "-m", "pytest", "-q")
+    ) == ("uv", "run", "--frozen")
+    assert deliberate_break._uv_module_pytest_prefix(("uv", "run", "-m", "pip", "install")) is None
+    assert deliberate_break._uv_module_pytest_prefix(("uv", "run", "--", "pytest")) is None
+
+
+def test_uv_run_pytest_prefix_skips_flags_until_pytest_operand() -> None:
+    prefix = deliberate_break._uv_run_pytest_prefix(
+        ("uv", "run", "--python", "3.12", "--quiet", "pytest", "-q")
+    )
+    assert prefix == ("uv", "run", "--python", "3.12", "--quiet")
+
+
+def test_python_probe_and_drop_interactive_flags_edges() -> None:
+    probe = (sys.executable, "-E", "-c", "pass")
+    assert deliberate_break._python_probe_changes_import_context(probe) is True
+    dropped = deliberate_break._drop_interactive_python_flags(("-iI", "-c", "x"))
+    assert "i" not in dropped[0]
+    assert "I" in dropped[0]
+
+
+def test_removed_assertion_base_lineno_and_line_ranges_syntax_edges() -> None:
+    diff = "@@ not-a-hunk @@\n-        assert lost\n"
+    removed = deliberate_break._removed_assertion_base_lineno(diff)
+    assert removed == [("-        assert lost", 0)]
+    assert deliberate_break._test_function_line_ranges("def broken(") == {}
+    assert deliberate_break._lineno_in_nested_def(3, "def broken(") is False
+
+
+def test_is_top_level_or_class_member_distinguishes_nested_functions() -> None:
+    source = "def outer():\n    def inner():\n        assert True\n"
+    tree = ast.parse(source)
+    inner = tree.body[0].body[0]
+    assert deliberate_break._is_top_level_or_class_member(inner, tree) is False
+    assert deliberate_break._is_top_level_or_class_member(tree.body[0], tree) is True
+
+
+def test_test_function_added_rejects_empty_function_name(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    monkeypatch.chdir(repo)
+    assert not deliberate_break._test_function_added("base", "HEAD", "tests/t.py", "", repo)
+
+
+def test_test_function_checks_records_class_methods() -> None:
+    source = """
+class Cases:
+    def test_in_class(self):
+        assert True
+"""
+    checks = deliberate_break._test_function_checks(source)
+    assert checks is not None
+    assert checks["Cases.test_in_class"] == 1
+
+
+def test_verify_spec_reports_missing_test_file(tmp_path: Path) -> None:
+    spec = deliberate_break.DeliberateBreakSpec(
+        "missing.py::test_x",
+        "missing.py",
+        "app.py",
+        (sys.executable, "-c", "pass"),
+    )
+    result = deliberate_break.verify_spec(spec, base="base", cwd=tmp_path, enforce_tamper=False)
+    assert result["reason"] == "test-file-missing"
+
+
+def test_verify_spec_base_archive_timeout_and_value_error(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    spec = deliberate_break.DeliberateBreakSpec(
+        "tests/test_app.py::test_ok",
+        "tests/test_app.py",
+        "app.py",
+        deliberate_break._pytest_command("tests/test_app.py::test_ok"),
+    )
+
+    monkeypatch.setattr(
+        deliberate_break,
+        "_run_with_runtime_deps",
+        lambda *_a, **_k: subprocess.CompletedProcess(spec.command, 0, "ok", ""),
+    )
+
+    timeout_cmd = list(spec.command)
+
+    def archive_timeout(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(timeout_cmd, 9)
+
+    monkeypatch.setattr(deliberate_break, "_archive_ref", archive_timeout)
+    result = deliberate_break.verify_spec(spec, base=base, cwd=repo, enforce_tamper=False)
+    assert result["reason"] == "command-timeout"
+
+    def archive_unsafe(*_args, **_kwargs):
+        raise ValueError("unsafe archive path: ../escape")
+
+    monkeypatch.setattr(deliberate_break, "_archive_ref", archive_unsafe)
+    result = deliberate_break.verify_spec(spec, base=base, cwd=repo, enforce_tamper=False)
+    assert result["reason"] == "archive-extract-failed"
+
+
+def test_run_merges_existing_pythonpath(tmp_path: Path, monkeypatch) -> None:
+    captured: dict[str, str] = {}
+
+    def fake_run(command, cwd, **kwargs):
+        captured["env"] = kwargs["env"].get("PYTHONPATH", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(deliberate_break.subprocess, "run", fake_run)
+    monkeypatch.setenv("PYTHONPATH", "/existing/root")
+    deliberate_break._run((sys.executable, "-c", "pass"), tmp_path)
+    assert str(tmp_path) in captured["env"]
+    assert "/existing/root" in captured["env"]
+
+
+def test_pyyaml_runtime_needs_repair_when_unsupported_or_unimportable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        deliberate_break.metadata,
+        "version",
+        lambda _name: "4.0.0",
+    )
+    assert deliberate_break._pyyaml_runtime_needs_repair() is True
+
+    monkeypatch.setattr(
+        deliberate_break.metadata,
+        "version",
+        lambda _name: deliberate_break.PYYAML_VERSION,
+    )
+    monkeypatch.setattr(
+        deliberate_break,
+        "import_module",
+        lambda _name: (_ for _ in ()).throw(ImportError("broken yaml")),
+    )
+    assert deliberate_break._pyyaml_runtime_needs_repair() is True
+
+
+def test_issue_pr_context_invalid_correction_scope_kinds_and_budget_ceiling() -> None:
+    with pytest.raises(ValueError, match="correction_scope_invalid"):
+        render_correction_context(
+            {
+                "schema": "closer-correction-coding-context/v1",
+                "finding_text": "fix it",
+                "request_sha256": "a" * 64,
+                "required_tests": [{"kind": "unknown_kind"}],
+            }
+        )
+    bad_budget_scope = {
+        "request_sha256": "b" * 64,
+        "admitted_selector": {"repository": "org/repo"},
+        "coding_budget": {
+            "schema": "closer-correction-coding-budget/v1",
+            "source": "github-actions-vars/ISSUE_PR_CONTEXT_TOKEN_BUDGET",
+            "repository": "org/repo",
+            "request_sha256": "b" * 64,
+            "max_estimated_input_tokens": 1000,
+            "native_capacity_attested": True,
+        },
+    }
+    with pytest.raises(ValueError, match="correction_budget_provenance_missing"):
+        select_correction_budget(bad_budget_scope, "500")
+    with pytest.raises(ValueError, match="correction_budget_unconfigured"):
+        select_correction_budget(
+            {
+                "request_sha256": "c" * 64,
+                "admitted_selector": {"repository": "org/repo"},
+                "coding_budget": {
+                    "schema": "closer-correction-coding-budget/v1",
+                    "source": "github-actions-vars/ISSUE_PR_CONTEXT_TOKEN_BUDGET",
+                    "repository": "org/repo",
+                    "request_sha256": "c" * 64,
+                    "max_estimated_input_tokens": 1000,
+                    "native_capacity_attested": False,
+                },
+            },
+            "not-digits",
+        )
+
+
+def test_issue_pr_context_cap_sections_pops_stuck_tail(monkeypatch) -> None:
+    """Exercise the loop that drops sections when truncation cannot shrink further."""
+
+    monkeypatch.setattr(issue_pr_context, "estimate_tokens", lambda text, **_kw: len(text))
+    huge = "x" * 200
+    sections = [("## One", huge), ("## Two", huge)]
+    rendered, truncated = issue_pr_context._cap_sections(
+        "meta",
+        sections,
+        ContextOptions(token_budget=5, model="gpt-4"),
+    )
+    assert truncated is True
+    assert len(rendered) <= 1
+
+
+def test_llm_provider_supports_quality_context_handles_bad_signatures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import llm_provider
+
+    class Minimal(llm_provider.LLMProvider):
+        @property
+        def name(self) -> str:
+            return "minimal"
+
+        def is_available(self) -> bool:
+            return True
+
+        def analyze_completion(self, session_output, tasks, context=None, quality_context=None):
+            return None
+
+    monkeypatch.setattr(
+        llm_provider.inspect,
+        "signature",
+        lambda _fn: (_ for _ in ()).throw(TypeError("not callable")),
+    )
+    assert Minimal().supports_quality_context() is False
+
+
+def test_get_llm_provider_rejects_unknown_forced_provider() -> None:
+    from tools.llm_provider import get_llm_provider
+
+    with pytest.raises(ValueError, match="Unknown provider"):
+        get_llm_provider(force_provider="not-a-real-provider")
+
+
+def test_infer_break_file_selects_yaml_when_no_workflow_candidate() -> None:
+    break_line = "Deliberate-break: break config loading."
+    named = "Named test: `tests/test_cfg.py::test_cfg` references `config/settings.yaml`."
+    assert deliberate_break._infer_break_file(break_line, named, "") == "config/settings.yaml"
+
+
+def test_fallback_marker_returns_none_without_inferable_break_file() -> None:
+    body = """\
+## Acceptance Criteria
+- Named test: add `test_orphan` only.
+- Deliberate-break: confirm behavior without any path markers.
+"""
+    assert parse_deliberate_break_spec(body) is None
+
+
+def test_verify_spec_head_command_timeout_and_runtime_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    _commit(repo, "base")
+    spec = deliberate_break.DeliberateBreakSpec(
+        "tests/test_app.py::test_ok",
+        "tests/test_app.py",
+        "app.py",
+        deliberate_break._pytest_command("tests/test_app.py::test_ok"),
+    )
+    timeout_cmd = list(spec.command)
+    monkeypatch.setattr(
+        deliberate_break,
+        "_run_with_runtime_deps",
+        lambda *_a, **_k: (_ for _ in ()).throw(subprocess.TimeoutExpired(timeout_cmd, 4)),
+    )
+    result = deliberate_break.verify_spec(spec, base="base", cwd=repo, enforce_tamper=False)
+    assert result["reason"] == "command-timeout"
+
+    missing_dep = ImportError("no module named yaml")
+
+    def raise_dep(*_a, **_k):
+        raise deliberate_break.RuntimeDependencyError(missing_dep)
+
+    monkeypatch.setattr(deliberate_break, "_run_with_runtime_deps", raise_dep)
+    result = deliberate_break.verify_spec(spec, base="base", cwd=repo, enforce_tamper=False)
+    assert result["reason"] == "dependency-import-failed"
+
+
+def test_render_correction_context_accepts_valid_admitted_scope() -> None:
+    rendered = render_correction_context(
+        {
+            "schema": "closer-correction-coding-context/v1",
+            "finding_text": "restore the guard",
+            "request_sha256": "d" * 64,
+            "required_tests": [
+                {"kind": "existing_selector", "selector": "tests/test_guard.py::test_guard"}
+            ],
+        }
+    )
+    assert "Admitted correction scope" in rendered
+    assert "restore the guard" in rendered
+
+
+def test_require_complete_correction_prompt_accepts_in_budget_text() -> None:
+    options = ContextOptions(token_budget=10_000, model="gpt-4")
+    text = "Complete correction instructions."
+    assert require_complete_correction_prompt(text, options) == text
+
+
+def test_runner_core_capability_evidence_validation_edges() -> None:
+    with pytest.raises(ValueError, match="capability evidence fields must be strings"):
+        runner_core._validate_capability_effect_evidence_values({"capability_id": 1})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="partial capability evidence"):
+        runner_core._validate_capability_effect_evidence_values(
+            {
+                "capability_id": "capability:sync",
+                "effect_fingerprint": "",
+                "evidence_artifact_ref": "",
+                "supervision_mode": "",
+                "capability_evidence_status": "",
+                "terminal_disposition": "",
+            }
+        )
+
+
+def test_changed_assertions_keeps_module_level_removals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text(
+        "assert True\n\n\ndef test_deliberate():\n    assert False\n",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base")
+    test_file.write_text(
+        "def test_deliberate():\n    assert False\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "drop module assert")
+    monkeypatch.chdir(repo)
+    removed = deliberate_break._changed_assertions(
+        base,
+        "HEAD",
+        "tests/test_app.py",
+        repo,
+        deliberate_test_name="test_deliberate",
+    )
+    assert any("assert True" in line for line in removed)
