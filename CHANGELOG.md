@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.62.6](https://github.com/stranske/Workflows/compare/v1.62.5...v1.62.6) (2026-12-27)
+
+
+### Bug Fixes
+
+* **sync-core:** require finding identity before reopening handoff issues ([#6333](https://github.com/stranske/Workflows/issues/6333)) ([302d887](https://github.com/stranske/Workflows/commit/302d887bd9333d1290a5ad6c914a166529efa0de))
+
 ## [1.62.5](https://github.com/stranske/Workflows/compare/v1.62.4...v1.62.5) (2026-12-27)
 
 
