@@ -1197,3 +1197,98 @@ class AsyncCases:
 def test_parse_pytest_node_id_rejects_empty_file_or_name_segments() -> None:
     assert deliberate_break._parse_pytest_node_id_in_backticks("see `::test_only`") is None
     assert deliberate_break._parse_pytest_node_id_in_backticks("see `only.py::`") is None
+
+
+def test_subprocess_output_text_decodes_bytes_for_json_payloads() -> None:
+    assert deliberate_break._subprocess_output_text(b"ok\xeb") == "ok\ufffd"
+    assert deliberate_break._subprocess_output_text("plain") == "plain"
+    assert deliberate_break._subprocess_output_text(None) is None
+
+
+def test_json_result_merges_verdict_and_extra_fields() -> None:
+    payload = deliberate_break._json_result("PASS", reason="ok", detail="verified")
+    assert payload == {"verdict": "PASS", "reason": "ok", "detail": "verified"}
+
+
+def test_acceptance_criteria_returns_section_slice_only() -> None:
+    markdown = "## Tasks\n- task\n## Acceptance Criteria\n- break-and-revert\n## Other\n- tail\n"
+    assert deliberate_break._acceptance_criteria(markdown) == "- break-and-revert"
+
+
+def test_parse_key_values_normalizes_deliberate_break_marker_tokens() -> None:
+    parsed = deliberate_break._parse_key_values(
+        "test=tests/a.py::test_x test-file=tests/a.py break-file=src/a.py"
+    )
+    assert parsed["test"] == "tests/a.py::test_x"
+    assert parsed["test-file"] == "tests/a.py"
+    assert parsed["break-file"] == "src/a.py"
+
+
+def test_parse_key_values_raises_on_unbalanced_marker_quote() -> None:
+    with pytest.raises(ValueError, match="unbalanced quote"):
+        deliberate_break._parse_key_values('test="unfinished')
+
+
+def test_explicit_marker_raises_when_required_keys_are_partial() -> None:
+    section = "Deliberate-break: test=only-id test-file=tests/t.py"
+    with pytest.raises(ValueError, match="requires test, test-file, and break-file"):
+        deliberate_break._explicit_marker(section)
+
+
+def test_fallback_named_test_line_returns_empty_without_named_test_lines() -> None:
+    assert (
+        deliberate_break._fallback_named_test_line("- unrelated bullet", "Deliberate-break: x")
+        == ""
+    )
+
+
+def test_estimate_tokens_uses_char_floor_when_tiktoken_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args, **kwargs):
+        if name == "tiktoken":
+            raise ImportError("no tiktoken in test env")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    from scripts.langchain.issue_pr_context import estimate_tokens
+
+    assert estimate_tokens("x" * 8) == 2
+
+
+def test_runner_core_capability_evidence_allows_all_empty_strings() -> None:
+    runner_core._validate_capability_effect_evidence_values(
+        {
+            "capability_id": "",
+            "effect_fingerprint": "",
+            "evidence_artifact_ref": "",
+            "supervision_mode": "",
+            "capability_evidence_status": "",
+            "terminal_disposition": "",
+        }
+    )
+
+
+def test_runner_core_capability_evidence_accepts_valid_complete_record() -> None:
+    runner_core._validate_capability_effect_evidence_values(
+        {
+            "capability_id": "capability:consumer-sync",
+            "effect_fingerprint": "sha256:" + "a" * 64,
+            "evidence_artifact_ref": "artifact:consumer-sync:123",
+            "supervision_mode": "shadow",
+            "capability_evidence_status": "accepted",
+            "terminal_disposition": "no-change",
+        }
+    )
+
+
+def test_sync_pythonpath_helpers_recognize_tests_directory_entries() -> None:
+    assert sync_deps._pythonpath_entry_is_tests_dir("./tests")
+    assert sync_deps._pythonpath_entry_is_tests_dir("pkg/./tests")
+    assert not sync_deps._pythonpath_entry_is_tests_dir("src")
+    assert sync_deps._pythonpath_has_tests("src tests")
+    assert sync_deps._pythonpath_has_tests(["lib", "tests"])
