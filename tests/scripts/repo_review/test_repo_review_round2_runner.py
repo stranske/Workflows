@@ -2128,3 +2128,84 @@ def test_candidate_for_resolution_preserves_round1_scope() -> None:
     round1_index = {key: {"scope": "extend", "title": "Finish near-limit exposure surfacing"}}
     cand = runner.candidate_for_resolution(resolution, round1_index)
     assert cand["scope"] == "extend"
+
+
+def _monthly_extend_candidate(title: str = "Monthly product extension") -> dict[str, object]:
+    return {
+        **_candidate(title),
+        "scope": "extend",
+        "product_contract": "docs/PRODUCT.md:1",
+        "closest_code": "src/example.py:1",
+        "searches": ["rg -n example src"],
+        "live_check": {"input": "sample", "expected_output": "expected"},
+        "strongest_objection": "Adds visible surface area before operators ask for it.",
+    }
+
+
+def test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path: Path) -> None:
+    """Round-2 must not put monthly extensions in converged_candidates.
+
+    Confirmed extend proposals belong only in ``extend_candidates``, which feed
+    ``improvements.json`` and require ``upload_repo_review_issues --extend-pick``.
+    ``_resolution_without_extend_merge`` blocks agree-merge paths that would smuggle
+    ``scope: extend`` into the regular approved queue.
+    """
+    repo = "stranske/Example"
+    output_dir = tmp_path / "review"
+    extend = _monthly_extend_candidate()
+    fix = {**_candidate("Regular repair"), "scope": "fix"}
+    codex_path = runner.round1_findings_path(output_dir, "codex", repo)
+    codex_path.parent.mkdir(parents=True, exist_ok=True)
+    codex_path.write_text(
+        json.dumps(
+            {
+                "agent": "codex",
+                "repo": repo,
+                "design_summary": "x" * 120,
+                "readiness_summary": "y" * 120,
+                "candidates": [fix],
+                "extend_proposal": extend,
+            }
+        ),
+        encoding="utf-8",
+    )
+    claude_path = runner.round1_findings_path(output_dir, "claude", repo)
+    _write_round1_findings(claude_path, agent="claude", repo=repo, candidates=[])
+    round1_paths = {"codex": codex_path, "claude": claude_path}
+    round1_index = runner.index_round1_candidates(round1_paths)
+    extend_key = runner.CandidateKey("codex", 2)
+    fix_key = runner.CandidateKey("codex", 1)
+
+    merge_into_fix = runner.CandidateResolution(
+        key=fix_key,
+        status="converged-merge",
+        merge_proposal={**extend, "scope": "extend"},
+    )
+    stripped = runner._resolution_without_extend_merge(merge_into_fix, round1_index)
+    assert stripped.status == "converged-keep"
+    assert stripped.merge_proposal is None
+
+    extend_resolution = runner.CandidateResolution(
+        key=extend_key,
+        status="converged-keep",
+        marks_history=[
+            {"from_agent": "codex", "turn": 1, "mark": "agree-keep"},
+            {"from_agent": "claude", "turn": 1, "mark": "agree-keep"},
+        ],
+    )
+    payload = runner.synthesize_converged(
+        repo=repo,
+        output_dir=output_dir,
+        round1_paths=round1_paths,
+        turn_outputs=[],
+        turns_completed=1,
+        final_resolutions={extend_key: extend_resolution},
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+
+    assert len(payload["extend_candidates"]) == 1
+    assert payload["extend_candidates"][0]["scope"] == "extend"
+    assert payload["converged_candidates"] == []
+    assert all(item.get("scope") != "extend" for item in payload.get("converged_candidates", []))
