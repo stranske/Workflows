@@ -362,6 +362,23 @@ def evaluate_acceptance_a2(
     )
 
 
+def task3_report(
+    summary: dict[str, dict[str, object]],
+    *,
+    since: datetime = WORKFLOWS_6212_MERGED_AT,
+) -> dict[str, object]:
+    """Structured #6258 task 3 output (gh pr list merge/lane-close counts)."""
+    per_pilot = {repo: block for repo, block in summary.items() if repo != "combined"}
+    return {
+        "lock_search": LOCK_SEARCH,
+        "post_sync_since": since.isoformat().replace("+00:00", "Z"),
+        "gh_pr_list_fields": ["number", "state", "mergedAt", "closedAt", "author"],
+        "combined": summary.get("combined", {}),
+        "per_pilot": per_pilot,
+        "task3_complete": bool(per_pilot),
+    }
+
+
 def summarize_inventories(
     repos: tuple[str, ...],
     inventories: dict[str, list[LockRefreshPull]],
@@ -418,13 +435,22 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print merged vs lane-closed counts for follow-up (#6258 task 3)",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="with --inventory-summary, print task3_report JSON instead of summarize_inventories",
+    )
     args = parser.parse_args(argv)
     token = _github_token()
     repos = lock_refresh_pilot_repositories()
 
     if args.inventory_summary:
         inventories = fetch_inventories(repos, token)
-        print(json.dumps(summarize_inventories(repos, inventories), indent=2, sort_keys=True))
+        summary = summarize_inventories(repos, inventories)
+        if args.json:
+            print(json.dumps(task3_report(summary), indent=2, sort_keys=True))
+        else:
+            print(json.dumps(summary, indent=2, sort_keys=True))
         return 0
 
     if args.inventory_only:

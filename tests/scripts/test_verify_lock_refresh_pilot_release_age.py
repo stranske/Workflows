@@ -14,6 +14,7 @@ from scripts.verify_lock_refresh_pilot_release_age import (
     pilot_sync_ready,
     run_release_age_on_pr_head,
     summarize_inventories,
+    task3_report,
     terminal_counts,
     verify_release_age,
 )
@@ -73,6 +74,56 @@ def test_terminal_counts_merged_vs_lane_closed() -> None:
     assert counts.lane_closed == 1
     assert counts.open == 1
     assert counts.terminal == 2
+
+
+def test_task3_report_marks_complete_with_per_pilot_counts() -> None:
+    repo = "stranske/Doc-Lineage"
+    summary = summarize_inventories(
+        (repo,),
+        {
+            repo: [
+                _pull(
+                    1,
+                    datetime(2026, 12, 20, tzinfo=UTC),
+                    merged_at=datetime(2026, 12, 21, tzinfo=UTC),
+                ),
+            ],
+        },
+        since=SINCE,
+    )
+    report = task3_report(summary, since=SINCE)
+    assert report["task3_complete"] is True
+    assert report["combined"]["pre_sync"]["merged"] == 1
+    assert repo in report["per_pilot"]
+    assert report["gh_pr_list_fields"]
+
+
+def test_main_inventory_summary_json_uses_task3_report(monkeypatch, capsys) -> None:
+    from scripts.verify_lock_refresh_pilot_release_age import main
+
+    repo = "stranske/Doc-Lineage"
+    pulls = [
+        _pull(
+            226,
+            datetime(2026, 12, 3, tzinfo=UTC),
+            merged_at=datetime(2026, 12, 3, tzinfo=UTC),
+        ),
+    ]
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.fetch_inventories",
+        lambda repos, token: {repo: pulls},  # noqa: ARG005
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.lock_refresh_pilot_repositories",
+        lambda: (repo,),
+    )
+    exit_code = main(["--inventory-summary", "--json"])
+    out = capsys.readouterr().out
+    payload = __import__("json").loads(out)
+    assert exit_code == 0
+    assert payload["task3_complete"] is True
+    assert payload["per_pilot"][repo]["all_time"]["merged"] == 1
 
 
 def test_summarize_inventories_splits_pre_and_post_sync() -> None:

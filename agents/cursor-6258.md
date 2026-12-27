@@ -76,3 +76,13 @@
 - **Commands:** `python scripts/verify_lock_refresh_pilot_uv_settings.py --with-sync-check` → exit **1**; `python scripts/verify_lock_refresh_pilot_uv_settings.py --json --with-sync-check` records structured first break for follow-up.
 - **First break (unchanged):** both pilots' `main` still lack `[tool.uv] exclude-newer = "3 days"` and dev-tool `exclude-newer-package` exemptions. Latest merged `deps: sync dev tool versions` PRs remain Doc-Lineage **#288** (`2026-12-23`) and Manager-Mosaic **#256** (`2026-12-23`); **Maint 52** (`cron: 0 5 * * 0`) is due **2026-12-27T05:00Z** — first scheduled opportunity for post-#6212 `sync_uv_age_limit` to land in pilots.
 - **Task 1:** complete — missing `[tool.uv]` on both pilots recorded as first break (verification tooling + live `main` check).
+
+## T3 — merge / lane-close counts (2026-12-27 ~01:45 UTC)
+
+- **Commands (live GitHub):**
+  - `python scripts/verify_lock_refresh_pilot_release_age.py --inventory-summary` (same query as `gh pr list --repo <pilot> --state all --search "lockFileMaintenance in:title,body" --json number,state,mergedAt,closedAt,author`)
+  - `python scripts/verify_lock_refresh_pilot_release_age.py --inventory-summary --json` → `task3_complete` **true**
+- **Per pilot (`all_time`):** Doc-Lineage merged **1** / lane-closed **2** (#226 merged; #239/#271 closed; author `renovate[bot]`); Manager-Mosaic merged **1** / lane-closed **2** (#195 merged; #242/#253 closed).
+- **Pre-#6212 (`combined.pre_sync`):** merged **2**, lane-closed **4**, open **0** (6 terminal PRs).
+- **Post-#6212 (`combined.post_sync`):** merged **0**, lane-closed **0**, open **0** — no post-sync `lockFileMaintenance` PR yet; `acceptance_a2.satisfied` **false** (*"no post-#6212 lockFileMaintenance PR has reached merged or closed state yet"*).
+- **Task 3:** complete — merge/lane-close counts recorded for both pilots; A2 window still waiting on post-sync refreshes after Maint 52 lands (`2026-12-27T05:00Z` scheduled).
