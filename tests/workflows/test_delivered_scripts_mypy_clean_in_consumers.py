@@ -244,23 +244,32 @@ def test_identify_mutation_targets_by_log_pattern():
 def test_manifest_synced_helpers_typecheck_without_repo_overrides(
     tmp_path: Path, script_name: str
 ) -> None:
-    """Keep consumer-delivered helpers clean under a consumer mypy run."""
-    from mypy import api as mypy_api
-
-    config = tmp_path / "mypy.ini"
-    config.write_text("[mypy]\n", encoding="utf-8")
-
-    stdout, stderr, status = mypy_api.run(
-        [
-            "--config-file",
-            str(config),
-            "--cache-dir",
-            str(tmp_path / "mypy-cache"),
-            str(ROOT / "scripts" / script_name),
-        ]
+    """Type-check each delivered helper from the root of a consumer checkout."""
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    shutil.copyfile(ROOT / "scripts" / script_name, scripts_dir / script_name)
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.mypy]\nexplicit_package_bases = true\nnamespace_packages = true\n",
+        encoding="utf-8",
     )
 
-    assert status == 0, stdout + stderr
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mypy",
+            "--config-file",
+            "pyproject.toml",
+            "--exclude",
+            ".workflows-lib",
+            ".",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
