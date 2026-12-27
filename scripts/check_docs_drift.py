@@ -81,6 +81,8 @@ def _mentioned_workflow_filenames(text: str, root_workflows: set[str] | None = N
     filenames: set[str] = set()
     for match in WORKFLOW_TOKEN_RE.finditer(text):
         token = match.group(1)
+        if token.startswith("n.") and match.start(1) > 0 and text[match.start(1) - 1] == "\\":
+            token = token[1:]
         if "/" in token:
             if not _is_root_workflow_path(token):
                 continue
@@ -91,8 +93,6 @@ def _mentioned_workflow_filenames(text: str, root_workflows: set[str] | None = N
                 continue
         elif not _is_bare_workflow_reference(text, match, root_workflows):
             continue
-        if token.startswith("n.") and match.start(1) > 0 and text[match.start(1) - 1] == "\\":
-            token = token[2:]
         filename = PurePosixPath(token).name
         if filename.startswith("."):
             filename = filename[1:]

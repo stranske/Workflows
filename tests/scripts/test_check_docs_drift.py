@@ -284,6 +284,17 @@ def test_check_workflow_inventory_reports_documented_but_missing_workflow(
     ]
 
 
+def test_check_workflow_inventory_detects_root_path_after_escaped_newline(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path,
+        workflows_doc=r"Inventory entry: \n.github/workflows/retired.yml" + "\n",
+    )
+
+    assert [(record["type"], record["path"]) for record in check_workflow_inventory(root)] == [
+        ("documented_but_missing", "retired.yml")
+    ]
+
+
 @pytest.mark.parametrize(
     ("token", "expected"),
     [
