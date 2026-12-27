@@ -96,27 +96,29 @@ def _write_prior_converged(
     output_dir: Path,
     repo: str,
     candidates: list[dict[str, object]],
+    extend_candidates: list[dict[str, object]] | None = None,
 ) -> None:
     safe = repo.replace("/", "__")
     path = output_dir / "archive" / "2026-05-01" / "round2" / safe / "converged.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema_version": "v1",
+        "repo": repo,
+        "turns_completed": 1,
+        "round1_sources": [],
+        "converged_candidates": candidates,
+        "deadlocked_candidates": [],
+        "dropped_candidates": [],
+        "meta_candidate": None,
+        "meta_status": "absent",
+        "deadlocked_meta": None,
+        "no_new_work_justifications": [],
+        "negotiation_log": [],
+    }
+    if extend_candidates is not None:
+        payload["extend_candidates"] = extend_candidates
     path.write_text(
-        json.dumps(
-            {
-                "schema_version": "v1",
-                "repo": repo,
-                "turns_completed": 1,
-                "round1_sources": [],
-                "converged_candidates": candidates,
-                "deadlocked_candidates": [],
-                "dropped_candidates": [],
-                "meta_candidate": None,
-                "meta_status": "absent",
-                "deadlocked_meta": None,
-                "no_new_work_justifications": [],
-                "negotiation_log": [],
-            }
-        )
+        json.dumps(payload)
         + "\n",
         encoding="utf-8",
     )
@@ -218,23 +220,84 @@ def test_write_skip_converged_keeps_schema_valid_round1_sources(tmp_path: Path) 
     assert coordinator.validate_converged_set(payload, expected_repo=repo) == []
 
 
+def _valid_extend_candidate() -> dict[str, object]:
+    """Return a valid extend candidate that passes schema validation."""
+    return {
+        "scope": "extend",
+        "title": "Expose remaining capacity below exposure limits",
+        "gap": "The calculator discards exposures below the limit before preparing its report.",
+        "current_state": "Each exposure is already compared with its configured limit.",
+        "required_change": "Show remaining capacity for exposures below their configured limits.",
+        "product_contract": "docs/PRODUCT_CONTRACT.md:12",
+        "closest_code": "src/exposure.py:40",
+        "searches": ["rg -n 'headroom|remaining_capacity' src (no matches)"],
+        "live_check": {"input": "Exposure 80, limit 100", "expected_output": "Headroom 20"},
+        "strongest_objection": "Displaying headroom may encourage users to treat limits as targets.",
+        "design_refs": ["docs/PRODUCT_CONTRACT.md:12"],
+        "implementation_refs": ["src/exposure.py:40"],
+        "test_refs": ["tests/test_exposure.py:10"],
+        "non_goals": ["Keep the existing breach alerts and limit calculation."],
+        "tasks": [
+            "Retain each result below its limit.",
+            "Calculate remaining capacity from existing inputs.",
+            "Expose capacity in the current report.",
+            "Check the report with a recorded exposure.",
+        ],
+        "acceptance_criteria": [
+            "A below-limit exposure shows its remaining capacity.",
+            "The current breach report still displays exceeded limits.",
+            "The report ties capacity to its exposure input.",
+        ],
+        "priority": "high",
+        "confidence": "high",
+    }
+
+
 def test_write_skip_converged_preserves_extend_proposals(tmp_path: Path) -> None:
     repo = "stranske/Example"
     output_dir = tmp_path / "repo-review"
-    extend_proposal = {
-        "title": "New extend proposal",
-        "gap": "A new gap for extension",
+    # Confirmed extend candidate from prior cycle (cross-family confirmed)
+    confirmed_extend = _valid_extend_candidate()
+    # Write prior converged with confirmed extend_candidates
+    _write_prior_converged(output_dir, repo, [], extend_candidates=[confirmed_extend])
+    # Write current round1 findings with raw extend_proposal (should be ignored)
+    raw_proposal = {
+        "title": "Raw extend proposal",
+        "gap": "A raw gap for extension",
         "design_refs": ["docs/design.md"],
     }
-    _write_round1_findings(output_dir, repo, "codex", [], extend_proposal)
-    _write_round1_findings(output_dir, repo, "claude", [], extend_proposal)
+    _write_round1_findings(output_dir, repo, "codex", [], raw_proposal)
+    _write_round1_findings(output_dir, repo, "claude", [], raw_proposal)
 
     path = coordinator.write_skip_converged(output_dir, repo, "fingerprint unchanged")
     payload = json.loads(path.read_text(encoding="utf-8"))
 
-    assert len(payload["extend_candidates"]) == 2
-    assert payload["extend_candidates"][0] == extend_proposal
-    assert payload["extend_candidates"][1] == extend_proposal
+    # Should preserve at most one confirmed extend_candidates from prior, not raw round-1 proposals
+    assert len(payload["extend_candidates"]) == 1
+    assert payload["extend_candidates"][0] == confirmed_extend
+    # Verify it passes schema validation
+    assert coordinator.validate_converged_set(payload, expected_repo=repo) == []
+
+
+def test_write_skip_converged_without_prior_extend_candidates(tmp_path: Path) -> None:
+    repo = "stranske/Example"
+    output_dir = tmp_path / "repo-review"
+    # Write prior converged without extend_candidates
+    _write_prior_converged(output_dir, repo, [])
+    # Write current round1 findings with raw extend_proposal
+    raw_proposal = {
+        "title": "Raw extend proposal",
+        "gap": "A raw gap for extension",
+        "design_refs": ["docs/design.md"],
+    }
+    _write_round1_findings(output_dir, repo, "codex", [], raw_proposal)
+
+    path = coordinator.write_skip_converged(output_dir, repo, "fingerprint unchanged")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+
+    # Should have empty extend_candidates since prior had none
+    assert len(payload["extend_candidates"]) == 0
+    assert coordinator.validate_converged_set(payload, expected_repo=repo) == []
 
 
 def test_skip_converged_marker_does_not_bypass_schema_validation(tmp_path: Path) -> None:

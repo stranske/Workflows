@@ -196,6 +196,33 @@ def test_extend_scope_survives_round_two(tmp_path, monkeypatch):
     converged = json.loads(round2.round2_converged_path(output_dir, REPO).read_text())
     assert converged["extend_candidates"][0]["scope"] == "extend"
 
+    # Cross-family confirmation: verify that extend_candidates only appear when
+    # there are cross-family marks (from different agent families like codex and claude)
+    # and NOT when there are zero marks or same-family marks only.
+    def converge(outputs, expected_agents=("codex", "claude")):
+        resolutions = compute_convergence(
+            list(index_round1_candidates(findings)),
+            collect_marks_per_candidate(outputs),
+            set(expected_agents),
+        )
+        return synthesize_converged(
+            repo=REPO,
+            output_dir=output_dir,
+            round1_paths=findings,
+            turn_outputs=outputs,
+            turns_completed=1,
+            final_resolutions=resolutions,
+            meta_proposal=None,
+            meta_status="absent",
+            deadlocked_reason_max_turns_exhausted=False,
+        )
+
+    # Zero marks: no extend_candidates should be produced
+    assert not converge([]).get("extend_candidates")
+    # Same-family marks only (pilot-codex is same family as codex): no extend_candidates
+    same_family = converge([{**turns[0], "agent": "pilot-codex"}], ("codex", "pilot-codex"))
+    assert not same_family.get("extend_candidates")
+
 
 def test_unpicked_extend_item_is_never_queued(tmp_path, monkeypatch):
     candidate = proposal()

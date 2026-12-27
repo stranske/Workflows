@@ -30,7 +30,6 @@ try:
         candidate_is_deadlock_derived,
         candidate_priority,
     )
-    from scripts.repo_review_improvements import record_extend_pick, resolve_extend_pick
     from scripts.repo_review_publication.issue_quality import (
         issue_body_quality_errors,
         review_evidence_trace_errors,
@@ -42,7 +41,6 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
             candidate_is_deadlock_derived,
             candidate_priority,
         )
-        from repo_review_improvements import record_extend_pick, resolve_extend_pick  # type: ignore[no-redef]
         from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
             issue_body_quality_errors,
             review_evidence_trace_errors,
@@ -52,10 +50,24 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
         PRIORITY_ORDER = None
         candidate_is_deadlock_derived = None
         candidate_priority = None
-        record_extend_pick = None
-        resolve_extend_pick = None
         issue_body_quality_errors = None
         review_evidence_trace_errors = None
+
+
+# Import repo_review_improvements separately to isolate its fallback.
+# This ensures repo_review_evaluator and issue_quality symbols are never silently
+# set to None just because repo_review_improvements is missing.
+try:
+    from scripts.repo_review_improvements import record_extend_pick, resolve_extend_pick
+except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
+    try:
+        from repo_review_improvements import (  # type: ignore[no-redef]
+            record_extend_pick,
+            resolve_extend_pick,
+        )
+    except ModuleNotFoundError:  # pragma: no cover - module not available
+        record_extend_pick = None
+        resolve_extend_pick = None
 
 LABELS = {
     "repo-review-approved": {
@@ -1159,6 +1171,11 @@ def main() -> int:
     extend_pick = getattr(args, "extend_pick", None)
     improvements = args.queue.with_name("improvements.json")
     try:
+        if extend_pick is not None:
+            if resolve_extend_pick is None:
+                raise RuntimeError(
+                    "--extend-pick requires repo_review_improvements module to be available"
+                )
         if extend_pick is not None and args.top_up:
             raise ValueError("cannot pass both --extend-pick and --top-up")
         metadata = json.loads(args.queue.read_text(encoding="utf-8"))
