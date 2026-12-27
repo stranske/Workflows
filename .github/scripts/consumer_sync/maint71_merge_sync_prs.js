@@ -2484,6 +2484,13 @@ async function requestSealedGate(args) {
       result.forced_restage = { state: 'failed', reason: error.message };
       console.log(`seal: ${args.owner}/${args.repo}#${args.pr.number} forced restage failed: ${error.message}`);
     }
+  } else if (result.status === GATE_BASE_REFRESH_STATUS && args.context) {
+    try {
+      result.forced_restage = await requestForcedSealRestage(args);
+    } catch (error) {
+      result.forced_restage = { state: 'failed', reason: error.message };
+      console.log(`seal: ${args.owner}/${args.repo}#${args.pr.number} forced restage failed: ${error.message}`);
+    }
   }
   return result;
 }

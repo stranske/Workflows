@@ -718,6 +718,65 @@ test('a passing Gate re-run on one head is bounded and the bound asks for a base
   assert.deepEqual(await requestSealedGate(api.args), { mode: 'existing', run_id: 4105 });
 });
 
+test('base_refresh_required status dispatches forced restage once with context', async t => {
+  const { PASSING_GATE_MAX_ATTEMPT, GATE_BASE_REFRESH_STATUS } = require('../consumer_sync/maint71_merge_sync_prs');
+  const api = sealedGateHarness(t);
+  api.args.context = { repo: { owner: 'stranske', repo: 'Workflows' },
+    payload: { repository: { default_branch: 'main' } } };
+  const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
+  let body = formatDeliveryRecord({ source_commit: 'a'.repeat(40), plan_id: 'sha256:plan',
+    durable_issue_url: 'https://github.com/stranske/Workflows/issues/4117', generation: 'gen',
+    repository: 'stranske/Ready', desired_tree_hash: 'tree', lease_expires_at: '2026-10-20T00:00:00Z' });
+  const forced = [], writes = [], comments = [];
+  const baseRetry = api.args.withRetry;
+  api.args.withRetry = (callback, config) => baseRetry(client => {
+    const actions = client.rest.actions;
+    const list = actions.listWorkflowRuns;
+    const dispatch = actions.createWorkflowDispatch;
+    actions.getWorkflowRun = async () => ({ data: { status: 'in_progress' } });
+    actions.listWorkflowRuns = params => params.workflow_id === 'maint-68-sync-consumer-repos.yml'
+      ? { data: { workflow_runs: [{ id: 5001, event: 'workflow_dispatch', head_branch: 'main',
+        created_at: new Date().toISOString(), display_title: 'Maint 68 canary source=abc candidates=stranske/Ready dry=false' }] } }
+      : list(params);
+    actions.createWorkflowDispatch = params => {
+      if (params.workflow_id !== 'maint-68-sync-consumer-repos.yml') return dispatch(params);
+      forced.push(params);
+      return { status: 204 };
+    };
+    client.rest.pulls = {
+      get: async () => ({ data: { state: 'open', head: { sha: api.args.pr.head.sha }, body } }),
+    };
+    client.rest.users = { getAuthenticated: async () => ({ data: { login: 'stranske' } }) };
+    client.rest.issues = {
+      listComments: async () => ({ data: comments }),
+      createComment: async params => { comments.push({ body: params.body, user: { login: 'stranske' } }); writes.push(params); return { data: {} }; },
+    };
+    client.rest.repos = { getCommit: async () => ({ data: { commit: {
+      verification: { verified: true, reason: 'valid' },
+      message: `Plan scope: source-delta\nScope base SHA: ${'b'.repeat(40)}\n`,
+    } } }) };
+    return callback(client);
+  });
+  api.state.runs = [{ ...api.run, conclusion: 'success', run_attempt: PASSING_GATE_MAX_ATTEMPT,
+    run_started_at: '2026-10-17T10:00:00Z' }];
+  api.state.jobs = [{ id: 1, name: 'resolve Gate PR context', head_sha: api.run.head_sha,
+    run_attempt: PASSING_GATE_MAX_ATTEMPT, status: 'completed', conclusion: 'success',
+    started_at: '2026-10-17T10:00:00Z', completed_at: '2026-10-17T10:00:00Z' }];
+  const result = await requestSealedGate(api.args);
+  assert.equal(result.status, GATE_BASE_REFRESH_STATUS);
+  assert.deepEqual(result.forced_restage, { state: 'requested', run_id: 5001, head_sha: 'd'.repeat(40) });
+  assert.equal(forced.length, 1);
+  assert.equal(forced[0].inputs.force, 'true');
+  assert.equal(forced[0].inputs.repos, 'stranske/Ready');
+  assert.equal(forced[0].inputs.phase, 'canary');
+  assert.equal(forced[0].inputs.scope_head_sha, 'a'.repeat(40));
+  assert.equal(forced[0].inputs.scope_base_sha, 'b'.repeat(40));
+  assert.ok(api.logs.includes(`seal: stranske/Ready#4104 gate run=4105 conclusion=success attempt=${PASSING_GATE_MAX_ATTEMPT}/${PASSING_GATE_MAX_ATTEMPT} drainable=0`));
+  assert.ok(api.logs.includes('seal: stranske/Ready#4104 rerun refused; forced restage requested run=5001'));
+  assert.equal((await requestSealedGate(api.args)).forced_restage.state, 'already-requested');
+  assert.equal(forced.length, 1);
+});
+
 test('missing PR Gate uses dispatch fallback; unreadable history fails closed', async t => {
   const api = sealedGateHarness(t);
   api.state.lookupError = true;
