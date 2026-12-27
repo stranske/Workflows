@@ -1560,6 +1560,54 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
     assert "USER" not in env
 
 
+@pytest.mark.parametrize("proposed_scope", ["audit", "refactor"])
+def test_round2_merge_proposal_preserves_fix_scope(tmp_path: Path, proposed_scope: str) -> None:
+    repo = "stranske/Example"
+    round1_paths = {
+        agent: runner.round1_findings_path(tmp_path, agent, repo) for agent in ("codex", "claude")
+    }
+    _write_round1_findings(
+        round1_paths["codex"], agent="codex", candidates=[{**_candidate(), "scope": "fix"}]
+    )
+    _write_round1_findings(round1_paths["claude"], agent="claude", candidates=[])
+    turn = {
+        "repo": repo,
+        "agent": "claude",
+        "turn": 1,
+        "marks": [
+            {
+                "source_agent": "codex",
+                "candidate_index": 1,
+                "mark": "agree-merge",
+                "reason": "Both findings describe the same missing check.",
+                "merge_proposal": {"title": "Add the missing check", "scope": proposed_scope},
+            }
+        ],
+        "meta_candidate_proposal": {"proposed": False},
+    }
+    assert runner.validate_turn_output(turn, expected_repo=repo) == []
+    marks = runner.collect_marks_per_candidate([turn])
+    resolutions = runner.compute_convergence(
+        list(runner.index_round1_candidates(round1_paths)), marks, set(round1_paths)
+    )
+    converged = runner.synthesize_converged(
+        repo=repo,
+        output_dir=tmp_path,
+        round1_paths=round1_paths,
+        turn_outputs=[turn],
+        turns_completed=1,
+        final_resolutions=resolutions,
+        meta_proposal=None,
+        meta_status="absent",
+        deadlocked_reason_max_turns_exhausted=False,
+    )
+
+    assert runner.validate_converged_set(converged, expected_repo=repo) == []
+    (candidate,) = converged["converged_candidates"]
+    assert candidate["scope"] == "fix"
+    assert candidate["title"] == "Add the missing check"
+
+
 def test_synthesize_converged_collapses_duplicate_merges_and_surfaces_human_work(
     tmp_path: Path,
 ) -> None:

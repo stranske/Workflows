@@ -1635,9 +1635,11 @@ def candidate_for_resolution(
         "merged_from": None,
     }
     if resolution.status == "converged-merge" and resolution.merge_proposal:
-        # Apply the merge proposal on top of the base — preserves design refs
-        # etc. while letting the merged framing override title/gap/etc.
-        cand.update({k: v for k, v in resolution.merge_proposal.items() if v is not None})
+        # Keep the round-1 scope when applying the merged framing. Audit scope
+        # is assigned through the separately validated meta-candidate path.
+        cand.update(
+            {k: v for k, v in resolution.merge_proposal.items() if v is not None and k != "scope"}
+        )
         cand["origin"]["merged_from"] = [resolution.merge_proposal.get("source", "")]
     return cand
 
