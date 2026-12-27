@@ -8,6 +8,7 @@ marker next to them.
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -255,7 +256,7 @@ def synced_script_sources() -> dict[str, str]:
 def test_manifest_synced_helpers_typecheck_without_repo_overrides(
     tmp_path: Path, target: str, synced_script_sources: dict[str, str]
 ) -> None:
-    """Type-check each helper at its sync target in a consumer checkout."""
+    """Type-check each shipped helper as trip-planner's Python 3.14 job does."""
     delivered = tmp_path / target
     delivered.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / synced_script_sources[target], delivered)
@@ -263,6 +264,9 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
         "[tool.mypy]\nexplicit_package_bases = true\nnamespace_packages = true\n",
         encoding="utf-8",
     )
+    env = os.environ.copy()
+    env.pop("MYPYPATH", None)
+    env.pop("PYTHONPATH", None)
 
     result = subprocess.run(
         [
@@ -273,9 +277,12 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
             "pyproject.toml",
             "--exclude",
             ".workflows-lib",
+            "--python-version",
+            "3.14",
             ".",
         ],
         cwd=tmp_path,
+        env=env,
         capture_output=True,
         text=True,
     )
