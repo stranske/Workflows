@@ -353,7 +353,12 @@ def prior_converged_for_skip_check(output_dir: Path, repo: str) -> dict[str, Any
 def round1_fingerprint_from_findings(
     output_dir: Path, repo: str, agents: list[str]
 ) -> tuple[tuple[str, ...], ...] | None:
-    """Compute the round-1 fingerprint by reading both agents' findings.json."""
+    """Compute the round-1 fingerprint by reading both agents' findings.json.
+
+    Includes both ordinary candidates and extend_proposal in the fingerprint to
+    ensure that new proposals trigger a full review cycle rather than being
+    silently skipped.
+    """
     safe = repo.replace("/", "__")
     fingerprints: list[tuple[str, ...]] = []
     for agent in agents:
@@ -368,6 +373,14 @@ def round1_fingerprint_from_findings(
             title = str(cand.get("title") or "").strip()
             gap = str(cand.get("gap") or "").strip()
             design_refs = cand.get("design_refs") or []
+            primary_ref = str(design_refs[0]) if design_refs else ""
+            fingerprints.append((title, gap, primary_ref))
+        # Include extend_proposal in fingerprint to prevent skip when proposal changes
+        proposal = data.get("extend_proposal")
+        if proposal is not None and isinstance(proposal, dict):
+            title = str(proposal.get("title") or "").strip()
+            gap = str(proposal.get("gap") or "").strip()
+            design_refs = proposal.get("design_refs") or []
             primary_ref = str(design_refs[0]) if design_refs else ""
             fingerprints.append((title, gap, primary_ref))
     return tuple(sorted(fingerprints))
@@ -399,6 +412,10 @@ def should_skip_cycle(
     for dl in prior.get("deadlocked_candidates") or []:
         if isinstance(dl, dict):
             prior_candidates.append(dl)
+    # Include extend_candidates in prior fingerprint to match round1_fingerprint_from_findings
+    for ext in prior.get("extend_candidates") or []:
+        if isinstance(ext, dict):
+            prior_candidates.append(ext)
 
     prior_fp = candidate_fingerprint(prior_candidates)
     current_fp = round1_fingerprint_from_findings(output_dir, repo, agents)

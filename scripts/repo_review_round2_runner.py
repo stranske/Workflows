@@ -1360,6 +1360,16 @@ def _count_round1_candidates(path: Path) -> int:
     return len(_get_round1_candidates_with_extend(path))
 
 
+def _count_round1_candidates_only(path: Path) -> int:
+    """Count only ordinary candidates, excluding extend_proposal.
+
+    This is used for no-new-work justification counting, where extend_proposal
+    should not affect whether an agent has "zero candidates".
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return len(list(data.get("candidates") or []))
+
+
 def index_round1_candidates(
     round1_paths: dict[str, Path],
 ) -> dict[CandidateKey, dict[str, Any]]:
@@ -1735,6 +1745,8 @@ def _collect_no_new_work_justifications(
 
     Returns a list of {agent, justification} dicts (empty string when absent).
     Only meaningful when round-1 produced 0 candidates on at least one side.
+    The candidate_count excludes extend_proposal for the purpose of determining
+    whether an agent found "no new work" (extend proposals are handled separately).
     """
     out: list[dict[str, str]] = []
     for agent, path in round1_paths.items():
@@ -1746,7 +1758,7 @@ def _collect_no_new_work_justifications(
         out.append(
             {
                 "agent": agent,
-                "candidate_count": _count_round1_candidates(path),
+                "candidate_count": _count_round1_candidates_only(path),
                 "justification": justification,
             }
         )
