@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import TypeGuard
 
 TEST_FILE_RE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.py)$")
 
@@ -143,7 +144,7 @@ def _body_fingerprint(func_node: _TestFunc) -> str:
     )
 
 
-def _is_test_function(node: ast.AST) -> bool:
+def _is_test_function(node: ast.AST) -> TypeGuard[_TestFunc]:
     return isinstance(node, _TestFunc) and node.name.startswith("test_")
 
 
