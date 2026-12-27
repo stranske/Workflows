@@ -150,8 +150,15 @@ def test_fingerprint_ignores_generation_timestamp_but_tracks_material_evidence()
     first = metrics.calculate(snapshot, datetime(2026, 1, 10, tzinfo=UTC))
     second = metrics.calculate(snapshot, datetime(2026, 1, 11, tzinfo=UTC))
     assert metrics.fingerprint(first) == metrics.fingerprint(second)
+    # A number inside the same result is not material (#6043): Health 83 edits
+    # the latest tracker comment instead of posting another one.
     snapshot["pulls"][0]["check_failure_cluster"] = ["Gate", "Python Tests"]
+    same_result = metrics.calculate(snapshot, datetime(2026, 1, 11, tzinfo=UTC))
+    assert metrics.fingerprint(same_result) == metrics.fingerprint(second)
+    # A change in collection status changes the result and the fingerprint.
+    snapshot["collection"] = {"window_complete": True}
     changed = metrics.calculate(snapshot, datetime(2026, 1, 11, tzinfo=UTC))
+    assert changed["advisory_slo"]["state"] != second["advisory_slo"]["state"]
     assert metrics.fingerprint(changed) != metrics.fingerprint(second)
 
 

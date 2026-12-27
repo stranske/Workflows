@@ -187,9 +187,14 @@ jobs:
             const comments = await paginateWithRetry(github.rest.issues.listComments, {owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, per_page: 100});
             const latestHealth83 = [...comments].reverse().find((comment) => (comment.body || '').includes('dependency-sync-efficiency:v1 fingerprint='));
             let newestReportUrl = latestHealth83?.html_url || '';
+            const reportBody = `<!-- ${marker} -->\n${fs.readFileSync('dependency-sync-efficiency.md', 'utf8')}`;
             if (!latestHealth83?.body?.includes(marker)) {
-              const created = await withRetry((client) => client.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: `<!-- ${marker} -->\n${fs.readFileSync('dependency-sync-efficiency.md', 'utf8')}`}));
+              // Result changed (state, breach flag or collection status): post a new report.
+              const created = await withRetry((client) => client.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker, body: reportBody}));
               newestReportUrl = created?.data?.html_url || newestReportUrl;
+            } else if (latestHealth83.body !== reportBody) {
+              // Same result, only numbers or window moved: edit the latest report in place.
+              await withRetry((client) => client.rest.issues.updateComment({owner: context.repo.owner, repo: context.repo.repo, comment_id: latestHealth83.id, body: reportBody}));
             }
             const report = JSON.parse(fs.readFileSync('dependency-sync-efficiency.json', 'utf8'));
             const { data: issue } = await withRetry((client) => client.rest.issues.get({owner: context.repo.owner, repo: context.repo.repo, issue_number: tracker}));
