@@ -1180,13 +1180,20 @@ def test_direct_run_puts_repository_root_on_sys_path(monkeypatch):
     import runpy
 
     script = Path(gate.__file__).resolve()
+    tools_dir = str(script.parent)
     root = str(script.parent.parent)
-    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry != root])
+    monkeypatch.setattr(
+        sys,
+        "path",
+        [tools_dir, *[entry for entry in sys.path if entry not in {root, tools_dir}]],
+    )
 
     namespace = runpy.run_path(str(script), run_name="direct_run_probe")
 
     assert sys.path[0] == root
+    assert sys.path.count(root) == 1
     assert namespace["_REPO_ROOT"] == script.parent.parent
+    assert namespace["DEFAULT_SELECTION_PROFILE"] == gate.DEFAULT_SELECTION_PROFILE
 
 
 def test_import_with_root_already_on_sys_path_does_not_duplicate_it(monkeypatch):
