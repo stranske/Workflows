@@ -434,11 +434,13 @@ def _write_attested_turn_cache(
     agents: dict[str, Path],
     turn: int = 1,
     prior_turn_paths: list[Path] | None = None,
+    outputs: dict[str, dict[str, object]] | None = None,
 ) -> None:
     for agent in agents:
         out_path = runner.round2_turn_path(output_dir, repo, turn, agent)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text("{}\n", encoding="utf-8")
+        output = outputs[agent] if outputs is not None else {}
+        out_path.write_text(json.dumps(output) + "\n", encoding="utf-8")
         manifest, error = runner.round2_input_manifest(
             repo=repo,
             turn=turn,
@@ -1561,51 +1563,56 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
 
 
 @pytest.mark.parametrize("proposed_scope", ["audit", "refactor"])
-def test_round2_merge_proposal_preserves_fix_scope(tmp_path: Path, proposed_scope: str) -> None:
-    repo = "stranske/Example"
-    round1_paths = {
-        agent: runner.round1_findings_path(tmp_path, agent, repo) for agent in ("codex", "claude")
-    }
+def test_round2_merge_proposal_preserves_fix_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proposed_scope: str
+) -> None:
+    repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
+    (tmp_path / "reviewed").mkdir()
+    monkeypatch.setattr(
+        runner,
+        "load_registry",
+        lambda _path: (tmp_path, [], [SimpleNamespace(repo=repo, local_path="reviewed")], []),
+    )
+    monkeypatch.setattr(runner, "validate_reviewed_source_commit", lambda *_args: "")
     _write_round1_findings(
-        round1_paths["codex"], agent="codex", candidates=[{**_candidate(), "scope": "fix"}]
+        agents["codex"], agent="codex", candidates=[{**_candidate(), "scope": "fix"}]
     )
-    _write_round1_findings(round1_paths["claude"], agent="claude", candidates=[])
-    turn = {
-        "repo": repo,
-        "agent": "claude",
-        "turn": 1,
-        "marks": [
-            {
-                "source_agent": "codex",
-                "candidate_index": 1,
-                "mark": "agree-merge",
-                "reason": "Both findings describe the same missing check.",
-                "merge_proposal": {"title": "Add the missing check", "scope": proposed_scope},
-            }
-        ],
-        "meta_candidate_proposal": {"proposed": False},
+    _write_round1_findings(agents["claude"], agent="claude", candidates=[])
+    keep = {
+        "source_agent": "codex",
+        "candidate_index": 1,
+        "mark": "agree-keep",
+        "reason": "The existing finding identifies a missing check.",
     }
-    assert runner.validate_turn_output(turn, expected_repo=repo) == []
-    marks = runner.collect_marks_per_candidate([turn])
-    resolutions = runner.compute_convergence(
-        list(runner.index_round1_candidates(round1_paths)), marks, set(round1_paths)
-    )
-    converged = runner.synthesize_converged(
+    merge = {
+        **keep,
+        "mark": "agree-merge",
+        "merge_proposal": {"title": "Add the missing check", "scope": proposed_scope},
+    }
+    _write_attested_turn_cache(
         repo=repo,
-        output_dir=tmp_path,
-        round1_paths=round1_paths,
-        turn_outputs=[turn],
-        turns_completed=1,
-        final_resolutions=resolutions,
-        meta_proposal=None,
-        meta_status="absent",
-        deadlocked_reason_max_turns_exhausted=False,
+        output_dir=output_dir,
+        agents=agents,
+        outputs={
+            agent: {
+                "repo": repo,
+                "agent": agent,
+                "turn": 1,
+                "marks": [mark],
+                "meta_candidate_proposal": {"proposed": False},
+            }
+            for agent, mark in (("codex", keep), ("claude", merge))
+        },
     )
 
-    assert runner.validate_converged_set(converged, expected_repo=repo) == []
+    assert runner.run(_run_args(repo, output_dir, tmp_path / "registry.json")) == 0
+    converged = json.loads(
+        runner.round2_converged_path(output_dir, repo).read_text(encoding="utf-8")
+    )
     (candidate,) = converged["converged_candidates"]
     assert candidate["scope"] == "fix"
     assert candidate["title"] == "Add the missing check"
+    assert converged["meta_candidate"] is None
 
 
 def test_synthesize_converged_collapses_duplicate_merges_and_surfaces_human_work(
