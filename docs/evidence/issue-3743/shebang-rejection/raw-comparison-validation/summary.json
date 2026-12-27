@@ -4,16 +4,16 @@
   "interpreter": "/opt/hostedtoolcache/Python/3.14.10/x64/bin/python",
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-      "bytes": 64568
+      "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
+      "bytes": 65203
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-      "bytes": 64568
+      "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
+      "bytes": 65203
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "dfc62907ad7f138cb5926a59b6b2b3bb38fcec3e94d1c409fe20283e526e89e0",
-      "bytes": 120872
+      "sha256": "816288e574713d913af2f9de4d1c49ff872d95fbb43a42bb1249537b9fbb6de7",
+      "bytes": 122698
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -75,10 +75,10 @@
   "stop_rule": "One literal attempt per command, 120 seconds each; no interpreter substitution for literal acceptance. Independent validation commands have 180-second limits.",
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "690aaa8204f12c13460e6965d1cb414919393587ac3abb74a27963e14222eb26",
-    "bytes": 26651,
+    "sha256": "31a424a570eb8baf55923046f106bac766fd69ade52c495f4b9b38210b4bbb39",
+    "bytes": 26649,
     "verified_manifest_members": 38,
-    "manifest_sha256": "44482a8afe97c43c379275810f3c7e07a16da9cf28843959dfa22d241e86b2c2"
+    "manifest_sha256": "00fab08f46592b10e6c6d8abbc910c2af29d57e05b9510e08601c343bd27d6a8"
   },
   "commands": {
     "literal-pytest": 127,

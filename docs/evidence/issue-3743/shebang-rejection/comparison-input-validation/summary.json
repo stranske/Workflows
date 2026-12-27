@@ -24,44 +24,44 @@
       "bytes": 13804
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "1d83cf815d8601ea397b12004c47986090376e9b8223348007a3a1f6b5d6f4d2",
-      "bytes": 142647
+      "sha256": "7abe60716be2e44610bd40325154eb55650714d63d6520d9fa6579da2d6f1fe2",
+      "bytes": 143021
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
-      "sha256": "55c742f29072746d8255d05d1eb0852a37a18d67c5628ae3b1c8ef34d350443b",
-      "bytes": 1465
+      "sha256": "7eebd1982894bac5a44c40629b5c066787b62a5b8447ce17dd671db5ca2765eb",
+      "bytes": 1595
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate-command.json": {
-      "sha256": "15acdbb9bea67740bf87d41ea95fe2c66fcfb6744424d3966d19698669188163",
-      "bytes": 1537
+      "sha256": "c0571ca2f635eb3946d8584498779f751749036e18f2bc7c9813c7d032f93856",
+      "bytes": 1667
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml": {
-      "sha256": "e69fcab2565132d59abb772ab3863458ca26e38dcf1208ac7be26ff98ffcb4e0",
-      "bytes": 56806
+      "sha256": "fc7c3a848da055924eabcdb675697291fffc2fe3751cdecb260ceddfbc0b1f2b",
+      "bytes": 56949
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.xml": {
-      "sha256": "534f5bcf4640ad474c7489d4138c07ef053cc735f7dbc3ebf9b419aff24aaa34",
-      "bytes": 58012
+      "sha256": "2c8f3c8e6e4f483f6331c72c4f74d9f6ab40d2e5d69f8c4dcb83e545e4f264f7",
+      "bytes": 58155
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.json": {
-      "sha256": "3731e0750eb5961d62bb7661f9dcb427c8bf08818ac1160644b04ec6423f6a80",
-      "bytes": 144669
+      "sha256": "ba864823179e9118f79f14811363c738e6bab0f9e066fed85aabcfbc147fd62e",
+      "bytes": 146980
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json": {
-      "sha256": "329982c05248dbdca040694880309304e9123016f17b8596fa028f556c9e171b",
-      "bytes": 144649
+      "sha256": "4221f2dd51602aed0049d0ae731cd71987c3537da4a2634fac47fabd84943662",
+      "bytes": 146963
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/comparison.json": {
-      "sha256": "9f6c75d66d56aaedc98000a56ff073e42e92f710345d79f99435ad02dc70680b",
-      "bytes": 128374
+      "sha256": "a34c020158c0f77db77903dbac1f614a6e9d271b84b8545ec7a2546ab9013b5e",
+      "bytes": 128673
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-      "bytes": 64568
+      "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
+      "bytes": 65203
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-      "bytes": 64568
+      "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
+      "bytes": 65203
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "47be4a0361114bed3973160679300f42230a93e2c484a4feff457f64dfa032ce",
-    "bytes": 43674,
+    "sha256": "e55e4697e2868de0a7b2efd3ef4e5321013e00607cbe2e0cd82e5799c0149cd3",
+    "bytes": 43669,
     "verified_manifest_members": 47,
-    "manifest_sha256": "81bca0fcab9fea99144f0d163a69063b4e3d26476b863fcfcfe593b6e8951c84"
+    "manifest_sha256": "3ee496cb7ee16525a4d783fb3ac14864d8161a8ee2d78eee382936a665579eaf"
   },
   "commands": {
     "literal-pytest": {

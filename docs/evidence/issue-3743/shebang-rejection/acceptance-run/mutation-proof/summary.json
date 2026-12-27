@@ -3,9 +3,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_empty_pytest_launcher_has_no_probe[root]",
       "source": "scripts/check_deliberate_break.py",
-      "original_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "original_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "mutant_sha256": "8f90e00e29be8af3b8ce8f0b4122f6a1e5a882eca3f2026a6a6d36b1b0076079",
-      "restored_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "restored_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "red": {
         "argv": [
           "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3",
@@ -44,9 +44,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_missing_shebang_has_no_probe[root]",
       "source": "scripts/check_deliberate_break.py",
-      "original_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "original_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "mutant_sha256": "34a89f12084660e751c8725fe8b31dc577fcaea851e9ced6bd754e79fb00dae2",
-      "restored_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "restored_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "red": {
         "argv": [
           "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3",
@@ -85,9 +85,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[root]",
       "source": "scripts/check_deliberate_break.py",
-      "original_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "original_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "mutant_sha256": "907367e65001b295d5f7e8c2b1cbd08d1e0b52002ae905ac6118435762299d34",
-      "restored_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "restored_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "red": {
         "argv": [
           "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3",
@@ -126,9 +126,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unresolved_env_python_has_no_probe[root]",
       "source": "scripts/check_deliberate_break.py",
-      "original_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "original_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "mutant_sha256": "1981c08f36d5deabd01f74bc90ffa23c1177cf875875c281bd48148d11de1f61",
-      "restored_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "restored_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "red": {
         "argv": [
           "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3",
@@ -167,9 +167,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_empty_pytest_launcher_has_no_probe[template]",
       "source": "templates/consumer-repo/scripts/check_deliberate_break.py",
-      "original_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "original_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "mutant_sha256": "8f90e00e29be8af3b8ce8f0b4122f6a1e5a882eca3f2026a6a6d36b1b0076079",
-      "restored_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "restored_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "red": {
         "argv": [
           "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3",
@@ -208,9 +208,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_missing_shebang_has_no_probe[template]",
       "source": "templates/consumer-repo/scripts/check_deliberate_break.py",
-      "original_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "original_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "mutant_sha256": "34a89f12084660e751c8725fe8b31dc577fcaea851e9ced6bd754e79fb00dae2",
-      "restored_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "restored_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "red": {
         "argv": [
           "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3",
@@ -249,9 +249,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[template]",
       "source": "templates/consumer-repo/scripts/check_deliberate_break.py",
-      "original_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "original_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "mutant_sha256": "907367e65001b295d5f7e8c2b1cbd08d1e0b52002ae905ac6118435762299d34",
-      "restored_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "restored_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "red": {
         "argv": [
           "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3",
@@ -290,9 +290,9 @@
     {
       "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unresolved_env_python_has_no_probe[template]",
       "source": "templates/consumer-repo/scripts/check_deliberate_break.py",
-      "original_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "original_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "mutant_sha256": "1981c08f36d5deabd01f74bc90ffa23c1177cf875875c281bd48148d11de1f61",
-      "restored_sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "restored_sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
       "red": {
         "argv": [
           "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3",
