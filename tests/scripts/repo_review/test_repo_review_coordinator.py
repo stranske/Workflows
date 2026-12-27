@@ -118,8 +118,7 @@ def _write_prior_converged(
     if extend_candidates is not None:
         payload["extend_candidates"] = extend_candidates
     path.write_text(
-        json.dumps(payload)
-        + "\n",
+        json.dumps(payload) + "\n",
         encoding="utf-8",
     )
 
