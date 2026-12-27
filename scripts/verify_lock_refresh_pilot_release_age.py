@@ -14,10 +14,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import sys
 import tempfile
+from contextlib import redirect_stdout
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -189,17 +191,18 @@ def run_release_age_on_pr_head(
         pyproject_path = root / "pyproject.toml"
         lock_path.write_bytes(lock_bytes)
         pyproject_path.write_bytes(pyproject_bytes)
-        exit_code = clra.main(
-            [
-                str(lock_path),
-                "--built-at",
-                built_at.isoformat().replace("+00:00", "Z"),
-                "--pyproject",
-                str(pyproject_path),
-            ],
-            lookup=lookup,
-        )
-        return exit_code, ""
+        with redirect_stdout(buf := io.StringIO()):
+            exit_code = clra.main(
+                [
+                    str(lock_path),
+                    "--built-at",
+                    built_at.isoformat().replace("+00:00", "Z"),
+                    "--pyproject",
+                    str(pyproject_path),
+                ],
+                lookup=lookup,
+            )
+        return exit_code, buf.getvalue().strip()
 
 
 def pilot_sync_ready(repo: str, breaks: list[str]) -> bool:
@@ -209,46 +212,140 @@ def pilot_sync_ready(repo: str, breaks: list[str]) -> bool:
     )
 
 
+RELEASE_AGE_CMD = (
+    "python scripts/check_lock_release_age.py requirements.lock "
+    '--built-at "$(git log -1 --format=%cI -- requirements.lock)"'
+)
+
+EXPECTED_LOCK_REFRESH_PILOTS = frozenset({"stranske/Doc-Lineage", "stranske/Manager-Mosaic"})
+POST_SYNC_RENOVATE_RUNS_BEFORE_A3_BREAK = 4
+
+
+def fleet_lock_refresh_pilot_scope() -> tuple[bool, tuple[str, ...]]:
+    """#6258 acceptance A3: Renovate age drop stays scoped to the two pilots only."""
+    repos = lock_refresh_pilot_repositories()
+    return frozenset(repos) == EXPECTED_LOCK_REFRESH_PILOTS, repos
+
+
+def acceptance_a1_report(
+    breaks: list[str],
+    ok: list[str],
+    pilots: list[dict[str, object]],
+    *,
+    expected_pilot_count: int,
+) -> dict[str, object]:
+    """Structured #6258 acceptance A1 output (release-age check exit 0 for each pilot)."""
+    checks = [entry for entry in pilots if isinstance(entry.get("release_age_exit_code"), int)]
+    satisfied = (
+        not breaks
+        and len(ok) == expected_pilot_count
+        and len(checks) == expected_pilot_count
+        and all(entry["release_age_exit_code"] == 0 for entry in checks)
+    )
+    if satisfied:
+        message = f"release-age check exited 0 for all {expected_pilot_count} pilot(s)"
+    elif breaks:
+        message = breaks[0]
+    else:
+        message = "release-age checks incomplete"
+    return {
+        "check_command": RELEASE_AGE_CMD,
+        "pilots": pilots,
+        "ok_lines": ok,
+        "first_break": breaks[0] if breaks else None,
+        "breaks": breaks,
+        "acceptance_a1": {"satisfied": satisfied, "message": message},
+    }
+
+
+def acceptance_a3_report(
+    *,
+    scope_ok: bool,
+    pilot_repos: tuple[str, ...],
+    first_break: str | None,
+    post_sync_terminal: int,
+) -> dict[str, object]:
+    """#6258 acceptance A3 helper: fleet scope + first-break record when no terminal refresh."""
+    scope_message = (
+        "lock refresh minimumReleaseAge drop scoped to Doc-Lineage and Manager-Mosaic only"
+        if scope_ok
+        else f"unexpected lock-refresh pilot list: {list(pilot_repos)}"
+    )
+    needs_follow_up = scope_ok and post_sync_terminal == 0 and first_break is not None
+    return {
+        "expected_pilots": sorted(EXPECTED_LOCK_REFRESH_PILOTS),
+        "pilot_repos": list(pilot_repos),
+        "scope_ok": scope_ok,
+        "post_sync_terminal_pr_count": post_sync_terminal,
+        "renovate_runs_before_break_rule": POST_SYNC_RENOVATE_RUNS_BEFORE_A3_BREAK,
+        "first_break": first_break,
+        "verdict": {
+            "scope_limited_to_pilots": scope_ok,
+            "message": scope_message,
+            "record_first_break_when_no_terminal_after_runs": needs_follow_up,
+        },
+    }
+
+
 def verify_release_age(
     repos: tuple[str, ...],
     token: str,
     *,
     lookup=clra.pypi_upload_time,
-) -> tuple[list[str], list[str]]:
-    """Return (break_messages, ok_output_lines)."""
+) -> tuple[list[str], list[str], list[dict[str, object]], int]:
+    """Return (break_messages, ok lines, per-pilot follow-up JSON, post-sync terminal count)."""
     uv_breaks, _uv_ok = verify_pilots(repos, ref="main", local_repos={})
     breaks: list[str] = []
     ok: list[str] = []
+    pilots: list[dict[str, object]] = []
+    post_sync_terminal = 0
 
     for repo in repos:
         sync_ready = pilot_sync_ready(repo, uv_breaks)
         pulls = search_lock_refresh_pulls(repo, token)
+        post_sync_pulls = [pull for pull in pulls if pull.created_at > WORKFLOWS_6212_MERGED_AT]
+        post_sync_terminal += terminal_counts(post_sync_pulls).terminal
         post_sync = first_post_sync_lock_pull(pulls, sync_ready=sync_ready)
+        base: dict[str, object] = {"repo": repo, "sync_ready": sync_ready}
         if not sync_ready:
+            block = f"{repo}: post-sync lock refresh blocked — uv age limit not on main"
             for message in uv_breaks:
                 if message.startswith(repo + ":") or message.startswith(f"{repo}@"):
-                    breaks.append(
-                        f"{repo}: post-sync lock refresh blocked — uv age limit not on main ({message})"
-                    )
+                    block = f"{block} ({message})"
                     break
-            else:
-                breaks.append(f"{repo}: post-sync lock refresh blocked — uv age limit not on main")
+            breaks.append(block)
+            pilots.append({**base, "first_break": block})
             continue
         if post_sync is None:
-            breaks.append(
-                f"{repo}: no lockFileMaintenance PR after {WORKFLOWS_6212_MERGED_AT.isoformat().replace('+00:00', 'Z')}"
+            block = (
+                f"{repo}: no lockFileMaintenance PR after "
+                f"{WORKFLOWS_6212_MERGED_AT.isoformat().replace('+00:00', 'Z')}"
             )
+            breaks.append(block)
+            pilots.append({**base, "first_break": block})
             continue
-        exit_code, err = run_release_age_on_pr_head(repo, post_sync, token, lookup=lookup)
+        exit_code, output = run_release_age_on_pr_head(repo, post_sync, token, lookup=lookup)
         label = f"{repo}#{post_sync.number} (created {post_sync.created_at.isoformat().replace('+00:00', 'Z')})"
-        if err:
-            breaks.append(f"{label}: {err}")
+        detail: dict[str, object] = {
+            **base,
+            "pull_number": post_sync.number,
+            "pull_created_at": post_sync.created_at.isoformat().replace("+00:00", "Z"),
+            "release_age_exit_code": exit_code,
+            "release_age_output": output,
+        }
+        pilots.append(detail)
+        if "could not load" in output or "HTTP " in output or "missing head" in output:
+            breaks.append(f"{label}: {output}")
         elif exit_code != 0:
             breaks.append(f"{label}: check_lock_release_age exited {exit_code}")
+            if output:
+                breaks.append(output)
         else:
             ok.append(f"{label}: release-age check passed")
+            if output:
+                ok.append(output)
 
-    return breaks, ok
+    return breaks, ok, pilots, post_sync_terminal
 
 
 def lock_refresh_inventory(
@@ -438,7 +535,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--json",
         action="store_true",
-        help="with --inventory-summary, print task3_report JSON instead of summarize_inventories",
+        help=(
+            "print structured JSON: acceptance A1 on default run, task3_report with "
+            "--inventory-summary"
+        ),
     )
     args = parser.parse_args(argv)
     token = _github_token()
@@ -457,7 +557,24 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(lock_refresh_inventory(repos, token), indent=2, sort_keys=True))
         return 0
 
-    breaks, ok = verify_release_age(repos, token)
+    breaks, ok, pilots, post_sync_terminal = verify_release_age(repos, token)
+    scope_ok, pilot_repos = fleet_lock_refresh_pilot_scope()
+    if args.json:
+        payload = acceptance_a1_report(
+            breaks,
+            ok,
+            pilots,
+            expected_pilot_count=len(repos),
+        )
+        payload["acceptance_a3"] = acceptance_a3_report(
+            scope_ok=scope_ok,
+            pilot_repos=pilot_repos,
+            first_break=breaks[0] if breaks else None,
+            post_sync_terminal=post_sync_terminal,
+        )
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 1 if breaks else 0
+
     for message in ok:
         print(message)
     for index, message in enumerate(breaks):

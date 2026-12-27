@@ -9,8 +9,11 @@ from scripts import sync_dev_dependencies as sdd
 from scripts.verify_lock_refresh_pilot_release_age import (
     LockRefreshPull,
     LockRefreshTerminalCounts,
+    acceptance_a1_report,
+    acceptance_a3_report,
     evaluate_acceptance_a2,
     first_post_sync_lock_pull,
+    fleet_lock_refresh_pilot_scope,
     pilot_sync_ready,
     run_release_age_on_pr_head,
     summarize_inventories,
@@ -33,6 +36,63 @@ def _pull(number: int, created: datetime, **kwargs: object) -> LockRefreshPull:
         closed_at=kwargs.get("closed_at"),  # type: ignore[arg-type]
         author=str(kwargs.get("author", "app/renovate")),
     )
+
+
+def test_fleet_lock_refresh_pilot_scope_matches_doc_lineage_and_mosaic() -> None:
+    scope_ok, repos = fleet_lock_refresh_pilot_scope()
+    assert scope_ok is True
+    assert set(repos) == {"stranske/Doc-Lineage", "stranske/Manager-Mosaic"}
+
+
+def test_acceptance_a1_report_not_satisfied_when_breaks() -> None:
+    pilots = [
+        {
+            "repo": "stranske/Doc-Lineage",
+            "sync_ready": False,
+            "first_break": "blocked",
+        },
+    ]
+    report = acceptance_a1_report(
+        ["FIRST"],
+        [],
+        pilots,
+        expected_pilot_count=2,
+    )
+    assert report["acceptance_a1"]["satisfied"] is False
+    assert report["first_break"] == "FIRST"
+
+
+def test_acceptance_a1_report_satisfied_when_both_checks_pass() -> None:
+    pilots = [
+        {
+            "repo": "stranske/Doc-Lineage",
+            "release_age_exit_code": 0,
+            "release_age_output": "ok",
+        },
+        {
+            "repo": "stranske/Manager-Mosaic",
+            "release_age_exit_code": 0,
+            "release_age_output": "ok",
+        },
+    ]
+    report = acceptance_a1_report(
+        [],
+        ["a", "b"],
+        pilots,
+        expected_pilot_count=2,
+    )
+    assert report["acceptance_a1"]["satisfied"] is True
+
+
+def test_acceptance_a3_report_records_scope_and_first_break() -> None:
+    report = acceptance_a3_report(
+        scope_ok=True,
+        pilot_repos=("stranske/Doc-Lineage", "stranske/Manager-Mosaic"),
+        first_break="sync not landed",
+        post_sync_terminal=0,
+    )
+    assert report["verdict"]["scope_limited_to_pilots"] is True
+    assert report["verdict"]["record_first_break_when_no_terminal_after_runs"] is True
 
 
 def test_evaluate_acceptance_a2_no_post_sync_terminal_yet() -> None:
@@ -208,8 +268,8 @@ def test_run_release_age_on_pr_head_uses_downloaded_files(tmp_path: Path, monkey
         "scripts.verify_lock_refresh_pilot_release_age.fetch_raw_ref",
         fake_fetch,
     )
-    exit_code, err = run_release_age_on_pr_head(repo, pull, "", lookup=lookup)
-    assert err == ""
+    exit_code, output = run_release_age_on_pr_head(repo, pull, "", lookup=lookup)
+    assert "young-pkg" in output or exit_code == 1
     assert exit_code == 1  # young pin is not exempt
 
 
@@ -227,10 +287,13 @@ def test_verify_release_age_reports_uv_missing_on_main(monkeypatch) -> None:
         "scripts.verify_lock_refresh_pilot_release_age.search_lock_refresh_pulls",
         lambda repo, token: [],  # noqa: ARG005
     )
-    breaks, ok = verify_release_age(repos, "", lookup=lambda n, v: BUILT)  # noqa: ARG005
+    breaks, ok, pilots, _terminal = verify_release_age(
+        repos, "", lookup=lambda n, v: BUILT
+    )  # noqa: ARG005
     assert ok == []
     assert len(breaks) == 1
     assert "uv age limit not on main" in breaks[0]
+    assert pilots[0]["sync_ready"] is False
 
 
 def test_verify_pilots_local_fixture_passes_uv_gate(tmp_path: Path) -> None:
@@ -245,6 +308,39 @@ def test_verify_pilots_local_fixture_passes_uv_gate(tmp_path: Path) -> None:
     )
     assert breaks == []
     assert ok
+
+
+def test_main_json_emits_acceptance_a1_when_blocked(monkeypatch, capsys) -> None:
+    from scripts.verify_lock_refresh_pilot_release_age import main
+
+    repo = "stranske/Doc-Lineage"
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.lock_refresh_pilot_repositories",
+        lambda: (repo,),
+    )
+
+    def fake_verify(repos_arg, token, **kwargs):  # noqa: ARG001
+        return (
+            [f"{repo}: post-sync lock refresh blocked"],
+            [],
+            [{"repo": repo, "sync_ready": False, "first_break": "blocked"}],
+            0,
+        )
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.verify_release_age",
+        fake_verify,
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.fleet_lock_refresh_pilot_scope",
+        lambda: (True, ("stranske/Doc-Lineage", "stranske/Manager-Mosaic")),
+    )
+    exit_code = main(["--json"])
+    payload = __import__("json").loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert payload["acceptance_a1"]["satisfied"] is False
+    assert payload["acceptance_a3"]["scope_ok"] is True
+    assert payload["acceptance_a3"]["verdict"]["scope_limited_to_pilots"] is True
 
 
 def test_main_live_pilots_blocked_on_uv_sync() -> None:

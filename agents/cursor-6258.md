@@ -86,3 +86,13 @@
 - **Pre-#6212 (`combined.pre_sync`):** merged **2**, lane-closed **4**, open **0** (6 terminal PRs).
 - **Post-#6212 (`combined.post_sync`):** merged **0**, lane-closed **0**, open **0** — no post-sync `lockFileMaintenance` PR yet; `acceptance_a2.satisfied` **false** (*"no post-#6212 lockFileMaintenance PR has reached merged or closed state yet"*).
 - **Task 3:** complete — merge/lane-close counts recorded for both pilots; A2 window still waiting on post-sync refreshes after Maint 52 lands (`2026-12-27T05:00Z` scheduled).
+
+## A1 / T2 re-check (2026-12-27 ~02:00 UTC)
+
+- **Commands:**
+  - `python scripts/verify_lock_refresh_pilot_uv_settings.py --json --with-sync-check` → exit **1** (`acceptance_a1` blocked; first break: both pilots lack `[tool.uv] exclude-newer` on `main`)
+  - `python scripts/verify_lock_refresh_pilot_release_age.py` → exit **1** (same first break — post-sync lock refresh blocked until Maint 52 lands)
+  - `python scripts/verify_lock_refresh_pilot_release_age.py --json` → structured `acceptance_a1` / `acceptance_a3` payload (captures `check_lock_release_age` stdout per pilot when checks run)
+- **Acceptance A1:** **not satisfied** — cannot run `check_lock_release_age` with exit **0** on refreshed locks until `exclude-newer` is on pilot `main` and a post-sync `lockFileMaintenance` PR exists.
+- **Acceptance A3 fleet scope:** `fleet_lock_refresh_pilot_scope()` → **true** (Renovate age drop still limited to Doc-Lineage + Manager-Mosaic); first break recorded above (`sync not landed` stage).
+- **Maint 52:** scheduled **2026-12-27T05:00Z** (`cron: 0 5 * * 0`) — next opportunity for post-#6212 dev-tool sync in pilots.
