@@ -7409,6 +7409,21 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
           });
           continue;
         }
+        // Enforce kept-row hold on freshly read PR body before final promotion,
+        // including already-sealed candidates (#6134).
+        const { keptProductEditsInSyncBody } = require('./sync_run_contract');
+        const keptProductEditRows = keptProductEditsInSyncBody(pr.body || '');
+        if (keptProductEditRows.length) {
+          results.push({
+            ...deliveryContext,
+            status: 'product_edit_hold',
+            delivery_disposition: 'incomplete-payload',
+            blocker_owner: 'source',
+            next_command: 'carry-upstream-product-edits',
+            product_edits_held: keptProductEditRows.length,
+          });
+          continue;
+        }
         if (!integrationOnly) {
           // A legacy seal can predate the actual reviewer request. A timeout
           // without a request is not reviewer settlement, even on a green head.

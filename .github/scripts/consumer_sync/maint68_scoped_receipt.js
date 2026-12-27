@@ -13,6 +13,7 @@ const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required ch
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
   // Maint 68 reconciles and reports product edits in the sync job (#6134).
+  'a71202967940ac88850a8f81c29c91a6731b082aadc1533d3fc79e7278f21ecf',
   '6b15b8fd1f076f2e105d1d515c5b69046e2ca31084ba9c358cfa9ead5524a6bf',
   // The prepare checkout also includes .github/codex, from the same immutable source commit, so the
   // manifest compiler can read the user_review.md prompt (#6223). Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
@@ -143,6 +144,7 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
   // Maint 68 reconciles and reports product edits in the sync job (#6134).
+  'a71202967940ac88850a8f81c29c91a6731b082aadc1533d3fc79e7278f21ecf',
   '6b15b8fd1f076f2e105d1d515c5b69046e2ca31084ba9c358cfa9ead5524a6bf',
   // The prepare checkout also includes .github/codex, from the same immutable source commit, so the
   // manifest compiler can read the user_review.md prompt (#6223). Source resolution, validation, scoped authorization, and plan publication are unchanged.

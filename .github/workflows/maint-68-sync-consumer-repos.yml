@@ -1211,19 +1211,9 @@ jobs:
               """Copy src over dst unless dst holds a product edit; return whether dst changes."""
               source_rel = src.relative_to(Path('workflows')).as_posix()
               target_rel = dst.relative_to(Path('consumer')).as_posix()
-              try:
-                  outcome = product_edit_tool.reconcile(
-                      Path('workflows'), source_rel, src, dst, dry_run=dry_run
-                  )
-              except Exception as exc:  # noqa: BLE001 - "cannot tell" lets the copy proceed
-                  if not dry_run:
-                      dst.parent.mkdir(parents=True, exist_ok=True)
-                      shutil.copy2(src, dst)
-                  outcome = product_edit_tool.Reconciliation(
-                      product_edit_tool.ACTION_COPIED,
-                      product_edit_tool.UNKNOWN,
-                      f'detector error: {exc}',
-                  )
+              outcome = product_edit_tool.reconcile(
+                  Path('workflows'), source_rel, src, dst, dry_run=dry_run
+              )
               if outcome.detection == product_edit_tool.UNKNOWN:
                   print(f"  ? cannot tell whether {target_rel} holds a product edit "
                         f"({outcome.reason}); copied")
@@ -2365,6 +2355,9 @@ jobs:
               status = "label_failed"
           elif legacy_in_flight:
               status = "legacy_hold"
+          elif create_outcome == "failure":
+              # A PR creation or refresh failure takes precedence over product edit hold (#6134).
+              status = "create_pr_failed"
           elif product_edit_held:
               # Withheld files mean the plan payload is incomplete (#6134), even
               # when other paths changed and a sync PR was opened or refreshed.
@@ -2373,8 +2366,6 @@ jobs:
               status = "no_changes"
           elif dry_run:
               status = "dry_run_changes"
-          elif create_outcome == "failure":
-              status = "create_pr_failed"
           else:
               status = create_status or "error"
 
