@@ -9,6 +9,11 @@ ENDPOINT = f"repos/{proof.REPO}/actions/runs/{RUN_ID}"
 STARTED = "2026-12-27T06:36:58Z"
 HEAD = "a" * 40
 REUSABLE = "b" * 40
+SEARCH_QUERY = "created=%3E2026-12-27T05%3A20%3A22Z&status=completed&per_page=100"
+KEEPALIVE_RUNS = (
+    f"repos/{proof.REPO}/actions/workflows/agents-keepalive-loop.yml/runs?{SEARCH_QUERY}"
+)
+AUTOFIX_RUNS = f"repos/{proof.REPO}/actions/workflows/agents-autofix-loop.yml/runs?{SEARCH_QUERY}"
 
 
 def candidate(agent="cursor", parent=proof.KEEPALIVE):
@@ -120,3 +125,62 @@ def test_rejects_reusable_revision_that_predates_the_merge(monkeypatch):
 
     with pytest.raises(UnknownEvidence, match="reusable workflow commit .* does not descend"):
         proof.verify_run(evidence_for(run, job), "cursor", RUN_ID)
+
+
+def test_finds_cursor_keepalive_round_after_skipped_job(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate()
+    skipped_run_id = RUN_ID + 1
+    skipped_run = {**run, "id": skipped_run_id}
+    skipped_job = {**job, "run_id": skipped_run_id, "conclusion": "skipped"}
+    skipped_endpoint = f"repos/{proof.REPO}/actions/runs/{skipped_run_id}"
+    other_run = {"id": RUN_ID + 2, "referenced_workflows": []}
+    transport = Mock(
+        side_effect={
+            KEEPALIVE_RUNS: [
+                {"workflow_runs": [other_run, skipped_run], "total_count": 3},
+                {"workflow_runs": [run], "total_count": 3},
+            ],
+            skipped_endpoint: [skipped_run],
+            f"{skipped_endpoint}/jobs": [{"jobs": [skipped_job]}],
+            ENDPOINT: [run],
+            f"{ENDPOINT}/jobs": [{"jobs": [job]}],
+        }.__getitem__
+    )
+
+    result = proof.find_run(Evidence(transport), "cursor")
+
+    assert result["run_url"] == f"https://github.com/{proof.REPO}/actions/runs/{RUN_ID}"
+    assert result["job_conclusion"] == "success"
+    assert transport.call_args_list == [
+        call(KEEPALIVE_RUNS),
+        call(skipped_endpoint),
+        call(f"{skipped_endpoint}/jobs"),
+        call(ENDPOINT),
+        call(f"{ENDPOINT}/jobs"),
+    ]
+
+
+def test_finds_muse_autofix_when_keepalive_has_no_candidates(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate("muse", proof.AUTOFIX)
+    evidence = Evidence(
+        {
+            KEEPALIVE_RUNS: [{"workflow_runs": []}],
+            AUTOFIX_RUNS: [{"workflow_runs": [{"id": RUN_ID}]}],
+            ENDPOINT: [run],
+            f"{ENDPOINT}/jobs": [{"jobs": [job]}],
+        }.__getitem__
+    )
+
+    assert proof.find_run(evidence, "muse")["job_name"] == job["name"]
+
+
+def test_search_reports_failed_job_api_read():
+    run, _ = candidate()
+    transport = Mock(side_effect=[[{"workflow_runs": [run]}], [run], OSError("API unavailable")])
+
+    with pytest.raises(UnknownEvidence, match=f"{ENDPOINT}/jobs: API unavailable"):
+        proof.find_run(Evidence(transport), "cursor")
+
+    assert transport.call_count == 3

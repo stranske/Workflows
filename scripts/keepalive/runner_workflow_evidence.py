@@ -8,6 +8,7 @@ import re
 import subprocess
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlencode
 
 from scripts.check_checks_reported import Evidence, UnknownEvidence, native_gh_pages
 from scripts.keepalive.runner_workflow_churn import MERGE
@@ -17,6 +18,10 @@ MERGED_AT = datetime.fromisoformat("2026-12-27T05:20:22Z")
 AGENTS = ("cursor", "gemini", "muse")
 KEEPALIVE = ".github/workflows/agents-keepalive-loop.yml"
 AUTOFIX = ".github/workflows/agents-autofix-loop.yml"
+
+
+class IneligibleRun(UnknownEvidence):
+    """The available evidence does not qualify this run for A3."""
 
 
 def _post_merge_timestamp(value: Any) -> bool:
@@ -30,21 +35,25 @@ def _post_merge_timestamp(value: Any) -> bool:
 
 def _verify_ancestry(sha: str, description: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise UnknownEvidence(f"Missing or invalid {description} SHA")
+        raise IneligibleRun(f"Missing or invalid {description} SHA")
     result = subprocess.run(
         ["git", "merge-base", "--is-ancestor", MERGE, sha], capture_output=True, check=False
     )
     if result.returncode == 1:
-        raise UnknownEvidence(f"{description} {sha} does not descend from the merge")
+        raise IneligibleRun(f"{description} {sha} does not descend from the merge")
     if result.returncode:
         raise UnknownEvidence(f"Could not check ancestry of {description} {sha} in the checkout")
+
+
+def _reusable_workflow(agent: str) -> str:
+    return f"{REPO}/.github/workflows/reusable-{agent}-run.yml@main"
 
 
 def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | int]:
     endpoint = f"repos/{REPO}/actions/runs/{run_id}"
     run = evidence.one(endpoint)
     if run.get("id") != run_id or not _post_merge_timestamp(run.get("created_at")):
-        raise UnknownEvidence("The parent run must have been created after the merge")
+        raise IneligibleRun("The parent run must have been created after the merge")
 
     agent_name = agent.capitalize()
     parent = str(run.get("path", "")).partition("@")[0]
@@ -54,16 +63,16 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
     elif parent == AUTOFIX:
         matching_job = re.compile(r".+ / " + re.escape(f"{agent_name} (autofix)"))
     else:
-        raise UnknownEvidence("Expected a keepalive or autofix parent workflow")
+        raise IneligibleRun("Expected a keepalive or autofix parent workflow")
 
-    reusable = f"{REPO}/.github/workflows/reusable-{agent}-run.yml@main"
+    reusable = _reusable_workflow(agent)
     references = {
         str(item.get("sha", ""))
         for item in run.get("referenced_workflows") or []
         if item.get("path") == reusable
     }
     if len(references) != 1:
-        raise UnknownEvidence(f"Expected one resolved SHA for {reusable}")
+        raise IneligibleRun(f"Expected one resolved SHA for {reusable}")
     reusable_sha = references.pop()
 
     head_sha = str(run.get("head_sha", ""))
@@ -74,7 +83,7 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
         if matching_job.fullmatch(job.get("name", ""))
     ]
     if len(jobs) != 1 or jobs[0].get("conclusion") != "success":
-        raise UnknownEvidence(f"Expected one successful {agent_name} runner job")
+        raise IneligibleRun(f"Expected one successful {agent_name} runner job")
     job = jobs[0]
     if (
         job.get("run_id") != run_id
@@ -83,7 +92,7 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
         or job.get("run_attempt", attempt) != attempt
         or not _post_merge_timestamp(job.get("started_at"))
     ):
-        raise UnknownEvidence("The job does not match the post-merge parent run and attempt")
+        raise IneligibleRun("The job does not match the post-merge parent run and attempt")
     if "run_attempt" not in job and evidence.one(endpoint).get("run_attempt") != attempt:
         raise UnknownEvidence("The parent run was retried while reading its jobs")
 
@@ -91,7 +100,7 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
         step.get("name") for step in job.get("steps") or [] if step.get("conclusion") == "success"
     }
     if not {"Checkout Workflows run-base action", f"Run {agent_name}"} <= executed_steps:
-        raise UnknownEvidence("The shared runner checkout and provider step must both succeed")
+        raise IneligibleRun("The shared runner checkout and provider step must both succeed")
 
     _verify_ancestry(head_sha, "parent commit")
     _verify_ancestry(reusable_sha, "reusable workflow commit")
@@ -108,15 +117,50 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
     }
 
 
+def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
+    """Find and verify a completed round, preferring the keepalive parent."""
+    query = urlencode({"created": f">{MERGED_AT:%Y-%m-%dT%H:%M:%SZ}", "status": "completed"})
+    reusable = _reusable_workflow(agent)
+    last_rejection = None
+    for parent in (KEEPALIVE, AUTOFIX):
+        workflow = parent.rsplit("/", 1)[-1]
+        endpoint = f"repos/{REPO}/actions/workflows/{workflow}/runs?{query}&per_page=100"
+        for run in evidence.items(endpoint, "workflow_runs"):
+            references = run.get("referenced_workflows")
+            if references is not None and not any(
+                ref.get("path") == reusable for ref in references
+            ):
+                continue
+            run_id = run.get("id")
+            if type(run_id) is not int:
+                raise UnknownEvidence(f"{endpoint}: missing or invalid run ID")
+            try:
+                return verify_run(evidence, agent, run_id)
+            except IneligibleRun as exc:
+                last_rejection = f"run {run_id}: {exc}"
+
+    message = f"No qualifying post-merge {agent.capitalize()} round in the returned workflow runs"
+    if last_rejection:
+        message = f"{message}. Last rejection was {last_rejection}"
+    raise UnknownEvidence(message)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("agent", choices=AGENTS)
-    parser.add_argument("run_id", type=int, help="GitHub Actions parent run ID")
+    parser.add_argument(
+        "run_id", type=int, nargs="?", help="GitHub Actions parent run ID (omit to search)"
+    )
     args = parser.parse_args()
+    evidence = Evidence(native_gh_pages)
     try:
-        result = verify_run(Evidence(native_gh_pages), args.agent, args.run_id)
+        if args.run_id is None:
+            result = find_run(evidence, args.agent)
+        else:
+            result = verify_run(evidence, args.agent, args.run_id)
     except UnknownEvidence as exc:
-        parser.exit(1, f"A3 evidence unavailable for {args.agent} run {args.run_id}: {exc}\n")
+        target = args.agent if args.run_id is None else f"{args.agent} run {args.run_id}"
+        parser.exit(1, f"A3 evidence unavailable for {target}: {exc}\n")
     print(json.dumps(result, indent=2))
 
 
