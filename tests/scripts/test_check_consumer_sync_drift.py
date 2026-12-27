@@ -3103,3 +3103,354 @@ def test_uncovered_clock_round_trips_and_missing_is_none(tmp_path) -> None:
     assert check_consumer_sync_drift.read_uncovered_clock(str(path)) == (
         report["sync_remediation"]["uncovered_first_seen"]
     )
+
+
+# --- Follow-up of #6296 (#6301): remaining sync-marker, clock and delivery paths ---
+
+_HEAD_SHA = "d" * 40
+_SOURCE_SHA = "e" * 40
+
+
+def _marker(name: str, payload: object) -> str:
+    return f"<!-- {name} {json.dumps(payload)} -->"
+
+
+def _sync_pr_item(repo: str = "owner/repo", *, body: object = None) -> dict[str, object]:
+    branch = check_consumer_sync_drift.SYNC_DELIVERY_BRANCH
+    if body is None:
+        body = "\n".join(
+            [
+                "Sync body",
+                _marker(
+                    "workflows-consumer-sync:v1",
+                    {
+                        "schema": "workflows-consumer-sync-pr/v1",
+                        "source_repository": "stranske/Workflows",
+                        "consumer_repo": repo,
+                        "sync_branch": branch,
+                        "source_commit": _SOURCE_SHA,
+                        "source_sha": _SOURCE_SHA,
+                        "plan_id": _PLAN,
+                    },
+                ),
+                _marker(
+                    "sync-pr-delivery-record:v1",
+                    {
+                        "schema": "sync-pr-delivery-record/v1",
+                        "repository": repo,
+                        "plan_id": _PLAN,
+                        "source_commit": _SOURCE_SHA,
+                        "head_observed_sha": _HEAD_SHA,
+                        "head_observed_at": "2026-11-28T05:00:00Z",
+                        "delivery_state": "reviewing",
+                    },
+                ),
+            ]
+        )
+    return {
+        "base": {"repo": {"full_name": repo}},
+        "labels": [
+            {"name": "sync"},
+            {"name": "Automated"},
+            {"name": "workflow:source-sync"},
+        ],
+        "body": body,
+    }
+
+
+def _observe(item: dict[str, object], repo: str = "owner/repo") -> str | None:
+    return check_consumer_sync_drift.observed_sync_plan_id(
+        item,
+        repo=repo,
+        branch=check_consumer_sync_drift.SYNC_DELIVERY_BRANCH,
+        head_sha=_HEAD_SHA,
+        head_repo=repo,
+    )
+
+
+def test_read_sync_marker_reads_exactly_one_canonical_json_object() -> None:
+    read = check_consumer_sync_drift.read_sync_marker
+    good = _marker("m:v1", {"plan_id": _PLAN})
+
+    assert read(f"intro\n{good}\noutro", "m:v1") == {"plan_id": _PLAN}
+    # Absent, duplicated, or unterminated markers are not trusted.
+    assert read("no marker here", "m:v1") == {}
+    assert read(f"{good}\n{good}", "m:v1") == {}
+    assert read('<!-- m:v1 {"plan_id": "x"}', "m:v1") == {}
+    # Malformed JSON and non-object JSON are both rejected rather than raising.
+    assert read("<!-- m:v1 {not json} -->", "m:v1") == {}
+    assert read('<!-- m:v1 ["plan"] -->', "m:v1") == {}
+
+
+def test_observed_sync_plan_id_binds_valid_producer_metadata() -> None:
+    assert _observe(_sync_pr_item()) == _PLAN
+
+
+class _StringifiesToValidBody:
+    """A non-string body whose str() would carry valid markers if it were coerced."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def __str__(self) -> str:
+        return self._text
+
+
+def test_observed_sync_plan_id_rejects_non_string_body() -> None:
+    item = _sync_pr_item()
+    valid = item["body"]
+    assert isinstance(valid, str)
+    item["body"] = _StringifiesToValidBody(valid)
+
+    # Only a real string body is trusted; coercing other values must not bind a plan.
+    assert _observe(item) is None
+
+
+def test_observed_sync_plan_id_rejects_malformed_metadata_marker() -> None:
+    valid = _sync_pr_item()["body"]
+    assert isinstance(valid, str)
+    broken = valid.replace(valid.splitlines()[1], "<!-- workflows-consumer-sync:v1 {broken -->")
+
+    assert _observe(_sync_pr_item(body=broken)) is None
+
+
+def test_observed_sync_plan_id_rejects_foreign_head_and_missing_labels() -> None:
+    assert (
+        check_consumer_sync_drift.observed_sync_plan_id(
+            _sync_pr_item(),
+            repo="owner/repo",
+            branch=check_consumer_sync_drift.SYNC_DELIVERY_BRANCH,
+            head_sha=_HEAD_SHA,
+            head_repo="fork/repo",
+        )
+        is None
+    )
+    unlabeled = _sync_pr_item()
+    unlabeled["labels"] = [{"name": "sync"}, {"name": "automated"}]
+    assert _observe(unlabeled) is None
+
+
+def test_update_uncovered_clock_clamps_future_first_seen_to_now() -> None:
+    future = (_ANCHOR_NOW + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    states = {
+        "owner/repo": {"state": "pending_delivery", "blocking": False, "reason": "pending"},
+        "owner/done": {"state": "converged"},
+    }
+
+    first_seen = check_consumer_sync_drift.apply_uncovered_clock(
+        states, {"owner/repo": future}, _ANCHOR_NOW
+    )
+
+    now_stamp = _ANCHOR_NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+    # A clock from the future cannot postpone the lease; it restarts at now.
+    assert first_seen == {"owner/repo": now_stamp}
+    assert states["owner/repo"]["uncovered_since"] == now_stamp
+    assert states["owner/repo"]["blocking"] is False
+    assert "uncovered_since" not in states["owner/done"]
+
+
+def test_update_uncovered_clock_older_anchor_trips_the_lease() -> None:
+    states = {
+        "owner/repo": {
+            "state": "untracked_drift",
+            "blocking": False,
+            "reason": "drift",
+            "uncovered_since": _iso(200),
+        }
+    }
+
+    first_seen = check_consumer_sync_drift.apply_uncovered_clock(
+        states, {"owner/repo": _iso(3)}, _ANCHOR_NOW
+    )
+
+    assert first_seen == {"owner/repo": _iso(3)}
+    assert states["owner/repo"]["uncovered_since"] == _iso(200)
+    assert states["owner/repo"]["blocking"] is True
+    assert states["owner/repo"]["reason"] == (
+        f"drift; uncovered since {_iso(200)}, past the coverage lease"
+    )
+
+
+def test_read_uncovered_clock_rejects_non_object_and_empty_path(tmp_path) -> None:
+    assert check_consumer_sync_drift.read_uncovered_clock("") is None
+    path = tmp_path / "clock.json"
+    path.write_text('["owner/repo"]', encoding="utf-8")
+    assert check_consumer_sync_drift.read_uncovered_clock(str(path)) is None
+    path.write_text('{"owner/repo": 5}', encoding="utf-8")
+    assert check_consumer_sync_drift.read_uncovered_clock(str(path)) == {"owner/repo": "5"}
+
+
+def test_write_uncovered_clock_ignores_empty_path_and_malformed_remediation(tmp_path) -> None:
+    check_consumer_sync_drift.write_uncovered_clock("", {"sync_remediation": {}})
+    assert list(tmp_path.iterdir()) == []
+
+    target = tmp_path / "nested" / "clock.json"
+    check_consumer_sync_drift.write_uncovered_clock(str(target), {"sync_remediation": "bad"})
+    assert target.read_text(encoding="utf-8") == "{}\n"
+
+    check_consumer_sync_drift.write_uncovered_clock(
+        str(target),
+        {"sync_remediation": {"uncovered_first_seen": {"b/r": _iso(1), "a/r": _iso(2)}}},
+    )
+    assert json.loads(target.read_text(encoding="utf-8")) == {"a/r": _iso(2), "b/r": _iso(1)}
+
+
+def test_delivery_anchor_skips_non_dict_and_undated_records() -> None:
+    anchor = check_consumer_sync_drift.delivery_anchor(
+        [
+            "garbage",
+            {"plan_id": _PLAN, "created_at": "not-a-timestamp"},
+            {"plan_id": _PLAN, "created_at": _iso(5)},
+            {"plan_id": _OLD_PLAN, "created_at": _iso(1)},
+        ],
+        _PLAN,
+    )
+
+    assert anchor["readable"] is True
+    assert anchor["current_plan_first_delivered_at"] == _ANCHOR_NOW - timedelta(hours=5)
+    assert anchor["last_delivered_at"] == _ANCHOR_NOW - timedelta(hours=1)
+
+
+class _FakeSession:
+    def __init__(self, response=None, error: Exception | None = None) -> None:
+        self.headers: dict[str, str] = {}
+        self.calls: list[tuple[str, dict]] = []
+        self._response = response
+        self._error = error
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        if self._error is not None:
+            raise self._error
+        return self._response
+
+
+def test_write_maint68_deliveries_writes_parsed_history(tmp_path, monkeypatch, capsys) -> None:
+    plan = "sha256:" + "c" * 64
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        "workflow_runs": [
+            {
+                "id": 9,
+                "conclusion": "success",
+                "created_at": "2026-11-28T05:16:33Z",
+                "display_title": f"Maint 68 promote auto {plan}",
+            }
+        ]
+    }
+    session = _FakeSession(response)
+    monkeypatch.setattr(check_consumer_sync_drift.requests, "Session", lambda: session)
+    target = tmp_path / "out" / "deliveries.json"
+
+    assert check_consumer_sync_drift.write_maint68_deliveries(str(target), "owner/wf", "tok") == 0
+
+    assert json.loads(target.read_text(encoding="utf-8")) == [
+        {"plan_id": plan, "created_at": "2026-11-28T05:16:33Z", "run_id": 9}
+    ]
+    assert session.headers["Authorization"] == "Bearer tok"
+    assert session.headers["Accept"] == "application/vnd.github+json"
+    url, kwargs = session.calls[0]
+    assert url == (
+        "https://api.github.com/repos/owner/wf/actions/workflows/"
+        "maint-68-sync-consumer-repos.yml/runs?status=success&per_page=100"
+    )
+    assert kwargs == {"timeout": 30}
+    assert capsys.readouterr().out == "Read 1 successful Maint 68 promote run(s).\n"
+
+
+@pytest.mark.parametrize(
+    "failure", ["transport", "http", "payload"], ids=["transport", "http", "payload"]
+)
+def test_write_maint68_deliveries_leaves_no_file_on_failure(
+    tmp_path, monkeypatch, capsys, failure
+) -> None:
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"message": "Bad credentials"}
+    error = None
+    if failure == "transport":
+        error = check_consumer_sync_drift.requests.ConnectionError("down")
+    elif failure == "http":
+        response.raise_for_status.side_effect = check_consumer_sync_drift.requests.HTTPError("403")
+    session = _FakeSession(response, error)
+    monkeypatch.setattr(check_consumer_sync_drift.requests, "Session", lambda: session)
+    target = tmp_path / "deliveries.json"
+
+    assert check_consumer_sync_drift.write_maint68_deliveries(str(target), "owner/wf", "") == 0
+
+    assert not target.exists()
+    # Without a token no Authorization header is sent.
+    assert "Authorization" not in session.headers
+    out = capsys.readouterr().out
+    assert out.startswith("::warning::Could not read the Maint 68 delivery history (")
+    assert "uncovered drift is blocking at once." in out
+
+
+def test_read_deliveries_rejects_non_list_and_drops_non_dict_items(tmp_path, capsys) -> None:
+    path = tmp_path / "deliveries.json"
+    path.write_text('{"plan_id": "x"}', encoding="utf-8")
+
+    assert check_consumer_sync_drift.read_deliveries(str(path)) is None
+    assert "delivery history is not a list" in capsys.readouterr().out
+
+    path.write_text('[{"plan_id": "x"}, 3, "y"]', encoding="utf-8")
+    assert check_consumer_sync_drift.read_deliveries(str(path)) == [{"plan_id": "x"}]
+
+
+@pytest.mark.parametrize(
+    ("env", "expected_token"),
+    [
+        ({"GITHUB_TOKEN": "gh-1", "GH_TOKEN": "gh-2"}, "gh-1"),
+        ({"GH_TOKEN": "gh-2"}, "gh-2"),
+        ({}, ""),
+    ],
+)
+def test_main_write_deliveries_mode_only_fetches_history(
+    tmp_path, monkeypatch, env, expected_token
+) -> None:
+    for name in ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_REPOSITORY"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    target = str(tmp_path / "deliveries.json")
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "parse_args",
+        lambda: SimpleNamespace(write_deliveries=target),
+    )
+    calls = []
+
+    def fake_write(path, repository, token):
+        calls.append((path, repository, token))
+        return 0
+
+    def no_repo_resolution(*args, **kwargs):
+        raise AssertionError("write-deliveries mode must not scan consumer repos")
+
+    monkeypatch.setattr(check_consumer_sync_drift, "write_maint68_deliveries", fake_write)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_repos", no_repo_resolution)
+
+    assert check_consumer_sync_drift.main() == 0
+    assert calls == [(target, "stranske/Workflows", expected_token)]
+
+
+def test_direct_script_run_falls_back_to_scripts_root_imports(monkeypatch) -> None:
+    """Running the file directly (no ``scripts`` package) uses the sys.path fallback."""
+    import runpy
+
+    script = Path(check_consumer_sync_drift.__file__)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    before = set(sys.modules)
+    # Make the package-qualified import fail the way it does under direct execution.
+    monkeypatch.setitem(sys.modules, "scripts.list_registered_consumer_repos", None)
+    try:
+        namespace = runpy.run_path(str(script), run_name="direct_run_probe")
+    finally:
+        for name in set(sys.modules) - before:
+            if name in {"list_registered_consumer_repos", "sync_manifest_compiler"}:
+                sys.modules.pop(name, None)
+
+    assert sys.path[0] == str(script.resolve().parents[1])
+    assert namespace["extract_repos"].__module__ == "list_registered_consumer_repos"
+    assert namespace["compile_manifest"].__module__ == "sync_manifest_compiler"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
@@ -7,7 +8,6 @@ from subprocess import CompletedProcess, TimeoutExpired
 import pytest
 from scripts import check_docs_drift as docs_drift
 from scripts.check_docs_drift import (
-    DEFAULT_DOCS,
     _inline_code_tokens,
     _is_repo_path_token,
     _is_root_workflow_path,
@@ -15,7 +15,6 @@ from scripts.check_docs_drift import (
     _workflow_token_context,
     build_report,
     check_dangling_references,
-    check_docs_drift,
     check_workflow_inventory,
     format_human_report,
     main,
@@ -384,20 +383,168 @@ def test_inline_code_tokens_extracts_all_tokens() -> None:
     assert result == ["a.py", "b.py", "c.py"]
 
 
-def test_cli_only_filter(tmp_path: Path) -> None:
+def test_cli_only_filter(tmp_path: Path, capsys) -> None:
     root = _repo(
         tmp_path,
-        workflows=("orphan.yml", "missing.yml"),
+        workflows=("orphan.yml",),
         workflows_doc="`missing.yml`.",
     )
+    report_path = tmp_path / "report.json"
 
-    result = check_docs_drift(root, docs=DEFAULT_DOCS)
-    drift_paths = [record["path"] for record in result]
-    # orphan.yml is not documented, missing.yml is documented but missing
-    assert "orphan.yml" in drift_paths
+    # Unfiltered, both records drift; --only must narrow the CLI result to orphan.yml.
+    exit_code = main(
+        [
+            "--repo-root",
+            str(root),
+            "--only",
+            "orphan.yml",
+            "--json",
+            "--report",
+            str(report_path),
+        ]
+    )
 
-    # Now test with --only filter
-    drift = check_docs_drift(root, docs=DEFAULT_DOCS)
-    filtered = [record for record in drift if record["path"] in {"orphan.yml"}]
-    assert len(filtered) == 1
-    assert filtered[0]["path"] == "orphan.yml"
+    assert exit_code == 1
+    stdout = capsys.readouterr().out
+    payload = json.loads(stdout)
+    assert payload == {
+        "summary": {"drift": 1, "by_type": {"undocumented_workflow": 1}},
+        "drift": [
+            {
+                "type": "undocumented_workflow",
+                "path": "orphan.yml",
+                "detail": (
+                    "Exists in .github/workflows/ but is not mentioned in docs/ci/WORKFLOWS.md"
+                ),
+            }
+        ],
+    }
+    assert report_path.read_text(encoding="utf-8") == stdout
+
+
+def test_cli_only_filter_with_no_matching_path_exits_clean(tmp_path: Path, capsys) -> None:
+    root = _repo(tmp_path, workflows=("orphan.yml",), workflows_doc="`missing.yml`.")
+
+    assert main(["--repo-root", str(root), "--only", "unrelated.yml"]) == 0
+    assert capsys.readouterr().out == "Docs drift: 0\n"
+    # Without --only the same repository drifts, so the clean exit is the filter's doing.
+    assert main(["--repo-root", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("Docs drift: 2\n")
+    assert "orphan.yml" in out and "missing.yml" in out
+
+
+def test_cli_without_docs_skips_absent_default_docs(tmp_path: Path, capsys) -> None:
+    _write(tmp_path / ".github/workflows/ci.yml", "name: ci\n")
+
+    # No docs/ci/WORKFLOWS.md: the default doc is dropped instead of raising.
+    assert main(["--repo-root", str(tmp_path)]) == 0
+    assert capsys.readouterr().out == "Docs drift: 0\n"
+
+
+def test_template_context_slash_path_is_not_a_root_mention() -> None:
+    text = "Consumer template copies `.github/workflows/consumer-only.yml` into repos."
+
+    assert _mentioned_workflow_filenames(text, set()) == set()
+    # A root workflow of the same name is still counted despite the template context.
+    assert _mentioned_workflow_filenames(text, {"consumer-only.yml"}) == {"consumer-only.yml"}
+
+
+def test_dot_prefixed_workflow_filename_is_normalised() -> None:
+    assert _mentioned_workflow_filenames("See `.ci.yml` here.") == {"ci.yml"}
+
+
+def test_bare_suffix_token_is_not_a_workflow_filename() -> None:
+    # `..yml` normalises to the bare suffix `.yml`, which names no workflow.
+    assert _mentioned_workflow_filenames("Odd token `..yml` and `ci.yml`.") == {"ci.yml"}
+
+
+def test_source_of_truth_bounds_requires_a_section_heading() -> None:
+    text = "Intro paragraph `docs/x.md`\n"
+
+    assert docs_drift._source_of_truth_section_bounds(text, text.index("docs")) is None
+
+
+def test_source_of_truth_bounds_accepts_heading_at_start_of_text() -> None:
+    text = "## Source Of Truth\n1. `docs/x.md`\n## Next\n"
+
+    assert docs_drift._source_of_truth_section_bounds(text, text.index("docs")) == (
+        len("## Source Of Truth\n"),
+        text.index("\n## Next"),
+    )
+
+
+def test_numbered_list_block_bounds_rejects_offset_outside_section_content() -> None:
+    text = "## Source Of Truth\n1. item\n"
+
+    # Offset inside the heading line precedes the section content start.
+    assert docs_drift._numbered_list_block_bounds(text, 3) is None
+
+
+def test_unnumbered_first_content_line_is_its_own_block(tmp_path: Path) -> None:
+    text = "## Source Of Truth\n`docs/local.md` stays local\nstranske/Workflows later\n"
+    offset = text.index("docs/local.md")
+    content_start = len("## Source Of Truth\n")
+
+    block = docs_drift._numbered_list_block_bounds(text, offset)
+    assert block is not None
+    assert block[0] == content_start
+    # Continuation lines extend the block until the section ends.
+    assert block[1] == len(text)
+
+
+def test_numbered_item_continuation_lines_extend_block(tmp_path: Path) -> None:
+    text = (
+        "## Source Of Truth\n"
+        "1. `docs/upstream.md`\n"
+        "   continued description\n"
+        "   owned by stranske/Workflows\n"
+        "2. `docs/local.md`\n"
+    )
+    _write(tmp_path / "AGENTS.md", text)
+
+    # The upstream qualification sits two continuation lines below the token.
+    assert [record["path"] for record in check_dangling_references(tmp_path, ["AGENTS.md"])] == [
+        "docs/local.md"
+    ]
+    start = text.index("1. ")
+    assert docs_drift._numbered_list_block_bounds(text, text.index("docs/upstream.md")) == (
+        start,
+        text.index("2. "),
+    )
+
+
+def test_same_line_upstream_reference_is_skipped(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "AGENTS.md",
+        "See `docs/upstream.md` in stranske/Workflows.\nAlso `docs/local.md`.\n",
+    )
+
+    assert [record["path"] for record in check_dangling_references(tmp_path, ["AGENTS.md"])] == [
+        "docs/local.md"
+    ]
+
+
+def test_duplicate_reference_in_one_doc_reported_once(tmp_path: Path) -> None:
+    _write(tmp_path / "docs/guide.md", "`docs/gone.md` and again `docs/gone.md`.\n")
+
+    assert check_dangling_references(tmp_path, ["docs/guide.md"]) == [
+        {
+            "type": "dangling_reference",
+            "path": "docs/gone.md",
+            "detail": "Referenced in docs/guide.md",
+        }
+    ]
+
+
+def test_git_ignored_missing_reference_is_not_drift(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path / "docs/guide.md", "`docs/generated.md` and `docs/gone.md`.\n")
+
+    def check_ignore(command, **kwargs):
+        return CompletedProcess(command, 0 if command[-1] == "docs/generated.md" else 1)
+
+    monkeypatch.setattr(docs_drift.subprocess, "run", check_ignore)
+
+    assert [r["path"] for r in check_dangling_references(tmp_path, ["docs/guide.md"])] == [
+        "docs/gone.md"
+    ]
