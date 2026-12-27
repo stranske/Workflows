@@ -1509,6 +1509,110 @@ test('evaluateKeepaliveLoop resumes a reopened outside task despite saved comple
   assert.match(reopened.taskAppendix, /- \[ \] Exercise the retry path/);
 });
 
+test('automation-written echoes of checked tasks do not hold progress', async () => {
+  const taskA = 'Wire the primary reader before downstream consumers run';
+  const taskB = 'Named regression test passes';
+  const summary = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    `- [x] ${taskA}`,
+    `- [x] ${taskB}`,
+    '## Acceptance Criteria',
+    '- [x] Verify delivery end to end',
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  const collapsedIssueCopy = [
+    '<details>',
+    '<summary>Full Issue Text</summary>',
+    '### Tasks',
+    `- [ ] ${taskA}`,
+    `- [ ] ${taskB}`,
+    '</details>',
+  ].join('\n');
+  const priorAdditional = [
+    '### Additional PR tasks',
+    `- [ ] ${taskA}`,
+    `- [ ] ${taskB}`,
+  ].join('\n');
+  const body = [summary, collapsedIssueCopy, priorAdditional].join('\n\n');
+  const pr = {
+    number: 6396,
+    head: { ref: 'codex/issue-6396', sha: 'echo-dedup-head' },
+    labels: [{ name: 'agent:codex' }],
+    body,
+  };
+  const github = buildGithubStub({
+    pr,
+    comments: [{ id: 23, body: formatStateComment({ verification: { status: 'done' } }) }],
+    workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+  });
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    const snapshot = snapshotFor(body);
+    assert.deepEqual(
+      { total: snapshot.total, completed: snapshot.completed },
+      { total: 3, completed: 3 },
+      `${modulePath} must ignore automation echoes in collapsed issue copy and Additional PR tasks`,
+    );
+
+    const embeddedBody = [
+      '<!-- auto-status-summary:start -->',
+      '#### Tasks',
+      `- [x] ${taskA}`,
+      `- [x] ${taskB}`,
+      '',
+      '### Additional PR tasks',
+      '',
+      `- [ ] ${taskA}`,
+      `- [ ] ${taskB}`,
+      '',
+      '#### Acceptance criteria',
+      '- [x] Verify delivery end to end',
+      '<!-- auto-status-summary:end -->',
+      '',
+      '<details>',
+      '',
+      '<summary>Original Issue</summary>',
+      '',
+      '## Tasks',
+      `- [ ] ${taskA}`,
+      `- [ ] ${taskB}`,
+      '</details>',
+    ].join('\n');
+    const embeddedSnapshot = snapshotFor(embeddedBody);
+    assert.deepEqual(
+      { total: embeddedSnapshot.total, completed: embeddedSnapshot.completed },
+      { total: 3, completed: 3 },
+      `${modulePath} must ignore echoes under embedded Additional PR tasks and Original Issue copy`,
+    );
+
+    const reviewerCollapsedBody = [
+      summary,
+      '<details>',
+      '<summary>Reviewer follow-up</summary>',
+      `- [ ] ${taskA}`,
+      '</details>',
+    ].join('\n\n');
+    const reviewerSnapshot = snapshotFor(reviewerCollapsedBody);
+    assert.deepEqual(
+      { total: reviewerSnapshot.total, completed: reviewerSnapshot.completed },
+      { total: 4, completed: 3 },
+      `${modulePath} must keep counting reviewer work inside non-source-issue details blocks`,
+    );
+  }
+  const result = await evaluateKeepaliveLoop({
+    github,
+    context: buildContext(pr.number),
+    core: buildCore(),
+  });
+  assert.equal(result.action, 'stop');
+  assert.equal(result.reason, 'tasks-complete');
+  assert.deepEqual(result.checkboxCounts, { total: 3, checked: 3, unchecked: 0 });
+});
+
 test('evaluateKeepaliveLoop ignores outside examples and metrics but counts visible duplicate work', async () => {
   const summary = '<!-- auto-status-summary:start -->\n## Tasks\n- [x] Retry request\n## Acceptance Criteria\n- [x] Verified\n<!-- auto-status-summary:end -->';
   const examples = '\n```markdown\n- [ ] Example only\n```\n<!--\n- [ ] Hidden example\n-->\n- [ ] Repos checked: 12/12\n';
