@@ -109,6 +109,40 @@ def test_rejects_incomplete_or_mismatched_hosted_evidence(
         proof.verify_run(evidence_for(run, job), "cursor", RUN_ID)
 
 
+def test_reports_cursor_job_creation_time_when_available(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate()
+    job["created_at"] = "2026-12-27T06:37:00Z"
+    job["started_at"] = "2026-12-27T06:38:00Z"
+
+    result = proof.verify_run(evidence_for(run, job), "cursor", RUN_ID)
+
+    assert result["job_created_at"] == job["created_at"]
+    assert result["created_at"] == run["created_at"]
+
+
+@pytest.mark.parametrize(
+    "created_at",
+    ["2026-12-27T05:20:22Z", "2026-12-27T06:36:57Z", "2026-12-27T06:36:59Z", "invalid"],
+)
+def test_rejects_cursor_job_with_inconsistent_creation_time(monkeypatch, created_at):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate()
+    job["created_at"] = created_at
+
+    with pytest.raises(proof.IneligibleRun, match="job creation time"):
+        proof.verify_run(evidence_for(run, job), "cursor", RUN_ID)
+
+
+def test_rejects_cursor_job_started_before_its_parent_run(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate()
+    job["started_at"] = "2026-12-27T06:36:57Z"
+
+    with pytest.raises(proof.IneligibleRun, match="match the post-merge parent run"):
+        proof.verify_run(evidence_for(run, job), "cursor", RUN_ID)
+
+
 def test_rejects_a_retry_during_job_lookup_without_job_attempt():
     run, job = candidate()
     del job["run_attempt"]

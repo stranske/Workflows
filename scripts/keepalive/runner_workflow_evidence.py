@@ -28,13 +28,14 @@ class UnverifiedAncestry(UnknownEvidence):
     """The checkout could not establish ancestry for a candidate commit."""
 
 
-def _post_merge_timestamp(value: Any) -> bool:
+def _parse_timestamp(value: Any) -> datetime | None:
     if not isinstance(value, str):
-        return False
+        return None
     try:
-        return datetime.fromisoformat(value) > MERGED_AT
-    except (TypeError, ValueError):
-        return False
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return timestamp if timestamp.tzinfo is not None else None
 
 
 def _verify_ancestry(sha: str, description: str) -> None:
@@ -56,7 +57,8 @@ def _reusable_workflow(agent: str) -> str:
 def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | int]:
     endpoint = f"repos/{REPO}/actions/runs/{run_id}"
     run = evidence.one(endpoint)
-    if run.get("id") != run_id or not _post_merge_timestamp(run.get("created_at")):
+    run_created_at = _parse_timestamp(run.get("created_at"))
+    if run.get("id") != run_id or run_created_at is None or run_created_at <= MERGED_AT:
         raise IneligibleRun("The parent run must have been created after the merge")
 
     agent_name = agent.capitalize()
@@ -89,16 +91,25 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
     if len(jobs) != 1 or jobs[0].get("conclusion") != "success":
         raise IneligibleRun(f"Expected one successful {agent_name} runner job")
     job = jobs[0]
+    job_started_at = _parse_timestamp(job.get("started_at"))
     if (
         job.get("run_id") != run_id
         or job.get("head_sha") != head_sha
         or not isinstance(attempt, int)
         or job.get("run_attempt", attempt) != attempt
-        or not _post_merge_timestamp(job.get("started_at"))
+        or job_started_at is None
+        or job_started_at < run_created_at
     ):
         raise IneligibleRun("The job does not match the post-merge parent run and attempt")
     if "run_attempt" not in job and evidence.one(endpoint).get("run_attempt") != attempt:
         raise UnknownEvidence("The parent run was retried while reading its jobs")
+
+    if "created_at" in job:
+        job_created_at = _parse_timestamp(job["created_at"])
+        if job_created_at is None or not run_created_at <= job_created_at <= job_started_at:
+            raise IneligibleRun(
+                "The job creation time must fall between parent creation and job start"
+            )
 
     executed_steps = {
         step.get("name") for step in job.get("steps") or [] if step.get("conclusion") == "success"
@@ -108,7 +119,7 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
 
     _verify_ancestry(head_sha, "parent commit")
     _verify_ancestry(reusable_sha, "reusable workflow commit")
-    return {
+    result: dict[str, str | int] = {
         "run_url": f"https://github.com/{REPO}/actions/runs/{run_id}",
         "created_at": run["created_at"],
         "head_sha": head_sha,
@@ -119,6 +130,9 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
         "reusable_workflow": reusable,
         "reusable_sha": reusable_sha,
     }
+    if "created_at" in job:
+        result["job_created_at"] = job["created_at"]
+    return result
 
 
 def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
