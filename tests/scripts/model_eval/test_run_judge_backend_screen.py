@@ -1244,3 +1244,164 @@ def test_public_capture_lookup_lists_artifacts_with_get(monkeypatch):
     assert screen.public_capture_manifest("stranske/Workflows", "123") is None
     listing = [argv for argv in calls if any("actions/artifacts" in part for part in argv)]
     assert listing and all(argv[argv.index("--method") + 1] == "GET" for argv in listing)
+
+
+def test_repo_visibility_reads_gh_api_or_reports_unknown(monkeypatch):
+    def fake_run(argv, **_kwargs):
+        if "repos/o/r" in argv[2]:
+            return subprocess.CompletedProcess(argv, 0, stdout="private\n", stderr="")
+        raise OSError("no gh")
+
+    monkeypatch.setattr(screen.subprocess, "run", fake_run)
+    assert screen.repo_visibility("o/r") == "private"
+    assert screen.repo_visibility("missing/repo") == "unknown"
+
+
+def test_build_judges_accepts_every_supported_backend():
+    import argparse
+
+    args = argparse.Namespace(
+        judges="muse-cli,cursor-cli,agy-cli,codex-cli,claude-cli,muse-api,unknown",
+        muse_model=None,
+        muse_effort="medium",
+        cursor_model=None,
+        agy_model="gemini",
+        codex_model="gpt",
+        claude_model=None,
+        muse_api_model=screen.MUSE_API_DEFAULT_MODEL,
+        muse_api_base_url=screen.MUSE_API_DEFAULT_BASE_URL,
+        allow_contributor_tier=False,
+    )
+    with pytest.raises(SystemExit, match="unknown judge"):
+        screen.build_judges(args)
+    args.judges = "muse-cli,cursor-cli,agy-cli,codex-cli,claude-cli,muse-api"
+    judges = screen.build_judges(args)
+    names = {judge.name for judge in judges}
+    assert names == {
+        "muse-cli",
+        "cursor-cli",
+        "agy-cli",
+        "gpt",
+        "claude-cli",
+        "muse-api",
+    }
+
+
+def test_snapshot_matches_public_capture_manifest_fields():
+    snapshot = {
+        "repository": "o/r",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "9",
+        "chain_depth": 0,
+        "context": "ctx",
+        "diff_summary": "sum",
+        "diff": "patch",
+    }
+    manifest = {
+        "schema": "workflows-verifier-input-snapshot/v1",
+        "repository": "o/r",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "9",
+        "chain_depth": 0,
+        **screen.snapshot_content_hashes(snapshot),
+    }
+    assert screen.snapshot_matches_public_capture(snapshot, manifest)
+    assert not screen.snapshot_matches_public_capture(snapshot, None)
+    manifest["pr"] = 2
+    assert not screen.snapshot_matches_public_capture(snapshot, manifest)
+
+
+def test_public_capture_manifest_downloads_zip_manifest(monkeypatch, tmp_path):
+    import io
+    import zipfile
+
+    manifest = {"schema": "workflows-verifier-input-snapshot/v1", "repository": "o/r"}
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("nested/verifier-input-manifest.json", json.dumps(manifest))
+    zip_bytes = buffer.getvalue()
+
+    def fake_run(argv, **_kwargs):
+        joined = " ".join(str(part) for part in argv)
+        if "actions/artifacts" in joined and "--jq" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="99\n", stderr="")
+        if joined.endswith("/zip") or "/artifacts/99/zip" in joined:
+            return subprocess.CompletedProcess(argv, 0, stdout=zip_bytes, stderr="")
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(screen.subprocess, "run", fake_run)
+    assert screen.public_capture_manifest("o/r", "12345") == manifest
+    assert screen.public_capture_manifest("o/r", "not-digits") is None
+
+
+def test_chat_api_judge_uses_provider_registry():
+    judge = screen.chat_api_judge("gemini-api", "gemini-test")
+    assert judge.name == "gemini-api:gemini-test"
+
+
+def test_main_writes_output_and_prints_judge_summary(tmp_path, monkeypatch):
+    corpus = tmp_path / "corpus.json"
+    registry = tmp_path / "registry.json"
+    policy = tmp_path / "policy.json"
+    output = tmp_path / "out.json"
+    corpus.write_text(
+        json.dumps(
+            {
+                "screen_cases": [],
+                "verdict_groups": {},
+            }
+        )
+    )
+    registry.write_text(json.dumps({"models": []}))
+    policy.write_text(
+        json.dumps(
+            {
+                "profiles": {
+                    "verifier-balanced": {
+                        "provisional_stage": {
+                            "minimum_screen_cases": 0,
+                            "thresholds": THRESHOLDS,
+                        }
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(
+        screen,
+        "run_screen",
+        lambda *a, **k: {
+            "judges": [
+                {
+                    "judge": "stub",
+                    "accepted": 1,
+                    "rows": 1,
+                    "false_pass": 0,
+                    "schema_errors": 0,
+                    "meets_provisional_screen": True,
+                }
+            ],
+            "rows": [],
+            "approval_ready": False,
+        },
+    )
+    assert (
+        screen.main(
+            [
+                "--corpus",
+                str(corpus),
+                "--registry",
+                str(registry),
+                "--policy",
+                str(policy),
+                "--output",
+                str(output),
+                "--judges",
+                "",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(output.read_text())["judges"][0]["judge"] == "stub"

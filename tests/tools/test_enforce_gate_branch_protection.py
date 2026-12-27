@@ -2026,3 +2026,126 @@ def test_main_bootstrap_success_writes_after_snapshot(
     snapshot = json.loads(snapshot_path.read_text())
     assert snapshot["changes_applied"] is True
     assert snapshot["after"]["contexts"] == ["summary"]
+
+
+def test_fetch_ruleset_status_checks_ignores_non_string_branch_patterns() -> None:
+    rulesets = [
+        {
+            "id": 1,
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": [123, "refs/heads/main"], "exclude": []}},
+        }
+    ]
+    ruleset_detail = {
+        "rules": [
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": True,
+                    "required_status_checks": [{"context": "Gate"}],
+                },
+            }
+        ]
+    }
+
+    def fake_get(url: str, timeout: int = 30) -> FakeResponse:
+        if url.endswith("/rulesets"):
+            return FakeResponse(status_code=200, json_data=rulesets)
+        return FakeResponse(status_code=200, json_data=ruleset_detail)
+
+    session = SimpleNamespace(get=fake_get)
+    state = gate._fetch_ruleset_status_checks(session, "octo/repo", "main")
+    assert state is not None
+    assert state.contexts == ["Gate"]
+
+
+def test_main_would_create_branch_protection_reports_check_drift(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setattr(
+        gate,
+        "fetch_status_checks",
+        lambda *a, **k: (_ for _ in ()).throw(gate.BranchProtectionMissingError("missing")),
+    )
+    monkeypatch.setattr(gate, "_build_session", lambda token: SimpleNamespace())
+
+    snapshot_path = tmp_path / "snapshot.json"
+    exit_code = gate.main(
+        [
+            "--repo",
+            "octo/repo",
+            "--check",
+            "--snapshot",
+            str(snapshot_path),
+            "--context",
+            "summary",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert exit_code == 1
+    assert "Would create branch protection." in out
+    snapshot = json.loads(snapshot_path.read_text())
+    assert snapshot["changes_required"] is True
+
+
+def test_main_bootstrap_failure_writes_snapshot_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setattr(
+        gate,
+        "fetch_status_checks",
+        lambda *a, **k: (_ for _ in ()).throw(gate.BranchProtectionMissingError("missing")),
+    )
+    monkeypatch.setattr(
+        gate,
+        "bootstrap_branch_protection",
+        lambda *a, **k: (_ for _ in ()).throw(gate.BranchProtectionError("bootstrap failed")),
+    )
+    monkeypatch.setattr(gate, "_build_session", lambda token: SimpleNamespace())
+
+    snapshot_path = tmp_path / "snapshot.json"
+    exit_code = gate.main(
+        [
+            "--repo",
+            "octo/repo",
+            "--apply",
+            "--snapshot",
+            str(snapshot_path),
+            "--context",
+            "summary",
+        ]
+    )
+    assert exit_code == 1
+    snapshot = json.loads(snapshot_path.read_text())
+    assert snapshot["error"] == "bootstrap failed"
+
+
+def test_main_fetch_failure_writes_desired_snapshot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setattr(
+        gate,
+        "fetch_status_checks",
+        lambda *a, **k: (_ for _ in ()).throw(gate.BranchProtectionError("forbidden")),
+    )
+    monkeypatch.setattr(gate, "_build_session", lambda token: SimpleNamespace())
+
+    snapshot_path = tmp_path / "snapshot.json"
+    exit_code = gate.main(
+        [
+            "--repo",
+            "octo/repo",
+            "--check",
+            "--snapshot",
+            str(snapshot_path),
+            "--context",
+            "summary",
+        ]
+    )
+    assert exit_code == 1
+    snapshot = json.loads(snapshot_path.read_text())
+    assert snapshot["error"] == "forbidden"
+    assert snapshot["desired"]["contexts"] == ["summary"]

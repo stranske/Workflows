@@ -19,6 +19,7 @@ from scripts.belt_ledger_completion import (
     commit_files,
     commit_has_path,
     completion_errors,
+    completion_issues,
     duplicate_artifact_errors,
     format_status_counts,
     resolve_completion_commit,
@@ -381,3 +382,41 @@ def test_preexisting_unchanged_artifact_cannot_complete(tmp_path: Path, title: s
     (repo / "source.py").write_text("VALUE = 2\n")
     changed = _commit(repo, "update artifact")
     assert completion_errors(task, changed, repo_root=repo) == []
+
+
+def test_task_artifacts_skips_non_path_tokens() -> None:
+    title = (
+        "Touch `http://evil`, `stranske/Foo`, `--flag`, `pkg::sym`, `schema/v1`, "
+        "`no-extension`, `../escape.py`, and ` spaced path.py`."
+    )
+    assert task_artifacts({"title": title}) == []
+
+
+def test_completion_issues_invalid_commit_is_a_finding_not_unverifiable():
+    issues = completion_issues({"id": "task-99"}, "not-a-sha", repo_root=".")
+    assert len(issues) == 1
+    assert issues[0].kind == "finding"
+    assert "invalid commit" in issues[0].message
+
+
+def test_resolve_completion_commit_rejects_invalid_head(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    commit, blockers = resolve_completion_commit(_task(), None, "bad-head", repo_root=repo)
+    assert commit is None
+    assert blockers and "invalid head" in blockers[0]
+
+
+def test_commits_after_invalid_shas_returns_empty(tmp_path: Path) -> None:
+    from scripts.belt_ledger_completion import _commits_after
+
+    repo = _repo(tmp_path)
+    assert _commits_after("short", "also-bad", repo_root=repo) == []
+
+
+def test_duplicate_artifact_errors_skips_non_dict_tasks() -> None:
+    tasks = [
+        "not-a-task",
+        {"title": "Edit `artifact.py`.", "status": "todo", "id": "open"},
+        {"title": "Edit `artifact.py`.", "status": "blocked", "id": "blocked"},
+    ]
+    assert duplicate_artifact_errors(tasks) == []

@@ -158,3 +158,139 @@ def test_cli_retains_full_packet_and_refuses_existing_output(packet, tmp_path, m
         planner.main()
     assert output.read_bytes() == original
     assert context.read_bytes() == inputs["context"]
+
+
+@pytest.mark.parametrize(
+    "inputs,records,paths,meta,match",
+    [
+        ({}, [], {}, {}, "complete context/diff"),
+        ({"context": b"x", "diff": b"y", "extra": b"z"}, [], {}, {}, "complete context/diff"),
+        (
+            {"context": b"x"},
+            [{}],
+            {},
+            {},
+            "duplicate or malformed artifact identity",
+        ),
+        (
+            {"context": b"x"},
+            [
+                {
+                    "artifact_id": 1,
+                    "run_id": 0,
+                    "repository": "o/r",
+                    "head_sha": "a" * 40,
+                    "archive_sha256": "b" * 64,
+                    "metadata_sha256": "c" * 64,
+                    "archive_bytes": 0,
+                }
+            ],
+            {},
+            {},
+            "malformed run identity",
+        ),
+        (
+            {"context": b"x"},
+            [
+                {
+                    "artifact_id": 1,
+                    "run_id": 2,
+                    "repository": "bad",
+                    "head_sha": "a" * 40,
+                    "archive_sha256": "b" * 64,
+                    "metadata_sha256": "c" * 64,
+                    "archive_bytes": 0,
+                }
+            ],
+            {},
+            {},
+            "malformed repository identity",
+        ),
+        (
+            {"context": b"x"},
+            [
+                {
+                    "artifact_id": 1,
+                    "run_id": 2,
+                    "repository": "o/r",
+                    "head_sha": "short",
+                    "archive_sha256": "b" * 64,
+                    "metadata_sha256": "c" * 64,
+                    "archive_bytes": 0,
+                }
+            ],
+            {},
+            {},
+            "malformed head_sha",
+        ),
+        (
+            {"context": b"x"},
+            [
+                {
+                    "artifact_id": 1,
+                    "run_id": 2,
+                    "repository": "o/r",
+                    "head_sha": "a" * 40,
+                    "archive_sha256": "b" * 64,
+                    "metadata_sha256": "c" * 64,
+                    "archive_bytes": -1,
+                }
+            ],
+            {},
+            {},
+            "malformed archive byte count",
+        ),
+    ],
+)
+def test_build_resource_plan_rejects_malformed_inventory(inputs, records, paths, meta, match):
+    with pytest.raises(ValueError, match=match):
+        planner.build_resource_plan(inputs, records, paths, meta)
+
+
+def test_build_resource_plan_requires_matching_metadata_paths(packet):
+    inputs, records, paths, metadata_paths = packet
+    with pytest.raises(ValueError, match="metadata paths"):
+        planner.build_resource_plan(inputs, records, paths, {3: metadata_paths[1]})
+
+
+def test_insufficient_capture_manifest_adds_blocker(packet):
+    inputs, records, paths, metadata_paths = packet
+    inputs = {"context": b"tiny"}
+    plan = planner.build_resource_plan(inputs, records, paths, metadata_paths)
+    assert "original-capture-insufficient" in plan["blockers"]
+
+
+def test_cli_includes_diff_input_when_provided(packet, tmp_path, monkeypatch):
+    inputs, records, paths, metadata_paths = packet
+    context = tmp_path / "context.md"
+    diff = tmp_path / "diff.txt"
+    context.write_bytes(inputs["context"])
+    diff.write_bytes(b"diff bytes")
+    inventory = tmp_path / "inventory.json"
+    inventory.write_text(
+        json.dumps(
+            {
+                "expected_archives": records,
+                "archive_paths": {k: str(v) for k, v in paths.items()},
+                "metadata_paths": {k: str(v) for k, v in metadata_paths.items()},
+            }
+        )
+    )
+    output = tmp_path / "plan.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "planner",
+            "--context",
+            str(context),
+            "--diff",
+            str(diff),
+            "--inventory",
+            str(inventory),
+            "--output",
+            str(output),
+        ],
+    )
+    assert planner.main() == 0
+    assert diff.read_bytes() == b"diff bytes"
