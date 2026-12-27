@@ -157,6 +157,18 @@ def test_regenerate_lock_rejects_unsupported_provenance(tmp_path, monkeypatch, c
     run.assert_not_called()
 
 
+def test_regenerate_runtime_only_lock_without_provenance_leaves_it_untouched(tmp_path, monkeypatch):
+    lock = tmp_path / "requirements.lock"
+    original = "# Runtime dependencies\npackaging==25.0\n"
+    lock.write_text(original, encoding="utf-8")
+    run = Mock()
+    monkeypatch.setattr(sdd.subprocess, "run", run)
+
+    assert sdd.regenerate_lockfile(lock, {"MYPY_VERSION": "2.4.0"}) == ([], [])
+    run.assert_not_called()
+    assert lock.read_text(encoding="utf-8") == original
+
+
 @pytest.mark.parametrize("hashed", [False, True])
 @pytest.mark.parametrize("recorded_upgrade", [False, True])
 def test_regenerate_lock_replays_own_canonical_upgrade(
@@ -872,3 +884,392 @@ def test_align_quoted_tool_pins_skips_related_packages_and_non_exact_specs() -> 
         'pip install "pytest==9.2.0" "pytest-xdist==3.8.0" "pytest-cov==7.1.0"\n'
         'unquoted pytest==9.1.1 and "pytest>=9.1.1" stay put\n'
     )
+
+
+# --- Coverage for remaining branches (pin map, uv age limit, creation, locks, pre-commit) ---
+
+
+def test_pinned_dev_tools_maps_only_version_keys_and_rejects_unknown() -> None:
+    pins = {"RUFF_VERSION": "1", "BLACK_VERSION": "2", "OTHER": "x"}
+    assert sdd.pinned_dev_tools(pins) == {"RUFF_VERSION": "ruff", "BLACK_VERSION": "black"}
+    with pytest.raises(ValueError, match="NEWTOOL_VERSION, ZED_VERSION"):
+        sdd.pinned_dev_tools({"ZED_VERSION": "1", "NEWTOOL_VERSION": "2", "RUFF_VERSION": "1"})
+
+
+def test_uv_age_limit_block_renders_consumer_boolean_exemptions() -> None:
+    block = sdd.uv_age_limit_block({"internal-pkg": True, "ruff": True})
+    parsed = tomllib.loads(block)["tool"]["uv"]
+    assert parsed["exclude-newer"] == sdd.UV_EXCLUDE_NEWER
+    assert parsed["exclude-newer-package"]["internal-pkg"] is True
+    # Managed tools are always forced back to False even if the consumer said True.
+    assert parsed["exclude-newer-package"]["ruff"] is False
+    assert '"internal-pkg" = true' in block
+
+
+def test_sync_uv_age_limit_missing_file_is_noop(tmp_path: Path) -> None:
+    assert sdd.sync_uv_age_limit(tmp_path / "pyproject.toml", apply=True) == ([], [])
+    assert not (tmp_path / "pyproject.toml").exists()
+
+
+@pytest.mark.parametrize(
+    "content,needle",
+    [
+        ("[tool.uv\n", "cannot parse TOML"),
+        ("[tool.uv]\nexclude-newer-package = 3\n", "exclude-newer-package is not a table"),
+        ('[tool]\nuv = { exclude-newer = "1 day" }\n', "not a plain table header"),
+        (
+            '[tool.uv]\nexclude-newer = "1 day"\nexclude-newer-package.foo = true\n',
+            "not a one-line inline table",
+        ),
+        ('[tool.uv]\n"exclude-newer" = "1 day"\n', "edit would not parse"),
+        ('[tool.uv]\nnote = """\nexclude-newer = "x"\n"""\n', "edit did not take"),
+    ],
+)
+def test_sync_uv_age_limit_reports_unsafe_edits_without_writing(
+    tmp_path: Path, content: str, needle: str
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text(content, encoding="utf-8")
+    changes, errors = sdd.sync_uv_age_limit(project, apply=True)
+    assert changes == []
+    assert len(errors) == 1 and needle in errors[0]
+    assert project.read_text(encoding="utf-8") == content
+
+
+def test_sync_uv_age_limit_rewrites_existing_table_in_place(tmp_path: Path) -> None:
+    project = tmp_path / "pyproject.toml"
+    original = (
+        "[tool.uv]\n"
+        'exclude-newer = "1 day"\n'
+        'exclude-newer-package = { "internal" = true }\n'
+        "\n[tool.other]\nkeep = 1\n"
+    )
+    project.write_text(original, encoding="utf-8")
+    changes, errors = sdd.sync_uv_age_limit(project, apply=True)
+    assert errors == []
+    assert changes[0] == f"[tool.uv] exclude-newer: 1 day -> {sdd.UV_EXCLUDE_NEWER}"
+    assert changes[1].startswith("[tool.uv] exclude-newer-package: exempt ruff, black")
+    written = project.read_text(encoding="utf-8")
+    data = tomllib.loads(written)
+    assert data["tool"]["other"] == {"keep": 1}
+    uv = data["tool"]["uv"]
+    assert uv["exclude-newer"] == sdd.UV_EXCLUDE_NEWER
+    assert uv["exclude-newer-package"]["internal"] is True
+    assert all(uv["exclude-newer-package"][n] is False for n in sdd.UV_EXCLUDE_NEWER_EXEMPT)
+    assert written.count("[tool.uv]") == 1
+    # Second run is idempotent.
+    assert sdd.sync_uv_age_limit(project, apply=True) == ([], [])
+
+
+def test_sync_uv_age_limit_inserts_missing_lines_and_check_mode_does_not_write(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    original = '[tool.uv]\nindex-url = "https://example.invalid/simple"\n'
+    project.write_text(original, encoding="utf-8")
+    changes, errors = sdd.sync_uv_age_limit(project, apply=False)
+    assert errors == []
+    assert changes[0] == f"[tool.uv] exclude-newer: (unset) -> {sdd.UV_EXCLUDE_NEWER}"
+    assert project.read_text(encoding="utf-8") == original
+    sdd.sync_uv_age_limit(project, apply=True)
+    uv = tomllib.loads(project.read_text(encoding="utf-8"))["tool"]["uv"]
+    assert uv["index-url"] == "https://example.invalid/simple"
+    assert uv["exclude-newer"] == sdd.UV_EXCLUDE_NEWER
+
+
+def test_parse_env_file_missing_and_malformed_lines(tmp_path: Path, capsys) -> None:
+    missing = tmp_path / "missing.env"
+    assert sdd.parse_env_file(missing) == {}
+    assert "not found, skipping version sync" in capsys.readouterr().out
+    env = tmp_path / "pins.env"
+    env.write_text("# comment\n\nnot-a-pair\n RUFF_VERSION = 1.2 \nX=a=b\n", encoding="utf-8")
+    assert sdd.parse_env_file(env) == {"RUFF_VERSION": "1.2", "X": "a=b"}
+
+
+def test_create_dev_section_without_core_pins_is_empty() -> None:
+    assert sdd.create_dev_dependencies_section({"BLACK_VERSION": "1"}) == ""
+    assert sdd.create_dev_dependencies_section({"RUFF_VERSION": "1"}, use_exact_pins=False) == (
+        'dev = [\n    "ruff>=1",\n]'
+    )
+
+
+def test_find_project_section_end_positions() -> None:
+    assert sdd.find_project_section_end("[tool.x]\n") is None
+    content = '[project]\nname = "x"\n[tool.x]\n'
+    assert content[sdd.find_project_section_end(content) :] == "[tool.x]\n"
+    tail = '[project]\nname = "x"\n'
+    assert sdd.find_project_section_end(tail) == len(tail)
+
+
+def test_sync_pyproject_error_paths(tmp_path: Path) -> None:
+    project = tmp_path / "pyproject.toml"
+    assert sdd.sync_pyproject(project, {"RUFF_VERSION": "1"}) == (
+        [],
+        [f"pyproject.toml not found at {project}"],
+    )
+    project.write_text('[project]\nname = "x"\n', encoding="utf-8")
+    assert sdd.sync_pyproject(project, {"RUFF_VERSION": "1"}) == (
+        [],
+        ["No dev dependencies section found in pyproject.toml"],
+    )
+    assert sdd.sync_pyproject(project, {"BLACK_VERSION": "1"}, create_if_missing=True) == (
+        [],
+        ["Could not create dev dependencies section - no pins available"],
+    )
+    assert project.read_text(encoding="utf-8") == '[project]\nname = "x"\n'
+
+
+def test_sync_pyproject_creates_dev_under_existing_optional_header(tmp_path: Path) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "x"\nversion = "1"\n[project.optional-dependencies]\n'
+        'docs = ["mkdocs"]\n',
+        encoding="utf-8",
+    )
+    pins = {"RUFF_VERSION": "0.9", "PYTEST_VERSION": "8.0"}
+    changes, errors = sdd.sync_pyproject(project, pins, apply=True, create_if_missing=True)
+    assert errors == []
+    assert changes == ["ruff: (new) -> ==0.9", "pytest: (new) -> ==8.0"]
+    optional = tomllib.loads(project.read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]
+    assert optional == {"dev": ["ruff==0.9", "pytest==8.0"], "docs": ["mkdocs"]}
+
+
+@pytest.mark.parametrize("apply", [True, False])
+def test_sync_pyproject_adds_optional_section_after_project(tmp_path: Path, apply: bool) -> None:
+    project = tmp_path / "pyproject.toml"
+    original = '[project]\nname = "x"\nversion = "1"\n\n[tool.black]\nline-length = 100\n'
+    project.write_text(original, encoding="utf-8")
+    changes, errors = sdd.sync_pyproject(
+        project, {"MYPY_VERSION": "1.5"}, apply=apply, use_exact_pins=False, create_if_missing=True
+    )
+    assert errors == [] and changes == ["mypy: (new) -> >=1.5"]
+    if not apply:
+        assert project.read_text(encoding="utf-8") == original
+        return
+    data = tomllib.loads(project.read_text(encoding="utf-8"))
+    assert data["project"]["optional-dependencies"] == {"dev": ["mypy>=1.5"]}
+    assert data["tool"]["black"] == {"line-length": 100}
+
+
+def test_workflow_pin_paths_dedupes_default_and_explicit(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    default = sdd.QUOTED_PIN_WORKFLOWS[0]
+    assert sdd.workflow_pin_paths() == []
+    missing = Path("missing.yml")
+    assert sdd.workflow_pin_paths(missing) == [missing]
+    default.parent.mkdir(parents=True)
+    default.write_text("x\n", encoding="utf-8")
+    assert sdd.workflow_pin_paths(tmp_path / default) == [default]
+
+
+def test_sync_workflow_run_pins_missing_and_escaped_destination(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    missing = Path("nope.yml")
+    assert sdd.sync_workflow_run_pins(missing, {"PYTEST_VERSION": "8"}) == (
+        [],
+        [f"workflow file not found at {missing}"],
+    )
+    outside = tmp_path / "outside.yml"
+    original = 'run: pip install "pytest==7.0"\n'
+    outside.write_text(original, encoding="utf-8")
+    # Check mode reports without needing a local destination.
+    assert sdd.sync_workflow_run_pins(outside, {"PYTEST_VERSION": "8"}) == (
+        ["outside.yml:pytest: ==7.0 -> ==8"],
+        [],
+    )
+    changes, errors = sdd.sync_workflow_run_pins(outside, {"PYTEST_VERSION": "8"}, apply=True)
+    assert changes == []
+    assert errors == [f"write destination must remain repository-local: {outside}"]
+    assert outside.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(
+    "command,needle",
+    [
+        ("uv pip compile pyproject.toml -o", "missing compile option value"),
+        ("uv pip compile pyproject.toml --extra= -o requirements.lock", "invalid compile option"),
+        ("uv pip compile pyproject.toml --extra -x -o requirements.lock", "invalid compile option"),
+        (
+            "uv pip compile pyproject.toml -o requirements.lock -o requirements.lock",
+            "duplicate output destination",
+        ),
+        ("uv pip compile --group :dev -o requirements.lock", "invalid explicit group input"),
+        ("uv pip compile --group pyproject.toml: -o requirements.lock", "invalid explicit group"),
+        ("uv pip compile pyproject.toml -P @bad -o requirements.lock", "invalid package upgrade"),
+        ("uv pip compile pyproject.toml -o requirements.lock", "compile output or inputs"),
+    ],
+)
+def test_regenerate_lock_rejects_malformed_options(tmp_path, monkeypatch, command, needle):
+    monkeypatch.chdir(tmp_path)
+    if "compile output or inputs" not in needle:
+        Path("pyproject.toml").write_text("[project]\nname='example'\nversion='1'\n")
+    else:
+        command = command.replace("pyproject.toml ", "")
+    lock = Path("requirements.lock")
+    lock.write_text(f"# {command}\nmypy==2.4.0\n")
+    run = Mock()
+    monkeypatch.setattr(sdd.subprocess, "run", run)
+    changes, errors = sdd.regenerate_lockfile(lock, {"MYPY_VERSION": "2.4.0"})
+    assert changes == []
+    assert len(errors) == 1 and needle in errors[0]
+    run.assert_not_called()
+
+
+def test_regenerate_lock_keeps_non_canonical_upgrade_and_skips_absent_tools(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("pyproject.toml").write_text("[project]\nname='example'\nversion='1'\n")
+    lock = Path("requirements.lock")
+    lock.write_text(
+        "# uv pip compile pyproject.toml -P requests==2.0 -o requirements.lock\nmypy==2.3.0\n"
+    )
+    run = Mock(side_effect=lambda *_a, **_k: lock.write_text(lock.read_text() + "# resolved\n"))
+    monkeypatch.setattr(sdd.subprocess, "run", run)
+    changes, errors = sdd.regenerate_lockfile(lock, {"MYPY_VERSION": "2.4.0", "RUFF_VERSION": "1"})
+    assert errors == [] and changes
+    args = run.call_args.args[0]
+    assert args[args.index("-P") + 1] == "requests==2.0"
+    assert "mypy==2.4.0" in args
+    assert not any(a.startswith("ruff==") for a in args)
+
+
+def test_regenerate_lock_missing_file_is_noop(tmp_path: Path) -> None:
+    assert sdd.regenerate_lockfile(tmp_path / "requirements.lock", {"MYPY_VERSION": "1"}) == (
+        [],
+        [],
+    )
+
+
+def test_sync_lockfile_apply_preserves_missing_trailing_newline(tmp_path: Path) -> None:
+    lock = tmp_path / "requirements.lock"
+    lock.write_text("ruff==0.1\nblack==1.0", encoding="utf-8")
+    changes, errors = sdd.sync_lockfile(lock, {"RUFF_VERSION": "0.2"}, apply=True)
+    assert errors == [] and changes == ["requirements.lock:ruff: 0.1 -> ==0.2"]
+    assert lock.read_text(encoding="utf-8") == "ruff==0.2\nblack==1.0"
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        ("  rev: v1", None),
+        ("- repo: https://github.com/psf/black.git", "psf/black"),
+        ("- repo: 'https://GitHub.com/Astral-sh/ruff-pre-commit/'", "astral-sh/ruff-pre-commit"),
+        ("- repo: https://gitlab.com/psf/black", "https://gitlab.com/psf/black"),
+        ("- repo: local", "local"),
+    ],
+)
+def test_pre_commit_repo_name_normalizes_urls(line, expected) -> None:
+    assert sdd._pre_commit_repo_name(line) == expected
+
+
+PRE_COMMIT_SAMPLE = (
+    "repos:\r\n"
+    "  - repo: https://github.com/psf/black\r\n"
+    "    rev: 23.1.0  # keep\r\n"
+    "    hooks:\r\n"
+    "      - id: black\r\n"
+    "  - repo: https://github.com/astral-sh/ruff-pre-commit\r\n"
+    "    rev: 'v0.1.0'\r\n"
+    "  - repo: https://github.com/pre-commit/mirrors-mypy\r\n"
+    "    rev: v1.5.0\r\n"
+    "  - repo: https://github.com/pycqa/isort\r\n"
+    "    rev: 5.0.0\r\n"
+    "  - repo: https://github.com/other/tool\r\n"
+    "    rev: 9.9.9\r\n"
+)
+
+
+def test_sync_pre_commit_config_check_and_apply(tmp_path: Path) -> None:
+    config = tmp_path / ".pre-commit-config.yaml"
+    config.write_bytes(PRE_COMMIT_SAMPLE.encode())
+    pins = {"BLACK_VERSION": "24.0.0", "RUFF_VERSION": "0.2.0", "MYPY_VERSION": "1.5.0"}
+    expected = [
+        ".pre-commit-config.yaml:psf/black: 23.1.0 -> 24.0.0",
+        ".pre-commit-config.yaml:astral-sh/ruff-pre-commit: v0.1.0 -> v0.2.0",
+    ]
+    assert sdd.sync_pre_commit_config(config, pins) == (expected, [])
+    assert config.read_bytes() == PRE_COMMIT_SAMPLE.encode()
+    assert sdd.sync_pre_commit_config(config, pins, apply=True) == (expected, [])
+    written = config.read_bytes().decode()
+    assert written == PRE_COMMIT_SAMPLE.replace(
+        "rev: 23.1.0  # keep", "rev: 24.0.0  # keep"
+    ).replace("rev: 'v0.1.0'", "rev: 'v0.2.0'")
+    assert sdd.sync_pre_commit_config(config, pins, apply=True) == ([], [])
+
+
+def test_sync_pre_commit_config_missing_file(tmp_path: Path) -> None:
+    assert sdd.sync_pre_commit_config(tmp_path / "x.yaml", {"BLACK_VERSION": "1"}) == ([], [])
+
+
+def test_main_pre_commit_flag_applies_hook_revision(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    env = tmp_path / "pins.env"
+    _write_env_file(env, {"RUFF_VERSION": "0.2.0", "BLACK_VERSION": "24.0.0"})
+    _write_pyproject(tmp_path / "pyproject.toml", "0.2.0", "24.0.0")
+    Path(".pre-commit-config.yaml").write_text(
+        "repos:\n  - repo: https://github.com/psf/black\n    rev: 23.1.0\n", encoding="utf-8"
+    )
+    assert sdd.main(["--apply", "--pre-commit", "--pin-file", str(env)]) == 0
+    assert "rev: 24.0.0" in Path(".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "psf/black: 23.1.0 -> 24.0.0" in capsys.readouterr().out
+
+
+def test_main_rejects_check_with_apply() -> None:
+    with pytest.raises(SystemExit) as error:
+        sdd.main(["--check", "--apply"])
+    assert error.value.code == 2
+
+
+def test_main_without_pins_returns_2(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    env = tmp_path / "pins.env"
+    env.write_text("# nothing\n", encoding="utf-8")
+    assert sdd.main(["--pin-file", str(env)]) == 2
+    assert "No pins found in env file" in capsys.readouterr().err
+
+
+def test_main_defaults_to_check_and_reports_errors(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    env = tmp_path / "pins.env"
+    _write_env_file(env, {"RUFF_VERSION": "0.2.0"})
+    # No pyproject.toml: sync_pyproject reports an error and main exits 2.
+    assert sdd.main(["--pin-file", str(env)]) == 2
+    err = capsys.readouterr().err
+    assert "Error: pyproject.toml not found at pyproject.toml" in err
+    # With an outdated pin and no flags, main runs in check mode (exit 1, no write).
+    _write_pyproject(tmp_path / "pyproject.toml", "0.1.0", "24.0.0")
+    before = Path("pyproject.toml").read_text(encoding="utf-8")
+    assert sdd.main(["--pin-file", str(env)]) == 1
+    assert "Run with --apply" in capsys.readouterr().out
+    assert Path("pyproject.toml").read_text(encoding="utf-8") == before
+
+
+def test_sync_uv_age_limit_only_limit_drift_keeps_string_exemptions(tmp_path: Path) -> None:
+    project = tmp_path / "pyproject.toml"
+    block = sdd.uv_age_limit_block({"internal": "2024-01-01T00:00:00Z"})
+    assert '"internal" = "2024-01-01T00:00:00Z"' in block
+    project.write_text(block.replace(sdd.UV_EXCLUDE_NEWER, "1 day", 1), encoding="utf-8")
+    changes, errors = sdd.sync_uv_age_limit(project, apply=True)
+    assert errors == []
+    assert changes == [f"[tool.uv] exclude-newer: 1 day -> {sdd.UV_EXCLUDE_NEWER}"]
+    uv = tomllib.loads(project.read_text(encoding="utf-8"))["tool"]["uv"]
+    assert uv["exclude-newer-package"]["internal"] == "2024-01-01T00:00:00Z"
+
+
+def test_sync_pre_commit_config_skips_non_rev_lines_inside_managed_repo(tmp_path: Path) -> None:
+    config = tmp_path / ".pre-commit-config.yaml"
+    config.write_text(
+        "repos:\n  - repo: https://github.com/psf/black\n    hooks:\n      - id: black\n"
+        "    rev: 23.1.0\n",
+        encoding="utf-8",
+    )
+    changes, _ = sdd.sync_pre_commit_config(config, {"BLACK_VERSION": "24.0.0"}, apply=True)
+    assert changes == [".pre-commit-config.yaml:psf/black: 23.1.0 -> 24.0.0"]
+    assert config.read_text(encoding="utf-8").endswith("    rev: 24.0.0\n")

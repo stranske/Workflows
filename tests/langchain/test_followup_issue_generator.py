@@ -3193,3 +3193,21 @@ def test_extract_json_multiple_invalid_json():
     text = "First {invalid. Second {also invalid. No valid JSON."
     result = followup_issue_generator._extract_json(text)
     assert result == {}
+
+
+def test_extract_json_skips_decoded_non_dict_then_returns_later_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decoder = json.JSONDecoder()
+    original = decoder.raw_decode
+    calls = {"count": 0}
+
+    def fake_raw_decode(self, text: str, idx: int):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return ([1, 2], idx + 3)
+        return original(text, idx)
+
+    monkeypatch.setattr(json.JSONDecoder, "raw_decode", fake_raw_decode)
+
+    assert followup_issue_generator._extract_json('noise {[]} tail {"ok": true}') == {"ok": True}

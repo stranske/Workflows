@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from pathlib import Path
-from subprocess import CompletedProcess, TimeoutExpired
+from subprocess import CompletedProcess, TimeoutExpired, run
 
 import pytest
 from scripts import check_docs_drift as docs_drift
@@ -66,6 +67,52 @@ def test_upstream_qualification_stops_at_list_blank_and_section_boundaries(
     tmp_path: Path, text: str
 ) -> None:
     _write(tmp_path / "AGENTS.md", text)
+
+    assert [record["path"] for record in check_dangling_references(tmp_path, ["AGENTS.md"])] == [
+        "docs/local.md"
+    ]
+
+
+def test_later_continuation_line_can_qualify_upstream_reference(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "AGENTS.md",
+        "## Source Of Truth\n"
+        "1. Read `docs/upstream.md`.\n"
+        "   Follow the shared standards there.\n"
+        "   The document lives in stranske/Workflows.\n"
+        "2. Read `docs/local.md`.\n",
+    )
+
+    assert check_dangling_references(tmp_path, ["AGENTS.md"]) == [
+        {
+            "type": "dangling_reference",
+            "path": "docs/local.md",
+            "detail": "Referenced in AGENTS.md",
+        }
+    ]
+
+
+def test_source_of_truth_intro_keeps_local_references(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "AGENTS.md",
+        "## Source Of Truth\n"
+        "Read `docs/local.md` for this repository.\n"
+        "The shared standards come from stranske/Workflows.\n"
+        "\n"
+        "1. stranske/Workflows\n"
+        "   Read `docs/upstream.md` for shared guidance.\n",
+    )
+
+    assert [record["path"] for record in check_dangling_references(tmp_path, ["AGENTS.md"])] == [
+        "docs/local.md"
+    ]
+
+
+def test_explicit_upstream_reference_outside_source_of_truth(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "AGENTS.md",
+        "Read `docs/custom.md` in stranske/Workflows.\nRead `docs/local.md` in this repository.\n",
+    )
 
     assert [record["path"] for record in check_dangling_references(tmp_path, ["AGENTS.md"])] == [
         "docs/local.md"
@@ -199,6 +246,15 @@ def test_mentioned_workflow_filenames_skips_template_context_for_root_filename()
     assert _mentioned_workflow_filenames(text, {"health-72-template-sync.yml"}) == set()
 
 
+def test_mentioned_workflow_filenames_excludes_consumer_only_root_shaped_link() -> None:
+    text = (
+        "Consumer setup uses `.github/workflows/consumer-only.yml` and `.github/workflows/ci.yml`.\n"
+        "The Workflows inventory also lists `.github/workflows/retired.yml`.\n"
+    )
+
+    assert _mentioned_workflow_filenames(text, {"ci.yml"}) == {"ci.yml", "retired.yml"}
+
+
 def test_check_workflow_inventory_reports_undocumented_workflow(tmp_path: Path) -> None:
     root = _repo(
         tmp_path,
@@ -225,6 +281,17 @@ def test_check_workflow_inventory_reports_documented_but_missing_workflow(
 
     assert [(record["type"], record["path"]) for record in drift] == [
         ("documented_but_missing", "missing.yml")
+    ]
+
+
+def test_check_workflow_inventory_detects_root_path_after_escaped_newline(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path,
+        workflows_doc=r"Inventory entry: \n.github/workflows/retired.yml" + "\n",
+    )
+
+    assert [(record["type"], record["path"]) for record in check_workflow_inventory(root)] == [
+        ("documented_but_missing", "retired.yml")
     ]
 
 
@@ -280,6 +347,23 @@ def test_check_dangling_references_reports_only_missing_files(tmp_path: Path) ->
 
     assert [(record["type"], record["path"]) for record in drift] == [
         ("dangling_reference", "scripts/missing.py")
+    ]
+
+
+def test_check_dangling_references_ignores_missing_generated_outputs(tmp_path: Path) -> None:
+    run(["git", "init", "--quiet", str(tmp_path)], check=True, capture_output=True)
+    _write(tmp_path / ".gitignore", "/docs/generated/\n")
+    _write(
+        tmp_path / "docs/guide.md",
+        "Read `docs/generated/report.md` and `docs/missing.md`.\n",
+    )
+
+    assert check_dangling_references(tmp_path, ["docs/guide.md"]) == [
+        {
+            "type": "dangling_reference",
+            "path": "docs/missing.md",
+            "detail": "Referenced in docs/guide.md",
+        }
     ]
 
 
@@ -401,3 +485,38 @@ def test_cli_only_filter(tmp_path: Path) -> None:
     filtered = [record for record in drift if record["path"] in {"orphan.yml"}]
     assert len(filtered) == 1
     assert filtered[0]["path"] == "orphan.yml"
+
+
+def test_cli_json_and_report_outputs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _repo(tmp_path, workflows_doc="Inventory intentionally empty.\n")
+    report_path = tmp_path / "drift.json"
+
+    assert main(["--repo-root", str(root), "--json", "--report", str(report_path)]) == 0
+
+    stdout_report = json.loads(capsys.readouterr().out)
+    file_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert stdout_report["summary"]["drift"] == 0
+    assert file_report["summary"]["drift"] == 0
+
+
+def test_cli_only_filter_limits_json_drift_records(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repo(
+        tmp_path,
+        workflows=("orphan.yml", "unselected.yml", "other.yml"),
+        workflows_doc="Documents `other.yml` only.\n",
+    )
+
+    assert main(["--repo-root", str(root), "--only", "orphan.yml", "--json"]) == 1
+
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["path"] for item in payload["drift"]] == ["orphan.yml"]
+
+
+def test_cli_missing_requested_doc_returns_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--repo-root", str(tmp_path), "--docs", "missing.md"]) == 2
+    captured = capsys.readouterr()
+    assert "requested docs not found" in captured.err
