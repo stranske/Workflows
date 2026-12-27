@@ -1,13 +1,17 @@
 import importlib
 import json
+import sys
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from scripts import repo_review_body_writer as body_writer
 from scripts import repo_review_round2_runner as runner
+from scripts import upload_repo_review_issues as uploader
+from scripts.repo_review_improvements import write_improvements
+from scripts.repo_review_queue_builder import build_queue
 
 
 def test_invoke_codex_uses_supported_approval_flag(
@@ -2134,26 +2138,66 @@ def _monthly_extend_candidate(title: str = "Monthly product extension") -> dict[
     return {
         **_candidate(title),
         "scope": "extend",
-        "product_contract": "docs/PRODUCT.md:1",
+        "product_contract": "docs/PRODUCT_CONTRACT.md:1",
         "closest_code": "src/example.py:1",
         "searches": ["rg -n example src"],
         "live_check": {"input": "sample", "expected_output": "expected"},
         "strongest_objection": "Adds visible surface area before operators ask for it.",
+        "required_change": "Expose monthly usage totals in the product report.",
+        "tasks": [
+            "Read usage events from the existing product log.",
+            "Aggregate usage events by calendar month.",
+            "Display the resulting totals in the product report.",
+            "Check the new output against recorded usage events.",
+        ],
+        "acceptance_criteria": [
+            "The product report displays the current monthly total.",
+            "The report regression test checks the total against recorded events.",
+            "Events from the previous month do not affect the total.",
+        ],
     }
 
 
-def test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path: Path) -> None:
-    """Round-2 must not put monthly extensions in converged_candidates.
-
-    Confirmed extend proposals belong only in ``extend_candidates``, which feed
-    ``improvements.json`` and require ``upload_repo_review_issues --extend-pick``.
-    ``_resolution_without_extend_merge`` blocks agree-merge paths that would smuggle
-    ``scope: extend`` into the regular approved queue.
-    """
+def test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copied monthly proposal must still require an explicit upload pick."""
     repo = "stranske/Example"
     output_dir = tmp_path / "review"
     extend = _monthly_extend_candidate()
-    fix = {**_candidate("Regular repair"), "scope": "fix"}
+    fix = {
+        **_candidate("Regular repair"),
+        "scope": "fix",
+        "body": """## Why
+
+The repository has a reviewed workflow that needs deterministic test coverage.
+
+## Scope
+
+Add a regression test around the existing example script.
+
+## Non-Goals
+
+Leave unrelated workflows outside the scope of this repair.
+
+## Tasks
+
+- [ ] Add a fixture for the example script inputs.
+- [ ] Run the script against the recorded example input.
+- [ ] Assert that the expected output appears in the report.
+- [ ] Document the command in the existing testing guide.
+
+## Acceptance Criteria
+
+- [ ] The script produces the expected report for the recorded input.
+- [ ] Removing the expected output causes the regression test to fail.
+- [ ] The documented command runs with local fixtures.
+
+## Implementation Notes
+
+Exercise `scripts/example.py` from `tests/scripts/test_example.py`.
+""",
+    }
     codex_path = runner.round1_findings_path(output_dir, "codex", repo)
     codex_path.parent.mkdir(parents=True, exist_ok=True)
     codex_path.write_text(
@@ -2176,14 +2220,18 @@ def test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path:
     extend_key = runner.CandidateKey("codex", 2)
     fix_key = runner.CandidateKey("codex", 1)
 
-    merge_into_fix = runner.CandidateResolution(
+    explicit_extend_merge = runner.CandidateResolution(
         key=fix_key,
         status="converged-merge",
         merge_proposal={**extend, "scope": "extend"},
     )
-    stripped = runner._resolution_without_extend_merge(merge_into_fix, round1_index)
-    assert stripped.status == "converged-keep"
-    assert stripped.merge_proposal is None
+
+    # The marks can copy the proposal without its optional scope or source reference.
+    merge_into_fix = runner.CandidateResolution(
+        key=fix_key,
+        status="converged-merge",
+        merge_proposal={field: extend[field] for field in ("title", "gap", "required_change")},
+    )
 
     extend_resolution = runner.CandidateResolution(
         key=extend_key,
@@ -2199,7 +2247,7 @@ def test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path:
         round1_paths=round1_paths,
         turn_outputs=[],
         turns_completed=1,
-        final_resolutions={extend_key: extend_resolution},
+        final_resolutions={fix_key: merge_into_fix, extend_key: extend_resolution},
         meta_proposal=None,
         meta_status="absent",
         deadlocked_reason_max_turns_exhausted=False,
@@ -2207,8 +2255,48 @@ def test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path:
 
     assert len(payload["extend_candidates"]) == 1
     assert payload["extend_candidates"][0]["scope"] == "extend"
-    assert payload["converged_candidates"] == []
     assert all(item.get("scope") != "extend" for item in payload.get("converged_candidates", []))
+
+    converged_path = runner.round2_converged_path(output_dir, repo)
+    converged_path.parent.mkdir(parents=True)
+    converged_path.write_text(json.dumps(payload), encoding="utf-8")
+    feedback = output_dir / "feedback.json"
+    feedback.write_text(
+        json.dumps({"decisions": {repo: {"decision": "approve"}}}), encoding="utf-8"
+    )
+    queue = output_dir / "approved-issue-queue.json"
+    queue.write_text(json.dumps(build_queue(output_dir / "round2", feedback)), encoding="utf-8")
+    today = date.today()
+    improvements = output_dir / "improvements.json"
+    assert write_improvements(improvements, [repo], today) == 1
+    identifier = json.loads(improvements.read_text(encoding="utf-8"))["entries"][0]["id"]
+
+    created = []
+
+    def create_issue(issue, _prefix):
+        created.append(issue["title"])
+        return f"https://github.com/{repo}/issues/{len(created)}"
+
+    monkeypatch.setattr(uploader, "date", SimpleNamespace(today=lambda: today))
+    monkeypatch.setattr(uploader, "fetch_open_issues", lambda *_args: [])
+    monkeypatch.setattr(uploader, "ensure_labels", lambda *_args: None)
+    monkeypatch.setattr(uploader, "author_issue_batch", lambda issues, **_kwargs: (issues, {}))
+    monkeypatch.setattr(uploader, "record_authoring_delivery", lambda *_args: None)
+    monkeypatch.setattr(uploader, "create_issue", create_issue)
+    argv = ["upload_repo_review_issues", "--queue", str(queue), "--apply"]
+
+    monkeypatch.setattr(sys, "argv", argv)
+    assert uploader.main() == 0
+    assert created == [fix["title"]], "normal upload must select only the regular repair"
+
+    created.clear()
+    monkeypatch.setattr(sys, "argv", [*argv, "--extend-pick", identifier])
+    assert uploader.main() == 0
+    assert created == [extend["title"]]
+
+    stripped = runner._resolution_without_extend_merge(explicit_extend_merge, round1_index)
+    assert stripped.status == "converged-keep"
+    assert stripped.merge_proposal is None
 
 
 def test_monthly_extend_deliberate_break_without_merge_strip_fails(
@@ -2220,5 +2308,5 @@ def test_monthly_extend_deliberate_break_without_merge_strip_fails(
         "_resolution_without_extend_merge",
         lambda resolution, _round1_index: resolution,
     )
-    with pytest.raises(AssertionError):
-        test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path)
+    with pytest.raises(AssertionError, match="normal upload must select only the regular repair"):
+        test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path, monkeypatch)

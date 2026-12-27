@@ -1650,7 +1650,20 @@ def _resolution_without_extend_merge(
     if resolution.status != "converged-merge" or not resolution.merge_proposal:
         return resolution
     proposal = resolution.merge_proposal
-    if proposal.get("scope") == "extend":
+    # Merge marks can copy a monthly proposal without its scope or source reference.
+    title = proposal.get("title")
+    required_change = proposal.get("required_change")
+    copies_extend = (
+        title
+        and required_change
+        and any(
+            candidate.get("scope") == "extend"
+            and candidate.get("title") == title
+            and candidate.get("required_change") == required_change
+            for candidate in round1_index.values()
+        )
+    )
+    if proposal.get("scope") == "extend" or copies_extend:
         return CandidateResolution(
             key=resolution.key,
             status="converged-keep",
