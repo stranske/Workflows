@@ -433,10 +433,27 @@ def calculate(snapshot: dict[str, Any], now: datetime) -> dict[str, Any]:
 
 
 def fingerprint(report: dict[str, Any]) -> str:
+    """Identify the report's *result*, not the window it was sampled in.
+
+    Hashes the objective results (advisory SLO state and per-metric breach
+    flags) and the collection status. Timestamps, window bounds, collection
+    limitations (which name the window) and raw metric numbers are left out, so
+    a later window with the same result keeps the same fingerprint and Health 83
+    edits its latest tracker comment instead of posting another one (#6043).
+    Any change in state or in a breach flag (met to missed or back) changes it.
+    """
+    collection = report["collection"]
+    advisory = report["advisory_slo"]
     evidence = {
-        "collection": report["collection"],
-        "metrics": report["metrics"],
-        "advisory_slo": report["advisory_slo"],
+        "collection": {
+            "history_complete": bool(collection.get("history_complete", False)),
+            "window_complete": bool(collection.get("window_complete", False)),
+            "failures": sorted(str(failure) for failure in collection.get("failures", [])),
+        },
+        "advisory_slo": {
+            "state": advisory.get("state"),
+            "breaches": dict(advisory.get("breaches", {})),
+        },
     }
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()[:16]
 

@@ -80,7 +80,10 @@ one inexpensive delivery attempt.
 
 The dedicated durable tracker
 ([#2897](https://github.com/stranske/Workflows/issues/2897)) receives a comment
-only when the report's material-evidence fingerprint changes, while its
+only when the report's result fingerprint changes: the advisory SLO state, any
+breach flag, or the collection status (completeness and failures). Window
+bounds, timestamps and metric numbers are not part of it, so when only numbers
+move inside the same result the latest report comment is edited in place. Its
 marked summary block at the top of the issue body is refreshed on every run.
 For current sync
 work, use the [campaign queue in the durable tracker inventory](DURABLE_TRACKING_ISSUES.md#current-durable-trackers).
