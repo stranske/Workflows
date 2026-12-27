@@ -236,7 +236,14 @@ def test_identify_mutation_targets_by_log_pattern():
     _assert_consumer_mypy_receipt(observation)
 
 
-def test_manifest_synced_helpers_typecheck_without_repo_overrides(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "script_name",
+    ["check_docs_drift.py", "sync_status_file_ignores.py", "check_test_reversal.py"],
+    ids=["check-docs-drift", "sync-status-file-ignores", "check-test-reversal"],
+)
+def test_manifest_synced_helpers_typecheck_without_repo_overrides(
+    tmp_path: Path, script_name: str
+) -> None:
     """Keep consumer-delivered helpers clean under a consumer mypy run."""
     from mypy import api as mypy_api
 
@@ -249,8 +256,7 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(tmp_path: Path
             str(config),
             "--cache-dir",
             str(tmp_path / "mypy-cache"),
-            str(ROOT / "scripts/check_docs_drift.py"),
-            str(ROOT / "scripts/sync_status_file_ignores.py"),
+            str(ROOT / "scripts" / script_name),
         ]
     )
 
