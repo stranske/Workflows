@@ -1977,6 +1977,16 @@ function isActionableChecklistItemText(text) {
   return !isStatusMetricChecklistItem(text) && !isPlaceholderChecklistItem(text);
 }
 
+function isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, { inDetails, inAdditionalPrTasks }) {
+  if (!item || item.checked || !isActionableChecklistItemText(item.text)) {
+    return false;
+  }
+  if (!checkedCanonicalTaskKeys.has(normaliseTaskKey(item.text))) {
+    return false;
+  }
+  return inDetails || inAdditionalPrTasks;
+}
+
 // The source-derived summary remains the canonical section parser input, but
 // visible checkboxes outside it must also reach both dispatch and live reporting.
 function parseKeepaliveChecklistSections(body) {
@@ -1985,6 +1995,11 @@ function parseKeepaliveChecklistSections(body) {
   for (const key of ['tasks', 'acceptance']) {
     sections[key] = visibleChecklistContent(sections[key]);
   }
+  const checkedCanonicalTaskKeys = new Set(
+    extractChecklistItems(sections.tasks)
+      .filter((item) => item.checked && isActionableChecklistItemText(item.text))
+      .map((item) => normaliseTaskKey(item.text)),
+  );
   const outside = String(body || '').replace(
     /<!-- auto-status-summary:start -->[\s\S]*?<!-- auto-status-summary:end -->/g, '',
   );
@@ -1994,10 +2009,35 @@ function parseKeepaliveChecklistSections(body) {
     : new Set();
   const additional = [];
   let capturing = false;
+  let detailsDepth = 0;
+  let inAdditionalPrTasks = false;
   for (const line of visibleChecklistContent(outside).split('\n')) {
+    if (/<details\b/i.test(line)) {
+      detailsDepth += 1;
+    }
+    if (/<\/details>/i.test(line)) {
+      detailsDepth = Math.max(0, detailsDepth - 1);
+    }
+    const heading = line.trim().match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      const level = heading[1].length;
+      const title = heading[2].trim();
+      if (/^additional pr tasks$/i.test(title) && level === 3) {
+        inAdditionalPrTasks = true;
+      } else if (level <= 3) {
+        inAdditionalPrTasks = false;
+      }
+    }
+    const echoContext = {
+      inDetails: detailsDepth > 0,
+      inAdditionalPrTasks,
+    };
     const item = extractChecklistItems(line)[0];
     if (item) {
-      capturing = isActionableChecklistItemText(item.text) && !represented.has(itemKey(item));
+      const echo = isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, echoContext);
+      capturing = !echo
+        && isActionableChecklistItemText(item.text)
+        && !represented.has(itemKey(item));
       if (capturing) additional.push(line);
     } else if (capturing && /^\s+\S/.test(line)) {
       additional.push(line);
