@@ -6,15 +6,17 @@ import argparse
 import json
 import re
 import subprocess
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from scripts.check_checks_reported import Evidence, UnknownEvidence, native_gh_pages
-from scripts.keepalive.runner_workflow_churn import MERGE
+from scripts.keepalive.runner_workflow_churn import MERGE, SAMPLE_SIZE, collect_churn
 
 REPO = "stranske/Workflows"
+TRACKING_ISSUE = 6318
 MERGED_AT = datetime.fromisoformat("2026-12-27T05:20:22Z")
 AGENTS = ("cursor", "gemini", "muse")
 KEEPALIVE = ".github/workflows/agents-keepalive-loop.yml"
@@ -24,6 +26,7 @@ _LOG_PREFIX_RE = re.compile(
     r"^\ufeff?(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s+)?"
 )
 _PUSH_RECEIPT_RE = re.compile(r"##\[notice\]Push succeeded \(SHA: ([0-9a-f]{40})\)")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _NO_CHANGE_RUNTIME_LINES = frozenset(
     {
         "No uncommitted changes and no unpushed commits.",
@@ -40,6 +43,10 @@ class IneligibleRun(UnknownEvidence):
 
 class UnverifiedAncestry(UnknownEvidence):
     """The checkout could not establish ancestry for a candidate commit."""
+
+
+class ClosureNotReady(UnknownEvidence):
+    """Closing the tracking issue is prohibited until A3 and A4 are complete."""
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -312,9 +319,228 @@ def find_run(
     raise UnknownEvidence(message)
 
 
+def _strip_inline_code(line: str) -> str:
+    """Replace Markdown inline code spans with spaces while preserving unmatched backticks."""
+    out: list[str] = []
+    idx = 0
+    length = len(line)
+    while idx < length:
+        if line[idx] != "`":
+            out.append(line[idx])
+            idx += 1
+            continue
+        end_ticks = idx
+        while end_ticks < length and line[end_ticks] == "`":
+            end_ticks += 1
+        tick_len = end_ticks - idx
+        search = end_ticks
+        closing_end: int | None = None
+        while search < length:
+            pos = line.find("`", search)
+            if pos == -1:
+                break
+            run_end = pos
+            while run_end < length and line[run_end] == "`":
+                run_end += 1
+            if run_end - pos == tick_len:
+                closing_end = run_end
+                break
+            search = run_end
+        if closing_end is not None:
+            out.append(" ")
+            idx = closing_end
+        else:
+            out.append(line[idx:end_ticks])
+            idx = end_ticks
+    return "".join(out)
+
+
+def _strip_non_closing_markdown(text: str) -> str:
+    """Strip Markdown fenced code blocks, inline code spans, and HTML comments."""
+    lines: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for line in text.splitlines():
+        if fence_char is not None:
+            stripped = line.lstrip(" ")
+            leading_spaces = len(line) - len(stripped)
+            if (
+                leading_spaces <= 3
+                and stripped.startswith(fence_char * fence_len)
+                and stripped.lstrip(fence_char).strip() == ""
+            ):
+                fence_char = None
+                fence_len = 0
+            continue
+        match = _FENCE_OPEN_RE.match(line)
+        if match:
+            marker = match.group(1)
+            if marker[0] != "`" or "`" not in line[match.end() :]:
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
+        lines.append(_strip_inline_code(line))
+    without_code = "\n".join(lines)
+    return re.sub(r"<!--[\s\S]*?-->", " ", without_code)
+
+
+def body_closes_issue(body: str, *, issue_number: int = TRACKING_ISSUE) -> bool:
+    """Return True if a PR body contains a GitHub auto-closing directive for issue_number.
+
+    Matches GitHub's closing keywords (close/closes/closed, fix/fixes/fixed,
+    resolve/resolves/resolved) targeting ``#<issue_number>``,
+    ``stranske/Workflows#<issue_number>``, or the issue URL outside Markdown code
+    blocks, inline code spans, and HTML comments. GitHub's auto-close parser does
+    not understand English negation, so unquoted ``do not close #6318`` also
+    returns True.
+    """
+    if type(issue_number) is not int or issue_number < 1:
+        raise ValueError("issue_number must be a positive integer")
+    cleaned = _strip_non_closing_markdown(body)
+    pattern = re.compile(
+        rf"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
+        rf"(?:(?:{re.escape(REPO)})?#{issue_number}\b|"
+        rf"https://github\.com/{re.escape(REPO)}/issues/{issue_number}(?![0-9A-Za-z_/#-]))"
+    )
+    return pattern.search(cleaned) is not None
+
+
+def _run_id_from_result(result: Mapping[str, Any]) -> int:
+    run_url = str(result.get("run_url", ""))
+    tail = run_url.rsplit("/", 1)[-1]
+    if not tail.isdigit():
+        raise UnknownEvidence(f"Unexpected run URL in verified A3 result: {run_url!r}")
+    return int(tail)
+
+
+def evaluate_closure_readiness(
+    evidence: Evidence,
+    *,
+    run_ids: Mapping[str, int] | None = None,
+    churn_collector: Callable[[], dict[str, Any]] | None = None,
+    issue_number: int = TRACKING_ISSUE,
+) -> dict[str, Any]:
+    """Evaluate combined A3 and A4 readiness for the docs/evidence/issue-6318 closure rule."""
+    if type(issue_number) is not int or issue_number < 1:
+        raise ValueError("issue_number must be a positive integer")
+    explicit_run_ids = dict(run_ids or {})
+    unknown_agents = sorted(set(explicit_run_ids) - set(AGENTS))
+    if unknown_agents:
+        raise ValueError(f"Unknown agent(s) in run_ids: {', '.join(unknown_agents)}")
+
+    collector = collect_churn if churn_collector is None else churn_collector
+
+    a3_results: dict[str, dict[str, Any]] = {}
+    used_run_ids: set[int] = set()
+
+    # Verify explicitly supplied run IDs first so automatic search cannot reuse them.
+    for agent in AGENTS:
+        if agent not in explicit_run_ids:
+            continue
+        run_id = explicit_run_ids[agent]
+        if type(run_id) is not int or run_id < 1:
+            a3_results[agent] = {"status": "pending", "reason": f"Invalid run ID: {run_id!r}"}
+            continue
+        if run_id in used_run_ids:
+            a3_results[agent] = {
+                "status": "pending",
+                "reason": (
+                    f"Duplicate parent run ID {run_id}; A3 requires three distinct parent runs"
+                ),
+            }
+            continue
+        try:
+            verified = verify_run(evidence, agent, run_id)
+            resolved_id = _run_id_from_result(verified)
+            if resolved_id in used_run_ids:
+                raise IneligibleRun(
+                    f"Duplicate parent run ID {resolved_id}; A3 requires three distinct parent runs"
+                )
+            used_run_ids.add(resolved_id)
+            a3_results[agent] = {"status": "verified", **verified}
+        except UnknownEvidence as exc:
+            a3_results[agent] = {"status": "pending", "reason": str(exc)}
+
+    for agent in AGENTS:
+        if agent in a3_results:
+            continue
+        try:
+            verified = find_run(evidence, agent, exclude_run_ids=used_run_ids)
+            resolved_id = _run_id_from_result(verified)
+            if resolved_id in used_run_ids:
+                raise IneligibleRun(
+                    f"Duplicate parent run ID {resolved_id}; A3 requires three distinct parent runs"
+                )
+            used_run_ids.add(resolved_id)
+            a3_results[agent] = {"status": "verified", **verified}
+        except UnknownEvidence as exc:
+            a3_results[agent] = {"status": "pending", "reason": str(exc)}
+
+    ordered_a3 = {agent: a3_results[agent] for agent in AGENTS}
+    missing = [
+        f"A3 ({agent}): {ordered_a3[agent]['reason']}"
+        for agent in AGENTS
+        if ordered_a3[agent]["status"] != "verified"
+    ]
+    a3_complete = all(ordered_a3[agent]["status"] == "verified" for agent in AGENTS)
+
+    a4_complete = False
+    try:
+        churn = collector()
+    except (SystemExit, subprocess.CalledProcessError) as exc:
+        reason = str(exc) or "A4 churn collection failed"
+        a4_result: dict[str, Any] = {"status": "pending", "complete": False, "reason": reason}
+        missing.append(f"A4: {reason}")
+    else:
+        qualifying_count = int(churn.get("qualifying_count", 0))
+        sample_size = int(churn.get("sample_size", SAMPLE_SIZE))
+        if bool(churn.get("complete")) and qualifying_count >= sample_size:
+            a4_complete = True
+            a4_result = {"status": "verified", **churn}
+        else:
+            reason = f"{qualifying_count}/{sample_size} qualifying commits (need >= {sample_size})"
+            a4_result = {"status": "pending", **churn, "complete": False, "reason": reason}
+            missing.append(f"A4: {reason}")
+
+    return {
+        "issue": issue_number,
+        "closure_allowed": a3_complete and a4_complete,
+        "a3_complete": a3_complete,
+        "a4_complete": a4_complete,
+        "missing": missing,
+        "a3": ordered_a3,
+        "a4": a4_result,
+    }
+
+
+def enforce_closure_rule(
+    readiness: Mapping[str, Any],
+    *,
+    pr_body: str | None = None,
+    issue_number: int = TRACKING_ISSUE,
+) -> None:
+    """Enforce docs/evidence/issue-6318/verification.md:17 (keep open until A3 and A4 complete).
+
+    When ``pr_body`` is supplied and does not contain a GitHub auto-closing
+    directive for ``issue_number``, closure is not being attempted and the check
+    passes. Otherwise raises :class:`ClosureNotReady` unless both A3 (all three
+    distinct agents) and A4 (>=10 qualifying commits) are verified complete.
+    """
+    if pr_body is not None and not body_closes_issue(pr_body, issue_number=issue_number):
+        return
+    if readiness.get("closure_allowed"):
+        return
+    missing = readiness.get("missing") or ["A3 and A4 must both be complete"]
+    details = "; ".join(str(item) for item in missing)
+    raise ClosureNotReady(
+        f"Cannot close #{issue_number} until A3 and A4 are complete "
+        f"(docs/evidence/issue-6318/verification.md:17): {details}"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("agent", choices=AGENTS)
+    parser.add_argument("agent", choices=(*AGENTS, "closure"))
     parser.add_argument(
         "run_id", type=int, nargs="?", help="GitHub Actions parent run ID (omit to search)"
     )
@@ -325,7 +551,70 @@ def main() -> None:
         default=[],
         help="Skip a parent run already counted for another agent when searching (repeatable)",
     )
+    parser.add_argument(
+        "--cursor-run-id", type=int, help="Explicit Cursor parent run ID for closure readiness"
+    )
+    parser.add_argument(
+        "--gemini-run-id", type=int, help="Explicit Gemini parent run ID for closure readiness"
+    )
+    parser.add_argument(
+        "--muse-run-id", type=int, help="Explicit Muse parent run ID for closure readiness"
+    )
+    parser.add_argument(
+        "--pr-body-file",
+        type=Path,
+        help="Optional PR body file; only blocks closure mode when it would auto-close the issue",
+    )
+    parser.add_argument(
+        "--issue-number",
+        type=int,
+        default=TRACKING_ISSUE,
+        help=f"Tracking issue number for closure mode (default: {TRACKING_ISSUE})",
+    )
     args = parser.parse_args()
+
+    closure_only_flags = (
+        args.cursor_run_id,
+        args.gemini_run_id,
+        args.muse_run_id,
+        args.pr_body_file,
+    )
+    if args.agent == "closure":
+        if args.issue_number < 1:
+            parser.error("--issue-number must be a positive integer")
+        if args.run_id is not None or args.exclude_run_id:
+            parser.error("run_id and --exclude-run-id cannot be used with closure mode")
+        run_ids = {
+            agent: value
+            for agent, value in (
+                ("cursor", args.cursor_run_id),
+                ("gemini", args.gemini_run_id),
+                ("muse", args.muse_run_id),
+            )
+            if value is not None
+        }
+        pr_body = (
+            args.pr_body_file.read_text(encoding="utf-8") if args.pr_body_file is not None else None
+        )
+        evidence = Evidence(native_gh_pages)
+        readiness = evaluate_closure_readiness(
+            evidence, run_ids=run_ids, issue_number=args.issue_number
+        )
+        print(json.dumps(readiness, indent=2))
+        try:
+            enforce_closure_rule(readiness, pr_body=pr_body, issue_number=args.issue_number)
+        except ClosureNotReady as exc:
+            parser.exit(1, f"{exc}\n")
+        return
+
+    if (
+        any(value is not None for value in closure_only_flags)
+        or args.issue_number != TRACKING_ISSUE
+    ):
+        parser.error(
+            "--cursor-run-id, --gemini-run-id, --muse-run-id, --pr-body-file, and "
+            "--issue-number can only be used with closure mode"
+        )
     if args.run_id is not None and args.exclude_run_id:
         parser.error("--exclude-run-id can only be used when searching")
     evidence = Evidence(native_gh_pages)

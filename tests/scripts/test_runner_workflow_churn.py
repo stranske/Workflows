@@ -181,3 +181,44 @@ def test_real_merge_with_different_runner_changes_on_parents_uses_first_parent(
         "Commits touching 3 or more runner workflows: 1/10 (10.0%) vs "
         "13/33 (39.4%) before the refactor."
     )
+
+
+@pytest.mark.parametrize("commits", [[], SHAS[:9]])
+def test_collect_churn_marks_sample_incomplete_below_ten_commits(git, commits):
+    git.side_effect = ["false\n", HEAD + "\n", "", "\n".join(commits)]
+
+    result = churn.collect_churn()
+
+    assert result == {
+        "merge": churn.MERGE,
+        "head": HEAD,
+        "qualifying_count": len(commits),
+        "sample_size": churn.SAMPLE_SIZE,
+        "complete": False,
+        "sample": [],
+        "multi_workflow_commits": None,
+    }
+
+
+def test_collect_churn_marks_sample_complete_at_ten_commits(git):
+    git.side_effect = [
+        "false\n",
+        HEAD + "\n",
+        "",
+        "\n".join(SHAS) + "\n",
+        f"{CURSOR}\0{GEMINI}\0{MUSE}\0",
+        *[f"{MUSE}\0"] * 9,
+    ]
+
+    result = churn.collect_churn()
+
+    assert result["complete"] is True
+    assert result["qualifying_count"] == 11
+    assert result["sample_size"] == 10
+    assert result["multi_workflow_commits"] == 1
+    assert len(result["sample"]) == 10
+    assert result["sample"][0] == {
+        "sha": SHAS[0],
+        "paths": [CURSOR, GEMINI, MUSE],
+        "runner_count": 3,
+    }
