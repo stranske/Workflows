@@ -193,6 +193,7 @@
         "scripts/check_agents_md_freshness.py",
         "scripts/check_deliberate_break.py",
         "scripts/check_docs_drift.py",
+        "scripts/check_test_reversal.py",
         "scripts/check_test_dependencies.sh",
         "scripts/ci_coverage_delta.py",
         "scripts/ci_history.py",

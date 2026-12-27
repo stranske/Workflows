@@ -446,6 +446,9 @@ scripts:
   - source: scripts/reference_packs.py
     description: "Validates and resolves reference pack configuration for shared runner prompt assembly"
 
+  - source: scripts/check_test_reversal.py
+    description: "Compares parsed pytest assertions between two commits and refuses review repairs that weaken existing tests"
+
   - source: scripts/orchestrator_skill.py
     description: "Validates and resolves exported Orchestrator skill context for remote Codex lanes"
 
