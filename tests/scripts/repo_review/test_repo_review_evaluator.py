@@ -2618,3 +2618,40 @@ def test_build_approved_issue_queue_top_up(tmp_path: Path) -> None:
     queued_repos = [(item["repo"], item["candidate_index"]) for item in queue["issues"]]
     assert all(repo != omitted for repo, _ in queued_repos)
     assert sorted(i for repo, i in queued_repos if repo == stale_pin) == [1, 2]
+
+
+def test_build_approved_issue_queue_top_up_stale_selector_keeps_tier_guard(
+    tmp_path: Path,
+) -> None:
+    """A top-up repo's stale candidate selectors (pinned to an older converged set)
+    must not exempt the meta-audit candidate now at that index from the tier guard;
+    current-cycle selectors still do."""
+    config_path = Path(__file__).resolve().parents[3] / "config" / "repo_review_feedback.json"
+    feedback = json.loads(config_path.read_text(encoding="utf-8"))
+    repo = "stranske/Trend_Model_Project"
+    name = repo.split("/", 1)[1]
+    meta_title = f"Audit {name} duplicate-dedup pattern"
+    states = [_top_up_state(tmp_path, repo)]
+    # Candidate 4 is the meta-audit; name it by index and by title in a stale pin.
+    feedback["decisions"][repo] = dict(
+        feedback["decisions"][repo],
+        approved_candidates=[1, 4],
+        approved_title_patterns=[f"^{meta_title}"],
+    )
+    assert feedback["decisions"][repo]["approved_converged_synthesized_at"] != (
+        "2026-12-20T09:00:00+00:00"
+    )
+
+    queue = evaluator.build_approved_issue_queue(states, feedback, "2026-12-26")
+    titles = {item["title"] for item in queue["issues"]}
+    assert meta_title not in titles
+    assert len(titles) == 3
+    assert any(
+        "candidate 4 (meta-audit)" in w and "high-stakes tiering guard" in w
+        for w in queue["warnings"]
+    )
+
+    # Bound to the current cycle, the explicit naming exempts the meta candidate.
+    feedback["decisions"][repo]["approved_converged_synthesized_at"] = "2026-12-20T09:00:00+00:00"
+    queue = evaluator.build_approved_issue_queue(states, feedback, "2026-12-26")
+    assert meta_title in {item["title"] for item in queue["issues"]}

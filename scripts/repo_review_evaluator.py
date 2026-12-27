@@ -3134,13 +3134,10 @@ def build_approved_issue_queue(
         # matching titles cannot override an approval pinned to another source set.
         # Keep old approvals in the persistent ledger instead of reinterpreting them.
         auto_approve_new = bool(decision.get("auto_approve_new", False))
-        if (
-            not top_up
-            and not auto_approve_new
-            and not feedback_covers_converged(
-                decision, feedback_config.get("generated_on", ""), converged
-            )
-        ):
+        feedback_current = auto_approve_new or feedback_covers_converged(
+            decision, feedback_config.get("generated_on", ""), converged
+        )
+        if not top_up and not feedback_current:
             synth = str((converged or {}).get("synthesized_at") or "").strip()
             warnings.append(
                 f"{state['repo']}: approval feedback is not bound to the current "
@@ -3199,7 +3196,11 @@ def build_approved_issue_queue(
             if (
                 tier is not None
                 and not auto_approve_high
-                and not candidate_explicitly_named(decision, candidate, candidates)
+                # Under top-up, a stale (other-cycle) index or title selector must
+                # not exempt whatever meta/deadlock candidate now holds that slot.
+                and not (
+                    feedback_current and candidate_explicitly_named(decision, candidate, candidates)
+                )
             ):
                 warnings.append(
                     f"{state['repo']} candidate {candidate['candidate_index']} "
