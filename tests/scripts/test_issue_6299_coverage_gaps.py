@@ -1,0 +1,353 @@
+"""Coverage gaps for issue #6299 — escaped-defect-ranked modules (lane D bundle)."""
+
+from __future__ import annotations
+
+import ast
+import subprocess
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+import scripts.check_deliberate_break as deliberate_break
+import scripts.langchain.issue_pr_context as issue_pr_context
+import scripts.langchain.pr_verifier as pr_verifier
+import scripts.sync_test_dependencies as sync_deps
+from scripts.check_deliberate_break import parse_deliberate_break_spec
+from scripts.langchain.issue_pr_context import (
+    ContextOptions,
+    render_correction_context,
+    require_complete_correction_prompt,
+    select_correction_budget,
+)
+from scripts.sync_test_dependencies import LockDeclarationError, _locked_nonpackage_dependencies
+
+from tests.scripts.test_check_deliberate_break import _commit, _init_repo
+
+
+def test_parse_pytest_node_from_named_line_returns_file_and_name() -> None:
+    line = "Named test: `tests/pkg/test_app.py::test_widget` passes."
+    assert deliberate_break._parse_pytest_node_from_named_line(line) == (
+        "tests/pkg/test_app.py",
+        "test_widget",
+    )
+    assert deliberate_break._parse_pytest_node_from_named_line("no node here") is None
+
+
+def test_extract_fallback_test_name_prefers_full_node_id() -> None:
+    line = "Named test: `tests/pkg/test_app.py::test_widget` with extra prose."
+    assert deliberate_break._extract_fallback_test_name(line) == "test_widget"
+
+
+def test_extract_fallback_test_name_unquoted_stops_at_non_identifier_tail() -> None:
+    line = "Named test: run `tests/test_app.py` with test_widget and more."
+    assert deliberate_break._extract_fallback_test_name(line) == "test_widget"
+
+
+def test_fallback_named_test_line_returns_first_line_when_all_named_are_controls() -> None:
+    section = "- Named test: `tests/a.py::test_only` passes.\n"
+    break_line = "Deliberate-break: confirm `test_only` still passes."
+    picked = deliberate_break._fallback_named_test_line(section, break_line)
+    assert picked == section.strip()
+
+
+@pytest.mark.parametrize(
+    ("quoted", "expected"),
+    [
+        ("`tests/a.py::test_only_name`", ("tests/a.py", "test_only_name")),
+        ("`broken::`", None),
+        ("`::test_orphan`", None),
+    ],
+)
+def test_parse_pytest_node_id_in_backticks_partitions(quoted: str, expected) -> None:
+    assert deliberate_break._parse_pytest_node_id_in_backticks(f"see {quoted}") == expected
+
+
+def test_break_line_failing_and_passing_controls() -> None:
+    break_line = (
+        "Confirm `test_alpha` fails and `test_beta` still passes; "
+        "`test_gamma` fails when reverted."
+    )
+    failing = deliberate_break._break_line_failing_tests(break_line)
+    assert failing == ["test_alpha", "test_gamma"]
+    passing = deliberate_break._break_line_passing_controls(break_line)
+    assert passing == ["test_beta"]
+
+
+def test_named_line_is_passing_control_requires_passes_wording() -> None:
+    controls = {"test_control"}
+    assert deliberate_break._named_line_is_passing_control(
+        "Named test: test_control still passes.", controls
+    )
+    assert not deliberate_break._named_line_is_passing_control(
+        "Named test: test_control fails.", controls
+    )
+    assert not deliberate_break._named_line_is_passing_control(
+        "Named test: test_control still passes.", set()
+    )
+
+
+def test_fallback_named_test_line_returns_first_when_only_passing_controls_remain() -> None:
+    section = (
+        "- Named test: `tests/a.py::test_only_passes` passes.\n"
+        "- Named test: `tests/b.py::test_other`.\n"
+    )
+    break_line = "Deliberate-break: confirm `test_only_passes` still passes."
+    picked = deliberate_break._fallback_named_test_line(section, break_line)
+    assert "test_other" in picked
+
+
+def test_infer_break_file_text_mutation_prefers_metric_facts_markdown() -> None:
+    break_line = "Deliberate-break: drop `basis` from the text."
+    named_line = "Named test: `tests/test_facts.py::test_metric`."
+    markdown = (
+        "`src/app/metric_facts.py:10-20`: build the metric.\n"
+        "`src/app/other.py:1-2`: unrelated.\n"
+    )
+    assert deliberate_break._infer_break_file(break_line, named_line, markdown) == (
+        "src/app/metric_facts.py"
+    )
+
+
+def test_infer_break_file_snippet_break_selects_pr_verifier_script() -> None:
+    break_line = "Deliberate-break: force result.error path."
+    named_line = "Named test: `tests/scripts/pr_verifier/test_x.py::test_y` for pr_verifier."
+    markdown = "`scripts/langchain/pr_verifier.py:100`: snippet target."
+    assert deliberate_break._infer_break_file(break_line, named_line, markdown) == (
+        "scripts/langchain/pr_verifier.py"
+    )
+
+
+def test_fallback_marker_accepts_quoted_node_id_without_pytest_node_regex() -> None:
+    body = """\
+## Acceptance criteria
+- Named test: run `tests/store/test_join.py::test_links` for linkage.
+- Deliberate-break: break `src/store/links.py`.
+"""
+    spec = parse_deliberate_break_spec(body)
+    assert spec is not None
+    assert spec.test_id == "tests/store/test_join.py::test_links"
+    assert spec.break_file == "src/store/links.py"
+
+
+def test_git_show_file_returns_none_when_ref_missing(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+
+    def boom(*_args, **_kwargs):
+        raise subprocess.CalledProcessError(128, "git show")
+
+    monkeypatch.setattr(deliberate_break, "_git", boom)
+    assert deliberate_break._git_show_file("deadbeef", "missing.py", repo) is None
+
+
+def test_test_function_checks_class_methods_and_syntax_errors() -> None:
+    source = """
+class TestSuite:
+    def test_in_class(self):
+        assert True
+
+def test_top():
+    pytest.raises(ValueError, lambda: None)
+"""
+    checks = deliberate_break._test_function_checks(source)
+    assert checks is not None
+    assert checks["TestSuite.test_in_class"] == 1
+    assert checks["test_top"] == 1
+    assert deliberate_break._test_function_checks("def broken(") is None
+
+
+def test_is_assertion_check_recognizes_raises_forms() -> None:
+    assert deliberate_break._is_assertion_check(ast.parse("assert x").body[0])
+    raises_attr = ast.parse("pytest.raises(Error)").body[0].value
+    raises_name = ast.parse("raises(Error)").body[0].value
+    assert deliberate_break._is_assertion_check(raises_attr)
+    assert deliberate_break._is_assertion_check(raises_name)
+    assert not deliberate_break._is_assertion_check(ast.parse("print(1)").body[0])
+
+
+def test_diff_base_falls_back_when_merge_base_unavailable(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+
+    def boom(*_args, **_kwargs):
+        raise subprocess.CalledProcessError(1, "git merge-base")
+
+    monkeypatch.setattr(deliberate_break, "_git", boom)
+    assert deliberate_break._diff_base("base", "head", repo) == "base"
+
+
+def test_test_function_added_and_existing_checks_use_git_history(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_old():\n    assert True\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    test_file.write_text(
+        "def test_old():\n    assert True\n\n\ndef test_new():\n    assert False\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "add deliberate test")
+    monkeypatch.chdir(repo)
+    rel = "tests/test_app.py"
+    assert deliberate_break._test_function_added(base, "HEAD", rel, "test_new", repo)
+    assert deliberate_break._existing_tests_keep_checks(base, "HEAD", rel, repo)
+
+
+def test_changed_assertions_exempts_one_for_one_assertion_swap_in_existing_test(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text(
+        "def test_existing():\n    assert True, 'keep'\n    assert 1 == 1, 'old'\n",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base")
+    test_file.write_text(
+        "def test_existing():\n    assert True, 'keep'\n    assert 2 == 2, 'new'\n\n\n"
+        "def test_deliberate():\n    assert False\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "swap expectation and add deliberate test")
+    monkeypatch.chdir(repo)
+    removed = deliberate_break._changed_assertions(
+        base,
+        "HEAD",
+        "tests/test_app.py",
+        repo,
+        deliberate_test_name="test_deliberate",
+    )
+    assert removed == []
+
+
+def test_render_correction_context_rejects_invalid_scope() -> None:
+    with pytest.raises(ValueError, match="correction_scope_invalid"):
+        render_correction_context({"schema": "wrong", "finding_text": "x", "required_tests": []})
+
+
+def test_require_complete_correction_prompt_rejects_over_budget() -> None:
+    options = ContextOptions(token_budget=1, model="gpt-4")
+    with pytest.raises(ValueError, match="correction_scope_over_budget"):
+        require_complete_correction_prompt("x" * 500, options)
+
+
+def test_select_correction_budget_rejects_bad_request_sha() -> None:
+    scope = {
+        "request_sha256": "not-a-hash",
+        "admitted_selector": {"repository": "org/repo"},
+        "coding_budget": {
+            "schema": "closer-correction-coding-budget/v1",
+            "source": "github-actions-vars/ISSUE_PR_CONTEXT_TOKEN_BUDGET",
+            "repository": "org/repo",
+            "request_sha256": "a" * 64,
+            "max_estimated_input_tokens": 1000,
+            "native_capacity_attested": False,
+        },
+    }
+    with pytest.raises(ValueError, match="correction_budget_provenance_missing"):
+        select_correction_budget(scope, "1000")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "pkg@1.0",
+        "pkg==1.*",
+        "pkg==1.0; python_version >= '3.10'",
+        "pkg[extra]==1.0",
+    ],
+)
+def test_locked_nonpackage_rejects_unsupported_lock_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "requirements.lock").write_text(f"{line}\n", encoding="utf-8")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sync_deps, "_config_root", lambda: root)
+    with pytest.raises(LockDeclarationError, match="unsupported declaration"):
+        _locked_nonpackage_dependencies()
+
+
+def test_llm_provider_token_limit_detector_matches_github_models_errors() -> None:
+    from tools.llm_provider import _is_token_limit_error
+
+    err = RuntimeError("Error code: 413 - tokens_limit_reached for this request")
+    assert _is_token_limit_error(err)
+    assert not _is_token_limit_error(RuntimeError("generic failure"))
+
+
+def test_llm_provider_supports_quality_context_when_signature_includes_it() -> None:
+    from tools.llm_provider import LLMProvider
+
+    class WithQuality(LLMProvider):
+        @property
+        def name(self) -> str:
+            return "with-quality"
+
+        def is_available(self) -> bool:
+            return True
+
+        def analyze_completion(self, session_output, tasks, context=None, quality_context=None):
+            return None
+
+    assert WithQuality().supports_quality_context() is True
+
+
+def test_pr_verifier_requirement_evidence_merges_corrective_scope_when_binding_valid() -> None:
+    from tests.scripts.test_corrective_verification_scope import context_fixture
+
+    context, plan, inventory = context_fixture()
+    duties = pr_verifier._requirement_evidence_text(plan, source_coverage=inventory)
+    assert duties is not None
+    assert "Additional required corrective tests" in duties
+    assert "Preserve every incumbent task" in duties
+    assert context  # context fixture stays wired for downstream prompt tests
+
+
+def test_invoke_llm_attaches_trace_urls_when_extractor_succeeds(monkeypatch) -> None:
+    client = MagicMock()
+    client.invoke.return_value = MagicMock()
+    monkeypatch.setattr(pr_verifier, "_prepare_capacity_client", lambda c: c)
+    monkeypatch.setattr(pr_verifier, "_legacy_capacity_route", lambda _c: True)
+    monkeypatch.setattr(pr_verifier, "_build_llm_config", lambda **_kw: {})
+    monkeypatch.setattr(
+        "tools.llm_provider.extract_trace_id",
+        lambda _resp: "trace-abc",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "tools.llm_provider.derive_langsmith_trace_url",
+        lambda trace_id: f"https://smith.langchain.com/trace/{trace_id}",
+        raising=False,
+    )
+    _, trace_id, trace_url = pr_verifier._invoke_llm(client, "prompt", operation="unit_test_op")
+    assert trace_id == "trace-abc"
+    assert trace_url is not None and "trace-abc" in trace_url
+
+
+def test_issue_pr_context_cap_sections_shrinks_when_budget_tight(monkeypatch) -> None:
+    monkeypatch.setattr(issue_pr_context, "estimate_tokens", lambda text, **_kw: len(text) // 4)
+    sections = [
+        ("## One", "a" * 80),
+        ("## Two", "b" * 80),
+        ("## Three", "c" * 80),
+    ]
+    rendered, truncated = issue_pr_context._cap_sections(
+        "meta",
+        sections,
+        ContextOptions(token_budget=30),
+    )
+    assert truncated is True
+    assert rendered
+    joined = issue_pr_context._join_context(["meta", *rendered])
+    assert issue_pr_context.estimate_tokens(joined) <= 30
