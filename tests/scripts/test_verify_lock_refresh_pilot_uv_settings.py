@@ -6,6 +6,8 @@ import pytest
 from scripts import sync_dev_dependencies as sdd
 from scripts.verify_lock_refresh_pilot_uv_settings import (
     lock_refresh_pilot_repositories,
+    open_maint52_sync_pull_number,
+    sync_break_stage,
     sync_dev_dependencies_check,
     task1_report,
     verify_pilots,
@@ -18,6 +20,37 @@ def test_task1_report_marks_complete_when_breaks_recorded() -> None:
     assert report["first_break"] == breaks[0]
     assert report["task1_complete"] is True
     assert report["pilots_with_breaks"] == 1
+
+
+def test_sync_break_stage_pending_pr() -> None:
+    assert (
+        sync_break_stage(
+            "stranske/Doc-Lineage",
+            uv_ok=False,
+            pending_maint52={"stranske/Doc-Lineage": 300},
+        )
+        == "sync_pr_pending_merge"
+    )
+    assert (
+        sync_break_stage("stranske/Doc-Lineage", uv_ok=False, pending_maint52={})
+        == "sync_not_landed"
+    )
+    assert sync_break_stage("stranske/Manager-Mosaic", uv_ok=True, pending_maint52={}) is None
+
+
+def test_open_maint52_sync_pull_number_filters_title(monkeypatch) -> None:
+    def fake_request(method: str, path: str, token: str | None) -> object:
+        assert method == "GET"
+        return [
+            {"number": 297, "title": "chore: sync workflow templates"},
+            {"number": 300, "title": "deps: sync dev tool versions"},
+        ]
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_uv_settings.api_client.request_json_once",
+        fake_request,
+    )
+    assert open_maint52_sync_pull_number("stranske/Doc-Lineage") == 300
 
 
 def test_main_json_includes_first_break_on_live_pilots(capsys) -> None:

@@ -115,3 +115,15 @@
 - **Acceptance A2:** **not satisfied** — `combined.post_sync` still all zero.
 - **Acceptance A3:** scope **OK**; **0/4** Monday runs elapsed; first break **sync not landed** on both pilots.
 - **Tests:** `pytest tests/scripts/test_verify_lock_refresh_pilot_release_age.py tests/scripts/test_verify_lock_refresh_pilot_uv_settings.py -m "not slow"` → **35 passed**, 1 skipped (no `GH_TOKEN` in runner).
+
+## Post–Maint 52 re-check (2026-12-27 ~06:38 UTC)
+
+- **Maint 52 window:** `cron: 0 5 * * 0` fired **2026-12-27T05:00Z**; partial landing in pilots.
+- **T1:** `python scripts/verify_lock_refresh_pilot_uv_settings.py --json --with-sync-check` → exit **1**.
+  - **Manager-Mosaic:** `main` has `[tool.uv] exclude-newer = "3 days"` + dev-tool exemptions — **sync landed**.
+  - **Doc-Lineage:** `exclude-newer` still absent on `main`; **open Maint 52 sync PR #300** (`deps: sync dev tool versions`) — `break_stage`: `sync_pr_pending_merge` (not a Renovate/config break).
+- **A1 (release-age on refreshed lock):** **not satisfied** — Doc-Lineage blocked until **#300** merges; Manager-Mosaic blocked until first post-#6212 `lockFileMaintenance` PR opens (earliest Monday **2026-12-29** `America/Chicago`). `check_lock_release_age` stdout still pending both pilots.
+- **A2:** **not satisfied** — `combined.post_sync` merged **0**, lane-closed **0**.
+- **A3:** scope **OK**; **0/4** Monday `lockFileMaintenance` runs elapsed; first break for Doc-Lineage is **sync PR pending merge** (#300), not fleet-scope expansion.
+- **Commands:** `python scripts/verify_lock_refresh_pilot_release_age.py --acceptance` → exit **1** (`all_acceptance_satisfied` **false**).
+- **Tests (this round):** `pytest tests/scripts/test_verify_lock_refresh_pilot_release_age.py tests/scripts/test_verify_lock_refresh_pilot_uv_settings.py -m "not slow"` → **38 passed**, 1 skipped.

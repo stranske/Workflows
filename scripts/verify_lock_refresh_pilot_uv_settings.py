@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -27,10 +28,12 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts import api_client  # noqa: E402
 from scripts.sync_dev_dependencies import sync_uv_age_limit  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FLEET_PRESET = REPO_ROOT / "renovate-presets" / "fleet.json"
+MAINT52_SYNC_PR_TITLE = "deps: sync dev tool versions"
 
 
 def lock_refresh_pilot_repositories(
@@ -102,13 +105,66 @@ def sync_dev_dependencies_check(pyproject_path: Path) -> tuple[int, str]:
         return proc.returncode, combined.strip()
 
 
+def open_maint52_sync_pull_number(repo: str, token: str | None = None) -> int | None:
+    """Return the open Maint 52 dev-tool sync PR number for ``repo``, if any."""
+    try:
+        data = api_client.request_json_once(
+            "GET",
+            f"/repos/{repo}/pulls?state=open&per_page=30",
+            token or None,
+        )
+    except (OSError, urllib.error.HTTPError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+    for pull in data:
+        if not isinstance(pull, dict):
+            continue
+        if pull.get("title") == MAINT52_SYNC_PR_TITLE:
+            number = pull.get("number")
+            if isinstance(number, int):
+                return number
+    return None
+
+
+def pending_maint52_sync_pulls(
+    repos: tuple[str, ...],
+    token: str | None = None,
+) -> dict[str, int]:
+    """Map pilot repos missing ``exclude-newer`` on ``main`` to an open Maint 52 sync PR."""
+    pending: dict[str, int] = {}
+    for repo in repos:
+        number = open_maint52_sync_pull_number(repo, token)
+        if number is not None:
+            pending[repo] = number
+    return pending
+
+
+def sync_break_stage(
+    repo: str,
+    *,
+    uv_ok: bool,
+    pending_maint52: dict[str, int],
+) -> str | None:
+    """Classify #6258 first-break stage for a pilot (task 1 / A3 follow-up)."""
+    if uv_ok:
+        return None
+    if repo in pending_maint52:
+        return "sync_pr_pending_merge"
+    return "sync_not_landed"
+
+
 def task1_report(
     breaks: list[str],
     ok: list[str],
     *,
     ref: str = "main",
+    pending_maint52: dict[str, int] | None = None,
+    break_stages: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """Structured #6258 task 1 output for keepalive follow-up or ``--json``."""
+    pending_maint52 = pending_maint52 or {}
+    break_stages = break_stages or {}
     return {
         "ref": ref,
         "pilots_ok": len(ok),
@@ -116,6 +172,8 @@ def task1_report(
         "first_break": breaks[0] if breaks else None,
         "breaks": breaks,
         "ok": ok,
+        "pending_maint52_sync_prs": pending_maint52,
+        "break_stages": break_stages,
         "task1_complete": bool(breaks or ok),
     }
 
@@ -218,13 +276,51 @@ def main(argv: list[str] | None = None) -> int:
         with_sync_check=args.with_sync_check,
     )
 
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or None
+    ok_repos = {line.split(":", 1)[0] for line in ok}
+    pending = (
+        pending_maint52_sync_pulls(
+            tuple(repo for repo in repos if repo not in ok_repos),
+            token,
+        )
+        if not local_repos
+        else {}
+    )
+    break_stages = {
+        repo: stage
+        for repo in repos
+        if (stage := sync_break_stage(repo, uv_ok=repo in ok_repos, pending_maint52=pending))
+    }
+    enriched_breaks = list(breaks)
+    if pending and enriched_breaks:
+        for repo, number in sorted(pending.items()):
+            needle = f"{repo}@"
+            for index, message in enumerate(enriched_breaks):
+                if message.startswith(repo + ":") or message.startswith(needle):
+                    enriched_breaks[index] = (
+                        f"{message} (open Maint 52 sync PR #{number} " f"«{MAINT52_SYNC_PR_TITLE}»)"
+                    )
+                    break
+
     if args.json:
-        print(json.dumps(task1_report(breaks, ok, ref=args.ref), indent=2, sort_keys=True))
+        print(
+            json.dumps(
+                task1_report(
+                    enriched_breaks,
+                    ok,
+                    ref=args.ref,
+                    pending_maint52=pending,
+                    break_stages=break_stages,
+                ),
+                indent=2,
+                sort_keys=True,
+            )
+        )
         return 1 if breaks else 0
 
     for message in ok:
         print(message)
-    for index, message in enumerate(breaks):
+    for index, message in enumerate(enriched_breaks):
         prefix = "FIRST BREAK: " if index == 0 else ""
         print(f"{prefix}{message}")
 

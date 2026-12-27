@@ -38,6 +38,8 @@ from scripts import check_lock_release_age as clra  # noqa: E402
 GitHubApiError = RuntimeError
 from scripts.verify_lock_refresh_pilot_uv_settings import (  # noqa: E402
     lock_refresh_pilot_repositories,
+    pending_maint52_sync_pulls,
+    sync_break_stage,
     verify_pilots,
 )
 
@@ -417,6 +419,11 @@ def verify_release_age(
 ) -> tuple[list[str], list[str], list[dict[str, object]], int]:
     """Return (break_messages, ok lines, per-pilot follow-up JSON, post-sync terminal count)."""
     uv_breaks, _uv_ok = verify_pilots(repos, ref="main", local_repos={})
+    ok_repos = {line.split(":", 1)[0] for line in _uv_ok if line.startswith("stranske/")}
+    pending_maint52 = pending_maint52_sync_pulls(
+        tuple(repo for repo in repos if repo not in ok_repos),
+        token,
+    )
     breaks: list[str] = []
     ok: list[str] = []
     pilots: list[dict[str, object]] = []
@@ -438,8 +445,17 @@ def verify_release_age(
                 if message.startswith(repo + ":") or message.startswith(f"{repo}@"):
                     block = f"{block} ({message})"
                     break
+            if repo in pending_maint52:
+                block = (
+                    f"{block} (open Maint 52 sync PR #{pending_maint52[repo]} " "awaiting merge)"
+                )
             breaks.append(block)
-            pilots.append({**base, "first_break": block})
+            stage = sync_break_stage(
+                repo,
+                uv_ok=False,
+                pending_maint52=pending_maint52,
+            )
+            pilots.append({**base, "first_break": block, "break_stage": stage})
             continue
         if post_sync is None:
             block = (
@@ -447,7 +463,13 @@ def verify_release_age(
                 f"{WORKFLOWS_6212_MERGED_AT.isoformat().replace('+00:00', 'Z')}"
             )
             breaks.append(block)
-            pilots.append({**base, "first_break": block})
+            pilots.append(
+                {
+                    **base,
+                    "first_break": block,
+                    "break_stage": "awaiting_renovate_lock_refresh",
+                }
+            )
             continue
         exit_code, output = run_release_age_on_pr_head(repo, post_sync, token, lookup=lookup)
         label = f"{repo}#{post_sync.number} (created {post_sync.created_at.isoformat().replace('+00:00', 'Z')})"
@@ -657,6 +679,12 @@ def build_acceptance_payload(
     breaks, ok, pilots, post_sync_terminal = verify_release_age(
         repos, token, inventories=inventories
     )
+    pending_repos = tuple(
+        entry["repo"]
+        for entry in pilots
+        if isinstance(entry.get("repo"), str) and entry.get("sync_ready") is False
+    )
+    pending_maint52 = pending_maint52_sync_pulls(pending_repos, token)
     scope_ok, pilot_repos = fleet_lock_refresh_pilot_scope()
     runs_elapsed = count_scheduled_lock_maintenance_runs(since, now=now)
     payload = acceptance_a1_report(
@@ -678,6 +706,12 @@ def build_acceptance_payload(
     payload["acceptance_a2"] = a2_block
     payload["acceptance_a3"] = a3_block
     payload["task3"] = task3_report(summary, since=since)
+    payload["pending_maint52_sync_prs"] = pending_maint52
+    payload["pilot_break_stages"] = {
+        entry["repo"]: entry["break_stage"]
+        for entry in pilots
+        if isinstance(entry.get("repo"), str) and entry.get("break_stage")
+    }
     a1_ok = bool(payload["acceptance_a1"]["satisfied"])  # type: ignore[index]
     a2_ok = bool(a2_block["satisfied"])  # type: ignore[index]
     a3_ok = bool(a3_block["satisfied"])
