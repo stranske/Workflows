@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
+import yaml
 from scripts.consumer_sync import detect_product_edits as dpe
+from scripts.sync_manifest_compiler import compile_manifest
 
 SOURCE = "docs/contracts/example.md"
+FIXTURE_FILE = "scripts/pef/example.md"
+FIXTURE_DIR = "scripts/pef"
 
 V1 = """# Example contract
 
@@ -39,20 +46,68 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-def _workflows_repo(tmp_path: Path) -> Path:
+def _workflows_repo(tmp_path: Path, source_path: str = SOURCE) -> Path:
     """A Workflows checkout whose source path has versions V1 then V2."""
     repo = tmp_path / "workflows"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "test@example.invalid")
     _git(repo, "config", "user.name", "test")
-    source = repo / SOURCE
+    source = repo / source_path
     source.parent.mkdir(parents=True)
     for message, text in (("v1", V1), ("v2", V2)):
         source.write_text(text, encoding="utf-8")
-        _git(repo, "add", SOURCE)
+        _git(repo, "add", source_path)
         _git(repo, "commit", "-q", "-m", message)
     return repo
+
+
+def _maint68_sync_script() -> str:
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load(
+        (root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
+    )
+    code = next(
+        step["run"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("name") == "Detect and apply changes"
+    )
+    return code.split("<< 'SYNC_SCRIPT'\n", 1)[1].split("\nSYNC_SCRIPT", 1)[0]
+
+
+def _seed_maint68_workflows(repo: Path) -> None:
+    """Add manifest compiler inputs the inlined Maint 68 step expects."""
+    root = Path(__file__).resolve().parents[2]
+    for rel in ("scripts/sync_status_file_ignores.py", "templates/consumer-repo/.gitignore"):
+        dest = repo / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text((root / rel).read_text(encoding="utf-8"), encoding="utf-8")
+        _git(repo, "add", rel)
+    _git(repo, "commit", "-q", "-m", "maint68 helpers")
+
+
+def _run_maint68_copy(tmp_path: Path, plan: dict, *, via_directory: bool) -> Path:
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
+    (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
+    output = tmp_path / "github_output"
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", _maint68_sync_script()],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CURRENT_REPO": "stranske/Example",
+            "DRY_RUN": "false",
+            "FORCE": "false",
+            "PLAN_SCOPE": "full",
+            "GITHUB_OUTPUT": str(output),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    return tmp_path / "consumer" / FIXTURE_FILE
 
 
 def _product_copy(tmp_path: Path, text: str) -> Path:
@@ -60,6 +115,53 @@ def _product_copy(tmp_path: Path, text: str) -> Path:
     target.parent.mkdir(parents=True)
     target.write_text(text, encoding="utf-8")
     return target
+
+
+@pytest.mark.parametrize("via_directory", [False, True], ids=["sync_file", "sync_directory"])
+def test_maint_68_copy_step_keeps_product_edit(tmp_path: Path, via_directory: bool) -> None:
+    repo = _workflows_repo(tmp_path, FIXTURE_FILE)
+    _seed_maint68_workflows(repo)
+    product_text = V1.replace(
+        "Records are keyed by fact_key and entity_ref.\n",
+        "Records are keyed by fact_key and entity_ref.\n" + PRODUCT_PARAGRAPH,
+    )
+    consumer = tmp_path / "consumer"
+    consumer.mkdir()
+    _git(consumer, "init", "-q", "-b", "main")
+    _git(consumer, "config", "user.email", "test@example.invalid")
+    _git(consumer, "config", "user.name", "test")
+    target = consumer / FIXTURE_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(product_text, encoding="utf-8")
+    _git(consumer, "add", FIXTURE_FILE)
+    _git(consumer, "commit", "-q", "-m", "product edit")
+
+    if via_directory:
+        manifest = {
+            "version": 1,
+            "scripts": [
+                {
+                    "source": FIXTURE_DIR,
+                    "description": "Product-edit fixture directory",
+                    "is_directory": True,
+                }
+            ],
+        }
+    else:
+        manifest = {
+            "version": 1,
+            "scripts": [{"source": FIXTURE_FILE, "description": "Product-edit fixture file"}],
+        }
+    manifest_path = repo / ".github/sync-manifest.yml"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    _git(repo, "add", ".github/sync-manifest.yml")
+    _git(repo, "commit", "-q", "-m", "manifest")
+    plan = compile_manifest(manifest_path).to_plan()
+    synced_path = _run_maint68_copy(tmp_path, plan, via_directory=via_directory)
+    synced = synced_path.read_text(encoding="utf-8")
+    assert "A discrepancy ID is compact JSON of fact_key" in synced
+    assert "Each manifest names its source commit." in synced
 
 
 def test_product_edit_survives_template_copy(tmp_path: Path) -> None:

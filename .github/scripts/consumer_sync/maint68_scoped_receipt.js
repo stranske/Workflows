@@ -12,6 +12,10 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Product-edit detection: sync-job reconcile, product_edit_hold result status and the
+  // product-edit-upstream job (#6134). Preview admission, source resolution, read-only jobs,
+  // and artifact publication are unchanged.
+  'e8066f702e554c40abed0c6b3d14f572783e7aba6cd71e2a38af6c3f426bc798',
   // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048) and missing-result reporting; leaves preview admission and publication intact.
   '511040404b21f594dab30c3a845c00b475340fc2befafc53e1dbc20426368faf',
   // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves preview admission and publication intact.
@@ -222,6 +226,9 @@ const SOURCE_WORKFLOWS = new Set([
   // The summary job reports missing result names and fails after publishing its report.
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
+  // Product-edit detection in the sync job and the product-edit-upstream job (#6134).
+  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  'e8066f702e554c40abed0c6b3d14f572783e7aba6cd71e2a38af6c3f426bc798',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
