@@ -745,6 +745,27 @@ def test_break_line_prefers_the_path_named_after_reverting() -> None:
     assert spec.break_file == ".github/workflows/ci.yml"
 
 
+def test_contract_break_targets_the_named_document() -> None:
+    acceptance = (
+        "\n### Acceptance Criteria\n"
+        "- [ ] Named test: "
+        "`tests/test_product_contract.py::test_every_contract_function_names_an_existing_command` "
+        "reads `docs/PRODUCT_CONTRACT.md` and asserts that each function names a module "
+        "that exists in `src` and an expected result.\n"
+        "- [ ] Deliberate-break → revert: rename one command in the contract to a missing "
+        "module, confirm that named test FAILS, then revert.\n"
+    )
+    spec = parse_deliberate_break_spec(acceptance)
+
+    assert spec is not None
+    assert (
+        spec.test_id
+        == "tests/test_product_contract.py::test_every_contract_function_names_an_existing_command"
+    )
+    assert spec.test_file == "tests/test_product_contract.py"
+    assert spec.break_file == "docs/PRODUCT_CONTRACT.md"
+
+
 def test_fallback_marker_ignores_backticked_curl_command_and_keeps_trailing_colon_path() -> None:
     spec = parse_deliberate_break_spec("""## Acceptance Criteria
 - [ ] Deliberate break: change `src/example.py:` and prove the named test fails.

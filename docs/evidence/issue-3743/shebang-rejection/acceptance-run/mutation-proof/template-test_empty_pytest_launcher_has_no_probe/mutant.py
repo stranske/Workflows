@@ -353,6 +353,11 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     if break_paths:
         return break_paths[0]
 
+    if re.search(r"\bcontract\b", break_line, re.IGNORECASE):
+        for path in _candidate_paths(named_line):
+            if path.lower().endswith(".md"):
+                return path
+
     text_mutation = re.search(
         r"\b(?:drop|remove|omit)\s+`[^`]+`\s+from\s+the\s+text\b", break_line, re.IGNORECASE
     )

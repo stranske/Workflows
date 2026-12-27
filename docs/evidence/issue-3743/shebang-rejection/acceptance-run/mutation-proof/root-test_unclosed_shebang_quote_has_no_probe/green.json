@@ -1,6 +1,6 @@
 {
   "argv": [
-    "/opt/anaconda3/bin/python3",
+    "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python",
     "-m",
     "pytest",
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[root]",
@@ -9,9 +9,9 @@
     "addopts=",
     "-m",
     "not slow",
-    "--junitxml=/private/tmp/fresh-shebang-rejection-proof/root-test_unclosed_shebang_quote_has_no_probe/green.xml"
+    "--junitxml=/tmp/shebang-replay-6392-euvlppdb/proof/root-test_unclosed_shebang_quote_has_no_probe/green.xml"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/agent-runtime/cursor/tmp/shebang-rejection-proof-0qayulkw",
+  "cwd": "/tmp/shebang-rejection-proof-42i33ide",
   "exit": 0,
   "node": "tests/scripts/test_check_deliberate_break_shebang_rejection.py::test_unclosed_shebang_quote_has_no_probe[root]"
 }
