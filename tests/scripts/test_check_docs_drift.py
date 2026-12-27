@@ -528,21 +528,13 @@ def test_numbered_list_block_bounds_rejects_offset_outside_section_content() -> 
     assert docs_drift._numbered_list_block_bounds(text, len(text)) is None
 
 
-def test_unnumbered_first_content_line_is_its_own_block() -> None:
+def test_unnumbered_content_lines_return_none() -> None:
     text = "## Source Of Truth\n`docs/local.md` stays local\nstranske/Workflows later\n"
     offset = text.index("docs/local.md")
-    content_start = len("## Source Of Truth\n")
 
-    block = docs_drift._numbered_list_block_bounds(text, offset)
-    assert block is not None
-    assert block[0] == content_start
-    # Continuation lines extend the block until the section ends.
-    assert block[1] == len(text)
-    # Scanning upward from a continuation line in an unnumbered block also reaches content_start.
-    assert docs_drift._numbered_list_block_bounds(text, text.index("stranske/Workflows")) == (
-        content_start,
-        len(text),
-    )
+    assert docs_drift._numbered_list_block_bounds(text, offset) is None
+    # Scanning upward from a continuation line in an unnumbered block also returns None.
+    assert docs_drift._numbered_list_block_bounds(text, text.index("stranske/Workflows")) is None
 
 
 def test_numbered_item_continuation_lines_extend_block(tmp_path: Path) -> None:
