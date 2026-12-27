@@ -913,8 +913,13 @@ def test_apply_issues_reuses_legacy_semantic_per_finding_marker(monkeypatch) -> 
     assert not [call for call in calls if call[:3] == ["gh", "issue", "create"]]
 
 
+@pytest.mark.parametrize(
+    ("max_per_batch", "expected_dispositions"),
+    [(5, ["created"]), (1, ["already-open", "created"])],
+    ids=["same-batch", "separate-batches"],
+)
 def test_apply_issues_legacy_semantic_marker_covers_only_original_representative(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch, max_per_batch: int, expected_dispositions: list[str]
 ) -> None:
     prefix = "shared prefix " + "x" * 160
     findings = tuple(
@@ -928,19 +933,20 @@ def test_apply_issues_legacy_semantic_marker_covers_only_original_representative
         )
         for ending in (" first ending", " second ending")
     )
-    batch = fix_agent.RepairBatch("docs-drift-01", findings)
+    batches = fix_agent.batch_findings(findings, max_per_batch=max_per_batch)
     plan = {
         "repo": "stranske/Workflows",
         "docs": ["README.md"],
-        "max_per_batch": 5,
+        "max_per_batch": max_per_batch,
         "findings": [fix_agent.asdict(finding) for finding in findings],
         "batches": [
             {
                 "batch_id": batch.batch_id,
-                "issue_title": "[Docs Drift] Repair docs-drift-01",
+                "issue_title": f"[Docs Drift] Repair {batch.batch_id}",
                 "issue_body": fix_agent.build_issue_body(batch),
-                "findings": [fix_agent.asdict(finding) for finding in findings],
+                "findings": [fix_agent.asdict(finding) for finding in batch.findings],
             }
+            for batch in batches
         ],
     }
     old_marker = fix_agent._legacy_v1_finding_marker(findings[0])
@@ -979,7 +985,7 @@ def test_apply_issues_legacy_semantic_marker_covers_only_original_representative
 
     result = fix_agent.apply_issues(plan)
 
-    assert result[0]["disposition"] == "created"
+    assert [item["disposition"] for item in result] == expected_dispositions
     [create_call] = [call for call in calls if call[:3] == ["gh", "issue", "create"]]
     body = create_call[create_call.index("--body") + 1]
     assert findings[0].detail not in body
