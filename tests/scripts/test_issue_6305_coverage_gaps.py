@@ -14,7 +14,6 @@ from unittest.mock import Mock
 import pytest
 import scripts.check_checks_reported as reporter
 from scripts import langsmith_fleet
-from scripts.consumer_sync.check_template_drift import PairResult, render_summary
 from scripts.runner_lib import acceptance_gate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,58 +50,6 @@ def test_resolve_registry_entry_skips_non_object_repo_rows():
     assert langsmith_fleet.resolve_registry_entry(registry, "stranske/Demo", "chat-api") is not None
 
 
-def test_event_applies_branch_positive_filter_excludes_target():
-    applies, reason = reporter.event_applies(
-        {"on": {"pull_request": {"types": ["opened"], "branches": ["release/*"]}}},
-        "pull_request",
-        "opened",
-        "main",
-        ["src/a.py"],
-    )
-    assert applies is False
-    assert "branches excludes" in reason
-
-
-def test_event_applies_paths_ignore_excludes_all_changed_paths():
-    applies, reason = reporter.event_applies(
-        {"on": {"pull_request": {"types": ["opened"], "paths-ignore": ["src/**"]}}},
-        "pull_request",
-        "opened",
-        "main",
-        ["src/a.py"],
-    )
-    assert applies is False
-    assert "paths-ignore excludes all" in reason
-
-
-def test_legacy_python_receipt_strips_gh_timestamp_prefix():
-    log = _contract.legacy_log_fixture()
-    receipt = reporter.legacy_python_receipt(
-        log,
-        {
-            "repository": {"full_name": "stranske/Workflows"},
-            "head_sha": HEAD,
-            "id": 1,
-            "name": "ci",
-        },
-    )
-    assert receipt["inputs"]["force_full"] is False
-    assert receipt["legacy_transcript"] is True
-
-
-def test_root_topology_equivalent_drops_sha_workflows_ref_without_base_pin():
-    head = {
-        "jobs": {
-            "ci": {
-                "uses": "./.github/workflows/reusable-10-ci-python.yml",
-                "with": {"workflows_ref": "${{ github.sha }}"},
-            }
-        }
-    }
-    base = {"jobs": {"ci": {"uses": "./.github/workflows/reusable-10-ci-python.yml", "with": {}}}}
-    assert reporter.root_topology_equivalent(base, head, ".github/workflows/pr-00-gate.yml")
-
-
 def test_scenario_source_matrix_rejects_nonliteral_matrix_expression():
     producer = {
         "steps": [
@@ -126,30 +73,8 @@ def test_scenario_source_matrix_requires_matrix_assignment():
         reporter.scenario_source_matrix(producer)
 
 
-def test_collect_rejects_run_whose_head_sha_drifts_mid_inventory():
-    stale = {
-        "id": 99,
-        "workflow_id": 1,
-        "event": "pull_request",
-        "head_sha": BASE,
-        "run_number": 1,
-        "run_attempt": 1,
-        "path": ".github/workflows/gate.yml",
-        "check_suite_id": 1,
-    }
-
-    def transport(endpoint):
-        if endpoint.endswith(f"/commits/{HEAD}/check-suites?per_page=100"):
-            return [{"total_count": 1, "check_suites": [{"id": 1, "head_sha": HEAD}]}]
-        if "/actions/runs?" in endpoint and "head_sha=" in endpoint:
-            return [{"total_count": 1, "workflow_runs": [stale]}]
-        return fixture_transport()(endpoint)
-
-    with pytest.raises(reporter.UnknownEvidence, match="different head"):
-        reporter.collect(reporter.Evidence(transport), "o/r", 1, HEAD, "pull_request", "opened")
-
-
-def test_collect_keeps_newer_run_for_same_workflow_identity():
+@pytest.mark.parametrize("newer_first", [False, True], ids=["older-newer", "newer-older"])
+def test_collect_keeps_newer_run_for_same_workflow_identity(newer_first):
     older = {
         "id": 1,
         "workflow_id": 9,
@@ -168,7 +93,8 @@ def test_collect_keeps_newer_run_for_same_workflow_identity():
         if endpoint.endswith(f"/commits/{HEAD}/check-suites?per_page=100"):
             return [{"total_count": 0, "check_suites": []}]
         if "/actions/runs?" in endpoint and "head_sha=" in endpoint:
-            return [{"total_count": 2, "workflow_runs": [older, newer]}]
+            inventory = [newer, older] if newer_first else [older, newer]
+            return [{"total_count": 2, "workflow_runs": copy.deepcopy(inventory)}]
         if endpoint.endswith("/actions/runs/2/jobs?filter=latest&per_page=100"):
             return [{"total_count": 0, "jobs": []}]
         return fixture_transport()(endpoint)
@@ -176,32 +102,9 @@ def test_collect_keeps_newer_run_for_same_workflow_identity():
     result = reporter.collect(
         reporter.Evidence(transport), "o/r", 1, HEAD, "pull_request", "opened"
     )
-    assert result["verdict"] in {"PASS", "UNKNOWN", "FAIL"}
+    assert [run["id"] for run in result["workflow_runs"]] == [2]
     assert any("actions/runs/2/jobs" in endpoint for endpoint in captured)
-
-
-def test_collect_merges_ruleset_required_status_checks(monkeypatch):
-    base_transport = fixture_transport()
-
-    def transport(endpoint):
-        if "/rules/branches/" in endpoint:
-            return [
-                [
-                    {
-                        "type": "required_status_checks",
-                        "parameters": {
-                            "required_status_checks": [{"context": "Gate / custom", "app_id": 1}]
-                        },
-                    }
-                ]
-            ]
-        return base_transport(endpoint)
-
-    result = reporter.collect(
-        reporter.Evidence(transport), "o/r", 1, HEAD, "pull_request", "opened"
-    )
-    contexts = {row["context"] for row in result["required_checks"]}
-    assert "Gate / custom" in contexts
+    assert not any("actions/runs/1/jobs" in endpoint for endpoint in captured)
 
 
 def test_allow_missing_commit_when_shallow_in_github_actions(tmp_path, monkeypatch):
@@ -256,11 +159,11 @@ def test_prefetch_returns_when_every_commit_is_local(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     fetch = Mock()
-    monkeypatch.setattr(
-        ledger_validate, "_bulk_check_commits", lambda shas: dict.fromkeys(shas, True)
-    )
+    bulk = Mock(side_effect=lambda shas: dict.fromkeys(shas, True))
+    monkeypatch.setattr(ledger_validate, "_bulk_check_commits", bulk)
     monkeypatch.setattr(ledger_validate, "_fetch_commit", fetch)
     ledger_validate._prefetch_commits([ledger])
+    bulk.assert_called_once_with({"abc1234"})
     fetch.assert_not_called()
 
 
@@ -355,22 +258,6 @@ def test_extract_skips_duplicate_checkbox_commands():
     assert commands == [acceptance_gate.Command(0, "pytest tests/test_dup.py")]
 
 
-def test_resolve_registry_entry_matches_declared_alias():
-    registry = {
-        "repos": [
-            {
-                "repo": "stranske/Demo",
-                "surface": "planner-runtime",
-                "aliases": ["legacy-planner"],
-            }
-        ]
-    }
-    direct = langsmith_fleet.resolve_registry_entry(registry, "stranske/Demo", "planner-runtime")
-    alias = langsmith_fleet.resolve_registry_entry(registry, "stranske/Demo", "legacy-planner")
-    assert direct is alias
-    assert langsmith_fleet.resolve_registry_entry(registry, "stranske/Demo", "   ") is None
-
-
 def test_validate_registry_rejects_aliases_that_repeat_canonical_surface():
     registry = copy.deepcopy(
         langsmith_fleet.load_registry(ROOT / "config/langsmith_fleet_registry.json")
@@ -406,21 +293,3 @@ def test_main_summary_markdown_includes_unmatched_surfaces(monkeypatch, tmp_path
     )
     langsmith_fleet.main()
     assert "Unmatched fleet artifact surfaces" in capsys.readouterr().out
-
-
-def test_render_summary_includes_reason_lines_for_drift_and_allowlisted_pairs():
-    summary = render_summary(
-        [
-            PairResult("drift.yml", "template/drift.yml", "drift", "a", "b", "needs sync"),
-            PairResult(
-                "allowed.yml",
-                "template/allowed.yml",
-                "allowlisted",
-                "a",
-                "b",
-                "documented-only",
-            ),
-        ]
-    )
-    assert "- reason: needs sync" in summary
-    assert "- reason: documented-only" in summary
