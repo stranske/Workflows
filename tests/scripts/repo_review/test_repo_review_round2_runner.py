@@ -1610,10 +1610,13 @@ def test_round2_merge_proposal_preserves_fix_scope(
         },
     )
 
-    assert runner.run(_run_args(repo, output_dir, tmp_path / "registry.json")) == 0
+    args = _run_args(repo, output_dir, tmp_path / "registry.json")
+    args.max_turns = 2
+    assert runner.run(args) == 0
     converged = json.loads(
         runner.round2_converged_path(output_dir, repo).read_text(encoding="utf-8")
     )
+    assert converged["turns_completed"] == 1
     (candidate,) = converged["converged_candidates"]
     assert candidate["scope"] == "fix"
     assert candidate["title"] == "Add the missing check"
