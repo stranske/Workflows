@@ -284,6 +284,54 @@ def test_finds_cursor_success_in_an_earlier_attempt_when_retry_revision_is_unava
     assert result["reusable_sha"] == REUSABLE
 
 
+@pytest.mark.parametrize("unavailable_attempt", ["latest jobs", "earlier run", "earlier jobs"])
+def test_finds_cursor_success_when_another_attempt_is_unavailable(monkeypatch, unavailable_attempt):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate()
+    latest_attempt = 2 if unavailable_attempt == "latest jobs" else 3
+    first_endpoint = f"{ENDPOINT}/attempts/1"
+    second_endpoint = f"{ENDPOINT}/attempts/2"
+    unavailable_endpoint = {
+        "latest jobs": f"{ENDPOINT}/jobs",
+        "earlier run": second_endpoint,
+        "earlier jobs": f"{second_endpoint}/jobs",
+    }[unavailable_attempt]
+    pages = {
+        ENDPOINT: [{**run, "run_attempt": latest_attempt}],
+        f"{ENDPOINT}/jobs": [
+            {"jobs": [{**job, "run_attempt": latest_attempt, "conclusion": "skipped"}]}
+        ],
+        second_endpoint: [{**run, "run_attempt": 2}],
+        first_endpoint: [run],
+        f"{first_endpoint}/jobs": [{"jobs": [job]}],
+    }
+
+    def get_pages(endpoint):
+        if endpoint == unavailable_endpoint:
+            raise OSError("API unavailable")
+        return pages[endpoint]
+
+    result = proof.verify_run(Evidence(get_pages), "cursor", RUN_ID)
+
+    assert result["run_attempt"] == 1
+    assert result["job_conclusion"] == "success"
+
+
+def test_reports_unavailable_attempt_if_no_success_can_be_verified(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate()
+    retry = {**run, "run_attempt": 2}
+    skipped_job = {**job, "conclusion": "skipped"}
+    transport = Mock(
+        side_effect=[[retry], OSError("API unavailable"), [run], [{"jobs": [skipped_job]}]]
+    )
+
+    with pytest.raises(UnknownEvidence, match=f"{ENDPOINT}/jobs: API unavailable"):
+        proof.verify_run(Evidence(transport), "cursor", RUN_ID)
+
+    assert transport.call_args_list[-1] == call(f"{ENDPOINT}/attempts/1/jobs")
+
+
 def test_reports_unverified_earlier_attempt_after_a_skipped_retry(monkeypatch):
     run, job = candidate()
     retry = {**run, "run_attempt": 2}
