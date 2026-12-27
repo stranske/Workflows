@@ -4,7 +4,7 @@
   "interpreter": "/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3",
   "input_sha256": {
     "tests/scripts/test_shebang_rejection_matched_comparison.py": {
-      "sha256": "010e7647d9f35175c638f5eecd45aea1991bd0732a98dd860d83c35b98221f15",
+      "sha256": "3bdd6b1fa46ad162d0cbdfb520d0719e27089bd592654c3a75043288586161e2",
       "bytes": 16088
     },
     "docs/evidence/issue-3743/shebang-rejection/compare_matched.py": {
@@ -24,44 +24,44 @@
       "bytes": 13804
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "3891a9352b8797c499cbc2cf7e4940591a500662773685e29dab95baa2fc258a",
-      "bytes": 139776
+      "sha256": "1c3b132fc23e90b6054f549fd386ef873471960e4a3039c8001c47c7fed35f14",
+      "bytes": 141641
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
-      "sha256": "d8f63348aa713e028d33651c57a151095a01ea2960773f1a2d864db6171fb268",
-      "bytes": 1464
+      "sha256": "cef1cca2e63adc5f35835ef2769644e26fdd22a920ffbd1f0e13373ba6e929b0",
+      "bytes": 1576
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate-command.json": {
-      "sha256": "60ff64a309b936d9a1256af1822f2c5d846ea0b97aab9053b41adcf02745c4f6",
-      "bytes": 1536
+      "sha256": "fecd08a861951cb7521ec92f4ecbede67494fd190bb8e28e705b2972dad21ccb",
+      "bytes": 1648
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.xml": {
-      "sha256": "14df42be8828554974de2cf8a47d02679cf528c0a5c786efa710aa0756e3dff0",
-      "bytes": 55548
+      "sha256": "1238ffe01297edc54267af9d46a9809fbbd77e78c3fe66f876c93a6fb8c10675",
+      "bytes": 56352
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.xml": {
-      "sha256": "6f326cc0b53d9bb5c5d754460ba8b2643e55cd69435ae11117707b47d9a3f096",
-      "bytes": 56754
+      "sha256": "7d4f860d99a6567f26fd7a9a5a231be22976966944e7cbab0a3df07e48564a23",
+      "bytes": 57558
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline.json": {
-      "sha256": "d9d7b0c38f5c3e8988d6291c2517bc446d467f68d404d1f0cb93f5e4f36034e8",
-      "bytes": 140542
+      "sha256": "29876198646c4cbf1b01c3d9d7deec57eb593f0621db209747b1d0b731c09001",
+      "bytes": 142099
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/candidate.json": {
-      "sha256": "e3135c9a0b5d3fb2abacdf360234568fa5802bd315ee9757a8406e16c8ba91dc",
-      "bytes": 140537
+      "sha256": "f44fe039d92b4af2dcf111f6a9a545772e5794e38beb6f3074acce984c523794",
+      "bytes": 142079
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/comparison.json": {
-      "sha256": "19ac252f7684bc3613f0e2a151294c2dd6f5dad01ac038deed76c91c32121ec9",
-      "bytes": 125664
+      "sha256": "6b0ad38a46bcfd1ecaecc414e0bd02cad2a36071e56c82cf98d6dace743c73a8",
+      "bytes": 127383
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "d32cdcbf25824d2883ba5194d09af736a8b90920a2ebbca8e3066df195e0dcf0",
-      "bytes": 62128
+      "sha256": "0dcddb6875b1efe801d10486e46acd771f98cac311f2fcc45216473ca9792637",
+      "bytes": 63190
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "d32cdcbf25824d2883ba5194d09af736a8b90920a2ebbca8e3066df195e0dcf0",
-      "bytes": 62128
+      "sha256": "0dcddb6875b1efe801d10486e46acd771f98cac311f2fcc45216473ca9792637",
+      "bytes": 63190
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "f51443a03399bae4e8d5340cea67f8ffe7ea3abc6aeae3a42a90f3f4902b538b",
-    "bytes": 43670,
+    "sha256": "1292ae925f5ad247bb6eb493c1f097bc3e471d4488d5b7e27224549000f435cb",
+    "bytes": 43299,
     "verified_manifest_members": 47,
-    "manifest_sha256": "a84dd571f4774ffcf225836713db107567e19593c7d191c707343ce40a46927a"
+    "manifest_sha256": "25b8e18909e7b656a6c1a8bad8b9088ac5c50dbbe1f59cdefc2efaea86f2c11a"
   },
   "commands": {
     "literal-pytest": {
@@ -269,6 +269,6 @@
   },
   "binding_refresh": {
     "check_date": "2026-12-27",
-    "scope": "Refresh current bindings after test_check_deliberate_break.py update (PR #6285 autofix)."
+    "scope": "Refresh current bindings after verify_spec absent-on-base hardening (PR #6285)."
   }
 }

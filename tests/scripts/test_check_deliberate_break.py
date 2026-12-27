@@ -330,6 +330,85 @@ def test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base(
     assert "found no collectors" not in json.dumps(result)
 
 
+def test_hollow_new_test_with_new_unused_break_file_is_hollow(tmp_path, monkeypatch) -> None:
+    """Both targets absent at base must not skip replay: ``assert True`` still passes on base."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    base = _commit(repo, "base without targets")
+    (repo / "unused_module.py").write_text("VALUE = 1\n", encoding="utf-8")
+    test_path = repo / "tests" / "test_hollow.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text("def test_hollow() -> None:\n    assert True\n", encoding="utf-8")
+    _commit(repo, "add hollow test and unused break file")
+    monkeypatch.chdir(repo)
+
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        "test=tests/test_hollow.py::test_hollow "
+        "test-file=tests/test_hollow.py "
+        "break-file=unused_module.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_HOLLOW
+    assert result["reason"] == "test-passed-on-base-with-candidate-test"
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            subprocess.TimeoutExpired(["git", "cat-file"], 5),
+            "base-existence-check-timeout",
+        ),
+        (OSError("git unavailable"), "base-existence-check-unavailable"),
+    ],
+)
+def test_base_existence_check_failure_is_structured_broken(
+    tmp_path, monkeypatch, error, reason
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    _write_app(repo, 1)
+    base = _commit(repo, "base behavior")
+    _write_test(repo, 1)
+    _commit(repo, "named test added on head")
+    monkeypatch.chdir(repo)
+
+    def fail_existence(ref: str, path: str, cwd: Path) -> bool:
+        raise error
+
+    monkeypatch.setattr(deliberate_break, "_git_path_exists", fail_existence)
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        "test=tests/test_app.py::test_value "
+        "test-file=tests/test_app.py "
+        "break-file=app.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["reason"] == reason
+
+
+def test_git_path_exists_uses_cat_file_without_reading_blob(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "blob.bin").write_bytes(bytes(range(256)))
+    base = _commit(repo, "binary blob")
+
+    assert deliberate_break._git_path_exists(base, "blob.bin", repo) is True
+    assert deliberate_break._git_path_exists(base, "missing.py", repo) is False
+
+
 def test_no_marker_returns_none() -> None:
     assert parse_deliberate_break_spec("## Acceptance Criteria\n- [ ] normal check") is None
 

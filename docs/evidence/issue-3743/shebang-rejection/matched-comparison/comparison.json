@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 351,
-  "candidate_nodes": 359,
-  "baseline_pass": 351,
-  "candidate_pass": 359,
+  "baseline_nodes": 356,
+  "candidate_nodes": 364,
+  "baseline_pass": 356,
+  "candidate_pass": 364,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -52,24 +52,24 @@
   "universes_identical": true,
   "universes": {
     "scripts/check_deliberate_break.py": {
-      "baseline_statements": 874,
-      "candidate_statements": 874,
+      "baseline_statements": 886,
+      "candidate_statements": 886,
       "baseline_branches": 426,
       "candidate_branches": 426,
-      "statement_universe": 874,
-      "candidate_statement_universe": 874,
+      "statement_universe": 886,
+      "candidate_statement_universe": 886,
       "branch_universe": 426,
       "candidate_branch_universe": 426,
       "statements_identical": true,
       "branches_identical": true
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "baseline_statements": 874,
-      "candidate_statements": 874,
+      "baseline_statements": 886,
+      "candidate_statements": 886,
       "baseline_branches": 426,
       "candidate_branches": 426,
-      "statement_universe": 874,
-      "candidate_statement_universe": 874,
+      "statement_universe": 886,
+      "candidate_statement_universe": 886,
       "branch_universe": 426,
       "candidate_branch_universe": 426,
       "statements_identical": true,
@@ -125,13 +125,13 @@
     }
   },
   "baseline_totals": {
-    "covered_lines": 1314,
-    "num_statements": 1748,
-    "percent_covered": 71.73076923076923,
+    "covered_lines": 1328,
+    "num_statements": 1772,
+    "percent_covered": 71.60823170731707,
     "percent_covered_display": "72",
-    "missing_lines": 434,
+    "missing_lines": 444,
     "excluded_lines": 0,
-    "percent_statements_covered": 75.1716247139588,
+    "percent_statements_covered": 74.94356659142213,
     "percent_statements_covered_display": "75",
     "num_branches": 852,
     "num_partial_branches": 97,
@@ -141,14 +141,14 @@
     "percent_branches_covered_display": "65"
   },
   "candidate_totals": {
-    "covered_lines": 1322,
-    "num_statements": 1748,
-    "percent_covered": 72.23076923076923,
+    "covered_lines": 1336,
+    "num_statements": 1772,
+    "percent_covered": 72.10365853658537,
     "percent_covered_display": "72",
-    "missing_lines": 426,
+    "missing_lines": 436,
     "excluded_lines": 0,
-    "percent_statements_covered": 75.62929061784897,
-    "percent_statements_covered_display": "76",
+    "percent_statements_covered": 75.39503386004515,
+    "percent_statements_covered_display": "75",
     "num_branches": 852,
     "num_partial_branches": 94,
     "covered_branches": 556,
@@ -400,6 +400,16 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_base_command_launch_failure_is_reported_as_command_unavailable",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_base_existence_check_failure_is_structured_broken[error0-base-existence-check-timeout]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_base_existence_check_failure_is_structured_broken[error1-base-existence-check-unavailable]",
         "passed"
       ],
       [
@@ -729,6 +739,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_git_path_exists_uses_cat_file_without_reading_blob",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_github_output_ignores_an_empty_variable",
         "passed"
       ],
@@ -745,6 +760,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_hollow_detected",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_hollow_new_test_with_new_unused_break_file_is_hollow",
         "passed"
       ],
       [
@@ -795,6 +815,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_issue_3007_acceptance_wording_is_supported",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base",
         "passed"
       ],
       [
@@ -2161,6 +2186,16 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_base_existence_check_failure_is_structured_broken[error0-base-existence-check-timeout]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_base_existence_check_failure_is_structured_broken[error1-base-existence-check-unavailable]",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_base_import_diagnostics_preserve_both_streams[consumer-stderr]",
         "passed"
       ],
@@ -2486,6 +2521,11 @@
       ],
       [
         "tests.scripts.test_check_deliberate_break",
+        "test_git_path_exists_uses_cat_file_without_reading_blob",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
         "test_github_output_ignores_an_empty_variable",
         "passed"
       ],
@@ -2502,6 +2542,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_hollow_detected",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_hollow_new_test_with_new_unused_break_file_is_hollow",
         "passed"
       ],
       [
@@ -2552,6 +2597,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_issue_3007_acceptance_wording_is_supported",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base",
         "passed"
       ],
       [

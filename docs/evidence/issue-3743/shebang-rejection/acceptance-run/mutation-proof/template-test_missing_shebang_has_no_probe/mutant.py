@@ -1104,6 +1104,20 @@ def _git_show_file(ref: str, test_file: str, cwd: Path) -> str | None:
         return None
 
 
+def _git_path_exists(ref: str, path: str, cwd: Path) -> bool:
+    """Return whether ``path`` exists at ``ref`` without reading (or decoding) its blob.
+
+    ``git cat-file -e`` exits non-zero for a missing path; timeouts and an unavailable git
+    propagate so the caller can report them as a structured BROKEN verdict.
+    """
+
+    try:
+        _git(["cat-file", "-e", f"{ref}:{path}"], cwd)
+    except subprocess.CalledProcessError:
+        return False
+    return True
+
+
 def _is_assertion_check(node: ast.AST) -> bool:
     if isinstance(node, ast.Assert):
         return True
@@ -1499,21 +1513,26 @@ def verify_spec(
             stderr=head_run.stderr,
         )
 
-    # When both the named test file and the break target are absent at the base ref,
-    # archived-base replay only copies the candidate test and cannot import the code under
-    # test: pytest reports "found no collectors" alongside collection ImportErrors.
-    # Authors establish sensitivity via documented break/revert on the full tree instead.
-    if (
-        _git_show_file(base, spec.test_file, repo) is None
-        and _git_show_file(base, spec.break_file, repo) is None
-    ):
+    # When both the named test file and the break target are absent at the base ref, the
+    # base-archive replay cannot import the code under test. The replay still runs so a hollow
+    # test (one that passes without the new code) is reported HOLLOW; only a collection-time
+    # missing module is then accepted as the expected red-on-base for a new module.
+    try:
+        targets_new_on_head = not _git_path_exists(
+            base, spec.test_file, repo
+        ) and not _git_path_exists(base, spec.break_file, repo)
+    except subprocess.TimeoutExpired as exc:
         return _json_result(
-            VERDICT_PASS,
-            reason="head-passed-new-test-file-on-base",
-            test_id=spec.test_id,
-            test_file=spec.test_file,
-            break_file=spec.break_file,
-            command=list(spec.command),
+            VERDICT_BROKEN,
+            reason="base-existence-check-timeout",
+            command=list(exc.cmd) if isinstance(exc.cmd, (tuple, list)) else str(exc.cmd),
+            timeout=exc.timeout,
+        )
+    except OSError as exc:
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="base-existence-check-unavailable",
+            detail=str(exc),
         )
 
     try:
@@ -1582,6 +1601,16 @@ def verify_spec(
         if _is_pytest_command(spec.command)
         else None
     )
+    if missing is not None and targets_new_on_head:
+        return _json_result(
+            VERDICT_PASS,
+            reason="head-passed-new-test-file-on-base",
+            test_id=spec.test_id,
+            test_file=spec.test_file,
+            break_file=spec.break_file,
+            command=list(spec.command),
+            missing_module=missing,
+        )
     if missing is not None:
         return _json_result(
             VERDICT_BROKEN,
