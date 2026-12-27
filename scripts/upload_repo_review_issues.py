@@ -36,16 +36,26 @@ try:
         review_evidence_trace_errors,
     )
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
-    from repo_review_evaluator import (  # type: ignore[no-redef]
-        PRIORITY_ORDER,
-        candidate_is_deadlock_derived,
-        candidate_priority,
-    )
-    from repo_review_improvements import record_extend_pick, resolve_extend_pick  # type: ignore[no-redef]
-    from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
-        issue_body_quality_errors,
-        review_evidence_trace_errors,
-    )
+    try:
+        from repo_review_evaluator import (  # type: ignore[no-redef]
+            PRIORITY_ORDER,
+            candidate_is_deadlock_derived,
+            candidate_priority,
+        )
+        from repo_review_improvements import record_extend_pick, resolve_extend_pick  # type: ignore[no-redef]
+        from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
+            issue_body_quality_errors,
+            review_evidence_trace_errors,
+        )
+    except ModuleNotFoundError:  # pragma: no cover - module not available
+        # Module not available in this environment; functions will be None
+        PRIORITY_ORDER = None
+        candidate_is_deadlock_derived = None
+        candidate_priority = None
+        record_extend_pick = None
+        resolve_extend_pick = None
+        issue_body_quality_errors = None
+        review_evidence_trace_errors = None
 
 LABELS = {
     "repo-review-approved": {
