@@ -3282,7 +3282,10 @@ def test_read_uncovered_clock_rejects_non_object_and_empty_path(tmp_path) -> Non
     assert check_consumer_sync_drift.read_uncovered_clock(str(path)) == {"owner/repo": "5"}
 
 
-def test_write_uncovered_clock_ignores_empty_path_and_malformed_remediation(tmp_path) -> None:
+def test_write_uncovered_clock_ignores_empty_path_and_malformed_remediation(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
     check_consumer_sync_drift.write_uncovered_clock("", {"sync_remediation": {}})
     assert list(tmp_path.iterdir()) == []
 

@@ -2110,7 +2110,11 @@ def test_main_returns_one_when_issue_update_fails(
     )
 
     assert exit_code == 1
-    assert "Failed to create or update coverage issue:" in capsys.readouterr().err
+    assert capsys.readouterr().err == f"Failed to create or update coverage issue: {error}\n"
+    assert [
+        json.loads(line)
+        for line in (tmp_path / "history.ndjson").read_text(encoding="utf-8").splitlines()
+    ] == [{"current": 60.0, "baseline": 70.0}]
 
 
 @pytest.mark.parametrize(
@@ -2137,4 +2141,8 @@ def test_main_returns_one_when_recovery_close_fails(
     )
 
     assert exit_code == 1
-    assert "Failed to close recovered coverage issue:" in capsys.readouterr().err
+    assert capsys.readouterr().err == f"Failed to close recovered coverage issue: {error}\n"
+    assert [
+        json.loads(line)
+        for line in (tmp_path / "history.ndjson").read_text(encoding="utf-8").splitlines()
+    ] == [{"current": 75.0, "baseline": 70.0}]
