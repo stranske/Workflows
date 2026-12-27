@@ -20,7 +20,13 @@ function guardFreshEvalFailure(statuses) {
   return null;
 }
 
-async function collectOpenRenovateGuardFreshEval({ repos, withRetry, paginateWithRetry, collectionFailures }) {
+async function collectOpenRenovateGuardFreshEval({
+  repos,
+  withRetry,
+  paginateWithRetry,
+  listCommitStatusesForRef,
+  collectionFailures,
+}) {
   const openRenovateGuardFreshEval = [];
   let guardScanIncomplete = false;
   for (const repo of repos) {
@@ -34,16 +40,22 @@ async function collectOpenRenovateGuardFreshEval({ repos, withRetry, paginateWit
         }));
       } catch (error) {
         collectionFailures.push(`${owner}/${name}: open pulls: ${error.message}`);
+        guardScanIncomplete = true;
         break;
       }
       for (const pr of prPage.data) {
         if (!isRenovatePull(pr) || !pr.head?.sha) continue;
         try {
           const allStatuses = await paginateWithRetry(
-            (client) => client.rest.repos.getCombinedStatusForRef,
-            { owner, repo: name, ref: pr.head.sha, per_page: 100 }
+            listCommitStatusesForRef,
+            { owner, repo: name, ref: pr.head.sha, per_page: 100 },
           );
-          const guardDescription = guardFreshEvalFailure(allStatuses?.statuses);
+          if (!Array.isArray(allStatuses)) {
+            collectionFailures.push(`${owner}/${name}#${pr.number}: guard status: incomplete status inventory`);
+            guardScanIncomplete = true;
+            continue;
+          }
+          const guardDescription = guardFreshEvalFailure(allStatuses);
           if (guardDescription) {
             openRenovateGuardFreshEval.push({
               repo: `${owner}/${name}`,
@@ -70,7 +82,13 @@ module.exports = {
   collectOpenRenovateGuardFreshEval,
   // Legacy export for backwards compatibility - returns just the results
   collectOpenRenovateGuardFreshEvalLegacy: async ({ repos, withRetry, collectionFailures }) => {
-    const { results } = await collectOpenRenovateGuardFreshEval({ repos, withRetry, paginateWithRetry: withRetry, collectionFailures });
+    const { results } = await collectOpenRenovateGuardFreshEval({
+      repos,
+      withRetry,
+      paginateWithRetry: withRetry,
+      listCommitStatusesForRef: null,
+      collectionFailures,
+    });
     return results;
   },
 };
