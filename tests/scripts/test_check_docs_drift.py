@@ -3,12 +3,11 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from pathlib import Path
-from subprocess import CompletedProcess, TimeoutExpired, run
+from subprocess import CompletedProcess, TimeoutExpired
 
 import pytest
 from scripts import check_docs_drift as docs_drift
 from scripts.check_docs_drift import (
-    DEFAULT_DOCS,
     _inline_code_tokens,
     _is_repo_path_token,
     _is_root_workflow_path,
@@ -16,7 +15,6 @@ from scripts.check_docs_drift import (
     _workflow_token_context,
     build_report,
     check_dangling_references,
-    check_docs_drift,
     check_workflow_inventory,
     format_human_report,
     main,
