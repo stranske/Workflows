@@ -300,7 +300,7 @@ jobs:
       # Same non-doc PR protection formerly duplicated by Selftest CI.
       primary-python-version: '3.14'
       coverage-python-version: '3.14'
-      python-versions: '["3.13", "3.14"]'
+      python-versions: '["3.13", "3.14", "3.15"]'
       pytest-workers: '4'
       marker: "not quarantine and not slow"
       pytest_markers: ${{ needs.detect.outputs.pytest_markers }}
@@ -349,7 +349,7 @@ jobs:
     with:
       workflows_ref: ${{ github.sha }}
       primary-python-version: '3.14'
-      python-versions: '["3.13", "3.14"]'
+      python-versions: '["3.13", "3.14", "3.15"]'
       pytest-workers: '4'
       marker: "not quarantine and not slow"
       pytest_markers: ${{ needs.detect.outputs.pytest_markers }}

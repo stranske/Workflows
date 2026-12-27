@@ -1523,3 +1523,49 @@ def test_blocker_section_prioritizes_extracted_errors_and_omits_cascading_summar
     sole_summary_runs = _sample_runs({"Core Tests (3.13)": "success", "summary": "failure"})
     sole_lines = post_ci_summary._collect_blocker_section(sole_summary_runs)
     assert any("**summary** fails; no log line starts with" in line for line in sole_lines)
+
+
+def _case_variant_lint_runs() -> list[dict[str, object]]:
+    return [
+        {
+            "present": True,
+            "jobs": [
+                {"name": "Lint (py3.11)", "conclusion": "success"},
+                {"name": "LINT (py3.11)", "conclusion": "failure"},
+                {"name": "lint (py3.12)", "conclusion": "success"},
+            ],
+        }
+    ]
+
+
+def test_required_segment_display_name_is_first_match_among_case_variants() -> None:
+    """The canonical display name is the first matched job, whatever later case variants say.
+
+    Note on coverage: the de-duplication loop in ``_collect_required_segments`` breaks after
+    its first candidate, so ``seen`` is always empty when tested. Its ``continue`` (line 770)
+    and loop-exhausted exit (767->774) are unreachable from any input; only a production
+    change could make them coverable. This test pins the observable behaviour instead.
+    """
+    segments = post_ci_summary._collect_required_segments(
+        _case_variant_lint_runs(), [{"label": "Lint", "patterns": ["lint"]}]
+    )
+
+    # The failure from the case-variant duplicate still drives the combined state.
+    assert segments == ["Lint (py3.11): ❌ failure"]
+
+
+def test_required_segment_require_all_keeps_group_label_over_matched_names() -> None:
+    segments = post_ci_summary._collect_required_segments(
+        _case_variant_lint_runs(),
+        [{"label": "Lint", "patterns": ["lint"], "require_all": True}],
+    )
+
+    assert segments == ["Lint: ❌ failure"]
+
+
+def test_required_segment_without_match_falls_back_to_group_label() -> None:
+    segments = post_ci_summary._collect_required_segments(
+        _case_variant_lint_runs(), [{"label": "Docs", "patterns": ["docs"]}]
+    )
+
+    assert segments == ["Docs: ⏳ pending"]

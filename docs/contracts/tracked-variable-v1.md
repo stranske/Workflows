@@ -82,11 +82,11 @@ may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 | `as_reported_unit` | `string` (non-empty) | Unit label as printed in the source document (e.g. `"percent_per_year"`). |
 | `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date for point-in-time terms (calendar-checked; invalid dates such as `"2024-02-30"` fail). Refused on `window_value` facts. |
 | `period_end` | `string` (`YYYY-MM-DD`) | Period end date for `period_value` terms (same calendar checks as `as_of`). Refused on `window_value` facts. |
-| `window_start` | `string` (`YYYY-MM-DD`) | Start date of the return window for `window_value` terms (calendar-checked; must not be after `window_end`). |
+| `window_start` | `string` (`YYYY-MM-DD`) | First day of the return window for `window_value` terms: the day after the end of the period before the window's first return (calendar-checked; must not be after `window_end`). |
 | `window_end` | `string` (`YYYY-MM-DD`) | End date of the return window for `window_value` terms (calendar-checked; must not be before `window_start`). |
 | `frequency` | `D` \| `W` \| `M` \| `Q` \| `A` | Cadence for a `period_value`, `window_value` or `simulated_value` fact (must be listed on the term when the dictionary restricts frequencies). |
-| `return_basis` | `net` \| `gross` | Required on per-period return terms (`canonical_unit` `ratio_per_period`). |
-| `currency` | `string` (`^[A-Z]{3}$`) | ISO 4217 currency for per-period returns. |
+| `return_basis` | `net` \| `gross` | Required on per-period returns and on `window_value` facts. |
+| `currency` | `string` (`^[A-Z]{3}$`) | ISO 4217 currency for per-period returns and `window_value` facts. |
 | `step` | `integer` (`>= 0`) | Zero-based tier index (`0, 1, 2, ...`) for stepped terms; omit for single-step statements. |
 | `step_label` | `string` (non-empty) | Human-readable tier label (e.g. `"Commitment Period"`, `"thereafter"`). |
 | `text_basis` | `"native" \| "ocr" \| "mixed"` | Source text extraction basis. |
@@ -107,6 +107,7 @@ over a window of periodic input facts rather than extracted from a single page:
   dates with `window_start <= window_end`.
 - `frequency` is required and must be one of the cadences listed on the
   dictionary term (`M`, `Q`, or `A`).
+- `return_basis` and `currency` are required on every `window_value` fact.
 - `as_of` and `period_end` are refused on `window_value` facts and must be
   omitted.
 - `document_id` stays `document:<64 hex>`, carrying the SHA-256 of the input
@@ -125,9 +126,11 @@ Example `perf.annual_return` fact:
   "ontology_key": "perf.annual_return",
   "entity_ref": "fund:summit_arc_special_situations",
   "document_id": "document:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "window_start": "2025-05-31",
+  "window_start": "2025-05-01",
   "window_end": "2026-04-30",
   "frequency": "M",
+  "return_basis": "net",
+  "currency": "USD",
   "value": 0.0842,
   "unit": "ratio_per_year",
   "provenance": {
@@ -355,21 +358,34 @@ Supported English clause forms (case insensitive, normalized spaces) are exactly
 
 - `The Partnership shall pay the General Partner an annual management fee equal to X% of aggregate Capital Commitments.`
 - The same sentence with ` during the Commitment Period, and Y% of invested capital thereafter.` replacing its final period.
+- Staff-memo bullet form: `Management Fee: X% of capital commitments during the investment period[, including a Dbps first-close discount]. Afterward, Y% of invested capital.` where the optional first-close discount uses 1 to 3 digits `D`.
 
-An optional numbered `N. MANAGEMENT FEE ` heading is accepted. X and Y are
-literal percentages between 0 and 100 inclusive, with at most four decimal places.
-`value_structured.unit` is `percent_per_annum`, **not** a fractional rate. The
-`schedule` retains each rate, basis and period: `Commitment Period`/`thereafter`
-for the two-tier form and `all` for the flat form. `value_text` preserves the
-clause substring. No rate is selected by position from unrelated percentages.
+An optional numbered `N. MANAGEMENT FEE ` heading is accepted for the LPA forms.
+X and Y are literal percentages between 0 and 100 inclusive, with at most four
+decimal places. `value_structured.unit` is `percent_per_annum`, **not** a
+fractional rate. The `schedule` retains each rate, basis and period:
+`Commitment Period`/`thereafter` for the two-tier LPA form, `all` for the flat
+LPA form, and `capital commitments`/`investment period` plus
+`invested capital`/`thereafter` for the staff-memo bullet form. `value_text`
+preserves the matched clause or bullet substring. No rate is selected by
+position from unrelated percentages.
 
-Offline ingest can place several sections in one page segment. Only numbered
-uppercase headings delimit sections. Text before the fee section in that segment
-must be empty or an LPA title of the form `[SYNTHETIC ]LIMITED PARTNERSHIP AGREEMENT
-<Name> L.P.` (one to twelve capitalized name tokens, with spaces/commas). An
-unrecognized preamble is unresolved. The complete original segment quote must
-fit in the ingest evidence excerpt; truncated quotes cannot support an assertion.
-These limits intentionally leave other layouts and wording unresolved.
+Offline ingest can place several sections or bullets in one page segment. Only
+numbered uppercase headings delimit LPA sections. Text before the fee section in
+that segment must be empty or an LPA title of the form `[SYNTHETIC ]LIMITED
+PARTNERSHIP AGREEMENT <Name> L.P.` (one to twelve capitalized name tokens, with
+spaces/commas). An unrecognized preamble is unresolved. For the staff-memo
+bullet form, the matched sentence must be bounded at its start and end by
+segment boundaries or a bullet marker (`•` or `\uf0b7`) separated by a single
+space. When a flattened segment is split on those bullet markers, at most one
+bullet may mention `management fee` (or `management fees`); if more than one
+bullet in the segment mentions a management fee — even when only one matches the
+supported form and another uses differently worded competing language —
+extraction yields **no asserted record** and records an unresolved entry with
+`reason: "multiple_management_fee_candidates"` and candidate `evidence_refs`.
+The complete original segment quote must fit in the ingest evidence excerpt;
+truncated quotes cannot support an assertion. These limits intentionally leave
+other layouts and wording unresolved.
 
 Ranges, conditional/qualified language, competing fee candidates, missing fee
 text and incomplete ingest coverage yield **no asserted record** and an entry

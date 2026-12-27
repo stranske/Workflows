@@ -102,6 +102,7 @@ UV_EXCLUDE_NEWER_EXEMPT: tuple[str, ...] = tuple(
     dict.fromkeys(name for names in TOOL_MAPPING.values() for name in names)
 )
 _UV_TABLE_HEADER = re.compile(r"^\[tool\.uv\][ \t]*(?:#.*)?$", re.MULTILINE)
+_UV_SUBTABLE_HEADER = re.compile(r"^\[tool\.uv\.[^\]]+\][ \t]*(?:#.*)?$", re.MULTILINE)
 _TABLE_HEADER = re.compile(r"^[ \t]*\[", re.MULTILINE)
 _EXCLUDE_NEWER_LINE = re.compile(r"^exclude-newer[ \t]*=.*$", re.MULTILINE)
 _EXCLUDE_NEWER_PACKAGE_LINE = re.compile(r"^exclude-newer-package[ \t]*=.*$", re.MULTILINE)
@@ -161,7 +162,12 @@ def sync_uv_age_limit(pyproject_path: Path, apply: bool = False) -> tuple[list[s
     package_line = _render_exclude_newer_package(current_exempt)
     header = _UV_TABLE_HEADER.search(content)
     if header is None:
-        if uv:
+        # ``[tool.uv.pip]`` alone makes ``tool.uv`` non-empty without a ``[tool.uv]`` header. TOML
+        # lets the parent table follow its subtables, so the block can still be appended.
+        only_subtables = _UV_SUBTABLE_HEADER.search(content) and all(
+            isinstance(value, dict) for value in uv.values()
+        )
+        if uv and not only_subtables:
             return [], [
                 f"{pyproject_path}: [tool.uv] is not a plain table header; add "
                 f"{limit_line!r} by hand"

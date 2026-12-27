@@ -147,14 +147,17 @@ def test_dictionary_window_value_terms() -> None:
         "perf.annual_return": {
             "definition": (
                 "(product of (1 + r))^(P/N) - 1 over the N periodic returns r "
-                "of the window, P periods per year"
+                "of the window, P periods per year; not reported for a window shorter than one year"
             ),
             "canonical_unit": "ratio_per_year",
             "sign": "any",
             **common,
         },
         "perf.annual_volatility": {
-            "definition": "sample standard deviation of r (divisor N - 1) times the square root of P",
+            "definition": (
+                "sample standard deviation of r (divisor N - 1) times the square root of P; "
+                "not reported for a window shorter than one year"
+            ),
             "canonical_unit": "ratio_per_year",
             "sign": "non_negative",
             **common,

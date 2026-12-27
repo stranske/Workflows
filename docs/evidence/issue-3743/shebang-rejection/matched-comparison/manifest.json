@@ -1,78 +1,78 @@
 {
   "README.md": {
-    "sha256": "a89d5b68f11c5a4e49490484ab4825b1e9cfba7ebb8ef1cb0becf53d22bd2653",
-    "bytes": 1206
+    "sha256": "fe9d3a385f9500650d95b21320be4effa12d643251c70669b386724832144681",
+    "bytes": 1160
   },
   "baseline-command.json": {
-    "sha256": "6790822fc0ab9f3cb9a422c08724b5ab51376454ec086f8d1608c05b8bdce9aa",
-    "bytes": 1577
+    "sha256": "55c742f29072746d8255d05d1eb0852a37a18d67c5628ae3b1c8ef34d350443b",
+    "bytes": 1465
   },
   "baseline-command.stderr": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "bytes": 0
   },
   "baseline-command.stdout": {
-    "sha256": "095cdd819ba02e8e88dc69e61b5061e7adbe48226863f426989c4c40fdf44fe0",
+    "sha256": "c09f455e4f64815cd2b14c158a8de872e7bb48d8e30548d2049caba38326ba50",
     "bytes": 432
   },
   "baseline-json-command.json": {
-    "sha256": "9333f2d41a36c003b49e4eec2f6c03219073085820497998482ada05286da7b1",
-    "bytes": 681
+    "sha256": "c458429e2afad6c4d934fe5bdd1a2e9f4d28a97ff35548b442c86119deb2bc42",
+    "bytes": 569
   },
   "baseline-json-command.stderr": {
-    "sha256": "7c16c79a4abafcc41d89cb6bfdc30360908c6c3be9def30795002fc7ead3fe5e",
-    "bytes": 176
+    "sha256": "d64d79cb6ff4650b71879b7df4297ab91c303ae254ba63ed580962965209c32a",
+    "bytes": 135
   },
   "baseline-json-command.stdout": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "bytes": 0
   },
   "baseline.json": {
-    "sha256": "c6ad1d5e31532de5d4cdcdee6b3752826c60b400a349abc28b45c9821c9c8b0a",
-    "bytes": 140278
+    "sha256": "3731e0750eb5961d62bb7661f9dcb427c8bf08818ac1160644b04ec6423f6a80",
+    "bytes": 144669
   },
   "baseline.xml": {
-    "sha256": "79a55c5694b4b5347ecbb8ef72bca9b3a3fb6906531ffa162be3d1b42b49cc85",
-    "bytes": 55105
+    "sha256": "e69fcab2565132d59abb772ab3863458ca26e38dcf1208ac7be26ff98ffcb4e0",
+    "bytes": 56806
   },
   "candidate-command.json": {
-    "sha256": "047d216863d9fe068983096f6436f4e897e8380bd48cadddcc97e88b7f3452cc",
-    "bytes": 1649
+    "sha256": "15acdbb9bea67740bf87d41ea95fe2c66fcfb6744424d3966d19698669188163",
+    "bytes": 1537
   },
   "candidate-command.stderr": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "bytes": 0
   },
   "candidate-command.stdout": {
-    "sha256": "d08eff06cfd2823249764595c1a7888e6e530c1269cac798b51402f4d4c269ae",
-    "bytes": 432
+    "sha256": "e75f5712d5c81ee383e2bd8b99a1396f62dc589d19db258a2600031e622b3d15",
+    "bytes": 512
   },
   "candidate-json-command.json": {
-    "sha256": "74201f23007c5b84aee7e8919608ba4ba65be190d37dee3086be812369c86be9",
-    "bytes": 683
+    "sha256": "9097e79cbf55f1c4c1491d9b52da8d66dfe711584d32322f9e22c1e48bf656dc",
+    "bytes": 571
   },
   "candidate-json-command.stderr": {
-    "sha256": "cfa4552cc1e57ae95f82d413f2fdc10effabb1eaac04a25af430be1fa608a025",
-    "bytes": 177
+    "sha256": "fe81e9ae633412cb8fc0b7ceb81f2150e47ed6d87a5bbc99d794f86aa18e9464",
+    "bytes": 136
   },
   "candidate-json-command.stdout": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "bytes": 0
   },
   "candidate.json": {
-    "sha256": "e797c99a75ba0aeb008b265a048288e1fb553143d85b146bf18db45a7f114191",
-    "bytes": 140260
+    "sha256": "329982c05248dbdca040694880309304e9123016f17b8596fa028f556c9e171b",
+    "bytes": 144649
   },
   "candidate.xml": {
-    "sha256": "f89b046f815e7bdbea4d0f62899b4de1cfdc2db012d13759abb835375b544f03",
-    "bytes": 56311
+    "sha256": "534f5bcf4640ad474c7489d4138c07ef053cc735f7dbc3ebf9b419aff24aaa34",
+    "bytes": 58012
   },
   "comparison.json": {
-    "sha256": "55cc9121aa26fa485378ec87b639e57e6c3cd2a6550c6cad7b57417219758619",
-    "bytes": 124695
+    "sha256": "9f6c75d66d56aaedc98000a56ff073e42e92f710345d79f99435ad02dc70680b",
+    "bytes": 128374
   },
   "input-bindings.json": {
-    "sha256": "1f302f78bf383922633fb6b0f62119d941f1b628a759b4b37c7169a59e30400f",
+    "sha256": "d49612897bec1e3aedff646c8125dc850271f667ce9bfc56e82f218c85b2a05d",
     "bytes": 2898
   }
 }

@@ -6,6 +6,115 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.65.0](https://github.com/stranske/Workflows/compare/v1.64.4...v1.65.0) (2026-12-27)
+
+
+### Features
+
+* add test reversal detection for user review threads ([#6308](https://github.com/stranske/Workflows/issues/6308)) ([632d6a3](https://github.com/stranske/Workflows/commit/632d6a39f76ad1676e7759ac4b9453021cd9b15f))
+
+
+### Bug Fixes
+
+* preserve assertion checks in surviving tests ([#6386](https://github.com/stranske/Workflows/issues/6386)) ([a1f20f9](https://github.com/stranske/Workflows/commit/a1f20f91f722f16aa120d6a444d0e7470d2765d6))
+* **sync:** check out .github/codex before compiling the sync manifest ([#6379](https://github.com/stranske/Workflows/issues/6379)) ([8096a6d](https://github.com/stranske/Workflows/commit/8096a6daea037d38b102a8d1573b59738939527b))
+* **sync:** let mypy narrow test functions in check_test_reversal ([#6387](https://github.com/stranske/Workflows/issues/6387)) ([21c8e48](https://github.com/stranske/Workflows/commit/21c8e48f3afc1561141080b6d13b646b9d2ae36a))
+* **sync:** load the Workflows-only acceptance module dynamically ([#6384](https://github.com/stranske/Workflows/issues/6384)) ([2142950](https://github.com/stranske/Workflows/commit/2142950c77fe5221af252d15f089b2bc8af7c1ea))
+
+## [1.64.4](https://github.com/stranske/Workflows/compare/v1.64.3...v1.64.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* **evidence:** rebind shebang acceptance after [#6346](https://github.com/stranske/Workflows/issues/6346) deliberate-break bytes ([#6348](https://github.com/stranske/Workflows/issues/6348)) ([#6350](https://github.com/stranske/Workflows/issues/6350)) ([157880c](https://github.com/stranske/Workflows/commit/157880c924b8492a78c42d16e7110aa2654f3eb0))
+* **renovate:** leave deliberate Python 3.13 jobs alone ([#6378](https://github.com/stranske/Workflows/issues/6378)) ([2912e62](https://github.com/stranske/Workflows/commit/2912e627227adb9c4d0e6c41cd3f4a1f1508946f))
+
+## [1.64.3](https://github.com/stranske/Workflows/compare/v1.64.2...v1.64.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **sync:** add the uv age limit beside an existing [tool.uv.pip] table ([#6371](https://github.com/stranske/Workflows/issues/6371)) ([f557c44](https://github.com/stranske/Workflows/commit/f557c44eeb2f69f7b9ffe5f6299adb66897756e3))
+
+## [1.64.2](https://github.com/stranske/Workflows/compare/v1.64.1...v1.64.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **maint71:** base-refresh head evidence and forced restage ([#6319](https://github.com/stranske/Workflows/issues/6319)) ([6f62b91](https://github.com/stranske/Workflows/commit/6f62b91bace9b3173bfae6a1ea2c2e074d1d1bfe))
+
+## [1.64.1](https://github.com/stranske/Workflows/compare/v1.64.0...v1.64.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **repo-review:** validate round-1 candidate scope at schema gate ([#6360](https://github.com/stranske/Workflows/issues/6360)) ([4cbd5bc](https://github.com/stranske/Workflows/commit/4cbd5bc4418f8e03b6abc74584676244416f9468))
+
+## [1.64.0](https://github.com/stranske/Workflows/compare/v1.63.1...v1.64.0) (2026-12-27)
+
+
+### Features
+
+* deliver experiment tick-1798339418-stranske-workflows-6301 ([#6327](https://github.com/stranske/Workflows/issues/6327)) ([43a3db3](https://github.com/stranske/Workflows/commit/43a3db366978cf2c27294b438c0351c6246a8de6))
+
+## [1.63.1](https://github.com/stranske/Workflows/compare/v1.63.0...v1.63.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **agents-guard:** clear ineligible foreign-receipt reds and re-evaluate mid-flight label changes ([#6135](https://github.com/stranske/Workflows/issues/6135)) ([79c39a1](https://github.com/stranske/Workflows/commit/79c39a10bd82079605c5741789ef5ca1e52aada4))
+
+## [1.63.0](https://github.com/stranske/Workflows/compare/v1.62.6...v1.63.0) (2026-12-27)
+
+
+### Features
+
+* **repo-review:** add extend candidate support for issue [#6075](https://github.com/stranske/Workflows/issues/6075) ([#6316](https://github.com/stranske/Workflows/issues/6316)) ([40cd5e8](https://github.com/stranske/Workflows/commit/40cd5e82422e05083ae503eedf3dea7f660d3f84))
+
+## [1.62.6](https://github.com/stranske/Workflows/compare/v1.62.5...v1.62.6) (2026-12-27)
+
+
+### Bug Fixes
+
+* **sync-core:** require finding identity before reopening handoff issues ([#6333](https://github.com/stranske/Workflows/issues/6333)) ([302d887](https://github.com/stranske/Workflows/commit/302d887bd9333d1290a5ad6c914a166529efa0de))
+
+## [1.62.5](https://github.com/stranske/Workflows/compare/v1.62.4...v1.62.5) (2026-12-27)
+
+
+### Bug Fixes
+
+* **health-83:** fingerprint the result, edit the latest report when only numbers move ([#6043](https://github.com/stranske/Workflows/issues/6043)) ([#6329](https://github.com/stranske/Workflows/issues/6329)) ([3a57311](https://github.com/stranske/Workflows/commit/3a57311e21911b71d553e35780eee484b54b611a))
+* require compatible uv for dev-tool sync ([#6331](https://github.com/stranske/Workflows/issues/6331)) ([f24eca8](https://github.com/stranske/Workflows/commit/f24eca835792fd45adcc12e0f818ebb784d7e60a))
+
+## [1.62.4](https://github.com/stranske/Workflows/compare/v1.62.3...v1.62.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* **#6315:** finish closer repair — remaining coverage gaps and langsmith empty-alias fix ([#6330](https://github.com/stranske/Workflows/issues/6330)) ([6f9ab7e](https://github.com/stranske/Workflows/commit/6f9ab7e1a7bed9cd9618a850365944aee5467751))
+* **runners:** share agent-run-base, refpacks, and runner_lib scripts ([#6144](https://github.com/stranske/Workflows/issues/6144)) ([#6322](https://github.com/stranske/Workflows/issues/6322)) ([c036bc7](https://github.com/stranske/Workflows/commit/c036bc7a5815be860bab299adfed2624ae36b043))
+
+## [1.62.3](https://github.com/stranske/Workflows/compare/v1.62.2...v1.62.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **maint-71:** one unreadable consumer no longer stops other repos' base refreshes ([#6314](https://github.com/stranske/Workflows/issues/6314)) ([b478f0d](https://github.com/stranske/Workflows/commit/b478f0dfea406ca877f3d898f8b5d692306586a1))
+
+## [1.62.2](https://github.com/stranske/Workflows/compare/v1.62.1...v1.62.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **#6290:** queue agreed round-2 items for top-up repos ([#6306](https://github.com/stranske/Workflows/issues/6306)) ([0c9853e](https://github.com/stranske/Workflows/commit/0c9853ef77f7e559d8d691f3d5952118571316f8))
+
+## [1.62.1](https://github.com/stranske/Workflows/compare/v1.62.0...v1.62.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **codex-run:** keep Run Codex script under GitHub's expression limit ([#6284](https://github.com/stranske/Workflows/issues/6284)) ([9fb20d9](https://github.com/stranske/Workflows/commit/9fb20d9b0ee759f72d78e564e91a3c600027f4cc)), refs [#6282](https://github.com/stranske/Workflows/issues/6282)
+
 ## [1.62.0](https://github.com/stranske/Workflows/compare/v1.61.7...v1.62.0) (2026-12-26)
 
 

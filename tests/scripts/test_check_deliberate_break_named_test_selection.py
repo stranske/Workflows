@@ -109,3 +109,19 @@ def test_parse_deliberate_break_spec_uses_confirm_test_name(prefix: str) -> None
         "tests/store/test_metric_facts.py::test_metric_text_names_basis_currency_and_window"
     )
     assert spec.break_file == "src/deliverable_render/store/metric_facts.py"
+
+
+def test_prose_deliberate_break_preserves_the_selected_pytest_parameter() -> None:
+    parse = _helper("")["parse_deliberate_break_spec"]
+    node = "tests/test_app.py::test_value[empty input, case-1]"
+    spec = parse(
+        "## Acceptance Criteria\n"
+        f"- [ ] Named test: `{node}`.\n"
+        "- [ ] Deliberate break: revert `scripts/app.py`; the named test fails.\n"
+    )
+
+    assert spec is not None
+    assert spec.test_id == node
+    assert spec.test_file == "tests/test_app.py"
+    assert spec.break_file == "scripts/app.py"
+    assert node in spec.command

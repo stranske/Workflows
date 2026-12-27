@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import runpy
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -562,6 +564,25 @@ def test_cli_clean_repo_exit_zero(tmp_path: Path, capsys) -> None:
     assert "0 finding(s)" in capsys.readouterr().out
 
 
+def test_cli_by_path_bootstraps_repo_imports(tmp_path: Path, monkeypatch, capsys) -> None:
+    _write(tmp_path / "docs/guide.md", "Run the standard checks.\n")
+    script = ROOT / "scripts/docs_drift_fix_agent.py"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if Path(entry).resolve() != ROOT])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [str(script), "--repo-root", ".", "--repo", "example/repo", "--docs", "docs/guide.md"],
+    )
+
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(script), run_name="__main__")
+
+    assert result.value.code == 0
+    assert sys.path[0] == str(ROOT)
+    assert "0 finding(s)" in capsys.readouterr().out
+
+
 def test_cli_drift_fixture_exit_one_and_writes_outputs(tmp_path: Path, capsys) -> None:
     root = _repo(
         tmp_path / "repo",
@@ -913,8 +934,20 @@ def test_apply_issues_reuses_legacy_semantic_per_finding_marker(monkeypatch) -> 
     assert not [call for call in calls if call[:3] == ["gh", "issue", "create"]]
 
 
+@pytest.mark.parametrize(
+    ("max_per_batch", "covered_finding", "expected_dispositions"),
+    [
+        pytest.param(5, 0, ["created"], id="same-batch"),
+        pytest.param(1, 0, ["already-open", "created"], id="first-batch-matches"),
+        pytest.param(1, 1, ["created", "already-open"], id="second-batch-matches"),
+        pytest.param(1, None, ["created", "created"], id="missing-legacy-issue"),
+    ],
+)
 def test_apply_issues_legacy_semantic_marker_covers_only_original_representative(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
+    max_per_batch: int,
+    covered_finding: int | None,
+    expected_dispositions: list[str],
 ) -> None:
     prefix = "shared prefix " + "x" * 160
     findings = tuple(
@@ -928,19 +961,20 @@ def test_apply_issues_legacy_semantic_marker_covers_only_original_representative
         )
         for ending in (" first ending", " second ending")
     )
-    batch = fix_agent.RepairBatch("docs-drift-01", findings)
+    batches = fix_agent.batch_findings(findings, max_per_batch=max_per_batch)
     plan = {
         "repo": "stranske/Workflows",
         "docs": ["README.md"],
-        "max_per_batch": 5,
+        "max_per_batch": max_per_batch,
         "findings": [fix_agent.asdict(finding) for finding in findings],
         "batches": [
             {
                 "batch_id": batch.batch_id,
-                "issue_title": "[Docs Drift] Repair docs-drift-01",
+                "issue_title": f"[Docs Drift] Repair {batch.batch_id}",
                 "issue_body": fix_agent.build_issue_body(batch),
-                "findings": [fix_agent.asdict(finding) for finding in findings],
+                "findings": [fix_agent.asdict(finding) for finding in batch.findings],
             }
+            for batch in batches
         ],
     }
     old_marker = fix_agent._legacy_v1_finding_marker(findings[0])
@@ -958,14 +992,15 @@ def test_apply_issues_legacy_semantic_marker_covers_only_original_representative
         calls.append(call)
         if call[:3] == ["gh", "issue", "list"]:
             search = call[call.index("--search") + 1]
-            if old_marker in search:
+            if covered_finding is not None and old_marker in search:
                 return Result(
                     fix_agent.json.dumps(
                         [
                             {
                                 "body": (
                                     "Legacy issue.\n\n"
-                                    f"{fix_agent._finding_line(findings[0])}\n\n{old_marker}\n"
+                                    f"{fix_agent._finding_line(findings[covered_finding])}\n\n"
+                                    f"{old_marker}\n"
                                 ),
                                 "url": "https://x/1",
                             }
@@ -979,11 +1014,16 @@ def test_apply_issues_legacy_semantic_marker_covers_only_original_representative
 
     result = fix_agent.apply_issues(plan)
 
-    assert result[0]["disposition"] == "created"
-    [create_call] = [call for call in calls if call[:3] == ["gh", "issue", "create"]]
-    body = create_call[create_call.index("--body") + 1]
-    assert findings[0].detail not in body
-    assert findings[1].detail in body
+    assert [item["disposition"] for item in result] == expected_dispositions
+    shared_search = f'"{old_marker}" in:body'
+    assert sum(shared_search in call for call in calls) == 1
+    created_bodies = [
+        call[call.index("--body") + 1] for call in calls if call[:3] == ["gh", "issue", "create"]
+    ]
+    expected_findings = [finding for idx, finding in enumerate(findings) if idx != covered_finding]
+    assert len(created_bodies) == len(expected_findings)
+    for body, expected in zip(created_bodies, expected_findings, strict=True):
+        assert [finding for finding in findings if finding.detail in body] == [expected]
 
 
 def test_apply_issues_legacy_marker_matches_claim_stored_in_existing_issue(
@@ -1105,6 +1145,69 @@ def test_apply_issues_reuses_matching_open_issue(monkeypatch) -> None:
     assert "--search" in calls[0]
     assert calls[0][calls[0].index("--limit") + 1] == "1"
     assert "1000" not in calls[0]
+
+
+def test_apply_issues_reuses_issue_created_after_search_miss(monkeypatch) -> None:
+    batch = {
+        "batch_id": "docs-drift-01",
+        "issue_title": "[Docs Drift] Repair docs-drift-01",
+        "issue_body": "Repair the drift.\n",
+    }
+    issue_url = "https://github.com/stranske/Workflows/issues/1"
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        stdout = "[]" if args[:3] == ["gh", "issue", "list"] else f"{issue_url}\n"
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+
+    monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
+
+    [created, reused] = fix_agent.apply_issues(
+        {"repo": "stranske/Workflows", "batches": [batch, batch]}
+    )
+
+    assert created["disposition"] == "created"
+    assert reused["disposition"] == "already-open"
+    assert created["stdout"] == reused["stdout"] == issue_url
+    assert [call[:3] for call in calls] == [["gh", "issue", "list"], ["gh", "issue", "create"]]
+
+
+def test_apply_issues_ignores_search_hit_without_exact_marker(monkeypatch) -> None:
+    batch = {
+        "batch_id": "docs-drift-01",
+        "issue_title": "[Docs Drift] Repair docs-drift-01",
+        "issue_body": "Repair the drift.\n",
+    }
+    marker = fix_agent._legacy_batch_marker(batch["issue_title"], batch["issue_body"])
+    created_url = "https://github.com/stranske/Workflows/issues/2"
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[:3] == ["gh", "issue", "list"]:
+            stdout = json.dumps(
+                [
+                    {
+                        "body": "An older repair whose body has since been edited.",
+                        "url": "https://github.com/stranske/Workflows/issues/1",
+                    }
+                ]
+            )
+        else:
+            stdout = created_url + "\n"
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+
+    monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
+
+    [result] = fix_agent.apply_issues({"repo": "stranske/Workflows", "batches": [batch]})
+
+    assert result["disposition"] == "created"
+    assert result["stdout"] == created_url
+    search_call, create_call = calls
+    assert search_call[search_call.index("--search") + 1] == f'"{marker}" in:body'
+    assert create_call[:3] == ["gh", "issue", "create"]
+    assert marker in create_call[create_call.index("--body") + 1]
 
 
 def test_apply_issues_queries_exact_marker_instead_of_capped_inventory(monkeypatch) -> None:
@@ -1781,3 +1884,174 @@ def test_only_a_name_that_marks_one_moment_is_a_dated_record(name: str, dated: b
     )
     living, records = fix_agent.split_dated_records([finding])
     assert (len(living), len(records)) == ((0, 1) if dated else (1, 0))
+
+
+# --- issue #6292: remaining uncovered branches ---
+
+
+class _Completed:
+    def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def test_detect_repo_root_uses_git_toplevel_when_git_answers(tmp_path: Path, monkeypatch) -> None:
+    top = tmp_path / "top"
+    top.mkdir()
+    probe = top / "nested"
+    probe.mkdir()
+    monkeypatch.setattr(fix_agent.subprocess, "run", lambda *a, **k: _Completed(0, f"{top}\n"))
+    assert fix_agent.detect_repo_root(probe) == top.resolve()
+    monkeypatch.setattr(fix_agent.subprocess, "run", lambda *a, **k: _Completed(128, ""))
+    assert fix_agent.detect_repo_root(probe) == probe.resolve()
+
+
+def test_case_insensitive_doc_needs_exactly_one_match(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "consumer"
+    _write(root / "Agents.md", "one\n")
+    _write(
+        root / fix_agent.DEFAULT_DOCS_CONFIG,
+        "repos:\n  stranske/consumer:\n    docs:\n"
+        "      - path: AGENTS.md\n        case_insensitive: true\n",
+    )
+    assert fix_agent.default_docs_from_config(root, repo="stranske/consumer") == ["Agents.md"]
+    # Two casings (possible on case-sensitive filesystems) are ambiguous: the configured
+    # spelling is kept, and it does not exist, so the doc is reported missing.
+    real_iterdir = Path.iterdir
+
+    def two_casings(self):
+        if self == root:
+            return iter([root / "Agents.md", root / "agents.MD"])
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", two_casings)
+    real_is_file = Path.is_file
+    exists = {"Agents.md": True, "agents.MD": True, "AGENTS.md": False}
+
+    def is_file(self):
+        return exists[self.name] if self.name in exists else real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    with pytest.raises(FileNotFoundError, match="AGENTS.md"):
+        fix_agent.default_docs_from_config(root, repo="stranske/consumer")
+
+
+def test_all_markdown_docs_without_docs_dir_and_without_duplicates(tmp_path: Path) -> None:
+    root = tmp_path / "consumer"
+    _write(root / "README.md", "readme\n")
+    _write(
+        root / fix_agent.DEFAULT_DOCS_CONFIG,
+        "repos:\n  stranske/consumer:\n    docs:\n      - path: README.md\n",
+    )
+    assert fix_agent.all_markdown_docs(root, repo="stranske/consumer") == ["README.md"]
+    _write(root / "docs/guide.md", "guide\n")
+    _write(
+        root / fix_agent.DEFAULT_DOCS_CONFIG,
+        "repos:\n  stranske/consumer:\n    docs:\n"
+        "      - path: docs/guide.md\n      - path: README.md\n",
+    )
+    assert fix_agent.all_markdown_docs(root, repo="stranske/consumer") == [
+        "docs/guide.md",
+        "README.md",
+    ]
+
+
+def _dangling(target: str) -> fix_agent.Finding:
+    return fix_agent.Finding(
+        source="deterministic",
+        kind="dangling_reference",
+        doc_path="docs/a.md",
+        target=target,
+        detail="missing",
+    )
+
+
+def test_filter_by_history_failure_paths_and_passthrough(tmp_path: Path, monkeypatch) -> None:
+    other = fix_agent.Finding(
+        source="deterministic", kind="stale_count", doc_path="docs/a.md", target="x", detail="d"
+    )
+    calls: list[list[str]] = []
+
+    def run(answers):
+        replies = iter(answers)
+
+        def fake(cmd, **kwargs):
+            calls.append(cmd)
+            return next(replies)
+
+        return fake
+
+    monkeypatch.setattr(
+        fix_agent.subprocess, "run", run([_Completed(128, stderr="not a git repo\n")])
+    )
+    with pytest.raises(RuntimeError, match="git history unavailable: not a git repo"):
+        fix_agent.filter_by_history([other], tmp_path)
+
+    monkeypatch.setattr(
+        fix_agent.subprocess,
+        "run",
+        run([_Completed(0, "false\n"), _Completed(0, "abc123\n"), _Completed(0, "")]),
+    )
+    kept, dropped = fix_agent.filter_by_history(
+        [other, _dangling("gone.py"), _dangling("never.py")], tmp_path
+    )
+    assert kept == [other, _dangling("gone.py")]
+    assert dropped == [_dangling("never.py")]
+
+    monkeypatch.setattr(
+        fix_agent.subprocess,
+        "run",
+        run([_Completed(0, "false\n"), _Completed(1, stderr="bad revision\n")]),
+    )
+    with pytest.raises(RuntimeError, match="git log failed for gone.py: bad revision"):
+        fix_agent.filter_by_history([_dangling("gone.py")], tmp_path)
+
+
+def test_collect_findings_merges_scan_json(tmp_path: Path, monkeypatch) -> None:
+    root = _repo(tmp_path / "repo", workflows=(), workflows_doc="# Workflows\n")
+    scan = tmp_path / "scan.json"
+    scan.write_text("{}", encoding="utf-8")
+    semantic = fix_agent.Finding(
+        source="semantic-scan",
+        kind="claim",
+        doc_path="docs/ci/WORKFLOWS.md",
+        target="t",
+        detail="d",
+    )
+    seen: dict[str, object] = {}
+
+    def from_scan(payload, *, repo):
+        seen["payload"] = payload
+        seen["repo"] = repo
+        return [semantic]
+
+    monkeypatch.setattr(fix_agent, "findings_from_scan_json", from_scan)
+    findings = fix_agent.collect_findings(
+        repo_root=root, repo="stranske/x", docs=["docs/ci/WORKFLOWS.md"], scan_json=scan
+    )
+    assert semantic in findings
+    assert seen == {"payload": {}, "repo": "stranske/x"}
+
+
+def test_open_repairs_rejects_non_list_payload(monkeypatch) -> None:
+    monkeypatch.setattr(fix_agent.subprocess, "run", lambda *a, **k: _Completed(0, '{"a": 1}'))
+    with pytest.raises(ValueError, match="non-list payload"):
+        fix_agent.open_repairs("stranske/x")
+
+
+def test_legacy_v1_body_lists_a_shared_semantic_requirement_once() -> None:
+    def semantic(detail: str) -> fix_agent.Finding:
+        return fix_agent.Finding(
+            source="semantic-scan",
+            kind="claim",
+            doc_path="docs/a.md",
+            target="claim-x",
+            detail=detail,
+            authoritative_source="scripts/x.py",
+        )
+
+    batch = fix_agent.RepairBatch(batch_id="b1", findings=(semantic("one"), semantic("two")))
+    body = fix_agent._legacy_v1_issue_body(batch, repo="stranske/x", docs=["docs/a.md"])
+    requirement = "Manually compare `docs/a.md` claim `claim-x` against `scripts/x.py`"
+    assert body.count(requirement) == 1

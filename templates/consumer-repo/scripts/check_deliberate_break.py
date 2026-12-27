@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from importlib import import_module, metadata
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 _OSERROR_UNICODE_INDEX_ERRORS = (OSError, UnicodeError, IndexError)
 _SUBPROCESS_IMPORT_OS_ERRORS = (
@@ -352,6 +352,11 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     break_paths = _candidate_paths(break_line)
     if break_paths:
         return break_paths[0]
+
+    if re.search(r"\bcontract\b", break_line, re.IGNORECASE):
+        for path in _candidate_paths(named_line):
+            if path.lower().endswith(".md"):
+                return path
 
     text_mutation = re.search(
         r"\b(?:drop|remove|omit)\s+`[^`]+`\s+from\s+the\s+text\b", break_line, re.IGNORECASE
@@ -1019,6 +1024,56 @@ def _pytest_results_from_output(*streams: str | None) -> list[tuple[str, str]]:
     return results
 
 
+def _pytest_reported_no_collectors_for_selected(
+    *streams: str | None, selected_test_id: str
+) -> bool:
+    """Return whether pytest could not collect the selected node (Gate run 51989353264)."""
+
+    joined = "\n".join(stream for stream in streams if stream)
+    if not joined or "found no collectors" not in joined.casefold():
+        return False
+    if any(
+        _pytest_node_id_matches_selected(selected_test_id, node)
+        for _, node in _pytest_results_from_output(joined)
+    ):
+        return False
+    file_part, sep, name_part = selected_test_id.partition("::")
+    normalized = joined.replace("\\", "/")
+    if sep and name_part and f"{file_part}{sep}{name_part}" in normalized:
+        return True
+    if (
+        sep
+        and name_part
+        and f"::{name_part}" in normalized
+        and file_part.split("/")[-1] in normalized
+    ):
+        return True
+    return file_part in normalized
+
+
+def _missing_module_is_break_file(missing: str, break_file: str) -> bool:
+    """Return whether a collection-time missing module is the declared new break-file module.
+
+    Any dotted suffix of the break file's path counts (``src/pkg/mod.py`` may be imported as
+    ``pkg.mod``), as does a missing parent package of that path when the package itself is new.
+    """
+    path = PurePosixPath(break_file.replace("\\", "/"))
+    if path.suffix != ".py":
+        return False
+    parts = [*path.parent.parts, path.stem]
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    parts = [part for part in parts if part not in ("", ".")]
+    if not parts:
+        return False
+    for start in range(len(parts)):
+        candidate = parts[start:]
+        dotted = ".".join(candidate)
+        if missing == dotted or (len(candidate) > 1 and dotted.startswith(f"{missing}.")):
+            return True
+    return False
+
+
 def _missing_module_from_pytest_output(
     *streams: str | None, executed_test_id: str | None = None
 ) -> str | None:
@@ -1102,6 +1157,20 @@ def _git_show_file(ref: str, test_file: str, cwd: Path) -> str | None:
         return _git(["show", f"{ref}:{test_file}"], cwd).stdout
     except subprocess.CalledProcessError:
         return None
+
+
+def _git_path_exists(ref: str, path: str, cwd: Path) -> bool:
+    """Return whether ``path`` exists at ``ref`` without reading (or decoding) its blob.
+
+    ``git cat-file -e`` exits non-zero for a missing path; timeouts and an unavailable git
+    propagate so the caller can report them as a structured BROKEN verdict.
+    """
+
+    try:
+        _git(["cat-file", "-e", f"{ref}:{path}"], cwd)
+    except subprocess.CalledProcessError:
+        return False
+    return True
 
 
 def _is_assertion_check(node: ast.AST) -> bool:
@@ -1499,6 +1568,28 @@ def verify_spec(
             stderr=head_run.stderr,
         )
 
+    # When both the named test file and the break target are absent at the base ref, the
+    # base-archive replay cannot import the code under test. The replay still runs so a hollow
+    # test (one that passes without the new code) is reported HOLLOW; only a collection-time
+    # missing module is then accepted as the expected red-on-base for a new module.
+    try:
+        targets_new_on_head = not _git_path_exists(
+            base, spec.test_file, repo
+        ) and not _git_path_exists(base, spec.break_file, repo)
+    except subprocess.TimeoutExpired as exc:
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="base-existence-check-timeout",
+            command=list(exc.cmd) if isinstance(exc.cmd, (tuple, list)) else str(exc.cmd),
+            timeout=exc.timeout,
+        )
+    except OSError as exc:
+        return _json_result(
+            VERDICT_BROKEN,
+            reason="base-existence-check-unavailable",
+            detail=str(exc),
+        )
+
     try:
         with tempfile.TemporaryDirectory(prefix="deliberate-break-base-") as tmp:
             base_dir = Path(tmp)
@@ -1558,6 +1649,7 @@ def verify_spec(
         )
 
     # A test that never collected cannot establish sensitivity to the base behavior.
+    base_output = "\n".join(stream for stream in (base_run.stdout, base_run.stderr) if stream)
     missing = (
         _missing_module_from_pytest_output(
             base_run.stdout, base_run.stderr, executed_test_id=spec.test_id
@@ -1565,6 +1657,23 @@ def verify_spec(
         if _is_pytest_command(spec.command)
         else None
     )
+    new_head_pass_fields = {
+        "test_id": spec.test_id,
+        "test_file": spec.test_file,
+        "break_file": spec.break_file,
+        "command": list(spec.command),
+    }
+    if (
+        missing is not None
+        and targets_new_on_head
+        and _missing_module_is_break_file(missing, spec.break_file)
+    ):
+        return _json_result(
+            VERDICT_PASS,
+            reason="head-passed-new-test-file-on-base",
+            missing_module=missing,
+            **new_head_pass_fields,
+        )
     if missing is not None:
         return _json_result(
             VERDICT_BROKEN,
@@ -1584,7 +1693,6 @@ def verify_spec(
     # With --continue-on-collection-errors, exit 1 also covers collection errors.
     # Collection diagnostics require evidence that the selected test actually ran;
     # collection-like text printed inside a selected FAILED test remains behavioral RED.
-    base_output = "\n".join(stream for stream in (base_run.stdout, base_run.stderr) if stream)
     unexecuted_collection = _COLLECTION_ERROR_RE.search(base_output) and not any(
         status == "FAILED" and _pytest_node_id_matches_selected(spec.test_id, node)
         for status, node in _pytest_results_from_output(base_output)

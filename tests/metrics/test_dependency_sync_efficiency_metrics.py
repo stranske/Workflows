@@ -150,8 +150,15 @@ def test_fingerprint_ignores_generation_timestamp_but_tracks_material_evidence()
     first = metrics.calculate(snapshot, datetime(2026, 1, 10, tzinfo=UTC))
     second = metrics.calculate(snapshot, datetime(2026, 1, 11, tzinfo=UTC))
     assert metrics.fingerprint(first) == metrics.fingerprint(second)
+    # A number inside the same result is not material (#6043): Health 83 edits
+    # the latest tracker comment instead of posting another one.
     snapshot["pulls"][0]["check_failure_cluster"] = ["Gate", "Python Tests"]
+    same_result = metrics.calculate(snapshot, datetime(2026, 1, 11, tzinfo=UTC))
+    assert metrics.fingerprint(same_result) == metrics.fingerprint(second)
+    # A change in collection status changes the result and the fingerprint.
+    snapshot["collection"] = {"window_complete": True}
     changed = metrics.calculate(snapshot, datetime(2026, 1, 11, tzinfo=UTC))
+    assert changed["advisory_slo"]["state"] != second["advisory_slo"]["state"]
     assert metrics.fingerprint(changed) != metrics.fingerprint(second)
 
 
@@ -529,3 +536,81 @@ def test_renovate_liveness_without_a_repo_list_is_unmeasured_not_zero():
     assert liveness["measured"] is False
     assert liveness["repos_with_prs"] is None
     assert "**unmeasured**" in metrics.markdown(report)
+
+
+# --- Renovate guard fresh-eval stuck (open) -----------------------------------------
+
+
+def test_renovate_guard_fresh_eval_open_count_and_list():
+    report = metrics.calculate(
+        {
+            "open_renovate_guard_fresh_eval": [
+                {
+                    "repo": "stranske/App",
+                    "number": 123,
+                    "guard_description": "[guard-pr:123] Health 45 Agents Guard policy changed; fresh evaluation required.",
+                },
+                {
+                    "repo": "stranske/Workflows",
+                    "number": 456,
+                    "guard_description": "[guard-pr:456] Health 45 Agents Guard policy changed; fresh evaluation required.",
+                },
+            ]
+        },
+        datetime(2026, 1, 10, tzinfo=UTC),
+    )
+    metric = report["metrics"]["renovate_guard_fresh_eval_open"]
+    assert metric["measured"] is True
+    assert metric["count"] == 2
+    assert len(metric["pulls"]) == 2
+    text = metrics.markdown(report)
+    assert 'Open Renovate PRs with guard "fresh evaluation required": **2**' in text
+    assert "| stranske/App | #123 |" in text
+    assert "| stranske/Workflows | #456 |" in text
+
+
+def test_renovate_guard_fresh_eval_open_without_key_is_unmeasured():
+    report = metrics.calculate({}, datetime(2026, 1, 10, tzinfo=UTC))
+    metric = report["metrics"]["renovate_guard_fresh_eval_open"]
+    assert metric["measured"] is False
+    assert metric["count"] is None
+    assert metric["pulls"] == []
+    assert "**unmeasured**" in metrics.markdown(report)
+
+
+def test_renovate_guard_fresh_eval_open_incomplete_scan_is_unmeasured():
+    report = metrics.calculate(
+        {
+            "collection": {
+                "guard_scan_complete": False,
+                "failures": ["some-repo: guard status: API error"],
+            },
+            "open_renovate_guard_fresh_eval": [
+                {
+                    "repo": "stranske/App",
+                    "number": 123,
+                    "guard_description": "[guard-pr:123] Health 45 Agents Guard policy changed; fresh evaluation required.",
+                }
+            ],
+        },
+        datetime(2026, 1, 10, tzinfo=UTC),
+    )
+    metric = report["metrics"]["renovate_guard_fresh_eval_open"]
+    assert metric["measured"] is False
+    assert metric["count"] is None
+    assert metric["pulls"] == []
+    assert "**unmeasured**" in metrics.markdown(report)
+
+
+def test_renovate_guard_fresh_eval_open_complete_scan_with_zero_is_measured():
+    report = metrics.calculate(
+        {
+            "collection": {"guard_scan_complete": True},
+            "open_renovate_guard_fresh_eval": [],
+        },
+        datetime(2026, 1, 10, tzinfo=UTC),
+    )
+    metric = report["metrics"]["renovate_guard_fresh_eval_open"]
+    assert metric["measured"] is True
+    assert metric["count"] == 0
+    assert metric["pulls"] == []

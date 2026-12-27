@@ -3115,3 +3115,99 @@ def test_main_oserror_fallbacks_keep_literal_args_and_drop_codex_log(
     }
     assert "Keep literal on OSError" in captured["verification_data"].concerns
     assert captured["original_issue"].tasks == ["Keep original issue literal"]
+
+
+def test_extract_json_fenced_block():
+    text = '```json\n{"key": "value"}\n```'
+    result = followup_issue_generator._extract_json(text)
+    assert result == {"key": "value"}
+
+
+def test_extract_json_fenced_block_without_json():
+    text = '```\n{"key": "value"}\n```'
+    result = followup_issue_generator._extract_json(text)
+    assert result == {"key": "value"}
+
+
+def test_extract_json_non_dict_in_fence():
+    text = "```json\n[1, 2, 3]\n```"
+    result = followup_issue_generator._extract_json(text)
+    assert result == {}
+
+
+def test_extract_json_invalid_json_in_fence():
+    text = "```json\n{invalid}\n```"
+    result = followup_issue_generator._extract_json(text)
+    assert result == {}
+
+
+def test_extract_json_from_plain_text():
+    text = 'Some text {"key": "value"} more text'
+    result = followup_issue_generator._extract_json(text)
+    assert result == {"key": "value"}
+
+
+def test_extract_json_non_dict_in_plain_text():
+    text = "Some text [1, 2, 3] more text"
+    result = followup_issue_generator._extract_json(text)
+    assert result == {}
+
+
+def test_extract_json_no_json():
+    text = "No JSON here"
+    result = followup_issue_generator._extract_json(text)
+    assert result == {}
+
+
+def test_extract_json_multiple_braces():
+    text = 'First { not json. Second {"key": "value"} is json.'
+    result = followup_issue_generator._extract_json(text)
+    assert result == {"key": "value"}
+
+
+def test_guard_payloads_with_codex_log():
+    result = followup_issue_generator._guard_payloads(
+        verification_text="safe text",
+        original_issue_text="safe issue",
+        codex_log="safe log",
+    )
+    assert result == {"blocked": False, "reason": ""}
+
+
+def test_guard_payloads_without_codex_log():
+    result = followup_issue_generator._guard_payloads(
+        verification_text="safe text",
+        original_issue_text="safe issue",
+        codex_log=None,
+    )
+    assert result == {"blocked": False, "reason": ""}
+
+
+def test_extract_json_multiple_non_dict_objects():
+    text = "First [1, 2]. Second [3, 4]. No dict."
+    result = followup_issue_generator._extract_json(text)
+    assert result == {}
+
+
+def test_extract_json_multiple_invalid_json():
+    text = "First {invalid. Second {also invalid. No valid JSON."
+    result = followup_issue_generator._extract_json(text)
+    assert result == {}
+
+
+def test_extract_json_skips_decoded_non_dict_then_returns_later_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decoder = json.JSONDecoder()
+    original = decoder.raw_decode
+    calls = {"count": 0}
+
+    def fake_raw_decode(self, text: str, idx: int):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return ([1, 2], idx + 3)
+        return original(text, idx)
+
+    monkeypatch.setattr(json.JSONDecoder, "raw_decode", fake_raw_decode)
+
+    assert followup_issue_generator._extract_json('noise {[]} tail {"ok": true}') == {"ok": True}

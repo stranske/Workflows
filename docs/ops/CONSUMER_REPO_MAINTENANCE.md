@@ -232,6 +232,23 @@ rerun would cancel it. At `CANCELLED_GATE_MAX_ATTEMPT` (3) the request stops and
 prints `cancelled Gate rerun exhausted (<k>/3); drainable=0`. Only a new head
 event or the owner can clear it after that.
 
+Every completed exact-head Gate prints
+`seal: <repo>#<n> gate run=<id> conclusion=<c> attempt=<k>/<bound> drainable=<d>`.
+Re-runs of a completed Gate on one head stop at `PASSING_GATE_MAX_ATTEMPT` (6),
+well below GitHub's 50-attempt limit. When the bound is reached, or the latest
+attempt ended `startup_failure` (no resolver job, so freshness can never be
+proven), `evaluateSealedGate` returns status `base_refresh_required` instead of
+`unknown`, and Maint 71 reports `stable_base_refresh_required` for Maint 68. The
+refresh creates a new head, which resets the count. A Gate that already
+evaluated the current seal is still accepted; an older one never is.
+
+A strict-checks restage of a behind delivery records the head it was requested
+for in `review_evidence.base_refresh_head_sha`. While that head is unchanged and
+still behind, the integration-only staging pass reports
+`stable_base_refresh_required` again (with promotion evidence on a promoted
+branch) and does not reseal or re-run the Gate. Maint 71 never calls
+`updateBranch` on a generated delivery; Maint 68 owns its head.
+
 Gate summaries that read `GITHUB_EVENT_PATH` must refresh that file from the
 identity-checked `resolve-pr` snapshot in the **same `run` action** that invokes
 `gate_summary.py`. The runner restores the original event between actions, so a
@@ -1806,8 +1823,20 @@ evidence is complete and every candidate exact head is prepared or safely
 recovered. Candidate PRs stay open. A successful promotion dispatches the
 `campaign` selector, which prepares the stable candidate and delivery PRs for
 the same plan across the entire registered non-admin fleet. Maint 71 emits a
-commit authorization only when every repository is exact-head ready or proven
-unchanged, then rechecks the authorized heads and merges the batch. Generated-branch Gate
+commit authorization only when every repository in the readiness set is
+exact-head ready or proven unchanged, then rechecks the authorized heads and
+merges the batch. The readiness set excludes a consumer whose GitHub Actions is
+disabled: it can never produce a
+Gate result, so Maint 71 records it as `consumer_actions_disabled` and the
+authorization leaves it out of the required set, lists it under `not_delivered`,
+and names it in the step summary (`owner=repository-owner;
+next=enable-consumer-actions`). An authorized batch with a non-empty
+`not_delivered` list is therefore a partial delivery, not fleet-wide readiness.
+The permission is read afresh on every pass and never cached, so a repository
+whose Actions is enabled again rejoins the next pass with no manual step. A
+permission that cannot be read does not exclude anything: the repository keeps
+its ordinary `error` row, which still blocks, with the read failure in
+`actions_permission_error`. Generated-branch Gate
 completions provide event-driven wakeups through the synced Gate-followups hub.
 Maint 68 binds that handoff to the exact plan ID, plan scope, source range, and
 source commit. A canary that already matches the plan contributes explicit
@@ -3475,6 +3504,10 @@ The final apply output, rather than the preliminary direct-pin check, supplies
 the preview and PR change summary for transitive-only updates.
 The propagation-script digest participates in the wave hash, so this repair
 produces a replacement wave even when the canonical tool versions are unchanged.
+
+Maint 52 installs uv 0.9.25 or later at every lock-refresh entrypoint. That is
+the first version that parses the generated `[tool.uv.exclude-newer-package]`
+table; an older uv can warn and continue without applying the age-limit policy.
 
 Consumer repos receive those pins through `maint-52-sync-dev-versions.yml`, not
 the general `maint-68-sync-consumer-repos.yml` template sync. Keep

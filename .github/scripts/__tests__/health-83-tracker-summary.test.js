@@ -179,6 +179,7 @@ test('workflow step refreshes the issue body both when commenting and when skipp
 
   const runScenario = async ({ existingComments, existingBody, fingerprint, report }) => {
     const createdComments = [];
+    const commentUpdates = [];
     const issueUpdates = [];
     const failures = [];
     const client = {
@@ -192,6 +193,10 @@ test('workflow step refreshes the issue body both when commenting and when skipp
                 html_url: 'https://github.com/stranske/Workflows/issues/2897#issuecomment-new',
               },
             };
+          },
+          updateComment: async (params) => {
+            commentUpdates.push(params);
+            return { data: params };
           },
           get: async () => ({ data: { body: existingBody } }),
           update: async (params) => {
@@ -236,13 +241,15 @@ test('workflow step refreshes the issue body both when commenting and when skipp
       { setFailed: (message) => failures.push(message) },
       { env: { EFFICIENCY_TRACKER_ISSUE: '2897', FINGERPRINT: fingerprint } },
     );
-    return { createdComments, issueUpdates, failures };
+    return { createdComments, commentUpdates, issueUpdates, failures };
   };
 
-  // Run 1: fingerprint matches existing comment -> no new comment, body STILL updated.
+  // Run 1: fingerprint matches existing comment -> no new comment; the latest
+  // report is edited in place (numbers moved inside the same result), body STILL updated.
   const noCommentRun = await runScenario({
     existingComments: [
       {
+        id: 4242,
         body: '<!-- dependency-sync-efficiency:v1 fingerprint=samefp -->\n# Report',
         html_url: 'https://github.com/stranske/Workflows/issues/2897#issuecomment-existing',
       },
@@ -253,6 +260,12 @@ test('workflow step refreshes the issue body both when commenting and when skipp
   });
   assert.deepEqual(noCommentRun.failures, []);
   assert.equal(noCommentRun.createdComments.length, 0);
+  assert.equal(noCommentRun.commentUpdates.length, 1);
+  assert.equal(noCommentRun.commentUpdates[0].comment_id, 4242);
+  assert.equal(
+    noCommentRun.commentUpdates[0].body,
+    '<!-- dependency-sync-efficiency:v1 fingerprint=samefp -->\n# Dependency/sync maintenance efficiency\n',
+  );
   assert.equal(noCommentRun.issueUpdates.length, 1);
   assert.equal(noCommentRun.issueUpdates[0].issue_number, 2897);
   assert.match(
@@ -278,6 +291,7 @@ test('workflow step refreshes the issue body both when commenting and when skipp
   });
   assert.deepEqual(commentRun.failures, []);
   assert.equal(commentRun.createdComments.length, 1);
+  assert.equal(commentRun.commentUpdates.length, 0);
   assert.equal(commentRun.issueUpdates.length, 1);
   assert.equal(countOccurrences(commentRun.issueUpdates[0].body, SUMMARY_START_MARKER), 1);
   assert.match(commentRun.issueUpdates[0].body, /\*\*State:\*\* `baseline-pass`/);
@@ -289,4 +303,20 @@ test('workflow step refreshes the issue body both when commenting and when skipp
     commentRun.issueUpdates[0].body.endsWith('\n\n## Durable tracker — Health 83\n\nOriginal notes.'),
     true,
   );
+  // Run 3: same fingerprint and identical report body -> no comment write at all.
+  const unchangedRun = await runScenario({
+    existingComments: [
+      {
+        id: 4243,
+        body: '<!-- dependency-sync-efficiency:v1 fingerprint=samefp -->\n# Dependency/sync maintenance efficiency\n',
+        html_url: 'https://github.com/stranske/Workflows/issues/2897#issuecomment-existing',
+      },
+    ],
+    existingBody: noCommentRun.issueUpdates[0].body,
+    fingerprint: 'samefp',
+    report: SAMPLE_REPORT_DEC_23,
+  });
+  assert.deepEqual(unchangedRun.failures, []);
+  assert.equal(unchangedRun.createdComments.length, 0);
+  assert.equal(unchangedRun.commentUpdates.length, 0);
 });

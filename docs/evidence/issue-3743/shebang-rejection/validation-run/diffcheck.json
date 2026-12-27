@@ -4,7 +4,7 @@
     "diff",
     "--check"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__4472__closer",
+  "cwd": "/home/runner/work/Workflows/Workflows",
   "attempt": 1,
   "limit_seconds": 180,
   "env_overrides": {},
@@ -12,5 +12,5 @@
   "stdout": "",
   "stderr": "",
   "stopped": null,
-  "duration_seconds": 0.041
+  "duration_seconds": 0.027
 }
