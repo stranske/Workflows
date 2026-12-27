@@ -54,20 +54,21 @@ def _write_round1_findings(
     repo: str,
     agent: str,
     candidates: list[dict[str, object]],
+    extend_proposal: dict[str, object] | None = None,
 ) -> None:
     safe = repo.replace("/", "__")
     path = output_dir / "round1" / agent / safe / "findings.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "agent": agent,
+        "repo": repo,
+        "candidates": candidates,
+        "no_new_work_justification": "",
+    }
+    if extend_proposal is not None:
+        payload["extend_proposal"] = extend_proposal
     path.write_text(
-        json.dumps(
-            {
-                "agent": agent,
-                "repo": repo,
-                "candidates": candidates,
-                "no_new_work_justification": "",
-            }
-        )
-        + "\n",
+        json.dumps(payload) + "\n",
         encoding="utf-8",
     )
 
@@ -137,6 +138,34 @@ def test_should_skip_cycle_when_round1_fingerprint_matches_prior_cycle(tmp_path:
 
     assert should_skip is True
     assert "fingerprint matches prior cycle" in reason
+
+
+def test_should_skip_cycle_fires_false_when_extend_proposal_differs(tmp_path: Path) -> None:
+    repo = "stranske/Example"
+    output_dir = tmp_path / "repo-review"
+    prior_candidates = [_candidate("Codex candidate"), _candidate("Claude candidate")]
+    _write_prior_converged(output_dir, repo, prior_candidates)
+    _write_round1_findings(output_dir, repo, "codex", [prior_candidates[0]])
+    _write_round1_findings(
+        output_dir,
+        repo,
+        "claude",
+        [prior_candidates[1]],
+        extend_proposal={
+            "title": "New extend proposal",
+            "gap": "A new gap for extension",
+            "design_refs": ["docs/design.md"],
+        },
+    )
+
+    should_skip, reason = coordinator.should_skip_cycle(
+        output_dir,
+        repo,
+        ["codex", "claude"],
+    )
+
+    assert should_skip is False
+    assert "differs from prior cycle" in reason
 
 
 def test_coordinate_repo_writes_skip_converged_and_round2_state(
