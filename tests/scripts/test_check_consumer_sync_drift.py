@@ -5550,6 +5550,96 @@ def test_symlink_source_change_starts_delivery_lease(
     assert changed_file in state["reason"]
 
 
+def test_symlink_unmatched_custom_content_anchored_at_enrollment(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Symlink retargeted to B while consumer has custom content unmatched to any target.
+
+    The symlink was enrolled 160h ago pointing to A, retargeted 20m ago to B.
+    Consumer has custom content that doesn't match A or B.
+    Expected: state='untracked_drift', blocking=True, anchored at enrollment time.
+    """
+    repo_dir = tmp_path / "workflows"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    enroll_at = now - timedelta(hours=160)
+    retarget_at = now - timedelta(minutes=20)
+    last_delivery_at = now - timedelta(hours=145)
+
+    impl_a = repo_dir / "implementations" / "a.py"
+    impl_b = repo_dir / "implementations" / "b.py"
+    impl_a.parent.mkdir(parents=True)
+    impl_a.write_text("implementation A\n", encoding="utf-8")
+    impl_b.write_text("implementation B\n", encoding="utf-8")
+    link = repo_dir / "scripts" / "canonical.py"
+    link.parent.mkdir(parents=True)
+    manifest = repo_dir / ".github" / "sync-manifest.yml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("version: 1\nscripts: []\n", encoding="utf-8")
+    _git_commit(repo_dir, "seed implementations", enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    os.symlink("../implementations/a.py", link)
+    manifest.write_text(
+        "version: 1\n"
+        "scripts:\n"
+        "  - source: scripts/canonical.py\n"
+        "    description: Canonical symlinked helper\n",
+        encoding="utf-8",
+    )
+    _git_commit(repo_dir, "enroll symlink to A", enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    link.unlink()
+    os.symlink("../implementations/b.py", link)
+    _git_commit(repo_dir, "retarget symlink to B", retarget_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    deliveries_path = tmp_path / "deliveries.json"
+    deliveries_path.write_text(
+        json.dumps(
+            [{"plan_id": _OLD_PLAN, "created_at": last_delivery_at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    args = SimpleNamespace(
+        repos="owner/repo",
+        manifest=str(manifest),
+        canaries="unused.json",
+        deliveries_json=str(deliveries_path),
+        uncovered_clock="",
+        report_json=str(report_path),
+        summary="",
+    )
+
+    def _remote_tree(_session, repo: str):
+        custom_content_sha = check_consumer_sync_drift.git_blob_hash(b"custom content\n")
+        return ({"scripts/canonical.py": {"type": "blob", "sha": custom_content_sha}}, None)
+
+    monkeypatch.chdir(repo_dir)
+    monkeypatch.setattr(check_consumer_sync_drift, "parse_args", lambda: args)
+    monkeypatch.setattr(check_consumer_sync_drift, "resolve_candidate_repos", lambda *_args: set())
+    monkeypatch.setattr(check_consumer_sync_drift, "token_candidates", lambda: [{"token": "x"}])
+    monkeypatch.setattr(
+        check_consumer_sync_drift, "select_read_token", lambda **_kwargs: (object(), {})
+    )
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_open_sync_prs", lambda *_args: ([], None))
+    monkeypatch.setattr(check_consumer_sync_drift, "fetch_remote_tree", _remote_tree)
+    monkeypatch.setattr(
+        check_consumer_sync_drift,
+        "remote_blob_text",
+        lambda *_args: "custom content\n",
+    )
+
+    check_consumer_sync_drift.main()
+    state = json.loads(report_path.read_text(encoding="utf-8"))["sync_remediation"]["repo_states"][
+        "owner/repo"
+    ]
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def test_overdue_symlink_missing_stays_blocking_after_retarget(tmp_path: Path, monkeypatch) -> None:
     """Outstanding missing targets stay blocking after a recent symlink retarget."""
     repo_dir = tmp_path / "workflows"

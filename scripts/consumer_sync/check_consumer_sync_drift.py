@@ -1391,16 +1391,6 @@ def _requirement_anchor_at(
     kind: str,
 ) -> datetime:
     file_created_at = file_history[-1].committed_at
-    link_at: datetime | None = None
-    if _path_has_symlink_component(local_file, repo_root):
-        link_at = _link_target_introduced_at(file_history)
-    if (
-        kind == "drift"
-        and link_at is not None
-        and enrolled_at is not None
-        and link_at > enrolled_at
-    ):
-        return link_at
     if enrolled_at is not None:
         return max(enrolled_at, file_created_at)
     return file_created_at
@@ -1667,6 +1657,96 @@ def _git_oldest_undelivered_removal_time(
     return _git_oldest_undelivered_file_time(manifest_path, repo_root, last_delivered_at)
 
 
+def _find_previous_symlink_target_match(
+    file_history: list[_FileCommit],
+    item: UndeliveredSourceItem,
+    repo_root: Path,
+    blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
+    file_history_cache: dict[tuple[Path, str], list[_FileCommit] | None],
+) -> tuple[datetime | None, str]:
+    """Check if consumer content matches any previous symlink target.
+
+    Returns (superseded_at, target_label) if a match is found with a previous target,
+    where superseded_at is when the symlink was changed away from that target.
+    Returns (None, "") if no previous target matches.
+    """
+    if not item.local_file.is_symlink() or len(file_history) < 2:
+        return None, ""
+
+    current_target_blob = file_history[0].new_blob
+    checked_blobs: set[str] = {current_target_blob}
+
+    for i in range(1, len(file_history)):
+        commit = file_history[i]
+        target_blob = commit.new_blob
+
+        if target_blob in checked_blobs:
+            continue
+        checked_blobs.add(target_blob)
+
+        try:
+            raw = subprocess.check_output(
+                ["git", "-C", str(repo_root), "cat-file", "-p", target_blob],
+                stderr=subprocess.DEVNULL,
+            )
+            target_path_str = raw.decode("utf-8", errors="replace").strip()
+        except (subprocess.CalledProcessError, OSError):
+            continue
+
+        symlink_parent = item.local_file.parent.resolve()
+        try:
+            resolved_target = (symlink_parent / target_path_str).resolve()
+            resolved_target.relative_to(repo_root.resolve())
+        except (ValueError, OSError):
+            continue
+
+        target_history = _git_file_history(resolved_target, repo_root, file_history_cache)
+        if target_history is None or not target_history:
+            continue
+
+        # Check if consumer content matches HEAD of the target's history
+        head_blob = target_history[0].new_blob
+        head_matched = False
+        if head_blob and set(head_blob) != {"0"}:
+            if item.remote_sha and head_blob == item.remote_sha:
+                head_matched = True
+            elif item.remote_text is not None:
+                status, lines = _git_blob_comparable_lines(repo_root, head_blob, blob_cache)
+                if status == "ok" and lines == comparable_lines(item.remote_text):
+                    head_matched = True
+
+        if head_matched:
+            superseded_at = None
+            for j in range(i - 1, -1, -1):
+                if file_history[j].new_blob != target_blob:
+                    superseded_at = file_history[j].committed_at
+                    break
+            if superseded_at is not None:
+                target_label = _repo_relative_git_path(resolved_target, repo_root) or ""
+                return superseded_at, target_label
+            continue
+
+        # Check historical commits
+        match_status, matched_idx = _find_matched_commit_index(
+            target_history,
+            remote_sha=item.remote_sha,
+            remote_text=item.remote_text,
+            repo_root=repo_root,
+            blob_cache=blob_cache,
+        )
+        if match_status == "ok" and matched_idx is not None:
+            superseded_at = None
+            for j in range(i - 1, -1, -1):
+                if file_history[j].new_blob != target_blob:
+                    superseded_at = file_history[j].committed_at
+                    break
+            if superseded_at is not None:
+                target_label = _repo_relative_git_path(resolved_target, repo_root) or ""
+                return superseded_at, target_label
+
+    return None, ""
+
+
 def _resolve_source_item_change(
     item: UndeliveredSourceItem,
     *,
@@ -1789,6 +1869,30 @@ def _resolve_source_item_change(
                 content_label if selected_at == source_at else _label_for(selected_at, enrolled_at)
             )
             return selected_at, label
+        if matched_idx is None and item.local_file.is_symlink():
+            # Consumer content didn't match current target; check previous symlink targets
+            prev_superseded_at, prev_label = _find_previous_symlink_target_match(
+                file_history,
+                item,
+                repo_root,
+                blob_cache,
+                file_history_cache,
+            )
+            if prev_superseded_at is not None:
+                status, enrolled_at = _lookup_enrollment(prev_superseded_at)
+                if status == "error":
+                    return None
+                selected_at = (
+                    max(enrolled_at, prev_superseded_at)
+                    if enrolled_at is not None
+                    else prev_superseded_at
+                )
+                label = (
+                    file_label
+                    if selected_at == prev_superseded_at
+                    else _label_for(selected_at, enrolled_at)
+                )
+                return selected_at, label
         if item.remote_text is not None or item.remote_sha is None:
             # Readable remote file matched no historical canonical commit (consumer-side
             # drift): anchor from when this requirement first applied rather than letting
