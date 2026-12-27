@@ -1412,6 +1412,13 @@ def test_extract_payload_skips_invalid_json_objects_embedded_in_prose():
     assert screen.extract_payload(broken)["verdict"] == "PASS"
 
 
+def test_extract_payload_skips_schema_invalid_objects_before_the_real_verdict():
+    rejected = json.dumps({"verdict": "PASS", "confidence": "not-a-number"})
+    accepted = json.dumps(VERDICT)
+    text = f"prefix {rejected} suffix {accepted}"
+    assert screen.extract_payload(text)["verdict"] == "PASS"
+
+
 def test_final_verdict_span_tracks_last_production_accepted_object():
     first = json.dumps({**VERDICT, "verdict": "PASS"})
     last = json.dumps({**VERDICT, "verdict": "FAIL"})

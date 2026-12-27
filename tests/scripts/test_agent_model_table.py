@@ -185,6 +185,35 @@ def test_execution_profile_maps_to_kind_when_present(table: dict) -> None:
     assert "execution profile codex-custom-profile" in source
 
 
+def test_resolve_work_kind_rejects_unknown_explicit_kind(table: dict) -> None:
+    with pytest.raises(amt.TableError, match="unknown work kind"):
+        amt.resolve_work_kind(table, work_kind="not-a-kind")
+
+
+def test_main_resolve_without_github_output_prints_stdout_only(
+    table: dict, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    table_path = tmp_path / "table.json"
+    table_path.write_text(json.dumps(table), encoding="utf-8")
+    github_output = tmp_path / "outputs.txt"
+    assert (
+        amt._main(
+            [
+                "resolve",
+                "--agent",
+                "codex",
+                "--surface",
+                "hosted",
+                "--table",
+                str(table_path),
+            ]
+        )
+        == 0
+    )
+    assert "work_kind=" in capsys.readouterr().out
+    assert not github_output.exists()
+
+
 def test_hosted_claude_keepalive_is_pinned_with_effort(table: dict) -> None:
     got = amt.resolve(table, "claude", "hosted", mode="keepalive")
     assert got["model"] == table["providers"]["claude"]["models"]["full"]
