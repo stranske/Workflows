@@ -7,9 +7,9 @@ from pathlib import Path
 
 from scripts import sync_dev_dependencies as sdd
 from scripts.verify_lock_refresh_pilot_release_age import (
+    WORKFLOWS_6212_MERGED_AT,
     LockRefreshPull,
     LockRefreshTerminalCounts,
-    WORKFLOWS_6212_MERGED_AT,
     acceptance_a1_report,
     acceptance_a3_report,
     acceptance_a3_satisfied,
