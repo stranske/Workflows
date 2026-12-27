@@ -36,7 +36,7 @@ def test_validation_commands_use_documented_arguments():
     assert "templates/consumer-repo/scripts/check_deliberate_break.py" in module["FOCUSED_RUFF"]
     assert module["template_argv"](python) == [
         "/usr/bin/python3",
-        "scripts/validate_template_completeness.py",
+        "scripts/consumer_sync/validate_template_completeness.py",
         "--workflows-dir",
         ".github/workflows",
         "--template-dir",
@@ -65,9 +65,12 @@ def test_retained_validation_receipts_record_exits_and_file_counts():
     assert summary["cwd"]
     assert summary["check_date"]
     assert summary["historical_unchanged"] is True
-    assert summary["production_helpers"]["equal_each_other"] is True
-    assert summary["production_helpers"]["root_equals_origin_main"] is True
-    assert summary["production_helpers"]["template_equals_origin_main"] is True
+    stored_helpers = summary["production_helpers"]
+    tree_helpers = module["production_helper_tree_bindings"](ROOT)
+    for key in ("equal_each_other", "sha256", "bytes"):
+        assert stored_helpers[key] == tree_helpers[key]
+    assert stored_helpers == module["production_helpers"](ROOT)
+    assert tree_helpers["equal_each_other"] is True
     exits = {name: command["exit"] for name, command in summary["commands"].items()}
     assert exits == {"black": 0, "ruff": 0, "template": 0, "diffcheck": 0}
     counts = summary["measured_file_counts"]
