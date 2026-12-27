@@ -14,6 +14,9 @@ MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
 GUARD_ALLOWLIST_PATHS = (
     REPO_ROOT / ".github" / "scripts" / "agents-guard.js",
     REPO_ROOT / "templates" / "consumer-repo" / ".github" / "scripts" / "agents-guard.js",
+    REPO_ROOT / ".github" / "workflows" / "agents-guard.yml",
+    REPO_ROOT / "templates" / "consumer-repo" / ".github" / "workflows" / "agents-guard.yml",
+    REPO_ROOT / "templates" / "consumer-repo" / "overrides" / "pr46-legacy" / "agents-guard.yml",
 )
 
 RETIRED_TARGETS = (
@@ -49,19 +52,22 @@ def _manifest_lines_outside_removals(manifest_text: str) -> list[tuple[int, str]
 def _split_guard_legacy_allow_removed(
     guard_text: str,
 ) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
-    """Split ``agents-guard.js`` lines into inside and outside ``LEGACY_ALLOW_REMOVED_PATHS``."""
+    """Split standalone and inline guard legacy-removal allowlists from other lines."""
     inside: list[tuple[int, str]] = []
     outside: list[tuple[int, str]] = []
     in_allowlist = False
     saw_open = False
     saw_close = False
     for line_no, line in enumerate(guard_text.splitlines(), start=1):
-        if not in_allowlist and line.startswith("const LEGACY_ALLOW_REMOVED_PATHS = ["):
+        if not in_allowlist and line.strip() in {
+            "const LEGACY_ALLOW_REMOVED_PATHS = [",
+            "const legacyAllowRemovedPaths = new Set([",
+        }:
             in_allowlist = True
             saw_open = True
             continue
         if in_allowlist:
-            if line.strip() == "];":
+            if line.strip() in {"];", "]);"}:
                 in_allowlist = False
                 saw_close = True
             else:
@@ -70,8 +76,23 @@ def _split_guard_legacy_allow_removed(
         outside.append((line_no, line))
     assert (
         saw_open and saw_close and not in_allowlist
-    ), "Expected closed LEGACY_ALLOW_REMOVED_PATHS block in agents-guard.js"
+    ), "Expected closed legacy-removal allowlist in guard"
     return inside, outside
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("const LEGACY_ALLOW_REMOVED_PATHS = [", "];"),
+        ("const legacyAllowRemovedPaths = new Set([", "]);"),
+    ],
+)
+def test_guard_allowlist_split_keeps_outside_references_visible(opening: str, closing: str) -> None:
+    inside, outside = _split_guard_legacy_allow_removed(
+        f"  {opening}\n    'agents-auto-label',\n  {closing}\n  agents-auto-label\n"
+    )
+    assert [line.strip() for _, line in inside] == ["'agents-auto-label',"]
+    assert [line.strip() for _, line in outside] == ["agents-auto-label"]
 
 
 def test_no_label_suggester_is_delivered() -> None:
