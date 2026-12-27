@@ -1546,11 +1546,63 @@ test('automation-written echoes of checked tasks do not hold progress', async ()
     comments: [{ id: 23, body: formatStateComment({ verification: { status: 'done' } }) }],
     workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
   });
-  const snapshot = buildTaskProgressSnapshot(body);
-  assert.deepEqual(
-    { total: snapshot.total, completed: snapshot.completed },
-    { total: 3, completed: 3 },
-  );
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { buildTaskProgressSnapshot: snapshotFor } = require(modulePath);
+    const snapshot = snapshotFor(body);
+    assert.deepEqual(
+      { total: snapshot.total, completed: snapshot.completed },
+      { total: 3, completed: 3 },
+      `${modulePath} must ignore automation echoes in collapsed issue copy and Additional PR tasks`,
+    );
+
+    const embeddedBody = [
+      '<!-- auto-status-summary:start -->',
+      '#### Tasks',
+      `- [x] ${taskA}`,
+      `- [x] ${taskB}`,
+      '',
+      '### Additional PR tasks',
+      '',
+      `- [ ] ${taskA}`,
+      `- [ ] ${taskB}`,
+      '',
+      '#### Acceptance criteria',
+      '- [x] Verify delivery end to end',
+      '<!-- auto-status-summary:end -->',
+      '',
+      '<details>',
+      '',
+      '<summary>Original Issue</summary>',
+      '',
+      '## Tasks',
+      `- [ ] ${taskA}`,
+      `- [ ] ${taskB}`,
+      '</details>',
+    ].join('\n');
+    const embeddedSnapshot = snapshotFor(embeddedBody);
+    assert.deepEqual(
+      { total: embeddedSnapshot.total, completed: embeddedSnapshot.completed },
+      { total: 3, completed: 3 },
+      `${modulePath} must ignore echoes under embedded Additional PR tasks and Original Issue copy`,
+    );
+
+    const reviewerCollapsedBody = [
+      summary,
+      '<details>',
+      '<summary>Reviewer follow-up</summary>',
+      `- [ ] ${taskA}`,
+      '</details>',
+    ].join('\n\n');
+    const reviewerSnapshot = snapshotFor(reviewerCollapsedBody);
+    assert.deepEqual(
+      { total: reviewerSnapshot.total, completed: reviewerSnapshot.completed },
+      { total: 4, completed: 3 },
+      `${modulePath} must keep counting reviewer work inside non-source-issue details blocks`,
+    );
+  }
   const result = await evaluateKeepaliveLoop({
     github,
     context: buildContext(pr.number),

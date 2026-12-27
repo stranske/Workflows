@@ -1977,14 +1977,169 @@ function isActionableChecklistItemText(text) {
   return !isStatusMetricChecklistItem(text) && !isPlaceholderChecklistItem(text);
 }
 
-function isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, { inDetails, inAdditionalPrTasks }) {
+const SOURCE_ISSUE_DETAILS_SUMMARY_RE = /^(?:full issue text|original issue)$/i;
+
+function isAdditionalPrTasksHeading(line) {
+  const heading = String(line || '').trim().match(/^(#{1,6})\s+(.+)$/);
+  if (!heading) return null;
+  const level = heading[1].length;
+  const title = heading[2].trim();
+  if (level === 3 && /^additional pr tasks$/i.test(title)) {
+    return 'enter';
+  }
+  if (level <= 3) {
+    return 'exit';
+  }
+  return null;
+}
+
+function advanceSourceIssueDetailsState(line, state) {
+  const text = String(line || '');
+  const applySummaryLabel = (rawLabel) => {
+    const top = state.stack[state.stack.length - 1];
+    if (!top || !top.awaitingSummary) return;
+    top.awaitingSummary = false;
+    const label = String(rawLabel || '').replace(/<[^>]+>/g, '').trim();
+    if (SOURCE_ISSUE_DETAILS_SUMMARY_RE.test(label)) {
+      top.isSourceIssueCopy = true;
+    }
+  };
+
+  let remaining = text;
+  if (state.pendingSummary !== null) {
+    const closeIdx = remaining.search(/<\/summary>/i);
+    if (closeIdx < 0) {
+      state.pendingSummary += ` ${remaining}`;
+      return;
+    }
+    state.pendingSummary += ` ${remaining.slice(0, closeIdx)}`;
+    applySummaryLabel(state.pendingSummary);
+    state.pendingSummary = null;
+    remaining = remaining.slice(closeIdx + '</summary>'.length);
+  }
+
+  let cursor = 0;
+  const tagRe = /<details\b[^>]*>|<\/details>|<summary\b[^>]*>([\s\S]*?)<\/summary>|<summary\b[^>]*>/gi;
+  let match;
+  while ((match = tagRe.exec(remaining)) !== null) {
+    const before = remaining.slice(cursor, match.index).trim();
+    if (before && state.stack.length > 0) {
+      state.stack[state.stack.length - 1].awaitingSummary = false;
+    }
+    const token = match[0].toLowerCase();
+    if (token.startsWith('<details')) {
+      state.stack.push({ isSourceIssueCopy: false, awaitingSummary: true });
+    } else if (token.startsWith('</details')) {
+      state.stack.pop();
+    } else if (match[1] !== undefined) {
+      applySummaryLabel(match[1]);
+    } else {
+      state.pendingSummary = remaining.slice(match.index + match[0].length);
+      return;
+    }
+    cursor = match.index + match[0].length;
+  }
+  const tail = remaining.slice(cursor).trim();
+  if (tail && state.stack.length > 0) {
+    state.stack[state.stack.length - 1].awaitingSummary = false;
+  }
+}
+
+function isAutomationWrittenTaskEcho(
+  item,
+  checkedCanonicalTaskKeys,
+  { inCollapsedSourceIssueCopy, inAdditionalPrTasks },
+) {
   if (!item || item.checked || !isActionableChecklistItemText(item.text)) {
     return false;
   }
   if (!checkedCanonicalTaskKeys.has(normaliseTaskKey(item.text))) {
     return false;
   }
-  return inDetails || inAdditionalPrTasks;
+  return Boolean(inCollapsedSourceIssueCopy || inAdditionalPrTasks);
+}
+
+function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown) {
+  const lines = String(tasksMarkdown || '').split('\n');
+  const checkedCanonicalTaskKeys = new Set();
+  let inAdditional = false;
+  let hasAdditionalSection = false;
+  for (const line of lines) {
+    const headingState = isAdditionalPrTasksHeading(line);
+    if (headingState === 'enter') {
+      inAdditional = true;
+      hasAdditionalSection = true;
+      continue;
+    }
+    if (headingState === 'exit') {
+      inAdditional = false;
+    }
+    if (!inAdditional) {
+      const item = extractChecklistItems(line)[0];
+      if (item && item.checked && isActionableChecklistItemText(item.text)) {
+        checkedCanonicalTaskKeys.add(normaliseTaskKey(item.text));
+      }
+    }
+  }
+  if (!hasAdditionalSection) {
+    return { tasks: String(tasksMarkdown || ''), checkedCanonicalTaskKeys };
+  }
+
+  const kept = [];
+  let pendingAdditionalHeading = null;
+  let pendingAdditionalLines = [];
+  let skippingContinuation = false;
+  const flushAdditional = () => {
+    if (pendingAdditionalHeading === null) return;
+    if (pendingAdditionalLines.some((entry) => entry.trim())) {
+      kept.push(pendingAdditionalHeading, ...pendingAdditionalLines);
+    }
+    pendingAdditionalHeading = null;
+    pendingAdditionalLines = [];
+    skippingContinuation = false;
+  };
+
+  inAdditional = false;
+  for (const line of lines) {
+    const headingState = isAdditionalPrTasksHeading(line);
+    if (headingState === 'enter') {
+      flushAdditional();
+      inAdditional = true;
+      pendingAdditionalHeading = line;
+      continue;
+    }
+    if (headingState === 'exit') {
+      flushAdditional();
+      inAdditional = false;
+      kept.push(line);
+      continue;
+    }
+    if (!inAdditional) {
+      kept.push(line);
+      continue;
+    }
+    const item = extractChecklistItems(line)[0];
+    if (item) {
+      const echo = isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, {
+        inCollapsedSourceIssueCopy: false,
+        inAdditionalPrTasks: true,
+      });
+      skippingContinuation = echo;
+      if (!echo) {
+        pendingAdditionalLines.push(line);
+      }
+    } else if (skippingContinuation && /^\s+\S/.test(line)) {
+      continue;
+    } else {
+      skippingContinuation = false;
+      pendingAdditionalLines.push(line);
+    }
+  }
+  flushAdditional();
+  return {
+    tasks: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+    checkedCanonicalTaskKeys,
+  };
 }
 
 // The source-derived summary remains the canonical section parser input, but
@@ -1995,11 +2150,9 @@ function parseKeepaliveChecklistSections(body) {
   for (const key of ['tasks', 'acceptance']) {
     sections[key] = visibleChecklistContent(sections[key]);
   }
-  const checkedCanonicalTaskKeys = new Set(
-    extractChecklistItems(sections.tasks)
-      .filter((item) => item.checked && isActionableChecklistItemText(item.text))
-      .map((item) => normaliseTaskKey(item.text)),
-  );
+  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks);
+  sections.tasks = canonicalTasks.tasks;
+  const { checkedCanonicalTaskKeys } = canonicalTasks;
   const outside = String(body || '').replace(
     /<!-- auto-status-summary:start -->[\s\S]*?<!-- auto-status-summary:end -->/g, '',
   );
@@ -2009,28 +2162,22 @@ function parseKeepaliveChecklistSections(body) {
     : new Set();
   const additional = [];
   let capturing = false;
-  let detailsDepth = 0;
-  let inAdditionalPrTasks = false;
+  const detailsState = { stack: [], pendingSummary: null };
+  let additionalPrTasksDepth = null;
   for (const line of visibleChecklistContent(outside).split('\n')) {
-    if (/<details\b/i.test(line)) {
-      detailsDepth += 1;
+    advanceSourceIssueDetailsState(line, detailsState);
+    if (additionalPrTasksDepth !== null && detailsState.stack.length < additionalPrTasksDepth) {
+      additionalPrTasksDepth = null;
     }
-    if (/<\/details>/i.test(line)) {
-      detailsDepth = Math.max(0, detailsDepth - 1);
-    }
-    const heading = line.trim().match(/^(#{1,6})\s+(.+)$/);
-    if (heading) {
-      const level = heading[1].length;
-      const title = heading[2].trim();
-      if (/^additional pr tasks$/i.test(title) && level === 3) {
-        inAdditionalPrTasks = true;
-      } else if (level <= 3) {
-        inAdditionalPrTasks = false;
-      }
+    const headingState = isAdditionalPrTasksHeading(line);
+    if (headingState === 'enter') {
+      additionalPrTasksDepth = detailsState.stack.length;
+    } else if (headingState === 'exit') {
+      additionalPrTasksDepth = null;
     }
     const echoContext = {
-      inDetails: detailsDepth > 0,
-      inAdditionalPrTasks,
+      inCollapsedSourceIssueCopy: detailsState.stack.some((frame) => frame.isSourceIssueCopy),
+      inAdditionalPrTasks: additionalPrTasksDepth !== null,
     };
     const item = extractChecklistItems(line)[0];
     if (item) {
