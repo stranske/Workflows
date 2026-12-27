@@ -1479,3 +1479,61 @@ def test_langchain_client_skips_slot_without_resolved_model(
     )
     assert langchain_client.build_chat_clients() == []
     assert langchain_client.build_chat_client() is None
+
+
+def test_uv_python_module_probe_rejects_uv_run_module_flag() -> None:
+    assert deliberate_break._uv_python_module_probe(("uv", "run", "-m", "pytest")) is None
+
+
+def test_issue_pr_context_cap_sections_pops_empty_shrunk_section(monkeypatch) -> None:
+    """Shrink loop must drop sections when re-truncation returns an empty string."""
+
+    def estimate_tokens(text: str, **_kw) -> int:
+        if "exceeded token budget" in text or len(text) > 60:
+            return 10_000
+        return 10
+
+    calls = {"n": 0}
+
+    def truncate_section(heading, body, remaining, **kwargs):
+        calls["n"] += 1
+        if body.strip():
+            return f"{heading}\npartial\n\n[truncated: context exceeded token budget]"
+        return ""
+
+    monkeypatch.setattr(issue_pr_context, "estimate_tokens", estimate_tokens)
+    monkeypatch.setattr(issue_pr_context, "_truncate_section", truncate_section)
+    rendered, truncated = issue_pr_context._cap_sections(
+        "## Meta",
+        [("## One", "x" * 200)],
+        ContextOptions(token_budget=80, model="gpt-4"),
+    )
+    assert truncated is True
+    assert rendered == []
+    assert calls["n"] >= 2
+
+
+def test_issue_pr_context_cap_sections_pops_unchanged_shrink_context(monkeypatch) -> None:
+    """When shrink re-truncation leaves context unchanged, drop the stuck tail."""
+
+    def estimate_tokens(text: str, **_kw) -> int:
+        return 10_000 if "stuck-same" in text or len(text) > 40 else 10
+
+    shrink_passes = {"n": 0}
+
+    def truncate_section(heading, body, remaining, **kwargs):
+        if body.strip():
+            return f"{heading}\nstuck-same\n\n[truncated: context exceeded token budget]"
+        shrink_passes["n"] += 1
+        return f"{heading}\nstuck-same"
+
+    monkeypatch.setattr(issue_pr_context, "estimate_tokens", estimate_tokens)
+    monkeypatch.setattr(issue_pr_context, "_truncate_section", truncate_section)
+    rendered, truncated = issue_pr_context._cap_sections(
+        "## Meta",
+        [("## One", "x" * 100)],
+        ContextOptions(token_budget=50, model="gpt-4"),
+    )
+    assert truncated is True
+    assert rendered == []
+    assert shrink_passes["n"] >= 1
