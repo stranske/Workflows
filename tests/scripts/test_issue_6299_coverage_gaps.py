@@ -1093,3 +1093,107 @@ def test_estimate_tokens_returns_zero_for_empty_string() -> None:
     from scripts.langchain.issue_pr_context import estimate_tokens
 
     assert estimate_tokens("") == 0
+
+
+def test_fallback_named_test_line_without_backtick_names_returns_first_line() -> None:
+    section = "- Named test: `tests/a.py::test_only` passes.\n"
+    break_line = "Deliberate-break: confirm the behavior without naming a test."
+    assert deliberate_break._fallback_named_test_line(section, break_line) == section.strip()
+
+
+def test_pyyaml_runtime_needs_repair_when_distribution_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from importlib.metadata import PackageNotFoundError
+
+    def missing(_name: str) -> str:
+        raise PackageNotFoundError
+
+    monkeypatch.setattr(deliberate_break.metadata, "version", missing)
+    assert deliberate_break._pyyaml_runtime_needs_repair() is True
+
+
+def test_python_probe_changes_import_context_on_isolated_flag() -> None:
+    probe = (sys.executable, "-I", "-c", "pass")
+    assert deliberate_break._python_probe_changes_import_context(probe) is True
+
+
+def test_drop_interactive_python_flags_drops_lone_interactive_compact_flag() -> None:
+    assert deliberate_break._drop_interactive_python_flags(("-i",)) == ()
+
+
+def test_python_module_pytest_probe_returns_none_for_non_pytest_module() -> None:
+    command = (sys.executable, "-m", "pip", "list")
+    assert deliberate_break._python_module_pytest_probe(command, 0) is None
+
+
+def test_verify_spec_reports_command_unavailable_on_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    _commit(repo, "base")
+    spec = deliberate_break.DeliberateBreakSpec(
+        "tests/test_app.py::test_ok",
+        "tests/test_app.py",
+        "app.py",
+        deliberate_break._pytest_command("tests/test_app.py::test_ok"),
+    )
+
+    def unavailable(*_a, **_k):
+        raise deliberate_break.CommandUnavailableError(OSError("cannot launch"))
+
+    monkeypatch.setattr(deliberate_break, "_run_with_runtime_deps", unavailable)
+    result = deliberate_break.verify_spec(spec, base="HEAD~1", cwd=repo, enforce_tamper=False)
+    assert result["reason"] == "command-unavailable"
+
+
+def test_verify_spec_reports_command_unavailable_during_base_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    spec = deliberate_break.DeliberateBreakSpec(
+        "tests/test_app.py::test_ok",
+        "tests/test_app.py",
+        "app.py",
+        deliberate_break._pytest_command("tests/test_app.py::test_ok"),
+    )
+    calls = {"n": 0}
+
+    def head_ok(*_a, **_k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return subprocess.CompletedProcess(spec.command, 0, "ok", "")
+        raise deliberate_break.CommandUnavailableError(OSError("base run failed"))
+
+    monkeypatch.setattr(deliberate_break, "_run_with_runtime_deps", head_ok)
+    result = deliberate_break.verify_spec(spec, base=base, cwd=repo, enforce_tamper=False)
+    assert result["reason"] == "command-unavailable"
+
+
+def test_test_function_checks_counts_async_test_methods() -> None:
+    source = """
+import pytest
+
+class AsyncCases:
+    async def test_async_member(self):
+        assert True
+"""
+    checks = deliberate_break._test_function_checks(source)
+    assert checks is not None
+    assert checks["AsyncCases.test_async_member"] == 1
+
+
+def test_parse_pytest_node_id_rejects_empty_file_or_name_segments() -> None:
+    assert deliberate_break._parse_pytest_node_id_in_backticks("see `::test_only`") is None
+    assert deliberate_break._parse_pytest_node_id_in_backticks("see `only.py::`") is None
