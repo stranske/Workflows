@@ -872,16 +872,41 @@ def _run_git_lookup(
     target: str,
 ) -> str | None:
     """Run a read-only git lookup, emitting a warning before returning None on failure."""
+    raw = _run_git_lookup_bytes(cwd, args, operation=operation, target=target)
+    if raw is None:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        print(
+            f"::warning::Git lookup returned non-UTF-8 output ({operation}) for {target}; "
+            "falling back to Maint 68 delivery timestamps"
+        )
+        return None
+
+
+def _run_git_lookup_bytes(
+    cwd: Path,
+    args: list[str],
+    *,
+    operation: str,
+    target: str,
+) -> bytes | None:
+    """Run a read-only git lookup, returning raw bytes or None after warning on failure."""
     try:
         return subprocess.check_output(
             ["git", "-C", str(cwd), *args],
-            text=True,
             stderr=subprocess.PIPE,
         )
     except (OSError, subprocess.CalledProcessError) as exc:
         detail = ""
         if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
-            stderr_lines = [line.strip() for line in exc.stderr.splitlines() if line.strip()]
+            stderr_text = (
+                exc.stderr.decode("utf-8", errors="replace")
+                if isinstance(exc.stderr, bytes)
+                else str(exc.stderr)
+            )
+            stderr_lines = [line.strip() for line in stderr_text.splitlines() if line.strip()]
             if stderr_lines:
                 detail = stderr_lines[0]
         if not detail:
@@ -1035,10 +1060,10 @@ def _parse_manifest_skip_set(raw: object) -> frozenset[str]:
     return frozenset(repos)
 
 
-def _parse_manifest_snapshot(raw_text: str) -> _ManifestSnapshot | None:
+def _parse_manifest_snapshot(raw_payload: bytes | str) -> _ManifestSnapshot | None:
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
-        data = yaml.load(raw_text, Loader=loader)
+        data = yaml.load(raw_payload, Loader=loader)
     except yaml.YAMLError:
         return None
     if data is None:
@@ -1105,27 +1130,64 @@ def _parse_manifest_snapshot(raw_text: str) -> _ManifestSnapshot | None:
     )
 
 
+def _manifest_entry_applies_to_repo(entry: _ManifestEntrySnapshot, repo: str | None) -> bool:
+    if repo:
+        if entry.include_repos is not None and repo not in entry.include_repos:
+            return False
+        if repo in entry.skip_repos:
+            return False
+        if entry.sync_mode == "create_only" and repo not in entry.overwrite_repos:
+            return False
+    elif entry.sync_mode == "create_only":
+        return False
+    return True
+
+
+def _manifest_entry_covers_concrete_pair(
+    entry: _ManifestEntrySnapshot,
+    *,
+    consumer_target: str,
+    concrete_source_rel: str,
+) -> bool:
+    """Return whether ``entry`` syncs the given concrete source and consumer target."""
+    consumer_target = _normalize_manifest_posix(consumer_target)
+    concrete_source_rel = _normalize_manifest_posix(concrete_source_rel)
+    entry_target = _normalize_manifest_posix(entry.target)
+    entry_source = _normalize_manifest_posix(entry.resolved_source)
+    if entry.is_directory:
+        source_prefix = entry_source.rstrip("/")
+        target_prefix = entry_target.rstrip("/")
+        if concrete_source_rel == source_prefix and consumer_target == target_prefix:
+            return True
+        source_child = f"{source_prefix}/"
+        target_child = f"{target_prefix}/"
+        if not concrete_source_rel.startswith(source_child):
+            return False
+        if not consumer_target.startswith(target_child):
+            return False
+        source_suffix = concrete_source_rel[len(source_prefix) + 1 :]
+        target_suffix = consumer_target[len(target_prefix) + 1 :]
+        return PurePosixPath(source_suffix) == PurePosixPath(target_suffix)
+    return entry_source == concrete_source_rel and entry_target == consumer_target
+
+
 def _snapshot_matches_source(
     snapshot: _ManifestSnapshot,
     *,
     repo: str | None,
-    target: str,
-    resolved_source: str,
-    is_directory: bool,
+    consumer_target: str,
+    concrete_source_rel: str,
 ) -> bool:
-    for entry in snapshot.entries_by_target.get(target, ()):
-        if entry.resolved_source != resolved_source or entry.is_directory != is_directory:
-            continue
-        if repo:
-            if entry.include_repos is not None and repo not in entry.include_repos:
+    for entries in snapshot.entries_by_target.values():
+        for entry in entries:
+            if not _manifest_entry_applies_to_repo(entry, repo):
                 continue
-            if repo in entry.skip_repos:
-                continue
-            if entry.sync_mode == "create_only" and repo not in entry.overwrite_repos:
-                continue
-        elif entry.sync_mode == "create_only":
-            continue
-        return True
+            if _manifest_entry_covers_concrete_pair(
+                entry,
+                consumer_target=consumer_target,
+                concrete_source_rel=concrete_source_rel,
+            ):
+                return True
     return False
 
 
@@ -1167,11 +1229,11 @@ class _ManifestHistoryCache:
         resolved = manifest_path.resolve()
         if resolved not in self._working:
             try:
-                raw_text = resolved.read_text(encoding="utf-8")
+                raw_bytes = resolved.read_bytes()
             except OSError:
                 self._working[resolved] = None
             else:
-                self._working[resolved] = _parse_manifest_snapshot(raw_text)
+                self._working[resolved] = _parse_manifest_snapshot(raw_bytes)
         return self._working[resolved]
 
     def _load_commits(
@@ -1212,7 +1274,7 @@ class _ManifestHistoryCache:
     ) -> _ManifestSnapshot | None:
         key = (repo_root, sha, rel)
         if key not in self._snapshots:
-            output = _run_git_lookup(
+            output = _run_git_lookup_bytes(
                 repo_root,
                 ["show", f"{sha}:{rel}"],
                 operation="git show manifest snapshot",
@@ -1289,15 +1351,69 @@ class _ManifestHistoryCache:
         return "ok", enrolled_at
 
 
+def _repo_relative_git_path(file_path: Path, repo_root: Path) -> str | None:
+    """Return a repo-relative git path without resolving symlink components."""
+    try:
+        return file_path.absolute().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def _path_has_symlink_component(path: Path, repo_root: Path) -> bool:
+    root = repo_root.resolve()
+    current = path.absolute()
+    while current != root and current != current.parent:
+        if current.is_symlink():
+            return True
+        current = current.parent
+    return path.is_symlink()
+
+
+def _link_target_introduced_at(file_history: list[_FileCommit]) -> datetime | None:
+    """Return when the current HEAD link target first appeared in ``file_history``."""
+    if not file_history:
+        return None
+    target_blob = file_history[0].new_blob
+    introduced = file_history[0].committed_at
+    for commit in file_history[1:]:
+        if commit.new_blob != target_blob:
+            break
+        introduced = commit.committed_at
+    return introduced
+
+
+def _requirement_anchor_at(
+    local_file: Path,
+    repo_root: Path,
+    file_history: list[_FileCommit],
+    enrolled_at: datetime | None,
+    *,
+    kind: str,
+) -> datetime:
+    file_created_at = file_history[-1].committed_at
+    link_at: datetime | None = None
+    if _path_has_symlink_component(local_file, repo_root):
+        link_at = _link_target_introduced_at(file_history)
+    if (
+        kind == "drift"
+        and link_at is not None
+        and enrolled_at is not None
+        and link_at > enrolled_at
+    ):
+        return link_at
+    if enrolled_at is not None:
+        return max(enrolled_at, file_created_at)
+    return file_created_at
+
+
 def _git_file_history(
     file_path: Path,
     repo_root: Path,
     history_cache: dict[tuple[Path, str], list[_FileCommit] | None],
 ) -> list[_FileCommit] | None:
     """Return first-parent commit history (with blob SHAs) for ``file_path``'s current lifetime."""
-    try:
-        rel = file_path.resolve().relative_to(repo_root).as_posix()
-    except ValueError:
+    rel = _repo_relative_git_path(file_path, repo_root)
+    if rel is None:
         return None
 
     key = (repo_root, rel)
@@ -1359,10 +1475,12 @@ def _git_file_history(
         elif line.startswith(":") and "\t" in line:
             meta, _rest = line[1:].split("\t", 1)
             fields = meta.split()
-            if len(fields) >= 5 and not current_new:
-                current_old = fields[2]
-                current_new = fields[3]
-                current_status = fields[4]
+            if len(fields) >= 5:
+                mode = fields[1]
+                if mode == "120000" or not current_new:
+                    current_old = fields[2]
+                    current_new = fields[3]
+                    current_status = fields[4]
     else:
         _flush()
 
@@ -1498,9 +1616,8 @@ def _git_oldest_undelivered_file_time(
     later commit exists). With no delivery baseline, returns the oldest commit touching
     the file so repeated edits cannot reset an expired lease.
     """
-    try:
-        rel = file_path.resolve().relative_to(repo_root).as_posix()
-    except ValueError:
+    rel = _repo_relative_git_path(file_path, repo_root)
+    if rel is None:
         return None
 
     output = _run_git_lookup(
@@ -1550,19 +1667,6 @@ def _git_oldest_undelivered_removal_time(
     return _git_oldest_undelivered_file_time(manifest_path, repo_root, last_delivered_at)
 
 
-def _normalize_entry_resolved_source(
-    raw_resolved_source: str,
-    manifest_root: Path,
-) -> str | None:
-    candidate = Path(raw_resolved_source)
-    if candidate.is_absolute():
-        try:
-            return candidate.resolve().relative_to(manifest_root).as_posix()
-        except ValueError:
-            return None
-    return _normalize_manifest_posix(raw_resolved_source) or None
-
-
 def _resolve_source_item_change(
     item: UndeliveredSourceItem,
     *,
@@ -1582,9 +1686,8 @@ def _resolve_source_item_change(
     )
     if repo_root is None:
         return None
-    try:
-        file_label = item.local_file.resolve().relative_to(repo_root).as_posix()
-    except ValueError:
+    file_label = _repo_relative_git_path(item.local_file, repo_root)
+    if file_label is None:
         return None
 
     file_history = _git_file_history(item.local_file, repo_root, file_history_cache)
@@ -1594,7 +1697,6 @@ def _resolve_source_item_change(
 
     manifest_label: str | None = None
     manifest_root: Path | None = None
-    entry_resolved_rel: str | None = None
     can_check_manifest = (
         manifest_path is not None
         and manifest_path.is_file()
@@ -1611,31 +1713,20 @@ def _resolve_source_item_change(
             manifest_label = manifest_path.resolve().relative_to(manifest_root).as_posix()
         except ValueError:
             return None
-        entry_resolved_rel = _normalize_entry_resolved_source(
-            str(item.entry_resolved_source), manifest_root
-        )
 
     def _lookup_enrollment(floor_ts: datetime | None) -> tuple[str, datetime | None]:
-        if (
-            not can_check_manifest
-            or manifest_path is None
-            or manifest_root is None
-            or not item.entry_target
-            or not entry_resolved_rel
-        ):
+        if not can_check_manifest or manifest_path is None or manifest_root is None:
             return "absent", None
-        target_key = item.entry_target
-        source_key = entry_resolved_rel
-        is_dir = item.entry_is_directory
+        consumer_target = _normalize_manifest_posix(item.remote_target)
+        concrete_source_rel = _normalize_manifest_posix(file_label)
         return manifest_cache.enrollment_time(
             manifest_path,
             manifest_root,
             predicate=lambda snap: _snapshot_matches_source(
                 snap,
                 repo=repo,
-                target=target_key,
-                resolved_source=source_key,
-                is_directory=is_dir,
+                consumer_target=consumer_target,
+                concrete_source_rel=concrete_source_rel,
             ),
             floor_ts=floor_ts,
         )
@@ -1654,8 +1745,8 @@ def _resolve_source_item_change(
         status, enrolled_at = _lookup_enrollment(file_created_at)
         if status == "error":
             return None
-        first_required_at = (
-            max(enrolled_at, file_created_at) if enrolled_at is not None else file_created_at
+        first_required_at = _requirement_anchor_at(
+            item.local_file, repo_root, file_history, enrolled_at, kind=item.kind
         )
         return first_required_at, _label_for(first_required_at, enrolled_at)
 
@@ -1683,8 +1774,8 @@ def _resolve_source_item_change(
             status, enrolled_at = _lookup_enrollment(file_created_at)
             if status == "error":
                 return None
-            first_required_at = (
-                max(enrolled_at, file_created_at) if enrolled_at is not None else file_created_at
+            first_required_at = _requirement_anchor_at(
+                item.local_file, repo_root, file_history, enrolled_at, kind=item.kind
             )
             return first_required_at, _label_for(first_required_at, enrolled_at)
         # Remote blob text could not be fetched/decoded and raw SHA did not match: bound
@@ -1692,8 +1783,8 @@ def _resolve_source_item_change(
         status, enrolled_at = _lookup_enrollment(file_created_at)
         if status == "error":
             return None
-        first_required_at = (
-            max(enrolled_at, file_created_at) if enrolled_at is not None else file_created_at
+        first_required_at = _requirement_anchor_at(
+            item.local_file, repo_root, file_history, enrolled_at, kind=item.kind
         )
         effective_commits = [
             commit.committed_at
