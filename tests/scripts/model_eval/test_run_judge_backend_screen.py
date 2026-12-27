@@ -1336,6 +1336,42 @@ def test_public_capture_manifest_downloads_zip_manifest(monkeypatch, tmp_path):
     assert screen.public_capture_manifest("o/r", "not-digits") is None
 
 
+def test_public_capture_manifest_skips_corrupt_zip_and_tries_next_artifact(monkeypatch):
+    calls: list[str] = []
+
+    def fake_run(argv, **_kwargs):
+        joined = " ".join(str(part) for part in argv)
+        calls.append(joined)
+        if "name=comparison-results-777" in joined:
+            return subprocess.CompletedProcess(argv, 0, stdout="11\n", stderr="")
+        if "name=verifier-input-capture-777" in joined:
+            return subprocess.CompletedProcess(argv, 0, stdout="22\n", stderr="")
+        if joined.endswith("/artifacts/11/zip"):
+            return subprocess.CompletedProcess(argv, 0, stdout=b"not-a-zip", stderr="")
+        if joined.endswith("/artifacts/22/zip"):
+            good = {
+                "schema": "workflows-verifier-input-snapshot/v1",
+                "repository": "o/r",
+            }
+            import io
+            import zipfile
+
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr("verifier-input-manifest.json", json.dumps(good))
+            return subprocess.CompletedProcess(argv, 0, stdout=buffer.getvalue(), stderr="")
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(screen.subprocess, "run", fake_run)
+    loaded = screen.public_capture_manifest("o/r", "777")
+    assert loaded == {
+        "schema": "workflows-verifier-input-snapshot/v1",
+        "repository": "o/r",
+    }
+    assert any("/artifacts/11/zip" in call for call in calls)
+    assert any("/artifacts/22/zip" in call for call in calls)
+
+
 def test_chat_api_judge_uses_provider_registry():
     judge = screen.chat_api_judge("gemini-api", "gemini-test")
     assert judge.name == "gemini-api:gemini-test"
@@ -1419,6 +1455,11 @@ def test_extract_payload_skips_schema_invalid_objects_before_the_real_verdict():
     assert screen.extract_payload(text)["verdict"] == "PASS"
 
 
+def test_extract_payload_skips_json_values_that_are_not_objects():
+    array_then_object = json.dumps(["not", "a", "verdict"]) + " " + json.dumps(VERDICT)
+    assert screen.extract_payload(array_then_object)["verdict"] == "PASS"
+
+
 def test_final_verdict_span_tracks_last_production_accepted_object():
     first = json.dumps({**VERDICT, "verdict": "PASS"})
     last = json.dumps({**VERDICT, "verdict": "FAIL"})
@@ -1429,7 +1470,7 @@ def test_final_verdict_span_tracks_last_production_accepted_object():
 def test_muse_cli_honors_model_flag_and_ignores_malformed_event_lines(tmp_path, monkeypatch):
     monkeypatch.setenv("META_API_KEY", "fixture")
     out = tmp_path / "events.jsonl"
-    out.write_text("not-json\n" + _muse_events(text=json.dumps(VERDICT)))
+    out.write_text("{not valid json}\n" + _muse_events(text=json.dumps(VERDICT)))
     model_dump = tmp_path / "model.txt"
     fake = _script(
         tmp_path / "muse",

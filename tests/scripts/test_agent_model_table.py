@@ -185,6 +185,14 @@ def test_execution_profile_maps_to_kind_when_present(table: dict) -> None:
     assert "execution profile codex-custom-profile" in source
 
 
+def test_execution_profile_without_mapped_kind_falls_through_to_mode(table: dict) -> None:
+    edited = copy.deepcopy(table)
+    edited["execution_profile_work_kinds"]["codex-unmapped"] = ""
+    kind, source = amt.resolve_work_kind(edited, execution_profile="codex-unmapped", mode="autofix")
+    assert kind == "routine"
+    assert "runner mode autofix" in source
+
+
 def test_resolve_work_kind_rejects_unknown_explicit_kind(table: dict) -> None:
     with pytest.raises(amt.TableError, match="unknown work kind"):
         amt.resolve_work_kind(table, work_kind="not-a-kind")

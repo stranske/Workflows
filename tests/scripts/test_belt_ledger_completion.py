@@ -454,6 +454,25 @@ def test_commits_after_returns_empty_when_rev_list_fails(
     assert completion._commits_after(start, end, repo_root=repo) == []
 
 
+def test_resolve_completion_commit_prefers_older_substantive_blockers_over_ledger_only_latest(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    start = _commit(repo, "chore(ledger): start")
+    (repo / "source.py").write_text("VALUE = 1\n", encoding="utf-8")
+    good = _commit(repo, "feat: add named artifact")
+    ledger.write_text("version: 2\n", encoding="utf-8")
+    ledger_only = _commit(repo, "chore(ledger): bookkeeping only")
+    task = _task()
+    task["title"] = "Update `source.py`."
+
+    commit, blockers = resolve_completion_commit(task, start, ledger_only, repo_root=repo)
+    assert commit == good
+    assert blockers == []
+
+
 def test_resolve_completion_commit_returns_latest_real_blockers(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     ledger = repo / ".agents" / "issue-1-ledger.yml"
@@ -529,6 +548,23 @@ def test_duplicate_artifact_errors_flags_done_task_when_path_absent_at_commit(
     assert len(errors) == 1
     assert commit in errors[0]
     assert "lacks it at commit" in errors[0]
+
+
+def test_duplicate_artifact_errors_skip_when_done_task_has_artifact_at_commit(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    shared = repo / "shared.py"
+    shared.write_text("VALUE = 1\n", encoding="utf-8")
+    commit = _commit(repo, "feat: add shared artifact")
+    done = _task(commit)
+    done["status"] = "done"
+    done["title"] = "Edit `shared.py`."
+    peer = _task()
+    peer["id"] = "task-02"
+    peer["title"] = "Edit `shared.py`."
+
+    assert duplicate_artifact_errors([done, peer], repo_root=repo) == []
 
 
 def test_duplicate_artifact_errors_ignore_single_claims_and_scoped_targets(tmp_path: Path) -> None:
