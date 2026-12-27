@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import pytest
 from tools import evaluate_model_benchmark as evaluator
@@ -561,14 +562,14 @@ def test_evaluate_benchmark_invalid_candidates():
 
 def test_evaluate_benchmark_empty_model_id():
     policy = _policy()
-    with pytest.raises(
-        ValueError, match="benchmark requires a baseline and at least one candidate"
-    ):
+    # Two distinct candidates clear the count check, so only the empty id can reject.
+    with pytest.raises(ValueError, match="provider/model_id values must be non-empty and unique"):
         evaluator.evaluate_benchmark(
             {
                 "profile": "verifier-balanced",
                 "candidates": [
-                    {"model_id": "", "provider": "openai", "cases": []},
+                    {"model_id": "  ", "provider": "openai", "cases": []},
+                    {"model_id": "m1", "provider": "openai", "cases": []},
                 ],
             },
             policy,
@@ -676,3 +677,73 @@ def test_main_exits_two_on_invalid_benchmark_json(
 
     assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 2
     assert "benchmark error:" in capsys.readouterr().err
+
+
+def _write_json(path: Path, payload) -> Path:
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_main_prints_and_writes_report_with_recommendation(tmp_path, capsys):
+    benchmark = _write_json(tmp_path / "bench.json", _payload())
+    policy = _write_json(tmp_path / "policy.json", _policy())
+    output = tmp_path / "report.json"
+
+    exit_code = evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)])
+
+    assert exit_code == 0
+    printed = capsys.readouterr().out
+    report = json.loads(printed)
+    assert report["recommended_model_id"] == "candidate"
+    assert report["benchmark_id"] == "bench-1"
+    assert output.read_text(encoding="utf-8") == printed
+
+
+def test_main_returns_one_when_no_model_is_recommended(tmp_path, capsys):
+    benchmark = _write_json(tmp_path / "bench.json", _thin_payload())
+    policy = _write_json(tmp_path / "policy.json", _policy())
+    output = tmp_path / "report.json"
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)]) == 1
+    printed = capsys.readouterr().out
+    report = json.loads(printed)
+    assert report["recommended_model_id"] is None
+    assert output.read_text(encoding="utf-8") == printed
+
+    output.unlink()
+    assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 1
+    assert capsys.readouterr().out == printed
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["bench.json", "policy.json"]
+
+
+def test_main_rejects_non_object_benchmark(tmp_path, capsys):
+    benchmark = _write_json(tmp_path / "bench.json", ["not", "an", "object"])
+    policy = _write_json(tmp_path / "policy.json", _policy())
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"benchmark error: {benchmark} must contain a JSON object\n"
+
+
+@pytest.mark.parametrize("problem", ["missing", "bad-json", "invalid-benchmark"])
+def test_main_reports_load_and_validation_errors(tmp_path, capsys, problem):
+    policy = _write_json(tmp_path / "policy.json", _policy())
+    benchmark = tmp_path / "bench.json"
+    output = tmp_path / "report.json"
+    if problem == "bad-json":
+        benchmark.write_text("{not json", encoding="utf-8")
+    elif problem == "invalid-benchmark":
+        _write_json(benchmark, {"profile": "unknown-profile", "candidates": []})
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert not output.exists()
+    assert captured.err.startswith("benchmark error: ")
+    if problem == "missing":
+        assert str(benchmark) in captured.err
+    elif problem == "bad-json":
+        assert "Expecting" in captured.err
+    else:
+        assert "unknown benchmark profile: unknown-profile" in captured.err

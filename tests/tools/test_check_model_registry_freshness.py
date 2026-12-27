@@ -986,6 +986,15 @@ def test_normalize_provider_unknown():
     assert gate._normalize_provider("") == ""
 
 
+_EMPTY_REGISTRY_FINDINGS = [
+    {
+        "kind": "review_overdue",
+        "detail": "registry has neither review_by nor as_of; freshness cannot be proved.",
+    },
+    {"kind": "missing_source", "detail": "registry has no dated model sources."},
+]
+
+
 def test_evidence_source_ids_not_a_list():
     findings = gate.evaluate(
         {
@@ -997,25 +1006,69 @@ def test_evidence_source_ids_not_a_list():
         {"slots": []},
         today=TODAY,
     )
-    # When source_ids is not a list, it should not crash and should handle gracefully
-    assert isinstance(findings, list)
+    # A string source_ids must be ignored, not iterated character by character into
+    # spurious "absent sources: ['n', 'o', ...]" findings. Only the empty-registry
+    # findings remain.
+    assert findings == _EMPTY_REGISTRY_FINDINGS
 
 
-def test_policy_profiles_not_a_dict():
-    policy = {"profiles": "not-a-dict"}
+def test_evidence_source_ids_list_still_checked_against_sources():
     findings = gate.evaluate(
         {
             "models": [],
             "sources": [],
             "selections": [],
+            "evidence": [{"evidence_id": "e1", "kind": "test", "source_ids": ["gone"]}],
+        },
+        {"slots": []},
+        today=TODAY,
+    )
+    assert findings == _EMPTY_REGISTRY_FINDINGS + [
+        {"kind": "missing_source", "detail": "evidence e1 references absent sources: ['gone']."}
+    ]
+
+
+def test_policy_profiles_not_a_dict():
+    # "dict" is a substring of "not-a-dict": without coercing the malformed profiles
+    # to {}, the membership test would silently accept the unknown profile.
+    policy = {"profiles": "not-a-dict"}
+    findings = gate.evaluate(
+        {
+            "models": [],
+            "sources": [],
+            "selections": [{"profile": "dict", "provider": "openai", "model_id": "gpt-x"}],
             "evidence": [],
         },
         {"slots": []},
         today=TODAY,
         policy=policy,
     )
-    # Should not crash when policy profiles is not a dict
-    assert isinstance(findings, list)
+    unknown = [finding for finding in findings if finding["kind"] == "unknown_profile"]
+    assert unknown == [
+        {"kind": "unknown_profile", "detail": "selection references unknown profile 'dict'."}
+    ]
+    assert findings[:2] == _EMPTY_REGISTRY_FINDINGS
+    assert _kinds(findings) == sorted(
+        [
+            "review_overdue",
+            "missing_source",
+            "unknown_profile",
+            "unknown_selection",
+            "invalid_selection_status",
+            "missing_evidence",
+            "selection_review_overdue",
+        ]
+    )
+
+
+def test_policy_profiles_not_a_dict_without_selections_adds_nothing():
+    findings = gate.evaluate(
+        {"models": [], "sources": [], "selections": [], "evidence": []},
+        {"slots": []},
+        today=TODAY,
+        policy={"profiles": "not-a-dict"},
+    )
+    assert findings == _EMPTY_REGISTRY_FINDINGS
 
 
 def test_slots_not_a_list():
@@ -1120,3 +1173,36 @@ def test_slot_pins_same_model_as_selection():
     kinds = _kinds(findings)
     # When slot pins the same model as selection, no selection_override finding
     assert "selection_override" not in kinds
+
+
+def test_direct_run_puts_repository_root_on_sys_path(monkeypatch):
+    """Direct execution (tools/ on sys.path, not the root) inserts the repository root."""
+    import runpy
+
+    script = Path(gate.__file__).resolve()
+    tools_dir = str(script.parent)
+    root = str(script.parent.parent)
+    monkeypatch.setattr(
+        sys,
+        "path",
+        [tools_dir, *[entry for entry in sys.path if entry not in {root, tools_dir}]],
+    )
+
+    namespace = runpy.run_path(str(script), run_name="direct_run_probe")
+
+    assert sys.path[0] == root
+    assert sys.path.count(root) == 1
+    assert namespace["_REPO_ROOT"] == script.parent.parent
+    assert namespace["DEFAULT_SELECTION_PROFILE"] == gate.DEFAULT_SELECTION_PROFILE
+
+
+def test_import_with_root_already_on_sys_path_does_not_duplicate_it(monkeypatch):
+    import runpy
+
+    script = Path(gate.__file__).resolve()
+    root = str(script.parent.parent)
+    monkeypatch.setattr(sys, "path", [root, *[entry for entry in sys.path if entry != root]])
+
+    runpy.run_path(str(script), run_name="direct_run_probe")
+
+    assert sys.path.count(root) == 1
