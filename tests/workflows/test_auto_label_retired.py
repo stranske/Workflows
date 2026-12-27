@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from scripts.sync_manifest_compiler import compile_manifest
+from scripts.sync_manifest_compiler import DirectorySourceInventory, compile_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
@@ -114,7 +114,7 @@ def test_no_label_suggester_is_delivered() -> None:
     _assert_retired_manifest_targets(MANIFEST_PATH)
 
 
-def _assert_retired_manifest_targets(manifest_path: Path) -> None:
+def _assert_retired_manifest_targets(manifest_path: Path, *, repo_root: Path = REPO_ROOT) -> None:
     manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     delivered_paths: set[str] = set()
     for section, items in manifest.items():
@@ -146,11 +146,20 @@ def _assert_retired_manifest_targets(manifest_path: Path) -> None:
     for target in RETIRED_TARGETS:
         assert target in removals_by_target, f"Manifest removals missing retired target: {target}"
 
-    plan = compile_manifest(manifest_path, repo_root=REPO_ROOT).to_plan()
-    planned_entries = {entry["target"] for entry in plan["entries"]}
+    directories = DirectorySourceInventory(repo_root)
+    plan = compile_manifest(manifest_path, repo_root=repo_root, directories=directories).to_plan()
+    planned_targets = {entry["target"] for entry in plan["entries"]}
+    for entry in plan["entries"]:
+        if entry["is_directory"]:
+            source = repo_root / entry["resolved_source"]
+            target_dir = Path(entry["target"])
+            planned_targets.update(
+                (target_dir / child.relative_to(source)).as_posix()
+                for child in directories.files(source)
+            )
     planned_removals_by_target = {entry["target"]: entry for entry in plan["removals"]}
     for target in RETIRED_TARGETS:
-        assert target not in planned_entries
+        assert target not in planned_targets, f"Sync plan still delivers retired target: {target}"
         assert target in planned_removals_by_target
         removal = planned_removals_by_target[target]
         expected_repo = SKIPPED_TEST_CONSUMERS.get(target)
@@ -189,6 +198,37 @@ def test_retirement_check_rejects_restored_delivery_entry(
         AssertionError, match=rf"^Manifest still delivers retired target: {re.escape(target)}"
     ):
         _assert_retired_manifest_targets(modified_manifest)
+
+
+def test_retirement_check_rejects_delivery_via_directory(tmp_path: Path) -> None:
+    manifest = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
+    target = "scripts/langchain/label_matcher.py"
+    source_dir = tmp_path / "script-bundle"
+    source_dir.mkdir()
+    (source_dir / Path(target).name).write_text("# Test fixture\n", encoding="utf-8")
+    modified_manifest = tmp_path / MANIFEST_PATH.name
+    modified_manifest.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "scripts": [
+                    {
+                        "source": source_dir.name,
+                        "target": Path(target).parent.as_posix(),
+                        "is_directory": True,
+                        "description": "Copy a script bundle",
+                    }
+                ],
+                "removals": manifest["removals"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        AssertionError, match=rf"^Sync plan still delivers retired target: {re.escape(target)}"
+    ):
+        _assert_retired_manifest_targets(modified_manifest, repo_root=tmp_path)
 
 
 def test_retirement_check_rejects_skipping_workflow_removal(tmp_path: Path) -> None:
