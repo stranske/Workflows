@@ -55,6 +55,20 @@ def test_load_workflow_runs_supports_list_and_object_shapes(tmp_path: Path) -> N
     assert runs == [] and "workflow_runs list" in (err or "")
 
 
+def test_evaluate_workflow_runs_ignores_completed_runs_without_conclusion() -> None:
+    component = langsmith_health.evaluate_workflow_runs(
+        [
+            {"created_at": "2026-08-15T10:00:00Z", "conclusion": "failure", "status": "completed"},
+            {"created_at": "2026-08-14T10:00:00Z", "conclusion": None, "status": "completed"},
+        ],
+        name="dashboard_publication",
+        now=NOW,
+        max_age_hours=192,
+        failure_threshold=5,
+    )
+    assert component["consecutive_failures"] == 1
+
+
 def test_evaluate_workflow_runs_stops_failure_streak_at_first_success() -> None:
     component = langsmith_health.evaluate_workflow_runs(
         [
@@ -210,6 +224,24 @@ def test_render_markdown_and_main_write_outputs(tmp_path: Path, monkeypatch, cap
     assert langsmith_health.main() == 0
     assert json_out.is_file() and md_out.is_file()
     assert "degraded" in capsys.readouterr().out
+
+
+def test_evaluate_pauses_rejects_non_iso_review_by() -> None:
+    registry = {
+        "repos": [
+            {
+                "repo": "stranske/Workflows",
+                "rollout_status": "paused",
+                "paused_at": "2026-08-01T12:00:00Z",
+                "pause_reason": "paused",
+                "pause_owner": "owner",
+                "resume_condition": "resume",
+                "review_by": "not-a-date",
+            }
+        ]
+    }
+    component = langsmith_health.evaluate_pauses(registry, now=NOW)
+    assert any("review_by is not an ISO date" in reason for reason in component["reasons"])
 
 
 def test_evaluate_pauses_flags_naive_paused_at_timestamps() -> None:
@@ -464,6 +496,18 @@ def test_issue_format_loader_cleans_module_cache_when_exec_fails(
     body_writer._issue_format_validator.cache_clear()
 
 
+def test_restore_non_body_fields_rejects_candidate_count_mismatch() -> None:
+    before = {
+        "converged_candidates": [{"title": "A", "body": "old"}, {"title": "B", "body": "old"}],
+        "meta_candidate": None,
+    }
+    after = {"converged_candidates": [{"title": "A", "body": "new"}], "meta_candidate": None}
+    restored, errors, count = body_writer.restore_non_body_fields(before, after)
+    assert "candidate count changed" in errors[0]
+    assert restored == before
+    assert count == 0
+
+
 def test_restore_non_body_fields_removes_body_when_agent_clears_it() -> None:
     before = {"converged_candidates": [{"title": "A", "body": "old"}], "meta_candidate": None}
     after = {"converged_candidates": [{"title": "A"}], "meta_candidate": None}
@@ -623,3 +667,33 @@ def test_build_prompt_collects_invalid_converged_json(tmp_path: Path, monkeypatc
         repo_path=tmp_path,
     )
     assert "stranske/Example" in prompt
+
+
+def test_build_prompt_lists_body_quality_errors(tmp_path: Path, monkeypatch) -> None:
+    output_dir = tmp_path / "out"
+    converged = body_writer.converged_path(output_dir, "stranske/Example")
+    converged.parent.mkdir(parents=True)
+    converged.write_text(
+        json.dumps(
+            {
+                "converged_candidates": [{"title": "Issue title", "body": "too short"}],
+                "meta_candidate": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    template = tmp_path / "template.md"
+    template.write_text("{{repo}} {{repair_targets}}", encoding="utf-8")
+    monkeypatch.setattr(body_writer, "canonical_body_writer_prompt", lambda: template)
+    monkeypatch.setattr(
+        body_writer,
+        "body_quality_errors",
+        lambda *_a, **_k: ["body below minimum length"],
+    )
+    prompt = body_writer.build_prompt(
+        repo="stranske/Example",
+        output_dir=output_dir,
+        repo_path=tmp_path,
+    )
+    assert "body below minimum length" in prompt
+    assert "Issue title" in prompt
