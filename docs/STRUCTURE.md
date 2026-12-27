@@ -145,6 +145,9 @@ tracked stub is removed. Any subdirectories still require their own table rows.
 | `scripts/repo_review_publication/` | Repo-review publication helpers |
 | `scripts/runner_lib/` | Runner library (acceptance gate) |
 | `scripts/verifier/` | Verifier research and replay CLIs |
+| `sync-core/` | sync-core lane checkout helpers exercised from Gate tests |
+| `sync-core/sync_core/` | Handoff-issue identity helpers for Workflows reopen decisions |
+| `sync-core/tests/` | Tests for `sync-core/` (run with `pytest` from the package root) |
 | `templates/` | Material distributed to other repositories |
 | `templates/consumer-repo/` | Consumer template, delivered through the sync manifest |
 | `templates/integration-repo/` | Integration project that exercises shared CI (Maint 62, Maint 69 to WIT) |
