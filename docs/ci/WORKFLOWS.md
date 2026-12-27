@@ -313,6 +313,8 @@ from the caller's run artifacts.
 
 In consumers, [Agents Gate Followups](../../templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml) evaluates repairs after Gate completes when consolidated workflows are enabled. The receiving repository's formatter caller appears as [Autofix](../../templates/consumer-repo/.github/workflows/autofix.yml).
 
+The optional `user-review-test-reversal` job in Gate Followups is not a required check: it runs only on `pull_request_target` `synchronize` for agent-labelled pull requests that already carry review threads marked `<!-- user-review:v1 -->`. It compares [`scripts/check_test_reversal.py`](../../scripts/check_test_reversal.py) between the reviewed commit and the new head; when an existing `assert`, `pytest.raises`, or `pytest.warns` assertion is gone or altered, it replies once per head on each marked thread with the test name, the assertion before and after, and the rule to restore the assertion or cite the linked issue. The thread stays open.
+
 Reusable Autofix stages eligible changes before publishing its consolidated result.
 Dependency-install changes under any `node_modules` directory and the helper
 checkout at `workflows-lib` are excluded before target validation and delivery;
