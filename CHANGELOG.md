@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.62.3](https://github.com/stranske/Workflows/compare/v1.62.2...v1.62.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **maint-71:** one unreadable consumer no longer stops other repos' base refreshes ([#6314](https://github.com/stranske/Workflows/issues/6314)) ([b478f0d](https://github.com/stranske/Workflows/commit/b478f0dfea406ca877f3d898f8b5d692306586a1))
+
 ## [1.62.2](https://github.com/stranske/Workflows/compare/v1.62.1...v1.62.2) (2026-12-27)
 
 
