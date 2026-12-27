@@ -56,6 +56,7 @@ WRAPPER_HINTS = (
     "github-rate-limited-wrapper.js",
     "createTokenAwareRetry",
     "paginateWithRetry",
+    "withRetry",
     "github-api-with-retry.js",
 )
 
