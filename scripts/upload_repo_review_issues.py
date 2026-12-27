@@ -20,6 +20,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -34,15 +35,39 @@ try:
         review_evidence_trace_errors,
     )
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
-    from repo_review_evaluator import (  # type: ignore[no-redef]
-        PRIORITY_ORDER,
-        candidate_is_deadlock_derived,
-        candidate_priority,
-    )
-    from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
-        issue_body_quality_errors,
-        review_evidence_trace_errors,
-    )
+    try:
+        from repo_review_evaluator import (  # type: ignore[no-redef]
+            PRIORITY_ORDER,
+            candidate_is_deadlock_derived,
+            candidate_priority,
+        )
+        from repo_review_publication.issue_quality import (  # type: ignore[no-redef]
+            issue_body_quality_errors,
+            review_evidence_trace_errors,
+        )
+    except ModuleNotFoundError:  # pragma: no cover - module not available
+        # Module not available in this environment; functions will be None
+        PRIORITY_ORDER = None
+        candidate_is_deadlock_derived = None
+        candidate_priority = None
+        issue_body_quality_errors = None
+        review_evidence_trace_errors = None
+
+
+# Import repo_review_improvements separately to isolate its fallback.
+# This ensures repo_review_evaluator and issue_quality symbols are never silently
+# set to None just because repo_review_improvements is missing.
+try:
+    from scripts.repo_review_improvements import record_extend_pick, resolve_extend_pick
+except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
+    try:
+        from repo_review_improvements import (  # type: ignore[no-redef]
+            record_extend_pick,
+            resolve_extend_pick,
+        )
+    except ModuleNotFoundError:  # pragma: no cover - module not available
+        record_extend_pick = None
+        resolve_extend_pick = None
 
 LABELS = {
     "repo-review-approved": {
@@ -174,7 +199,11 @@ def load_queue(path: Path) -> list[dict[str, Any]]:
     issues = data.get("issues", [])
     if not isinstance(issues, list):
         raise ValueError(f"{path} does not contain an issues list")
-    loaded = [issue for issue in issues if isinstance(issue, dict)]
+    loaded = [
+        issue
+        for issue in issues
+        if isinstance(issue, dict) and issue.get("scope") != "extend" and "extend_id" not in issue
+    ]
     validate_issue_queue(loaded)
     return loaded
 
@@ -1133,12 +1162,21 @@ def parse_args() -> argparse.Namespace:
         help="Top up open repo-review issues per config/repo_review_feedback.json top_up.",
     )
     parser.add_argument("--apply", action="store_true", help="Create/edit issues on GitHub.")
+    parser.add_argument("--extend-pick", metavar="ID", help="Upload only this monthly proposal.")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    extend_pick = getattr(args, "extend_pick", None)
+    improvements = args.queue.with_name("improvements.json")
     try:
+        if extend_pick is not None and resolve_extend_pick is None:
+            raise RuntimeError(
+                "--extend-pick requires repo_review_improvements module to be available"
+            )
+        if extend_pick is not None and args.top_up:
+            raise ValueError("cannot pass both --extend-pick and --top-up")
         metadata = json.loads(args.queue.read_text(encoding="utf-8"))
         hold = metadata.get("intake_hold", {})
         if not isinstance(hold, dict):
@@ -1151,26 +1189,12 @@ def main() -> int:
             raise ValueError("Owner intake hold active; upload refused before any GitHub mutation")
         if args.apply and metadata.get("approval_scope_conflicts"):
             raise ValueError("Unresolved approved scope conflicts; reconcile before upload")
-        issues = load_queue(args.queue)
-        if args.top_up:
-            top_up = load_top_up_config(args.feedback)
-            if args.repo:
-                allowed = set(args.repo)
-                top_up = {
-                    **top_up,
-                    "repositories": [repo for repo in top_up["repositories"] if repo in allowed],
-                }
-            summary = upload_top_up_issues(
-                issues,
-                prefix=shlex.split(args.gh_prefix),
-                apply=args.apply,
-                top_up=top_up,
-                ledger_path=args.ledger or args.queue.with_name("approval-ledger.json"),
-                queue_path=args.queue,
-                source_cycle=str(metadata.get("generated_on") or "top-up"),
-                authoring_dir=getattr(args, "authoring_dir", None),
-            )
-        else:
+        if extend_pick is not None:
+            picked_issue = resolve_extend_pick(improvements, extend_pick, date.today())
+            issues = [picked_issue]
+            if args.repo and picked_issue["repo"] not in args.repo:
+                raise ValueError(f"{extend_pick} is outside the requested repository filter")
+            validate_issue_queue(issues)
             summary = upload_issues(
                 issues,
                 prefix=shlex.split(args.gh_prefix),
@@ -1178,7 +1202,39 @@ def main() -> int:
                 repo_filter=set(args.repo) if args.repo else None,
                 authoring_dir=getattr(args, "authoring_dir", None),
             )
-    except ValueError as exc:
+            if args.apply and (summary["created"] or summary["skipped_duplicates"]):
+                record_extend_pick(improvements, extend_pick)
+        else:
+            issues = load_queue(args.queue)
+            if args.top_up:
+                top_up = load_top_up_config(args.feedback)
+                if args.repo:
+                    allowed = set(args.repo)
+                    top_up = {
+                        **top_up,
+                        "repositories": [
+                            repo for repo in top_up["repositories"] if repo in allowed
+                        ],
+                    }
+                summary = upload_top_up_issues(
+                    issues,
+                    prefix=shlex.split(args.gh_prefix),
+                    apply=args.apply,
+                    top_up=top_up,
+                    ledger_path=args.ledger or args.queue.with_name("approval-ledger.json"),
+                    queue_path=args.queue,
+                    source_cycle=str(metadata.get("generated_on") or "top-up"),
+                    authoring_dir=getattr(args, "authoring_dir", None),
+                )
+            else:
+                summary = upload_issues(
+                    issues,
+                    prefix=shlex.split(args.gh_prefix),
+                    apply=args.apply,
+                    repo_filter=set(args.repo) if args.repo else None,
+                    authoring_dir=getattr(args, "authoring_dir", None),
+                )
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     print(json.dumps(summary, indent=2))
