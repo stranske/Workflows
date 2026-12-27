@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 DELIVERED = (
@@ -236,18 +237,28 @@ def test_identify_mutation_targets_by_log_pattern():
     _assert_consumer_mypy_receipt(observation)
 
 
+@pytest.fixture(scope="module")
+def synced_script_sources() -> dict[str, str]:
+    manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
+    return {entry.target: entry.resolved_source for entry in manifest.section("scripts")}
+
+
 @pytest.mark.parametrize(
-    "script_name",
-    ["check_docs_drift.py", "sync_status_file_ignores.py", "check_test_reversal.py"],
+    "target",
+    [
+        "scripts/check_docs_drift.py",
+        "scripts/sync_status_file_ignores.py",
+        "scripts/check_test_reversal.py",
+    ],
     ids=["check-docs-drift", "sync-status-file-ignores", "check-test-reversal"],
 )
 def test_manifest_synced_helpers_typecheck_without_repo_overrides(
-    tmp_path: Path, script_name: str
+    tmp_path: Path, target: str, synced_script_sources: dict[str, str]
 ) -> None:
-    """Type-check each delivered helper from the root of a consumer checkout."""
-    scripts_dir = tmp_path / "scripts"
-    scripts_dir.mkdir()
-    shutil.copyfile(ROOT / "scripts" / script_name, scripts_dir / script_name)
+    """Type-check each helper at its sync target in a consumer checkout."""
+    delivered = tmp_path / target
+    delivered.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / synced_script_sources[target], delivered)
     (tmp_path / "pyproject.toml").write_text(
         "[tool.mypy]\nexplicit_package_bases = true\nnamespace_packages = true\n",
         encoding="utf-8",
@@ -270,6 +281,7 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "Success: no issues found in 1 source file" in result.stdout
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
