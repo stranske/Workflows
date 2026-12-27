@@ -1,3 +1,6 @@
+const { describe, test: it } = require('node:test');
+const assert = require('node:assert');
+
 const {
   GUARD_CONTEXT,
   FRESH_EVAL_MARKER,
@@ -7,44 +10,44 @@ const {
 
 describe('Renovate guard fresh-eval helpers', () => {
   describe('constants', () => {
-    test('GUARD_CONTEXT is the guard commit status context', () => {
-      expect(GUARD_CONTEXT).toBe('Health 45 Agents Guard / guard');
+    it('GUARD_CONTEXT is the guard commit status context', () => {
+      assert.equal(GUARD_CONTEXT, 'Health 45 Agents Guard / guard');
     });
 
-    test('FRESH_EVAL_MARKER is the policy-changed message', () => {
-      expect(FRESH_EVAL_MARKER).toBe('fresh evaluation required');
+    it('FRESH_EVAL_MARKER is the policy-changed message', () => {
+      assert.equal(FRESH_EVAL_MARKER, 'fresh evaluation required');
     });
   });
 
   describe('isRenovatePull', () => {
-    test('returns true for renovate[bot] user login', () => {
-      expect(isRenovatePull({ user: { login: 'renovate[bot]' } })).toBe(true);
+    it('returns true for renovate[bot] user login', () => {
+      assert.equal(isRenovatePull({ user: { login: 'renovate[bot]' } }), true);
     });
 
-    test('returns true for app/renovate user login', () => {
-      expect(isRenovatePull({ user: { login: 'app/renovate' } })).toBe(true);
+    it('returns true for app/renovate user login', () => {
+      assert.equal(isRenovatePull({ user: { login: 'app/renovate' } }), true);
     });
 
-    test('returns true for renovate/ branch prefix', () => {
-      expect(isRenovatePull({ head: { ref: 'renovate/patch-deps' } })).toBe(true);
+    it('returns true for renovate/ branch prefix', () => {
+      assert.equal(isRenovatePull({ head: { ref: 'renovate/patch-deps' } }), true);
     });
 
-    test('returns false for dependabot[bot]', () => {
-      expect(isRenovatePull({ user: { login: 'dependabot[bot]' } })).toBe(false);
+    it('returns false for dependabot[bot]', () => {
+      assert.equal(isRenovatePull({ user: { login: 'dependabot[bot]' } }), false);
     });
 
-    test('returns false for a non-renovate PR', () => {
-      expect(isRenovatePull({ user: { login: 'someuser' }, head: { ref: 'fix/stuff' } })).toBe(false);
+    it('returns false for a non-renovate PR', () => {
+      assert.equal(isRenovatePull({ user: { login: 'someuser' }, head: { ref: 'fix/stuff' } }), false);
     });
 
-    test('returns false for null-ish input', () => {
-      expect(isRenovatePull(null)).toBe(false);
-      expect(isRenovatePull(undefined)).toBe(false);
+    it('returns false for null-ish input', () => {
+      assert.equal(isRenovatePull(null), false);
+      assert.equal(isRenovatePull(undefined), false);
     });
   });
 
   describe('guardFreshEvalFailure', () => {
-    test('returns the description when context, state, and marker match', () => {
+    it('returns the description when context, state, and marker match', () => {
       const statuses = [
         {
           context: 'Health 45 Agents Guard / guard',
@@ -52,19 +55,20 @@ describe('Renovate guard fresh-eval helpers', () => {
           description: '[guard-pr:123] Health 45 Agents Guard policy changed; fresh evaluation required.',
         },
       ];
-      expect(guardFreshEvalFailure(statuses)).toBe(
+      assert.equal(
+        guardFreshEvalFailure(statuses),
         '[guard-pr:123] Health 45 Agents Guard policy changed; fresh evaluation required.'
       );
     });
 
-    test('returns null when context does not match', () => {
+    it('returns null when context does not match', () => {
       const statuses = [
         { context: 'ci/other-check', state: 'failure', description: 'fresh evaluation required' },
       ];
-      expect(guardFreshEvalFailure(statuses)).toBeNull();
+      assert.equal(guardFreshEvalFailure(statuses), null);
     });
 
-    test('returns null when state is not failure', () => {
+    it('returns null when state is not failure', () => {
       const statuses = [
         {
           context: 'Health 45 Agents Guard / guard',
@@ -72,10 +76,10 @@ describe('Renovate guard fresh-eval helpers', () => {
           description: 'fresh evaluation required',
         },
       ];
-      expect(guardFreshEvalFailure(statuses)).toBeNull();
+      assert.equal(guardFreshEvalFailure(statuses), null);
     });
 
-    test('returns null when description does not contain marker', () => {
+    it('returns null when description does not contain marker', () => {
       const statuses = [
         {
           context: 'Health 45 Agents Guard / guard',
@@ -83,19 +87,19 @@ describe('Renovate guard fresh-eval helpers', () => {
           description: 'some other error',
         },
       ];
-      expect(guardFreshEvalFailure(statuses)).toBeNull();
+      assert.equal(guardFreshEvalFailure(statuses), null);
     });
 
-    test('returns null for empty array', () => {
-      expect(guardFreshEvalFailure([])).toBeNull();
+    it('returns null for empty array', () => {
+      assert.equal(guardFreshEvalFailure([]), null);
     });
 
-    test('returns null for non-array', () => {
-      expect(guardFreshEvalFailure(null)).toBeNull();
-      expect(guardFreshEvalFailure(undefined)).toBeNull();
+    it('returns null for non-array', () => {
+      assert.equal(guardFreshEvalFailure(null), null);
+      assert.equal(guardFreshEvalFailure(undefined), null);
     });
 
-    test('ignores unrelated statuses and returns the matching one', () => {
+    it('ignores unrelated statuses and returns the matching one', () => {
       const statuses = [
         { context: 'ci/other', state: 'failure', description: 'some error' },
         {
@@ -105,7 +109,8 @@ describe('Renovate guard fresh-eval helpers', () => {
         },
         { context: 'Health 45 Agents Guard / guard', state: 'success', description: 'passed' },
       ];
-      expect(guardFreshEvalFailure(statuses)).toBe(
+      assert.equal(
+        guardFreshEvalFailure(statuses),
         '[guard-pr:456] Health 45 Agents Guard policy changed; fresh evaluation required.'
       );
     });
