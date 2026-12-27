@@ -386,6 +386,23 @@ def round1_fingerprint_from_findings(
     return tuple(sorted(fingerprints))
 
 
+def round1_findings_have_extend_proposal(output_dir: Path, repo: str, agents: list[str]) -> bool:
+    """True when any agent's round-1 findings include an extend_proposal dict."""
+    safe = repo.replace("/", "__")
+    for agent in agents:
+        path = output_dir / "round1" / agent / safe / "findings.json"
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        proposal = data.get("extend_proposal")
+        if proposal is not None and isinstance(proposal, dict):
+            return True
+    return False
+
+
 def should_skip_cycle(
     output_dir: Path,
     repo: str,
@@ -451,10 +468,7 @@ def write_skip_converged(output_dir: Path, repo: str, reason: str) -> Path:
     # passes validate_converged_set and write_improvements.
     prior = prior_converged_for_skip_check(output_dir, repo)
     prior_extend = prior.get("extend_candidates") if prior else None
-    if prior_extend and isinstance(prior_extend, list):
-        extend_candidates = prior_extend[:1]
-    else:
-        extend_candidates = []
+    extend_candidates = prior_extend[:1] if prior_extend and isinstance(prior_extend, list) else []
     payload = {
         "schema_version": "v1",
         "repo": repo,
@@ -1095,6 +1109,16 @@ def coordinate_repo(
     # 2. Skip-this-cycle gate (after round-1, before round-2).
     if skip_gate_enabled:
         should_skip, reason = should_skip_cycle(output_dir, repo, agents)
+        if (
+            should_skip
+            and extend_due
+            and round1_findings_have_extend_proposal(output_dir, repo, agents)
+        ):
+            should_skip = False
+            reason = (
+                "extend-due monthly review with extend_proposal — "
+                "bypass unchanged-cycle shortcut"
+            )
         report["skip_gate_fired"] = should_skip
         report["skip_reason"] = reason
         if should_skip:

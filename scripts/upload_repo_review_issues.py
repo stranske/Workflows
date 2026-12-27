@@ -1171,11 +1171,10 @@ def main() -> int:
     extend_pick = getattr(args, "extend_pick", None)
     improvements = args.queue.with_name("improvements.json")
     try:
-        if extend_pick is not None:
-            if resolve_extend_pick is None:
-                raise RuntimeError(
-                    "--extend-pick requires repo_review_improvements module to be available"
-                )
+        if extend_pick is not None and resolve_extend_pick is None:
+            raise RuntimeError(
+                "--extend-pick requires repo_review_improvements module to be available"
+            )
         if extend_pick is not None and args.top_up:
             raise ValueError("cannot pass both --extend-pick and --top-up")
         metadata = json.loads(args.queue.read_text(encoding="utf-8"))

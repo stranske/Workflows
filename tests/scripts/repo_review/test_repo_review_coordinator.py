@@ -169,6 +169,62 @@ def test_should_skip_cycle_fires_false_when_extend_proposal_differs(tmp_path: Pa
     assert "differs from prior cycle" in reason
 
 
+def test_coordinate_repo_runs_round2_on_extend_due_when_fingerprint_matches_prior_extend(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Monthly extend re-review must reach round 2 even when title/gap/design ref match."""
+    repo = "stranske/Example"
+    output_dir = tmp_path / "repo-review"
+    prior_extend = _valid_extend_candidate()
+    repair_candidates = [_candidate("Codex candidate"), _candidate("Claude candidate")]
+    _write_prior_converged(output_dir, repo, repair_candidates, extend_candidates=[prior_extend])
+    monthly_proposal = {
+        "title": prior_extend["title"],
+        "gap": prior_extend["gap"],
+        "design_refs": prior_extend["design_refs"],
+        "live_check": {
+            "input": "Exposure 50, limit 100",
+            "expected_output": "Headroom 50",
+        },
+    }
+    seen_steps: list[str] = []
+
+    def fake_run_subprocess(cmd, *, cwd, log_path, name, timeout):
+        seen_steps.append(name)
+        if name == "round-1":
+            _write_round1_findings(output_dir, repo, "codex", [repair_candidates[0]])
+            _write_round1_findings(
+                output_dir, repo, "claude", [repair_candidates[1]], monthly_proposal
+            )
+        return coordinator.StepResult(name=name, succeeded=True, duration_seconds=0.01)
+
+    monkeypatch.setattr(coordinator, "run_subprocess", fake_run_subprocess)
+
+    _write_round1_findings(output_dir, repo, "codex", [repair_candidates[0]])
+    _write_round1_findings(output_dir, repo, "claude", [repair_candidates[1]], monthly_proposal)
+    should_skip, _ = coordinator.should_skip_cycle(output_dir, repo, ["codex", "claude"])
+    assert should_skip is True
+
+    report = coordinator.coordinate_repo(
+        repo=repo,
+        output_dir=output_dir,
+        workflows_steward_root=tmp_path,
+        registry_path=tmp_path / "config" / "repo_review_registry.json",
+        agents=["codex", "claude"],
+        log_dir=output_dir / "logs" / "coordinator",
+        round1_timeout=30,
+        round2_timeout=30,
+        max_turns=3,
+        skip_gate_enabled=True,
+        extend_due=True,
+    )
+
+    assert "round-2" in seen_steps
+    assert report["skip_gate_fired"] is False
+    assert report["round2"] is not None
+    assert report["round2"]["succeeded"] is True
+
+
 def test_coordinate_repo_writes_skip_converged_and_round2_state(
     tmp_path: Path, monkeypatch
 ) -> None:
