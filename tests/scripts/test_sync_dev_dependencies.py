@@ -936,6 +936,26 @@ def test_sync_uv_age_limit_reports_unsafe_edits_without_writing(
     assert project.read_text(encoding="utf-8") == content
 
 
+def test_sync_uv_age_limit_adds_parent_table_beside_uv_pip(tmp_path: Path) -> None:
+    """Seven consumers declare only ``[tool.uv.pip]``; Maint 52 run 52060180450 failed on them."""
+    project = tmp_path / "pyproject.toml"
+    original = (
+        '[tool.uv.pip]\nno-emit-package = ["app-baseline-kit"]\n\n[project]\nname = "sample"\n'
+    )
+    project.write_text(original, encoding="utf-8")
+
+    changes, errors = sdd.sync_uv_age_limit(project, apply=True)
+
+    assert errors == []
+    assert changes
+    written = project.read_text(encoding="utf-8")
+    assert written.startswith(original)
+    uv = sdd.tomllib.loads(written)["tool"]["uv"]
+    assert uv["pip"] == {"no-emit-package": ["app-baseline-kit"]}
+    assert uv["exclude-newer"] == sdd.UV_EXCLUDE_NEWER
+    assert sdd.sync_uv_age_limit(project, apply=True) == ([], [])
+
+
 def test_sync_uv_age_limit_rewrites_existing_table_in_place(tmp_path: Path) -> None:
     project = tmp_path / "pyproject.toml"
     original = (

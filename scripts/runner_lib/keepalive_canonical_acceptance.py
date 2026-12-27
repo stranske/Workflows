@@ -33,6 +33,8 @@ def _import_acceptance_module(issue_number: int) -> ModuleType | None:
     if issue_number not in _CANONICAL_ACCEPTANCE_ISSUES:
         return None
     try:
+        # Workflows-only module. A static import fails type checking in consumers, which receive
+        # runner_lib without it.
         mod = importlib.import_module(f"scripts.issue_{issue_number}_acceptance")
     except ImportError:
         return None

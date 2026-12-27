@@ -18,7 +18,7 @@
     "tests/scripts/test_shebang_rejection_replay.py",
     "tests/scripts/test_shebang_rejection_validation_run.py"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6285__closer",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6350__closer",
   "attempt": 1,
   "limit_seconds": 180,
   "env_overrides": {},
@@ -26,5 +26,5 @@
   "stdout": "All checks passed!\n",
   "stderr": "",
   "stopped": null,
-  "duration_seconds": 0.011
+  "duration_seconds": 0.014
 }

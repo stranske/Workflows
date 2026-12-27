@@ -344,10 +344,8 @@ def test_pytest_no_collectors_for_selected_matches_gate_51989353264_stderr() -> 
     )
 
 
-def test_new_on_head_passes_when_no_collectors_not_parsed_as_missing_module(
-    tmp_path, monkeypatch
-) -> None:
-    """Hardening: accept PR #6224-style stderr even if import-error parsing regresses."""
+def test_new_on_head_no_collectors_without_missing_module_is_broken(tmp_path, monkeypatch) -> None:
+    """An unexplained ``found no collectors`` on base is not proof of a deliberate break."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_repo(repo)
@@ -383,10 +381,52 @@ def test_new_on_head_passes_when_no_collectors_not_parsed_as_missing_module(
 
     result = verify_spec(spec, base=base, enforce_tamper=False)
 
-    assert result["verdict"] == VERDICT_PASS
-    assert result["reason"] == "head-passed-new-test-file-on-base"
-    assert "base_stderr" not in result
-    assert "found no collectors" not in json.dumps(result)
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["reason"] == "base-test-did-not-run"
+    assert "found no collectors" in result["base_stdout"] + result["base_stderr"]
+
+
+def test_new_on_head_unrelated_missing_module_on_base_is_broken(tmp_path, monkeypatch) -> None:
+    """Both declared paths are new, but base fails importing a module the break does not own."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8"
+    )
+    base = _commit(repo, "base without checker or helper")
+    (repo / "scripts" / "check_test_reversal.py").write_text("def main() -> None: ...\n")
+    (repo / "scripts" / "unrelated_helper.py").write_text("VALUE = 1\n")
+    test_path = repo / "tests" / "scripts" / "test_check_test_reversal.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text(
+        "import scripts.unrelated_helper as unrelated_helper\n"
+        "import scripts.check_test_reversal as check_test_reversal\n"
+        "\n"
+        "def test_altered_assertion_is_reported() -> None:\n"
+        "    assert check_test_reversal is not None\n"
+        "    assert unrelated_helper.VALUE == 1\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "add checker, helper and named test")
+    monkeypatch.chdir(repo)
+
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        f"test={GATE_RUN_51989353264_NAMED_NODE} "
+        "test-file=tests/scripts/test_check_test_reversal.py "
+        "break-file=scripts/check_test_reversal.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["reason"] == "base-test-not-importable"
+    assert result["missing_module"] == "scripts.unrelated_helper"
+    assert "base_stderr" in result
 
 
 def test_hollow_new_test_with_new_unused_break_file_is_hollow(tmp_path, monkeypatch) -> None:
