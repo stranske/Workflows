@@ -237,26 +237,31 @@ def compare_test_assertions(base_ref: str, head_ref: str) -> ComparisonResult:
 
         used_head.add(head_qualname)
         head_test = head_tests[head_qualname]
+        base_matched = [False] * len(base_test.assertions)
         head_matched = [False] * len(head_test.assertions)
 
-        for before in base_test.assertions:
+        # First pass: match all unchanged assertions
+        for i, before in enumerate(base_test.assertions):
             total_assertions += 1
-            match_idx = next(
-                (
-                    index
-                    for index, assertion in enumerate(head_test.assertions)
-                    if not head_matched[index] and assertion == before
-                ),
-                None,
-            )
-            if match_idx is not None:
-                head_matched[match_idx] = True
+            for j, after_val in enumerate(head_test.assertions):
+                if not head_matched[j] and before == after_val:
+                    base_matched[i] = True
+                    head_matched[j] = True
+                    break
+
+        # Second pass: report only unmatched base assertions
+        for i, before in enumerate(base_test.assertions):
+            if base_matched[i]:
                 continue
 
-            after_idx = next((index for index, used in enumerate(head_matched) if not used), None)
-            after = head_test.assertions[after_idx] if after_idx is not None else None
-            if after_idx is not None:
-                head_matched[after_idx] = True
+            # Find the corresponding head assertion position (if any)
+            after = None
+            for j, after_val in enumerate(head_test.assertions):
+                if not head_matched[j]:
+                    after = after_val
+                    head_matched[j] = True
+                    break
+
             changed_assertions += 1
             assertion_changes.append(
                 AssertionChange(test=base_test.qualname, before=before, after=after)
