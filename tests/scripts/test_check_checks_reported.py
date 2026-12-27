@@ -3086,11 +3086,24 @@ def test_latest_checks_with_statuses():
     ]
     statuses = [
         {"context": "ci", "state": "success", "target_url": "url1", "id": 100},
+        {
+            "context": "docs/status-only",
+            "state": "pending",
+            "target_url": "url-status",
+            "created_at": "2026-01-01T00:00:00Z",
+            "id": 101,
+        },
     ]
-    status_provenance = {100: {"app_id": 1}}
+    status_provenance = {100: {"app_id": 1}, 101: {"app_id": 7}}
     result = reporter.latest_checks(checks, statuses, status_provenance)
-    assert "ci" in result
     assert result["ci"]["state"] == "success"
+    # A context reported only as a commit status must be ingested verbatim.
+    assert result["docs/status-only"] == {
+        "order": ("2026-01-01T00:00:00Z", 101),
+        "state": "pending",
+        "url": "url-status",
+        "app_id": 7,
+    }
 
 
 def test_latest_checks_status_cannot_erase_failing_check():
