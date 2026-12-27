@@ -67,10 +67,9 @@
     },
     {
       "description": "A job pinned to 3.13 is a deliberate backup-runtime check, so a 3.13 -> 3.14 'minor' bump deletes that coverage instead of updating it (owner decision 2026-12-27; Orchestrator#1947 and Doc-Lineage#270 proposed it inside an action-digest PR). Retire a 3.13 job by hand when the backup runtime is dropped",
-      "matchManagers": ["github-actions"],
       "matchPackageNames": ["python", "actions/python-versions"],
       "matchCurrentValue": "3.13",
-      "enabled": false
+      "allowedVersions": "<3.14"
     },
     {
       "description": "Trusted GitHub Actions digest, pin, minor, and patch updates: group + automerge on green",
