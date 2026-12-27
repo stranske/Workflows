@@ -52,6 +52,9 @@ Method: `gh run list -R stranske/Workflows -w agents-keepalive-loop.yml`, then `
 | Dispatch attempt | `gh workflow run agents-keepalive-loop.yml -f pr_number=6285 -f force_retry=true` was **refused** by the orchestrator `gh` guard in this opener worktree (production `workflow_dispatch` without `--ref` is not permitted from dispatched agents). |
 | Next step | Operator or sync-core dispatch of keepalive on an open `agents:keepalive` PR labeled `agent:muse`, or wait for a non-skipped Muse selection; then record run URL, job conclusion, and `headSha` here and on [#6322](https://github.com/stranske/Workflows/pull/6322). |
 
+GitHub Actions job records were unavailable during the follow-up, so A3 still needs the
+API confirmation and a successful Muse round.
+
 ## A4 — ten post-merge fix commits on runner YAML (churn vs 13/33 baseline)
 
 Baseline from [#6144](https://github.com/stranske/Workflows/issues/6144): **13 of 33** fix commits (1 Aug–24 Dec 2026) touched three or more of `.github/workflows/reusable-{claude,codex,cursor,gemini,muse}-run.yml`.
@@ -61,6 +64,10 @@ Baseline from [#6144](https://github.com/stranske/Workflows/issues/6144): **13 o
 | Qualifying commits after merge | `git log --oneline c036bc7a5815be860bab299adfed2624ae36b043..origin/main -- '.github/workflows/reusable-*-run.yml'` → **0** commits |
 | A4 acceptance | **Blocked** — need ≥10 commits before enumerating the first ten and counting how many touch ≥3 distinct `reusable-*-run.yml` files |
 
+The follow-up checkout had `origin/main` at `26c54fce7973bb8c27c7c035b9143d020592f6de`.
+The merge is an ancestor of that SHA and the snapshot shows **0** qualifying commits.
+The Git metadata was read-only, so `git fetch origin main` could not refresh that snapshot.
+
 When unblocked, use:
 
 ```bash
@@ -68,6 +75,9 @@ git log --reverse --oneline c036bc7a5815be860bab299adfed2624ae36b043..origin/mai
 ```
 
 For each of the first ten SHAs: `git show --name-only --pretty=format: <sha>` and count commits touching ≥3 distinct files matching `reusable-*-run.yml`, then compare to **13/33**.
+After fetching, `python -m scripts.keepalive.runner_workflow_churn` reports the
+pinned main SHA and qualifying count. Once ten commits qualify, it also lists the
+sample and compares its churn rate with the baseline.
 
 ## Acceptance checklist (local probes)
 
