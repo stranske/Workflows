@@ -216,6 +216,34 @@ def test_finds_muse_autofix_when_keepalive_has_no_candidates(monkeypatch):
     assert proof.find_run(evidence, "muse")["job_name"] == job["name"]
 
 
+def test_finds_cursor_autofix_when_keepalive_listing_is_unavailable(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate("cursor", proof.AUTOFIX)
+    transport = Mock(
+        side_effect=[
+            OSError("keepalive listing unavailable"),
+            [{"workflow_runs": [{"id": RUN_ID}]}],
+            [run],
+            [{"jobs": [job]}],
+        ]
+    )
+
+    assert proof.find_run(Evidence(transport), "cursor")["job_name"] == job["name"]
+
+
+@pytest.mark.parametrize("autofix_response", [[{"workflow_runs": []}], OSError("autofix failed")])
+def test_reports_incomplete_cursor_search_after_trying_both_listings(autofix_response):
+    transport = Mock(side_effect=[OSError("keepalive listing unavailable"), autofix_response])
+
+    with pytest.raises(UnknownEvidence, match="Search incomplete for Cursor") as error:
+        proof.find_run(Evidence(transport), "cursor")
+
+    assert f"{KEEPALIVE_RUNS}: keepalive listing unavailable" in str(error.value)
+    if isinstance(autofix_response, OSError):
+        assert f"{AUTOFIX_RUNS}: autofix failed" in str(error.value)
+    assert transport.call_args_list == [call(KEEPALIVE_RUNS), call(AUTOFIX_RUNS)]
+
+
 @pytest.mark.parametrize("retry_references_cursor", [True, False])
 def test_finds_cursor_success_in_an_earlier_attempt_after_a_skipped_retry(
     monkeypatch, retry_references_cursor

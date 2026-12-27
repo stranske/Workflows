@@ -176,10 +176,16 @@ def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
     last_rejection = None
     unverified_ancestry = None
     unavailable_candidate = None
+    search_errors = []
     for parent in (KEEPALIVE, AUTOFIX):
         workflow = parent.rsplit("/", 1)[-1]
         endpoint = f"repos/{REPO}/actions/workflows/{workflow}/runs?{query}&per_page=100"
-        for run in evidence.items(endpoint, "workflow_runs"):
+        try:
+            runs = evidence.items(endpoint, "workflow_runs")
+        except UnknownEvidence as exc:
+            search_errors.append(str(exc))
+            continue
+        for run in runs:
             references = run.get("referenced_workflows")
             if (
                 run.get("run_attempt", 1) == 1
@@ -200,9 +206,10 @@ def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
                 unavailable_candidate = f"run {run_id}: {exc}"
 
     if unavailable_candidate:
-        raise UnknownEvidence(
-            f"Search incomplete for {agent.capitalize()}. {unavailable_candidate}"
-        )
+        search_errors.append(unavailable_candidate)
+    if search_errors:
+        details = "\n".join(search_errors)
+        raise UnknownEvidence(f"Search incomplete for {agent.capitalize()}.\n{details}")
     if unverified_ancestry:
         raise UnverifiedAncestry(f"No verified {agent.capitalize()} round. {unverified_ancestry}")
     message = f"No qualifying post-merge {agent.capitalize()} round in the returned workflow runs"
