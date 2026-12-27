@@ -705,13 +705,11 @@ jobs:
                 }
                 for (const thread of connection.nodes || []) {
                   const comments = await loadThreadComments(thread.id, thread?.comments);
-                  const hasMarker = comments.some(
+                  const markedComment = comments.find(
                     (comment) => String(comment?.body || '').includes(reviewMarker),
                   );
-                  if (!hasMarker) continue;
-                  const reviewedCommit = comments
-                    .map((comment) => comment?.pullRequestReview?.commit?.oid)
-                    .find((sha) => sha);
+                  if (!markedComment) continue;
+                  const reviewedCommit = markedComment.pullRequestReview?.commit?.oid;
                   marked.push({ id: thread.id, comments, reviewedCommit });
                 }
                 hasNextPage = connection.pageInfo?.hasNextPage;
@@ -819,9 +817,9 @@ jobs:
               for (const thread of threads) {
                 if (alreadyNotified(thread, headSha)) continue;
                 await withRetry((client) => client.graphql(
-                  `mutation($input: AddPullRequestReviewCommentInput!) {
-                    addPullRequestReviewComment(input: $input) {
-                      subject { id }
+                  `mutation($input: AddPullRequestReviewThreadReplyInput!) {
+                    addPullRequestReviewThreadReply(input: $input) {
+                      comment { id }
                     }
                   }`,
                   {

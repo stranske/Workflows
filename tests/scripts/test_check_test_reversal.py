@@ -1,6 +1,10 @@
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
+import yaml
 
 
 def _run_git(repo: Path, *args: str) -> None:
@@ -282,3 +286,101 @@ def test_duplicate_body_test_removal_is_reported(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "removed test:" in result.stderr.lower() or "Removed test" in result.stderr
     assert "test_beta" in result.stderr or "test_two.py::test_beta" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js required")
+def test_workflow_replies_once_using_marked_review_commit() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2]
+        / "templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml"
+    )
+    steps = yaml.safe_load(workflow.read_text())["jobs"]["user-review-test-reversal"]["steps"]
+    script = next(step["with"]["script"] for step in steps if "script" in step.get("with", {}))
+
+    subprocess.run(
+        [
+            "node",
+            "-e",
+            r"""
+const assert = require('node:assert/strict');
+const script = require('node:fs').readFileSync(0, 'utf8');
+process.env.PR_NUMBER = '42';
+process.env.HEAD_SHA = 'changed-head';
+const comments = [
+  {body: 'Earlier review', pullRequestReview: {commit: {oid: 'earlier-base'}}},
+  {body: '<!-- user-review:v1 -->', pullRequestReview: {commit: {oid: 'marked-base'}}},
+];
+const thread = {id: 'marked-thread', isResolved: false, comments: {nodes: comments}};
+let replyCount = 0;
+const github = {
+  rest: {pulls: {get: async () => ({data: {labels: [{name: 'agent:codex'}]}})}},
+  graphql: async (query, vars) => {
+    if (query.includes('reviewThreads(')) {
+      assert.equal(vars.number, 42);
+      return {repository: {pullRequest: {reviewThreads: {nodes: [
+        {id: 'unmarked-thread', comments: {nodes: [comments[0]]}},
+        thread,
+      ]}}}};
+    }
+    assert.match(query, /AddPullRequestReviewThreadReplyInput!/);
+    assert.match(query, /addPullRequestReviewThreadReply\(input: \$input\)/);
+    assert.match(query, /comment \{ id \}/);
+    assert.deepEqual(Object.keys(vars.input).sort(), ['body', 'pullRequestReviewThreadId']);
+    assert.equal(vars.input.pullRequestReviewThreadId, thread.id);
+    const body = vars.input.body;
+    for (const text of [
+      '<!-- test-reversal-notice:v1 head=changed-head -->',
+      'tests/test_code.py::test_exit_code', 'before `code == 1`', 'after `code == 0`',
+      'Restore it and answer with the test that decides the point',
+      'show in the linked issue where the change is asked for',
+    ]) assert.ok(body.includes(text), text);
+    replyCount++;
+    comments.push({body});
+    return {addPullRequestReviewThreadReply: {comment: {id: 'reply'}}};
+  },
+};
+const context = {
+  repo: {owner: 'owner', repo: 'project'},
+  payload: {pull_request: {head: {repo: {full_name: 'owner/project'}}}},
+};
+const mockRequire = (module) => {
+  if (module === './.github/scripts/github-api-with-retry.js') {
+    return {createTokenAwareRetry: async () => ({withRetry: (fn) => fn(github)})};
+  }
+  assert.equal(module, 'child_process');
+  return {execFileSync: (command, args) => {
+    if (command === 'git') {
+      assert.deepEqual(args, ['fetch', '--no-tags', 'origin', 'marked-base']);
+      return;
+    }
+    assert.equal(command, 'python');
+    assert.deepEqual(args, ['scripts/check_test_reversal.py', 'marked-base',
+                            'changed-head', '--json']);
+    const stdout = JSON.stringify({
+      changed_assertions: 1,
+      assertion_changes: [{
+        test: 'tests/test_code.py::test_exit_code', before: 'code == 1', after: 'code == 0',
+      }],
+      summary: '1 of 1 assertions changed',
+    });
+    throw Object.assign(new Error('Changed assertion'), {status: 1, stdout});
+  }};
+};
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const run = new AsyncFunction('require', 'github', 'context', 'core', script);
+(async () => {
+  await run(mockRequire, github, context, console);
+  assert.equal(replyCount, 1);
+  await run(mockRequire, github, context, console);
+  assert.equal(replyCount, 1);
+  assert.equal(thread.isResolved, false);
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+""",
+        ],
+        input=script,
+        text=True,
+        check=True,
+    )
