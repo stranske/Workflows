@@ -19,9 +19,9 @@ import json
 import os
 import sys
 import tempfile
-from contextlib import redirect_stdout
 import urllib.error
 import urllib.request
+from contextlib import redirect_stdout
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
