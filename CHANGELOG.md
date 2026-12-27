@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.62.4](https://github.com/stranske/Workflows/compare/v1.62.3...v1.62.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* **#6315:** finish closer repair — remaining coverage gaps and langsmith empty-alias fix ([#6330](https://github.com/stranske/Workflows/issues/6330)) ([6f9ab7e](https://github.com/stranske/Workflows/commit/6f9ab7e1a7bed9cd9618a850365944aee5467751))
+* **runners:** share agent-run-base, refpacks, and runner_lib scripts ([#6144](https://github.com/stranske/Workflows/issues/6144)) ([#6322](https://github.com/stranske/Workflows/issues/6322)) ([c036bc7](https://github.com/stranske/Workflows/commit/c036bc7a5815be860bab299adfed2624ae36b043))
+
 ## [1.62.3](https://github.com/stranske/Workflows/compare/v1.62.2...v1.62.3) (2026-12-27)
 
 
