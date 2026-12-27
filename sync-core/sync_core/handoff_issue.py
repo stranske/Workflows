@@ -79,7 +79,11 @@ def findings_share_handoff_identity(
     """True when ``new`` is the same finding as ``original``, not merely the same short fp."""
     if _consumer_repository_slug(original.consumer) != _consumer_repository_slug(new.consumer):
         return False
-    if original.thread_ids and new.thread_ids and original.thread_ids != new.thread_ids:
+    if (
+        original.thread_ids
+        and new.thread_ids
+        and sorted(original.thread_ids) != sorted(new.thread_ids)
+    ):
         return False
     if (
         original.thread_fingerprint
