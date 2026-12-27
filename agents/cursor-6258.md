@@ -70,3 +70,9 @@
 - **T1:** `python scripts/verify_lock_refresh_pilot_uv_settings.py --with-sync-check` → exit **1** (first break unchanged).
 - **T3 / A2 helper:** `python scripts/verify_lock_refresh_pilot_release_age.py --inventory-summary` → `combined.post_sync` still all zero; `acceptance_a2.satisfied` **false** — *"no post-#6212 lockFileMaintenance PR has reached merged or closed state yet"*.
 - **Fleet scope (A3):** `renovate-presets/fleet.json` lock refresh rule still `matchRepositories` = Doc-Lineage + Manager-Mosaic only (guarded in `test_renovate_fleet_policy.py`).
+
+## T1 re-check (2026-12-27 ~01:30 UTC)
+
+- **Commands:** `python scripts/verify_lock_refresh_pilot_uv_settings.py --with-sync-check` → exit **1**; `python scripts/verify_lock_refresh_pilot_uv_settings.py --json --with-sync-check` records structured first break for follow-up.
+- **First break (unchanged):** both pilots' `main` still lack `[tool.uv] exclude-newer = "3 days"` and dev-tool `exclude-newer-package` exemptions. Latest merged `deps: sync dev tool versions` PRs remain Doc-Lineage **#288** (`2026-12-23`) and Manager-Mosaic **#256** (`2026-12-23`); **Maint 52** (`cron: 0 5 * * 0`) is due **2026-12-27T05:00Z** — first scheduled opportunity for post-#6212 `sync_uv_age_limit` to land in pilots.
+- **Task 1:** complete — missing `[tool.uv]` on both pilots recorded as first break (verification tooling + live `main` check).

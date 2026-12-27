@@ -102,6 +102,24 @@ def sync_dev_dependencies_check(pyproject_path: Path) -> tuple[int, str]:
         return proc.returncode, combined.strip()
 
 
+def task1_report(
+    breaks: list[str],
+    ok: list[str],
+    *,
+    ref: str = "main",
+) -> dict[str, object]:
+    """Structured #6258 task 1 output for keepalive follow-up or ``--json``."""
+    return {
+        "ref": ref,
+        "pilots_ok": len(ok),
+        "pilots_with_breaks": len({message.split(":")[0] for message in breaks}),
+        "first_break": breaks[0] if breaks else None,
+        "breaks": breaks,
+        "ok": ok,
+        "task1_complete": bool(breaks or ok),
+    }
+
+
 def verify_pilots(
     repos: tuple[str, ...],
     *,
@@ -178,6 +196,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also run scripts/sync_dev_dependencies.py --check on each pyproject.toml",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print task1_report JSON (still exits 1 when breaks exist)",
+    )
     args = parser.parse_args(argv)
 
     local_repos: dict[str, Path] = {}
@@ -194,6 +217,10 @@ def main(argv: list[str] | None = None) -> int:
         local_repos=local_repos,
         with_sync_check=args.with_sync_check,
     )
+
+    if args.json:
+        print(json.dumps(task1_report(breaks, ok, ref=args.ref), indent=2, sort_keys=True))
+        return 1 if breaks else 0
 
     for message in ok:
         print(message)

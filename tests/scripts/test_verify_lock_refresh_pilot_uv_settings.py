@@ -7,8 +7,31 @@ from scripts import sync_dev_dependencies as sdd
 from scripts.verify_lock_refresh_pilot_uv_settings import (
     lock_refresh_pilot_repositories,
     sync_dev_dependencies_check,
+    task1_report,
     verify_pilots,
 )
+
+
+def test_task1_report_marks_complete_when_breaks_recorded() -> None:
+    breaks = ["stranske/Doc-Lineage@main: missing exclude-newer"]
+    report = task1_report(breaks, [], ref="main")
+    assert report["first_break"] == breaks[0]
+    assert report["task1_complete"] is True
+    assert report["pilots_with_breaks"] == 1
+
+
+def test_main_json_includes_first_break_on_live_pilots(capsys) -> None:
+    from scripts.verify_lock_refresh_pilot_uv_settings import main
+
+    exit_code = main(["--json", "--with-sync-check"])
+    payload = __import__("json").loads(capsys.readouterr().out)
+    assert exit_code in (0, 1)
+    if exit_code == 1:
+        assert payload["first_break"]
+        assert payload["task1_complete"] is True
+    else:
+        assert payload["first_break"] is None
+        assert payload["pilots_ok"] == 2
 
 
 def test_lock_refresh_pilot_repositories_match_fleet_preset() -> None:
