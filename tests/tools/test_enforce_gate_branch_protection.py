@@ -2247,3 +2247,123 @@ def test_main_without_apply_or_check_prints_apply_guidance(
     assert "Re-run with --apply to enforce the configuration." in out
     snapshot = json.loads(snapshot_path.read_text())
     assert snapshot["changes_required"] is True
+
+
+def test_retry_delay_seconds_ignores_non_positive_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gate, "RATE_LIMIT_BASE_DELAY", 2.0)
+    monkeypatch.setattr(gate, "RATE_LIMIT_MIN_DELAY", 1.5)
+
+    response = FakeResponse(headers={"Retry-After": "0"})
+    assert gate._retry_delay_seconds(response, attempt=1) == pytest.approx(2.0)
+
+
+def test_fetch_ruleset_status_checks_skips_non_mapping_status_check_entries() -> None:
+    rulesets = [
+        {
+            "id": 1,
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+        }
+    ]
+    ruleset_detail = {
+        "rules": [
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": True,
+                    "required_status_checks": ["legacy-string", {"context": "Gate"}],
+                },
+            }
+        ]
+    }
+
+    def fake_get(url: str, timeout: int = 30) -> FakeResponse:
+        if url.endswith("/rulesets"):
+            return FakeResponse(status_code=200, json_data=rulesets)
+        return FakeResponse(status_code=200, json_data=ruleset_detail)
+
+    session = SimpleNamespace(get=fake_get)
+    state = gate._fetch_ruleset_status_checks(session, "octo/repo", "main")
+    assert state is not None
+    assert state.contexts == ["Gate"]
+
+
+def test_load_required_contexts_accepts_top_level_context_list(tmp_path: Path) -> None:
+    config_path = tmp_path / "required-contexts.json"
+    config_path.write_text('["ctx-a", 99, {"not": "str"}, "ctx-b"]')
+
+    assert gate.load_required_contexts(str(config_path)) == ["ctx-a", "ctx-b"]
+
+
+def test_load_required_contexts_ignores_string_context_values(tmp_path: Path) -> None:
+    config_path = tmp_path / "required-contexts.json"
+    config_path.write_text('{"required_contexts": "not-a-list"}')
+
+    assert gate.load_required_contexts(str(config_path)) == []
+
+
+def test_call_with_rate_limit_retry_sleeps_before_intermediate_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = FakeSession(
+        [
+            FakeResponse(status_code=429, headers={"Retry-After": "2"}),
+            FakeResponse(status_code=200, json_data={}),
+        ]
+    )
+    sleeps: list[float] = []
+
+    monkeypatch.setattr(gate, "RATE_LIMIT_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(gate, "RATE_LIMIT_BASE_DELAY", 1.0)
+    monkeypatch.setattr(gate, "RATE_LIMIT_MIN_DELAY", 1.0)
+    monkeypatch.setattr(gate, "_sleep", sleeps.append)
+
+    response = gate._call_with_rate_limit_retry(
+        "fetching",
+        lambda: session.get("https://api.example.test/repos/octo/repo", timeout=30),
+    )
+
+    assert response.status_code == 200
+    assert len(sleeps) == 1
+    assert sleeps[0] >= 2.0
+
+
+def test_main_fetch_failure_without_snapshot(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setattr(
+        gate,
+        "fetch_status_checks",
+        lambda *a, **k: (_ for _ in ()).throw(gate.BranchProtectionError("forbidden")),
+    )
+    monkeypatch.setattr(gate, "_build_session", lambda token: SimpleNamespace())
+
+    exit_code = gate.main(["--repo", "octo/repo", "--check", "--context", "summary"])
+    err = capsys.readouterr().err
+    assert exit_code == 1
+    assert "error: forbidden" in err
+
+
+def test_main_apply_update_failure_without_snapshot(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setattr(
+        gate,
+        "fetch_status_checks",
+        lambda *a, **k: gate.StatusCheckState(strict=True, contexts=["old"]),
+    )
+    monkeypatch.setattr(
+        gate,
+        "update_status_checks",
+        lambda *a, **k: (_ for _ in ()).throw(gate.BranchProtectionError("update failed")),
+    )
+    monkeypatch.setattr(gate, "_build_session", lambda token: SimpleNamespace())
+
+    exit_code = gate.main(["--repo", "octo/repo", "--apply", "--context", "new"])
+    err = capsys.readouterr().err
+    assert exit_code == 1
+    assert "error: update failed" in err

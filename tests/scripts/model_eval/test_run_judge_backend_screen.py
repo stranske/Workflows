@@ -1461,6 +1461,25 @@ def test_extract_payload_skips_json_values_that_are_not_objects():
     assert screen.extract_payload("{42} then " + json.dumps(VERDICT))["verdict"] == "PASS"
 
 
+def test_extract_payload_skips_successfully_decoded_non_dict_values(monkeypatch):
+    """JSONDecoder can return scalars; only dict payloads validate as verdicts."""
+    verdict_json = json.dumps(VERDICT)
+    pad = 12
+    text = "{" + (" " * (pad - 1)) + verdict_json
+    original = json.JSONDecoder.raw_decode
+    calls = 0
+
+    def raw_decode(self, s, idx=0):
+        nonlocal calls
+        if s[idx] == "{" and calls == 0:
+            calls += 1
+            return ("not-a-dict", idx + pad)
+        return original(self, s, idx)
+
+    monkeypatch.setattr(json.JSONDecoder, "raw_decode", raw_decode)
+    assert screen.extract_payload(text)["verdict"] == "PASS"
+
+
 def test_final_verdict_span_tracks_last_production_accepted_object():
     first = json.dumps({**VERDICT, "verdict": "PASS"})
     last = json.dumps({**VERDICT, "verdict": "FAIL"})
