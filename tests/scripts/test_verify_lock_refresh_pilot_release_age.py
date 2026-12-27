@@ -8,6 +8,7 @@ from pathlib import Path
 from scripts import sync_dev_dependencies as sdd
 from scripts.verify_lock_refresh_pilot_release_age import (
     WORKFLOWS_6212_MERGED_AT,
+    GitHubApiError,
     LockRefreshPull,
     LockRefreshTerminalCounts,
     acceptance_a1_report,
@@ -19,6 +20,7 @@ from scripts.verify_lock_refresh_pilot_release_age import (
     first_post_sync_lock_pull,
     fleet_lock_refresh_pilot_scope,
     format_acceptance_follow_up,
+    lock_pull_from_pull_api,
     lock_pull_from_search_issue,
     pilot_sync_ready,
     run_release_age_on_pr_head,
@@ -266,6 +268,47 @@ def test_search_lock_refresh_pulls_labels_merged_via_is_merged_query(monkeypatch
     counts = terminal_counts(pulls)
     assert counts.merged == 1
     assert counts.lane_closed == 1
+
+
+def test_search_lock_refresh_pulls_uses_rest_when_search_rate_limited(monkeypatch) -> None:
+    def search_boom(repo: str, token: str):  # noqa: ARG001
+        raise GitHubApiError(f"{repo}: GitHub API rate limit exceeded during lock-refresh search")
+
+    called: dict[str, int] = {"n": 0}
+
+    def fake_rest(repo: str, token: str):  # noqa: ARG001
+        called["n"] += 1
+        return [_pull(88, datetime(2026, 12, 28, tzinfo=UTC))]
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age._search_lock_refresh_pulls",
+        search_boom,
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.list_lock_refresh_pulls_rest",
+        fake_rest,
+    )
+    pulls = search_lock_refresh_pulls("stranske/Doc-Lineage", "tok")
+    assert called["n"] == 1
+    assert [pull.number for pull in pulls] == [88]
+
+
+def test_lock_pull_from_pull_api_matches_lockfile_maintenance_in_body() -> None:
+    item = {
+        "number": 301,
+        "state": "open",
+        "title": "chore(deps): refresh locks",
+        "body": "This PR performs lockFileMaintenance on pip-compile outputs.",
+        "created_at": "2026-12-28T10:00:00Z",
+        "merged_at": None,
+        "closed_at": None,
+        "user": {"login": "renovate[bot]"},
+    }
+    pull = lock_pull_from_pull_api(item)
+    assert pull is not None
+    assert pull.number == 301
+    assert pull.author == "renovate[bot]"
+    assert lock_pull_from_pull_api({**item, "body": "unrelated"}) is None
 
 
 def test_lock_pull_from_search_issue_reads_merged_at() -> None:

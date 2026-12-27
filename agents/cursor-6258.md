@@ -147,3 +147,14 @@
 - **Post-#6212:** merged 0 / lane-closed 0 / open 0
 
 - **Tests (this round):** `pytest tests/scripts/test_verify_lock_refresh_pilot_release_age.py tests/scripts/test_verify_lock_refresh_pilot_uv_settings.py -m "not slow"` → **40 passed**, 1 skipped.
+
+## REST inventory fallback + A1 re-check (2026-12-27 ~07:17 UTC)
+
+- **Code:** `search_lock_refresh_pulls` falls back to `GET /repos/.../pulls` (title/body `lockFileMaintenance` filter) when the search API hits rate limit — keeps `--acceptance` / `--follow-up-markdown` usable on keepalive runners after repeated search calls.
+- **Commands:**
+  - `python scripts/verify_lock_refresh_pilot_uv_settings.py --with-sync-check` → exit **1** (Doc-Lineage `#300` pending; Manager-Mosaic **sync OK**)
+  - `python scripts/verify_lock_refresh_pilot_release_age.py --follow-up-markdown` → exit **1** (A1 blocked; inventory via REST fallback when search limited)
+- **Acceptance A1:** **not satisfied** — `check_lock_release_age` exit **0** stdout still pending both pilots (Doc-Lineage: merge Maint 52 **#300**; Manager-Mosaic: await Monday **2026-12-29** `lockFileMaintenance` PR).
+- **Acceptance A2:** **not satisfied** — post-#6212 terminal count **0**.
+- **Acceptance A3:** scope **OK**; **0/4** Monday runs; first break **sync_pr_pending_merge** (Doc-Lineage `#300`).
+- **Tests:** `pytest tests/scripts/test_verify_lock_refresh_pilot_release_age.py tests/scripts/test_verify_lock_refresh_pilot_uv_settings.py -m "not slow"` → **42 passed**, 1 skipped; `black --check --line-length 100` on changed `.py` → pass.

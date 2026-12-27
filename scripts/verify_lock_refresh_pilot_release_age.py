@@ -129,7 +129,79 @@ def lock_pull_from_search_issue(item: dict[str, object]) -> LockRefreshPull | No
     )
 
 
-def search_lock_refresh_pulls(repo: str, token: str) -> list[LockRefreshPull]:
+def _lock_refresh_title_body_match(item: Mapping[str, object]) -> bool:
+    """Mirror ``lockFileMaintenance in:title,body`` without the search API."""
+    title = str(item.get("title") or "").lower()
+    body = str(item.get("body") or "").lower()
+    needle = "lockfilemaintenance"
+    return needle in title or needle in body
+
+
+def lock_pull_from_pull_api(item: dict[str, object]) -> LockRefreshPull | None:
+    """Build inventory metadata from one ``GET /repos/.../pulls`` item."""
+    if not _lock_refresh_title_body_match(item):
+        return None
+    number = item.get("number")
+    if not isinstance(number, int):
+        return None
+    created = _parse_github_time(
+        item.get("created_at") if isinstance(item.get("created_at"), str) else None
+    )
+    if created is None:
+        return None
+    user = item.get("user") if isinstance(item.get("user"), dict) else {}
+    login = user.get("login") if isinstance(user.get("login"), str) else "unknown"
+    return LockRefreshPull(
+        number=number,
+        state=str(item.get("state") or "unknown"),
+        created_at=created,
+        merged_at=_parse_github_time(
+            item.get("merged_at") if isinstance(item.get("merged_at"), str) else None
+        ),
+        closed_at=_parse_github_time(
+            item.get("closed_at") if isinstance(item.get("closed_at"), str) else None
+        ),
+        author=login,
+    )
+
+
+def list_lock_refresh_pulls_rest(
+    repo: str, token: str, *, max_pages: int = 5
+) -> list[LockRefreshPull]:
+    """List lock refresh PRs via the core REST API (search API rate-limit fallback)."""
+    owner, name = repo.split("/", 1)
+    by_number: dict[int, LockRefreshPull] = {}
+    for page in range(1, max_pages + 1):
+        path = (
+            f"/repos/{owner}/{name}/pulls?state=all&sort=created&direction=desc"
+            f"&per_page=100&page={page}"
+        )
+        try:
+            data = api_client.request_json_once("GET", path, token or None)
+        except urllib.error.HTTPError as exc:
+            detail = exc.reason or ""
+            if exc.code == 403 and "rate limit" in detail.lower():
+                raise GitHubApiError(
+                    f"{repo}: GitHub API rate limit exceeded during pulls list; "
+                    "retry with GITHUB_TOKEN or GH_TOKEN, or wait for reset"
+                ) from exc
+            raise GitHubApiError(f"{repo}: GitHub pulls list HTTP {exc.code} ({detail})") from exc
+        except OSError as exc:
+            raise GitHubApiError(f"{repo}: GitHub pulls list failed ({exc})") from exc
+        if not isinstance(data, list) or not data:
+            break
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            pull = lock_pull_from_pull_api(item)
+            if pull is not None:
+                by_number[pull.number] = pull
+        if len(data) < 100:
+            break
+    return sorted(by_number.values(), key=lambda pull: pull.created_at, reverse=True)
+
+
+def _search_lock_refresh_pulls(repo: str, token: str) -> list[LockRefreshPull]:
     """Return lockFileMaintenance PRs newest-first.
 
     Search results omit ``merged_at``, so merged vs lane-closed uses separate searches
@@ -167,6 +239,16 @@ def search_lock_refresh_pulls(repo: str, token: str) -> list[LockRefreshPull]:
     ingest("is:unmerged is:closed", synthetic_merged=False)
     ingest("is:open", synthetic_merged=None)
     return sorted(by_number.values(), key=lambda pull: pull.created_at, reverse=True)
+
+
+def search_lock_refresh_pulls(repo: str, token: str) -> list[LockRefreshPull]:
+    """Return lockFileMaintenance PRs newest-first (search API, REST fallback on rate limit)."""
+    try:
+        return _search_lock_refresh_pulls(repo, token)
+    except GitHubApiError as exc:
+        if "rate limit" in str(exc).lower():
+            return list_lock_refresh_pulls_rest(repo, token)
+        raise
 
 
 def first_post_sync_lock_pull(
