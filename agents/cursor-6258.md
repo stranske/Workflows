@@ -127,3 +127,23 @@
 - **A3:** scope **OK**; **0/4** Monday `lockFileMaintenance` runs elapsed; first break for Doc-Lineage is **sync PR pending merge** (#300), not fleet-scope expansion.
 - **Commands:** `python scripts/verify_lock_refresh_pilot_release_age.py --acceptance` → exit **1** (`all_acceptance_satisfied` **false**).
 - **Tests (this round):** `pytest tests/scripts/test_verify_lock_refresh_pilot_release_age.py tests/scripts/test_verify_lock_refresh_pilot_uv_settings.py -m "not slow"` → **38 passed**, 1 skipped.
+
+## Lock-refresh acceptance follow-up (2026-12-27 ~06:57 UTC)
+
+- **Release-age command:** `python scripts/check_lock_release_age.py requirements.lock --built-at "$(git log -1 --format=%cI -- requirements.lock)"`
+- **`--acceptance` exit:** 1 (blocked or incomplete)
+- **Generator:** `python scripts/verify_lock_refresh_pilot_release_age.py --follow-up-markdown`
+
+- **Acceptance A1:** **not satisfied** — Doc-Lineage blocked until Maint 52 **#300** merges (`sync_pr_pending_merge`); Manager-Mosaic has `exclude-newer` on `main` but no post-#6212 `lockFileMaintenance` PR yet (`awaiting_renovate_lock_refresh`; earliest Monday **2026-12-29**). `check_lock_release_age` stdout for both pilots still pending.
+- **Acceptance A2:** **not satisfied** — post-#6212 merged **0**, lane-closed **0**, open **0**.
+- **Acceptance A3:** scope **OK**; **0/4** Monday runs; first break recorded (Doc-Lineage sync PR pending, not fleet-scope expansion).
+
+### Per-pilot release-age
+- **stranske/Doc-Lineage** — stage `sync_pr_pending_merge`; open Maint 52 PR **#300**.
+- **stranske/Manager-Mosaic** — stage `awaiting_renovate_lock_refresh`; T1 **ok** (`verify_lock_refresh_pilot_uv_settings.py --with-sync-check`).
+
+### Task 3 inventory (lockFileMaintenance)
+- **Pre-#6212:** merged 2 / lane-closed 4
+- **Post-#6212:** merged 0 / lane-closed 0 / open 0
+
+- **Tests (this round):** `pytest tests/scripts/test_verify_lock_refresh_pilot_release_age.py tests/scripts/test_verify_lock_refresh_pilot_uv_settings.py -m "not slow"` → **40 passed**, 1 skipped.

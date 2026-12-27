@@ -18,6 +18,7 @@ from scripts.verify_lock_refresh_pilot_release_age import (
     evaluate_acceptance_a2,
     first_post_sync_lock_pull,
     fleet_lock_refresh_pilot_scope,
+    format_acceptance_follow_up,
     lock_pull_from_search_issue,
     pilot_sync_ready,
     run_release_age_on_pr_head,
@@ -66,6 +67,79 @@ def test_acceptance_a1_report_not_satisfied_when_breaks() -> None:
     )
     assert report["acceptance_a1"]["satisfied"] is False
     assert report["first_break"] == "FIRST"
+
+
+def test_format_acceptance_follow_up_includes_release_age_output() -> None:
+    payload = {
+        "check_command": "python scripts/check_lock_release_age.py …",
+        "all_acceptance_satisfied": False,
+        "acceptance_a1": {"satisfied": False, "message": "blocked"},
+        "pilots": [
+            {
+                "repo": "stranske/Manager-Mosaic",
+                "release_age_exit_code": 0,
+                "pull_number": 42,
+                "release_age_output": "all releases within window",
+            },
+            {
+                "repo": "stranske/Doc-Lineage",
+                "first_break": "sync pending",
+                "break_stage": "sync_pr_pending_merge",
+            },
+        ],
+        "acceptance_a2": {"satisfied": False, "message": "waiting"},
+        "acceptance_a3": {
+            "satisfied": False,
+            "message": "waiting for runs",
+            "post_sync_renovate_runs_elapsed": 0,
+            "renovate_runs_before_break_rule": 4,
+            "scope_ok": True,
+            "first_break": "sync pending",
+        },
+        "pending_maint52_sync_prs": {"stranske/Doc-Lineage": 300},
+        "task3": {
+            "combined": {
+                "pre_sync": {"merged": 2, "lane_closed": 4},
+                "post_sync": {"merged": 0, "lane_closed": 0, "open": 0},
+            }
+        },
+    }
+    text = format_acceptance_follow_up(payload, heading="## Test")
+    assert "all releases within window" in text
+    assert "sync_pr_pending_merge" in text
+    assert "PR **#300**" in text
+    assert "Post-#6212" in text
+
+
+def test_main_follow_up_markdown(monkeypatch, capsys) -> None:
+    from scripts.verify_lock_refresh_pilot_release_age import main
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.lock_refresh_pilot_repositories",
+        lambda: ("stranske/Doc-Lineage",),
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.build_acceptance_payload",
+        lambda repos, token, **kwargs: {  # noqa: ARG005
+            "check_command": "cmd",
+            "all_acceptance_satisfied": False,
+            "acceptance_a1": {"satisfied": False, "message": "blocked"},
+            "pilots": [],
+            "acceptance_a2": {"satisfied": False, "message": "wait"},
+            "acceptance_a3": {
+                "satisfied": False,
+                "message": "wait",
+                "post_sync_renovate_runs_elapsed": 0,
+                "renovate_runs_before_break_rule": 4,
+                "scope_ok": True,
+            },
+        },
+    )
+    exit_code = main(["--follow-up-markdown"])
+    out = capsys.readouterr().out
+    assert exit_code == 1
+    assert "## Lock-refresh acceptance follow-up" in out
+    assert "Acceptance A1" in out
 
 
 def test_acceptance_a1_report_satisfied_when_both_checks_pass() -> None:

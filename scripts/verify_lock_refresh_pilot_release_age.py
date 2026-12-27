@@ -667,6 +667,102 @@ def fetch_inventories(repos: tuple[str, ...], token: str) -> dict[str, list[Lock
     return {repo: search_lock_refresh_pulls(repo, token) for repo in repos}
 
 
+def format_acceptance_follow_up(
+    payload: Mapping[str, object],
+    *,
+    heading: str = "## Lock-refresh acceptance follow-up",
+) -> str:
+    """Render A1–A3 status for PR comments or ``agents/cursor-6258.md`` (#6258)."""
+    lines = [heading, ""]
+    check_cmd = payload.get("check_command", RELEASE_AGE_CMD)
+    if isinstance(check_cmd, str):
+        lines.extend(
+            [
+                f"- **Release-age command:** `{check_cmd}`",
+                f"- **`--acceptance` exit:** "
+                f"{'0 (all satisfied)' if payload.get('all_acceptance_satisfied') else '1 (blocked or incomplete)'}",
+                "",
+            ]
+        )
+
+    a1 = payload.get("acceptance_a1")
+    if isinstance(a1, dict):
+        lines.append(
+            f"- **Acceptance A1:** "
+            f"{'satisfied' if a1.get('satisfied') else 'not satisfied'} — "
+            f"{a1.get('message', '')}"
+        )
+    pilots = payload.get("pilots")
+    if isinstance(pilots, list):
+        lines.append("")
+        lines.append("### Per-pilot release-age")
+        for entry in pilots:
+            if not isinstance(entry, dict):
+                continue
+            repo = entry.get("repo", "unknown")
+            lines.append(f"- **{repo}**")
+            if entry.get("release_age_exit_code") is not None:
+                exit_code = entry["release_age_exit_code"]
+                pull = entry.get("pull_number")
+                header = f"  - PR #{pull}" if pull is not None else "  - check"
+                lines.append(f"{header}: exit **{exit_code}**")
+                output = entry.get("release_age_output")
+                if isinstance(output, str) and output.strip():
+                    lines.append("  ```text")
+                    lines.extend(f"  {row}" for row in output.strip().splitlines())
+                    lines.append("  ```")
+            elif entry.get("first_break"):
+                lines.append(f"  - blocked: {entry.get('first_break')}")
+                stage = entry.get("break_stage")
+                if stage:
+                    lines.append(f"  - stage: `{stage}`")
+        lines.append("")
+
+    a2 = payload.get("acceptance_a2")
+    if isinstance(a2, dict):
+        lines.append(
+            f"- **Acceptance A2:** "
+            f"{'satisfied' if a2.get('satisfied') else 'not satisfied'} — {a2.get('message', '')}"
+        )
+    a3 = payload.get("acceptance_a3")
+    if isinstance(a3, dict):
+        runs = a3.get("post_sync_renovate_runs_elapsed")
+        runs_rule = a3.get("renovate_runs_before_break_rule")
+        lines.append(
+            f"- **Acceptance A3:** "
+            f"{'satisfied' if a3.get('satisfied') else 'not satisfied'} — {a3.get('message', '')} "
+            f"(Monday runs {runs}/{runs_rule}; scope_ok={a3.get('scope_ok')})"
+        )
+        first_break = a3.get("first_break")
+        if isinstance(first_break, str) and first_break.strip():
+            lines.append(f"- **First break (A3 record):** {first_break}")
+
+    pending = payload.get("pending_maint52_sync_prs")
+    if isinstance(pending, dict) and pending:
+        lines.append("")
+        lines.append("### Open Maint 52 sync PRs")
+        for repo, number in sorted(pending.items()):
+            lines.append(f"- `{repo}`: PR **#{number}**")
+
+    task3 = payload.get("task3")
+    if isinstance(task3, dict):
+        combined = task3.get("combined")
+        if isinstance(combined, dict):
+            post = combined.get("post_sync")
+            pre = combined.get("pre_sync")
+            if isinstance(post, dict) and isinstance(pre, dict):
+                lines.append("")
+                lines.append("### Task 3 inventory (lockFileMaintenance)")
+                lines.append(
+                    f"- **Pre-#6212:** merged {pre.get('merged')} / lane-closed {pre.get('lane_closed')}"
+                )
+                lines.append(
+                    f"- **Post-#6212:** merged {post.get('merged')} / "
+                    f"lane-closed {post.get('lane_closed')} / open {post.get('open')}"
+                )
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def build_acceptance_payload(
     repos: tuple[str, ...],
     token: str,
@@ -744,20 +840,35 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print combined acceptance A1–A3 JSON (implies --json)",
     )
+    parser.add_argument(
+        "--follow-up-markdown",
+        action="store_true",
+        help="print markdown follow-up for A1–A3 (from live pilot state; implies --acceptance)",
+    )
     args = parser.parse_args(argv)
     token = _github_token()
     repos = lock_refresh_pilot_repositories()
 
-    if args.acceptance:
+    if args.acceptance or args.follow_up_markdown:
         try:
             payload = build_acceptance_payload(repos, token)
         except GitHubApiError as exc:
+            if args.follow_up_markdown:
+                print(f"GitHub API error: {exc}", file=sys.stderr)
+                return 2
             print(
                 json.dumps(
                     {"github_api_error": str(exc), "all_acceptance_satisfied": False}, indent=2
                 )
             )
             return 2
+        if args.follow_up_markdown:
+            heading = (
+                "## Lock-refresh acceptance follow-up "
+                f"({datetime.now(UTC).strftime('%Y-%m-%d ~%H:%M UTC')})"
+            )
+            print(format_acceptance_follow_up(payload, heading=heading), end="")
+            return 0 if payload["all_acceptance_satisfied"] else 1
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0 if payload["all_acceptance_satisfied"] else 1
 
