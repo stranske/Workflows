@@ -1,6 +1,9 @@
 """Collect the post-merge runner workflow churn sample for Workflows #6318.
 
-Run from the repository root after fetching origin/main.
+Run from a complete (non-shallow) checkout after fetching origin/main.
+Preserves the issue's literal ``git log --reverse`` sample rule and explicitly
+compares sampled merge commits against their first parent via
+``git show --diff-merges=first-parent``.
 """
 
 from __future__ import annotations
@@ -19,6 +22,10 @@ def _git(*args: str) -> str:
 
 
 def main() -> None:
+    if _git("rev-parse", "--is-shallow-repository").strip() != "false":
+        raise SystemExit(
+            "Shallow repository detected; fetch complete history before collecting A4."
+        )
     head = _git("rev-parse", "origin/main").strip()
     _git("merge-base", "--is-ancestor", MERGE, head)
     commits = _git("log", "--reverse", "--format=%H", f"{MERGE}..{head}", "--", RUNNER_PATHSPEC)
@@ -32,7 +39,10 @@ def main() -> None:
 
     multi_workflow_commits = 0
     for sha in qualifying_commits[:SAMPLE_SIZE]:
-        names = _git("show", "--name-only", "--format=", "-z", sha)
+        # Compare sampled merges explicitly against their first parent rather than
+        # relying on git show's default combined diff, which omits files changed
+        # cleanly on only one parent.
+        names = _git("show", "--diff-merges=first-parent", "--name-only", "--format=", "-z", sha)
         paths = sorted(set(names.split("\0")) - {""})
         print(f"{sha} {', '.join(paths)}")
         runner_count = sum(fnmatchcase(path, RUNNER_PATHSPEC) for path in paths)

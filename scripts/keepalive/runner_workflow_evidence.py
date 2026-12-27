@@ -19,6 +19,19 @@ MERGED_AT = datetime.fromisoformat("2026-12-27T05:20:22Z")
 AGENTS = ("cursor", "gemini", "muse")
 KEEPALIVE = ".github/workflows/agents-keepalive-loop.yml"
 AUTOFIX = ".github/workflows/agents-autofix-loop.yml"
+PUSH_STEP_NAME = "Commit and push changes"
+_LOG_PREFIX_RE = re.compile(
+    r"^\ufeff?(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s+)?"
+)
+_PUSH_RECEIPT_RE = re.compile(r"##\[notice\]Push succeeded \(SHA: ([0-9a-f]{40})\)")
+_NO_CHANGE_RUNTIME_LINES = frozenset(
+    {
+        "No uncommitted changes and no unpushed commits.",
+        "Only agent bootstrap files changed - skipping commit to reduce noise.",
+        "##[notice]No non-artifact changes to commit after filtering.",
+        "##[notice]Only refused workflow files changed; nothing else to push.",
+    }
+)
 
 
 class IneligibleRun(UnknownEvidence):
@@ -36,7 +49,78 @@ def _parse_timestamp(value: Any) -> datetime | None:
         timestamp = datetime.fromisoformat(value)
     except ValueError:
         return None
-    return timestamp if timestamp.tzinfo is not None else None
+    return timestamp if timestamp.tzinfo is not None and timestamp.utcoffset() is not None else None
+
+
+def _is_commit_push_step_header(lines: list[str]) -> bool:
+    has_push_invocation = any("push_agent_changes.py push" in line for line in lines)
+    has_shell = any(line.startswith("shell: ") for line in lines)
+    has_env = "env:" in lines
+    has_push_env = any(line.lstrip().startswith("PUSH_ALLOWED:") for line in lines) and any(
+        line.lstrip().startswith("REFUSED_PATCH:") for line in lines
+    )
+    return has_push_invocation and has_shell and has_env and has_push_env
+
+
+def _extract_pushed_commit_sha(log: str, head_sha: str) -> str:
+    """Extract the runtime push receipt from the Commit and push changes step."""
+    in_run_group = False
+    in_other_group = False
+    in_commit_step_runtime = False
+    run_group_lines: list[str] = []
+    commit_step_count = 0
+    push_shas: list[str] = []
+    no_change_seen = False
+
+    for raw_line in log.splitlines():
+        line = _LOG_PREFIX_RE.sub("", raw_line)
+        if line.startswith("##[group]Run "):
+            in_commit_step_runtime = False
+            in_other_group = False
+            in_run_group = True
+            run_group_lines = [line]
+            continue
+        if line == "##[endgroup]":
+            if in_run_group:
+                in_run_group = False
+                if _is_commit_push_step_header(run_group_lines):
+                    commit_step_count += 1
+                    in_commit_step_runtime = True
+                run_group_lines = []
+            elif in_other_group:
+                in_other_group = False
+            continue
+        if in_run_group:
+            run_group_lines.append(line)
+            continue
+        if line.startswith("##[group]"):
+            in_other_group = True
+            continue
+        if not in_commit_step_runtime or in_other_group:
+            continue
+        if line in {"Post job cleanup.", "Evaluate and set job outputs"}:
+            in_commit_step_runtime = False
+            continue
+        match = _PUSH_RECEIPT_RE.fullmatch(line)
+        if match:
+            push_shas.append(match.group(1))
+        elif line in _NO_CHANGE_RUNTIME_LINES:
+            no_change_seen = True
+
+    if commit_step_count == 0:
+        raise UnknownEvidence("Commit and push step receipt is unavailable in the job log")
+    if commit_step_count > 1:
+        raise UnknownEvidence("Ambiguous commit and push step headers in the job log")
+    if len(push_shas) > 1:
+        raise UnknownEvidence("Ambiguous push receipts in the commit and push step log")
+    if len(push_shas) == 1:
+        pushed_sha = push_shas[0]
+        if pushed_sha == head_sha:
+            raise IneligibleRun("The pushed commit SHA must differ from the parent run head SHA")
+        return pushed_sha
+    if no_change_seen:
+        raise IneligibleRun("The runner round completed without pushing a commit")
+    raise UnknownEvidence("Push receipt unavailable in the commit and push step log")
 
 
 def _verify_ancestry(sha: str, description: str) -> None:
@@ -139,35 +223,40 @@ def _verify_attempt(
     if latest and "run_attempt" not in job and evidence.one(endpoint).get("run_attempt") != attempt:
         raise UnknownEvidence("The parent run was retried while reading its jobs")
 
-    if "created_at" in job:
-        job_created_at = _parse_timestamp(job["created_at"])
-        if job_created_at is None or not run_created_at <= job_created_at <= job_started_at:
-            raise IneligibleRun(
-                "The job creation time must fall between parent creation and job start"
-            )
+    job_created_at = _parse_timestamp(job.get("created_at"))
+    if job_created_at is None or not run_created_at <= job_created_at <= job_started_at:
+        raise IneligibleRun("The job creation time must fall between parent creation and job start")
 
     executed_steps = {
         step.get("name") for step in job.get("steps") or [] if step.get("conclusion") == "success"
     }
     if not {"Checkout Workflows run-base action", f"Run {agent_name}"} <= executed_steps:
         raise IneligibleRun("The shared runner checkout and provider step must both succeed")
+    if PUSH_STEP_NAME not in executed_steps:
+        raise IneligibleRun("The commit and push step must succeed")
 
     _verify_ancestry(head_sha, "parent commit")
     _verify_ancestry(reusable_sha, "reusable workflow commit")
-    result: dict[str, str | int] = {
+
+    job_id = job.get("id")
+    if type(job_id) is not int or job_id < 1:
+        raise UnknownEvidence("The runner job is missing a valid numeric job ID")
+    pushed_sha = _extract_pushed_commit_sha(evidence.job_log(REPO, job_id), head_sha)
+
+    return {
         "run_url": f"https://github.com/{REPO}/actions/runs/{run_id}",
         "created_at": run["created_at"],
         "head_sha": head_sha,
+        "pushed_commit_sha": pushed_sha,
         "run_attempt": attempt,
+        "job_id": job_id,
         "job_name": job["name"],
         "job_conclusion": job["conclusion"],
+        "job_created_at": job["created_at"],
         "job_started_at": job["started_at"],
         "reusable_workflow": reusable,
         "reusable_sha": reusable_sha,
     }
-    if "created_at" in job:
-        result["job_created_at"] = job["created_at"]
-    return result
 
 
 def find_run(

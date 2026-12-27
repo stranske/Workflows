@@ -8,83 +8,90 @@ Collected for [Workflows #6318](https://github.com/stranske/Workflows/issues/631
 | --- | --- |
 | Merge commit | `c036bc7a5815be860bab299adfed2624ae36b043` |
 | Merge timestamp (GitHub) | `2026-12-27T05:20:22Z` |
-| `origin/main` at collection | `6d42d8ad17a20ad0093c8b1d9c79fdc8e6f9681f` (after `git fetch origin main`, collected `2026-12-27T07:55:25Z`) |
+| Initial `origin/main` at collection | `6d42d8ad17a20ad0093c8b1d9c79fdc8e6f9681f` (collected `2026-12-27T07:55:25Z`) |
+| Latest `origin/main` (complete checkout) | `8096a6daea037d38b102a8d1573b59738939527b` (after `git fetch origin main`, non-shallow) |
 | Merge is ancestor of `origin/main` | yes (`git merge-base --is-ancestor c036bc7a5815be860bab299adfed2624ae36b043 origin/main`) |
 
 Refactored reusables (post-merge at `@main`): `.github/workflows/reusable-cursor-run.yml`, `.github/workflows/reusable-gemini-run.yml`, `.github/workflows/reusable-muse-run.yml`.
 
-Follow-up tracking: [#6318](https://github.com/stranske/Workflows/issues/6318).
+Follow-up tracking: [#6318](https://github.com/stranske/Workflows/issues/6318) (keep open until A3 and A4 are complete).
 
 ## A3 — hosted rounds (Cursor, Gemini, Muse)
 
-Parent workflow for keepalive rounds: `.github/workflows/agents-keepalive-loop.yml` (`workflow_call` targets the three reusables at `@main`, lines ~1131–1224).
+Parent workflow for keepalive rounds: `.github/workflows/agents-keepalive-loop.yml` (`workflow_call` targets the three reusables at `@main`, lines ~1131–1224); autofix rounds may also use `.github/workflows/agents-autofix-loop.yml`.
 
-Method: `gh run list -R stranske/Workflows -w agents-keepalive-loop.yml`, then `gh api repos/stranske/Workflows/actions/runs/<run_id>/jobs` for job names `Keepalive next task (<agent>)` and conclusions. Successful child jobs show reusable-runner steps such as `Checkout Workflows run-base action` (post-#6322 shared base).
+Method: verify each candidate with `python -m scripts.keepalive.runner_workflow_evidence <agent> [<run_id>]` from the repository root. The collector reads the parent run, its attempt-bound jobs (`repos/stranske/Workflows/actions/runs/<run_id>/jobs`), and the selected job's log (`repos/stranske/Workflows/actions/jobs/<job_id>/logs`). It requires:
+
+- timezone-aware timestamps with parent `created_at` after `2026-12-27T05:20:22Z` and actual `job_created_at` falling between parent `created_at` and `job_started_at`;
+- parent `head_sha` and the resolved reusable workflow revision descending from `c036bc7a5815be860bab299adfed2624ae36b043`;
+- `Checkout Workflows run-base action`, `Run <Agent>`, and `Commit and push changes` succeeding; and
+- a runtime push receipt (`##[notice]Push succeeded (SHA: <40-hex>)`) emitted by `Commit and push changes` for that exact job and attempt, distinct from the parent run's input `head_sha` (echoed script text and step success alone are never accepted). Known no-change rounds are rejected as ineligible; unavailable logs or missing receipts are reported as unknown.
 
 ### Cursor — `reusable-cursor-run.yml`
 
+**Status: verified (push receipt confirmed by collector).**
+
 | Field | Value |
 | --- | --- |
-| Parent run | [52069685690](https://github.com/stranske/Workflows/actions/runs/52069685690) (`keepalive-dispatch/v2 ordinary pr=6263`) |
-| `headSha` | `6d42d8ad17a20ad0093c8b1d9c79fdc8e6f9681f` (descendant of merge SHA) |
-| Job | `Keepalive next task (Cursor) / Cursor (keepalive)` — **success** (`created_at` `2026-12-27T06:36:58Z`, after merge) |
-| Hosted execution | Job executed steps (not `skipped`); artifacts include `cursor-output-6263` |
-| Backing reusable | Parent job `run-cursor` calls `stranske/Workflows/.github/workflows/reusable-cursor-run.yml@main` |
+| Parent run | [52069685690](https://github.com/stranske/Workflows/actions/runs/52069685690) (`keepalive-dispatch/v2 ordinary pr=6263`, attempt `1`, parent `created_at` `2026-12-27T06:35:28Z`) |
+| Parent `headSha` | `6d42d8ad17a20ad0093c8b1d9c79fdc8e6f9681f` (descendant of merge SHA) |
+| Job | `Keepalive next task (Cursor) / Cursor (keepalive)` (job ID `161001861775`) — **success** (`job_created_at` `2026-12-27T06:36:53Z`, `job_started_at` `2026-12-27T06:36:58Z`, both after merge) |
+| Pushed commit SHA | `1878fc462519f3121f44a1070cf5b0ad0cbce76b` (runtime log receipt `##[notice]Push succeeded (SHA: 1878fc462519f3121f44a1070cf5b0ad0cbce76b)` pushed to `cursor/issue-6258` for PR #6263) |
+| Hosted execution | `Checkout Workflows run-base action`, `Run Cursor`, and `Commit and push changes` all succeeded; artifacts include `cursor-output-6263` |
+| Backing reusable | `stranske/Workflows/.github/workflows/reusable-cursor-run.yml@main` at `6d42d8ad17a20ad0093c8b1d9c79fdc8e6f9681f` |
 
 ### Gemini — `reusable-gemini-run.yml`
 
+**Status: push receipt pending (A3 incomplete for Gemini).**
+
 | Field | Value |
 | --- | --- |
-| Parent run | [52073713839](https://github.com/stranske/Workflows/actions/runs/52073713839) (`keepalive-gate/v1 … pr=6327`) |
-| `headSha` | `6d42d8ad17a20ad0093c8b1d9c79fdc8e6f9681f` |
-| Job | `Keepalive next task (Gemini) / Gemini (keepalive)` — **success** (`created_at` `2026-12-27T07:17:06Z`, after merge) |
-| Hosted execution | Job executed steps (not `skipped`); includes `Checkout Workflows run-base action` |
-| Backing reusable | Parent job `run-gemini` calls `stranske/Workflows/.github/workflows/reusable-gemini-run.yml@main` |
+| Parent run | [52073713839](https://github.com/stranske/Workflows/actions/runs/52073713839) (`keepalive-gate/v1 … pr=6327`, attempt `1`, parent `created_at` `2026-12-27T07:14:34Z`) |
+| Parent `headSha` | `6d42d8ad17a20ad0093c8b1d9c79fdc8e6f9681f` (descendant of merge SHA) |
+| Job | `Keepalive next task (Gemini) / Gemini (keepalive)` (job ID `161014912748`) — **success** (`job_created_at` `2026-12-27T07:16:52Z`, `job_started_at` `2026-12-27T07:17:06Z`, both after merge) |
+| Pushed commit SHA | **Pending** — job `161014912748` completed as a no-change round (`##[notice]No non-artifact changes to commit after filtering.`) and pushed no commit; `runner_workflow_evidence.py gemini 52073713839` rejects it (`The runner round completed without pushing a commit`). |
+| Hosted execution | Job executed `Checkout Workflows run-base action`, `Run Gemini`, and `Commit and push changes`, but did not produce a pushed commit. |
+| Backing reusable | `stranske/Workflows/.github/workflows/reusable-gemini-run.yml@main` at `6d42d8ad17a20ad0093c8b1d9c79fdc8e6f9681f` |
+| Next step | Collect a post-merge hosted Gemini round whose job log contains a verified runtime push receipt, then record its run URL, exact job creation time, and pushed commit SHA here and on [#6322](https://github.com/stranske/Workflows/pull/6322). |
 
 ### Muse — `reusable-muse-run.yml`
 
-**Status: not yet recorded (A3 incomplete for Muse).**
+**Status: pending (A3 incomplete for Muse).**
 
 | Observation | Detail |
 | --- | --- |
-| Post-merge scan | No successful `Keepalive next task (Muse)` job on `stranske/Workflows` with `created_at` after `2026-12-27T05:20:22Z` in the first ~150 `agents-keepalive-loop.yml` runs or ~200 `agents-autofix-loop.yml` runs through `2026-12-27T07:55:25Z`. |
-| Fleet context | No open PR on `stranske/Workflows` carried `agent:muse` at collection time; recent keepalive rounds on Cursor/Gemini-tagged PRs show Muse jobs **skipped**. |
-| Dispatch attempt | `gh workflow run agents-keepalive-loop.yml -f pr_number=6285 -f force_retry=true` was **refused** by the orchestrator `gh` guard in this opener worktree (production `workflow_dispatch` without `--ref` is not permitted from dispatched agents). |
-| Next step | Operator or sync-core dispatch of keepalive on an open `agents:keepalive` PR labeled `agent:muse`, or wait for a non-skipped Muse selection; then record run URL, job conclusion, and `headSha` here and on [#6322](https://github.com/stranske/Workflows/pull/6322). |
+| Post-merge scan | No successful `Keepalive next task (Muse)` job on `stranske/Workflows` with `created_at` after `2026-12-27T05:20:22Z` and a verified push receipt recorded yet. |
+| Fleet context | No open PR on `stranske/Workflows` carried `agent:muse` at initial collection time; recent keepalive rounds on Cursor/Gemini-tagged PRs show Muse jobs **skipped**. |
+| Dispatch attempt | `gh workflow run agents-keepalive-loop.yml -f pr_number=6285 -f force_retry=true` was **refused** by the orchestrator `gh` guard in the opener worktree (production `workflow_dispatch` without `--ref` is not permitted from dispatched agents). |
+| Next step | Operator or sync-core dispatch of keepalive on an open `agents:keepalive` PR labeled `agent:muse`, or wait for a non-skipped Muse round that pushes a commit; then confirm with `python -m scripts.keepalive.runner_workflow_evidence muse <run_id>` and record run URL, job creation time, parent `headSha`, and pushed commit SHA here and on [#6322](https://github.com/stranske/Workflows/pull/6322). |
 
-GitHub Actions job records were unavailable during the follow-up, so A3 still needs the
-API confirmation and a successful Muse round.
+Re-verify a candidate from the repository root with:
 
-Check a candidate from the repository root with
-`python -m scripts.keepalive.runner_workflow_evidence cursor 52069685690`.
-Use `gemini` or `muse` and the corresponding run ID for the other runners. The
-checker reads the parent run and its jobs from GitHub, checks the exact reusable
-revision against the merge, and requires the shared checkout and provider steps
-to have succeeded.
+```bash
+python -m scripts.keepalive.runner_workflow_evidence cursor 52069685690
+```
+
+Use `gemini` or `muse` and the corresponding run ID (or omit `<run_id>` to search) once production push receipts exist.
 
 ## A4 — ten post-merge fix commits on runner YAML (churn vs 13/33 baseline)
 
 Baseline from [#6144](https://github.com/stranske/Workflows/issues/6144): **13 of 33** fix commits (1 Aug–24 Dec 2026) touched three or more of `.github/workflows/reusable-{claude,codex,cursor,gemini,muse}-run.yml`.
 
-| Check | Result at `2026-12-27T07:55:25Z` |
+| Check | Result at latest complete checkout (`8096a6daea037d38b102a8d1573b59738939527b`) |
 | --- | --- |
+| Complete history check | `git rev-parse --is-shallow-repository` → `false` |
 | Qualifying commits after merge | `git log --oneline c036bc7a5815be860bab299adfed2624ae36b043..origin/main -- '.github/workflows/reusable-*-run.yml'` → **0** commits |
-| A4 acceptance | **Blocked** — need ≥10 commits before enumerating the first ten and counting how many touch ≥3 distinct `reusable-*-run.yml` files |
+| A4 acceptance | **Pending** — need ≥10 qualifying commits on `main` after `#6322` before enumerating the first ten and counting how many touch ≥3 distinct `reusable-*-run.yml` files |
 
-The follow-up checkout had `origin/main` at `40cd5e82422e05083ae503eedf3dea7f660d3f84`.
-The merge is an ancestor of that SHA and the local snapshot shows **0** qualifying commits.
-The Git metadata was read-only, so `git fetch origin main` could not refresh that snapshot.
-
-When unblocked, use:
+When unblocked, run from a complete (non-shallow) checkout after `git fetch origin main`:
 
 ```bash
 git log --reverse --oneline c036bc7a5815be860bab299adfed2624ae36b043..origin/main -- '.github/workflows/reusable-*-run.yml'
 ```
 
-For each of the first ten SHAs: `git show --name-only --pretty=format: <sha>` and count commits touching ≥3 distinct files matching `reusable-*-run.yml`, then compare to **13/33**.
-After fetching, `python -m scripts.keepalive.runner_workflow_churn` reports the
-pinned main SHA and qualifying count. Once ten commits qualify, it also lists the
-sample and compares its churn rate with the baseline.
+To enumerate changed paths per sampled commit without dropping clean merge commits whose parents touched different runner workflows, compare sampled merges explicitly against their first parent (`git show --diff-merges=first-parent --name-only --format= -z <sha>`), count how many of the first ten qualifying commits touch ≥3 distinct files matching `reusable-*-run.yml`, and compare to **13/33**.
+
+Running `python -m scripts.keepalive.runner_workflow_churn` enforces complete (non-shallow) history before walking `git log`, preserves the literal `git log --reverse` sample rule above, uses `--diff-merges=first-parent` when listing touched paths, and compares the ten-commit churn rate against the **13/33** baseline once ten commits qualify.
 
 ## Acceptance checklist (local probes)
 
@@ -92,5 +99,5 @@ sample and compares its churn rate with the baseline.
 test -f docs/evidence/issue-6318/verification.md
 grep -q 'c036bc7a5815be860bab299adfed2624ae36b043' docs/evidence/issue-6318/verification.md
 MERGE=c036bc7a5815be860bab299adfed2624ae36b043; git merge-base --is-ancestor $MERGE origin/main
-COMMITS=$(git log --oneline c036bc7a5815be860bab299adfed2624ae36b043..origin/main -- '.github/workflows/reusable-*-run.yml' | wc -l | tr -d ' '); test "$COMMITS" -ge 10  # blocked: 0 as of collection
+COMMITS=$(git log --oneline c036bc7a5815be860bab299adfed2624ae36b043..origin/main -- '.github/workflows/reusable-*-run.yml' | wc -l | tr -d ' '); test "$COMMITS" -ge 10  # pending: 0 as of collection
 ```
