@@ -175,7 +175,9 @@ def test_authoritative_verifier_rejects_missing_checkout(tmp_path):
         (ROOT / "tools/verifier_corpus_evidence.py").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    env = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "PYTHONHOME"}}
+    env = {
+        key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "PYTHONHOME"}
+    }
     result = subprocess.run(
         [
             sys.executable,
