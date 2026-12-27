@@ -301,7 +301,9 @@ jobs:
 
           uv_lock_stale=false
           if [ -f uv.lock ]; then
-            python -m pip install --disable-pip-version-check 'uv>=0.5'
+            # uv 0.9.25 added [tool.uv.exclude-newer-package], which the
+            # lock refresh writes before invoking uv.
+            python -m pip install --disable-pip-version-check 'uv>=0.9.25'
             if ! uv lock --check; then
               uv_lock_stale=true
             fi
@@ -325,7 +327,9 @@ jobs:
           # invisible to the direct-pin check and can still break clean CI.
           # Dry runs resolve in this disposable checkout too; publication is
           # guarded separately. Only the final tree diff means an update exists.
-          python -m pip install --disable-pip-version-check 'uv>=0.5'
+          # uv 0.9.25 added [tool.uv.exclude-newer-package], which the
+          # lock refresh writes before invoking uv.
+          python -m pip install --disable-pip-version-check 'uv>=0.9.25'
           python ../scripts/sync_dev_dependencies.py --apply --pre-commit --resolve-locks 2>&1 \
             | tee /tmp/sync_output.txt
           if [ -f uv.lock ]; then uv lock; fi
@@ -357,7 +361,9 @@ jobs:
 
           echo "Adding dev dependencies section to pyproject.toml..."
 
-          python -m pip install --disable-pip-version-check 'uv>=0.5'
+          # uv 0.9.25 added [tool.uv.exclude-newer-package], which the
+          # lock refresh writes before invoking uv.
+          python -m pip install --disable-pip-version-check 'uv>=0.9.25'
 
           # Use --create-if-missing to add dev deps
           if python ../scripts/sync_dev_dependencies.py \
@@ -576,7 +582,9 @@ jobs:
 
           cd consumer
 
-          python -m pip install --disable-pip-version-check 'uv>=0.5' pyyaml packaging
+          # uv 0.9.25 added [tool.uv.exclude-newer-package], which the
+          # lock refresh writes before invoking uv.
+          python -m pip install --disable-pip-version-check 'uv>=0.9.25' pyyaml packaging
           python ../scripts/sync_dev_dependencies.py --apply --pre-commit --resolve-locks 2>&1 \
             | tee /tmp/sync_output.txt
           if [ -f uv.lock ]; then uv lock; fi
