@@ -1781,3 +1781,174 @@ def test_only_a_name_that_marks_one_moment_is_a_dated_record(name: str, dated: b
     )
     living, records = fix_agent.split_dated_records([finding])
     assert (len(living), len(records)) == ((0, 1) if dated else (1, 0))
+
+
+# --- issue #6292: remaining uncovered branches ---
+
+
+class _Completed:
+    def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def test_detect_repo_root_uses_git_toplevel_when_git_answers(tmp_path: Path, monkeypatch) -> None:
+    top = tmp_path / "top"
+    top.mkdir()
+    probe = top / "nested"
+    probe.mkdir()
+    monkeypatch.setattr(fix_agent.subprocess, "run", lambda *a, **k: _Completed(0, f"{top}\n"))
+    assert fix_agent.detect_repo_root(probe) == top.resolve()
+    monkeypatch.setattr(fix_agent.subprocess, "run", lambda *a, **k: _Completed(128, ""))
+    assert fix_agent.detect_repo_root(probe) == probe.resolve()
+
+
+def test_case_insensitive_doc_needs_exactly_one_match(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "consumer"
+    _write(root / "Agents.md", "one\n")
+    _write(
+        root / fix_agent.DEFAULT_DOCS_CONFIG,
+        "repos:\n  stranske/consumer:\n    docs:\n"
+        "      - path: AGENTS.md\n        case_insensitive: true\n",
+    )
+    assert fix_agent.default_docs_from_config(root, repo="stranske/consumer") == ["Agents.md"]
+    # Two casings (possible on case-sensitive filesystems) are ambiguous: the configured
+    # spelling is kept, and it does not exist, so the doc is reported missing.
+    real_iterdir = Path.iterdir
+
+    def two_casings(self):
+        if self == root:
+            return iter([root / "Agents.md", root / "agents.MD"])
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", two_casings)
+    real_is_file = Path.is_file
+    exists = {"Agents.md": True, "agents.MD": True, "AGENTS.md": False}
+
+    def is_file(self):
+        return exists[self.name] if self.name in exists else real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    with pytest.raises(FileNotFoundError, match="AGENTS.md"):
+        fix_agent.default_docs_from_config(root, repo="stranske/consumer")
+
+
+def test_all_markdown_docs_without_docs_dir_and_without_duplicates(tmp_path: Path) -> None:
+    root = tmp_path / "consumer"
+    _write(root / "README.md", "readme\n")
+    _write(
+        root / fix_agent.DEFAULT_DOCS_CONFIG,
+        "repos:\n  stranske/consumer:\n    docs:\n      - path: README.md\n",
+    )
+    assert fix_agent.all_markdown_docs(root, repo="stranske/consumer") == ["README.md"]
+    _write(root / "docs/guide.md", "guide\n")
+    _write(
+        root / fix_agent.DEFAULT_DOCS_CONFIG,
+        "repos:\n  stranske/consumer:\n    docs:\n"
+        "      - path: docs/guide.md\n      - path: README.md\n",
+    )
+    assert fix_agent.all_markdown_docs(root, repo="stranske/consumer") == [
+        "docs/guide.md",
+        "README.md",
+    ]
+
+
+def _dangling(target: str) -> fix_agent.Finding:
+    return fix_agent.Finding(
+        source="deterministic",
+        kind="dangling_reference",
+        doc_path="docs/a.md",
+        target=target,
+        detail="missing",
+    )
+
+
+def test_filter_by_history_failure_paths_and_passthrough(tmp_path: Path, monkeypatch) -> None:
+    other = fix_agent.Finding(
+        source="deterministic", kind="stale_count", doc_path="docs/a.md", target="x", detail="d"
+    )
+    calls: list[list[str]] = []
+
+    def run(answers):
+        replies = iter(answers)
+
+        def fake(cmd, **kwargs):
+            calls.append(cmd)
+            return next(replies)
+
+        return fake
+
+    monkeypatch.setattr(
+        fix_agent.subprocess, "run", run([_Completed(128, stderr="not a git repo\n")])
+    )
+    with pytest.raises(RuntimeError, match="git history unavailable: not a git repo"):
+        fix_agent.filter_by_history([other], tmp_path)
+
+    monkeypatch.setattr(
+        fix_agent.subprocess,
+        "run",
+        run([_Completed(0, "false\n"), _Completed(0, "abc123\n"), _Completed(0, "")]),
+    )
+    kept, dropped = fix_agent.filter_by_history(
+        [other, _dangling("gone.py"), _dangling("never.py")], tmp_path
+    )
+    assert kept == [other, _dangling("gone.py")]
+    assert dropped == [_dangling("never.py")]
+
+    monkeypatch.setattr(
+        fix_agent.subprocess,
+        "run",
+        run([_Completed(0, "false\n"), _Completed(1, stderr="bad revision\n")]),
+    )
+    with pytest.raises(RuntimeError, match="git log failed for gone.py: bad revision"):
+        fix_agent.filter_by_history([_dangling("gone.py")], tmp_path)
+
+
+def test_collect_findings_merges_scan_json(tmp_path: Path, monkeypatch) -> None:
+    root = _repo(tmp_path / "repo", workflows=(), workflows_doc="# Workflows\n")
+    scan = tmp_path / "scan.json"
+    scan.write_text("{}", encoding="utf-8")
+    semantic = fix_agent.Finding(
+        source="semantic-scan",
+        kind="claim",
+        doc_path="docs/ci/WORKFLOWS.md",
+        target="t",
+        detail="d",
+    )
+    seen: dict[str, object] = {}
+
+    def from_scan(payload, *, repo):
+        seen["payload"] = payload
+        seen["repo"] = repo
+        return [semantic]
+
+    monkeypatch.setattr(fix_agent, "findings_from_scan_json", from_scan)
+    findings = fix_agent.collect_findings(
+        repo_root=root, repo="stranske/x", docs=["docs/ci/WORKFLOWS.md"], scan_json=scan
+    )
+    assert semantic in findings
+    assert seen == {"payload": {}, "repo": "stranske/x"}
+
+
+def test_open_repairs_rejects_non_list_payload(monkeypatch) -> None:
+    monkeypatch.setattr(fix_agent.subprocess, "run", lambda *a, **k: _Completed(0, '{"a": 1}'))
+    with pytest.raises(ValueError, match="non-list payload"):
+        fix_agent.open_repairs("stranske/x")
+
+
+def test_legacy_v1_body_lists_a_shared_semantic_requirement_once() -> None:
+    def semantic(detail: str) -> fix_agent.Finding:
+        return fix_agent.Finding(
+            source="semantic-scan",
+            kind="claim",
+            doc_path="docs/a.md",
+            target="claim-x",
+            detail=detail,
+            authoritative_source="scripts/x.py",
+        )
+
+    batch = fix_agent.RepairBatch(batch_id="b1", findings=(semantic("one"), semantic("two")))
+    body = fix_agent._legacy_v1_issue_body(batch, repo="stranske/x", docs=["docs/a.md"])
+    requirement = "Manually compare `docs/a.md` claim `claim-x` against `scripts/x.py`"
+    assert body.count(requirement) == 1
