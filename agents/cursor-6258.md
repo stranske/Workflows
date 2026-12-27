@@ -105,3 +105,13 @@
 - **A2 (≥3/6 post-sync merges):** **not satisfied** — `combined.post_sync` merged **0**, lane-closed **0**, open **0** (*no post-#6212 lockFileMaintenance PR has reached merged or closed state yet*).
 - **A3 (4-run rule + pilot scope):** scope **OK** (Renovate age drop still Doc-Lineage + Manager-Mosaic only); **0/4** Monday `lockFileMaintenance` runs elapsed since #6212; first break unchanged (**sync not landed** on both pilots). A3 **not satisfied** yet (waiting on runs or a terminal refresh).
 - **Next fleet events:** Maint **52** at **2026-12-27T05:00Z**; earliest post-sync Renovate lock refresh **2026-12-29** (Monday `America/Chicago`).
+
+## API efficiency + A1 re-check (2026-12-27 ~03:50 UTC)
+
+- **Code:** `search_lock_refresh_pulls` uses three `/search/issues` queries per pilot (`is:merged`, `is:unmerged is:closed`, `is:open`) so merge vs lane-closed counts match `gh pr list` without per-PR REST calls. `build_acceptance_payload` fetches that inventory once for A1–A3. Rate-limit failures return exit **2** with JSON `github_api_error` instead of a traceback.
+- **T3 re-verify:** `--inventory-summary` → `combined.pre_sync` merged **2** / lane-closed **4** (restored; search-only merge detection was wrong before the `is:merged` split).
+- **Commands:** `python scripts/verify_lock_refresh_pilot_uv_settings.py --with-sync-check` → exit **1** (first break unchanged: both pilots lack `[tool.uv] exclude-newer` on `main`).
+- **Acceptance A1:** **not satisfied** — `check_lock_release_age` stdout not available until post-#6212 Maint 52 sync merges and a post-sync `lockFileMaintenance` PR exists.
+- **Acceptance A2:** **not satisfied** — `combined.post_sync` still all zero.
+- **Acceptance A3:** scope **OK**; **0/4** Monday runs elapsed; first break **sync not landed** on both pilots.
+- **Tests:** `pytest tests/scripts/test_verify_lock_refresh_pilot_release_age.py tests/scripts/test_verify_lock_refresh_pilot_uv_settings.py -m "not slow"` → **35 passed**, 1 skipped (no `GH_TOKEN` in runner).

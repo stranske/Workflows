@@ -21,6 +21,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from typing import Mapping
 from contextlib import redirect_stdout
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -33,6 +34,8 @@ if __package__ in (None, ""):
 
 from scripts import api_client  # noqa: E402
 from scripts import check_lock_release_age as clra  # noqa: E402
+
+GitHubApiError = RuntimeError
 from scripts.verify_lock_refresh_pilot_uv_settings import (  # noqa: E402
     lock_refresh_pilot_repositories,
     verify_pilots,
@@ -77,43 +80,91 @@ class LockRefreshPull:
         }
 
 
-def search_lock_refresh_pulls(repo: str, token: str) -> list[LockRefreshPull]:
-    """Return lockFileMaintenance PRs newest-first (GitHub search order)."""
-    query = quote(f"repo:{repo} is:pr {LOCK_SEARCH}")
-    data = api_client.request_json_once(
-        "GET",
-        f"/search/issues?q={query}&sort=created&order=desc&per_page=30",
-        token or None,
-    )
+def _search_issues(repo: str, token: str, extra_qualifiers: str) -> list[dict[str, object]]:
+    query = quote(f"repo:{repo} is:pr {LOCK_SEARCH} {extra_qualifiers}".strip())
+    path = f"/search/issues?q={query}&sort=created&order=desc&per_page=30"
+    try:
+        data = api_client.request_json_once("GET", path, token or None)
+    except urllib.error.HTTPError as exc:
+        detail = exc.reason or ""
+        if exc.code == 403 and "rate limit" in detail.lower():
+            raise GitHubApiError(
+                f"{repo}: GitHub API rate limit exceeded during lock-refresh search; "
+                "retry with GITHUB_TOKEN or GH_TOKEN, or wait for reset"
+            ) from exc
+        raise GitHubApiError(f"{repo}: GitHub search HTTP {exc.code} ({detail})") from exc
+    except OSError as exc:
+        raise GitHubApiError(f"{repo}: GitHub search failed ({exc})") from exc
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
         return []
-    pulls: list[LockRefreshPull] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        number = item.get("number")
-        if not isinstance(number, int):
-            continue
-        detail = api_client.request_json_once("GET", f"/repos/{repo}/pulls/{number}", token or None)
-        if not isinstance(detail, dict):
-            continue
-        user = detail.get("user") if isinstance(detail.get("user"), dict) else {}
-        login = user.get("login") if isinstance(user.get("login"), str) else "unknown"
-        created = _parse_github_time(detail.get("created_at"))
-        if created is None:
-            continue
-        pulls.append(
-            LockRefreshPull(
-                number=number,
-                state=str(detail.get("state") or item.get("state") or "unknown"),
-                created_at=created,
-                merged_at=_parse_github_time(detail.get("merged_at")),
-                closed_at=_parse_github_time(detail.get("closed_at")),
-                author=login,
-            )
-        )
-    return pulls
+    return [item for item in items if isinstance(item, dict)]
+
+
+def lock_pull_from_search_issue(item: dict[str, object]) -> LockRefreshPull | None:
+    """Build inventory metadata from one ``/search/issues`` item."""
+    number = item.get("number")
+    if not isinstance(number, int):
+        return None
+    created = _parse_github_time(
+        item.get("created_at") if isinstance(item.get("created_at"), str) else None
+    )
+    if created is None:
+        return None
+    user = item.get("user") if isinstance(item.get("user"), dict) else {}
+    login = user.get("login") if isinstance(user.get("login"), str) else "unknown"
+    return LockRefreshPull(
+        number=number,
+        state=str(item.get("state") or "unknown"),
+        created_at=created,
+        merged_at=_parse_github_time(
+            item.get("merged_at") if isinstance(item.get("merged_at"), str) else None
+        ),
+        closed_at=_parse_github_time(
+            item.get("closed_at") if isinstance(item.get("closed_at"), str) else None
+        ),
+        author=login,
+    )
+
+
+def search_lock_refresh_pulls(repo: str, token: str) -> list[LockRefreshPull]:
+    """Return lockFileMaintenance PRs newest-first.
+
+    Search results omit ``merged_at``, so merged vs lane-closed uses separate searches
+    (``is:merged`` / ``is:unmerged is:closed`` / ``is:open``) instead of per-PR fetches.
+    """
+    by_number: dict[int, LockRefreshPull] = {}
+
+    def ingest(extra: str, *, synthetic_merged: bool | None) -> None:
+        for item in _search_issues(repo, token, extra):
+            pull = lock_pull_from_search_issue(item)
+            if pull is None:
+                continue
+            if synthetic_merged is True and pull.merged_at is None:
+                merged_at = pull.closed_at or pull.created_at
+                pull = LockRefreshPull(
+                    number=pull.number,
+                    state=pull.state,
+                    created_at=pull.created_at,
+                    merged_at=merged_at,
+                    closed_at=pull.closed_at,
+                    author=pull.author,
+                )
+            elif synthetic_merged is False:
+                pull = LockRefreshPull(
+                    number=pull.number,
+                    state=pull.state,
+                    created_at=pull.created_at,
+                    merged_at=None,
+                    closed_at=pull.closed_at,
+                    author=pull.author,
+                )
+            by_number[pull.number] = pull
+
+    ingest("is:merged", synthetic_merged=True)
+    ingest("is:unmerged is:closed", synthetic_merged=False)
+    ingest("is:open", synthetic_merged=None)
+    return sorted(by_number.values(), key=lambda pull: pull.created_at, reverse=True)
 
 
 def first_post_sync_lock_pull(
@@ -167,11 +218,10 @@ def run_release_age_on_pr_head(
     lookup=clra.pypi_upload_time,
 ) -> tuple[int, str]:
     """Download PR head lock files into a temp dir and run ``check_lock_release_age``."""
-    detail = api_client.request_json_once(
-        "GET", f"/repos/{repo}/pulls/{pull.number}", token or None
-    )
-    if not isinstance(detail, dict):
-        return 1, f"{repo}#{pull.number}: could not load pull request"
+    try:
+        detail = api_client.fetch_pull_request(repo, pull.number, token or None)
+    except RuntimeError as exc:
+        return 1, f"{repo}#{pull.number}: could not load pull request ({exc})"
     head = detail.get("head")
     if not isinstance(head, dict):
         return 1, f"{repo}#{pull.number}: missing head ref"
@@ -363,6 +413,7 @@ def verify_release_age(
     token: str,
     *,
     lookup=clra.pypi_upload_time,
+    inventories: Mapping[str, list[LockRefreshPull]] | None = None,
 ) -> tuple[list[str], list[str], list[dict[str, object]], int]:
     """Return (break_messages, ok lines, per-pilot follow-up JSON, post-sync terminal count)."""
     uv_breaks, _uv_ok = verify_pilots(repos, ref="main", local_repos={})
@@ -373,7 +424,10 @@ def verify_release_age(
 
     for repo in repos:
         sync_ready = pilot_sync_ready(repo, uv_breaks)
-        pulls = search_lock_refresh_pulls(repo, token)
+        if inventories is not None and repo in inventories:
+            pulls = list(inventories[repo])
+        else:
+            pulls = search_lock_refresh_pulls(repo, token)
         post_sync_pulls = [pull for pull in pulls if pull.created_at > WORKFLOWS_6212_MERGED_AT]
         post_sync_terminal += terminal_counts(post_sync_pulls).terminal
         post_sync = first_post_sync_lock_pull(pulls, sync_ready=sync_ready)
@@ -599,7 +653,10 @@ def build_acceptance_payload(
     since: datetime = WORKFLOWS_6212_MERGED_AT,
 ) -> dict[str, object]:
     """Structured A1–A3 payload for keepalive (#6258 acceptance criteria)."""
-    breaks, ok, pilots, post_sync_terminal = verify_release_age(repos, token)
+    inventories = fetch_inventories(repos, token)
+    breaks, ok, pilots, post_sync_terminal = verify_release_age(
+        repos, token, inventories=inventories
+    )
     scope_ok, pilot_repos = fleet_lock_refresh_pilot_scope()
     runs_elapsed = count_scheduled_lock_maintenance_runs(since, now=now)
     payload = acceptance_a1_report(
@@ -608,7 +665,6 @@ def build_acceptance_payload(
         pilots,
         expected_pilot_count=len(repos),
     )
-    inventories = fetch_inventories(repos, token)
     summary = summarize_inventories(repos, inventories, since=since)
     a2_block = summary["combined"]["acceptance_a2"]
     a3_block = acceptance_a3_report(
@@ -659,12 +715,24 @@ def main(argv: list[str] | None = None) -> int:
     repos = lock_refresh_pilot_repositories()
 
     if args.acceptance:
-        payload = build_acceptance_payload(repos, token)
+        try:
+            payload = build_acceptance_payload(repos, token)
+        except GitHubApiError as exc:
+            print(
+                json.dumps(
+                    {"github_api_error": str(exc), "all_acceptance_satisfied": False}, indent=2
+                )
+            )
+            return 2
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0 if payload["all_acceptance_satisfied"] else 1
 
     if args.inventory_summary:
-        inventories = fetch_inventories(repos, token)
+        try:
+            inventories = fetch_inventories(repos, token)
+        except GitHubApiError as exc:
+            print(json.dumps({"github_api_error": str(exc)}, indent=2))
+            return 2
         summary = summarize_inventories(repos, inventories)
         if args.json:
             print(json.dumps(task3_report(summary), indent=2, sort_keys=True))
@@ -673,10 +741,27 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.inventory_only:
-        print(json.dumps(lock_refresh_inventory(repos, token), indent=2, sort_keys=True))
+        try:
+            inventory = lock_refresh_inventory(repos, token)
+        except GitHubApiError as exc:
+            print(json.dumps({"github_api_error": str(exc)}, indent=2))
+            return 2
+        print(json.dumps(inventory, indent=2, sort_keys=True))
         return 0
 
-    breaks, ok, pilots, post_sync_terminal = verify_release_age(repos, token)
+    try:
+        inventories = fetch_inventories(repos, token)
+    except GitHubApiError:
+        inventories = None
+    try:
+        breaks, ok, pilots, post_sync_terminal = verify_release_age(
+            repos,
+            token,
+            inventories=inventories,
+        )
+    except GitHubApiError as exc:
+        print(f"FIRST BREAK: {exc}", file=sys.stderr)
+        return 2
     scope_ok, pilot_repos = fleet_lock_refresh_pilot_scope()
     if args.json:
         payload = acceptance_a1_report(

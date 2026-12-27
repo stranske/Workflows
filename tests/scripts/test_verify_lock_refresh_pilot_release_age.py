@@ -18,6 +18,8 @@ from scripts.verify_lock_refresh_pilot_release_age import (
     evaluate_acceptance_a2,
     first_post_sync_lock_pull,
     fleet_lock_refresh_pilot_scope,
+    lock_pull_from_search_issue,
+    search_lock_refresh_pulls,
     pilot_sync_ready,
     run_release_age_on_pr_head,
     summarize_inventories,
@@ -157,6 +159,82 @@ def test_evaluate_acceptance_a2_not_met_with_too_few_merges() -> None:
     assert verdict.satisfied is False
 
 
+def test_search_lock_refresh_pulls_labels_merged_via_is_merged_query(monkeypatch) -> None:
+    created = datetime(2026, 12, 3, tzinfo=UTC)
+    merged = datetime(2026, 12, 3, 19, 18, 28, tzinfo=UTC)
+    merged_item = {
+        "number": 226,
+        "state": "closed",
+        "created_at": created.isoformat().replace("+00:00", "Z"),
+        "closed_at": merged.isoformat().replace("+00:00", "Z"),
+        "user": {"login": "app/renovate"},
+    }
+    lane_item = {
+        "number": 239,
+        "state": "closed",
+        "created_at": "2026-12-19T15:00:00Z",
+        "closed_at": "2026-12-19T15:47:43Z",
+        "user": {"login": "app/renovate"},
+    }
+
+    def fake_search(repo: str, token: str, extra: str):  # noqa: ARG001
+        if "is:merged" in extra:
+            return [merged_item]
+        if "is:unmerged" in extra:
+            return [lane_item]
+        return []
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age._search_issues",
+        fake_search,
+    )
+    pulls = search_lock_refresh_pulls("stranske/Doc-Lineage", "")
+    counts = terminal_counts(pulls)
+    assert counts.merged == 1
+    assert counts.lane_closed == 1
+
+
+def test_lock_pull_from_search_issue_reads_merged_at() -> None:
+    item = {
+        "number": 226,
+        "state": "closed",
+        "created_at": "2026-12-03T18:00:00Z",
+        "closed_at": "2026-12-03T19:18:28Z",
+        "merged_at": "2026-12-03T19:18:28Z",
+        "user": {"login": "app/renovate"},
+    }
+    pull = lock_pull_from_search_issue(item)
+    assert pull is not None
+    assert pull.number == 226
+    assert pull.merged_at is not None
+    assert pull.author == "app/renovate"
+    assert terminal_counts([pull]).merged == 1
+
+
+def test_build_acceptance_payload_fetches_inventories_once(monkeypatch) -> None:
+    repo = "stranske/Doc-Lineage"
+    calls = {"n": 0}
+
+    def counting_fetch(repos_arg, token):  # noqa: ARG001
+        calls["n"] += 1
+        return {repo: []}
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.fetch_inventories",
+        counting_fetch,
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.verify_release_age",
+        lambda repos, token, **kwargs: ([], [], [], 0),  # noqa: ARG005
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.lock_refresh_pilot_repositories",
+        lambda: (repo,),
+    )
+    build_acceptance_payload((repo,), "")
+    assert calls["n"] == 1
+
+
 def test_terminal_counts_merged_vs_lane_closed() -> None:
     pulls = [
         _pull(1, datetime(2026, 12, 1, tzinfo=UTC), merged_at=datetime(2026, 12, 2, tzinfo=UTC)),
@@ -280,11 +358,13 @@ def test_run_release_age_on_pr_head_uses_downloaded_files(tmp_path: Path, monkey
     lock_text = "young-pkg==2.0.0\n"
     pyproject_text = '[project]\nname = "ex"\nversion = "0"\n\n' + sdd.uv_age_limit_block()
 
+    def fake_fetch_pull(repo: str, number: int, token=None):  # noqa: ARG001
+        assert number == 42
+        return {"head": {"sha": "deadbeef"}}
+
     def fake_request_json_once(
         method: str, path: str, token: str | None = None, **kwargs
     ):  # noqa: ARG001
-        if path.endswith("/pulls/42"):
-            return {"head": {"sha": "deadbeef"}}
         if "commits?path=requirements.lock" in path:
             return [{"commit": {"author": {"date": BUILT.isoformat().replace("+00:00", "Z")}}}]
         raise AssertionError(path)
@@ -299,6 +379,10 @@ def test_run_release_age_on_pr_head_uses_downloaded_files(tmp_path: Path, monkey
     def lookup(name: str, version: str) -> datetime | None:  # noqa: ARG001
         return BUILT
 
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.api_client.fetch_pull_request",
+        fake_fetch_pull,
+    )
     monkeypatch.setattr(
         "scripts.verify_lock_refresh_pilot_release_age.api_client.request_json_once",
         fake_request_json_once,
