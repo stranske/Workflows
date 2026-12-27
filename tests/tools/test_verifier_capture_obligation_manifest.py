@@ -834,3 +834,554 @@ def test_full_patch_recovery_uses_consistent_metadata_to_resolve_ambiguous_heade
     assert records[0]["source"] == "docs/new b/name"
     conflicting = raw_patch + b"copy from docs/foo b/bar\ncopy to other\n"
     assert _full_patch_file_records(conflicting) is None
+
+
+# --- Coverage of validation and error branches -------------------------------
+
+
+def _manifest_module():
+    import tools.verifier_capture_obligation_manifest as module
+
+    return module
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        (
+            {"source": "proof", "status": "truncated", "failure_kinds": ["decode"]},
+            "acceptance_evidence:proof:integrity_failure_or_unknown_kind",
+        ),
+        (
+            {"source": "proof", "status": "truncated", "included_chars": 9, "total_chars": 3},
+            "acceptance_evidence:proof:included_exceeds_total",
+        ),
+    ],
+)
+def test_record_gaps_reports_integrity_and_overflow(record: dict, expected: str) -> None:
+    gaps = _manifest_module()._record_gaps("acceptance_evidence", record)
+    assert gaps == [expected]
+
+
+def test_record_gaps_accepts_typed_availability_failure() -> None:
+    record = {"source": "proof", "status": "unavailable", "failure_kinds": ["transport"]}
+    assert _manifest_module()._record_gaps("acceptance_evidence", record) == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (b"plain", None),
+        (b'"abc"', (b"abc", b"")),
+        (b'"a\\tb" rest', (b"a\tb", b" rest")),
+        (b'"\\a\\b\\f\\n\\r\\v\\\\\\""', (b'\a\b\f\n\r\v\\"', b"")),
+        (b'"caf\\303\\251"', ("café".encode(), b"")),
+        (b'"\\377"', None),
+        (b'"abc\\', None),
+        (b'"\\38x"', None),
+        (b'"\\1"', None),
+        (b'"\\q"', None),
+        (b'"unterminated', None),
+    ],
+)
+def test_decode_git_quoted_path_grammar(raw: bytes, expected) -> None:
+    assert _manifest_module()._decode_git_quoted_path(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (b"", None),
+        (b"a/x.py", b"a/x.py"),
+        (b'a/"x.py', None),
+        (b'"a/x.py"', b"a/x.py"),
+        (b'"a/x.py"   ', b"a/x.py"),
+        (b'"a/x.py" trailing', None),
+        (b'"a/\\q"', None),
+    ],
+)
+def test_parse_git_path_accepts_exactly_one_path(raw: bytes, expected) -> None:
+    assert _manifest_module()._parse_git_path(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (b"--- a/x.py", None),
+        (b'diff --git "a/x.py""b/x.py"', None),
+        (b'diff --git "a/x.py" "c/x.py"', None),
+        (b'diff --git "x.py" "b/x.py"', None),
+        (b'diff --git "a/x.py" "b/x.py"', [(b"x.py", b"x.py")]),
+        (b"diff --git c/x.py b/x.py", None),
+        (b'diff --git a/"q b/x.py', None),
+        (b"diff --git a/x b/y", [(b"x", b"y")]),
+        (b"diff --git a/x y b/x y", [(b"x y", b"x y")]),
+        (
+            b"diff --git a/p b/q b/r",
+            [(b"p", b"q b/r"), (b"p b/q", b"r")],
+        ),
+        (b'diff --git a/x "b/x"', [(b"x", b"x")]),
+    ],
+)
+def test_parse_git_diff_header_candidates(line: bytes, expected) -> None:
+    assert _manifest_module()._parse_git_diff_header_candidates(line) == expected
+
+
+@pytest.mark.parametrize(
+    ("candidates", "metadata", "expected"),
+    [
+        ([(b"a", b"a")], [(b"a", b"a"), (b"a", b"b")], None),
+        ([(b"a", b"b"), (b"c", b"d")], [(b"a", b"b")], (b"a", b"b")),
+        ([(b"a", b"b"), (b"c", b"d")], [(b"x", b"y")], None),
+        ([(b"a", b"b"), (b"c", b"c")], [], (b"c", b"c")),
+        ([(b"a", b"b"), (b"c", b"d")], [], None),
+        ([(b"a", b"b")], [], (b"a", b"b")),
+    ],
+)
+def test_resolve_git_header_identity(candidates, metadata, expected) -> None:
+    assert _manifest_module()._resolve_git_header_identity(candidates, metadata) == expected
+
+
+def test_full_patch_records_require_diff_header() -> None:
+    assert _manifest_module()._full_patch_file_records(b"--- a/x\n+++ b/x\n") is None
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("no git"), __import__("subprocess").TimeoutExpired("git", 5)]
+)
+def test_full_patch_records_fail_closed_when_git_unavailable(monkeypatch, error) -> None:
+    module = _manifest_module()
+
+    def boom(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(module.subprocess, "run", boom)
+    raw = b"diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+    assert module._full_patch_file_records(raw) is None
+
+
+def test_full_patch_records_maps_dev_null_to_created_and_deleted_paths() -> None:
+    module = _manifest_module()
+    created = (
+        b"diff --git a/new.py b/new.py\nnew file mode 100644\nindex 0000000..2e65efe\n"
+        b"--- /dev/null\n+++ b/new.py\n@@ -0,0 +1 @@\n+a\n"
+    )
+    deleted = (
+        b"diff --git a/old.py b/old.py\ndeleted file mode 100644\nindex 2e65efe..0000000\n"
+        b"--- a/old.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
+    )
+    records = module._full_patch_file_records(created + deleted)
+    assert records is not None
+    assert [(r["from_path"], r["source"]) for r in records] == [
+        ("new.py", "new.py"),
+        ("old.py", "old.py"),
+    ]
+    assert records[1]["start"] == len(created)
+    assert records[0]["binary"] is False
+
+
+class _AcceptingGit:
+    returncode = 0
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(b"diff --git garbage\n@@ -1 +1 @@\n-a\n+b\n", id="header_unparseable"),
+        pytest.param(b"diff --git a/a b/a\n--- a/a\n@@ -1 +1 @@\n-a\n+b\n", id="from_without_to"),
+        pytest.param(
+            b'diff --git a/a b/a\n--- a/a\n+++ "b/\\q"\n@@ -1 +1 @@\n-a\n+b\n',
+            id="metadata_path_malformed",
+        ),
+        pytest.param(
+            b"diff --git a/a b/b\nrename from a\nrename to b\nrename to c\n",
+            id="rename_unbalanced",
+        ),
+        pytest.param(
+            b"diff --git a/a b/b\ncopy from a\ncopy to b\ncopy from c\n", id="copy_unbalanced"
+        ),
+        pytest.param(
+            b'diff --git "a/\\377" "b/\\377"\nold mode 100644\nnew mode 100755\n',
+            id="non_utf8_quoted_path",
+        ),
+        pytest.param(
+            b"diff --git a/\xff b/\xff\nold mode 100644\nnew mode 100755\n",
+            id="non_utf8_unquoted_path",
+        ),
+        pytest.param(b"diff --git a/ b/\nold mode 100644\nnew mode 100755\n", id="empty_path"),
+    ],
+)
+def test_full_patch_records_reject_ambiguous_spans(monkeypatch, raw: bytes) -> None:
+    module = _manifest_module()
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: _AcceptingGit())
+    assert module._full_patch_file_records(raw) is None
+
+
+def test_full_patch_records_accept_quoted_header_when_git_accepts(monkeypatch) -> None:
+    module = _manifest_module()
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: _AcceptingGit())
+    raw = b"diff --git a/a b/a\nold mode 100644\nnew mode 100755\n"
+    records = module._full_patch_file_records(raw)
+    assert records is not None and records[0]["source"] == "a"
+
+
+_ONE_FILE_PATCH = b"diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+
+
+def _artifact_for(raw: bytes) -> dict:
+    canonical = raw[:-1] if raw.endswith(b"\n") else raw
+    return {
+        "source": "verifier-pr-diff.patch",
+        "status": "included",
+        "encoding": "utf-8",
+        "bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "chars": len(canonical.decode("utf-8", errors="replace")),
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"status": "truncated"}, "full_diff_artifact:truncated"),
+        ({"source": "other.patch"}, "full_diff_artifact:source_unrecognized"),
+        ({"encoding": "latin-1"}, "full_diff_artifact:encoding_unrecognized"),
+        ({"bytes": 1}, "full_diff_artifact:byte_count_mismatch"),
+        ({"sha256": "not-a-digest"}, "full_diff_artifact:sha256_mismatch"),
+        ({"chars": 3}, "full_diff_artifact:character_count_mismatch"),
+    ],
+)
+def test_verified_full_diff_rejects_artifact_metadata(change: dict, expected: str) -> None:
+    artifact = _artifact_for(_ONE_FILE_PATCH) | change
+    assert _manifest_module()._verified_full_diff_changed_code(artifact, [], _ONE_FILE_PATCH) == (
+        False,
+        [expected],
+    )
+
+
+def test_verified_full_diff_requires_raw_bytes() -> None:
+    assert _manifest_module()._verified_full_diff_changed_code({}, [], None) == (
+        False,
+        ["full_diff_artifact:raw_bytes_unavailable"],
+    )
+
+
+def test_verified_full_diff_rejects_non_utf8_bytes() -> None:
+    raw = b"diff --git a/a b/a\n\xff\n"
+    assert _manifest_module()._verified_full_diff_changed_code(_artifact_for(raw), [], raw) == (
+        False,
+        ["full_diff_artifact:utf8_decode_failed"],
+    )
+
+
+def test_verified_full_diff_rejects_empty_canonical_text() -> None:
+    raw = b"\n"
+    artifact = _artifact_for(raw) | {"chars": 0}
+    assert _manifest_module()._verified_full_diff_changed_code(artifact, [], raw) == (
+        False,
+        ["full_diff_artifact:character_count_mismatch"],
+    )
+
+
+def test_verified_full_diff_rejects_unparseable_inventory() -> None:
+    raw = b"not a patch\n"
+    assert _manifest_module()._verified_full_diff_changed_code(_artifact_for(raw), [], raw) == (
+        False,
+        ["full_diff_artifact:file_inventory_malformed"],
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        ([], "changed_code:record_malformed"),
+        (
+            {"source": "a.py", "start": "0", "end": 10},
+            "changed_code:a.py:full_patch_span_malformed",
+        ),
+        ({"start": True, "end": 10}, "changed_code:changed_code:full_patch_span_malformed"),
+    ],
+)
+def test_verified_full_diff_rejects_malformed_span_records(record, expected: str) -> None:
+    ok, gaps = _manifest_module()._verified_full_diff_changed_code(
+        _artifact_for(_ONE_FILE_PATCH), [record], _ONE_FILE_PATCH
+    )
+    assert ok is False
+    assert gaps == [expected, "changed_code:full_patch_record_coverage_mismatch"]
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        ({"status": "truncated"}, True),
+        ({"status": "omitted"}, True),
+        ({"status": "truncated", "reason": "budget"}, False),
+        ({"status": "unavailable"}, False),
+        ({"status": "unavailable", "failure_kinds": ["transport", "expired"]}, True),
+        ({"status": "unavailable", "failure_kinds": []}, False),
+        ({"status": "unavailable", "failure_kinds": "transport"}, False),
+        ({"status": "unavailable", "failure_kinds": ["transport", "decode"]}, False),
+        ({"status": "unavailable", "failure_kinds": [7]}, False),
+    ],
+)
+def test_evidence_availability_only_requires_typed_kinds(record: dict, expected: bool) -> None:
+    assert _manifest_module()._evidence_availability_only(record) is expected
+
+
+def test_unknown_optional_evidence_channel_is_rejected() -> None:
+    with pytest.raises(ValueError, match="unknown optional evidence channel"):
+        build_capture_obligation_manifest(
+            _context_block(_complete_coverage()), optional_evidence_channels=frozenset({"logs"})
+        )
+
+
+def test_optional_channel_availability_gap_is_useful_not_blocking() -> None:
+    coverage = _complete_coverage()
+    coverage["acceptance_evidence_sources"] = [
+        {
+            "source": "pr-comments",
+            "status": "unavailable",
+            "channel": "comments",
+            "failure_kinds": ["transport"],
+        },
+        {
+            "source": "required-log",
+            "status": "unavailable",
+            "channel": "artifacts",
+            "required_material": True,
+            "failure_kinds": ["transport"],
+        },
+    ]
+    manifest = build_capture_obligation_manifest(
+        _context_block(coverage), optional_evidence_channels=frozenset({"comments", "artifacts"})
+    )
+    assert manifest["gaps"] == ["acceptance_evidence:required-log:unavailable"]
+    assert manifest["sufficient"] is False
+    assert manifest["capture_complete"] is False
+    assert manifest["screening_policy"] == "action-minimum-evaluate/v1"
+    assert manifest["capture_gaps"] == [
+        "acceptance_evidence:required-log:unavailable",
+        "acceptance_evidence:pr-comments:unavailable",
+    ]
+    assert manifest["optional_evidence"] == [
+        {
+            "source": "pr-comments",
+            "channel": "comments",
+            "necessity": "useful",
+            "status": "unavailable",
+        }
+    ]
+
+
+def test_recovered_artifact_capture_waives_truncated_evidence(monkeypatch) -> None:
+    module = _manifest_module()
+    coverage = _complete_coverage()
+    coverage["acceptance_evidence_sources"] = [
+        {"source": "artifact:logs", "status": "truncated", "included_chars": 1, "total_chars": 9}
+    ]
+    calls = []
+
+    def fake_load(cov, directory):
+        calls.append(directory)
+        return {}, {"artifact:logs"}
+
+    monkeypatch.setattr(module, "load_artifact_capture", fake_load)
+    monkeypatch.setenv("VERIFIER_EVIDENCE_CAPTURE_DIR", "/captured")
+    monkeypatch.setenv("VERIFIER_SEMANTIC_MODE", "1")
+    manifest = build_capture_obligation_manifest(_context_block(coverage))
+    assert calls == [module.Path("/captured")]
+    assert manifest["sufficient"] is True
+    monkeypatch.setenv("VERIFIER_SEMANTIC_MODE", "0")
+    manifest = build_capture_obligation_manifest(_context_block(coverage))
+    assert manifest["gaps"] == ["acceptance_evidence:artifact:logs:truncated"]
+
+
+def test_artifact_capture_failure_is_a_gap(monkeypatch) -> None:
+    module = _manifest_module()
+
+    def fake_load(cov, directory):
+        raise ValueError("retained artifact capture is malformed")
+
+    monkeypatch.setattr(module, "load_artifact_capture", fake_load)
+    monkeypatch.setenv("VERIFIER_EVIDENCE_CAPTURE_DIR", "/captured")
+    monkeypatch.setenv("VERIFIER_SEMANTIC_MODE", "1")
+    manifest = build_capture_obligation_manifest(_context_block(_complete_coverage()))
+    assert manifest["sufficient"] is False
+    assert manifest["gaps"] == ["artifact_raw_capture:retained artifact capture is malformed"]
+
+
+def _git_binary_patch(tmp_path, name: str) -> bytes:
+    import subprocess
+
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True).stdout
+
+    git("init", "-q")
+    git("config", "user.email", "capture@example.test")
+    git("config", "user.name", "Capture")
+    target = tmp_path / name
+    target.write_bytes(b"\x1f\x8bbefore\x00")
+    git("add", name)
+    git("commit", "-qm", "base")
+    target.write_bytes(b"\x1f\x8bafter\x00\xff")
+    return git("diff", "--binary")
+
+
+def test_gzip_asset_views_waive_binary_changed_code(tmp_path, monkeypatch) -> None:
+    import tools.verifier_gzip_assets as gzip_assets
+
+    raw_patch = _git_binary_patch(tmp_path, "evidence.gz")
+    coverage = _coverage_for_raw_file_records(raw_patch)
+    coverage["gzip_asset_sources"] = [{"source": "evidence.gz"}]
+    monkeypatch.setattr(
+        gzip_assets, "review_assets", lambda cov, raw, context: {"evidence.gz": {"text": "x"}}
+    )
+    manifest = build_capture_obligation_manifest(
+        _context_block(coverage), full_diff_bytes=raw_patch
+    )
+    assert manifest["gaps"] == []
+    assert manifest["sufficient"] is True
+    assert manifest["binary_evidence_representations"] == ["evidence.gz"]
+    assert manifest["obligations"][0]["status"] == "truncated"
+    monkeypatch.setattr(gzip_assets, "review_assets", lambda cov, raw, context: {})
+    unrepresented = build_capture_obligation_manifest(
+        _context_block(coverage), full_diff_bytes=raw_patch
+    )
+    assert unrepresented["gaps"] == [
+        "changed_code:full_patch_binary_unavailable",
+        "changed_code:evidence.gz:truncated",
+    ]
+
+
+def test_gzip_asset_review_failure_is_a_gap(monkeypatch) -> None:
+    import tools.verifier_gzip_assets as gzip_assets
+
+    def boom(cov, raw, context):
+        raise ValueError("gzip asset is malformed")
+
+    coverage = _complete_coverage()
+    coverage["gzip_asset_sources"] = [{"source": "evidence.gz"}]
+    monkeypatch.setattr(gzip_assets, "review_assets", boom)
+    manifest = build_capture_obligation_manifest(
+        _context_block(coverage), full_diff_bytes=b"proof\n"
+    )
+    assert manifest["gaps"] == ["gzip_asset_capture:gzip asset is malformed"]
+    assert "binary_evidence_representations" not in manifest
+
+
+def test_truncated_changed_code_without_artifact_record_is_a_gap() -> None:
+    coverage = _complete_coverage()
+    coverage["changed_code_sources"][0]["status"] = "truncated"
+    coverage["full_diff_artifact"] = "verifier-pr-diff.patch"
+    manifest = build_capture_obligation_manifest(_context_block(coverage))
+    assert manifest["gaps"].count("full_diff_artifact_missing_or_malformed") == 2
+    assert "changed_code:a.py:truncated" in manifest["gaps"]
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [{"": b"x"}, {"context": "text"}, {1: b"x"}],
+)
+def test_byte_inventory_rejects_malformed_inputs(inputs) -> None:
+    with pytest.raises(ValueError, match="capture byte inventory input is malformed"):
+        _manifest_module().build_capture_byte_inventory(inputs)
+
+
+def test_record_includes_artifact_capture_bytes(tmp_path, monkeypatch) -> None:
+    module = _manifest_module()
+    monkeypatch.setattr(
+        module, "load_artifact_capture", lambda cov, d: ({"artifact:logs": b"log"}, set())
+    )
+    monkeypatch.setenv("VERIFIER_EVIDENCE_CAPTURE_DIR", str(tmp_path / "capture"))
+    monkeypatch.delenv("VERIFIER_SEMANTIC_MODE", raising=False)
+    context = tmp_path / "context.md"
+    context.write_text(_context_block(_complete_coverage()))
+    manifest = module.record_capture_obligations(context)
+    assert manifest["sufficient"] is True
+    inventory = json.loads((tmp_path / "verifier-capture-byte-inventory.json").read_text())
+    assert [item["input"] for item in inventory["inputs"]] == ["artifact:logs", "context"]
+    assert inventory["inputs"][0]["sha256"] == hashlib.sha256(b"log").hexdigest()
+
+
+@pytest.mark.parametrize("semantic_mode", ["0", "1"])
+def test_record_artifact_capture_failure_marks_insufficient(
+    tmp_path, monkeypatch, semantic_mode: str
+) -> None:
+    module = _manifest_module()
+
+    def boom(cov, directory):
+        raise OSError("capture dir unreadable")
+
+    monkeypatch.setattr(module, "load_artifact_capture", boom)
+    monkeypatch.setenv("VERIFIER_EVIDENCE_CAPTURE_DIR", str(tmp_path / "capture"))
+    monkeypatch.setenv("VERIFIER_SEMANTIC_MODE", semantic_mode)
+    context = tmp_path / "context.md"
+    context.write_text(_context_block(_complete_coverage()))
+    manifest = module.record_capture_obligations(context)
+    # Exactly one gap whether or not the semantic-mode build already recorded it.
+    assert manifest["gaps"] == ["artifact_raw_capture:capture dir unreadable"]
+    assert manifest["sufficient"] is False
+    written = json.loads((tmp_path / "verifier-capture-obligation-manifest.json").read_text())
+    assert written == manifest
+
+
+def test_record_gzip_capture_failure_marks_insufficient(tmp_path, monkeypatch) -> None:
+    import tools.verifier_gzip_assets as gzip_assets
+
+    def boom(*args, **kwargs):
+        raise TypeError("gzip record malformed")
+
+    monkeypatch.delenv("VERIFIER_EVIDENCE_CAPTURE_DIR", raising=False)
+    monkeypatch.setattr(gzip_assets, "captured_inputs", boom)
+    context = tmp_path / "context.md"
+    context.write_text(_context_block(_complete_coverage()))
+    diff = tmp_path / "diff.patch"
+    diff.write_bytes(b"proof\n")
+    manifest = _manifest_module().record_capture_obligations(context, diff_path=diff)
+    assert manifest["gaps"] == ["gzip_asset_capture:gzip record malformed"]
+    assert manifest["sufficient"] is False
+
+
+def _snapshot_case(tmp_path):
+    context = tmp_path / "context.md"
+    context.write_text(_context_block(_complete_coverage()))
+    diff = tmp_path / "diff.patch"
+    diff.write_bytes(b"proof\n")
+    snapshot = {
+        "schema": "workflows-verifier-input-snapshot/v1",
+        "context_sha256": hashlib.sha256(context.read_bytes()).hexdigest(),
+        "diff_sha256": hashlib.sha256(b"proof\n").hexdigest(),
+    }
+    return context, diff, snapshot
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"schema": "other/v1"}, "context does not match the verifier input snapshot"),
+        ({"context_sha256": "0" * 64}, "context does not match the verifier input snapshot"),
+        ({"diff_sha256": "0" * 64}, "diff does not match the verifier input snapshot"),
+        (
+            {"capture_obligations": {"sufficient": True}},
+            "capture obligations do not match the verifier input snapshot",
+        ),
+    ],
+)
+def test_record_rejects_mismatched_snapshot(tmp_path, monkeypatch, change, message) -> None:
+    monkeypatch.delenv("VERIFIER_EVIDENCE_CAPTURE_DIR", raising=False)
+    context, diff, snapshot = _snapshot_case(tmp_path)
+    snapshot_path = tmp_path / "verifier-input-manifest.json"
+    snapshot_path.write_text(json.dumps(snapshot | change))
+    before = snapshot_path.read_bytes()
+    with pytest.raises(ValueError, match=message):
+        _manifest_module().record_capture_obligations(context, diff_path=diff)
+    assert snapshot_path.read_bytes() == before
+    assert not (tmp_path / "verifier-capture-obligation-manifest.json").exists()
+
+
+def test_record_rejects_non_object_snapshot(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("VERIFIER_EVIDENCE_CAPTURE_DIR", raising=False)
+    context, _, _ = _snapshot_case(tmp_path)
+    (tmp_path / "verifier-input-manifest.json").write_text("[]")
+    with pytest.raises(ValueError, match="context does not match the verifier input snapshot"):
+        _manifest_module().record_capture_obligations(context)

@@ -333,7 +333,7 @@ def format_auto_labeled_section(backlog: dict[str, Any]) -> str:
         return ""
     apply_mode = backlog.get("apply_mode", False)
     note = (
-        "These were auto-labeled by the cron (the opener will pick them up " "on its next pass)."
+        "These were auto-labeled by the cron (the opener will pick them up on its next pass)."
         if apply_mode
         else "These WOULD be auto-labeled if the cron ran with --apply (the "
         "current run was dry-run only — the labels are NOT on the issues yet)."
@@ -353,7 +353,7 @@ def format_auto_labeled_section(backlog: dict[str, Any]) -> str:
         applied = item.get("applied", False)
         applied_marker = "" if applied else " _(dry-run; not yet applied)_"
         lines.append(
-            f"- {repo}#{num} → **{prio}**{applied_marker} — _{title[:80]}_ " f"({age:.0f}d stale)"
+            f"- {repo}#{num} → **{prio}**{applied_marker} — _{title[:80]}_ ({age:.0f}d stale)"
         )
     return header + "\n".join(lines) + "\n"
 
@@ -615,6 +615,7 @@ def write_desktop_reminder(
     output_dir: Path,
     workflows_steward_root: Path,
     undecided_summary: dict[str, Any] | None = None,
+    improvements: Path | None = None,
 ) -> Path:
     """Write a persistent reminder file to the user's desktop.
 
@@ -715,7 +716,7 @@ def write_desktop_reminder(
             detail_parts = []
             if needs_human_count:
                 detail_parts.append(
-                    f"{needs_human_count} backlog item" f"{'s' if needs_human_count != 1 else ''}"
+                    f"{needs_human_count} backlog item{'s' if needs_human_count != 1 else ''}"
                 )
             if docs_drift_signal_count:
                 detail_parts.append(
@@ -777,7 +778,7 @@ def write_desktop_reminder(
         detail_parts = []
         if needs_human_count:
             detail_parts.append(
-                f"{needs_human_count} backlog item" f"{'s' if needs_human_count != 1 else ''}"
+                f"{needs_human_count} backlog item{'s' if needs_human_count != 1 else ''}"
             )
         if docs_drift_signal_count:
             detail_parts.append(
@@ -865,6 +866,9 @@ def write_desktop_reminder(
 """
     )
 
+    improvements_link = (
+        f"- Monthly product improvements: `{improvements}`\n" if improvements else ""
+    )
     body = f"""# Weekly repo-review packet ready — {today}
 
 - Decision packet: `{packet_path}`
@@ -885,7 +889,7 @@ rm "{target}"
 
 - Packet: `{packet_path}`
 - Queue: `{queue_path}`
-- Output dir: `{output_dir}`
+{improvements_link}- Output dir: `{output_dir}`
 - Generated: {today} (UTC)
 
 If this file isn't deleted by next Wednesday's cron run, that run will overwrite it with the next cycle's summary.
@@ -948,10 +952,12 @@ def main() -> int:
         action="store_true",
         help="suppress the desktop file (still shows the notification)",
     )
+    parser.add_argument("--improvements", type=Path, help="Link to the separate monthly list.")
     args = parser.parse_args()
 
     output_dir = args.output_dir.resolve()
     queue_path = args.queue.resolve()
+    improvements_path = args.improvements.resolve() if args.improvements else None
     packet_path = output_dir / "human-decision-packet.md"
     # output_dir is typically <root>/docs/reports/repo-review/, so the steward
     # root is 3 levels up. Walk parents safely instead of guessing.
@@ -1017,8 +1023,7 @@ def main() -> int:
     if not args.skip_notification:
         count_prefix = "" if undecided_readable else "at least "
         candidate_label = (
-            f"{count_prefix}{undecided_count} agreed candidate"
-            f"{'s' if undecided_count != 1 else ''}"
+            f"{count_prefix}{undecided_count} agreed candidate{'s' if undecided_count != 1 else ''}"
         )
         waiting_text = f"{candidate_label} awaiting decision"
         if held_count or conflict_count:
@@ -1107,6 +1112,7 @@ def main() -> int:
             output_dir=output_dir,
             workflows_steward_root=workflows_steward_root,
             undecided_summary=undecided,
+            improvements=improvements_path,
         )
         print(f"[notify] wrote {target}")
 

@@ -42,7 +42,7 @@ import tomllib
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -353,7 +353,12 @@ def prior_converged_for_skip_check(output_dir: Path, repo: str) -> dict[str, Any
 def round1_fingerprint_from_findings(
     output_dir: Path, repo: str, agents: list[str]
 ) -> tuple[tuple[str, ...], ...] | None:
-    """Compute the round-1 fingerprint by reading both agents' findings.json."""
+    """Compute the round-1 fingerprint by reading both agents' findings.json.
+
+    Includes both ordinary candidates and extend_proposal in the fingerprint to
+    ensure that new proposals trigger a full review cycle rather than being
+    silently skipped.
+    """
     safe = repo.replace("/", "__")
     fingerprints: list[tuple[str, ...]] = []
     for agent in agents:
@@ -370,7 +375,32 @@ def round1_fingerprint_from_findings(
             design_refs = cand.get("design_refs") or []
             primary_ref = str(design_refs[0]) if design_refs else ""
             fingerprints.append((title, gap, primary_ref))
+        # Include extend_proposal in fingerprint to prevent skip when proposal changes
+        proposal = data.get("extend_proposal")
+        if proposal is not None and isinstance(proposal, dict):
+            title = str(proposal.get("title") or "").strip()
+            gap = str(proposal.get("gap") or "").strip()
+            design_refs = proposal.get("design_refs") or []
+            primary_ref = str(design_refs[0]) if design_refs else ""
+            fingerprints.append((title, gap, primary_ref))
     return tuple(sorted(fingerprints))
+
+
+def round1_findings_have_extend_proposal(output_dir: Path, repo: str, agents: list[str]) -> bool:
+    """True when any agent's round-1 findings include an extend_proposal dict."""
+    safe = repo.replace("/", "__")
+    for agent in agents:
+        path = output_dir / "round1" / agent / safe / "findings.json"
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        proposal = data.get("extend_proposal")
+        if proposal is not None and isinstance(proposal, dict):
+            return True
+    return False
 
 
 def should_skip_cycle(
@@ -399,6 +429,10 @@ def should_skip_cycle(
     for dl in prior.get("deadlocked_candidates") or []:
         if isinstance(dl, dict):
             prior_candidates.append(dl)
+    # Include extend_candidates in prior fingerprint to match round1_fingerprint_from_findings
+    for ext in prior.get("extend_candidates") or []:
+        if isinstance(ext, dict):
+            prior_candidates.append(ext)
 
     prior_fp = candidate_fingerprint(prior_candidates)
     current_fp = round1_fingerprint_from_findings(output_dir, repo, agents)
@@ -429,12 +463,19 @@ def write_skip_converged(output_dir: Path, repo: str, reason: str) -> Path:
         for findings in [agent_dir / safe / "findings.json"]
         if findings.is_file()
     ]
+    # Preserve at most one already-confirmed extend_candidates item from prior converged state
+    # instead of raw unconfirmed round-1 extend_proposal objects. This ensures skip output
+    # passes validate_converged_set and write_improvements.
+    prior = prior_converged_for_skip_check(output_dir, repo)
+    prior_extend = prior.get("extend_candidates") if prior else None
+    extend_candidates = prior_extend[:1] if prior_extend and isinstance(prior_extend, list) else []
     payload = {
         "schema_version": "v1",
         "repo": repo,
         "turns_completed": 0,
         "round1_sources": round1_sources,
         "converged_candidates": [],
+        "extend_candidates": extend_candidates,
         "deadlocked_candidates": [],
         "dropped_candidates": [],
         "meta_candidate": None,
@@ -1010,6 +1051,7 @@ def coordinate_repo(
     round2_timeout: int,
     max_turns: int,
     skip_gate_enabled: bool,
+    extend_due: bool = False,
     repair_attempts: int = 2,
 ) -> dict[str, Any]:
     """Run the full Phase-4 flow for one repo. Returns a small report dict."""
@@ -1042,6 +1084,8 @@ def coordinate_repo(
         "--turn-timeout",
         str(round1_timeout),
     ]
+    if extend_due:
+        r1_cmd.append("--extend")
     r1_result, r1_attempts, r1_repairs = run_subprocess_with_repairs(
         r1_cmd,
         cwd=workflows_steward_root,
@@ -1065,6 +1109,16 @@ def coordinate_repo(
     # 2. Skip-this-cycle gate (after round-1, before round-2).
     if skip_gate_enabled:
         should_skip, reason = should_skip_cycle(output_dir, repo, agents)
+        if (
+            should_skip
+            and extend_due
+            and round1_findings_have_extend_proposal(output_dir, repo, agents)
+        ):
+            should_skip = False
+            reason = (
+                "extend-due monthly review with extend_proposal — "
+                "bypass unchanged-cycle shortcut"
+            )
         report["skip_gate_fired"] = should_skip
         report["skip_reason"] = reason
         if should_skip:
@@ -1196,6 +1250,7 @@ def coordinate_repo_with_restarts(
     round2_timeout: int,
     max_turns: int,
     skip_gate_enabled: bool,
+    extend_due: bool = False,
     repair_attempts: int = 2,
 ) -> dict[str, Any]:
     """Coordinate a repo, restarting the full provenance chain on head drift."""
@@ -1215,6 +1270,7 @@ def coordinate_repo_with_restarts(
             round2_timeout=round2_timeout,
             max_turns=max_turns,
             skip_gate_enabled=skip_gate_enabled,
+            extend_due=extend_due,
             repair_attempts=repair_attempts,
         )
         failed_phase = failed_repo_phase(report)
@@ -1405,6 +1461,22 @@ def run(args: argparse.Namespace) -> int:
             )
             return 1
 
+    try:
+        from scripts.repo_review_improvements import (
+            active_improvements_markdown,
+            monthly_review_due,
+            write_improvements,
+        )
+    except ModuleNotFoundError:
+        from repo_review_improvements import (  # type: ignore[no-redef]
+            active_improvements_markdown,
+            monthly_review_due,
+            write_improvements,
+        )
+    run_date = date.today()
+    improvements_path = output_dir / "improvements.json"
+    extend_due = monthly_review_due(improvements_path, run_date)
+
     # 2. Per-repo sequential coordination.
     reports: list[dict[str, Any]] = []
     for repo in target_repos:
@@ -1420,6 +1492,7 @@ def run(args: argparse.Namespace) -> int:
             round2_timeout=args.round2_timeout,
             max_turns=args.max_turns,
             skip_gate_enabled=not args.disable_skip_gate,
+            extend_due=extend_due,
             repair_attempts=getattr(args, "repair_attempts", 2),
         )
         reports.append(report)
@@ -1747,11 +1820,18 @@ def run(args: argparse.Namespace) -> int:
             audit=pre_notify_provenance,
         )
         print(
-            "[coordinator] fleet provenance FAILED before notify; "
-            "publishable outputs quarantined",
+            "[coordinator] fleet provenance FAILED before notify; publishable outputs quarantined",
             file=sys.stderr,
         )
         return 1
+
+    # 5.5 Publish the monthly improvements report if due.
+    num_improvements = (
+        write_improvements(improvements_path, target_repos, run_date) if extend_due else 0
+    )
+    improvements_md_path = active_improvements_markdown(improvements_path, run_date)
+    if num_improvements > 0:
+        print(f"[coordinator] published {num_improvements} improvement(s) to {improvements_path}")
 
     # 6. Surface the cycle outcome to the human reviewer (macOS notification +
     #    persistent desktop file). The cron does NOT auto-upload; humans must
@@ -1774,6 +1854,8 @@ def run(args: argparse.Namespace) -> int:
         "--workflows-steward-root",
         str(workflows_steward_root),
     ]
+    if improvements_md_path is not None:
+        notify_cmd.extend(["--improvements", str(improvements_md_path)])
     notify_result = run_subprocess(
         notify_cmd,
         cwd=workflows_steward_root,

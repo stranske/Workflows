@@ -512,12 +512,12 @@ def test_returns_path_recipe_is_valid_and_ordered(
         {
             "step": "deliverable-render",
             "file": "return-statistics.html",
-            "contains": "Annual return: 31.03%",
+            "contains": "Annual return, 1 year, net of fees, USD: 31.03%",
         },
         {
             "step": "deliverable-render",
             "file": "return-statistics.html",
-            "contains": "Maximum drawdown: 5.70%",
+            "contains": "Maximum drawdown, 1 year, net of fees, USD: 5.70%",
         },
         {
             "step": "deliverable-render",
@@ -592,7 +592,8 @@ args = parser.parse_args()
 assert Path(args.metrics).is_file() and Path(args.returns).is_file()
 assert Path(args.document_root).is_dir()
 Path(args.out).write_text(
-    "Annual return: 31.03%\\nMaximum drawdown: 5.70%\\n"
+    "Annual return, 1 year, net of fees, USD: 31.03%\\n"
+    "Maximum drawdown, 1 year, net of fees, USD: 5.70%\\n"
     '<a href="source/frtib-ipr-2026-04.pdf#page=6">April 2026</a>\\n',
     encoding="utf-8",
 )

@@ -1937,10 +1937,19 @@ function buildCampaignCommitAuthorization({
   const expected = [...new Set((expectedRepositories || []).map(String).filter(Boolean))].sort();
   const resultRows = Array.isArray(report?.results) ? report.results : [];
   const rows = [];
+  const notDelivered = [];
   for (const repository of expected) {
     const matches = resultRows.filter(
       (result) => `${result.owner || ''}/${result.repo || ''}`.replace(/^\//, '') === repository,
     );
+    // Only a confirmed Actions-disabled consumer leaves the required set; it is
+    // named as not delivered. A plain error still blocks (#6311).
+    if (matches.length > 0 && matches.every(
+      (result) => String(result.status || '') === 'consumer_actions_disabled',
+    )) {
+      notDelivered.push({ repository, reason: 'consumer_actions_disabled' });
+      continue;
+    }
     const actionable = matches.filter((result) => Number(result.pr) > 0);
     const prepared = actionable.find(
       (result) => String(result.status || '') === 'campaign_prepared',
@@ -2000,11 +2009,12 @@ function buildCampaignCommitAuthorization({
   }
   return {
     schema: 'workflows.sync-campaign-commit-authorization/v1',
-    authorized: errors.length === 0 && rows.length === expected.length,
+    authorized: errors.length === 0 && rows.length === expected.length - notDelivered.length,
     generated_at: generatedAt,
     plan_id: String(planId || ''),
     source_commit: String(sourceCommit || ''),
     rows,
+    not_delivered: notDelivered,
     errors,
   };
 }
@@ -2029,6 +2039,10 @@ function formatCampaignCommitSummary({ report, authorization, expectedRepositori
   const results = report.results || [];
   const byRepository = new Map(results.map(result => [`${result.owner}/${result.repo}`, result]));
   const authorizedRepositories = new Set(authorization.rows.map(row => row.repository));
+  const notDelivered = (Array.isArray(authorization.not_delivered) ? authorization.not_delivered : [])
+    .filter(row => roster.has(row.repository));
+  const excludedRepositories = new Set(notDelivered.map(row => row.repository));
+  const coveredCount = authorizedRepositories.size + excludedRepositories.size;
   const prepared = authorization.rows.filter(row => !row.no_change && results.some(result =>
     result.status === 'campaign_prepared' && `${result.owner}/${result.repo}` === row.repository
     && Number(result.pr) === row.pr && result.head_sha === row.head_sha
@@ -2036,15 +2050,18 @@ function formatCampaignCommitSummary({ report, authorization, expectedRepositori
     && result.delivery_generation === row.delivery_generation)).length;
   const noChange = authorization.rows.filter(row => row.no_change).length;
   const merged = authorization.rows.length - prepared - noChange;
-  const drainable = authorization.authorized && authorizedRepositories.size === roster.size ? prepared : 0;
+  const drainable = authorization.authorized && coveredCount === roster.size ? prepared : 0;
   const lines = [
     `Fleet commit preflight: awaiting merge ${prepared}/${roster.size}, drainable now ${drainable}/${roster.size}, `
-    + `already merged ${merged}, verified no change ${noChange}.`,
+    + `already merged ${merged}, verified no change ${noChange}, not delivered ${notDelivered.length}.`,
   ];
+  for (const row of notDelivered) {
+    lines.push(`- ${row.repository}: not delivered (${row.reason}); owner=repository-owner; next=enable-consumer-actions`);
+  }
   if (drainable) lines.push('Drainable heads still require their final exact-head merge check.');
   if (!authorization.authorized) {
     for (const repository of roster) {
-      if (authorizedRepositories.has(repository)) continue;
+      if (authorizedRepositories.has(repository) || excludedRepositories.has(repository)) continue;
       const result = byRepository.get(repository);
       // Earlier reports used a seal-stage placeholder for active review debt.
       const awaitingReviewer = result?.status === 'review_blocked'
@@ -2055,7 +2072,7 @@ function formatCampaignCommitSummary({ report, authorization, expectedRepositori
       const subject = result?.pr ? `${repository}#${result.pr}` : repository;
       lines.push(`- ${subject}: ${result?.status || 'missing exact-plan evidence'}; owner=${owner}; next=${next}`);
     }
-    if (authorizedRepositories.size === roster.size) {
+    if (coveredCount === roster.size) {
       lines.push('- Fleet authorization denied; owner=maint-71; next=reconcile-exact-plan-authorization');
     }
   }

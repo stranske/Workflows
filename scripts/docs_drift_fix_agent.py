@@ -857,7 +857,7 @@ def apply_issues(
     plan: dict[str, Any], *, priority_label: str | None = None
 ) -> list[dict[str, Any]]:
     created: list[dict[str, Any]] = []
-    existing_by_marker: dict[str, tuple[str, str]] = {}
+    existing_by_marker: dict[str, list[Any]] = {}
     legacy_markers = _legacy_markers_by_finding(plan)
     for batch in plan["batches"]:
         serialized_findings = batch.get("findings") or []
@@ -884,48 +884,39 @@ def apply_issues(
         # In worst-page mode apply_worst_page has just read that no repair is open, so no finding can
         # be covered; one search per finding would spend about 100 calls on a 47-finding page.
         for marker, indexes in () if plan.get("worst_page") else marker_indexes.items():
-            if marker in existing_by_marker:
-                body, url = existing_by_marker[marker]
-                matched_indexes = indexes
-                if marker in legacy_finding_markers:
-                    matched_indexes = {
-                        index
-                        for index in indexes
-                        if _legacy_v1_issue_body_contains_finding(body, findings[index])
-                    }
-                if matched_indexes or marker not in legacy_finding_markers:
-                    covered_markers[marker] = url
-                    covered_indexes.update(matched_indexes)
-                    continue
-            list_result = subprocess.run(
-                [
-                    "gh",
-                    "issue",
-                    "list",
-                    "--repo",
-                    plan["repo"],
-                    "--state",
-                    "open",
-                    "--label",
-                    "documentation",
-                    "--search",
-                    f'"{marker}" in:body',
-                    "--limit",
-                    "1",
-                    "--json",
-                    "body,url",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=60,
-            )
-            if list_result.returncode != 0:
-                raise RuntimeError(f"gh issue list failed: {list_result.stderr.strip()}")
-            matches = json.loads(list_result.stdout or "[]")
-            if not isinstance(matches, list):
-                raise ValueError("gh issue list returned a non-list payload")
-            for row in matches:
+            # A legacy marker can be shared by distinct findings in separate batches. Cache
+            # the search results (including misses), then match each batch's own findings.
+            if marker not in existing_by_marker:
+                list_result = subprocess.run(
+                    [
+                        "gh",
+                        "issue",
+                        "list",
+                        "--repo",
+                        plan["repo"],
+                        "--state",
+                        "open",
+                        "--label",
+                        "documentation",
+                        "--search",
+                        f'"{marker}" in:body',
+                        "--limit",
+                        "1",
+                        "--json",
+                        "body,url",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=60,
+                )
+                if list_result.returncode != 0:
+                    raise RuntimeError(f"gh issue list failed: {list_result.stderr.strip()}")
+                matches = json.loads(list_result.stdout or "[]")
+                if not isinstance(matches, list):
+                    raise ValueError("gh issue list returned a non-list payload")
+                existing_by_marker[marker] = matches
+            for row in existing_by_marker[marker]:
                 body = str(row.get("body") or "") if isinstance(row, Mapping) else ""
                 if isinstance(row, Mapping) and marker in body:
                     url = str(row.get("url") or "")
@@ -938,7 +929,6 @@ def apply_issues(
                         }
                     if not matched_indexes and marker in legacy_finding_markers:
                         continue
-                    existing_by_marker[marker] = (body, url)
                     covered_markers[marker] = url
                     covered_indexes.update(matched_indexes)
                     break
@@ -980,6 +970,7 @@ def apply_issues(
         else:
             issue_body = legacy_issue_body
             issue_markers = [legacy_marker]
+        issue_body = f"{issue_body.rstrip()}\n\n{' '.join(issue_markers)}\n"
         result = subprocess.run(
             [
                 "gh",
@@ -990,7 +981,7 @@ def apply_issues(
                 "--title",
                 batch["issue_title"],
                 "--body",
-                f"{issue_body.rstrip()}\n\n{' '.join(issue_markers)}\n",
+                issue_body,
                 "--label",
                 "documentation",
                 # The opener orders work by priority:* labels; an issue filed without one is
@@ -1002,12 +993,13 @@ def apply_issues(
             check=False,
             timeout=60,
         )
+        issue_url = result.stdout.strip()
         created.append(
             {
                 "batch_id": batch["batch_id"],
                 "disposition": "created",
                 "returncode": result.returncode,
-                "stdout": result.stdout.strip(),
+                "stdout": issue_url,
                 "stderr": result.stderr.strip(),
             }
         )
@@ -1015,6 +1007,8 @@ def apply_issues(
             raise RuntimeError(
                 f"gh issue create failed for {batch['batch_id']}: {result.stderr.strip()}"
             )
+        for marker in issue_markers:
+            existing_by_marker.setdefault(marker, []).append({"body": issue_body, "url": issue_url})
     return created
 
 

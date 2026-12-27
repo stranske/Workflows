@@ -2119,3 +2119,12 @@ def test_meta_helpers_ignore_malformed_records_and_preserve_deadlock_reason() ->
     meta, status = runner.converge_meta(proposals, {"codex", "claude"})
     assert status == "deadlocked"
     assert meta is not None and meta["__rejected_by"] == ["claude"]
+
+
+def test_candidate_for_resolution_preserves_round1_scope() -> None:
+    """#6075: agreed round-2 candidates keep the round-1 scope (e.g. extend)."""
+    key = runner.CandidateKey(source_agent="codex", candidate_index=1)
+    resolution = runner.CandidateResolution(key=key, status="converged-keep")
+    round1_index = {key: {"scope": "extend", "title": "Finish near-limit exposure surfacing"}}
+    cand = runner.candidate_for_resolution(resolution, round1_index)
+    assert cand["scope"] == "extend"

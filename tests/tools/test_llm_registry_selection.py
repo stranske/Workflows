@@ -380,6 +380,21 @@ def test_unresolved_explicit_slot_pin_fails_closed(
     assert registry.configured_model_for_provider("openai") == ""
 
 
+def test_explicit_slot_pin_matching_reviewed_profile_is_retained(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    registry_path = tmp_path / "registry.json"
+    slots_path = tmp_path / "slots.json"
+    _write_registry(registry_path, selected="model-frontier")
+    _write_slots(slots_path, model="model-frontier", profile="verifier-balanced")
+    monkeypatch.setenv(registry.ENV_MODEL_REGISTRY_CONFIG, str(registry_path))
+    monkeypatch.setenv(registry.ENV_SLOT_CONFIG, str(slots_path))
+
+    assert registry.load_slot_config() == [
+        registry.SlotDefinition(name="slot1", provider="openai", model="model-frontier")
+    ]
+
+
 def test_bundled_stale_slot_pin_uses_reviewed_registry_selection(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -400,6 +415,49 @@ def test_bundled_stale_slot_pin_uses_reviewed_registry_selection(
             model="model-balanced",
         )
     ]
+
+
+def test_bundled_slots_discard_a_fallback_blocked_during_resolution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    registry_path = tmp_path / "registry.json"
+    _write_registry(registry_path)
+    payload = json.loads(registry_path.read_text(encoding="utf-8"))
+    payload["models"].append(
+        {"provider": "anthropic", "model_id": "claude-current", "lifecycle": "current"}
+    )
+    registry_path.write_text(json.dumps(payload), encoding="utf-8")
+    slots_path = tmp_path / "slots.json"
+    slots_path.write_text(
+        json.dumps(
+            {
+                "slots": [
+                    {"provider": "openai"},
+                    {"provider": "anthropic", "model": "claude-current"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(registry.ENV_MODEL_REGISTRY_CONFIG, str(registry_path))
+    monkeypatch.delenv(registry.ENV_SLOT_CONFIG, raising=False)
+    monkeypatch.setattr(registry, "DEFAULT_SLOT_CONFIG_PATH", slots_path)
+    openai = registry.SlotDefinition(name="slot1", provider="openai", model="model-balanced")
+    anthropic = registry.SlotDefinition(name="slot2", provider="anthropic", model="claude-current")
+    assert registry.load_slot_config() == [openai, anthropic]
+
+    default_slots = registry.default_slots
+
+    def defaults_then_block(*, github_default_model: str) -> list[registry.SlotDefinition]:
+        defaults = default_slots(github_default_model=github_default_model)
+        payload["models"][1]["blocked"] = True
+        registry_path.write_text(json.dumps(payload), encoding="utf-8")
+        return defaults
+
+    monkeypatch.setattr(registry, "default_slots", defaults_then_block)
+
+    assert registry.load_slot_config() == [anthropic]
+    assert "Skipping blocked LLM model in slot config: openai/model-balanced" in caplog.messages
 
 
 @pytest.mark.parametrize("legacy_pin", ["gpt-5.2", "gpt-5.4"])

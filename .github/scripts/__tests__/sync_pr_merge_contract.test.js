@@ -523,6 +523,39 @@ test('campaign commit summary pairs prepared and drainable counts from the exact
   assert.match(summarize(), /awaiting merge 0\/4, drainable now 0\/4, already merged 0, verified no change 4/);
 });
 
+test('campaign authorization excludes a consumer with Actions disabled and names it', () => {
+  const expectedRepositories = ['stranske/Travel', 'stranske/Disabled'];
+  const prepared = { owner: 'stranske', repo: 'Travel', pr: 11, branch: 'sync/workflows-delivery',
+    head_sha: 'head-11', delivery_generation: 'generation-11', status: 'campaign_prepared',
+    plan_id: 'plan-abc', source_commit: 'source-abc' };
+  const build = (other) => {
+    const report = { inputs: { sync_hash: 'campaign', registered_repos: expectedRepositories },
+      results: [prepared, other] };
+    const authorization = buildCampaignCommitAuthorization({
+      report, expectedRepositories, planId: 'plan-abc', sourceCommit: 'source-abc',
+    });
+    return { authorization,
+      summary: formatCampaignCommitSummary({ report, authorization, expectedRepositories }) };
+  };
+  const disabled = build({ owner: 'stranske', repo: 'Disabled', status: 'consumer_actions_disabled',
+    error: 'GitHub Actions is disabled for stranske/Disabled' });
+  assert.equal(disabled.authorization.authorized, true, disabled.authorization.errors.join(', '));
+  assert.deepEqual(disabled.authorization.rows.map((row) => row.repository), ['stranske/Travel']);
+  assert.deepEqual(disabled.authorization.not_delivered,
+    [{ repository: 'stranske/Disabled', reason: 'consumer_actions_disabled' }]);
+  assert.equal(hasCampaignCommitAuthorization(disabled.authorization), true);
+  assert.match(disabled.summary, /drainable now 1\/2, already merged 0, verified no change 0, not delivered 1/);
+  assert.match(disabled.summary, /stranske\/Disabled: not delivered \(consumer_actions_disabled\)/);
+
+  const errored = build({ owner: 'stranske', repo: 'Disabled', status: 'error',
+    error: 'HttpError: Resource not accessible by personal access token' });
+  assert.equal(errored.authorization.authorized, false);
+  assert.deepEqual(errored.authorization.not_delivered, []);
+  assert.match(errored.authorization.errors.join(','), /stranske\/Disabled: campaign is not prepared \(error\)/);
+  assert.match(errored.summary, /drainable now 0\/2/);
+  assert.match(errored.summary, /- stranske\/Disabled: error; owner=maint-71/);
+});
+
 test('hasCampaignCommitAuthorization rejects empty or partial authorization payloads', () => {
   assert.equal(hasCampaignCommitAuthorization({}), false);
   assert.equal(hasCampaignCommitAuthorization({ authorized: true }), false);

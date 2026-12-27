@@ -51,6 +51,7 @@ try:
     from scripts.repo_review_round2_runner import (
         invoke_agent,
     )
+    from scripts.repo_review_round2_schema import validate_extend_candidate
     from scripts.repo_review_state import (
         begin_attempt,
         finish_attempt,
@@ -71,6 +72,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct script execution
     from repo_review_round2_runner import (  # type: ignore[no-redef]
         invoke_agent,
     )
+    from repo_review_round2_schema import validate_extend_candidate  # type: ignore[no-redef]
     from repo_review_state import (  # type: ignore[no-redef]
         begin_attempt,
         finish_attempt,
@@ -110,7 +112,7 @@ def findings_provenance_path(findings_path: Path) -> Path:
 
 
 def validate_findings_provenance(
-    findings_path: Path, *, repo: str, agent: str, source_commit: str
+    findings_path: Path, *, repo: str, agent: str, source_commit: str, extend: bool = False
 ) -> list[str]:
     path = findings_provenance_path(findings_path)
     try:
@@ -120,6 +122,8 @@ def validate_findings_provenance(
     if not isinstance(data, dict):
         return ["findings provenance must be an object"]
     errors: list[str] = []
+    if data.get("extend", False) is not extend:
+        errors.append("provenance extend mode does not match this run")
     for key, expected in (
         ("schema", "repo-review-round1-provenance/v1"),
         ("repo", repo),
@@ -132,7 +136,7 @@ def validate_findings_provenance(
 
 
 def write_findings_provenance(
-    findings_path: Path, *, repo: str, agent: str, source_commit: str
+    findings_path: Path, *, repo: str, agent: str, source_commit: str, extend: bool = False
 ) -> None:
     path = findings_provenance_path(findings_path)
     path.write_text(
@@ -142,6 +146,7 @@ def write_findings_provenance(
                 "repo": repo,
                 "agent": agent,
                 "source_commit": source_commit,
+                **({"extend": True} if extend else {}),
                 "recorded_at": datetime.now(UTC).isoformat(),
             },
             indent=2,
@@ -495,6 +500,7 @@ def build_agent_prompt(
     findings_out: Path,
     template_path: Path,
     workflows_steward_root: Path,
+    extend: bool = False,
 ) -> str:
     """Render the round-1 prompt by appending the per-run variables.
 
@@ -533,6 +539,21 @@ def build_agent_prompt(
         "and the path written to.\n\n"
         "---\n\n"
     )
+    if extend:
+        header += (
+            "**Monthly product proposal**: in addition to the usual findings, set "
+            '`extend_proposal` to null or one candidate object with `"scope": "extend"`. '
+            "Finish a capability the product code almost implements and size it for at most "
+            "two weeks. Bug fixes, tests and documentation are ineligible as proposals. "
+            "Keep this object outside `candidates` and keep the weekly summaries and "
+            "no-new-work justification focused on repairs. Include the ordinary candidate "
+            "fields, at least four concrete tasks and three verifiable acceptance criteria. "
+            "Add `product_contract` (`docs/PRODUCT_CONTRACT.md:line`), `closest_code` "
+            "(`file:line`), `searches` (commands and results showing the capability is "
+            "missing), `live_check` (one real `input` and `expected_output`), and "
+            "`strongest_objection` (the strongest reason to skip it). Return null if "
+            "the repository is tooling or the evidence does not support a proposal.\n\n"
+        )
     return header + template
 
 
@@ -554,6 +575,7 @@ def invoke_round1_agent(
     retries: int,
     workflows_steward_root: Path,
     source_commit: str,
+    extend: bool = False,
 ) -> AgentResult:
     findings_path = round1_findings_path(output_dir, agent, repo)
     findings_path.parent.mkdir(parents=True, exist_ok=True)
@@ -568,6 +590,7 @@ def invoke_round1_agent(
         findings_out=findings_path,
         template_path=template_path,
         workflows_steward_root=workflows_steward_root,
+        extend=extend,
     )
     prompt = (
         f"Runner-attested review source commit for `{repo_path.resolve()}`: `{source_commit}`. "
@@ -589,12 +612,13 @@ def invoke_round1_agent(
             # before reusing — a stale or malformed findings.json should not
             # be silently accepted.
             errors = [
-                *_validate_findings_file(findings_path, expected_repo=repo),
+                *_validate_findings_file(findings_path, expected_repo=repo, extend=extend),
                 *validate_findings_provenance(
                     findings_path,
                     repo=repo,
                     agent=agent,
                     source_commit=source_commit,
+                    extend=extend,
                 ),
             ]
             if not errors:
@@ -630,7 +654,7 @@ def invoke_round1_agent(
         if not ok:
             last_error = f"attempt {attempt + 1}: {message}"
             if findings_path.is_file():
-                errors = _validate_findings_file(findings_path, expected_repo=repo)
+                errors = _validate_findings_file(findings_path, expected_repo=repo, extend=extend)
                 if not errors:
                     try:
                         write_findings_provenance(
@@ -638,6 +662,7 @@ def invoke_round1_agent(
                             repo=repo,
                             agent=agent,
                             source_commit=source_commit,
+                            extend=extend,
                         )
                     except OSError as exc:
                         last_error += f"; cannot attest defensive findings: {exc}"
@@ -658,7 +683,7 @@ def invoke_round1_agent(
             )
             continue
 
-        errors = _validate_findings_file(findings_path, expected_repo=repo)
+        errors = _validate_findings_file(findings_path, expected_repo=repo, extend=extend)
         if errors:
             last_error = (
                 f"attempt {attempt + 1}: findings.json failed schema validation: "
@@ -677,6 +702,7 @@ def invoke_round1_agent(
                 repo=repo,
                 agent=agent,
                 source_commit=source_commit,
+                extend=extend,
             )
         except OSError as exc:
             last_error = f"attempt {attempt + 1}: cannot write findings provenance: {exc}"
@@ -699,12 +725,25 @@ def invoke_round1_agent(
     )
 
 
-def _validate_findings_file(path: Path, *, expected_repo: str) -> list[str]:
+def _validate_findings_file(path: Path, *, expected_repo: str, extend: bool = False) -> list[str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return [f"cannot parse JSON: {exc}"]
-    return validate_findings(data, expected_repo=expected_repo)
+    errors = validate_findings(data, expected_repo=expected_repo)
+    if errors:
+        return errors
+    if any(candidate.get("scope") == "extend" for candidate in data["candidates"]):
+        errors.append("extend candidates belong in extend_proposal")
+    proposal = data.get("extend_proposal")
+    if extend and "extend_proposal" not in data:
+        errors.append("extend_proposal: provide one proposal or null")
+    if proposal is not None:
+        if not extend:
+            errors.append("extend_proposal: must be an extend object in --extend mode")
+        else:
+            errors.extend(validate_extend_candidate(proposal, "extend_proposal"))
+    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -848,6 +887,7 @@ def run(args: argparse.Namespace) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
 
     agents = list(args.agents)
+    extend = getattr(args, "extend", False) and (repo_path / "docs/PRODUCT_CONTRACT.md").is_file()
     print(
         f"[round1] {args.repo}: spawning {len(agents)} agent(s) in parallel: "
         f"{', '.join(agents)} (timeout={args.turn_timeout}s)"
@@ -869,6 +909,7 @@ def run(args: argparse.Namespace) -> int:
                 retries=args.retries,
                 workflows_steward_root=workflows_steward_root,
                 source_commit=source_commit,
+                extend=extend and agent == agents[0],
             )
             for agent in agents
         }
@@ -949,6 +990,9 @@ def main() -> int:
         nargs="+",
         default=list(PRODUCTION_AGENTS),
         help="agent identifiers to spawn (default: codex claude)",
+    )
+    parser.add_argument(
+        "--extend", action="store_true", help="Request one monthly product proposal."
     )
     parser.add_argument(
         "--gitnexus-bin",

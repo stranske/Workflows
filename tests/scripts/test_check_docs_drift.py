@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from pathlib import Path
-from subprocess import CompletedProcess, TimeoutExpired
+from subprocess import CompletedProcess, TimeoutExpired, run
 
 import pytest
 from scripts import check_docs_drift as docs_drift
 from scripts.check_docs_drift import (
+    DEFAULT_DOCS,
     _inline_code_tokens,
     _is_repo_path_token,
     _is_root_workflow_path,
@@ -15,6 +16,7 @@ from scripts.check_docs_drift import (
     _workflow_token_context,
     build_report,
     check_dangling_references,
+    check_docs_drift,
     check_workflow_inventory,
     format_human_report,
     main,
@@ -224,6 +226,17 @@ def test_check_workflow_inventory_reports_documented_but_missing_workflow(
 
     assert [(record["type"], record["path"]) for record in drift] == [
         ("documented_but_missing", "missing.yml")
+    ]
+
+
+def test_check_workflow_inventory_detects_root_path_after_escaped_newline(tmp_path: Path) -> None:
+    root = _repo(
+        tmp_path,
+        workflows_doc=r"Inventory entry: \n.github/workflows/retired.yml" + "\n",
+    )
+
+    assert [(record["type"], record["path"]) for record in check_workflow_inventory(root)] == [
+        ("documented_but_missing", "retired.yml")
     ]
 
 
@@ -440,6 +453,41 @@ def test_cli_without_docs_skips_absent_default_docs(tmp_path: Path, capsys) -> N
     # No docs/ci/WORKFLOWS.md: the default doc is dropped instead of raising.
     assert main(["--repo-root", str(tmp_path)]) == 0
     assert capsys.readouterr().out == "Docs drift: 0\n"
+
+
+def test_cli_json_and_report_outputs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _repo(tmp_path, workflows_doc="Inventory intentionally empty.\n")
+    report_path = tmp_path / "drift.json"
+
+    assert main(["--repo-root", str(root), "--json", "--report", str(report_path)]) == 0
+
+    stdout_report = json.loads(capsys.readouterr().out)
+    file_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert stdout_report["summary"]["drift"] == 0
+    assert file_report["summary"]["drift"] == 0
+
+
+def test_cli_only_filter_limits_json_drift_records(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repo(
+        tmp_path,
+        workflows=("orphan.yml", "unselected.yml", "other.yml"),
+        workflows_doc="Documents `other.yml` only.\n",
+    )
+
+    assert main(["--repo-root", str(root), "--only", "orphan.yml", "--json"]) == 1
+
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["path"] for item in payload["drift"]] == ["orphan.yml"]
+
+
+def test_cli_missing_requested_doc_returns_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--repo-root", str(tmp_path), "--docs", "missing.md"]) == 2
+    captured = capsys.readouterr()
+    assert "requested docs not found" in captured.err
 
 
 def test_template_context_slash_path_is_not_a_root_mention() -> None:

@@ -4450,6 +4450,21 @@ const APP_REST_READS = new Set([
 const OWNER_ONLY = Symbol('maint71-owner-only');
 const APP_READ_COOLDOWN = Symbol('maint71-app-read-cooldown');
 
+// Read a consumer's GitHub Actions permission afresh on every pass. Nothing
+// caches this answer, so a repository whose Actions is enabled again rejoins
+// the delivery on the next pass without a manual step (#6311).
+async function readConsumerActionsPermission({ owner, repo, withRetry }) {
+  try {
+    const { data } = await withRetry((client) =>
+      client.rest.actions.getGithubActionsPermissionsRepository({ owner, repo }));
+    if (data?.enabled === false) return { state: 'disabled' };
+    if (data?.enabled === true) return { state: 'enabled' };
+    return { state: 'unreadable', error: 'response did not state whether Actions is enabled' };
+  } catch (error) {
+    return { state: 'unreadable', error: String(error?.message || error) };
+  }
+}
+
 function ownerOnly(what) {
   const error = new Error(`owner-only: ${what}`);
   error[OWNER_ONLY] = true;
@@ -5891,6 +5906,24 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
     });
   
     console.log(`\n=== ${owner}/${repo} ===`);
+
+    // A consumer with GitHub Actions disabled can never produce a Gate result,
+    // so waiting cannot clear it. Record it by name instead of as a generic
+    // error that blocks every other repository (#6311).
+    const actionsPermission = await readConsumerActionsPermission({ owner, repo, withRetry });
+    if (actionsPermission.state === 'disabled') {
+      console.log(`✗ ${repository}: GitHub Actions is disabled; not delivered this pass`);
+      results.push({
+        owner,
+        repo,
+        status: 'consumer_actions_disabled',
+        repository,
+        error: `GitHub Actions is disabled for ${repository}; it cannot produce a Gate result`,
+        blocker_owner: 'repository-owner',
+        next_command: 'enable-consumer-actions',
+      });
+      continue;
+    }
 
     if (!requestedSyncHash || requestedSyncHash === 'dev-tool') {
       devToolCandidates.push(await readDevToolCandidateAccounting({
@@ -7811,8 +7844,15 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
     } catch (e) {
       const message = e.graphqlFallbackError
         ? `${e.message}; GraphQL fallback unavailable: ${e.graphqlFallbackError}` : e.message;
-      console.log(`✗ Error processing ${repo}: ${message}`);
-      results.push({ owner, repo, status: 'error', error: message });
+      // Keep `error` byte-identical to today's value (callers match on it);
+      // an unreadable Actions permission is reported in its own field.
+      const errorRow = { owner, repo, status: 'error', error: message };
+      if (actionsPermission.state === 'unreadable') {
+        errorRow.actions_permission_error = `Actions permission could not be read: ${actionsPermission.error}`;
+      }
+      const permissionNote = errorRow.actions_permission_error ? `; ${errorRow.actions_permission_error}` : '';
+      console.log(`✗ Error processing ${repo}: ${message}${permissionNote}`);
+      results.push(errorRow);
 
       // A primary rate-limit error that reaches this outer catch is always
       // terminal: withRetry already tried token rotation and found no
@@ -7885,6 +7925,9 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   fs.mkdirSync(path.dirname(canaryEvidencePath), { recursive: true });
   fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  // Later refresh steps run when this report exists, even if another
+  // repository's error fails this step (#6311).
+  core.setOutput?.('report_written', 'true');
   fs.writeFileSync(
     canaryEvidencePath,
     `${JSON.stringify({
@@ -7967,6 +8010,15 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
   console.log(`Failed: ${failed}`);
   console.log(`Pending: ${pending}`);
   console.log(`Ready (not auto-merged): ${ready}`);
+  const actionsDisabled = results
+    .filter((result) => result.status === 'consumer_actions_disabled')
+    .map((result) => `${result.owner}/${result.repo}`);
+  const refreshable = results.filter((result) => result.status === 'stable_base_refresh_required');
+  const exclusionLine = 'Consumers excluded (Actions disabled): '
+    + `${actionsDisabled.length ? actionsDisabled.join(', ') : 'none'}; `
+    + `blocking: ${blockingFailures.length}; refreshable: ${refreshable.length}`;
+  console.log(exclusionLine);
+  if (actionsDisabled.length > 0) core.notice(exclusionLine);
   if (dryRun && blockingFailures.length > 0) {
     core.notice(
       `Dry run observed ${blockingFailures.length} blocking result(s); ` +
@@ -7983,6 +8035,7 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
 }
 
 module.exports = {
+  readConsumerActionsPermission,
   readDevToolCandidateAccounting,
   runAgentsGuardRecoveryTargets,
   recoverCancelledAgentsGuard,

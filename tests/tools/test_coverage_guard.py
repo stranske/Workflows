@@ -448,14 +448,124 @@ def test_main_accepts_issue_label_override(tmp_path: Path, monkeypatch: pytest.M
             "--baseline-path",
             str(baseline_path),
             "--issue-label",
-            "coverage",
+            " coverage ",
             "--issue-label",
             "ci",
+            "--issue-label",
+            "coverage",
+            "--issue-label",
+            " ",
         ]
     )
 
     assert exit_code == 0
     assert calls[0][3] == ["coverage", "ci"]
+
+
+def test_main_reports_failed_unlabeled_issue_creation(tmp_path, monkeypatch, capsys) -> None:
+    _write_json(tmp_path / "trend.json", {"current": 64.0, "baseline": 70.0})
+    operations = []
+
+    def run(args, **kwargs):
+        operations.append(args[2])
+        assert args[:2] == ["gh", "issue"]
+        assert "--label" not in args
+        if args[2] == "create":
+            assert kwargs["check"] is True
+            raise subprocess.CalledProcessError(1, args, stderr="permission denied")
+        assert args[2] == "list"
+        return subprocess.CompletedProcess(args, 0, stdout="[]", stderr="")
+
+    monkeypatch.setattr(coverage_guard.subprocess, "run", run)
+
+    assert (
+        coverage_guard.main(
+            ["--repo", "octo/repo", "--trend-path", "trend.json", "--issue-label", ""]
+        )
+        == 1
+    )
+    assert operations == ["list", "list", "create"]
+    assert "Failed to create or update coverage issue" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("lookup", ["missing", "unavailable", "malformed"])
+def test_main_recovery_handles_issue_lookup_outcomes(tmp_path, monkeypatch, capsys, lookup) -> None:
+    _write_json(tmp_path / "trend.json", {"current": 72.0, "baseline": 70.0})
+    states = []
+
+    def run(args, **kwargs):
+        assert args[:3] == ["gh", "issue", "list"]
+        assert "--label" not in args
+        states.append(args[args.index("--state") + 1])
+        if lookup == "unavailable":
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="API unavailable")
+        if lookup == "malformed":
+            return subprocess.CompletedProcess(args, 0, stdout="{", stderr="truncated response")
+        return subprocess.CompletedProcess(args, 0, stdout="[]", stderr="")
+
+    monkeypatch.setattr(coverage_guard.subprocess, "run", run)
+
+    result = coverage_guard.main(
+        [
+            "--repo",
+            "octo/repo",
+            "--trend-path",
+            "trend.json",
+            "--issue-label",
+            "",
+            "--recovery-window",
+            "1",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    if lookup == "missing":
+        assert result == 0
+        assert states == ["open", "all"]
+        assert "no existing breach issue found" in captured.out
+        assert captured.err == ""
+    else:
+        assert result == 1
+        assert states == ["open"]
+        assert "Failed to close recovered coverage issue" in captured.err
+        diagnostic = "API unavailable" if lookup == "unavailable" else "truncated response"
+        assert diagnostic in captured.err
+
+
+def test_main_persists_recovery_history_without_counting_missing_coverage(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    previous = {"run_id": 1, "line": 71.0}
+    incomplete = {"run_id": 2, "line": "unavailable"}
+    current = {"run_id": 3, "current": 72.0, "baseline": 70.0}
+    _write_json(tmp_path / "trend.json", {**current, "history": [previous, None, incomplete]})
+    lookups = []
+    monkeypatch.setattr(
+        coverage_guard, "_find_existing_issue", lambda *args, **kwargs: lookups.append(args)
+    )
+
+    assert (
+        coverage_guard.main(
+            [
+                "--repo",
+                "octo/repo",
+                "--trend-path",
+                "trend.json",
+                "--history-path",
+                "history.ndjson",
+                "--recovery-window",
+                "3",
+            ]
+        )
+        == 0
+    )
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "history.ndjson").read_text(encoding="utf-8").splitlines()
+    ]
+    assert records == [previous, incomplete, current]
+    assert "2 of 3 records at or above the baseline" in capsys.readouterr().out
+    assert lookups == []
 
 
 def test_main_skips_issue_management_when_at_or_above_baseline(
@@ -906,6 +1016,16 @@ def test_recovery_window_accepts_aggregate_history_records() -> None:
     )
 
 
+def test_recovery_window_requires_prior_samples_when_history_is_null() -> None:
+    trend_data = {"current": 72.0, "run_id": "run-2", "history": None}
+
+    assert not coverage_guard._recovery_window_satisfied(
+        trend_data,
+        baseline=70.0,
+        recovery_window=2,
+    )
+
+
 def test_recovery_window_uses_worst_job_before_average() -> None:
     trend_data = {"current": 72.0, "run_id": "run-2"}
     history_records = [{"avg_coverage": 80.0, "worst_job_coverage": 69.0, "run_id": "run-1"}]
@@ -1082,6 +1202,19 @@ def test_get_hotspots_handles_unexpected_payloads() -> None:
         coverage_guard._get_hotspots({"files": {"bad.py": {"summary": {"percent_covered": "nan"}}}})
         == []
     )
+
+
+def test_get_hotspots_skips_entries_with_non_dict_summary() -> None:
+    coverage_data = {
+        "files": {
+            "bad.py": {"summary": "not-a-dict"},
+            "good.py": {"summary": {"percent_covered": 40.0, "missing_lines": 12}},
+        }
+    }
+
+    hotspots = coverage_guard._get_hotspots(coverage_data)
+
+    assert hotspots == [{"file": "good.py", "coverage": 40.0, "missing_lines": 12}]
 
 
 def test_main_skips_when_trend_payload_missing(

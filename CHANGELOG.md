@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.63.0](https://github.com/stranske/Workflows/compare/v1.62.6...v1.63.0) (2026-12-27)
+
+
+### Features
+
+* **repo-review:** add extend candidate support for issue [#6075](https://github.com/stranske/Workflows/issues/6075) ([#6316](https://github.com/stranske/Workflows/issues/6316)) ([40cd5e8](https://github.com/stranske/Workflows/commit/40cd5e82422e05083ae503eedf3dea7f660d3f84))
+
+## [1.62.6](https://github.com/stranske/Workflows/compare/v1.62.5...v1.62.6) (2026-12-27)
+
+
+### Bug Fixes
+
+* **sync-core:** require finding identity before reopening handoff issues ([#6333](https://github.com/stranske/Workflows/issues/6333)) ([302d887](https://github.com/stranske/Workflows/commit/302d887bd9333d1290a5ad6c914a166529efa0de))
+
+## [1.62.5](https://github.com/stranske/Workflows/compare/v1.62.4...v1.62.5) (2026-12-27)
+
+
+### Bug Fixes
+
+* **health-83:** fingerprint the result, edit the latest report when only numbers move ([#6043](https://github.com/stranske/Workflows/issues/6043)) ([#6329](https://github.com/stranske/Workflows/issues/6329)) ([3a57311](https://github.com/stranske/Workflows/commit/3a57311e21911b71d553e35780eee484b54b611a))
+* require compatible uv for dev-tool sync ([#6331](https://github.com/stranske/Workflows/issues/6331)) ([f24eca8](https://github.com/stranske/Workflows/commit/f24eca835792fd45adcc12e0f818ebb784d7e60a))
+
+## [1.62.4](https://github.com/stranske/Workflows/compare/v1.62.3...v1.62.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* **#6315:** finish closer repair — remaining coverage gaps and langsmith empty-alias fix ([#6330](https://github.com/stranske/Workflows/issues/6330)) ([6f9ab7e](https://github.com/stranske/Workflows/commit/6f9ab7e1a7bed9cd9618a850365944aee5467751))
+* **runners:** share agent-run-base, refpacks, and runner_lib scripts ([#6144](https://github.com/stranske/Workflows/issues/6144)) ([#6322](https://github.com/stranske/Workflows/issues/6322)) ([c036bc7](https://github.com/stranske/Workflows/commit/c036bc7a5815be860bab299adfed2624ae36b043))
+
+## [1.62.3](https://github.com/stranske/Workflows/compare/v1.62.2...v1.62.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **maint-71:** one unreadable consumer no longer stops other repos' base refreshes ([#6314](https://github.com/stranske/Workflows/issues/6314)) ([b478f0d](https://github.com/stranske/Workflows/commit/b478f0dfea406ca877f3d898f8b5d692306586a1))
+
+## [1.62.2](https://github.com/stranske/Workflows/compare/v1.62.1...v1.62.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **#6290:** queue agreed round-2 items for top-up repos ([#6306](https://github.com/stranske/Workflows/issues/6306)) ([0c9853e](https://github.com/stranske/Workflows/commit/0c9853ef77f7e559d8d691f3d5952118571316f8))
+
 ## [1.62.1](https://github.com/stranske/Workflows/compare/v1.62.0...v1.62.1) (2026-12-26)
 
 
