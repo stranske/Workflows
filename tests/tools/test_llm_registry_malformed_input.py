@@ -554,6 +554,80 @@ def test_a_blocked_override_cannot_replace_a_retired_slot(registry_at, slots_at,
     ]
 
 
+def test_provider_lookup_uses_only_unblocked_fallbacks_without_explicit_slots(
+    registry_at, monkeypatch
+):
+    monkeypatch.delenv(llm_registry.ENV_SLOT_CONFIG, raising=False)
+    registry_at(
+        {
+            "models": [
+                {"provider": "openai", "model_id": "available-model", "lifecycle": "current"},
+                {"provider": "openai", "model_id": "blocked-model", "blocked": True},
+            ],
+            "selections": [],
+        }
+    )
+
+    assert llm_registry.configured_model_for_provider("openai", fallback="blocked-model") == ""
+    assert (
+        llm_registry.configured_model_for_provider("openai", fallback="available-model")
+        == "available-model"
+    )
+
+
+def test_unprofiled_slots_without_a_reviewed_model_are_skipped(registry_at, slots_at, monkeypatch):
+    _clear_slot_env(monkeypatch)
+    registry_at(
+        {
+            "models": [
+                {"provider": "anthropic", "model_id": "current-model", "lifecycle": "current"},
+            ],
+            "selections": [],
+        }
+    )
+    slots_at(
+        {
+            "slots": [
+                {"provider": "openai"},
+                {"provider": "github-models"},
+                {"provider": "anthropic", "model": "current-model"},
+            ],
+        }
+    )
+
+    assert llm_registry.load_slot_config() == [
+        llm_registry.SlotDefinition(name="slot3", provider="anthropic", model="current-model")
+    ]
+
+
+def test_resolved_defaults_drop_unselected_provider_placeholders(
+    registry_at, tmp_path, monkeypatch
+):
+    _clear_slot_env(monkeypatch)
+    monkeypatch.delenv(llm_registry.ENV_SLOT_CONFIG, raising=False)
+    monkeypatch.setattr(llm_registry, "DEFAULT_SLOT_CONFIG_PATH", tmp_path / "absent.json")
+    registry_at(
+        {
+            "models": [
+                {"provider": "anthropic", "model_id": "reviewed-model", "lifecycle": "current"},
+            ],
+            "selections": [
+                {
+                    "profile": llm_registry.DEFAULT_SELECTION_PROFILE,
+                    "provider": "anthropic",
+                    "model_id": "reviewed-model",
+                    "status": "approved",
+                    "evidence_ids": ["benchmark-reviewed"],
+                },
+            ],
+        }
+    )
+
+    assert llm_registry.resolve_slots() == [
+        llm_registry.SlotDefinition(name="slot2", provider="anthropic", model="reviewed-model")
+    ]
+
+
 # --- native_capacity_facts_for: exact-model facts deny execution on any malformed input ---
 
 
