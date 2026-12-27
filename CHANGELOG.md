@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.64.0](https://github.com/stranske/Workflows/compare/v1.63.1...v1.64.0) (2026-12-27)
+
+
+### Features
+
+* deliver experiment tick-1798339418-stranske-workflows-6301 ([#6327](https://github.com/stranske/Workflows/issues/6327)) ([43a3db3](https://github.com/stranske/Workflows/commit/43a3db366978cf2c27294b438c0351c6246a8de6))
+
 ## [1.63.1](https://github.com/stranske/Workflows/compare/v1.63.0...v1.63.1) (2026-12-27)
 
 
