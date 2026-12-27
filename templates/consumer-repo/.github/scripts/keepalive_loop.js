@@ -2235,6 +2235,20 @@ function buildTaskProgressSnapshot(body) {
 }
 
 /**
+ * Strip trailing line/anchor references from a scope path pattern
+ * (e.g. `src/foo.py:10-20`, `path:12,30-40`, `path#L12-L20`).
+ *
+ * @param {string} pattern - Raw pattern before normalization.
+ * @returns {string} Path-only pattern for scope matching.
+ */
+function stripScopePatternLineReference(pattern) {
+  let p = String(pattern || '').trim();
+  p = p.replace(/#L\d+(?:-L?\d+)?$/i, '');
+  p = p.replace(/:\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/, '');
+  return p;
+}
+
+/**
  * Extract file-path glob patterns from the scope section text.
  * Looks for patterns like `runtime/**`, `src/foo.py`, or backtick-quoted paths.
  * Returns an array of pattern strings suitable for minimatch-style matching.
@@ -2248,12 +2262,18 @@ function extractScopePatterns(scopeText) {
 
   const patterns = new Set();
 
+  const addPattern = (raw) => {
+    const cleaned = stripScopePatternLineReference(raw);
+    if (!cleaned) return;
+    patterns.add(cleaned);
+  };
+
   // Match backtick-quoted paths (e.g., `runtime/**`, `src/foo.py`)
   const backtickPaths = text.match(/`([^`]+\.[a-z*]+[^`]*)`|`([^`]*\/[^`]+)`/gi) || [];
   backtickPaths.forEach(p => {
     const cleaned = p.replace(/`/g, '').trim();
     if (cleaned && (cleaned.includes('/') || cleaned.includes('*') || cleaned.includes('.'))) {
-      patterns.add(cleaned);
+      addPattern(cleaned);
     }
   });
 
@@ -2261,14 +2281,14 @@ function extractScopePatterns(scopeText) {
   const globPatterns = text.match(/(?:^|\s)([\w./-]+\*\*?[\w./*-]*)(?:\s|$|,)/gm) || [];
   globPatterns.forEach(p => {
     const cleaned = p.trim().replace(/,+$/, '');
-    if (cleaned) patterns.add(cleaned);
+    if (cleaned) addPattern(cleaned);
   });
 
   // Match explicit file paths with extensions (e.g., src/main.py, config.yml)
   const filePaths = text.match(/(?:^|\s)([\w][\w./-]*\.(?:py|js|ts|yml|yaml|json|md|txt|cfg|toml|ini))(?:\s|$|,|`)/gm) || [];
   filePaths.forEach(p => {
     const cleaned = p.trim().replace(/,+$/, '').replace(/`/g, '');
-    if (cleaned && cleaned.includes('/')) patterns.add(cleaned);
+    if (cleaned && cleaned.includes('/')) addPattern(cleaned);
   });
 
   return Array.from(patterns);

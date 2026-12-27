@@ -29,7 +29,34 @@ const {
   buildTaskAppendix,
   hasRecentRateLimitNotification,
   RATE_LIMIT_COMMENT_MARKER,
+  extractScopePatterns,
+  validateScopeCompliance,
 } = require('../keepalive_loop.js');
+
+test('scope patterns ignore line references', () => {
+  const scopeText = [
+    'Edit `src/total.py:10-20` and `src/anchor.py:12`.',
+    'Also `lib/util.js:12-20`, `pkg/mod.ts:12,30-40`, and `docs/readme.md#L12-L20`.',
+    'No path mentioned in this sentence.',
+  ].join(' ');
+
+  const patterns = extractScopePatterns(scopeText);
+  assert.ok(patterns.includes('src/total.py'));
+  assert.ok(patterns.includes('src/anchor.py'));
+  assert.ok(patterns.includes('lib/util.js'));
+  assert.ok(patterns.includes('pkg/mod.ts'));
+  assert.ok(patterns.includes('docs/readme.md'));
+
+  const compliance = validateScopeCompliance(
+    ['src/total.py', 'src/other.py'],
+    patterns,
+  );
+  assert.ok(compliance.inScope.includes('src/total.py'));
+  assert.ok(compliance.outOfScope.includes('src/other.py'));
+  assert.equal(compliance.compliant, false);
+
+  assert.deepEqual(extractScopePatterns('No path mentioned in this sentence.'), []);
+});
 
 test('task progress snapshot preserves actionable checklist identity across check changes', () => {
   const before = buildTaskProgressSnapshot(`
