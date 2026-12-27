@@ -33,4 +33,4 @@ def test_the_compile_checkout_holds_every_manifest_source() -> None:
         for source in sources
         if not any(source == path or source.startswith(f"{path}/") for path in allowed)
     )
-    assert not missing, f"add these to the prepare job's sparse-checkout: {missing}"
+    assert missing == [], f"add these to the prepare job's sparse-checkout: {missing}"
