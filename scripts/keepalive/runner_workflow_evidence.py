@@ -62,21 +62,23 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
         raise IneligibleRun("Missing or invalid run attempt")
     try:
         return _verify_attempt(evidence, agent, run_id, run, endpoint, latest=True)
-    except IneligibleRun:
-        for attempt in range(latest_attempt - 1, 0, -1):
-            attempt_endpoint = f"{endpoint}/attempts/{attempt}"
-            previous_run = evidence.one(attempt_endpoint)
-            if previous_run.get("run_attempt") != attempt:
-                raise UnknownEvidence(
-                    f"{attempt_endpoint}: returned a different run attempt"
-                ) from None
-            try:
-                return _verify_attempt(
-                    evidence, agent, run_id, previous_run, attempt_endpoint, latest=False
-                )
-            except IneligibleRun:
-                continue
-        raise
+    except (IneligibleRun, UnverifiedAncestry) as latest_error:
+        rejection = latest_error
+
+    for attempt in range(latest_attempt - 1, 0, -1):
+        attempt_endpoint = f"{endpoint}/attempts/{attempt}"
+        previous_run = evidence.one(attempt_endpoint)
+        if previous_run.get("run_attempt") != attempt:
+            raise UnknownEvidence(f"{attempt_endpoint}: returned a different run attempt")
+        try:
+            return _verify_attempt(
+                evidence, agent, run_id, previous_run, attempt_endpoint, latest=False
+            )
+        except IneligibleRun:
+            continue
+        except UnverifiedAncestry as exc:
+            rejection = exc
+    raise rejection
 
 
 def _verify_attempt(

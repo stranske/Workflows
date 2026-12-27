@@ -246,6 +246,57 @@ def test_finds_cursor_success_in_an_earlier_attempt_after_a_skipped_retry(
     ]
 
 
+def test_finds_cursor_success_in_an_earlier_attempt_when_retry_revision_is_unavailable(
+    monkeypatch,
+):
+    run, job = candidate()
+    retry_sha = "c" * 40
+    retry = {
+        **run,
+        "run_attempt": 2,
+        "referenced_workflows": [{**run["referenced_workflows"][0], "sha": retry_sha}],
+    }
+    retry_job = {**job, "run_attempt": 2}
+    previous_endpoint = f"{ENDPOINT}/attempts/1"
+    evidence = Evidence(
+        {
+            ENDPOINT: [retry],
+            f"{ENDPOINT}/jobs": [{"jobs": [retry_job]}],
+            previous_endpoint: [run],
+            f"{previous_endpoint}/jobs": [{"jobs": [job]}],
+        }.__getitem__
+    )
+
+    def merge_base(args, **kwargs):
+        return Mock(returncode=128 if args[-1] == retry_sha else 0)
+
+    monkeypatch.setattr(proof.subprocess, "run", merge_base)
+
+    result = proof.verify_run(evidence, "cursor", RUN_ID)
+
+    assert result["run_attempt"] == 1
+    assert result["reusable_sha"] == REUSABLE
+
+
+def test_reports_unverified_earlier_attempt_after_a_skipped_retry(monkeypatch):
+    run, job = candidate()
+    retry = {**run, "run_attempt": 2}
+    skipped_job = {**job, "run_attempt": 2, "conclusion": "skipped"}
+    previous_endpoint = f"{ENDPOINT}/attempts/1"
+    evidence = Evidence(
+        {
+            ENDPOINT: [retry],
+            f"{ENDPOINT}/jobs": [{"jobs": [skipped_job]}],
+            previous_endpoint: [run],
+            f"{previous_endpoint}/jobs": [{"jobs": [job]}],
+        }.__getitem__
+    )
+    monkeypatch.setattr(proof.subprocess, "run", Mock(return_value=Mock(returncode=128)))
+
+    with pytest.raises(proof.UnverifiedAncestry, match="Could not check ancestry"):
+        proof.verify_run(evidence, "cursor", RUN_ID)
+
+
 def test_search_continues_after_candidate_with_unknown_ancestry(monkeypatch):
     run, job = candidate()
     unavailable_id = RUN_ID + 1
