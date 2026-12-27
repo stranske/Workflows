@@ -1806,9 +1806,10 @@ evidence is complete and every candidate exact head is prepared or safely
 recovered. Candidate PRs stay open. A successful promotion dispatches the
 `campaign` selector, which prepares the stable candidate and delivery PRs for
 the same plan across the entire registered non-admin fleet. Maint 71 emits a
-commit authorization only when every repository is exact-head ready or proven
-unchanged, then rechecks the authorized heads and merges the batch. The one
-exclusion is a consumer whose GitHub Actions is disabled: it can never produce a
+commit authorization only when every repository in the readiness set is
+exact-head ready or proven unchanged, then rechecks the authorized heads and
+merges the batch. The readiness set excludes a consumer whose GitHub Actions is
+disabled: it can never produce a
 Gate result, so Maint 71 records it as `consumer_actions_disabled` and the
 authorization leaves it out of the required set, lists it under `not_delivered`,
 and names it in the step summary (`owner=repository-owner;
