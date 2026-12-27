@@ -172,6 +172,63 @@ def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeyp
     assert "found no collectors" not in json.dumps(result)
 
 
+def test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Gate invokes the script on HEAD; both targets absent on base must not archive-rerun pytest."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8"
+    )
+    base = _commit(repo, "base without checker")
+    (repo / "scripts" / "check_test_reversal.py").write_text("def main() -> None: ...\n")
+    test_path = repo / "tests" / "scripts" / "test_check_test_reversal.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text(
+        "import scripts.check_test_reversal as check_test_reversal\n"
+        "\n"
+        "def test_altered_assertion_is_reported() -> None:\n"
+        "    assert check_test_reversal is not None\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "add checker and named test")
+    monkeypatch.chdir(repo)
+
+    test_id = "tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported"
+    body_file = tmp_path / "pr-body.md"
+    body_file.write_text(
+        "<!-- deliberate-break: "
+        f"test={test_id} "
+        "test-file=tests/scripts/test_check_test_reversal.py "
+        "break-file=scripts/check_test_reversal.py -->",
+        encoding="utf-8",
+    )
+
+    exit_code = deliberate_break.main(
+        [
+            "--base",
+            base,
+            "--head",
+            "HEAD",
+            "--pr-body-file",
+            str(body_file),
+            "--no-tamper-check",
+        ]
+    )
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out.strip().splitlines()[-1])
+
+    assert exit_code == 0
+    assert payload["verdict"] == VERDICT_PASS
+    assert payload["reason"] == "head-passed-new-test-file-on-base"
+    assert "base_stderr" not in payload
+    assert "found no collectors" not in captured.out.lower()
+
+
 def test_no_marker_returns_none() -> None:
     assert parse_deliberate_break_spec("## Acceptance Criteria\n- [ ] normal check") is None
 
