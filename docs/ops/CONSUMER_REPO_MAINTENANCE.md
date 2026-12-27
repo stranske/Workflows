@@ -232,6 +232,23 @@ rerun would cancel it. At `CANCELLED_GATE_MAX_ATTEMPT` (3) the request stops and
 prints `cancelled Gate rerun exhausted (<k>/3); drainable=0`. Only a new head
 event or the owner can clear it after that.
 
+Every completed exact-head Gate prints
+`seal: <repo>#<n> gate run=<id> conclusion=<c> attempt=<k>/<bound> drainable=<d>`.
+Re-runs of a completed Gate on one head stop at `PASSING_GATE_MAX_ATTEMPT` (6),
+well below GitHub's 50-attempt limit. When the bound is reached, or the latest
+attempt ended `startup_failure` (no resolver job, so freshness can never be
+proven), `evaluateSealedGate` returns status `base_refresh_required` instead of
+`unknown`, and Maint 71 reports `stable_base_refresh_required` for Maint 68. The
+refresh creates a new head, which resets the count. A Gate that already
+evaluated the current seal is still accepted; an older one never is.
+
+A strict-checks restage of a behind delivery records the head it was requested
+for in `review_evidence.base_refresh_head_sha`. While that head is unchanged and
+still behind, the integration-only staging pass reports
+`stable_base_refresh_required` again (with promotion evidence on a promoted
+branch) and does not reseal or re-run the Gate. Maint 71 never calls
+`updateBranch` on a generated delivery; Maint 68 owns its head.
+
 Gate summaries that read `GITHUB_EVENT_PATH` must refresh that file from the
 identity-checked `resolve-pr` snapshot in the **same `run` action** that invokes
 `gate_summary.py`. The runner restores the original event between actions, so a
