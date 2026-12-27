@@ -232,6 +232,8 @@ const SOURCE_WORKFLOWS = new Set([
   // Product-edit detection in the sync job and the product-edit-upstream job (#6134).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   'e8066f702e554c40abed0c6b3d14f572783e7aba6cd71e2a38af6c3f426bc798',
+  // Partial product-edit holds block Maint 71 sealing when the sync PR body still lists kept files (#6134).
+  '2f7105017a369663d8cb228dae307093a91135bd95ce907e6deab3b8ba77d78c',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
