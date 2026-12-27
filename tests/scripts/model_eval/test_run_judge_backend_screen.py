@@ -1458,6 +1458,7 @@ def test_extract_payload_skips_schema_invalid_objects_before_the_real_verdict():
 def test_extract_payload_skips_json_values_that_are_not_objects():
     array_then_object = json.dumps(["not", "a", "verdict"]) + " " + json.dumps(VERDICT)
     assert screen.extract_payload(array_then_object)["verdict"] == "PASS"
+    assert screen.extract_payload("{42} then " + json.dumps(VERDICT))["verdict"] == "PASS"
 
 
 def test_final_verdict_span_tracks_last_production_accepted_object():
@@ -1621,6 +1622,43 @@ def test_public_capture_manifest_skips_failed_downloads_and_non_dict_payload(mon
     assert screen.public_capture_manifest("o/r", "77") is None
     assert any("comparison-results-77" in item for item in calls)
     assert any("verifier-input-capture-77" in item for item in calls)
+
+
+def test_public_capture_manifest_skips_zip_members_without_manifest_filename(monkeypatch):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("nested/other.json", json.dumps({"ignored": True}))
+    zip_bytes = buffer.getvalue()
+
+    def fake_run(argv, **_kwargs):
+        joined = " ".join(str(part) for part in argv)
+        if "--jq" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="33\n", stderr="")
+        if joined.endswith("/33/zip"):
+            return subprocess.CompletedProcess(argv, 0, stdout=zip_bytes, stderr="")
+        return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr="")
+
+    monkeypatch.setattr(screen.subprocess, "run", fake_run)
+    assert screen.public_capture_manifest("o/r", "33") is None
+
+
+def test_muse_cli_ignores_plain_stdout_lines_without_json_events(tmp_path, monkeypatch):
+    monkeypatch.setenv("META_API_KEY", "fixture")
+    events = tmp_path / "events.jsonl"
+    events.write_text("status: still running\n" + _muse_events(text=json.dumps(VERDICT)))
+    fake = _script(tmp_path / "muse", f"cat {events}\n")
+    outcome = screen.MuseCliJudge(muse=fake).invoke("PROMPT")
+    assert outcome.payload["verdict"] == "PASS"
+
+
+def test_redact_leaves_text_unchanged_when_secret_list_is_empty_or_blank():
+    text = "token=abc"
+    assert screen._redact(text, []) == text
+    assert screen._redact(text, ["", "   "]) == text
+    assert screen._redact("key=secret-value", ["secret-value"]) == "key=<redacted>"
 
 
 def test_final_verdict_span_ignores_invalid_json_fragments():

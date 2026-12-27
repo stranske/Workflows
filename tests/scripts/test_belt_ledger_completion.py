@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -486,6 +487,54 @@ def test_resolve_completion_commit_returns_latest_real_blockers(tmp_path: Path) 
     commit, blockers = resolve_completion_commit(task, start, end, repo_root=repo)
     assert commit == end
     assert blockers and "missing named artifact" in blockers[0]
+
+
+def test_resolve_completion_commit_keeps_newest_real_blocker_when_older_also_fails(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    start = _commit(repo, "ledger start")
+    (repo / "noise-a.py").write_text("A = 1\n", encoding="utf-8")
+    _commit(repo, "missing artifact on older substantive commit")
+    (repo / "noise-b.py").write_text("B = 1\n", encoding="utf-8")
+    newer = _commit(repo, "missing artifact on newest substantive commit")
+    task = _task()
+    task["title"] = "Update `source.py`."
+
+    commit, blockers = resolve_completion_commit(task, start, newer, repo_root=repo)
+    assert commit == newer
+    assert blockers and "missing named artifact" in blockers[0]
+
+
+def test_resolve_completion_commit_defers_when_only_ledger_path_blockers_remain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = "a" * 40
+    middle = "b" * 40
+    end = "c" * 40
+    task = _task()
+    ledger_only = [f"task {task['id']} commit {middle} changes only ledger paths"]
+
+    def fake_errors(
+        probe_task: dict[str, Any], commit: str, *, repo_root: Path | str = "."
+    ) -> list[str]:
+        if commit in {middle, end}:
+            return list(ledger_only)
+        return ["unexpected commit in fixture"]
+
+    import scripts.belt_ledger_completion as completion
+
+    monkeypatch.setattr(completion, "_commits_after", lambda *_a, **_k: [middle, end])
+    monkeypatch.setattr(
+        completion,
+        "commit_files",
+        lambda *_a, **_k: ["source.py"],
+    )
+    monkeypatch.setattr(completion, "completion_errors", fake_errors)
+
+    assert resolve_completion_commit(task, start, end, repo_root=".") == (None, [])
 
 
 def test_resolve_completion_commit_without_start_defers_pure_ledger_head(tmp_path: Path) -> None:

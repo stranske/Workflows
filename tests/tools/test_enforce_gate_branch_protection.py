@@ -2089,6 +2089,23 @@ def test_main_would_create_branch_protection_reports_check_drift(
     assert snapshot["changes_required"] is True
 
 
+def test_main_would_create_branch_protection_without_check_returns_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setattr(
+        gate,
+        "fetch_status_checks",
+        lambda *a, **k: (_ for _ in ()).throw(gate.BranchProtectionMissingError("missing")),
+    )
+    monkeypatch.setattr(gate, "_build_session", lambda token: SimpleNamespace())
+
+    exit_code = gate.main(["--repo", "octo/repo", "--context", "summary"])
+    out = capsys.readouterr().out
+    assert exit_code == 0
+    assert "Would create branch protection." in out
+
+
 def test_main_bootstrap_failure_writes_snapshot_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
