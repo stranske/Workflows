@@ -505,10 +505,15 @@ def test_collect_skips_non_yaml_workflow_entries():
                     {"path": ".github/workflows/readme.md", "sha": "e" * 40},
                 ]
             ]
+        if "/contents/.github/workflows/readme.md?" in endpoint:
+            # Serve parseable bytes so admitting the Markdown entry is observable.
+            return transport(endpoint.replace("readme.md", "gate.yml"))
         return transport(endpoint)
 
     result = reporter.collect(reporter.Evidence(wrapped), "o/r", 1, HEAD, "pull_request", "opened")
-    assert all(source["path"].endswith((".yml", ".yaml")) for source in result["workflow_sources"])
+    assert [source["path"] for source in result["workflow_sources"]] == [
+        ".github/workflows/gate.yml"
+    ]
 
 
 def test_main_rejects_invalid_repo_or_head(tmp_path, monkeypatch):
@@ -1075,8 +1080,9 @@ def test_collect_rejects_stale_head_on_workflow_run_inventory():
             return [stale]
         return transport(endpoint)
 
+    # Pin the inventory-level guard; collect() has a later head check with a shorter message.
     with pytest.raises(
-        reporter.UnknownEvidence, match="Actions returned a run for a different head"
+        reporter.UnknownEvidence, match="Actions returned a run for a different head or event"
     ):
         reporter.collect(reporter.Evidence(wrapped), "o/r", 1, HEAD, "pull_request", "opened")
 
