@@ -477,11 +477,12 @@ def test_source_of_truth_bounds_accepts_heading_at_start_of_text() -> None:
 def test_numbered_list_block_bounds_rejects_offset_outside_section_content() -> None:
     text = "## Source Of Truth\n1. item\n"
 
-    # Offset inside the heading line precedes the section content start.
+    # Offsets in the heading line (< content_start) or at/past section_end are rejected.
     assert docs_drift._numbered_list_block_bounds(text, 3) is None
+    assert docs_drift._numbered_list_block_bounds(text, len(text)) is None
 
 
-def test_unnumbered_first_content_line_is_its_own_block(tmp_path: Path) -> None:
+def test_unnumbered_first_content_line_is_its_own_block() -> None:
     text = "## Source Of Truth\n`docs/local.md` stays local\nstranske/Workflows later\n"
     offset = text.index("docs/local.md")
     content_start = len("## Source Of Truth\n")
@@ -491,6 +492,11 @@ def test_unnumbered_first_content_line_is_its_own_block(tmp_path: Path) -> None:
     assert block[0] == content_start
     # Continuation lines extend the block until the section ends.
     assert block[1] == len(text)
+    # Scanning upward from a continuation line in an unnumbered block also reaches content_start.
+    assert docs_drift._numbered_list_block_bounds(text, text.index("stranske/Workflows")) == (
+        content_start,
+        len(text),
+    )
 
 
 def test_numbered_item_continuation_lines_extend_block(tmp_path: Path) -> None:

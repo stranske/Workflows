@@ -3177,6 +3177,8 @@ def test_read_sync_marker_reads_exactly_one_canonical_json_object() -> None:
     assert read("no marker here", "m:v1") == {}
     assert read(f"{good}\n{good}", "m:v1") == {}
     assert read('<!-- m:v1 {"plan_id": "x"}', "m:v1") == {}
+    # Trailing non-delimiter characters of length 4 would slice to valid JSON without endswith().
+    assert read('<!-- m:v1 {"plan_id": "x"} ...', "m:v1") == {}
     # Malformed JSON and non-object JSON are both rejected rather than raising.
     assert read("<!-- m:v1 {not json} -->", "m:v1") == {}
     assert read('<!-- m:v1 ["plan"] -->', "m:v1") == {}
@@ -3360,14 +3362,24 @@ def test_write_maint68_deliveries_writes_parsed_history(tmp_path, monkeypatch, c
 
 
 @pytest.mark.parametrize(
-    "failure", ["transport", "http", "payload"], ids=["transport", "http", "payload"]
+    ("failure", "expected_error"),
+    [
+        ("transport", "ConnectionError"),
+        ("http", "HTTPError"),
+        ("payload", "ValueError"),
+    ],
+    ids=["transport", "http", "payload"],
 )
 def test_write_maint68_deliveries_leaves_no_file_on_failure(
-    tmp_path, monkeypatch, capsys, failure
+    tmp_path, monkeypatch, capsys, failure, expected_error
 ) -> None:
     response = Mock()
     response.raise_for_status.return_value = None
-    response.json.return_value = {"message": "Bad credentials"}
+    # Keep the HTTP-error case's JSON body valid so omitting raise_for_status() would
+    # wrongly write a file instead of being masked by a downstream ValueError.
+    response.json.return_value = (
+        {"workflow_runs": []} if failure == "http" else {"message": "Bad credentials"}
+    )
     error = None
     if failure == "transport":
         error = check_consumer_sync_drift.requests.ConnectionError("down")
@@ -3383,8 +3395,10 @@ def test_write_maint68_deliveries_leaves_no_file_on_failure(
     # Without a token no Authorization header is sent.
     assert "Authorization" not in session.headers
     out = capsys.readouterr().out
-    assert out.startswith("::warning::Could not read the Maint 68 delivery history (")
-    assert "uncovered drift is blocking at once." in out
+    assert out == (
+        f"::warning::Could not read the Maint 68 delivery history ({expected_error}); "
+        "uncovered drift is blocking at once.\n"
+    )
 
 
 def test_read_deliveries_rejects_non_list_and_drops_non_dict_items(tmp_path, capsys) -> None:

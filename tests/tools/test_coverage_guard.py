@@ -2042,11 +2042,18 @@ def test_coverage_value_for_recovery_returns_none_without_numeric_fields() -> No
 
 
 def test_recovery_window_treats_non_list_history_as_empty() -> None:
-    trend = {"current": 75.0, "history": "corrupt"}
+    # A non-iterable history would raise TypeError without the list check, and a
+    # non-list iterable of dicts (e.g. a tuple) would wrongly satisfy window=2.
+    non_iterable = {"current": 75.0, "history": 123}
+    tuple_history = {
+        "current": 75.0,
+        "run_id": "r2",
+        "history": ({"current": 75.0, "run_id": "r1"},),
+    }
 
-    # Only the trend sample itself remains, which cannot fill a window of two.
-    assert coverage_guard._recovery_window_satisfied(trend, 70.0, 2) is False
-    assert coverage_guard._recovery_window_satisfied(trend, 70.0, 1) is True
+    assert coverage_guard._recovery_window_satisfied(non_iterable, 70.0, 2) is False
+    assert coverage_guard._recovery_window_satisfied(tuple_history, 70.0, 2) is False
+    assert coverage_guard._recovery_window_satisfied(non_iterable, 70.0, 1) is True
 
 
 def test_accumulate_recovery_history_skips_non_dict_records() -> None:
