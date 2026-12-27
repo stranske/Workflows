@@ -1019,6 +1019,33 @@ def _pytest_results_from_output(*streams: str | None) -> list[tuple[str, str]]:
     return results
 
 
+def _pytest_reported_no_collectors_for_selected(
+    *streams: str | None, selected_test_id: str
+) -> bool:
+    """Return whether pytest could not collect the selected node (Gate run 51989353264)."""
+
+    joined = "\n".join(stream for stream in streams if stream)
+    if not joined or "found no collectors" not in joined.casefold():
+        return False
+    if any(
+        _pytest_node_id_matches_selected(selected_test_id, node)
+        for _, node in _pytest_results_from_output(joined)
+    ):
+        return False
+    file_part, sep, name_part = selected_test_id.partition("::")
+    normalized = joined.replace("\\", "/")
+    if sep and name_part and f"{file_part}{sep}{name_part}" in normalized:
+        return True
+    if (
+        sep
+        and name_part
+        and f"::{name_part}" in normalized
+        and file_part.split("/")[-1] in normalized
+    ):
+        return True
+    return file_part in normalized
+
+
 def _missing_module_from_pytest_output(
     *streams: str | None, executed_test_id: str | None = None
 ) -> str | None:
@@ -1594,6 +1621,7 @@ def verify_spec(
         )
 
     # A test that never collected cannot establish sensitivity to the base behavior.
+    base_output = "\n".join(stream for stream in (base_run.stdout, base_run.stderr) if stream)
     missing = (
         _missing_module_from_pytest_output(
             base_run.stdout, base_run.stderr, executed_test_id=spec.test_id
@@ -1601,15 +1629,30 @@ def verify_spec(
         if _is_pytest_command(spec.command)
         else None
     )
+    new_head_pass_fields = {
+        "test_id": spec.test_id,
+        "test_file": spec.test_file,
+        "break_file": spec.break_file,
+        "command": list(spec.command),
+    }
     if missing is not None and targets_new_on_head:
         return _json_result(
             VERDICT_PASS,
             reason="head-passed-new-test-file-on-base",
-            test_id=spec.test_id,
-            test_file=spec.test_file,
-            break_file=spec.break_file,
-            command=list(spec.command),
             missing_module=missing,
+            **new_head_pass_fields,
+        )
+    if (
+        targets_new_on_head
+        and _is_pytest_command(spec.command)
+        and _pytest_reported_no_collectors_for_selected(
+            base_run.stdout, base_run.stderr, selected_test_id=spec.test_id
+        )
+    ):
+        return _json_result(
+            VERDICT_PASS,
+            reason="head-passed-new-test-file-on-base",
+            **new_head_pass_fields,
         )
     if missing is not None:
         return _json_result(
@@ -1630,7 +1673,6 @@ def verify_spec(
     # With --continue-on-collection-errors, exit 1 also covers collection errors.
     # Collection diagnostics require evidence that the selected test actually ran;
     # collection-like text printed inside a selected FAILED test remains behavioral RED.
-    base_output = "\n".join(stream for stream in (base_run.stdout, base_run.stderr) if stream)
     unexecuted_collection = _COLLECTION_ERROR_RE.search(base_output) and not any(
         status == "FAILED" and _pytest_node_id_matches_selected(spec.test_id, node)
         for status, node in _pytest_results_from_output(base_output)

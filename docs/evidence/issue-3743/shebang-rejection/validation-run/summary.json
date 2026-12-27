@@ -187,8 +187,8 @@
     },
     "docs/evidence/issue-3743/shebang-rejection/acceptance-run": {
       "kind": "tree",
-      "sha256": "48b4f50c40cd05c9dc168c091dd11d40fa51fc765d0ded3231d7b6c426745868",
-      "bytes": 1762747,
+      "sha256": "01998e8443e15c028d5789b3e732e15915433553b99dc3d12bcdb94967483129",
+      "bytes": 1789215,
       "files": 111
     },
     "scripts/check_deliberate_break.py": {
