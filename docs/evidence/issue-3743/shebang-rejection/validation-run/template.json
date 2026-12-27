@@ -1,6 +1,6 @@
 {
   "argv": [
-    "/opt/anaconda3/bin/python3",
+    "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python",
     "scripts/consumer_sync/validate_template_completeness.py",
     "--workflows-dir",
     ".github/workflows",
@@ -12,7 +12,7 @@
     "sync-manifest",
     "--strict"
   ],
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6350__closer",
+  "cwd": "/home/runner/work/Workflows/Workflows",
   "attempt": 1,
   "limit_seconds": 180,
   "env_overrides": {
@@ -22,5 +22,5 @@
   "stdout": "\u2705 All consumer workflows are properly templated and manifested\n",
   "stderr": "",
   "stopped": null,
-  "duration_seconds": 0.106
+  "duration_seconds": 0.16
 }
