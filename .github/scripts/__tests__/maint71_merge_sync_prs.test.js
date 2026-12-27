@@ -1680,14 +1680,6 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
     ? ['canary_refresh_failed:candidate refresh unavailable'] : [], JSON.stringify(report.results));
   const row = report.results.find((row) => row.owner === owner && row.repo === repo
     && (!['aged_green', 'seal_drained'].includes(state) || guardRecovery || row.status === 'merged'));
-  if (keptProductEdit) {
-    assert.equal(row.status, 'product_edit_hold', JSON.stringify(report.results));
-    assert.equal(row.product_edits_held, 1);
-    assert.equal(updates.length, 0);
-    assert.equal(reruns.length, 0);
-    assert.equal(merges.length, 0);
-    return;
-  }
   if (guardRecovery) {
     assert.equal(guardRequests.length, 1, JSON.stringify(report.results));
     assert.equal(row.status, 'checks_pending');
@@ -1901,11 +1893,14 @@ for (const state of ['seal_never_staging', 'seal_never_real_failure', 'seal_neve
   test(`seal recovery ${state} preserves real check blockers`, async (t) => assertExecutorCanaryRefresh(t, state));
 }
 
-test('kept product edits stop integration staging', async (t) =>
+test('kept product edits do not block integration staging', async (t) =>
   assertExecutorCanaryRefresh(t, 'preseal_gate', { keptProductEdit: true }));
 
-test('kept product edits stop sealing after reviewer settlement', async (t) =>
+test('kept product edits do not block sealing after reviewer settlement', async (t) =>
   assertExecutorCanaryRefresh(t, 'seal_review_settled', { keptProductEdit: true }));
+
+test('kept product edits do not block final promotion', async (t) =>
+  assertExecutorCanaryRefresh(t, 'aged_green', { keptProductEdit: true }));
 
 test('exact pre-seal Gate failure advances only to the existing seal lifecycle', async (t) =>
   assertExecutorCanaryRefresh(t, 'preseal_gate'));

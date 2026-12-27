@@ -1206,6 +1206,11 @@ jobs:
 
           product_edits = []
           product_edit_unknown = []
+          product_edit_checked = set()
+
+          def record_product_edit_checked(src):
+              """Record a Workflows source path decisively checked against consumer content."""
+              product_edit_checked.add(src.relative_to(Path('workflows')).as_posix())
 
           def reconcile_copy(src, dst):
               """Copy src over dst unless dst holds a product edit; return whether dst changes."""
@@ -1220,19 +1225,21 @@ jobs:
                   product_edit_unknown.append(
                       {'source': source_rel, 'target': target_rel, 'reason': outcome.reason}
                   )
-              elif outcome.detection == product_edit_tool.EDITED:
-                  print(f"  ! product edit in {target_rel}: {outcome.action} ({outcome.reason})")
-                  product_edits.append({
-                      'source': source_rel,
-                      'target': target_rel,
-                      'action': outcome.action,
-                      'reason': outcome.reason,
-                      'base_blob': outcome.base_blob,
-                      'last_product_commit': product_edit_tool.last_commit(
-                          Path('consumer'), target_rel
-                      ),
-                      'upstream_diff': outcome.upstream_diff,
-                  })
+              else:
+                  product_edit_checked.add(source_rel)
+                  if outcome.detection == product_edit_tool.EDITED:
+                      print(f"  ! product edit in {target_rel}: {outcome.action} ({outcome.reason})")
+                      product_edits.append({
+                          'source': source_rel,
+                          'target': target_rel,
+                          'action': outcome.action,
+                          'reason': outcome.reason,
+                          'base_blob': outcome.base_blob,
+                          'last_product_commit': product_edit_tool.last_commit(
+                              Path('consumer'), target_rel
+                          ),
+                          'upstream_diff': outcome.upstream_diff,
+                      })
               return outcome.action in (
                   product_edit_tool.ACTION_COPIED, product_edit_tool.ACTION_MERGED
               )
@@ -1265,6 +1272,7 @@ jobs:
                       changes.append(f"{dst.name}: {description}")
                       return True
                   return False
+              record_product_edit_checked(src)
               if force:
                   if not dry_run:
                       dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1306,11 +1314,13 @@ jobs:
                   if files_differ(src_file, dst_file):
                       if reconcile_copy(src_file, dst_file):
                           dir_changes.append(str(rel_path))
-                  elif force:
-                      if not dry_run:
-                          dst_file.parent.mkdir(parents=True, exist_ok=True)
-                          shutil.copy2(src_file, dst_file)
-                      dir_changes.append(str(rel_path))
+                  else:
+                      record_product_edit_checked(src_file)
+                      if force:
+                          if not dry_run:
+                              dst_file.parent.mkdir(parents=True, exist_ok=True)
+                              shutil.copy2(src_file, dst_file)
+                          dir_changes.append(str(rel_path))
 
               if dir_changes:
                   changes.append(f"{dst.name}/ ({len(dir_changes)} files): {description}")
@@ -1574,6 +1584,7 @@ jobs:
                   {
                       'product_edits': product_edits,
                       'product_edit_unknown': product_edit_unknown,
+                      'product_edit_checked': sorted(product_edit_checked),
                   },
                   indent=2,
                   sort_keys=True,
@@ -2358,12 +2369,11 @@ jobs:
           elif create_outcome == "failure":
               # A PR creation or refresh failure takes precedence over product edit hold (#6134).
               status = "create_pr_failed"
-          elif product_edit_held:
-              # Withheld files mean the plan payload is incomplete (#6134), even
-              # when other paths changed and a sync PR was opened or refreshed.
-              status = "product_edit_hold"
           elif not has_changes:
-              status = "no_changes"
+              # Withheld files must never be recorded as no-change evidence when no
+              # other files changed (#6134). When other files changed, deliver them
+              # normally and record the kept file(s) in product_edits and PR summary.
+              status = "product_edit_hold" if product_edit_held else "no_changes"
           elif dry_run:
               status = "dry_run_changes"
           else:
@@ -2397,9 +2407,9 @@ jobs:
           if pr_url:
               result["pr_url"] = pr_url
           if product_edit_record:
-              for key in ("product_edits", "product_edit_unknown"):
+              for key in ("product_edits", "product_edit_unknown", "product_edit_checked"):
                   result[key] = product_edit_record.get(key) or []
-          if product_edit_held:
+          if product_edit_held and not has_changes:
               result["product_edit_incomplete_delivery"] = True
 
           Path(f"artifacts/consumer-sync-results/{safe_repo}.json").write_text(
@@ -2428,6 +2438,7 @@ jobs:
       actions: read
       checks: write
       contents: read
+      issues: write
     env:
       CONSUMER_SYNC_RUN_REPORT_JSON: artifacts/consumer-sync-run-report.json
     steps:
@@ -2438,6 +2449,7 @@ jobs:
             .github/scripts
             .github/actions/setup-api-client
             config/consumer_sync_canaries.json
+            scripts/consumer_sync/detect_product_edits.py
           sparse-checkout-cone-mode: false
 
       - name: Download sync result artifacts
@@ -2535,6 +2547,24 @@ jobs:
             echo "---"
             echo "*Sync driven by .github/sync-manifest.yml*"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Reconcile product-edit upstream issues
+        continue-on-error: true
+        env:
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          args=(
+            scripts/consumer_sync/detect_product_edits.py
+            upstream-issues
+            --results-dir artifacts/consumer-sync-results
+            --repo "$GITHUB_REPOSITORY"
+            --summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 "${args[@]}"
 
       - name: Setup promotion health API client
         if: always()

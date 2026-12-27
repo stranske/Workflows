@@ -7103,19 +7103,6 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
               next_command: 'rerun-with-auto-merge-to-prepare-integration-checks' });
             continue;
           }
-          const { keptProductEditsInSyncBody } = require('./sync_run_contract');
-          const keptProductEditRows = keptProductEditsInSyncBody(pr.body || '');
-          if (keptProductEditRows.length) {
-            results.push({
-              ...deliveryContext,
-              status: 'product_edit_hold',
-              delivery_disposition: 'incomplete-payload',
-              blocker_owner: 'source',
-              next_command: 'carry-upstream-product-edits',
-              product_edits_held: keptProductEditRows.length,
-            });
-            continue;
-          }
           const pass = await integrationStagingPass({ owner, repo, pr, record: deliveryRecord,
             metadata, deliveryContext, requiredContexts, willMerge: autoMerge || dryRun, withRetry,
             prepare: () => prepareIntegrationDelivery({ pr, record: deliveryRecord, dryRun,
@@ -7329,19 +7316,6 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
             });
             continue;
           }
-          const { keptProductEditsInSyncBody } = require('./sync_run_contract');
-          const keptProductEditRows = keptProductEditsInSyncBody(pr.body || '');
-          if (keptProductEditRows.length) {
-            results.push({
-              ...deliveryContext,
-              status: 'product_edit_hold',
-              delivery_disposition: 'incomplete-payload',
-              blocker_owner: 'source',
-              next_command: 'carry-upstream-product-edits',
-              product_edits_held: keptProductEditRows.length,
-            });
-            continue;
-          }
           const sealed = await sealStableDelivery({
             owner,
             repo,
@@ -7406,21 +7380,6 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
               ? 'restage-changed-delivery-head'
               : 'rerun-with-auto-merge-to-start-review',
             status: dryRun ? 'sealed_head_mismatch' : 'delivery_review_not_started',
-          });
-          continue;
-        }
-        // Enforce kept-row hold on freshly read PR body before final promotion,
-        // including already-sealed candidates (#6134).
-        const { keptProductEditsInSyncBody } = require('./sync_run_contract');
-        const keptProductEditRows = keptProductEditsInSyncBody(pr.body || '');
-        if (keptProductEditRows.length) {
-          results.push({
-            ...deliveryContext,
-            status: 'product_edit_hold',
-            delivery_disposition: 'incomplete-payload',
-            blocker_owner: 'source',
-            next_command: 'carry-upstream-product-edits',
-            product_edits_held: keptProductEditRows.length,
           });
           continue;
         }

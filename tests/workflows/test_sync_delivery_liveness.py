@@ -412,6 +412,7 @@ def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
         "current_repo": "stranske/learning-management-system",
         "manifest_skip_reason": lambda *_: None,
         "reconcile_copy": reconcile_copy,
+        "record_product_edit_checked": lambda *_: None,
         "force": False,
         "dry_run": False,
         "changes": [],

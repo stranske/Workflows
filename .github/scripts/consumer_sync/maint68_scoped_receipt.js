@@ -12,9 +12,8 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
-  // Maint 68 reconciles and reports product edits in the sync job (#6134).
-  'a71202967940ac88850a8f81c29c91a6731b082aadc1533d3fc79e7278f21ecf',
-  '6b15b8fd1f076f2e105d1d515c5b69046e2ca31084ba9c358cfa9ead5524a6bf',
+  // Maint 68 reconciles and reports product edits and upstream issues (#6134).
+  '29c05dec3cc795a800688efc087469e72b124bb82a2ecabbfc9a02cf3e738274',
   // The prepare checkout also includes .github/codex, from the same immutable source commit, so the
   // manifest compiler can read the user_review.md prompt (#6223). Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
   '57b30c4fd6359a39bf7a6dd7e84fe1b07f32319ec91eef0eb8b0d9dc4f612030',
@@ -143,9 +142,8 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
-  // Maint 68 reconciles and reports product edits in the sync job (#6134).
-  'a71202967940ac88850a8f81c29c91a6731b082aadc1533d3fc79e7278f21ecf',
-  '6b15b8fd1f076f2e105d1d515c5b69046e2ca31084ba9c358cfa9ead5524a6bf',
+  // Maint 68 reconciles and reports product edits and upstream issues (#6134).
+  '29c05dec3cc795a800688efc087469e72b124bb82a2ecabbfc9a02cf3e738274',
   // The prepare checkout also includes .github/codex, from the same immutable source commit, so the
   // manifest compiler can read the user_review.md prompt (#6223). Source resolution, validation, scoped authorization, and plan publication are unchanged.
   '57b30c4fd6359a39bf7a6dd7e84fe1b07f32319ec91eef0eb8b0d9dc4f612030',
