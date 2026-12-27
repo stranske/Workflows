@@ -9,8 +9,12 @@ from scripts import sync_dev_dependencies as sdd
 from scripts.verify_lock_refresh_pilot_release_age import (
     LockRefreshPull,
     LockRefreshTerminalCounts,
+    WORKFLOWS_6212_MERGED_AT,
     acceptance_a1_report,
     acceptance_a3_report,
+    acceptance_a3_satisfied,
+    build_acceptance_payload,
+    count_scheduled_lock_maintenance_runs,
     evaluate_acceptance_a2,
     first_post_sync_lock_pull,
     fleet_lock_refresh_pilot_scope,
@@ -84,15 +88,50 @@ def test_acceptance_a1_report_satisfied_when_both_checks_pass() -> None:
     assert report["acceptance_a1"]["satisfied"] is True
 
 
-def test_acceptance_a3_report_records_scope_and_first_break() -> None:
+def test_count_scheduled_lock_maintenance_runs_before_first_monday() -> None:
+    # #6212 merged Friday 2026-12-26; first Monday run is 2026-12-29 Chicago — still Sunday UTC window
+    now = datetime(2026, 12, 27, 3, 32, tzinfo=UTC)
+    assert count_scheduled_lock_maintenance_runs(WORKFLOWS_6212_MERGED_AT, now=now) == 0
+
+
+def test_count_scheduled_lock_maintenance_runs_after_four_mondays() -> None:
+    now = datetime(2027, 1, 26, 12, 0, tzinfo=UTC)
+    assert count_scheduled_lock_maintenance_runs(WORKFLOWS_6212_MERGED_AT, now=now) >= 4
+
+
+def test_acceptance_a3_satisfied_when_terminal_pr_exists() -> None:
+    ok, msg = acceptance_a3_satisfied(
+        scope_ok=True,
+        post_sync_terminal=1,
+        first_break=None,
+        runs_elapsed=0,
+    )
+    assert ok is True
+    assert "merged or closed" in msg
+
+
+def test_acceptance_a3_not_satisfied_while_waiting_on_runs() -> None:
+    ok, msg = acceptance_a3_satisfied(
+        scope_ok=True,
+        post_sync_terminal=0,
+        first_break="sync not landed",
+        runs_elapsed=1,
+    )
+    assert ok is False
+    assert "1/4" in msg
+
+
+def test_acceptance_a3_report_records_scope_and_first_break_after_four_runs() -> None:
     report = acceptance_a3_report(
         scope_ok=True,
         pilot_repos=("stranske/Doc-Lineage", "stranske/Manager-Mosaic"),
         first_break="sync not landed",
         post_sync_terminal=0,
+        runs_elapsed=4,
     )
     assert report["verdict"]["scope_limited_to_pilots"] is True
     assert report["verdict"]["record_first_break_when_no_terminal_after_runs"] is True
+    assert report["satisfied"] is True
 
 
 def test_evaluate_acceptance_a2_no_post_sync_terminal_yet() -> None:
@@ -308,6 +347,60 @@ def test_verify_pilots_local_fixture_passes_uv_gate(tmp_path: Path) -> None:
     )
     assert breaks == []
     assert ok
+
+
+def test_build_acceptance_payload_marks_all_unsatisfied_when_blocked(monkeypatch) -> None:
+    repo = "stranske/Doc-Lineage"
+
+    def fake_verify(repos_arg, token, **kwargs):  # noqa: ARG001
+        return (
+            [f"{repo}: blocked"],
+            [],
+            [{"repo": repo, "sync_ready": False}],
+            0,
+        )
+
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.verify_release_age",
+        fake_verify,
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.fetch_inventories",
+        lambda repos, token: {repo: []},  # noqa: ARG005
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.lock_refresh_pilot_repositories",
+        lambda: (repo,),
+    )
+    payload = build_acceptance_payload(
+        (repo,),
+        "",
+        now=datetime(2026, 12, 27, 3, 32, tzinfo=UTC),
+    )
+    assert payload["all_acceptance_satisfied"] is False
+    assert payload["acceptance_a1"]["satisfied"] is False
+    assert payload["acceptance_a2"]["satisfied"] is False
+    assert payload["acceptance_a3"]["post_sync_renovate_runs_elapsed"] == 0
+
+
+def test_main_acceptance_json_exits_nonzero_when_blocked(monkeypatch, capsys) -> None:
+    from scripts.verify_lock_refresh_pilot_release_age import main
+
+    repo = "stranske/Doc-Lineage"
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.lock_refresh_pilot_repositories",
+        lambda: (repo,),
+    )
+    monkeypatch.setattr(
+        "scripts.verify_lock_refresh_pilot_release_age.build_acceptance_payload",
+        lambda repos, token, **kwargs: {  # noqa: ARG005
+            "all_acceptance_satisfied": False,
+            "acceptance_a1": {"satisfied": False},
+        },
+    )
+    exit_code = main(["--acceptance"])
+    assert exit_code == 1
+    assert "all_acceptance_satisfied" in capsys.readouterr().out
 
 
 def test_main_json_emits_acceptance_a1_when_blocked(monkeypatch, capsys) -> None:

@@ -23,9 +23,10 @@ import urllib.error
 import urllib.request
 from contextlib import redirect_stdout
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,6 +40,7 @@ from scripts.verify_lock_refresh_pilot_uv_settings import (  # noqa: E402
 
 LOCK_SEARCH = "lockFileMaintenance in:title,body"
 WORKFLOWS_6212_MERGED_AT = datetime(2026, 12, 26, 2, 51, 36, tzinfo=UTC)
+FLEET_RENOVATE_TIMEZONE = ZoneInfo("America/Chicago")
 
 
 def _github_token() -> str:
@@ -221,6 +223,57 @@ EXPECTED_LOCK_REFRESH_PILOTS = frozenset({"stranske/Doc-Lineage", "stranske/Mana
 POST_SYNC_RENOVATE_RUNS_BEFORE_A3_BREAK = 4
 
 
+def count_scheduled_lock_maintenance_runs(
+    since: datetime,
+    *,
+    now: datetime | None = None,
+    tz: ZoneInfo = FLEET_RENOVATE_TIMEZONE,
+) -> int:
+    """Count fleet Monday ``lockFileMaintenance`` run dates strictly after ``since`` through ``now``."""
+    now = now or datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    since_local = since.astimezone(tz)
+    now_local = now.astimezone(tz)
+    cursor = since_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if cursor <= since_local:
+        cursor += timedelta(days=1)
+    while cursor.weekday() != 0:
+        cursor += timedelta(days=1)
+    count = 0
+    while cursor <= now_local:
+        count += 1
+        cursor += timedelta(days=7)
+    return count
+
+
+def acceptance_a3_satisfied(
+    *,
+    scope_ok: bool,
+    post_sync_terminal: int,
+    first_break: str | None,
+    runs_elapsed: int,
+    runs_before_break_rule: int = POST_SYNC_RENOVATE_RUNS_BEFORE_A3_BREAK,
+) -> tuple[bool, str]:
+    """Return whether acceptance A3 is met and a short status message."""
+    if not scope_ok:
+        return False, "Renovate lock-refresh rule is not limited to the two pilots"
+    if post_sync_terminal > 0:
+        return True, "post-sync lockFileMaintenance PR reached merged or closed state"
+    if runs_elapsed < runs_before_break_rule:
+        return (
+            False,
+            "waiting for post-sync terminal PR or "
+            f"{runs_before_break_rule} Monday runs "
+            f"({runs_elapsed}/{runs_before_break_rule} elapsed)",
+        )
+    if first_break:
+        return True, f"no terminal refresh after {runs_elapsed} runs; first break recorded"
+    return False, f"no terminal refresh after {runs_elapsed} runs and no first break recorded"
+
+
 def fleet_lock_refresh_pilot_scope() -> tuple[bool, tuple[str, ...]]:
     """#6258 acceptance A3: Renovate age drop stays scoped to the two pilots only."""
     repos = lock_refresh_pilot_repositories()
@@ -264,21 +317,39 @@ def acceptance_a3_report(
     pilot_repos: tuple[str, ...],
     first_break: str | None,
     post_sync_terminal: int,
+    runs_elapsed: int | None = None,
+    since: datetime = WORKFLOWS_6212_MERGED_AT,
 ) -> dict[str, object]:
     """#6258 acceptance A3 helper: fleet scope + first-break record when no terminal refresh."""
+    if runs_elapsed is None:
+        runs_elapsed = count_scheduled_lock_maintenance_runs(since)
+    satisfied, status_message = acceptance_a3_satisfied(
+        scope_ok=scope_ok,
+        post_sync_terminal=post_sync_terminal,
+        first_break=first_break,
+        runs_elapsed=runs_elapsed,
+    )
     scope_message = (
         "lock refresh minimumReleaseAge drop scoped to Doc-Lineage and Manager-Mosaic only"
         if scope_ok
         else f"unexpected lock-refresh pilot list: {list(pilot_repos)}"
     )
-    needs_follow_up = scope_ok and post_sync_terminal == 0 and first_break is not None
+    needs_follow_up = (
+        scope_ok
+        and post_sync_terminal == 0
+        and first_break is not None
+        and runs_elapsed >= POST_SYNC_RENOVATE_RUNS_BEFORE_A3_BREAK
+    )
     return {
         "expected_pilots": sorted(EXPECTED_LOCK_REFRESH_PILOTS),
         "pilot_repos": list(pilot_repos),
         "scope_ok": scope_ok,
         "post_sync_terminal_pr_count": post_sync_terminal,
+        "post_sync_renovate_runs_elapsed": runs_elapsed,
         "renovate_runs_before_break_rule": POST_SYNC_RENOVATE_RUNS_BEFORE_A3_BREAK,
         "first_break": first_break,
+        "satisfied": satisfied,
+        "message": status_message,
         "verdict": {
             "scope_limited_to_pilots": scope_ok,
             "message": scope_message,
@@ -520,6 +591,44 @@ def fetch_inventories(repos: tuple[str, ...], token: str) -> dict[str, list[Lock
     return {repo: search_lock_refresh_pulls(repo, token) for repo in repos}
 
 
+def build_acceptance_payload(
+    repos: tuple[str, ...],
+    token: str,
+    *,
+    now: datetime | None = None,
+    since: datetime = WORKFLOWS_6212_MERGED_AT,
+) -> dict[str, object]:
+    """Structured A1–A3 payload for keepalive (#6258 acceptance criteria)."""
+    breaks, ok, pilots, post_sync_terminal = verify_release_age(repos, token)
+    scope_ok, pilot_repos = fleet_lock_refresh_pilot_scope()
+    runs_elapsed = count_scheduled_lock_maintenance_runs(since, now=now)
+    payload = acceptance_a1_report(
+        breaks,
+        ok,
+        pilots,
+        expected_pilot_count=len(repos),
+    )
+    inventories = fetch_inventories(repos, token)
+    summary = summarize_inventories(repos, inventories, since=since)
+    a2_block = summary["combined"]["acceptance_a2"]
+    a3_block = acceptance_a3_report(
+        scope_ok=scope_ok,
+        pilot_repos=pilot_repos,
+        first_break=breaks[0] if breaks else None,
+        post_sync_terminal=post_sync_terminal,
+        runs_elapsed=runs_elapsed,
+        since=since,
+    )
+    payload["acceptance_a2"] = a2_block
+    payload["acceptance_a3"] = a3_block
+    payload["task3"] = task3_report(summary, since=since)
+    a1_ok = bool(payload["acceptance_a1"]["satisfied"])  # type: ignore[index]
+    a2_ok = bool(a2_block["satisfied"])  # type: ignore[index]
+    a3_ok = bool(a3_block["satisfied"])
+    payload["all_acceptance_satisfied"] = a1_ok and a2_ok and a3_ok
+    return payload
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -540,9 +649,19 @@ def main(argv: list[str] | None = None) -> int:
             "--inventory-summary"
         ),
     )
+    parser.add_argument(
+        "--acceptance",
+        action="store_true",
+        help="print combined acceptance A1–A3 JSON (implies --json)",
+    )
     args = parser.parse_args(argv)
     token = _github_token()
     repos = lock_refresh_pilot_repositories()
+
+    if args.acceptance:
+        payload = build_acceptance_payload(repos, token)
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0 if payload["all_acceptance_satisfied"] else 1
 
     if args.inventory_summary:
         inventories = fetch_inventories(repos, token)
