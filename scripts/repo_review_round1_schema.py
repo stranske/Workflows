@@ -26,6 +26,8 @@ ALLOWED_IMPL_STATUS = {
 }
 ALLOWED_PRIORITIES = {"high", "normal", "low"}
 ALLOWED_CONFIDENCE = {"high", "medium", "low"}
+# Round-1 `candidates` entries ship per-instance fixes; other scopes use other slots.
+ALLOWED_ROUND1_CANDIDATE_SCOPES = frozenset({"fix"})
 
 DESIGN_SUMMARY_MIN_CHARS = 120
 READINESS_SUMMARY_MIN_CHARS = 120
@@ -206,6 +208,14 @@ def validate_candidate(candidate: Any, index: int = 0, *, prefix: str | None = N
     if not isinstance(confidence, str) or confidence not in ALLOWED_CONFIDENCE:
         errors.append(
             f"{prefix}.confidence: must be one of {sorted(ALLOWED_CONFIDENCE)} (got {confidence!r})"
+        )
+
+    scope = candidate.get("scope", "fix")
+    if not isinstance(scope, str) or scope not in ALLOWED_ROUND1_CANDIDATE_SCOPES:
+        errors.append(
+            f"{prefix}.scope: ordinary round-1 candidates must be scope 'fix' "
+            f"(got {scope!r}); use extend_proposal for 'extend' and round-2 meta_candidate "
+            "for 'audit'."
         )
 
     title_lower = str(title).lower()
