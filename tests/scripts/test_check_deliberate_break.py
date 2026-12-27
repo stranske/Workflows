@@ -172,6 +172,34 @@ def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeyp
     assert "found no collectors" not in json.dumps(result)
 
 
+def test_new_test_file_only_on_head_with_break_on_base_runs_base_archive(
+    tmp_path, monkeypatch
+) -> None:
+    """Skip applies only when break-file is also missing at base, not for every new test file."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    _write_app(repo, 1)
+    base = _commit(repo, "base behavior")
+    _write_test(repo, 1)
+    _commit(repo, "named test added on head")
+    monkeypatch.chdir(repo)
+
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        "test=tests/test_app.py::test_value "
+        "test-file=tests/test_app.py "
+        "break-file=app.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_HOLLOW
+    assert result["reason"] == "test-passed-on-base-with-candidate-test"
+    assert "stdout" in result or "stderr" in result
+
+
 def test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero(
     tmp_path, monkeypatch, capsys
 ) -> None:
