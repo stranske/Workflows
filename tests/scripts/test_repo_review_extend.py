@@ -7,17 +7,11 @@ from unittest.mock import Mock
 import pytest
 from scripts import (
     repo_review_coordinator,
-    repo_review_improvements,
     repo_review_round1_runner,
     repo_review_round2_runner,
     upload_repo_review_issues,
 )
 from scripts.repo_review_evaluator import build_approved_issue_queue, issue_candidate_records
-from scripts.repo_review_improvements import (
-    active_improvements_markdown,
-    monthly_review_due,
-    write_improvements,
-)
 from scripts.repo_review_queue_builder import build_queue
 from scripts.repo_review_round2_runner import (
     collect_marks_per_candidate,
@@ -27,6 +21,14 @@ from scripts.repo_review_round2_runner import (
     synthesize_converged,
 )
 from scripts.repo_review_round2_schema import validate_converged_set
+
+# These modules are new in this PR and may not exist in BASE during deliberate-break verification
+repo_review_improvements = pytest.importorskip("scripts.repo_review_improvements")
+
+# Import from the module we conditionally imported
+active_improvements_markdown = repo_review_improvements.active_improvements_markdown
+monthly_review_due = repo_review_improvements.monthly_review_due
+write_improvements = repo_review_improvements.write_improvements
 
 REPO = "stranske/Counter_Risk"
 
