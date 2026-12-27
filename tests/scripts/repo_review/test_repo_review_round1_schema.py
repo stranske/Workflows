@@ -188,6 +188,9 @@ def test_round1_scope_validation() -> None:
     for scope in ("refactor", "bugfix", "audit", "extend"):
         errors = schema.validate_candidate(_valid_candidate(scope=scope), 0)
         _assert_error(errors, "candidates[0].scope:")
+    for bad_scope in (None, []):
+        errors = schema.validate_candidate(_valid_candidate(scope=bad_scope), 0)
+        _assert_error(errors, "candidates[0].scope:")
     assert schema.validate_candidate(_valid_candidate(), 0) == []
     assert schema.validate_candidate(_valid_candidate(scope="fix"), 0) == []
 
