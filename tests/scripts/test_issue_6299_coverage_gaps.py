@@ -930,3 +930,166 @@ def test_changed_assertions_keeps_module_level_removals(
         deliberate_test_name="test_deliberate",
     )
     assert any("assert True" in line for line in removed)
+
+
+def test_extract_fallback_test_name_accepts_unquoted_with_test_prefix() -> None:
+    line = "Named test: exercise with test_widget for linkage."
+    assert deliberate_break._extract_fallback_test_name(line) == "test_widget"
+
+
+def test_removed_assertion_base_lineno_advances_on_context_lines() -> None:
+    diff = "@@ -10 +10 @@\n keep\n-    assert gone\n"
+    removed = deliberate_break._removed_assertion_base_lineno(diff)
+    assert removed == [("-    assert gone", 11)]
+
+
+def test_test_function_line_ranges_includes_nested_class_methods() -> None:
+    source = """
+class Cases:
+    def test_member(self):
+        assert True
+"""
+    ranges = deliberate_break._test_function_line_ranges(source)
+    assert "Cases.test_member" in ranges
+
+
+def test_lineno_in_nested_def_detects_inner_function_body() -> None:
+    source = "def outer():\n    def inner():\n        assert False\n"
+    assert deliberate_break._lineno_in_nested_def(3, source) is True
+    assert deliberate_break._lineno_in_nested_def(1, source) is False
+
+
+def test_existing_tests_keep_checks_false_when_history_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    monkeypatch.chdir(repo)
+
+    monkeypatch.setattr(deliberate_break, "_git_show_file", lambda *a, **k: "def broken(")
+    assert not deliberate_break._existing_tests_keep_checks("base", "HEAD", "tests/t.py", repo)
+
+
+def test_issue_pr_context_cap_sections_keeps_partial_oversized_section(monkeypatch) -> None:
+    monkeypatch.setattr(issue_pr_context, "estimate_tokens", lambda text, **_kw: len(text))
+    sections = [("## Body", "x" * 200)]
+    rendered, truncated = issue_pr_context._cap_sections(
+        "## Meta",
+        sections,
+        ContextOptions(token_budget=80, model="gpt-4"),
+    )
+    assert truncated is True
+    assert rendered
+    assert "[truncated: context exceeded token budget]" in rendered[0]
+
+
+def test_issue_pr_context_cap_sections_breaks_stuck_shrink_loop(monkeypatch) -> None:
+    calls = {"n": 0}
+
+    def tokens(text: str, **_kw) -> int:
+        calls["n"] += 1
+        # Always over budget so the shrink loop must pop the stuck tail.
+        return 10_000
+
+    monkeypatch.setattr(issue_pr_context, "estimate_tokens", tokens)
+    sections = [("## One", "a"), ("## Two", "b")]
+    rendered, truncated = issue_pr_context._cap_sections(
+        "meta",
+        sections,
+        ContextOptions(token_budget=5, model="gpt-4"),
+    )
+    assert truncated is True
+    assert rendered == []
+
+
+def test_sync_main_reports_lock_declaration_errors(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "requirements.lock").write_text("not-a-pin\n", encoding="utf-8")
+    (root / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sync_deps, "PYPROJECT_FILE", root / "pyproject.toml")
+    assert sync_deps.main(["--verify"]) == 2
+
+
+def test_sync_main_verify_fails_when_dependencies_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    pyproject = root / "pyproject.toml"
+    pyproject.write_text(
+        "\n".join(
+            [
+                "[project]",
+                'dependencies = ["requests==2.32.0"]',
+                "",
+                "[project.optional-dependencies]",
+                "dev = []",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    tests = root / "tests"
+    tests.mkdir()
+    (tests / "test_extra.py").write_text("import pandas\n", encoding="utf-8")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sync_deps, "PYPROJECT_FILE", pyproject)
+    assert sync_deps.main(["--verify"]) == 1
+
+
+def test_sync_locked_nonpackage_skips_comments_and_blank_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "requirements.lock").write_text(
+        "\n".join(["", "# comment", "requests==2.32.0", "   "]) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sync_deps, "_config_root", lambda: root)
+    declared, groups = sync_deps._locked_nonpackage_dependencies()
+    assert "requests" in declared
+    assert groups["requirements.lock"] == ["requests==2.32.0"]
+
+
+def test_sync_add_dependencies_exits_for_non_package_repos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    pyproject = root / "pyproject.toml"
+    pyproject.write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    monkeypatch.setattr(sync_deps, "PYPROJECT_FILE", pyproject)
+    with pytest.raises(SystemExit, match="Cannot --fix a non-package"):
+        sync_deps.add_dependencies_to_pyproject({"pandas"}, fix=True)
+
+
+def test_extract_requirement_name_returns_none_for_bare_specifier_token() -> None:
+    assert sync_deps._extract_requirement_name("==1.0") is None
+
+
+def test_pr_verifier_fair_shares_prefers_whole_small_files() -> None:
+    shares = pr_verifier._fair_shares([5, 100, 100], 80)
+    assert shares[0] == 5
+    assert sum(shares) <= 80
+
+
+def test_pr_verifier_diff_file_is_binary_descriptor_without_hunks() -> None:
+    text = "Binary files a/foo and b/foo differ\n"
+    assert pr_verifier._diff_file_is_binary_descriptor(text) is True
+    assert pr_verifier._diff_file_is_binary_descriptor("@@ -1 +1 @@\n+x\n") is False
+
+
+def test_pr_verifier_budget_from_env_rejects_non_integer(monkeypatch) -> None:
+    monkeypatch.setenv("VERIFIER_CONTEXT_BUDGET_TOKENS", "not-int")
+    assert pr_verifier._budget_from_env("VERIFIER_CONTEXT_BUDGET_TOKENS", 4000) == 4000
+
+
+def test_estimate_tokens_returns_zero_for_empty_string() -> None:
+    from scripts.langchain.issue_pr_context import estimate_tokens
+
+    assert estimate_tokens("") == 0
