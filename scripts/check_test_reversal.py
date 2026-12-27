@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import TypeGuard
 
 TEST_FILE_RE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.py)$")
 
@@ -98,7 +99,11 @@ def _visit_assertion_stmts(stmts: list[ast.stmt], assertions: list[str]) -> None
         if isinstance(stmt, ast.Assert):
             assertions.append(_normalize_expr(stmt))
             continue
-        if isinstance(stmt, ast.Expr) and _is_pytest_raises_or_warns(stmt.value):
+        if (
+            isinstance(stmt, (ast.Expr, ast.Assign, ast.AnnAssign))
+            and stmt.value is not None
+            and _is_pytest_raises_or_warns(stmt.value)
+        ):
             assertions.append(_normalize_expr(stmt.value))
             continue
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
@@ -143,7 +148,7 @@ def _body_fingerprint(func_node: _TestFunc) -> str:
     )
 
 
-def _is_test_function(node: ast.AST) -> bool:
+def _is_test_function(node: ast.AST) -> TypeGuard[_TestFunc]:
     return isinstance(node, _TestFunc) and node.name.startswith("test_")
 
 
@@ -213,6 +218,13 @@ def _map_base_tests_to_head(
             base_to_head[qualname] = qualname
             used_head.add(qualname)
 
+    for qualname in base_tests:
+        if qualname in base_to_head:
+            continue
+        if qualname in head_tests and qualname not in used_head:
+            base_to_head[qualname] = qualname
+            used_head.add(qualname)
+
     for qualname, base_test in base_tests.items():
         if qualname in base_to_head:
             continue
@@ -221,13 +233,6 @@ def _map_base_tests_to_head(
                 base_to_head[qualname] = candidate
                 used_head.add(candidate)
                 break
-
-    for qualname in base_tests:
-        if qualname in base_to_head:
-            continue
-        if qualname in head_tests and qualname not in used_head:
-            base_to_head[qualname] = qualname
-            used_head.add(qualname)
 
     return base_to_head
 
