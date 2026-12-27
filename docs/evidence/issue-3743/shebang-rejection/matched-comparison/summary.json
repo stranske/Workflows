@@ -3746,8 +3746,8 @@
       "bytes": 61365
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "b63475536ed3b3fc01f7d3187f7b30456cdd36f7013e4de5327a2a64a753e735",
-      "bytes": 116390
+      "sha256": "864417c7e8000ee4d1b6ac031be603cfa8f58268a8d9188220776d1042dafa23",
+      "bytes": 118061
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -3867,9 +3867,13 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "2b5e3d34dc4a8dd7d0d2684ec8fd1a0510673766983febb74078959478527d6e",
-    "bytes": 61413,
+    "sha256": "e15923c57f4a433dd18ae496005e1801cac181f4aa2a5546933c8dbe2cea7b7d",
+    "bytes": 61504,
     "verified_manifest_members": 20,
-    "manifest_sha256": "9d1518534d09c15394e9ecee3f327e05f7997a1c4f7906fd8d2c45e2f1c3de37"
+    "manifest_sha256": "513c244712edf95f8d773afa0dfb5c84f2f3a263a9427940e38c0b4a9b6ca3a9"
+  },
+  "binding_refresh": {
+    "check_date": "2026-12-27",
+    "scope": "Refresh current bindings after test_check_deliberate_break.py grew (keepalive merge for PR #6295)."
   }
 }

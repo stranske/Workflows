@@ -24,8 +24,8 @@
       "bytes": 13804
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "5f6d5ef23cad9ef5aeec8f1f5c48556ec7b118ec18fa68fd27448bc1422ac3ab",
-      "bytes": 138794
+      "sha256": "b2cccd0507d1fcfe1a9a2b0c19130c64ea62d12b922839e98ce44396b5309c16",
+      "bytes": 138968
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
       "sha256": "6790822fc0ab9f3cb9a422c08724b5ab51376454ec086f8d1608c05b8bdce9aa",
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "17c84798150ed51656da975bc781cbff6730fb9ba590785953c57e42226a31af",
-    "bytes": 43785,
+    "sha256": "d158e8e8151969a4c9f6f69b67ea810022eb6b2bf9f7caedae7e9544277d6f9a",
+    "bytes": 43778,
     "verified_manifest_members": 47,
-    "manifest_sha256": "08e489726b07643b09c44a7fdafec6db59c40e36c19e0b3e44782a3953b5a04c"
+    "manifest_sha256": "78b109ab28c48458ea7428b552dd427ad3d116a20417adb7706f0df80292bde7"
   },
   "commands": {
     "literal-pytest": {
@@ -268,7 +268,7 @@
     "verified": true
   },
   "binding_refresh": {
-    "check_date": "2026-12-09",
-    "scope": "Refresh current bindings after Ruff N816 naming fix in check_deliberate_break.py (#5814). Command receipts remain historical."
+    "check_date": "2026-12-27",
+    "scope": "Refresh current bindings after test_check_deliberate_break.py grew (keepalive merge for PR #6295)."
   }
 }
