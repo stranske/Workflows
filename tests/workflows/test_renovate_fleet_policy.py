@@ -180,6 +180,17 @@ def test_fleet_python_runtime_stays_inside_policy() -> None:
     assert preset["packageRules"].index(trip) > preset["packageRules"].index(cap)
 
 
+def test_backup_runtime_jobs_are_not_bumped_away() -> None:
+    """Orchestrator#1947 carried 3.13 -> 3.14 for the only whole-suite 3.13 job in that repo."""
+    preset = _preset()
+    keep = _rule(preset, matchCurrentValue="3.13")
+    assert keep["enabled"] is False
+    assert keep["matchManagers"] == ["github-actions"]
+    assert set(keep["matchPackageNames"]) == {"python", "actions/python-versions"}
+    names = [rule.get("groupName") for rule in preset["packageRules"]]
+    assert preset["packageRules"].index(keep) > names.index("non-major updates")
+
+
 def test_lock_refresh_age_limit_lives_in_uv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
