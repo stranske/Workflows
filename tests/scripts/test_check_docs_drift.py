@@ -92,6 +92,22 @@ def test_later_continuation_line_can_qualify_upstream_reference(tmp_path: Path) 
     ]
 
 
+def test_source_of_truth_intro_keeps_local_references(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "AGENTS.md",
+        "## Source Of Truth\n"
+        "Read `docs/local.md` for this repository.\n"
+        "The shared standards come from stranske/Workflows.\n"
+        "\n"
+        "1. stranske/Workflows\n"
+        "   Read `docs/upstream.md` for shared guidance.\n",
+    )
+
+    assert [record["path"] for record in check_dangling_references(tmp_path, ["AGENTS.md"])] == [
+        "docs/local.md"
+    ]
+
+
 def test_explicit_upstream_reference_outside_source_of_truth(tmp_path: Path) -> None:
     _write(
         tmp_path / "AGENTS.md",

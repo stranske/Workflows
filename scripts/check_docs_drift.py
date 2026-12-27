@@ -215,7 +215,6 @@ def _numbered_list_block_bounds(text: str, offset: int) -> tuple[int, int] | Non
     if re.match(r"^\d+\.\s", current_line):
         block_start = line_start
     else:
-        block_start = line_start
         pos = line_start
         while pos > content_start:
             prev_nl = text.rfind("\n", content_start, pos - 1)
@@ -225,9 +224,10 @@ def _numbered_list_block_bounds(text: str, offset: int) -> tuple[int, int] | Non
                 block_start = prev_start
                 break
             if prev_line.strip() == "":
-                break
-            block_start = prev_start
+                return None
             pos = prev_start
+        else:
+            return None
 
     block_end = section_end
     pos = line_end + 1
