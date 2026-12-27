@@ -1,7 +1,7 @@
 {
   "role": "Current validation receipts for full-repository Black, focused Ruff, strict template completeness, and git diff --check. Historical README.md, summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are earlier receipts. acceptance-run/ retains the eight-case pytest and replay commands.",
-  "check_date": "2026-12-26",
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6285__closer",
+  "check_date": "2026-12-27",
+  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6350__closer",
   "interpreters": {
     "python": {
       "path": "/opt/anaconda3/bin/python3",
@@ -25,7 +25,7 @@
     "template_directory_yml": 30,
     "manifest_workflow_targets": 30,
     "strict_validation_inputs": 143,
-    "black_files": 1043,
+    "black_files": 1055,
     "ruff_files": 15
   },
   "commands": {
@@ -39,16 +39,16 @@
         "(\\.workflows-lib|node_modules)",
         "."
       ],
-      "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6285__closer",
+      "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6350__closer",
       "exit": 0,
       "stopped": null,
-      "duration_seconds": 0.658,
+      "duration_seconds": 0.608,
       "env_overrides": {
         "BLACK_NUM_WORKERS": "1",
         "BLACK_CACHE_DIR": "/tmp/shebang-rejection-validation-black-cache"
       },
       "stdout": "",
-      "stderr": "Warning: Python 3.12 cannot parse code formatted for Python 3.13. To fix this: run Black with Python 3.13, set --target-version to py312, or use --fast to skip the safety check. Black's safety check verifies equivalence by parsing the AST, which fails when the running Python is older than the target version.\nAll done! \u2728 \ud83c\udf70 \u2728\n1043 files would be left unchanged.\n"
+      "stderr": "Warning: Python 3.12 cannot parse code formatted for Python 3.13. To fix this: run Black with Python 3.13, set --target-version to py312, or use --fast to skip the safety check. Black's safety check verifies equivalence by parsing the AST, which fails when the running Python is older than the target version.\nAll done! \u2728 \ud83c\udf70 \u2728\n1055 files would be left unchanged.\n"
     },
     "ruff": {
       "argv": [
@@ -70,10 +70,10 @@
         "tests/scripts/test_shebang_rejection_replay.py",
         "tests/scripts/test_shebang_rejection_validation_run.py"
       ],
-      "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6285__closer",
+      "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6350__closer",
       "exit": 0,
       "stopped": null,
-      "duration_seconds": 0.011,
+      "duration_seconds": 0.014,
       "env_overrides": {},
       "stdout": "All checks passed!\n",
       "stderr": ""
@@ -81,7 +81,7 @@
     "template": {
       "argv": [
         "/opt/anaconda3/bin/python3",
-        "scripts/validate_template_completeness.py",
+        "scripts/consumer_sync/validate_template_completeness.py",
         "--workflows-dir",
         ".github/workflows",
         "--template-dir",
@@ -92,10 +92,10 @@
         "sync-manifest",
         "--strict"
       ],
-      "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6285__closer",
+      "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6350__closer",
       "exit": 0,
       "stopped": null,
-      "duration_seconds": 0.119,
+      "duration_seconds": 0.106,
       "env_overrides": {
         "GITHUB_STEP_SUMMARY": "/tmp/shebang-rejection-validation/template-summary.md"
       },
@@ -108,10 +108,10 @@
         "diff",
         "--check"
       ],
-      "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6285__closer",
+      "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6350__closer",
       "exit": 0,
       "stopped": null,
-      "duration_seconds": 0.044,
+      "duration_seconds": 0.016,
       "env_overrides": {},
       "stdout": "",
       "stderr": ""
@@ -187,20 +187,20 @@
     },
     "docs/evidence/issue-3743/shebang-rejection/acceptance-run": {
       "kind": "tree",
-      "sha256": "01998e8443e15c028d5789b3e732e15915433553b99dc3d12bcdb94967483129",
-      "bytes": 1789215,
+      "sha256": "cb0c193ba5a38ae3c4bace7bc1635ad13c63ce4923f4e80cf04468e9824db0dd",
+      "bytes": 1815084,
       "files": 111
     },
     "scripts/check_deliberate_break.py": {
       "kind": "file",
-      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-      "bytes": 64568,
+      "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
+      "bytes": 65203,
       "files": 1
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
       "kind": "file",
-      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-      "bytes": 64568,
+      "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
+      "bytes": 65203,
       "files": 1
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
@@ -230,12 +230,12 @@
   },
   "production_helpers": {
     "equal_each_other": true,
-    "root_equals_origin_main": true,
-    "template_equals_origin_main": true,
-    "sha256": "2c9dcd82e9d2b3b0148309d1e22096069322ef1e583a0d61cd38ec4be3077e2c",
-    "bytes": 46414
+    "root_equals_origin_main": false,
+    "template_equals_origin_main": false,
+    "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
+    "bytes": 65203
   },
-  "template_documentation": "Health 70 (.github/workflows/health-70-validate-sync-manifest.yml) documents scripts/validate_template_completeness.py --workflows-dir .github/workflows --template-dir templates/consumer-repo/.github/workflows --manifest .github/sync-manifest.yml --source sync-manifest --strict. docs/orchestrator/consumer-sync-contract-map.md also documents --strict --source sync-manifest. Health 73 documents --strict with the script defaults for those paths.",
+  "template_documentation": "Health 70 (.github/workflows/health-70-validate-sync-manifest.yml) documents scripts/consumer_sync/validate_template_completeness.py --workflows-dir .github/workflows --template-dir templates/consumer-repo/.github/workflows --manifest .github/sync-manifest.yml --source sync-manifest --strict. docs/orchestrator/consumer-sync-contract-map.md also documents --strict --source sync-manifest. Health 73 documents --strict with the script defaults for those paths.",
   "runner_adaptations": [
     "BLACK_NUM_WORKERS=1 selects Black's thread-pool scheduler so the full-repository check completes.",
     "Black writes the unchanged-file count to stderr; the measured count reads both streams.",

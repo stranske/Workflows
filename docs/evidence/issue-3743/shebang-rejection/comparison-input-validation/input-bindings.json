@@ -20,7 +20,7 @@
     "bytes": 13804
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-    "sha256": "1d83cf815d8601ea397b12004c47986090376e9b8223348007a3a1f6b5d6f4d2",
+    "sha256": "d56ab88ca8dc17e94cadd104827d98ad93005aabb0e74c8d25a10dc166986ac9",
     "bytes": 142647
   },
   "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
@@ -52,12 +52,12 @@
     "bytes": 128374
   },
   "scripts/check_deliberate_break.py": {
-    "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-    "bytes": 64568
+    "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
+    "bytes": 65203
   },
   "templates/consumer-repo/scripts/check_deliberate_break.py": {
-    "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-    "bytes": 64568
+    "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
+    "bytes": 65203
   },
   "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
     "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
