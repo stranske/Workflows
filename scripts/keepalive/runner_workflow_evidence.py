@@ -57,6 +57,37 @@ def _reusable_workflow(agent: str) -> str:
 def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | int]:
     endpoint = f"repos/{REPO}/actions/runs/{run_id}"
     run = evidence.one(endpoint)
+    latest_attempt = run.get("run_attempt")
+    if type(latest_attempt) is not int or latest_attempt < 1:
+        raise IneligibleRun("Missing or invalid run attempt")
+    try:
+        return _verify_attempt(evidence, agent, run_id, run, endpoint, latest=True)
+    except IneligibleRun:
+        for attempt in range(latest_attempt - 1, 0, -1):
+            attempt_endpoint = f"{endpoint}/attempts/{attempt}"
+            previous_run = evidence.one(attempt_endpoint)
+            if previous_run.get("run_attempt") != attempt:
+                raise UnknownEvidence(
+                    f"{attempt_endpoint}: returned a different run attempt"
+                ) from None
+            try:
+                return _verify_attempt(
+                    evidence, agent, run_id, previous_run, attempt_endpoint, latest=False
+                )
+            except IneligibleRun:
+                continue
+        raise
+
+
+def _verify_attempt(
+    evidence: Evidence,
+    agent: str,
+    run_id: int,
+    run: dict[str, Any],
+    endpoint: str,
+    *,
+    latest: bool,
+) -> dict[str, str | int]:
     run_created_at = _parse_timestamp(run.get("created_at"))
     if run.get("id") != run_id or run_created_at is None or run_created_at <= MERGED_AT:
         raise IneligibleRun("The parent run must have been created after the merge")
@@ -95,13 +126,12 @@ def verify_run(evidence: Evidence, agent: str, run_id: int) -> dict[str, str | i
     if (
         job.get("run_id") != run_id
         or job.get("head_sha") != head_sha
-        or not isinstance(attempt, int)
         or job.get("run_attempt", attempt) != attempt
         or job_started_at is None
         or job_started_at < run_created_at
     ):
         raise IneligibleRun("The job does not match the post-merge parent run and attempt")
-    if "run_attempt" not in job and evidence.one(endpoint).get("run_attempt") != attempt:
+    if latest and "run_attempt" not in job and evidence.one(endpoint).get("run_attempt") != attempt:
         raise UnknownEvidence("The parent run was retried while reading its jobs")
 
     if "created_at" in job:
@@ -146,8 +176,10 @@ def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
         endpoint = f"repos/{REPO}/actions/workflows/{workflow}/runs?{query}&per_page=100"
         for run in evidence.items(endpoint, "workflow_runs"):
             references = run.get("referenced_workflows")
-            if references is not None and not any(
-                ref.get("path") == reusable for ref in references
+            if (
+                run.get("run_attempt", 1) == 1
+                and references is not None
+                and not any(ref.get("path") == reusable for ref in references)
             ):
                 continue
             run_id = run.get("id")

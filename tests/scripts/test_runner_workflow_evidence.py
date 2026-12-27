@@ -23,7 +23,7 @@ def candidate(agent="cursor", parent=proof.KEEPALIVE):
         "path": f"{parent}@main",
         "head_sha": HEAD,
         "created_at": STARTED,
-        "run_attempt": 2,
+        "run_attempt": 1,
         "referenced_workflows": [
             {
                 "path": f"{proof.REPO}/.github/workflows/reusable-{agent}-run.yml@main",
@@ -34,7 +34,7 @@ def candidate(agent="cursor", parent=proof.KEEPALIVE):
     job = {
         "id": 42,
         "run_id": RUN_ID,
-        "run_attempt": 2,
+        "run_attempt": 1,
         "head_sha": HEAD,
         "name": (
             f"Keepalive next task ({name}) / {name} (keepalive)"
@@ -72,7 +72,7 @@ def test_reports_successful_job_and_both_commit_shas(monkeypatch, agent, parent)
         "run_url": f"https://github.com/{proof.REPO}/actions/runs/{RUN_ID}",
         "created_at": STARTED,
         "head_sha": HEAD,
-        "run_attempt": 2,
+        "run_attempt": 1,
         "job_name": job["name"],
         "job_conclusion": "success",
         "job_started_at": STARTED,
@@ -92,7 +92,7 @@ def test_reports_successful_job_and_both_commit_shas(monkeypatch, agent, parent)
         ({"referenced_workflows": []}, {}, "resolved SHA"),
         ({}, {"name": "Keepalive next task (Cursor)"}, "successful Cursor runner"),
         ({}, {"conclusion": "skipped"}, "successful Cursor runner"),
-        ({}, {"run_attempt": 1}, "match the post-merge parent run"),
+        ({}, {"run_attempt": 2}, "match the post-merge parent run"),
         ({}, {"head_sha": REUSABLE}, "match the post-merge parent run"),
         ({}, {"started_at": "2026-12-27T05:20:22Z"}, "match the post-merge parent run"),
         ({}, {"steps": []}, "provider step must both succeed"),
@@ -208,6 +208,42 @@ def test_finds_muse_autofix_when_keepalive_has_no_candidates(monkeypatch):
     )
 
     assert proof.find_run(evidence, "muse")["job_name"] == job["name"]
+
+
+@pytest.mark.parametrize("retry_references_cursor", [True, False])
+def test_finds_cursor_success_in_an_earlier_attempt_after_a_skipped_retry(
+    monkeypatch, retry_references_cursor
+):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate()
+    del job["run_attempt"]
+    retry = {
+        **run,
+        "run_attempt": 2,
+        "referenced_workflows": run["referenced_workflows"] if retry_references_cursor else [],
+    }
+    skipped_job = {**job, "run_attempt": 2, "conclusion": "skipped"}
+    previous_endpoint = f"{ENDPOINT}/attempts/1"
+    transport = Mock(
+        side_effect={
+            KEEPALIVE_RUNS: [{"workflow_runs": [retry]}],
+            AUTOFIX_RUNS: [{"workflow_runs": []}],
+            ENDPOINT: [retry],
+            f"{ENDPOINT}/jobs": [{"jobs": [skipped_job]}],
+            previous_endpoint: [run],
+            f"{previous_endpoint}/jobs": [{"jobs": [job]}],
+        }.__getitem__
+    )
+
+    result = proof.find_run(Evidence(transport), "cursor")
+
+    assert result["run_url"] == f"https://github.com/{proof.REPO}/actions/runs/{RUN_ID}"
+    assert result["run_attempt"] == 1
+    assert result["job_conclusion"] == "success"
+    assert transport.call_args_list[-2:] == [
+        call(previous_endpoint),
+        call(f"{previous_endpoint}/jobs"),
+    ]
 
 
 def test_search_continues_after_candidate_with_unknown_ancestry(monkeypatch):
