@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -15,8 +16,10 @@ import scripts.sync_test_dependencies as sync_deps
 from scripts.check_deliberate_break import parse_deliberate_break_spec
 from scripts.langchain.issue_pr_context import (
     ContextOptions,
+    build_formatted_body_marker,
     render_correction_context,
     require_complete_correction_prompt,
+    reuse_formatted_body,
     select_correction_budget,
 )
 from scripts.sync_test_dependencies import LockDeclarationError, _locked_nonpackage_dependencies
@@ -351,3 +354,170 @@ def test_issue_pr_context_cap_sections_shrinks_when_budget_tight(monkeypatch) ->
     assert rendered
     joined = issue_pr_context._join_context(["meta", *rendered])
     assert issue_pr_context.estimate_tokens(joined) <= 30
+
+
+def test_fallback_named_test_line_matches_named_line_to_failing_test() -> None:
+    section = (
+        "- Named test: `tests/a.py::test_alpha` fails when broken.\n"
+        "- Named test: `tests/a.py::test_beta` is unrelated.\n"
+    )
+    break_line = "Deliberate-break: confirm `test_alpha` fails and `test_gamma` still passes."
+    picked = deliberate_break._fallback_named_test_line(section, break_line)
+    assert "test_alpha" in picked
+    assert "test_beta" not in picked
+
+
+def test_fallback_marker_accepts_quoted_pytest_node_id_without_named_line_regex() -> None:
+    body = """\
+## Acceptance criteria
+- Named test: run `tests/pkg/test_widget.py::test_orphan_node` for coverage.
+- Deliberate-break: revert `src/pkg/widget.py`.
+"""
+    spec = parse_deliberate_break_spec(body)
+    assert spec is not None
+    assert spec.test_id == "tests/pkg/test_widget.py::test_orphan_node"
+    assert spec.break_file == "src/pkg/widget.py"
+
+
+def test_count_direct_body_assertions_ignores_nested_functions() -> None:
+    source = """
+def test_outer():
+    assert True
+
+    def inner():
+        assert False
+"""
+    tree = ast.parse(source)
+    outer = tree.body[0]
+    assert deliberate_break._count_direct_body_assertions(outer) == 1
+    assert deliberate_break._count_direct_body_assertions(tree) == 0
+
+
+def test_test_function_checks_returns_empty_dict_when_source_missing() -> None:
+    assert deliberate_break._test_function_checks(None) == {}
+
+
+def test_ensure_prompt_rubric_appends_required_evaluation_areas() -> None:
+    prompt = "Evaluate this pull request briefly."
+    enriched = pr_verifier._ensure_prompt_rubric(prompt)
+    assert "correctness" in enriched.lower()
+    assert "testing" in enriched.lower()
+    assert enriched.startswith(prompt)
+
+
+def test_classify_change_type_reports_mixed_for_balanced_diff() -> None:
+    diff = "\n".join(
+        [
+            "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml",
+            "+++ b/.github/workflows/ci.yml",
+            "diff --git a/src/app/handler.py b/src/app/handler.py",
+            "+++ b/src/app/handler.py",
+        ]
+    )
+    assert pr_verifier._classify_change_type(diff) == "mixed"
+
+
+def test_get_chain_depth_treats_invalid_env_as_zero(monkeypatch) -> None:
+    monkeypatch.setenv("CHAIN_DEPTH", "not-a-number")
+    assert pr_verifier._get_chain_depth() == 0
+
+
+def test_semantic_comparison_results_retains_envelope() -> None:
+    envelope = {"schema": "workflows-verifier-semantic-acceptance-envelope/v1"}
+    results = pr_verifier.SemanticComparisonResults([], envelope)
+    assert results.semantic_acceptance == envelope
+
+
+def test_latest_verifier_report_returns_last_comment_from_history_schema() -> None:
+    from scripts.langchain.verifier_config import latest_verifier_report
+
+    payload = json.dumps(
+        {
+            "schema": "verifier-comment-history/v1",
+            "comments": ["## PR Verification\nverdict: PASS", "## PR Verification\nverdict: FAIL"],
+        }
+    )
+    report = latest_verifier_report(payload)
+    assert "verdict: FAIL" in report
+
+
+def test_artifact_from_verification_text_marks_repair_pending_prose() -> None:
+    from scripts.langchain.verifier_config import artifact_from_verification_text
+
+    text = "## PR Verification\nRepair pending: schema validation retry\nverdict: CONCERNS"
+    artifact = artifact_from_verification_text(text)
+    assert artifact.get("repair_pending") is True
+    assert artifact.get("verdict") == "CONCERNS"
+
+
+def test_select_correction_budget_returns_min_of_authenticated_ceiling_and_current() -> None:
+    request_sha = "a" * 64
+    scope = {
+        "request_sha256": request_sha,
+        "admitted_selector": {"repository": "org/repo"},
+        "coding_budget": {
+            "schema": "closer-correction-coding-budget/v1",
+            "source": "github-actions-vars/ISSUE_PR_CONTEXT_TOKEN_BUDGET",
+            "repository": "org/repo",
+            "request_sha256": request_sha,
+            "max_estimated_input_tokens": 5000,
+            "native_capacity_attested": False,
+        },
+    }
+    assert select_correction_budget(scope, "8000") == 5000
+    assert select_correction_budget(scope, "1200") == 1200
+
+
+def test_build_formatted_body_marker_can_store_hash_without_embedded_body() -> None:
+    body = "## Tasks\n- [ ] Do the work"
+    marker = build_formatted_body_marker(
+        workflows=["agents-issue-intake"],
+        formatted_body=body,
+        embed_body=False,
+    )
+    restored = reuse_formatted_body({"body": f"{body}\n\n{marker}"}, "agents-issue-intake")
+    assert restored == body
+
+
+def test_langchain_client_reasoning_model_detection() -> None:
+    from tools import langchain_client
+
+    assert langchain_client._is_reasoning_model("o3-mini") is True
+    assert langchain_client._is_reasoning_model("gpt-6.2-sol-high") is True
+    assert langchain_client._is_reasoning_model("openai/gpt-6.2-sol-high") is True
+    assert langchain_client._is_reasoning_model("claude-sonnet-5-6") is False
+
+
+def test_task_validator_github_models_auth_error_detection() -> None:
+    from scripts.langchain.task_validator import _is_github_models_auth_error
+
+    assert _is_github_models_auth_error(RuntimeError("HTTP 401 from models endpoint"))
+    assert not _is_github_models_auth_error(RuntimeError("connection refused"))
+
+
+def test_task_validator_strip_path_references_before_subjective_checks() -> None:
+    from scripts.langchain.task_validator import _strip_path_references
+
+    stripped = _strip_path_references("Polish quality/clean.py until lint passes")
+    assert "clean" not in stripped
+    assert "quality" not in stripped
+
+
+def test_sync_main_without_project_table_advises_lock_maintenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "consumer"
+    root.mkdir()
+    pyproject = root / "pyproject.toml"
+    pyproject.write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sync_deps, "PYPROJECT_FILE", pyproject)
+    monkeypatch.setattr(sync_deps, "find_missing_dependencies", lambda: {"pandas"})
+
+    assert sync_deps.main([]) == 0
+    out = capsys.readouterr().out
+    assert "requirements.lock maintenance" in out
+
+
+def test_extract_requirement_name_returns_none_for_whitespace_token() -> None:
+    assert sync_deps._extract_requirement_name("   ") is None
