@@ -11,7 +11,9 @@ const {
   canaryRefreshDecision, dispatchCanaryRefresh, readCanaryRefreshState,
   CANARY_REFRESH_DEBOUNCE_MS,
   sealedPromotionHealth, reportSealedPromotionHealth, publishPromotionHealthCheck,
+  readConsumerActionsPermission,
 } = require('../consumer_sync/maint71_merge_sync_prs');
+const { deliveryRefreshDecision, candidateRefreshDecision } = require('../consumer_sync/sync_pr_merge_contract');
 const { formatDeliveryRecord } = require('../sync_pr_lease_contract');
 const expectedCanaries = require('../../../config/consumer_sync_canaries.json').canaries.map((row) => row.repo);
 const planId = `sha256:${'a'.repeat(64)}`;
@@ -893,4 +895,72 @@ test('a running delivery does not yield to a queued delivery', async () => {
     assert.equal(caller.eligible, false);
     assert.equal(caller.state, 'writer-active');
   }
+});
+
+function workflowStepCondition(workflow, name) {
+  const block = workflow.split(`      - name: ${name}\n`)[1].split('\n      - name: ')[0];
+  return block.split('if: >-\n')[1].split('}}')[0].replace('${{', '').trim();
+}
+
+// Evaluate the small subset of the Actions expression language these
+// conditions use, so the test checks behaviour rather than text.
+function evaluateStepCondition(expression, steps) {
+  const js = expression
+    .replace(/always\(\)/g, 'true')
+    .replace(/steps\.([a-z_]+)\.(?:outputs\.([a-z_]+)|(outcome))/g, (_, id, output) => JSON.stringify(
+      output ? steps[id]?.outputs?.[output] ?? '' : steps[id]?.outcome ?? ''))
+    .replace(/==/g, '===');
+  return Function(`'use strict'; return (${js});`)();
+}
+
+test('one errored repository does not suppress another repository\'s base refresh', () => {
+  const workflow = fs.readFileSync('.github/workflows/maint-71-merge-sync-prs.yml', 'utf8');
+  // Run 51941815370: one repository errored (HTTP 403), so the merge step failed
+  // after writing its report, and both refresh steps were skipped.
+  const steps = {
+    merge: { outcome: 'failure', outputs: { report_written: 'true' } },
+    candidate_mode: { outputs: { candidate: 'true', selector: 'delivery', campaign: 'false' } },
+  };
+  for (const name of ['Refresh stale candidate bases', 'Refresh stale delivery bases']) {
+    const condition = workflowStepCondition(workflow, name);
+    assert.equal(evaluateStepCondition(condition, steps), true, `${name} must run: ${condition}`);
+    assert.equal(evaluateStepCondition(condition, {
+      ...steps, merge: { outcome: 'failure', outputs: {} },
+    }), false, `${name} must not run without a written report`);
+  }
+  const { evidence } = fixture();
+  const refreshRow = {
+    owner: 'stranske', repo: 'Pension-Data', branch: 'sync/workflows-delivery', plan_id: planId,
+    status: 'stable_base_refresh_required',
+    next_command: 'rerun-maint-68-phase-promote-with-same-evidence', promotion_evidence: evidence,
+  };
+  const report = { inputs: { sync_hash: 'delivery' }, results: [
+    { owner: 'stranske', repo: 'Unreadable', status: 'error',
+      error: 'HttpError: Resource not accessible by personal access token' },
+    refreshRow,
+  ] };
+  const decision = deliveryRefreshDecision({ report, expectedCanaries });
+  assert.equal(decision.eligible, true, decision.errors.join(', '));
+  assert.deepEqual(decision.repositories, ['stranske/Pension-Data']);
+  const candidate = candidateRefreshDecision({ report: { inputs: { sync_hash: 'candidate' }, results: [
+    report.results[0],
+    { ...refreshRow, repo: 'Travel', branch: 'sync/workflows-candidate',
+      next_command: 'dispatch-maint-68-phase-canary-no-filter' },
+  ] } });
+  assert.deepEqual(candidate.repositories, ['stranske/Travel']);
+});
+
+test('Actions permission is read afresh and an unreadable answer is never "disabled"', async () => {
+  const read = (answer) => readConsumerActionsPermission({ owner: 'stranske', repo: 'X',
+    withRetry: async (fn) => fn({ rest: { actions: {
+      getGithubActionsPermissionsRepository: async () => {
+        if (answer instanceof Error) throw answer;
+        return { data: answer };
+      },
+    } } }) });
+  assert.deepEqual(await read({ enabled: false }), { state: 'disabled' });
+  assert.deepEqual(await read({ enabled: true }), { state: 'enabled' });
+  assert.equal((await read({})).state, 'unreadable');
+  const failed = await read(new Error('Must have admin rights to Repository.'));
+  assert.deepEqual(failed, { state: 'unreadable', error: 'Must have admin rights to Repository.' });
 });
