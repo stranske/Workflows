@@ -422,6 +422,7 @@ def validate_retained(root: Path) -> dict:
     _require(summary["historical_unchanged"] is True, "historical flag")
     stored_helpers = summary["production_helpers"]
     tree_helpers = production_helper_tree_bindings(root)
+    _require(tree_helpers["equal_each_other"] is True, "production helpers equal_each_other")
     for key in ("equal_each_other", "sha256", "bytes"):
         _require(stored_helpers[key] == tree_helpers[key], f"production helper {key}")
     if (root / ".git").is_dir():

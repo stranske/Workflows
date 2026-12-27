@@ -59,6 +59,31 @@ def test_black_file_count_reads_the_unchanged_report():
     assert module["black_file_count"]("would reformat file.py\n") is None
 
 
+def test_capture_validation_rejects_unequal_production_helpers(monkeypatch):
+    module = load_capture()
+    read_json = module["read_json"]
+    real_tree = module["production_helper_tree_bindings"]
+
+    def unequal_tree(root):
+        bindings = real_tree(root)
+        return {**bindings, "equal_each_other": False}
+
+    def aligned_summary(path):
+        payload = read_json(path)
+        if path == RUN / "summary.json":
+            helpers = dict(payload["production_helpers"])
+            helpers["equal_each_other"] = False
+            payload = dict(payload)
+            payload["production_helpers"] = helpers
+        return payload
+
+    validate_globals = module["validate_retained"].__globals__
+    monkeypatch.setitem(validate_globals, "production_helper_tree_bindings", unequal_tree)
+    monkeypatch.setitem(validate_globals, "read_json", aligned_summary)
+    with pytest.raises(AssertionError, match="production helpers equal_each_other"):
+        module["validate_retained"](ROOT)
+
+
 def test_retained_validation_receipts_record_exits_and_file_counts():
     module = load_capture()
     summary = module["validate_retained"](ROOT)
