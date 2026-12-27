@@ -1563,8 +1563,12 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
 
 
 @pytest.mark.parametrize("proposed_scope", ["audit", "refactor"])
+@pytest.mark.parametrize("round1_scope", ["fix", None], ids=["explicit-fix", "implicit-fix"])
 def test_round2_merge_proposal_preserves_fix_scope(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proposed_scope: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    proposed_scope: str,
+    round1_scope: str | None,
 ) -> None:
     repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
     (tmp_path / "reviewed").mkdir()
@@ -1574,9 +1578,10 @@ def test_round2_merge_proposal_preserves_fix_scope(
         lambda _path: (tmp_path, [], [SimpleNamespace(repo=repo, local_path="reviewed")], []),
     )
     monkeypatch.setattr(runner, "validate_reviewed_source_commit", lambda *_args: "")
-    _write_round1_findings(
-        agents["codex"], agent="codex", candidates=[{**_candidate(), "scope": "fix"}]
-    )
+    round1_candidate = _candidate()
+    if round1_scope is not None:
+        round1_candidate["scope"] = round1_scope
+    _write_round1_findings(agents["codex"], agent="codex", candidates=[round1_candidate])
     _write_round1_findings(agents["claude"], agent="claude", candidates=[])
     keep = {
         "source_agent": "codex",
