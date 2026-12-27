@@ -260,6 +260,35 @@ def test_insufficient_capture_manifest_adds_blocker(packet):
     assert "original-capture-insufficient" in plan["blockers"]
 
 
+def test_build_resource_plan_rejects_non_list_inventory(packet):
+    inputs, _, paths, metadata_paths = packet
+    with pytest.raises(ValueError, match="malformed"):
+        planner.build_resource_plan(inputs, {}, paths, metadata_paths)  # type: ignore[arg-type]
+
+
+def test_build_resource_plan_rejects_archive_list_over_finite_bound(packet, monkeypatch):
+    inputs, records, paths, metadata_paths = packet
+    monkeypatch.setattr(planner, "MAX_ARCHIVES", 0)
+    with pytest.raises(ValueError, match="finite bound"):
+        planner.build_resource_plan(inputs, records, paths, metadata_paths)
+
+
+def test_build_resource_plan_rejects_non_mapping_archive_record(packet):
+    inputs, records, paths, metadata_paths = packet
+    with pytest.raises(ValueError, match="malformed archive identity"):
+        planner.build_resource_plan(inputs, ["not-a-record"], paths, metadata_paths)  # type: ignore[list-item]
+
+
+def test_sufficient_capture_manifest_omits_insufficient_blocker(packet, monkeypatch):
+    sufficient_manifest = {"sufficient": True, "gaps": [], "obligations": []}
+    monkeypatch.setattr(
+        planner, "build_capture_obligation_manifest", lambda *_a, **_k: sufficient_manifest
+    )
+    inputs, records, paths, metadata_paths = packet
+    plan = planner.build_resource_plan(inputs, records, paths, metadata_paths)
+    assert "original-capture-insufficient" not in plan["blockers"]
+
+
 def test_cli_includes_diff_input_when_provided(packet, tmp_path, monkeypatch):
     inputs, records, paths, metadata_paths = packet
     context = tmp_path / "context.md"
