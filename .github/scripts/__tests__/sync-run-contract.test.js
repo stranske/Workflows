@@ -314,3 +314,24 @@ test('a product-edit hold is counted on its own and is never no-change evidence 
   assert.equal(counts.no_changes, 0);
   assert.equal(counts.error, 0);
 });
+
+test('keptProductEditsInSyncBody finds held rows in the Maint 68 PR summary (#6134)', () => {
+  const { keptProductEditsInSyncBody } = require('../consumer_sync/sync_run_contract');
+  const body = [
+    '## Sync Summary',
+    '',
+    '### Product edits kept or merged',
+    '',
+    '| Product | File | Action | Last product commit |',
+    '| --- | --- | --- | --- |',
+    '| stranske/Held | `docs/x.md` | kept | `abc` |',
+    '| stranske/Held | `docs/y.md` | merged | `def` |',
+    '',
+    '### Files Updated',
+    '- readme: example',
+  ].join('\n');
+  assert.deepEqual(keptProductEditsInSyncBody(body), [
+    '| stranske/Held | `docs/x.md` | kept | `abc` |',
+  ]);
+  assert.deepEqual(keptProductEditsInSyncBody('no product-edit section'), []);
+});

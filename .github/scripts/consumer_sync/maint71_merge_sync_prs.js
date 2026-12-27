@@ -7004,6 +7004,19 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
               next_command: 'rerun-with-auto-merge-to-prepare-integration-checks' });
             continue;
           }
+          const { keptProductEditsInSyncBody } = require('./sync_run_contract');
+          const keptProductEditRows = keptProductEditsInSyncBody(pr.body || '');
+          if (keptProductEditRows.length) {
+            results.push({
+              ...deliveryContext,
+              status: 'product_edit_hold',
+              delivery_disposition: 'incomplete-payload',
+              blocker_owner: 'source',
+              next_command: 'carry-upstream-product-edits',
+              product_edits_held: keptProductEditRows.length,
+            });
+            continue;
+          }
           const sealed = await prepareIntegrationDelivery({ pr, record: deliveryRecord, dryRun,
             hold: async () => {
               await holdReadyStableDelivery({ owner, repo, pr, expectedRecord: deliveryRecord });
@@ -7201,6 +7214,19 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
               status: 'reviewer_settlement_pending',
               reviewer_settlement: settlement,
               reviewer_evidence_truncated: reviewerEvidence.truncated,
+            });
+            continue;
+          }
+          const { keptProductEditsInSyncBody } = require('./sync_run_contract');
+          const keptProductEditRows = keptProductEditsInSyncBody(pr.body || '');
+          if (keptProductEditRows.length) {
+            results.push({
+              ...deliveryContext,
+              status: 'product_edit_hold',
+              delivery_disposition: 'incomplete-payload',
+              blocker_owner: 'source',
+              next_command: 'carry-upstream-product-edits',
+              product_edits_held: keptProductEditRows.length,
             });
             continue;
           }

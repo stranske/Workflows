@@ -12,6 +12,9 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Partial product-edit holds block Maint 71 sealing when the sync PR body still
+  // lists kept files (#6134, review 5067011407).
+  '2f7105017a369663d8cb228dae307093a91135bd95ce907e6deab3b8ba77d78c',
   // Product-edit detection: sync-job reconcile, product_edit_hold result status and the
   // product-edit-upstream job (#6134). Preview admission, source resolution, read-only jobs,
   // and artifact publication are unchanged.

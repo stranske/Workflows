@@ -2373,9 +2373,9 @@ jobs:
               status = "label_failed"
           elif legacy_in_flight:
               status = "legacy_hold"
-          elif not has_changes and product_edit_held:
-              # Every pending update was withheld by a product edit (#6134): the
-              # payload never arrived, so this is not no-change delivery evidence.
+          elif product_edit_held:
+              # Withheld files mean the plan payload is incomplete (#6134), even
+              # when other paths changed and a sync PR was opened or refreshed.
               status = "product_edit_hold"
           elif not has_changes:
               status = "no_changes"
@@ -2416,6 +2416,8 @@ jobs:
           if product_edit_record:
               for key in ("product_edits", "product_edit_unknown", "product_edit_checked"):
                   result[key] = product_edit_record.get(key) or []
+          if product_edit_held:
+              result["product_edit_incomplete_delivery"] = True
 
           Path(f"artifacts/consumer-sync-results/{safe_repo}.json").write_text(
               json.dumps(result, indent=2, sort_keys=True) + "\n",
