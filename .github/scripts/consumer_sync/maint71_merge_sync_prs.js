@@ -7844,10 +7844,15 @@ async function runMergeSyncPrs({ github, context, core, appReadClient = null, ro
     } catch (e) {
       const message = e.graphqlFallbackError
         ? `${e.message}; GraphQL fallback unavailable: ${e.graphqlFallbackError}` : e.message;
-      const permissionNote = actionsPermission.state === 'unreadable'
-        ? `; Actions permission could not be read: ${actionsPermission.error}` : '';
+      // Keep `error` byte-identical to today's value (callers match on it);
+      // an unreadable Actions permission is reported in its own field.
+      const errorRow = { owner, repo, status: 'error', error: message };
+      if (actionsPermission.state === 'unreadable') {
+        errorRow.actions_permission_error = `Actions permission could not be read: ${actionsPermission.error}`;
+      }
+      const permissionNote = errorRow.actions_permission_error ? `; ${errorRow.actions_permission_error}` : '';
       console.log(`✗ Error processing ${repo}: ${message}${permissionNote}`);
-      results.push({ owner, repo, status: 'error', error: `${message}${permissionNote}` });
+      results.push(errorRow);
 
       // A primary rate-limit error that reaches this outer catch is always
       // terminal: withRetry already tried token rotation and found no

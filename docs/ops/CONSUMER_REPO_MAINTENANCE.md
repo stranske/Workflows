@@ -1807,7 +1807,18 @@ recovered. Candidate PRs stay open. A successful promotion dispatches the
 `campaign` selector, which prepares the stable candidate and delivery PRs for
 the same plan across the entire registered non-admin fleet. Maint 71 emits a
 commit authorization only when every repository is exact-head ready or proven
-unchanged, then rechecks the authorized heads and merges the batch. Generated-branch Gate
+unchanged, then rechecks the authorized heads and merges the batch. The one
+exclusion is a consumer whose GitHub Actions is disabled: it can never produce a
+Gate result, so Maint 71 records it as `consumer_actions_disabled` and the
+authorization leaves it out of the required set, lists it under `not_delivered`,
+and names it in the step summary (`owner=repository-owner;
+next=enable-consumer-actions`). An authorized batch with a non-empty
+`not_delivered` list is therefore a partial delivery, not fleet-wide readiness.
+The permission is read afresh on every pass and never cached, so a repository
+whose Actions is enabled again rejoins the next pass with no manual step. A
+permission that cannot be read does not exclude anything: the repository keeps
+its ordinary `error` row, which still blocks, with the read failure in
+`actions_permission_error`. Generated-branch Gate
 completions provide event-driven wakeups through the synced Gate-followups hub.
 Maint 68 binds that handoff to the exact plan ID, plan scope, source range, and
 source commit. A canary that already matches the plan contributes explicit
