@@ -68,14 +68,15 @@ function validTimestamp(value, nowMs) {
  * Split drift into what an open delivery PR already covers and what nothing covers.
  *
  * Maint 68 is the drain. A repo whose drift waits for the next Maint 68 delivery
- * (`pending_delivery`: main moved after the last delivery) counts with the covered ones.
- * Uncovered drift younger than the coverage lease is still being delivered and needs
- * nobody; only uncovered drift older than the lease is blocking. The report decides
- * both: each state carries `blocking`, and `uncovered_since` is measured from when
- * Maint 68 first delivered the current plan. Older reports without those fields fall
- * back to this issue's own marker, where a new episode starts every repo at "now".
- * Returns `measured: false` when the report has no per-repo states, so "unmeasured" can
- * never read as "zero uncovered".
+ * (`pending_delivery` while not blocking) counts with the covered ones; once the
+ * report's uncovered clock flips a `pending_delivery` repo to `blocking: true`, it is
+ * tracked as uncovered and blocking. Uncovered drift younger than the coverage lease is
+ * still being delivered and needs nobody; only uncovered drift older than the lease is
+ * blocking. The report decides both: each state carries `blocking`, and `uncovered_since`
+ * is measured from the oldest undelivered source change (or when Maint 68 first delivered
+ * the current plan). Older reports without those fields fall back to this issue's own
+ * marker, where a new episode starts every repo at "now". Returns `measured: false` when
+ * the report has no per-repo states, so "unmeasured" can never read as "zero uncovered".
  */
 function coverageLedger(report, options = {}) {
   const remediation = report && report.sync_remediation ? report.sync_remediation : {};
@@ -111,7 +112,7 @@ function coverageLedger(report, options = {}) {
     if (state === 'converged') {
       continue;
     }
-    if (state === 'covered' || state === 'pending_delivery') {
+    if (state === 'covered' || (state === 'pending_delivery' && entry.blocking !== true)) {
       covered.push({ repo, pr: entry.pr || null, state });
       continue;
     }

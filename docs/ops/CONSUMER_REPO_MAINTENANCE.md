@@ -1270,12 +1270,14 @@ Health 68 measures on the drain's cadence: its 06:15 schedule, the scheduled (05
 Maint 71 janitor pass, and manual dispatch. It has no push trigger, and dispatched Maint 71
 continuations end its run `skipped` (round-2 A2). It classifies each
 consumer as `converged`, `covered`, `pending_delivery`, `blocked`, `untracked_drift`, or
-`stale`. `pending_delivery` means main moved after the last successful Maint 68 promote,
-which ran within the lease, so the next delivery covers it. Uncovered drift is aged from
-when Maint 68 first delivered the current plan (read from Maint 68's own run history) and is
+`stale`. `pending_delivery` means the current plan has not been delivered yet and the
+oldest undelivered source change (resolved from git history, or falling back to Maint 68's
+last successful promote when git history is unavailable) is within the lease, so the next
+delivery covers it. Once Maint 68 has delivered the current plan, uncovered drift is aged from
+when Maint 68 first delivered that plan (read from Maint 68's own run history) and is
 blocking only past the lease; an unreadable history makes it blocking at once. An open
 sync PR covers drift only when it matches the current compiled plan and is within the
-36-hour coverage lease. Configured canaries use the stable `sync/workflows-candidate`
+108-hour coverage lease. Configured canaries use the stable `sync/workflows-candidate`
 branch; promoted non-canaries use the stable `sync/workflows-delivery` branch. Fully covered drift
 exits zero and does not append a durable-tracker comment; stale (including expired
 coverage), blocked (including global/lookup failures), and untracked states past the lease
