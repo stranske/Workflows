@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import runpy
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -562,6 +564,25 @@ def test_cli_clean_repo_exit_zero(tmp_path: Path, capsys) -> None:
     assert "0 finding(s)" in capsys.readouterr().out
 
 
+def test_cli_by_path_bootstraps_repo_imports(tmp_path: Path, monkeypatch, capsys) -> None:
+    _write(tmp_path / "docs/guide.md", "Run the standard checks.\n")
+    script = ROOT / "scripts/docs_drift_fix_agent.py"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if Path(entry).resolve() != ROOT])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [str(script), "--repo-root", ".", "--repo", "example/repo", "--docs", "docs/guide.md"],
+    )
+
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(script), run_name="__main__")
+
+    assert result.value.code == 0
+    assert sys.path[0] == str(ROOT)
+    assert "0 finding(s)" in capsys.readouterr().out
+
+
 def test_cli_drift_fixture_exit_one_and_writes_outputs(tmp_path: Path, capsys) -> None:
     root = _repo(
         tmp_path / "repo",
@@ -1111,6 +1132,43 @@ def test_apply_issues_reuses_matching_open_issue(monkeypatch) -> None:
     assert "--search" in calls[0]
     assert calls[0][calls[0].index("--limit") + 1] == "1"
     assert "1000" not in calls[0]
+
+
+def test_apply_issues_ignores_search_hit_without_exact_marker(monkeypatch) -> None:
+    batch = {
+        "batch_id": "docs-drift-01",
+        "issue_title": "[Docs Drift] Repair docs-drift-01",
+        "issue_body": "Repair the drift.\n",
+    }
+    marker = fix_agent._legacy_batch_marker(batch["issue_title"], batch["issue_body"])
+    created_url = "https://github.com/stranske/Workflows/issues/2"
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[:3] == ["gh", "issue", "list"]:
+            stdout = json.dumps(
+                [
+                    {
+                        "body": "An older repair whose body has since been edited.",
+                        "url": "https://github.com/stranske/Workflows/issues/1",
+                    }
+                ]
+            )
+        else:
+            stdout = created_url + "\n"
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+
+    monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
+
+    [result] = fix_agent.apply_issues({"repo": "stranske/Workflows", "batches": [batch]})
+
+    assert result["disposition"] == "created"
+    assert result["stdout"] == created_url
+    search_call, create_call = calls
+    assert search_call[search_call.index("--search") + 1] == f'"{marker}" in:body'
+    assert create_call[:3] == ["gh", "issue", "create"]
+    assert marker in create_call[create_call.index("--body") + 1]
 
 
 def test_apply_issues_queries_exact_marker_instead_of_capped_inventory(monkeypatch) -> None:
