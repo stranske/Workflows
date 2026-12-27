@@ -92,13 +92,15 @@ is terminal: it is evidence for that commit. So when every delivery of a
 plan merged on its own (the delivery lane or the scheduled pass), nothing
 woke the commit, and the prepared candidates waited for a manual campaign
 dispatch (2026-11-08 to 2026-11-11). Maint 82 now plans one `campaign`
-continuation, reason `candidate_commit_ready`, once two things are true:
-every candidate handoff of a plan is `campaign_prepared` with
-`merge-current-delivery`, and no delivery handoff of that plan is still in
-flight. Its key binds the candidates' exact heads. An acknowledged run is
-therefore not repeated until a head changes. If the commit is held, for
-example because a candidate fell behind its base, Maint 71 reclassifies that
-candidate and its own transient path takes over.
+continuation, reason `candidate_commit_ready`, as soon as every candidate
+handoff of a plan is sealed and green (`campaign_prepared` with
+`merge-current-delivery`), without waiting for non-candidate deliveries of
+that plan to finish. An unsealed or unprepared candidate still holds the
+commit until the plan's candidates are sealed and green. Its key binds the
+candidates' exact heads. An acknowledged run is therefore not repeated until
+a head changes. If the commit is held, for example because a candidate fell
+behind its base, Maint 71 reclassifies that candidate and its own transient
+path takes over.
 
 Every transient classification has a non-zero retry delay and becomes eligible
 only after that due time has passed. Dev-tool wakes use the explicit `dev-tool`

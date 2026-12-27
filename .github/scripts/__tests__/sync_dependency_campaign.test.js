@@ -2282,10 +2282,12 @@ test('planMaint71Continuations wakes the campaign commit once a plan\'s candidat
   const optOut = planMaint71Continuations([{ ...candidates[0], cleanup_branches: true }, candidates[1],
     { ...candidates[2], cleanup_branches: false }, ...merged], { now });
   assert.equal(optOut[0].cleanup_branches, false);
-  // A delivery of the plan still in flight: its own continuation runs; no campaign commit yet.
+  // A delivery of the plan still in flight does not hold sealed/prepared canaries:
+  // both the campaign commit and the in-flight delivery continuation are planned.
   const inFlight = planMaint71Continuations([...candidates, ...merged,
     delivery('stranske/Pension-Data', 1026, 'transient', 'delivery_sealed_checks_pending')], { now });
-  assert.deepEqual(inFlight.map((row) => row.lane), ['delivery']);
+  assert.deepEqual(inFlight.map((row) => row.lane), ['campaign', 'delivery']);
+  assert.equal(inFlight[0].reason, 'candidate_commit_ready');
   // A candidate that is not prepared (fell behind its base): no campaign commit.
   const behind = { ...candidates[2], next_command: 'rerun-after-maint-68-canary-refresh',
     continuation: { class: 'actionable', lane: 'candidate', reason: 'stable_base_refresh_required', resume_after: '', key: 'kb' } };
@@ -2305,6 +2307,245 @@ test('planMaint71Continuations wakes the campaign commit once a plan\'s candidat
     completed_at: '2026-11-11T13:25:00Z' };
   assert.deepEqual(mergeContinuationAcknowledgments([receipt], [],
     queuedMaint71Intents([...candidates, ...merged])), [receipt]);
+});
+
+test('sealed canaries merge while another delivery is open', () => {
+  const now = '2026-12-27T12:00:00.000Z';
+  const base = {
+    schema: 'workflows-generated-delivery-handoff/v1',
+    delivery_generation: '6415gen',
+    lane: 'sync',
+    plan_id: 'sha256:6415-plan',
+    plan_scope: 'full',
+    scope_base_sha: '',
+    source_commit: 'a'.repeat(40),
+    review_state: 'clear',
+    check_state: 'ready',
+    observed_at: '2026-12-27T11:50:00.000Z',
+  };
+  const candidate = (repository, pr, head) => ({
+    ...base,
+    repository,
+    pr,
+    branch: 'sync/workflows-candidate',
+    head_sha: head,
+    disposition: 'current',
+    blocker_owner: 'maint-71',
+    next_command: 'merge-current-delivery',
+    continuation: {
+      class: 'terminal',
+      lane: 'candidate',
+      reason: 'campaign_prepared',
+      resume_after: '',
+      key: `k${pr}`,
+    },
+  });
+  const candidates = [
+    candidate('stranske/Portable-Alpha-Extension-Model', 2493, 'b'.repeat(40)),
+    candidate('stranske/Travel-Plan-Permission', 1739, 'c'.repeat(40)),
+    candidate('stranske/trip-planner', 2024, 'e'.repeat(40)),
+  ];
+  const mergedDelivery = {
+    ...base,
+    repository: 'stranske/Ready',
+    pr: 677,
+    branch: 'sync/workflows-delivery',
+    head_sha: 'd'.repeat(40),
+    disposition: 'merged',
+    blocker_owner: 'none',
+    next_command: 'none',
+    continuation: {
+      class: 'terminal',
+      lane: 'delivery',
+      reason: 'merged',
+      resume_after: '',
+      key: 'd677',
+    },
+  };
+  // One non-canary delivery remains open and never becomes ready (actionable checks_failed).
+  const neverReadyDelivery = {
+    ...base,
+    repository: 'stranske/Pension-Data',
+    pr: 1026,
+    branch: 'sync/workflows-delivery',
+    head_sha: 'f'.repeat(40),
+    disposition: 'repo-local-failure',
+    blocker_owner: 'maint-71',
+    next_command: 'repair-required-checks',
+    check_state: 'checks_failed',
+    continuation: {
+      class: 'actionable',
+      lane: 'delivery',
+      reason: 'checks_failed',
+      resume_after: '',
+      key: 'd1026',
+    },
+  };
+  const handoffs = [...candidates, mergedDelivery, neverReadyDelivery];
+  const registeredRepos = handoffs.map((record) => record.repository);
+
+  for (const options of [{ now }, { now, registeredRepos }]) {
+    const planned = planMaint71Continuations(handoffs, options);
+    assert.deepEqual(
+      planned.map((row) => ({ lane: row.lane, reason: row.reason })),
+      [{ lane: 'campaign', reason: 'candidate_commit_ready' }],
+    );
+    assert.deepEqual(planned[0].immutable_handoff, {
+      plan_id: 'sha256:6415-plan',
+      plan_scope: 'full',
+      scope_base_sha: '',
+      source_commit: 'a'.repeat(40),
+    });
+  }
+
+  // Also works while another delivery is still transiently awaiting checks.
+  const pendingDelivery = {
+    ...neverReadyDelivery,
+    disposition: 'awaiting-checks',
+    blocker_owner: 'ci',
+    next_command: 'rerun-after-generated-delivery-seal-gate',
+    check_state: 'checks_pending',
+    continuation: {
+      class: 'transient',
+      lane: 'delivery',
+      reason: 'delivery_sealed_checks_pending',
+      resume_after: '2026-12-27T11:55:00.000Z',
+      key: 'd1026-pending',
+    },
+  };
+  const plannedWithPending = planMaint71Continuations(
+    [...candidates, mergedDelivery, pendingDelivery],
+    { now, registeredRepos },
+  );
+  assert.deepEqual(
+    plannedWithPending.map((row) => ({ lane: row.lane, reason: row.reason })),
+    [
+      { lane: 'campaign', reason: 'candidate_commit_ready' },
+      { lane: 'delivery', reason: 'delivery_sealed_checks_pending' },
+    ],
+  );
+});
+
+test('unsealed canary is not merged while its plan is not sealed', () => {
+  const now = '2026-12-27T12:00:00.000Z';
+  const base = {
+    schema: 'workflows-generated-delivery-handoff/v1',
+    delivery_generation: '6415gen',
+    lane: 'sync',
+    plan_id: 'sha256:6415-plan',
+    plan_scope: 'full',
+    scope_base_sha: '',
+    source_commit: 'a'.repeat(40),
+    review_state: 'clear',
+    check_state: 'ready',
+    observed_at: '2026-12-27T11:50:00.000Z',
+  };
+  const sealedCandidate = (repository, pr, head) => ({
+    ...base,
+    repository,
+    pr,
+    branch: 'sync/workflows-candidate',
+    head_sha: head,
+    disposition: 'current',
+    blocker_owner: 'maint-71',
+    next_command: 'merge-current-delivery',
+    continuation: {
+      class: 'terminal',
+      lane: 'candidate',
+      reason: 'campaign_prepared',
+      resume_after: '',
+      key: `k${pr}`,
+    },
+  });
+  const mergedDelivery = {
+    ...base,
+    repository: 'stranske/Ready',
+    pr: 677,
+    branch: 'sync/workflows-delivery',
+    head_sha: 'd'.repeat(40),
+    disposition: 'merged',
+    blocker_owner: 'none',
+    next_command: 'none',
+    continuation: {
+      class: 'terminal',
+      lane: 'delivery',
+      reason: 'merged',
+      resume_after: '',
+      key: 'd677',
+    },
+  };
+  const readyCandidates = [
+    sealedCandidate('stranske/Portable-Alpha-Extension-Model', 2493, 'b'.repeat(40)),
+    sealedCandidate('stranske/Travel-Plan-Permission', 1739, 'c'.repeat(40)),
+  ];
+  const unsealedStates = [
+    {
+      disposition: 'awaiting-review',
+      next_command: 'start-generated-delivery-review',
+      continuation: {
+        class: 'transient',
+        lane: 'candidate',
+        reason: 'delivery_review_not_started',
+        resume_after: '2026-12-27T11:55:00.000Z',
+        key: 'k2024-review',
+      },
+    },
+    {
+      disposition: 'awaiting-review-settlement',
+      next_command: 'settle-review-and-seal-exact-head',
+      continuation: {
+        class: 'transient',
+        lane: 'candidate',
+        reason: 'reviewer_settlement_pending',
+        resume_after: '2026-12-27T11:55:00.000Z',
+        key: 'k2024-settle',
+      },
+    },
+    {
+      disposition: 'awaiting-checks',
+      next_command: 'rerun-after-generated-delivery-seal-gate',
+      check_state: 'checks_pending',
+      continuation: {
+        class: 'transient',
+        lane: 'candidate',
+        reason: 'delivery_sealed_checks_pending',
+        resume_after: '2026-12-27T11:55:00.000Z',
+        key: 'k2024-gate',
+      },
+    },
+    {
+      disposition: 'awaiting-seal',
+      next_command: 'reseal-exact-head',
+      continuation: {
+        class: 'transient',
+        lane: 'candidate',
+        reason: 'sealed_head_mismatch',
+        resume_after: '2026-12-27T11:55:00.000Z',
+        key: 'k2024-mismatch',
+      },
+    },
+  ];
+  const { candidateCommitContinuations } = require('../consumer_sync/sync_dependency_campaign.js');
+
+  for (const unsealed of unsealedStates) {
+    const thirdCandidate = {
+      ...base,
+      repository: 'stranske/trip-planner',
+      pr: 2024,
+      branch: 'sync/workflows-candidate',
+      head_sha: 'e'.repeat(40),
+      blocker_owner: 'maint-71',
+      ...unsealed,
+    };
+    const handoffs = [...readyCandidates, thirdCandidate, mergedDelivery];
+    assert.deepEqual(candidateCommitContinuations(handoffs), [], unsealed.continuation.reason);
+    const planned = planMaint71Continuations(handoffs, { now });
+    assert.deepEqual(
+      planned.filter((row) => row.lane === 'campaign' || row.reason === 'candidate_commit_ready'),
+      [],
+      unsealed.continuation.reason,
+    );
+  }
 });
 
 test('prepared campaign keeps no-change evidence from merged deliveries', () => {
