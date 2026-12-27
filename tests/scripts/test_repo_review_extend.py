@@ -405,7 +405,7 @@ def test_improvements_report_recovers_from_interrupted_publication(
     if write_improvements is None:
         pytest.skip("repo_review_improvements module not available")
     import scripts.repo_review_improvements as repo_review_improvements_module
-    
+
     report = tmp_path / "docs/reports/repo-review/improvements.json"
     markdown = report.with_suffix(".md")
     converged = report.parent / "round2" / REPO.replace("/", "__") / "converged.json"

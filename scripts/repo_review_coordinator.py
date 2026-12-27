@@ -446,12 +446,28 @@ def write_skip_converged(output_dir: Path, repo: str, reason: str) -> Path:
         for findings in [agent_dir / safe / "findings.json"]
         if findings.is_file()
     ]
+    # Collect extend_proposals from round1 findings to preserve them in skip output
+    extend_candidates = []
+    for agent_dir in sorted((output_dir / "round1").glob("*")):
+        if not agent_dir.is_dir():
+            continue
+        findings_path = agent_dir / safe / "findings.json"
+        if not findings_path.is_file():
+            continue
+        try:
+            data = json.loads(findings_path.read_text(encoding="utf-8"))
+            proposal = data.get("extend_proposal")
+            if proposal is not None and isinstance(proposal, dict):
+                extend_candidates.append(proposal)
+        except (OSError, json.JSONDecodeError):
+            continue
     payload = {
         "schema_version": "v1",
         "repo": repo,
         "turns_completed": 0,
         "round1_sources": round1_sources,
         "converged_candidates": [],
+        "extend_candidates": extend_candidates,
         "deadlocked_candidates": [],
         "dropped_candidates": [],
         "meta_candidate": None,
