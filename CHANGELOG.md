@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.62.5](https://github.com/stranske/Workflows/compare/v1.62.4...v1.62.5) (2026-12-27)
+
+
+### Bug Fixes
+
+* **health-83:** fingerprint the result, edit the latest report when only numbers move ([#6043](https://github.com/stranske/Workflows/issues/6043)) ([#6329](https://github.com/stranske/Workflows/issues/6329)) ([3a57311](https://github.com/stranske/Workflows/commit/3a57311e21911b71d553e35780eee484b54b611a))
+* require compatible uv for dev-tool sync ([#6331](https://github.com/stranske/Workflows/issues/6331)) ([f24eca8](https://github.com/stranske/Workflows/commit/f24eca835792fd45adcc12e0f818ebb784d7e60a))
+
 ## [1.62.4](https://github.com/stranske/Workflows/compare/v1.62.3...v1.62.4) (2026-12-27)
 
 
