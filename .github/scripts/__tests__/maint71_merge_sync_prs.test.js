@@ -661,6 +661,63 @@ test('fallback dispatch failure retains rerun refusal and prints both failures',
   assert.ok(api.logs.includes('seal: stranske/Ready#4104 gate request failed: 404 dispatch denied'));
 });
 
+test('a Gate that ended in startup_failure asks for a base refresh', async t => {
+  // Real Pension-Data#1171 run 51906120512: attempt 50 ended startup_failure,
+  // leaving no resolver job, so freshness was "unproven" on every later pass.
+  const { PASSING_GATE_MAX_ATTEMPT, GATE_BASE_REFRESH_STATUS } = require('../consumer_sync/maint71_merge_sync_prs');
+  const api = sealedGateHarness(t);
+  api.state.runs = [{ ...api.run, id: 51906120512, run_attempt: 50, conclusion: 'startup_failure',
+    run_started_at: '2026-10-17T10:00:00Z' }];
+  api.state.jobs = [];
+  const result = await requestSealedGate(api.args);
+  assert.equal(GATE_BASE_REFRESH_STATUS, 'base_refresh_required');
+  assert.equal(result.mode, 'failed');
+  assert.equal(result.status, GATE_BASE_REFRESH_STATUS);
+  assert.notEqual(result.status, 'unknown');
+  assert.equal(result.run_id, 51906120512);
+  assert.equal(result.attempt, 50);
+  assert.equal(result.max_attempt, PASSING_GATE_MAX_ATTEMPT);
+  assert.equal(result.drainable, 0);
+  assert.equal(api.reruns.length, 0, 'a startup_failure is never re-run on the same head');
+  assert.equal(api.dispatches.length, 0);
+  assert.ok(api.logs.includes(`seal: stranske/Ready#4104 gate run=51906120512 conclusion=startup_failure `
+    + `attempt=50/${PASSING_GATE_MAX_ATTEMPT} drainable=0`));
+  // An early startup_failure also has no resolver; it asks for the refresh too.
+  api.state.runs = [{ ...api.run, run_attempt: 1, conclusion: 'startup_failure' }];
+  assert.equal((await requestSealedGate(api.args)).status, GATE_BASE_REFRESH_STATUS);
+  assert.equal(api.reruns.length, 0);
+});
+
+test('a passing Gate re-run on one head is bounded and the bound asks for a base refresh', async t => {
+  const { PASSING_GATE_MAX_ATTEMPT, CANCELLED_GATE_MAX_ATTEMPT: cancelledBound, GATE_BASE_REFRESH_STATUS }
+    = require('../consumer_sync/maint71_merge_sync_prs');
+  assert.ok(PASSING_GATE_MAX_ATTEMPT > cancelledBound && PASSING_GATE_MAX_ATTEMPT < 50);
+  const api = sealedGateHarness(t);
+  // A pre-seal success below the bound is re-run once to evaluate the new seal.
+  api.state.runs = [{ ...api.run, conclusion: 'success', run_attempt: PASSING_GATE_MAX_ATTEMPT - 1,
+    run_started_at: '2026-10-17T10:00:00Z' }];
+  api.state.jobs = [{ id: 1, name: 'resolve Gate PR context', head_sha: api.run.head_sha,
+    run_attempt: PASSING_GATE_MAX_ATTEMPT - 1, status: 'completed', conclusion: 'success',
+    started_at: '2026-10-17T10:00:00Z', completed_at: '2026-10-17T10:00:00Z' }];
+  assert.equal((await requestSealedGate(api.args)).mode, 'rerun');
+  assert.ok(api.logs.includes(`seal: stranske/Ready#4104 gate run=4105 conclusion=success `
+    + `attempt=${PASSING_GATE_MAX_ATTEMPT - 1}/${PASSING_GATE_MAX_ATTEMPT} drainable=1`));
+  // At the bound, no rerun: the refresh's new head resets the count.
+  api.state.runs[0].run_attempt = PASSING_GATE_MAX_ATTEMPT;
+  api.state.jobs[0].run_attempt = PASSING_GATE_MAX_ATTEMPT;
+  const result = await requestSealedGate(api.args);
+  assert.equal(result.status, GATE_BASE_REFRESH_STATUS);
+  assert.equal(result.drainable, 0);
+  assert.equal(api.reruns.length, 1);
+  assert.ok(api.logs.includes(`seal: stranske/Ready#4104 gate run=4105 conclusion=success `
+    + `attempt=${PASSING_GATE_MAX_ATTEMPT}/${PASSING_GATE_MAX_ATTEMPT} drainable=0`));
+  // A Gate that already evaluated the current seal is accepted, never refreshed.
+  api.state.runs[0].run_started_at = '2026-10-17T11:00:01Z';
+  api.state.jobs[0].started_at = '2026-10-17T11:00:01Z';
+  api.state.jobs[0].completed_at = '2026-10-17T11:00:01Z';
+  assert.deepEqual(await requestSealedGate(api.args), { mode: 'existing', run_id: 4105 });
+});
+
 test('missing PR Gate uses dispatch fallback; unreadable history fails closed', async t => {
   const api = sealedGateHarness(t);
   api.state.lookupError = true;
