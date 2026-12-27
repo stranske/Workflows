@@ -3561,6 +3561,22 @@ def test_change_112_hours_old_blocks_and_40_hours_old_is_pending() -> None:
     assert within_report["status"] == "draining"
 
 
+def test_without_source_change_time_lease_still_follows_last_delivery() -> None:
+    """Pre-#6036 path: with no source-change timestamp, a 145h-old last delivery blocks."""
+    last_delivery = _ANCHOR_NOW - timedelta(hours=145)
+    state = check_consumer_sync_drift.uncovered_state(
+        {
+            "readable": True,
+            "current_plan_first_delivered_at": None,
+            "last_delivered_at": last_delivery,
+        },
+        _ANCHOR_NOW,
+    )
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == last_delivery.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def test_change_112_hours_old_blocks_even_if_another_plan_delivered_recently() -> None:
     """Non-goal guard: a change older than the production 108h lease is never marked pending."""
     change_time = _ANCHOR_NOW - timedelta(hours=112)
