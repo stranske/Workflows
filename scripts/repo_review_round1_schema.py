@@ -139,7 +139,9 @@ def _looks_like_repo_relative_path(value: str) -> bool:
     return bool(re.search(r"[A-Za-z0-9_./\\-]", base))
 
 
-def validate_candidate(candidate: Any, index: int = 0, *, prefix: str | None = None) -> list[str]:
+def validate_candidate(
+    candidate: Any, index: int = 0, *, prefix: str | None = None, check_round1_scope: bool = True
+) -> list[str]:
     errors: list[str] = []
     if prefix is None:
         prefix = f"candidates[{index}]"
@@ -211,7 +213,9 @@ def validate_candidate(candidate: Any, index: int = 0, *, prefix: str | None = N
         )
 
     scope = candidate.get("scope", "fix")
-    if not isinstance(scope, str) or scope not in ALLOWED_ROUND1_CANDIDATE_SCOPES:
+    if check_round1_scope and (
+        not isinstance(scope, str) or scope not in ALLOWED_ROUND1_CANDIDATE_SCOPES
+    ):
         errors.append(
             f"{prefix}.scope: ordinary round-1 candidates must be scope 'fix' "
             f"(got {scope!r}); use extend_proposal for 'extend' and round-2 meta_candidate "
