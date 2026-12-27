@@ -375,10 +375,9 @@ def validate_registry(
             )
 
         aliases = entry.get("aliases", [])
-        if aliases is not None and aliases != []:
+        if aliases is not None:
             if not isinstance(aliases, list):
                 raise ValueError(f"registry repos[{index}].aliases must be a list when present")
-            normalized_aliases: list[str] = []
             for alias_index, alias in enumerate(aliases):
                 if not isinstance(alias, str) or not alias.strip():
                     raise ValueError(
@@ -397,11 +396,6 @@ def validate_registry(
                         f"{repo.strip()}/{normalized_alias}"
                     )
                 seen_keys.add(alias_key)
-                normalized_aliases.append(normalized_alias)
-            if len(set(normalized_aliases)) != len(normalized_aliases):
-                raise ValueError(f"registry repos[{index}].aliases must not contain duplicates")
-        elif "aliases" in entry and entry["aliases"] is not None:
-            raise ValueError(f"registry repos[{index}].aliases must be a list when present")
 
     missing_required = [
         f"{repo}#{issue_number}"
