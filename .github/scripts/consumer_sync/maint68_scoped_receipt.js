@@ -12,13 +12,11 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
-  // Partial product-edit holds block Maint 71 sealing when the sync PR body still
-  // lists kept files (#6134, review 5067011407).
-  '2f7105017a369663d8cb228dae307093a91135bd95ce907e6deab3b8ba77d78c',
-  // Product-edit detection: sync-job reconcile, product_edit_hold result status and the
-  // product-edit-upstream job (#6134). Preview admission, source resolution, read-only jobs,
-  // and artifact publication are unchanged.
-  'e8066f702e554c40abed0c6b3d14f572783e7aba6cd71e2a38af6c3f426bc798',
+  // Maint 68 reconciles and reports product edits in the sync job (#6134).
+  '6b15b8fd1f076f2e105d1d515c5b69046e2ca31084ba9c358cfa9ead5524a6bf',
+  // The prepare checkout also includes .github/codex, from the same immutable source commit, so the
+  // manifest compiler can read the user_review.md prompt (#6223). Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
+  '57b30c4fd6359a39bf7a6dd7e84fe1b07f32319ec91eef0eb8b0d9dc4f612030',
   // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048) and missing-result reporting; leaves preview admission and publication intact.
   '511040404b21f594dab30c3a845c00b475340fc2befafc53e1dbc20426368faf',
   // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves preview admission and publication intact.
@@ -144,6 +142,11 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
+  // Maint 68 reconciles and reports product edits in the sync job (#6134).
+  '6b15b8fd1f076f2e105d1d515c5b69046e2ca31084ba9c358cfa9ead5524a6bf',
+  // The prepare checkout also includes .github/codex, from the same immutable source commit, so the
+  // manifest compiler can read the user_review.md prompt (#6223). Source resolution, validation, scoped authorization, and plan publication are unchanged.
+  '57b30c4fd6359a39bf7a6dd7e84fe1b07f32319ec91eef0eb8b0d9dc4f612030',
   // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048) and missing-result reporting; leaves scoped source binding and authorization intact.
   '511040404b21f594dab30c3a845c00b475340fc2befafc53e1dbc20426368faf',
   // The writer-active warning (#6238) merged with Guard-slot diagnostics (#6048); leaves scoped source binding and authorization intact.
@@ -229,11 +232,6 @@ const SOURCE_WORKFLOWS = new Set([
   // The summary job reports missing result names and fails after publishing its report.
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
   '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
-  // Product-edit detection in the sync job and the product-edit-upstream job (#6134).
-  // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
-  'e8066f702e554c40abed0c6b3d14f572783e7aba6cd71e2a38af6c3f426bc798',
-  // Partial product-edit holds block Maint 71 sealing when the sync PR body still lists kept files (#6134).
-  '2f7105017a369663d8cb228dae307093a91135bd95ce907e6deab3b8ba77d78c',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {

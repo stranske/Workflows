@@ -401,9 +401,6 @@ def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
     ]
     assert {node.name for node in functions} == names
 
-    def note_checked(_src):
-        return None
-
     def reconcile_copy(src, dst):
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -414,7 +411,6 @@ def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
         "shutil": shutil,
         "current_repo": "stranske/learning-management-system",
         "manifest_skip_reason": lambda *_: None,
-        "note_checked": note_checked,
         "reconcile_copy": reconcile_copy,
         "force": False,
         "dry_run": False,

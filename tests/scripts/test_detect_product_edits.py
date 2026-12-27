@@ -87,7 +87,7 @@ def _seed_maint68_workflows(repo: Path) -> None:
     _git(repo, "commit", "-q", "-m", "maint68 helpers")
 
 
-def _run_maint68_copy(tmp_path: Path, plan: dict, *, via_directory: bool) -> Path:
+def _run_maint68_copy(tmp_path: Path, plan: dict) -> Path:
     root = Path(__file__).resolve().parents[2]
     (tmp_path / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
     (tmp_path / ".product-edit-tools").symlink_to(root, target_is_directory=True)
@@ -158,7 +158,7 @@ def test_maint_68_copy_step_keeps_product_edit(tmp_path: Path, via_directory: bo
     _git(repo, "add", ".github/sync-manifest.yml")
     _git(repo, "commit", "-q", "-m", "manifest")
     plan = compile_manifest(manifest_path).to_plan()
-    synced_path = _run_maint68_copy(tmp_path, plan, via_directory=via_directory)
+    synced_path = _run_maint68_copy(tmp_path, plan)
     synced = synced_path.read_text(encoding="utf-8")
     assert "A discrepancy ID is compact JSON of fact_key" in synced
     assert "Each manifest names its source commit." in synced

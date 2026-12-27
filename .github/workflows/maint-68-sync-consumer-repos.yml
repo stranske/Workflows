@@ -380,6 +380,7 @@ jobs:
             .github/templates
             .github/actions
             .github/agents
+            .github/codex
             .github/PULL_REQUEST_TEMPLATE.md
             .github/path-classification.yml
             .github/scripts
@@ -1205,11 +1206,6 @@ jobs:
 
           product_edits = []
           product_edit_unknown = []
-          product_edit_checked = set()
-
-          def note_checked(src):
-              """Record that this run evaluated src, so a cleared upstream issue can close."""
-              product_edit_checked.add(src.relative_to(Path('workflows')).as_posix())
 
           def reconcile_copy(src, dst):
               """Copy src over dst unless dst holds a product edit; return whether dst changes."""
@@ -1274,7 +1270,6 @@ jobs:
                   print(f"  ⚠ Source missing: {src}")
                   return False
 
-              note_checked(src)
               if files_differ(src, dst):
                   if reconcile_copy(src, dst):
                       changes.append(f"{dst.name}: {description}")
@@ -1318,7 +1313,6 @@ jobs:
               for rel_path in directory_files[item['target']]:
                   src_file = src / rel_path
                   dst_file = dst / rel_path
-                  note_checked(src_file)
                   if files_differ(src_file, dst_file):
                       if reconcile_copy(src_file, dst_file):
                           dir_changes.append(str(rel_path))
@@ -1573,8 +1567,7 @@ jobs:
                   f.write("\n### Product edits kept or merged\n")
                   f.write("These files hold edits Workflows never carried. Merged files keep the "
                           "edit and take the new source text; kept files were left as the "
-                          "product has them. Maint 68 tracks each source file in a Workflows "
-                          "issue so the edit is carried upstream.\n\n")
+                          "product has them.\n\n")
                   f.write("| Product | File | Action | Last product commit |\n")
                   f.write("| --- | --- | --- | --- |\n")
                   for edit in product_edits:
@@ -1591,7 +1584,6 @@ jobs:
                   {
                       'product_edits': product_edits,
                       'product_edit_unknown': product_edit_unknown,
-                      'product_edit_checked': sorted(product_edit_checked),
                   },
                   indent=2,
                   sort_keys=True,
@@ -2414,7 +2406,7 @@ jobs:
           if pr_url:
               result["pr_url"] = pr_url
           if product_edit_record:
-              for key in ("product_edits", "product_edit_unknown", "product_edit_checked"):
+              for key in ("product_edits", "product_edit_unknown"):
                   result[key] = product_edit_record.get(key) or []
           if product_edit_held:
               result["product_edit_incomplete_delivery"] = True
@@ -2613,46 +2605,6 @@ jobs:
             done
             exit 1
           fi
-
-  # ============================================================================
-  # PRODUCT EDITS: one Workflows issue per source file holding a product edit
-  # ============================================================================
-  product-edit-upstream:
-    name: Track product edits upstream
-    needs: [prepare, sync]
-    runs-on: ubuntu-latest
-    if: always() && !inputs.no_impact_preview && inputs.native_scope_run_id == '' && needs.sync.result != 'skipped' && needs.sync.result != 'cancelled'
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - name: Checkout product-edit detector
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/consumer_sync/detect_product_edits.py
-          sparse-checkout-cone-mode: false
-
-      - name: Download sync result artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        continue-on-error: true
-        with:
-          pattern: consumer-sync-result-*
-          path: artifacts/consumer-sync-results
-          merge-multiple: true
-
-      - name: Open, update or close upstream issues
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DRY_RUN: ${{ inputs.dry_run || 'false' }}
-        run: |
-          # Held files clear on any later sync that finds a Workflows version in
-          # every product an issue names; the summary prints held and held-with-issue.
-          args=(upstream-issues --results-dir artifacts/consumer-sync-results --repo "$GITHUB_REPOSITORY")
-          if [ "$DRY_RUN" = "true" ]; then
-            args+=(--dry-run)
-          fi
-          python3 scripts/consumer_sync/detect_product_edits.py "${args[@]}"
 
   continue-delivery:
     name: Start generated delivery reconciliation

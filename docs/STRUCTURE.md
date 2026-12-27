@@ -137,7 +137,6 @@ tracked stub is removed. Any subdirectories still require their own table rows.
 | `recipes/` | Interoperability recipes (`recipe/v1`) executed by `scripts/run_recipe.py` |
 | `renovate-presets/` | Renovate presets for the fleet, including the generated consumer-managed paths |
 | `scripts/` | CLIs with an entry point ([Where code goes](#where-code-goes), rule 4) |
-| `scripts/codemods/` | One-off codemods for fleet-wide refactors (not delivered to consumers) |
 | `scripts/consumer_sync/` | Undelivered consumer-sync CLIs (manifest/template validation, integration-repo delivery, campaign and drift reports) |
 | `scripts/keepalive/` | Keepalive evidence validator |
 | `scripts/langchain/` | LangChain issue pipeline (formatter, optimizer, decomposer) |

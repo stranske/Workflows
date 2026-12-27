@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.64.4](https://github.com/stranske/Workflows/compare/v1.64.3...v1.64.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* **evidence:** rebind shebang acceptance after [#6346](https://github.com/stranske/Workflows/issues/6346) deliberate-break bytes ([#6348](https://github.com/stranske/Workflows/issues/6348)) ([#6350](https://github.com/stranske/Workflows/issues/6350)) ([157880c](https://github.com/stranske/Workflows/commit/157880c924b8492a78c42d16e7110aa2654f3eb0))
+* **renovate:** leave deliberate Python 3.13 jobs alone ([#6378](https://github.com/stranske/Workflows/issues/6378)) ([2912e62](https://github.com/stranske/Workflows/commit/2912e627227adb9c4d0e6c41cd3f4a1f1508946f))
+
 ## [1.64.3](https://github.com/stranske/Workflows/compare/v1.64.2...v1.64.3) (2026-12-27)
 
 
