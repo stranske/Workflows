@@ -18,6 +18,17 @@ from scripts.check_deliberate_break import (
     verify_spec,
 )
 
+# Gate run 51989353264 (PR #6224, issue #6283): ``gh run view --log-failed`` showed
+# ``test-quality`` / deliberate-break exiting 1 with the collector error below in ``base_stderr``.
+GATE_RUN_51989353264_HEAD = "8830ab4ed0d1bf2da95e036c6995c06d43ac345c"
+GATE_RUN_51989353264_NAMED_NODE = (
+    "tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported"
+)
+GATE_RUN_51989353264_PRE_FIX_BASE_STDERR = (
+    "ERROR: found no collectors for "
+    f"/tmp/deliberate-break-base-4b7y9x2c/{GATE_RUN_51989353264_NAMED_NODE}"
+)
+
 
 def _run(repo: Path, *args: str) -> None:
     subprocess.run(args, cwd=repo, check=True, text=True, capture_output=True)
@@ -262,11 +273,13 @@ def test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base(
 ) -> None:
     """Anchor inspection for Gate run 51989353264 on PR #6224 (issue #6283).
 
-    PR #6224 adds ``scripts/check_test_reversal.py`` and
+    PR #6224 at head ``8830ab4`` adds ``scripts/check_test_reversal.py`` and
     ``tests/scripts/test_check_test_reversal.py`` on HEAD only. Pre-fix
-    ``verify_spec`` archived merge-base and copied only the test module; pytest
-    on that tree reported ``found no collectors`` in ``base_stderr``.
+    ``verify_spec`` archived the base ref and copied only the test module; pytest
+    on that tree reported ``found no collectors`` in ``base_stderr`` (see module constants).
     """
+    assert GATE_RUN_51989353264_HEAD.startswith("8830ab4")
+    assert GATE_RUN_51989353264_NAMED_NODE in GATE_RUN_51989353264_PRE_FIX_BASE_STDERR
     repo = tmp_path / "repo"
     repo.mkdir()
     _init_repo(repo)
@@ -301,10 +314,9 @@ def test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base(
     _commit(repo, "add checker and named test")
     monkeypatch.chdir(repo)
 
-    test_id = "tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported"
     spec = parse_deliberate_break_spec(
         "<!-- deliberate-break: "
-        f"test={test_id} "
+        f"test={GATE_RUN_51989353264_NAMED_NODE} "
         "test-file=tests/scripts/test_check_test_reversal.py "
         "break-file=scripts/check_test_reversal.py -->"
     )
@@ -315,6 +327,7 @@ def test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base(
     assert result["verdict"] == VERDICT_PASS
     assert result["reason"] == "head-passed-new-test-file-on-base"
     assert "base_stderr" not in result
+    assert "found no collectors" not in json.dumps(result)
 
 
 def test_no_marker_returns_none() -> None:
