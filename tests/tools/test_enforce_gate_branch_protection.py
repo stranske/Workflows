@@ -1993,6 +1993,24 @@ def test_call_with_rate_limit_retry_exhausts_with_403(monkeypatch: pytest.Monkey
     assert "exhausted 1 attempts" in str(exc_info.value)
 
 
+def test_call_with_rate_limit_retry_raises_without_attempts_when_max_is_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = FakeSession([FakeResponse(status_code=200, json_data={})])
+
+    monkeypatch.setattr(gate, "RATE_LIMIT_MAX_ATTEMPTS", 0)
+
+    with pytest.raises(gate.BranchProtectionError) as exc_info:
+        gate._call_with_rate_limit_retry(
+            "fetching",
+            lambda: session.get("https://api.example.test/repos/octo/repo", timeout=30),
+        )
+
+    assert session.calls == []
+    assert "exhausted 0 attempts" in str(exc_info.value)
+    assert "Last response: <unknown>" in str(exc_info.value)
+
+
 def test_main_bootstrap_success_writes_after_snapshot(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
