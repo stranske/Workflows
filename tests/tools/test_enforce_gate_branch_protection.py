@@ -18,26 +18,40 @@ class FakeResponse:
         text: str = "",
         headers: dict[str, str] | None = None,
         content: bytes | None = b"{}",
+        json_error: Exception | None = None,
     ) -> None:
         self.status_code = status_code
         self._json_data = json_data
         self.text = text
         self.headers = headers or {}
         self.content = content if content is not None else b""
+        self._json_error = json_error
 
     def json(self) -> Any:
+        if self._json_error is not None:
+            raise self._json_error
         if isinstance(self._json_data, Exception):
             raise self._json_data
+        if self._json_data is None and self.content == b"":
+            raise ValueError("No JSON data available and content is empty")
         return self._json_data
 
 
 class FakeSession:
     def __init__(self, responses: list[FakeResponse]) -> None:
         self.responses = responses
-        self.calls: list[tuple[str, str]] = []
+        self.calls: list[tuple[str, str, dict | None]] = []
 
     def get(self, url: str, *, timeout: int) -> FakeResponse:
-        self.calls.append(("GET", url))
+        self.calls.append(("GET", url, None))
+        return self.responses.pop(0)
+
+    def patch(self, url: str, *, json: dict | None = None, timeout: int) -> FakeResponse:
+        self.calls.append(("PATCH", url, json))
+        return self.responses.pop(0)
+
+    def put(self, url: str, *, json: dict | None = None, timeout: int) -> FakeResponse:
+        self.calls.append(("PUT", url, json))
         return self.responses.pop(0)
 
 
@@ -178,8 +192,8 @@ def test_call_with_rate_limit_retry_returns_success_after_sleep(
     assert response.status_code == 200
     assert sleeps == [3]
     assert session.calls == [
-        ("GET", "https://api.example.test/repos/octo/repo"),
-        ("GET", "https://api.example.test/repos/octo/repo"),
+        ("GET", "https://api.example.test/repos/octo/repo", None),
+        ("GET", "https://api.example.test/repos/octo/repo", None),
     ]
 
 
@@ -1071,16 +1085,26 @@ def test_fetch_status_checks_error_raises(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_update_status_checks_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = SimpleNamespace(
-        patch=lambda url, json=None, timeout=30: FakeResponse(
-            status_code=200,
-            json_data={"contexts": ["updated"], "strict": True},
-        )
+    fake_session = FakeSession(
+        [
+            FakeResponse(
+                status_code=200,
+                json_data={"contexts": ["updated"], "strict": True},
+            )
+        ]
     )
     result = gate.update_status_checks(
-        session, "octo/repo", "main", contexts=["updated"], strict=True
+        fake_session, "octo/repo", "main", contexts=["updated"], strict=True
     )
     assert result == gate.StatusCheckState(strict=True, contexts=["updated"])
+    assert len(fake_session.calls) == 1
+    method, url, json_payload = fake_session.calls[0]
+    assert method == "PATCH"
+    assert (
+        url
+        == "https://api.github.com/repos/octo/repo/branches/main/protection/required_status_checks"
+    )
+    assert json_payload == {"contexts": ["updated"], "strict": True}
 
 
 def test_update_status_checks_error_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1092,16 +1116,35 @@ def test_update_status_checks_error_raises(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_bootstrap_branch_protection_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = SimpleNamespace(
-        put=lambda url, json=None, timeout=30: FakeResponse(
-            status_code=200,
-            json_data={"required_status_checks": {"contexts": ["boot"], "strict": True}},
-        )
+    fake_session = FakeSession(
+        [
+            FakeResponse(
+                status_code=200,
+                json_data={"required_status_checks": {"contexts": ["boot"], "strict": True}},
+            )
+        ]
     )
     result = gate.bootstrap_branch_protection(
-        session, "octo/repo", "main", contexts=["boot"], strict=True
+        fake_session, "octo/repo", "main", contexts=["boot"], strict=True
     )
     assert result == gate.StatusCheckState(strict=True, contexts=["boot"])
+    assert len(fake_session.calls) == 1
+    method, url, json_payload = fake_session.calls[0]
+    assert method == "PUT"
+    assert url == "https://api.github.com/repos/octo/repo/branches/main/protection"
+    assert json_payload == {
+        "required_status_checks": {"strict": True, "contexts": ["boot"]},
+        "enforce_admins": True,
+        "required_pull_request_reviews": None,
+        "restrictions": None,
+        "required_linear_history": True,
+        "allow_force_pushes": False,
+        "allow_deletions": False,
+        "block_creations": False,
+        "lock_branch": False,
+        "allow_fork_syncing": True,
+        "required_conversation_resolution": True,
+    }
 
 
 def test_bootstrap_branch_protection_uses_payload_on_missing_response(
@@ -1712,14 +1755,17 @@ def test_fetch_status_checks_403_with_branch_403_raises(
 def test_bootstrap_branch_protection_empty_content_uses_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = SimpleNamespace(
-        put=lambda url, json=None, timeout=30: FakeResponse(
-            status_code=200,
-            content=b"not json",
-        )
+    fake_session = FakeSession(
+        [
+            FakeResponse(
+                status_code=200,
+                content=b"",
+                json_error=ValueError("Empty content cannot be parsed as JSON"),
+            )
+        ]
     )
     result = gate.bootstrap_branch_protection(
-        session, "octo/repo", "main", contexts=["boot"], strict=True
+        fake_session, "octo/repo", "main", contexts=["boot"], strict=True
     )
     assert result == gate.StatusCheckState(strict=True, contexts=["boot"])
 
