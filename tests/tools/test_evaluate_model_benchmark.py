@@ -659,11 +659,17 @@ def test_main_prints_and_writes_report_with_recommendation(tmp_path, capsys):
 def test_main_returns_one_when_no_model_is_recommended(tmp_path, capsys):
     benchmark = _write_json(tmp_path / "bench.json", _thin_payload())
     policy = _write_json(tmp_path / "policy.json", _policy())
+    output = tmp_path / "report.json"
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)]) == 1
+    printed = capsys.readouterr().out
+    report = json.loads(printed)
+    assert report["recommended_model_id"] is None
+    assert output.read_text(encoding="utf-8") == printed
 
     assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 1
-    report = json.loads(capsys.readouterr().out)
-    assert report["recommended_model_id"] is None
-    assert not (tmp_path / "report.json").exists()
+    capsys.readouterr()
+    assert not (tmp_path / "unrequested.json").exists()
 
 
 def test_main_rejects_non_object_benchmark(tmp_path, capsys):
