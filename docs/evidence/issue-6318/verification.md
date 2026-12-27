@@ -55,6 +55,13 @@ Method: `gh run list -R stranske/Workflows -w agents-keepalive-loop.yml`, then `
 GitHub Actions job records were unavailable during the follow-up, so A3 still needs the
 API confirmation and a successful Muse round.
 
+Check a candidate from the repository root with
+`python -m scripts.keepalive.runner_workflow_evidence cursor 52069685690`.
+Use `gemini` or `muse` and the corresponding run ID for the other runners. The
+checker reads the parent run and its jobs from GitHub, checks the exact reusable
+revision against the merge, and requires the shared checkout and provider steps
+to have succeeded.
+
 ## A4 — ten post-merge fix commits on runner YAML (churn vs 13/33 baseline)
 
 Baseline from [#6144](https://github.com/stranske/Workflows/issues/6144): **13 of 33** fix commits (1 Aug–24 Dec 2026) touched three or more of `.github/workflows/reusable-{claude,codex,cursor,gemini,muse}-run.yml`.
@@ -64,8 +71,8 @@ Baseline from [#6144](https://github.com/stranske/Workflows/issues/6144): **13 o
 | Qualifying commits after merge | `git log --oneline c036bc7a5815be860bab299adfed2624ae36b043..origin/main -- '.github/workflows/reusable-*-run.yml'` → **0** commits |
 | A4 acceptance | **Blocked** — need ≥10 commits before enumerating the first ten and counting how many touch ≥3 distinct `reusable-*-run.yml` files |
 
-The follow-up checkout had `origin/main` at `26c54fce7973bb8c27c7c035b9143d020592f6de`.
-The merge is an ancestor of that SHA and the snapshot shows **0** qualifying commits.
+The follow-up checkout had `origin/main` at `40cd5e82422e05083ae503eedf3dea7f660d3f84`.
+The merge is an ancestor of that SHA and the local snapshot shows **0** qualifying commits.
 The Git metadata was read-only, so `git fetch origin main` could not refresh that snapshot.
 
 When unblocked, use:
