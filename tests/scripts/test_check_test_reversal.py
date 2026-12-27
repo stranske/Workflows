@@ -61,6 +61,27 @@ def test_altered_assertion_is_reported(tmp_path: Path) -> None:
     assert "1 of 1 assertions changed" in result.stdout
 
 
+def test_new_test_with_original_body_does_not_hide_edited_assertion(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "test_code.py"
+    original_body = "    assert 1 == 1\n"
+    test_file.write_text(f"def test_existing():\n{original_body}", encoding="utf-8")
+    base = _commit(repo, "base")
+
+    test_file.write_text(
+        f"def test_existing():\n    assert 1 == 0\n\ndef test_added():\n{original_body}",
+        encoding="utf-8",
+    )
+    head = _commit(repo, "edit existing test and add a copy of its original body")
+
+    result = _run_checker(repo, base, head)
+    assert result.returncode == 1
+    assert "altered assertion in test_code.py::test_existing" in result.stderr
+    assert "1 of 1 assertions changed" in result.stdout
+
+
 def _base_repair_repo(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
@@ -225,6 +246,38 @@ def test_callable_pytest_raises_is_counted(tmp_path: Path) -> None:
     result = _run_checker(repo, base, head)
     assert result.returncode == 1
     assert "test_callable_raises" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("statement", "before", "after"),
+    [
+        ("exc = pytest.raises({category}, int, 'nope')", "ValueError", "TypeError"),
+        (
+            "record: pytest.WarningsRecorder = pytest.warns({category}, warnings.warn, 'message')",
+            "UserWarning",
+            "RuntimeWarning",
+        ),
+    ],
+    ids=["raises", "annotated-warns"],
+)
+def test_altered_assigned_pytest_assertion_is_reported(
+    tmp_path: Path, statement: str, before: str, after: str
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "test_assigned.py"
+    source = f"import warnings\nimport pytest\n\ndef test_assigned():\n    {statement}\n"
+    test_file.write_text(source.format(category=before), encoding="utf-8")
+    base = _commit(repo, "base")
+
+    test_file.write_text(source.format(category=after), encoding="utf-8")
+    head = _commit(repo, "changed expected category")
+
+    result = _run_checker(repo, base, head)
+    assert result.returncode == 1
+    assert "altered assertion in test_assigned.py::test_assigned" in result.stderr
+    assert "1 of 1 assertions changed" in result.stdout
 
 
 def test_string_literal_whitespace_is_preserved(tmp_path: Path) -> None:
