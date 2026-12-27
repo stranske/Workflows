@@ -24,6 +24,10 @@ class IneligibleRun(UnknownEvidence):
     """The available evidence does not qualify this run for A3."""
 
 
+class UnverifiedAncestry(UnknownEvidence):
+    """The checkout could not establish ancestry for a candidate commit."""
+
+
 def _post_merge_timestamp(value: Any) -> bool:
     if not isinstance(value, str):
         return False
@@ -42,7 +46,7 @@ def _verify_ancestry(sha: str, description: str) -> None:
     if result.returncode == 1:
         raise IneligibleRun(f"{description} {sha} does not descend from the merge")
     if result.returncode:
-        raise UnknownEvidence(f"Could not check ancestry of {description} {sha} in the checkout")
+        raise UnverifiedAncestry(f"Could not check ancestry of {description} {sha} in the checkout")
 
 
 def _reusable_workflow(agent: str) -> str:
@@ -122,6 +126,7 @@ def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
     query = urlencode({"created": f">{MERGED_AT:%Y-%m-%dT%H:%M:%SZ}", "status": "completed"})
     reusable = _reusable_workflow(agent)
     last_rejection = None
+    unverified_ancestry = None
     for parent in (KEEPALIVE, AUTOFIX):
         workflow = parent.rsplit("/", 1)[-1]
         endpoint = f"repos/{REPO}/actions/workflows/{workflow}/runs?{query}&per_page=100"
@@ -138,7 +143,11 @@ def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
                 return verify_run(evidence, agent, run_id)
             except IneligibleRun as exc:
                 last_rejection = f"run {run_id}: {exc}"
+            except UnverifiedAncestry as exc:
+                unverified_ancestry = f"run {run_id}: {exc}"
 
+    if unverified_ancestry:
+        raise UnverifiedAncestry(f"No verified {agent.capitalize()} round. {unverified_ancestry}")
     message = f"No qualifying post-merge {agent.capitalize()} round in the returned workflow runs"
     if last_rejection:
         message = f"{message}. Last rejection was {last_rejection}"

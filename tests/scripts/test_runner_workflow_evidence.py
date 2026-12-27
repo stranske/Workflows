@@ -176,6 +176,47 @@ def test_finds_muse_autofix_when_keepalive_has_no_candidates(monkeypatch):
     assert proof.find_run(evidence, "muse")["job_name"] == job["name"]
 
 
+def test_search_continues_after_candidate_with_unknown_ancestry(monkeypatch):
+    run, job = candidate()
+    unavailable_id = RUN_ID + 1
+    unavailable_endpoint = f"repos/{proof.REPO}/actions/runs/{unavailable_id}"
+    unavailable_sha = "c" * 40
+    unavailable_run = {**run, "id": unavailable_id, "head_sha": unavailable_sha}
+    unavailable_job = {**job, "run_id": unavailable_id, "head_sha": unavailable_sha}
+    evidence = Evidence(
+        {
+            KEEPALIVE_RUNS: [{"workflow_runs": [unavailable_run, run]}],
+            unavailable_endpoint: [unavailable_run],
+            f"{unavailable_endpoint}/jobs": [{"jobs": [unavailable_job]}],
+            ENDPOINT: [run],
+            f"{ENDPOINT}/jobs": [{"jobs": [job]}],
+        }.__getitem__
+    )
+
+    def merge_base(args, **kwargs):
+        return Mock(returncode=128 if args[-1] == unavailable_sha else 0)
+
+    monkeypatch.setattr(proof.subprocess, "run", merge_base)
+
+    assert proof.find_run(evidence, "cursor")["head_sha"] == HEAD
+
+
+def test_search_reports_unverified_ancestry_if_no_round_can_be_verified(monkeypatch):
+    run, job = candidate()
+    evidence = Evidence(
+        {
+            KEEPALIVE_RUNS: [{"workflow_runs": [run]}],
+            AUTOFIX_RUNS: [{"workflow_runs": []}],
+            ENDPOINT: [run],
+            f"{ENDPOINT}/jobs": [{"jobs": [job]}],
+        }.__getitem__
+    )
+    monkeypatch.setattr(proof.subprocess, "run", Mock(return_value=Mock(returncode=128)))
+
+    with pytest.raises(proof.UnverifiedAncestry, match=f"run {RUN_ID}: Could not check ancestry"):
+        proof.find_run(evidence, "cursor")
+
+
 def test_search_reports_failed_job_api_read():
     run, _ = candidate()
     transport = Mock(side_effect=[[{"workflow_runs": [run]}], [run], OSError("API unavailable")])
