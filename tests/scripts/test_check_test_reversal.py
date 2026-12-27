@@ -266,6 +266,83 @@ def test_string_literal_whitespace_is_preserved(tmp_path: Path) -> None:
     )
 
 
+def test_match_case_assertion_change_is_reported(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_match.py"
+    test_file.parent.mkdir()
+    test_file.write_text(
+        "def test_pattern():\n    value = 1\n    match value:\n        case 1:\n            assert value == 1\n",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base")
+    test_file.write_text(
+        "def test_pattern():\n    value = 1\n    match value:\n        case 1:\n            assert value == 0\n",
+        encoding="utf-8",
+    )
+    head = _commit(repo, "weakened")
+
+    result = _run_checker(repo, base, head)
+    assert result.returncode == 1
+    assert "tests/test_match.py::test_pattern" in result.stderr
+
+
+def test_try_star_handler_assertion_change_is_reported(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_trystar.py"
+    test_file.parent.mkdir()
+    test_file.write_text(
+        "def test_group():\n"
+        "    try:\n"
+        "        raise ValueError('x')\n"
+        "    except* ValueError as group:\n"
+        "        for exc in group.exceptions:\n"
+        "            assert isinstance(exc, ValueError)\n",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base")
+    test_file.write_text(
+        "def test_group():\n"
+        "    try:\n"
+        "        raise ValueError('x')\n"
+        "    except* ValueError as group:\n"
+        "        for exc in group.exceptions:\n"
+        "            assert isinstance(exc, TypeError)\n",
+        encoding="utf-8",
+    )
+    head = _commit(repo, "weakened")
+
+    result = _run_checker(repo, base, head)
+    assert result.returncode == 1
+    assert "tests/test_trystar.py::test_group" in result.stderr
+
+
+def test_unchanged_sibling_keeps_identity_when_peer_body_edited(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    _init_repo(repo)
+    tests_dir = repo / "tests"
+    tests_dir.mkdir()
+    body = "    assert 1 == 1\n"
+    (tests_dir / "test_alpha.py").write_text(f"def test_alpha():\n{body}", encoding="utf-8")
+    (tests_dir / "test_beta.py").write_text(f"def test_beta():\n{body}", encoding="utf-8")
+    base = _commit(repo, "base")
+    (tests_dir / "test_alpha.py").write_text(
+        "def test_alpha():\n    assert 1 == 0\n",
+        encoding="utf-8",
+    )
+    head = _commit(repo, "edited-alpha")
+
+    result = _run_checker(repo, base, head)
+    assert result.returncode == 1
+    assert "tests/test_alpha.py::test_alpha" in result.stderr
+    assert "removed test:" not in result.stderr.lower()
+    assert "test_beta" not in result.stderr
+
+
 def test_duplicate_body_test_removal_is_reported(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
@@ -305,10 +382,12 @@ def test_workflow_replies_once_using_marked_review_commit() -> None:
 const assert = require('node:assert/strict');
 const script = require('node:fs').readFileSync(0, 'utf8');
 process.env.PR_NUMBER = '42';
-process.env.HEAD_SHA = 'changed-head';
+const reviewedSha = 'a'.repeat(40);
+const headSha = 'b'.repeat(40);
+process.env.HEAD_SHA = headSha;
 const comments = [
-  {body: 'Earlier review', pullRequestReview: {commit: {oid: 'earlier-base'}}},
-  {body: '<!-- user-review:v1 -->', pullRequestReview: {commit: {oid: 'marked-base'}}},
+  {body: 'Earlier review', pullRequestReview: {commit: {oid: 'c'.repeat(40)}}},
+  {body: '<!-- user-review:v1 -->', pullRequestReview: {commit: {oid: reviewedSha}}},
 ];
 const thread = {id: 'marked-thread', isResolved: false, comments: {nodes: comments}};
 let replyCount = 0;
@@ -329,7 +408,7 @@ const github = {
     assert.equal(vars.input.pullRequestReviewThreadId, thread.id);
     const body = vars.input.body;
     for (const text of [
-      '<!-- test-reversal-notice:v1 head=changed-head -->',
+      `<!-- test-reversal-notice:v1 head=${headSha} -->`,
       'tests/test_code.py::test_exit_code', 'before `code == 1`', 'after `code == 0`',
       'Restore it and answer with the test that decides the point',
       'show in the linked issue where the change is asked for',
@@ -341,21 +420,37 @@ const github = {
 };
 const context = {
   repo: {owner: 'owner', repo: 'project'},
-  payload: {pull_request: {head: {repo: {full_name: 'owner/project'}}}},
+  payload: {pull_request: {head: {sha: headSha, repo: {full_name: 'owner/project'}}}},
 };
+const core = {info() {}, warning() {}};
 const mockRequire = (module) => {
   if (module === './.github/scripts/github-api-with-retry.js') {
     return {createTokenAwareRetry: async () => ({withRetry: (fn) => fn(github)})};
   }
   assert.equal(module, 'child_process');
+  const localCommits = new Set([reviewedSha, headSha]);
   return {execFileSync: (command, args) => {
     if (command === 'git') {
-      assert.deepEqual(args, ['fetch', '--no-tags', 'origin', 'marked-base']);
-      return;
+      if (args[0] === 'cat-file' && args[1] === '-e') {
+        const sha = args[2].replace(/\^\{commit\}$/, '');
+        if (!localCommits.has(sha)) {
+          throw new Error(`missing commit ${sha}`);
+        }
+        return '';
+      }
+      assert.equal(args[0], 'fetch');
+      assert.equal(args[1], '--no-tags');
+      assert.equal(args[2], 'origin');
+      const ref = args[3];
+      assert.ok(
+        ref === 'refs/pull/42/head' || ref === reviewedSha || ref === headSha,
+        ref,
+      );
+      return '';
     }
     assert.equal(command, 'python');
-    assert.deepEqual(args, ['scripts/check_test_reversal.py', 'marked-base',
-                            'changed-head', '--json']);
+    assert.deepEqual(args, ['scripts/check_test_reversal.py', reviewedSha,
+                            headSha, '--json']);
     const stdout = JSON.stringify({
       changed_assertions: 1,
       assertion_changes: [{
@@ -369,9 +464,9 @@ const mockRequire = (module) => {
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const run = new AsyncFunction('require', 'github', 'context', 'core', script);
 (async () => {
-  await run(mockRequire, github, context, console);
+  await run(mockRequire, github, context, core);
   assert.equal(replyCount, 1);
-  await run(mockRequire, github, context, console);
+  await run(mockRequire, github, context, core);
   assert.equal(replyCount, 1);
   assert.equal(thread.isResolved, false);
 })().catch((error) => {

@@ -117,12 +117,17 @@ def _visit_assertion_stmts(stmts: list[ast.stmt], assertions: list[str]) -> None
             _visit_assertion_stmts(stmt.body, assertions)
             _visit_assertion_stmts(stmt.orelse, assertions)
             continue
-        if isinstance(stmt, ast.Try):
+        if isinstance(stmt, ast.Match):
+            for case in stmt.cases:
+                _visit_assertion_stmts(case.body, assertions)
+            continue
+        if isinstance(stmt, (ast.Try, ast.TryStar)):
             _visit_assertion_stmts(stmt.body, assertions)
             for handler in stmt.handlers:
                 _visit_assertion_stmts(handler.body, assertions)
             _visit_assertion_stmts(stmt.orelse, assertions)
             _visit_assertion_stmts(stmt.finalbody, assertions)
+            continue
 
 
 def _extract_assertions(func_node: _TestFunc) -> list[str]:
@@ -187,23 +192,44 @@ def collect_tests(ref: str) -> tuple[dict[str, TestFunction], list[str]]:
     return tests, errors
 
 
-def _resolve_head_match(
-    base_test: TestFunction,
+def _map_base_tests_to_head(
+    base_tests: dict[str, TestFunction],
     head_tests: dict[str, TestFunction],
-    head_by_fingerprint: dict[str, list[str]],
-    used_head: set[str],
-) -> str | None:
-    qualname = base_test.qualname
-    if qualname in head_tests and qualname not in used_head:
-        head_candidate = head_tests[qualname]
-        if head_candidate.body_fingerprint == base_test.body_fingerprint:
-            return qualname
-    for candidate in head_by_fingerprint.get(base_test.body_fingerprint, []):
-        if candidate not in used_head:
-            return candidate
-    if qualname in head_tests and qualname not in used_head:
-        return qualname
-    return None
+) -> dict[str, str]:
+    head_by_fingerprint: dict[str, list[str]] = {}
+    for qualname, test in head_tests.items():
+        head_by_fingerprint.setdefault(test.body_fingerprint, []).append(qualname)
+
+    base_to_head: dict[str, str] = {}
+    used_head: set[str] = set()
+
+    for qualname, base_test in base_tests.items():
+        head_candidate = head_tests.get(qualname)
+        if (
+            head_candidate is not None
+            and qualname not in used_head
+            and head_candidate.body_fingerprint == base_test.body_fingerprint
+        ):
+            base_to_head[qualname] = qualname
+            used_head.add(qualname)
+
+    for qualname, base_test in base_tests.items():
+        if qualname in base_to_head:
+            continue
+        for candidate in head_by_fingerprint.get(base_test.body_fingerprint, []):
+            if candidate not in used_head:
+                base_to_head[qualname] = candidate
+                used_head.add(candidate)
+                break
+
+    for qualname in base_tests:
+        if qualname in base_to_head:
+            continue
+        if qualname in head_tests and qualname not in used_head:
+            base_to_head[qualname] = qualname
+            used_head.add(qualname)
+
+    return base_to_head
 
 
 def compare_test_assertions(base_ref: str, head_ref: str) -> ComparisonResult:
@@ -217,25 +243,21 @@ def compare_test_assertions(base_ref: str, head_ref: str) -> ComparisonResult:
             parse_errors=parse_errors,
         )
 
-    head_by_fingerprint: dict[str, list[str]] = {}
-    for qualname, test in head_tests.items():
-        head_by_fingerprint.setdefault(test.body_fingerprint, []).append(qualname)
+    base_to_head = _map_base_tests_to_head(base_tests, head_tests)
 
     assertion_changes: list[AssertionChange] = []
     removed_tests: list[str] = []
     total_assertions = 0
     changed_assertions = 0
-    used_head: set[str] = set()
 
-    for base_test in base_tests.values():
-        head_qualname = _resolve_head_match(base_test, head_tests, head_by_fingerprint, used_head)
+    for base_qualname, base_test in base_tests.items():
+        head_qualname = base_to_head.get(base_qualname)
         if head_qualname is None:
             removed_tests.append(base_test.qualname)
             total_assertions += len(base_test.assertions)
             changed_assertions += len(base_test.assertions)
             continue
 
-        used_head.add(head_qualname)
         head_test = head_tests[head_qualname]
         base_matched = [False] * len(base_test.assertions)
         head_matched = [False] * len(head_test.assertions)

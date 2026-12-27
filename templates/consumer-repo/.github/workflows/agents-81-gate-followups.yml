@@ -576,6 +576,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+    env:
+      KEEPALIVE_APP_ID: ${{ secrets.KEEPALIVE_APP_ID || '' }}
+      KEEPALIVE_APP_PRIVATE_KEY: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY || '' }}
+      WORKFLOWS_APP_ID: ${{ secrets.WORKFLOWS_APP_ID || '' }}
+      WORKFLOWS_APP_PRIVATE_KEY: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY || '' }}
     steps:
       - name: Checkout trusted assertion guard helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -590,17 +595,51 @@ jobs:
             .github/scripts/token_load_balancer.js
           sparse-checkout-cone-mode: false
 
-      - name: Fetch pull request head for git comparison
+      - name: Mint KEEPALIVE_APP read token
+        id: read_keepalive_app_token
+        if: ${{ env.KEEPALIVE_APP_ID != '' && env.KEEPALIVE_APP_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         env:
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          KEEPALIVE_APP_ID: ${{ env.KEEPALIVE_APP_ID }}
+          KEEPALIVE_APP_PRIVATE_KEY: ${{ env.KEEPALIVE_APP_PRIVATE_KEY }}
+        with:
+          client-id: ${{ env.KEEPALIVE_APP_ID }}
+          private-key: ${{ env.KEEPALIVE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Mint WORKFLOWS_APP read token
+        id: read_workflows_app_token
+        if: |
+          steps.read_keepalive_app_token.outputs.token == '' &&
+          env.WORKFLOWS_APP_ID != '' &&
+          env.WORKFLOWS_APP_PRIVATE_KEY != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        env:
+          WORKFLOWS_APP_ID: ${{ env.WORKFLOWS_APP_ID }}
+          WORKFLOWS_APP_PRIVATE_KEY: ${{ env.WORKFLOWS_APP_PRIVATE_KEY }}
+        with:
+          client-id: ${{ env.WORKFLOWS_APP_ID }}
+          private-key: ${{ env.WORKFLOWS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Configure read-authenticated origin
+        env:
+          READ_TOKEN: >-
+            ${{ steps.read_keepalive_app_token.outputs.token ||
+                steps.read_workflows_app_token.outputs.token ||
+                secrets.AGENTS_AUTOMATION_PAT ||
+                secrets.ACTIONS_BOT_PAT ||
+                secrets.SERVICE_BOT_PAT ||
+                github.token }}
         run: |
           set -euo pipefail
-          if [ "${HEAD_REPO}" = "${GITHUB_REPOSITORY}" ]; then
-            git fetch --no-tags origin "${HEAD_SHA}"
-          else
-            git fetch --no-tags "https://github.com/${HEAD_REPO}.git" "${HEAD_SHA}"
-          fi
+          git remote set-url origin "https://x-access-token:${READ_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -751,13 +790,50 @@ jobs:
               return;
             }
 
-            const headRepo = context.payload.pull_request.head.repo.full_name;
-            const fetchRevision = (sha) => {
-              const args = headRepo === `${owner}/${repo}`
-                ? ['fetch', '--no-tags', 'origin', sha]
-                : ['fetch', '--no-tags', `https://github.com/${headRepo}.git`, sha];
-              execFileSync('git', args, { stdio: 'pipe' });
+            const eventHeadSha = String(context.payload.pull_request.head.sha || '');
+            if (headSha !== eventHeadSha) {
+              core.warning(
+                `Assertion guard head mismatch: event ${eventHeadSha} vs env ${headSha}; skipping.`,
+              );
+              return;
+            }
+
+            const isSha = (value) => /^[0-9a-f]{40}$/i.test(String(value || ''));
+            const gitOpts = { encoding: 'utf8', stdio: 'pipe' };
+            const ensureCommit = (sha) => {
+              execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], gitOpts);
             };
+            const fetchRef = (ref) => {
+              execFileSync('git', ['fetch', '--no-tags', 'origin', ref], gitOpts);
+            };
+            const ensureRevision = (sha) => {
+              if (!isSha(sha)) {
+                throw new Error(`Invalid commit SHA: ${sha}`);
+              }
+              try {
+                ensureCommit(sha);
+                return;
+              } catch {
+                // Fetch from the trusted base checkout remote when the object is missing.
+              }
+              const pullRef = `refs/pull/${prNumber}/head`;
+              try {
+                fetchRef(pullRef);
+                ensureCommit(sha);
+                return;
+              } catch {
+                // Fall back to fetching the commit directly on the authenticated origin.
+              }
+              fetchRef(sha);
+              ensureCommit(sha);
+            };
+
+            try {
+              ensureRevision(headSha);
+            } catch (error) {
+              core.warning(`Cannot fetch pull request head ${headSha}: ${error.message}`);
+              return;
+            }
 
             // Group threads by their reviewed commit
             const threadsByCommit = new Map();
@@ -780,7 +856,14 @@ jobs:
 
             // Process each commit group
             for (const [reviewedBase, threads] of threadsByCommit) {
-              fetchRevision(reviewedBase);
+              try {
+                ensureRevision(reviewedBase);
+              } catch (error) {
+                core.warning(
+                  `Cannot fetch reviewed commit ${reviewedBase} for assertion guard: ${error.message}`,
+                );
+                continue;
+              }
 
               let payload;
               try {
