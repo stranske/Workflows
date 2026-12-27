@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.63.0](https://github.com/stranske/Workflows/compare/v1.62.6...v1.63.0) (2026-12-27)
+
+
+### Features
+
+* **repo-review:** add extend candidate support for issue [#6075](https://github.com/stranske/Workflows/issues/6075) ([#6316](https://github.com/stranske/Workflows/issues/6316)) ([40cd5e8](https://github.com/stranske/Workflows/commit/40cd5e82422e05083ae503eedf3dea7f660d3f84))
+
 ## [1.62.6](https://github.com/stranske/Workflows/compare/v1.62.5...v1.62.6) (2026-12-27)
 
 
