@@ -106,6 +106,35 @@ describe('Renovate guard fresh-eval helpers', () => {
       assert.equal(guardFreshEvalFailure(undefined), null);
     });
 
+    it('returns null when a newer guard success follows an older fresh-eval failure', () => {
+      const statuses = [
+        { context: GUARD_CONTEXT, state: 'success', description: 'passed' },
+        GUARD_FAILURE,
+      ];
+      assert.equal(guardFreshEvalFailure(statuses), null);
+    });
+
+    it('returns the description when the newer guard status is the fresh-eval failure', () => {
+      const statuses = [
+        GUARD_FAILURE,
+        { context: GUARD_CONTEXT, state: 'success', description: 'passed' },
+      ];
+      assert.equal(guardFreshEvalFailure(statuses), GUARD_FAILURE.description);
+    });
+
+    it('orders by created_at then id when timestamps are present', () => {
+      const statuses = [
+        { ...GUARD_FAILURE, id: 1, created_at: '2026-12-01T00:00:00Z' },
+        { context: GUARD_CONTEXT, state: 'success', description: 'passed', id: 2, created_at: '2026-12-02T00:00:00Z' },
+      ];
+      assert.equal(guardFreshEvalFailure(statuses), null);
+      const tied = [
+        { context: GUARD_CONTEXT, state: 'success', description: 'passed', id: 3, created_at: '2026-12-02T00:00:00Z' },
+        { ...GUARD_FAILURE, id: 4, created_at: '2026-12-02T00:00:00Z' },
+      ];
+      assert.equal(guardFreshEvalFailure(tied), GUARD_FAILURE.description);
+    });
+
     it('ignores unrelated statuses and returns the matching one', () => {
       const statuses = [
         { context: 'ci/other', state: 'failure', description: 'some error' },
@@ -162,6 +191,31 @@ describe('Renovate guard fresh-eval helpers', () => {
       });
       assert.equal(result.results.length, 1);
       assert.equal(result.results[0].guard_description, GUARD_FAILURE.description);
+      assert.equal(result.scanComplete, true);
+      assert.equal(collectionFailures.length, 0);
+    });
+
+    it('does not count a fresh-eval failure superseded by a newer guard success on the same head', async () => {
+      const collectionFailures = [];
+      const paginateWithRetry = async (method, params) => {
+        assert.strictEqual(method, LIST_COMMIT_STATUSES);
+        assert.equal(params.ref, 'abc123');
+        return [
+          { context: GUARD_CONTEXT, state: 'success', description: 'passed' },
+          GUARD_FAILURE,
+        ];
+      };
+      const withRetry = async (fn) => fn({
+        rest: { pulls: { list: async () => ({ data: [renovatePr()] }) } },
+      });
+      const result = await collectOpenRenovateGuardFreshEval({
+        repos: ['stranske/Test'],
+        withRetry,
+        paginateWithRetry,
+        listCommitStatusesForRef: LIST_COMMIT_STATUSES,
+        collectionFailures,
+      });
+      assert.equal(result.results.length, 0);
       assert.equal(result.scanComplete, true);
       assert.equal(collectionFailures.length, 0);
     });

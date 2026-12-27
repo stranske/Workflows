@@ -9,15 +9,26 @@ function isRenovatePull(pr) {
   return RENOVATE_AUTHORS.has(author) || branch.startsWith('renovate/');
 }
 
+function statusTime(status) {
+  const time = Date.parse(status?.created_at || '');
+  return Number.isFinite(time) ? time : null;
+}
+
+// listCommitStatusesForRef returns every historical status, newest first.
+// Only the latest guard-context status counts; never fall through to an older one.
 function guardFreshEvalFailure(statuses) {
   if (!Array.isArray(statuses)) return null;
-  for (const status of statuses) {
-    if (status?.context !== GUARD_CONTEXT || status?.state !== 'failure') continue;
-    const description = String(status.description || '');
-    if (!description.includes(FRESH_EVAL_MARKER)) continue;
-    return description;
+  let guardStatuses = statuses.filter((status) => status?.context === GUARD_CONTEXT);
+  if (guardStatuses.length === 0) return null;
+  if (guardStatuses.every((status) => statusTime(status) !== null)) {
+    guardStatuses = [...guardStatuses].sort(
+      (a, b) => (statusTime(b) - statusTime(a)) || ((Number(b.id) || 0) - (Number(a.id) || 0)),
+    );
   }
-  return null;
+  const latest = guardStatuses[0];
+  if (latest.state !== 'failure') return null;
+  const description = String(latest.description || '');
+  return description.includes(FRESH_EVAL_MARKER) ? description : null;
 }
 
 async function collectOpenRenovateGuardFreshEval({
