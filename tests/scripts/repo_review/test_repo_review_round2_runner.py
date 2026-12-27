@@ -2209,3 +2209,16 @@ def test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path:
     assert payload["extend_candidates"][0]["scope"] == "extend"
     assert payload["converged_candidates"] == []
     assert all(item.get("scope") != "extend" for item in payload.get("converged_candidates", []))
+
+
+def test_monthly_extend_deliberate_break_without_merge_strip_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6358: disabling extend-merge stripping must fail the monthly extend gate test."""
+    monkeypatch.setattr(
+        runner,
+        "_resolution_without_extend_merge",
+        lambda resolution, _round1_index: resolution,
+    )
+    with pytest.raises(AssertionError):
+        test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick(tmp_path)
