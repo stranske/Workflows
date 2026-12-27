@@ -667,9 +667,10 @@ def test_main_returns_one_when_no_model_is_recommended(tmp_path, capsys):
     assert report["recommended_model_id"] is None
     assert output.read_text(encoding="utf-8") == printed
 
+    output.unlink()
     assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 1
-    capsys.readouterr()
-    assert not (tmp_path / "unrequested.json").exists()
+    assert capsys.readouterr().out == printed
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["bench.json", "policy.json"]
 
 
 def test_main_rejects_non_object_benchmark(tmp_path, capsys):
@@ -686,14 +687,20 @@ def test_main_rejects_non_object_benchmark(tmp_path, capsys):
 def test_main_reports_load_and_validation_errors(tmp_path, capsys, problem):
     policy = _write_json(tmp_path / "policy.json", _policy())
     benchmark = tmp_path / "bench.json"
+    output = tmp_path / "report.json"
     if problem == "bad-json":
         benchmark.write_text("{not json", encoding="utf-8")
     elif problem == "invalid-benchmark":
         _write_json(benchmark, {"profile": "unknown-profile", "candidates": []})
 
-    assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 2
+    assert evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
+    assert not output.exists()
     assert captured.err.startswith("benchmark error: ")
-    if problem == "invalid-benchmark":
+    if problem == "missing":
+        assert str(benchmark) in captured.err
+    elif problem == "bad-json":
+        assert "Expecting" in captured.err
+    else:
         assert "unknown benchmark profile: unknown-profile" in captured.err
