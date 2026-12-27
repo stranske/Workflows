@@ -36,7 +36,8 @@ serialization. Consumers must not treat a changed value as the same fact.
 
 A Discrepancy carries the same join coordinates, including optional `period`.
 Its `fact_ids` are unique and nonempty. An optional `statements` array holds one
-object per producer, each with `producer`, `as_of`, `unit`, `values` (the statement's
+object per compared statement (one per producer, or several for a producer whose
+same-date statements disagree), each with `producer`, `as_of`, `unit`, `values` (the statement's
 values in step order) and `fact_ids` (the facts those values came from, in the same
 order); every id in a statement's `fact_ids` also appears in the record's `fact_ids`.
 `numeric_delta`, `sign_conflict`, and `narrative_conflict` require at least two
