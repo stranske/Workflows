@@ -1405,3 +1405,294 @@ def test_main_writes_output_and_prints_judge_summary(tmp_path, monkeypatch):
         == 0
     )
     assert json.loads(output.read_text())["judges"][0]["judge"] == "stub"
+
+
+def test_extract_payload_skips_invalid_json_objects_embedded_in_prose():
+    broken = '{"verdict": "PASS", broken}' + json.dumps(VERDICT)
+    assert screen.extract_payload(broken)["verdict"] == "PASS"
+
+
+def test_final_verdict_span_tracks_last_production_accepted_object():
+    first = json.dumps({**VERDICT, "verdict": "PASS"})
+    last = json.dumps({**VERDICT, "verdict": "FAIL"})
+    text = f"Narration {first} and the answer is {last}"
+    assert screen.final_verdict_span(text) == last
+
+
+def test_muse_cli_honors_model_flag_and_ignores_malformed_event_lines(tmp_path, monkeypatch):
+    monkeypatch.setenv("META_API_KEY", "fixture")
+    out = tmp_path / "events.jsonl"
+    out.write_text("not-json\n" + _muse_events(text=json.dumps(VERDICT)))
+    model_dump = tmp_path / "model.txt"
+    fake = _script(
+        tmp_path / "muse",
+        f"echo --model muse-custom > {model_dump}\ncat {out}\n",
+    )
+    outcome = screen.MuseCliJudge(muse=fake, model="muse-custom").invoke("PROMPT")
+    assert outcome.payload["verdict"] == "PASS"
+    assert model_dump.read_text().strip() == "--model muse-custom"
+
+
+def test_cursor_cli_honors_model_flag_and_reports_non_json_stdout(tmp_path, monkeypatch):
+    monkeypatch.setenv("CURSOR_API_KEY", "cur-test-key-not-real")
+    model_dump = tmp_path / "model.txt"
+    fake = _script(
+        tmp_path / "cursor-agent", f"echo --model custom > {model_dump}\necho not-json\n"
+    )
+    outcome = screen.CursorCliJudge(cursor=fake, model="custom").invoke("PROMPT")
+    assert outcome.payload is None and "not JSON" in (outcome.error or "")
+    assert model_dump.read_text().strip() == "--model custom"
+
+
+def test_trusted_screen_snapshot_digests_skip_malformed_corpus_entries(tmp_path):
+    corpus = {
+        "screen_cases": [
+            {"case_id": "skip-non-dict", "production_snapshot": "bad"},
+            {"case_id": "skip-missing-digest", "production_snapshot": {"context": "x"}},
+            {"case_id": "keep", "production_snapshot": {"sha256": "a" * 64}},
+        ]
+    }
+    path = tmp_path / "corpus.json"
+    path.write_text(json.dumps(corpus))
+    assert screen.trusted_screen_snapshot_digests(path) == {"keep": "a" * 64}
+
+
+def test_snapshot_matchers_cover_validation_and_manifest_edges():
+    assert not screen.snapshot_matches_trusted_corpus(
+        {"case_id": "x", "production_snapshot": {"context": None, "sha256": "a" * 64}},
+        {"x": "a" * 64},
+    )
+    snapshot = {
+        "repository": "o/r",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "9",
+        "chain_depth": 0,
+        "context": "ctx",
+        "diff_summary": "sum",
+    }
+    manifest = {
+        "schema": "workflows-verifier-input-snapshot/v1",
+        "repository": "other/repo",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "9",
+        "chain_depth": 0,
+        **screen.snapshot_content_hashes(snapshot),
+    }
+    assert not screen.snapshot_matches_public_capture(snapshot, manifest)
+    manifest["repository"] = "o/r"
+    manifest["merge_sha"] = "b" * 40
+    assert not screen.snapshot_matches_public_capture(snapshot, manifest)
+    snapshot["diff"] = "patch"
+    manifest = {
+        "schema": "workflows-verifier-input-snapshot/v1",
+        "repository": "o/r",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "9",
+        "chain_depth": 0,
+        **screen.snapshot_content_hashes(snapshot),
+    }
+    del manifest["diff_sha256"]
+    assert not screen.snapshot_matches_public_capture(snapshot, manifest)
+
+
+def test_public_capture_manifest_handles_transport_failures_and_bad_archives(monkeypatch):
+    def list_error(argv, **_kwargs):
+        raise OSError("gh missing")
+
+    monkeypatch.setattr(screen.subprocess, "run", list_error)
+    assert screen.public_capture_manifest("o/r", "123") is None
+
+    calls = {"n": 0}
+
+    def flaky(argv, **_kwargs):
+        calls["n"] += 1
+        joined = " ".join(argv)
+        if calls["n"] == 1:
+            raise screen.subprocess.TimeoutExpired(argv, 1)
+        if "actions/artifacts" in joined:
+            return subprocess.CompletedProcess(argv, 0, stdout="null\n", stderr="")
+        return subprocess.CompletedProcess(argv, 1, stdout=b"not-a-zip", stderr="")
+
+    monkeypatch.setattr(screen.subprocess, "run", flaky)
+    assert screen.public_capture_manifest("o/r", "555") is None
+
+
+def test_require_contributor_tier_counts_non_dict_and_controlled_defect_cases():
+    base = {
+        "case_id": "c",
+        "repo": "stranske/Workflows",
+        "expected_verdict": "PASS",
+        "category": "clean-pass",
+    }
+    cases = [
+        {**base, "production_snapshot": "not-a-dict"},
+        {
+            **base,
+            "case_id": "defect",
+            "production_snapshot": {
+                "context": "x",
+                "diff_summary": "y",
+                "repository": "stranske/Workflows",
+                "input_kind": "controlled_defect",
+            },
+        },
+    ]
+    with pytest.raises(SystemExit, match="unverified case count: 2"):
+        screen.require_contributor_tier_inputs(
+            cases,
+            trusted_digests={},
+            repo_lookup=lambda repo: "public",
+            manifest_lookup=lambda repo, run_id: None,
+        )
+
+
+def test_require_contributor_tier_skips_manifest_lookup_for_non_digit_run_id():
+    snapshot = {
+        "context": "x",
+        "diff_summary": "y",
+        "repository": "stranske/Workflows",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "run-abc",
+        "chain_depth": 0,
+        "input_kind": "production_capture",
+    }
+    case = {
+        "case_id": "non-digit-run",
+        "repo": "stranske/Workflows",
+        "expected_verdict": "PASS",
+        "category": "clean-pass",
+        "production_snapshot": {**snapshot, "sha256": "1" * 64},
+    }
+    called = {"n": 0}
+
+    def manifest_lookup(repo, run_id):
+        called["n"] += 1
+        return None
+
+    with pytest.raises(SystemExit, match="unverified case count: 1"):
+        screen.require_contributor_tier_inputs(
+            [case],
+            trusted_digests={},
+            repo_lookup=lambda repo: "public",
+            manifest_lookup=manifest_lookup,
+        )
+    assert called["n"] == 0
+
+
+def test_muse_api_unreachable_and_unexpected_body(monkeypatch):
+    monkeypatch.setenv("MUSE_API_KEY", "fixture-key")
+
+    def unreachable(request, timeout):
+        raise urllib.error.URLError("network down")
+
+    assert screen.MuseApiJudge(opener=unreachable).invoke("PROMPT").stop is True
+
+    def odd_body(request, timeout):
+        return _Response({"model": "broken-response"})
+
+    bad = screen.MuseApiJudge(opener=odd_body).invoke("PROMPT")
+    assert bad.payload is None and "unexpected body" in (bad.error or "")
+
+
+def test_judge_metrics_reports_modeled_cost_when_prices_are_given():
+    rows = [
+        {**_row("PASS", "PASS"), "input_tokens": 1_000_000, "output_tokens": 1_000_000},
+        {**_row("NON_PASS", "NON_PASS"), "input_tokens": 0, "output_tokens": 0},
+    ]
+    metrics = screen.judge_metrics(
+        rows,
+        expected_pass=1,
+        expected_non_pass=1,
+        thresholds=THRESHOLDS,
+        prices=(2.0, 4.0),
+    )
+    assert metrics["modeled_cost_usd"] == pytest.approx(6.0)
+
+
+def test_load_baseline_rows_rejects_recorded_judge_without_rows(tmp_path):
+    path = tmp_path / "baseline.json"
+    path.write_text(
+        json.dumps({"schema": screen.SCHEMA, "baseline": {"judge": "missing"}, "rows": []})
+    )
+    with pytest.raises(ValueError, match="no rows"):
+        screen.load_baseline_rows(path, None)
+
+
+def test_run_screen_refuses_when_plan_or_cases_are_not_ready():
+    corpus, registry, policy = _frozen()
+    broken_registry = json.loads(json.dumps(registry))
+    broken_registry["models"] = []
+    with pytest.raises(ValueError, match="screen is not ready"):
+        screen.run_screen([], corpus=corpus, registry=broken_registry, policy=policy)
+
+    bad_corpus = json.loads(json.dumps(corpus))
+    bad_corpus["screen_cases"] = []
+    with pytest.raises(ValueError, match="screen is not ready"):
+        screen.run_screen([], corpus=bad_corpus, registry=registry, policy=policy)
+
+
+def test_run_screen_refuses_when_screen_cases_report_blockers(monkeypatch):
+    corpus, registry, policy = _frozen()
+    monkeypatch.setattr(screen, "screen_cases", lambda *_args, **_kwargs: ([], ["fixture blocker"]))
+    with pytest.raises(ValueError, match="production-context inputs are invalid"):
+        screen.run_screen([], corpus=corpus, registry=registry, policy=policy)
+
+
+def test_main_passes_muse_api_prices_to_run_screen(tmp_path, monkeypatch):
+    corpus = tmp_path / "corpus.json"
+    registry = tmp_path / "registry.json"
+    policy = tmp_path / "policy.json"
+    output = tmp_path / "out.json"
+    for path, payload in (
+        (corpus, {"screen_cases": [], "verdict_groups": {}}),
+        (registry, {"models": []}),
+        (
+            policy,
+            {
+                "profiles": {
+                    "verifier-balanced": {
+                        "provisional_stage": {
+                            "minimum_screen_cases": 0,
+                            "thresholds": THRESHOLDS,
+                        }
+                    }
+                }
+            },
+        ),
+    ):
+        path.write_text(json.dumps(payload))
+    captured = {}
+
+    def fake_run_screen(*_args, **kwargs):
+        captured["prices"] = kwargs.get("prices")
+        return {"judges": [], "rows": [], "approval_ready": False}
+
+    monkeypatch.setattr(screen, "run_screen", fake_run_screen)
+    assert (
+        screen.main(
+            [
+                "--corpus",
+                str(corpus),
+                "--registry",
+                str(registry),
+                "--policy",
+                str(policy),
+                "--output",
+                str(output),
+                "--judges",
+                "",
+                "--muse-api-model",
+                screen.MUSE_API_DEFAULT_MODEL,
+                "--muse-api-price-in",
+                "1.5",
+                "--muse-api-price-out",
+                "2.5",
+            ]
+        )
+        == 0
+    )
+    assert captured["prices"][screen.muse_api_name(screen.MUSE_API_DEFAULT_MODEL)] == (1.5, 2.5)

@@ -2149,3 +2149,84 @@ def test_main_fetch_failure_writes_desired_snapshot(
     snapshot = json.loads(snapshot_path.read_text())
     assert snapshot["error"] == "forbidden"
     assert snapshot["desired"]["contexts"] == ["summary"]
+
+
+def test_fetch_ruleset_status_checks_default_branch_pattern_without_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rulesets = [
+        {
+            "id": 1,
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        }
+    ]
+
+    session = SimpleNamespace(
+        get=lambda url, timeout=30: FakeResponse(status_code=200, json_data=rulesets)
+    )
+    monkeypatch.delenv("DEFAULT_BRANCH", raising=False)
+    monkeypatch.setenv("DEFAULT_BRANCH", "")
+    assert gate._fetch_ruleset_status_checks(session, "octo/repo", "main") is None
+
+
+def test_fetch_ruleset_status_checks_ignores_checks_without_context() -> None:
+    rulesets = [
+        {
+            "id": 1,
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+        }
+    ]
+    ruleset_detail = {
+        "rules": [
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": False,
+                    "required_status_checks": [{"context": ""}, {"context": "Gate"}],
+                },
+            }
+        ]
+    }
+
+    def fake_get(url: str, timeout: int = 30) -> FakeResponse:
+        if url.endswith("/rulesets"):
+            return FakeResponse(status_code=200, json_data=rulesets)
+        return FakeResponse(status_code=200, json_data=ruleset_detail)
+
+    session = SimpleNamespace(get=fake_get)
+    state = gate._fetch_ruleset_status_checks(session, "octo/repo", "main")
+    assert state is not None
+    assert state.contexts == ["Gate"]
+
+
+def test_main_without_apply_or_check_prints_apply_guidance(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "token")
+    monkeypatch.setattr(
+        gate,
+        "fetch_status_checks",
+        lambda *a, **k: gate.StatusCheckState(strict=True, contexts=["old"]),
+    )
+    monkeypatch.setattr(gate, "_build_session", lambda token: SimpleNamespace())
+    snapshot_path = tmp_path / "snapshot.json"
+
+    exit_code = gate.main(
+        [
+            "--repo",
+            "octo/repo",
+            "--snapshot",
+            str(snapshot_path),
+            "--context",
+            "new",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert exit_code == 0
+    assert "Would add contexts: new" in out
+    assert "Re-run with --apply to enforce the configuration." in out
+    snapshot = json.loads(snapshot_path.read_text())
+    assert snapshot["changes_required"] is True

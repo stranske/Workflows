@@ -420,3 +420,71 @@ def test_duplicate_artifact_errors_skips_non_dict_tasks() -> None:
         {"title": "Edit `artifact.py`.", "status": "blocked", "id": "blocked"},
     ]
     assert duplicate_artifact_errors(tasks) == []
+
+
+def test_task_artifacts_deduplicates_explicitly_rooted_paths() -> None:
+    title = "Create `./artifact.py` and touch `./artifact.py` again."
+    assert task_artifacts({"title": title}) == ["./artifact.py"]
+
+
+def test_commit_has_path_finds_nested_basename_via_ls_tree(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    nested = repo / "pkg" / "artifact.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("VALUE = 1\n", encoding="utf-8")
+    commit = _commit(repo, "feat: nested artifact")
+    assert commit_has_path(commit, "artifact.py", repo_root=repo) is True
+
+
+def test_commits_after_returns_empty_when_rev_list_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import belt_ledger_completion as completion
+
+    repo = _repo(tmp_path)
+    (repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+    start = _commit(repo, "start")
+    (repo / "seed.txt").write_text("seed v2\n", encoding="utf-8")
+    end = _commit(repo, "end")
+
+    def fail_rev_list(*args: object, **kwargs: object) -> bytes:
+        raise subprocess.CalledProcessError(128, args[0])
+
+    monkeypatch.setattr(completion.subprocess, "check_output", fail_rev_list)
+    assert completion._commits_after(start, end, repo_root=repo) == []
+
+
+def test_resolve_completion_commit_returns_latest_real_blockers(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    start = _commit(repo, "ledger only start")
+    (repo / "other.py").write_text("OTHER = 1\n", encoding="utf-8")
+    end = _commit(repo, "unrelated substantive change")
+    task = _task()
+    task["title"] = "Update `source.py`."
+
+    commit, blockers = resolve_completion_commit(task, start, end, repo_root=repo)
+    assert commit == end
+    assert blockers and "missing named artifact" in blockers[0]
+
+
+def test_duplicate_artifact_errors_ignore_single_claims_and_scoped_targets(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    only = _task("a" * 40)
+    only["title"] = "Edit `solo.py`."
+    assert duplicate_artifact_errors([only], repo_root=repo) == []
+
+    done = _task("b" * 40)
+    done["title"] = "Edit `shared.py`."
+    open_task = _task()
+    open_task["id"] = "task-open"
+    open_task["title"] = "Edit `shared.py`."
+    assert (
+        duplicate_artifact_errors(
+            [done, open_task],
+            repo_root=repo,
+            target_task_id="task-missing",
+        )
+        == []
+    )
