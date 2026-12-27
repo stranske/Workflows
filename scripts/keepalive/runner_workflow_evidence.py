@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import subprocess
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -169,7 +170,9 @@ def _verify_attempt(
     return result
 
 
-def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
+def find_run(
+    evidence: Evidence, agent: str, *, exclude_run_ids: Collection[int] = ()
+) -> dict[str, str | int]:
     """Find and verify a completed round, preferring the keepalive parent."""
     query = urlencode({"created": f">{MERGED_AT:%Y-%m-%dT%H:%M:%SZ}", "status": "completed"})
     reusable = _reusable_workflow(agent)
@@ -196,6 +199,8 @@ def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
             run_id = run.get("id")
             if type(run_id) is not int:
                 raise UnknownEvidence(f"{endpoint}: missing or invalid run ID")
+            if run_id in exclude_run_ids:
+                continue
             try:
                 return verify_run(evidence, agent, run_id)
             except IneligibleRun as exc:
@@ -224,11 +229,20 @@ def main() -> None:
     parser.add_argument(
         "run_id", type=int, nargs="?", help="GitHub Actions parent run ID (omit to search)"
     )
+    parser.add_argument(
+        "--exclude-run-id",
+        type=int,
+        action="append",
+        default=[],
+        help="Skip a parent run already counted for another agent when searching (repeatable)",
+    )
     args = parser.parse_args()
+    if args.run_id is not None and args.exclude_run_id:
+        parser.error("--exclude-run-id can only be used when searching")
     evidence = Evidence(native_gh_pages)
     try:
         if args.run_id is None:
-            result = find_run(evidence, args.agent)
+            result = find_run(evidence, args.agent, exclude_run_ids=set(args.exclude_run_id))
         else:
             result = verify_run(evidence, args.agent, args.run_id)
     except UnknownEvidence as exc:

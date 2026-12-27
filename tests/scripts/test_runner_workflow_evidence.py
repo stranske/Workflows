@@ -216,6 +216,33 @@ def test_finds_muse_autofix_when_keepalive_has_no_candidates(monkeypatch):
     assert proof.find_run(evidence, "muse")["job_name"] == job["name"]
 
 
+def test_cursor_search_skips_parent_runs_already_counted_for_other_agents(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    run, job = candidate()
+    reused_id = RUN_ID + 1
+    reused_endpoint = f"repos/{proof.REPO}/actions/runs/{reused_id}"
+    reused_run = {**run, "id": reused_id}
+    reused_job = {**job, "run_id": reused_id}
+    transport = Mock(
+        side_effect={
+            KEEPALIVE_RUNS: [{"workflow_runs": [reused_run, run]}],
+            reused_endpoint: [reused_run],
+            f"{reused_endpoint}/jobs": [{"jobs": [reused_job]}],
+            ENDPOINT: [run],
+            f"{ENDPOINT}/jobs": [{"jobs": [job]}],
+        }.__getitem__
+    )
+
+    result = proof.find_run(Evidence(transport), "cursor", exclude_run_ids={reused_id})
+
+    assert result["run_url"] == f"https://github.com/{proof.REPO}/actions/runs/{RUN_ID}"
+    assert transport.call_args_list == [
+        call(KEEPALIVE_RUNS),
+        call(ENDPOINT),
+        call(f"{ENDPOINT}/jobs"),
+    ]
+
+
 def test_finds_cursor_autofix_when_keepalive_listing_is_unavailable(monkeypatch):
     monkeypatch.setattr(proof, "_verify_ancestry", Mock())
     run, job = candidate("cursor", proof.AUTOFIX)
