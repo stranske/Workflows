@@ -636,6 +636,49 @@ def test_load_object_non_dict_json(tmp_path):
         evaluator._load_object(path)
 
 
+def test_main_writes_report_and_exits_zero_when_recommendation_exists(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    benchmark = tmp_path / "benchmark.json"
+    policy = tmp_path / "policy.json"
+    output = tmp_path / "out.json"
+    benchmark.write_text(json.dumps(_payload()), encoding="utf-8")
+    policy.write_text(json.dumps(_policy()), encoding="utf-8")
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)]) == 0
+
+    rendered = capsys.readouterr().out
+    assert json.loads(rendered)["recommended_model_id"] == "candidate"
+    assert json.loads(output.read_text(encoding="utf-8"))["recommended_model_id"] == "candidate"
+
+
+def test_main_exits_one_when_no_candidate_passes_gates(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    benchmark = tmp_path / "benchmark.json"
+    policy = tmp_path / "policy.json"
+    payload = _payload(candidate_false_passes=8)
+    payload["candidates"][0]["cases"] = _cases(cost=0.02, latency=900, false_passes=8)
+    benchmark.write_text(json.dumps(payload), encoding="utf-8")
+    policy.write_text(json.dumps(_policy()), encoding="utf-8")
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["recommended_model_id"] is None
+
+
+def test_main_exits_two_on_invalid_benchmark_json(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    benchmark = tmp_path / "broken.json"
+    policy = tmp_path / "policy.json"
+    benchmark.write_text("{not json", encoding="utf-8")
+    policy.write_text(json.dumps(_policy()), encoding="utf-8")
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 2
+    assert "benchmark error:" in capsys.readouterr().err
+
+
 def _write_json(path: Path, payload) -> Path:
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
