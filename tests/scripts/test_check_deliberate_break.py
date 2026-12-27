@@ -499,13 +499,13 @@ def test_named_line_is_passing_control_matches_named_tests_only() -> None:
 def test_fallback_named_test_line_prefers_explicit_failure_candidates() -> None:
     section = "\n".join(
         [
-            "- [ ] Named test: add `tests/test_a.py` with `test_first`.",
-            "- [ ] Named test: extend `tests/test_b.py` with `test_second`.",
+            "- [ ] Named test: `tests/test_control.py` with `test_control` still passes.",
+            "- [ ] Named test: add `tests/test_a.py` with `test_failure`.",
         ]
     )
-    break_line = "- [ ] Deliberate break: `test_first` fails and `test_control` still passes."
+    break_line = "- [ ] Deliberate break: `test_control` still passes and `test_failure` fails."
     picked = deliberate_break._fallback_named_test_line(section, break_line)
-    assert "test_first" in picked
+    assert picked == "- [ ] Named test: add `tests/test_a.py` with `test_failure`."
 
 
 def test_fallback_named_test_line_skips_passing_control_named_lines() -> None:
@@ -531,11 +531,28 @@ def test_fallback_marker_accepts_full_pytest_node_id_in_named_line() -> None:
     assert spec.test_id == "tests/workflows/test_example.py::test_deliberate"
 
 
+def test_fallback_marker_preserves_parametrized_pytest_node_as_one_argument() -> None:
+    node_id = "tests/test_render.py::test_output[weekly report]"
+    spec = parse_deliberate_break_spec(
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/test_render.py::test_control` still passes.\n"
+        f"- [ ] Named test: `{node_id}`.\n"
+        "- [ ] Deliberate break: revert `scripts/render.py` so `test_output` fails "
+        "while `test_control` still passes.\n"
+    )
+
+    assert spec is not None
+    assert spec.test_id == node_id
+    assert spec.test_file == "tests/test_render.py"
+    assert spec.break_file == "scripts/render.py"
+    assert spec.command == (sys.executable, "-m", "pytest", node_id, "-o", "addopts=", "-q")
+
+
 def test_infer_break_file_prefers_metric_facts_on_text_mutation_wording() -> None:
     markdown = (
         "## Acceptance Criteria\n"
         "- [ ] Named test: `tests/test_metrics.py` with `test_values`.\n"
-        "- [ ] Implementation lives in `src/core/metric_facts.py`.\n"
+        "- [ ] Implementation lives in `src/core/render.py` and `src/core/metric_facts.py`.\n"
     )
     break_line = "- [ ] Deliberate break: drop `required_field` from the text and prove the named test fails."
     assert (
@@ -561,7 +578,7 @@ def test_infer_break_file_prefers_workflow_yaml_when_no_explicit_break_path() ->
     markdown = (
         "## Acceptance Criteria\n"
         "- [ ] Named test: `tests/test_ci.py` with `test_ci`.\n"
-        "- [ ] Update `.github/workflows/ci.yml` for the check.\n"
+        "- [ ] Check `config/settings.yml` and update `.github/workflows/ci.yml`.\n"
     )
     break_line = "- [ ] Deliberate break: prove the named test fails."
     named_line = "- [ ] Named test: add `tests/test_ci.py` with `test_ci`."

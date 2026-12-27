@@ -73,6 +73,25 @@ def test_upstream_qualification_stops_at_list_blank_and_section_boundaries(
     ]
 
 
+def test_later_continuation_line_can_qualify_upstream_reference(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "AGENTS.md",
+        "## Source Of Truth\n"
+        "1. Read `docs/upstream.md`.\n"
+        "   Follow the shared standards there.\n"
+        "   The document lives in stranske/Workflows.\n"
+        "2. Read `docs/local.md`.\n",
+    )
+
+    assert check_dangling_references(tmp_path, ["AGENTS.md"]) == [
+        {
+            "type": "dangling_reference",
+            "path": "docs/local.md",
+            "detail": "Referenced in AGENTS.md",
+        }
+    ]
+
+
 def test_cli_detects_git_root_and_prints_human_report(tmp_path: Path, monkeypatch, capsys) -> None:
     _write(tmp_path / "docs/guide.md", "No dangling paths.\n")
     calls = []
@@ -421,7 +440,7 @@ def test_cli_only_filter_limits_json_drift_records(
 ) -> None:
     root = _repo(
         tmp_path,
-        workflows=("orphan.yml", "other.yml"),
+        workflows=("orphan.yml", "unselected.yml", "other.yml"),
         workflows_doc="Documents `other.yml` only.\n",
     )
 
