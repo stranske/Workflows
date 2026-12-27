@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from pathlib import Path
-from subprocess import CompletedProcess, TimeoutExpired
+from subprocess import CompletedProcess, TimeoutExpired, run
 
 import pytest
 from scripts import check_docs_drift as docs_drift
@@ -89,6 +89,17 @@ def test_later_continuation_line_can_qualify_upstream_reference(tmp_path: Path) 
             "path": "docs/local.md",
             "detail": "Referenced in AGENTS.md",
         }
+    ]
+
+
+def test_explicit_upstream_reference_outside_source_of_truth(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "AGENTS.md",
+        "Read `docs/custom.md` in stranske/Workflows.\nRead `docs/local.md` in this repository.\n",
+    )
+
+    assert [record["path"] for record in check_dangling_references(tmp_path, ["AGENTS.md"])] == [
+        "docs/local.md"
     ]
 
 
@@ -219,6 +230,15 @@ def test_mentioned_workflow_filenames_skips_template_context_for_root_filename()
     assert _mentioned_workflow_filenames(text, {"health-72-template-sync.yml"}) == set()
 
 
+def test_mentioned_workflow_filenames_excludes_consumer_only_root_shaped_link() -> None:
+    text = (
+        "Consumer setup uses `.github/workflows/consumer-only.yml` and `.github/workflows/ci.yml`.\n"
+        "The Workflows inventory also lists `.github/workflows/retired.yml`.\n"
+    )
+
+    assert _mentioned_workflow_filenames(text, {"ci.yml"}) == {"ci.yml", "retired.yml"}
+
+
 def test_check_workflow_inventory_reports_undocumented_workflow(tmp_path: Path) -> None:
     root = _repo(
         tmp_path,
@@ -300,6 +320,23 @@ def test_check_dangling_references_reports_only_missing_files(tmp_path: Path) ->
 
     assert [(record["type"], record["path"]) for record in drift] == [
         ("dangling_reference", "scripts/missing.py")
+    ]
+
+
+def test_check_dangling_references_ignores_missing_generated_outputs(tmp_path: Path) -> None:
+    run(["git", "init", "--quiet", str(tmp_path)], check=True, capture_output=True)
+    _write(tmp_path / ".gitignore", "/docs/generated/\n")
+    _write(
+        tmp_path / "docs/guide.md",
+        "Read `docs/generated/report.md` and `docs/missing.md`.\n",
+    )
+
+    assert check_dangling_references(tmp_path, ["docs/guide.md"]) == [
+        {
+            "type": "dangling_reference",
+            "path": "docs/missing.md",
+            "detail": "Referenced in docs/guide.md",
+        }
     ]
 
 

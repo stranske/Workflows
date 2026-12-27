@@ -935,12 +935,19 @@ def test_apply_issues_reuses_legacy_semantic_per_finding_marker(monkeypatch) -> 
 
 
 @pytest.mark.parametrize(
-    ("max_per_batch", "expected_dispositions"),
-    [(5, ["created"]), (1, ["already-open", "created"])],
-    ids=["same-batch", "separate-batches"],
+    ("max_per_batch", "covered_finding", "expected_dispositions"),
+    [
+        pytest.param(5, 0, ["created"], id="same-batch"),
+        pytest.param(1, 0, ["already-open", "created"], id="first-batch-matches"),
+        pytest.param(1, 1, ["created", "already-open"], id="second-batch-matches"),
+        pytest.param(1, None, ["created", "created"], id="missing-legacy-issue"),
+    ],
 )
 def test_apply_issues_legacy_semantic_marker_covers_only_original_representative(
-    monkeypatch: pytest.MonkeyPatch, max_per_batch: int, expected_dispositions: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    max_per_batch: int,
+    covered_finding: int | None,
+    expected_dispositions: list[str],
 ) -> None:
     prefix = "shared prefix " + "x" * 160
     findings = tuple(
@@ -985,14 +992,15 @@ def test_apply_issues_legacy_semantic_marker_covers_only_original_representative
         calls.append(call)
         if call[:3] == ["gh", "issue", "list"]:
             search = call[call.index("--search") + 1]
-            if old_marker in search:
+            if covered_finding is not None and old_marker in search:
                 return Result(
                     fix_agent.json.dumps(
                         [
                             {
                                 "body": (
                                     "Legacy issue.\n\n"
-                                    f"{fix_agent._finding_line(findings[0])}\n\n{old_marker}\n"
+                                    f"{fix_agent._finding_line(findings[covered_finding])}\n\n"
+                                    f"{old_marker}\n"
                                 ),
                                 "url": "https://x/1",
                             }
@@ -1007,10 +1015,15 @@ def test_apply_issues_legacy_semantic_marker_covers_only_original_representative
     result = fix_agent.apply_issues(plan)
 
     assert [item["disposition"] for item in result] == expected_dispositions
-    [create_call] = [call for call in calls if call[:3] == ["gh", "issue", "create"]]
-    body = create_call[create_call.index("--body") + 1]
-    assert findings[0].detail not in body
-    assert findings[1].detail in body
+    shared_search = f'"{old_marker}" in:body'
+    assert sum(shared_search in call for call in calls) == 1
+    created_bodies = [
+        call[call.index("--body") + 1] for call in calls if call[:3] == ["gh", "issue", "create"]
+    ]
+    expected_findings = [finding for idx, finding in enumerate(findings) if idx != covered_finding]
+    assert len(created_bodies) == len(expected_findings)
+    for body, expected in zip(created_bodies, expected_findings, strict=True):
+        assert [finding for finding in findings if finding.detail in body] == [expected]
 
 
 def test_apply_issues_legacy_marker_matches_claim_stored_in_existing_issue(
@@ -1132,6 +1145,32 @@ def test_apply_issues_reuses_matching_open_issue(monkeypatch) -> None:
     assert "--search" in calls[0]
     assert calls[0][calls[0].index("--limit") + 1] == "1"
     assert "1000" not in calls[0]
+
+
+def test_apply_issues_reuses_issue_created_after_search_miss(monkeypatch) -> None:
+    batch = {
+        "batch_id": "docs-drift-01",
+        "issue_title": "[Docs Drift] Repair docs-drift-01",
+        "issue_body": "Repair the drift.\n",
+    }
+    issue_url = "https://github.com/stranske/Workflows/issues/1"
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        stdout = "[]" if args[:3] == ["gh", "issue", "list"] else f"{issue_url}\n"
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+
+    monkeypatch.setattr(fix_agent.subprocess, "run", fake_run)
+
+    [created, reused] = fix_agent.apply_issues(
+        {"repo": "stranske/Workflows", "batches": [batch, batch]}
+    )
+
+    assert created["disposition"] == "created"
+    assert reused["disposition"] == "already-open"
+    assert created["stdout"] == reused["stdout"] == issue_url
+    assert [call[:3] for call in calls] == [["gh", "issue", "list"], ["gh", "issue", "create"]]
 
 
 def test_apply_issues_ignores_search_hit_without_exact_marker(monkeypatch) -> None:
