@@ -184,6 +184,17 @@ def test_validate_candidate_accepts_valid_candidate_payload() -> None:
     assert schema.validate_candidate(_valid_candidate(), 0) == []
 
 
+def test_round1_scope_validation() -> None:
+    for scope in ("refactor", "bugfix", "audit", "extend"):
+        errors = schema.validate_candidate(_valid_candidate(scope=scope), 0)
+        _assert_error(errors, "candidates[0].scope:")
+    for bad_scope in (None, []):
+        errors = schema.validate_candidate(_valid_candidate(scope=bad_scope), 0)
+        _assert_error(errors, "candidates[0].scope:")
+    assert schema.validate_candidate(_valid_candidate(), 0) == []
+    assert schema.validate_candidate(_valid_candidate(scope="fix"), 0) == []
+
+
 def test_validate_findings_rejects_expected_repo_mismatch() -> None:
     errors = schema.validate_findings(
         _valid_findings(repo="stranske/Other"),

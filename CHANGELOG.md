@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.64.1](https://github.com/stranske/Workflows/compare/v1.64.0...v1.64.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **repo-review:** validate round-1 candidate scope at schema gate ([#6360](https://github.com/stranske/Workflows/issues/6360)) ([4cbd5bc](https://github.com/stranske/Workflows/commit/4cbd5bc4418f8e03b6abc74584676244416f9468))
+
 ## [1.64.0](https://github.com/stranske/Workflows/compare/v1.63.1...v1.64.0) (2026-12-27)
 
 

@@ -270,7 +270,7 @@ def validate_extend_candidate(candidate: Any, prefix: str) -> list[str]:
     if not isinstance(candidate, dict) or candidate.get("scope") != "extend":
         return [f"{prefix}.scope: must be 'extend'"]
 
-    errors = validate_candidate(candidate, prefix=prefix)
+    errors = validate_candidate(candidate, prefix=prefix, check_round1_scope=False)
     for field, minimum in (("tasks", 4), ("acceptance_criteria", 3)):
         items = candidate.get(field)
         if isinstance(items, list) and 2 <= len(items) < minimum:
