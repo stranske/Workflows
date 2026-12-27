@@ -218,6 +218,25 @@ def test_write_skip_converged_keeps_schema_valid_round1_sources(tmp_path: Path) 
     assert coordinator.validate_converged_set(payload, expected_repo=repo) == []
 
 
+def test_write_skip_converged_preserves_extend_proposals(tmp_path: Path) -> None:
+    repo = "stranske/Example"
+    output_dir = tmp_path / "repo-review"
+    extend_proposal = {
+        "title": "New extend proposal",
+        "gap": "A new gap for extension",
+        "design_refs": ["docs/design.md"],
+    }
+    _write_round1_findings(output_dir, repo, "codex", [], extend_proposal)
+    _write_round1_findings(output_dir, repo, "claude", [], extend_proposal)
+
+    path = coordinator.write_skip_converged(output_dir, repo, "fingerprint unchanged")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+
+    assert len(payload["extend_candidates"]) == 2
+    assert payload["extend_candidates"][0] == extend_proposal
+    assert payload["extend_candidates"][1] == extend_proposal
+
+
 def test_skip_converged_marker_does_not_bypass_schema_validation(tmp_path: Path) -> None:
     repo = "stranske/Example"
     output_dir = tmp_path / "repo-review"
