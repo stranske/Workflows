@@ -581,7 +581,10 @@ def test_renovate_guard_fresh_eval_open_without_key_is_unmeasured():
 def test_renovate_guard_fresh_eval_open_incomplete_scan_is_unmeasured():
     report = metrics.calculate(
         {
-            "collection": {"guard_scan_complete": False, "failures": ["some-repo: guard status: API error"]},
+            "collection": {
+                "guard_scan_complete": False,
+                "failures": ["some-repo: guard status: API error"],
+            },
             "open_renovate_guard_fresh_eval": [
                 {
                     "repo": "stranske/App",
