@@ -6,6 +6,7 @@ import ast
 import json
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -1537,3 +1538,144 @@ def test_issue_pr_context_cap_sections_pops_unchanged_shrink_context(monkeypatch
     assert truncated is True
     assert rendered == []
     assert shrink_passes["n"] >= 1
+
+
+def test_fallback_marker_returns_none_when_break_file_unresolved() -> None:
+    section = "\n".join(
+        [
+            "- Named test: add `test_orphan_only` without any pytest path.",
+            "- Deliberate-break: confirm behavior with no cited source files.",
+        ]
+    )
+    assert deliberate_break._fallback_marker(section) is None
+
+
+def test_infer_break_file_skips_label_like_and_empty_backticks() -> None:
+    break_line = "Deliberate-break: adjust `Note: skip-me` then revert `src/handler.py`."
+    named = "Named test: `tests/t.py::test_t`."
+    assert deliberate_break._infer_break_file(break_line, named, "") == "src/handler.py"
+
+
+def test_python_module_pytest_probe_walks_compact_flags_before_module() -> None:
+    command = (sys.executable, "-vq", "-m", "pytest", "-q")
+    probe = deliberate_break._python_module_pytest_probe(command, 0)
+    assert probe is not None
+    assert "-c" in probe
+
+
+def test_uv_python_module_probe_accepts_double_dash_before_python() -> None:
+    command = ("uv", "run", "--", "python", "-m", "pytest", "-q")
+    probe = deliberate_break._uv_python_module_probe(command)
+    assert probe is not None
+    assert "-c" in probe
+
+
+def test_drop_interactive_python_flags_drops_compact_interactive_only_cluster() -> None:
+    assert deliberate_break._drop_interactive_python_flags(("-ii", "-v")) == ("-v",)
+
+
+def test_archive_ref_skips_regular_members_without_extractable_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "payload.txt").write_text("head\n", encoding="utf-8")
+    base = _commit(repo, "base")
+    target = tmp_path / "archive"
+    target.mkdir()
+
+    subprocess.run(
+        ["git", "archive", "--format=tar", base],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    ghost = tarfile.TarInfo(name="ghost.txt")
+    ghost.size = 0
+    real_open = tarfile.open
+
+    def open_with_null_member(fileobj, mode="r:", **kwargs):
+        inner_ctx = real_open(fileobj=fileobj, mode=mode, **kwargs)
+
+        class TarProxy:
+            def __enter__(self):
+                self._tar = inner_ctx.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return inner_ctx.__exit__(exc_type, exc, tb)
+
+            def __iter__(self):
+                yield from self._tar
+                yield ghost
+
+            def extractfile(self, member):
+                if member.name == "ghost.txt":
+                    return None
+                return self._tar.extractfile(member)
+
+        return TarProxy()
+
+    monkeypatch.setattr(deliberate_break.tarfile, "open", open_with_null_member)
+    deliberate_break._archive_ref(base, target, repo)
+    assert (target / "payload.txt").read_text() == "head\n"
+    assert not (target / "ghost.txt").exists()
+
+
+def test_langchain_client_env_int_uses_default_for_invalid_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import langchain_client
+
+    monkeypatch.setenv("LANGCHAIN_CLIENT_TEST_INT", "not-a-number")
+    assert langchain_client._env_int("LANGCHAIN_CLIENT_TEST_INT", 99) == 99
+
+
+def test_langchain_client_info_provider_label() -> None:
+    from tools.langchain_client import ClientInfo
+
+    info = ClientInfo(client=object(), provider="openai", model="gpt-example")
+    assert info.provider_label == "openai/gpt-example"
+
+
+def test_build_github_client_temperature_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools import langchain_client
+
+    captured: list[dict] = []
+
+    class FakeChat:
+        def __init__(self, **kwargs):
+            captured.append(kwargs)
+
+    langchain_client._build_github_client(
+        FakeChat, model="o3-mini", token="tok", timeout=30, max_retries=1
+    )
+    langchain_client._build_github_client(
+        FakeChat, model="gpt-4o", token="tok", timeout=30, max_retries=1
+    )
+    assert "temperature" not in captured[0]
+    assert captured[1]["temperature"] == 0.1
+
+
+def test_build_chat_client_rejects_unknown_explicit_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import langchain_client
+
+    monkeypatch.setenv("OPENAI_API_KEY", "oa-token")
+    assert langchain_client.build_chat_client(provider="not-a-real-provider") is None
+
+
+def test_issue_pr_context_cap_sections_records_truncation_without_appending_empty_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(issue_pr_context, "estimate_tokens", lambda text, **_kw: len(text))
+    monkeypatch.setattr(issue_pr_context, "_truncate_section", lambda *args, **kwargs: "")
+    rendered, truncated = issue_pr_context._cap_sections(
+        "## Meta",
+        [("## Body", "x" * 120)],
+        ContextOptions(token_budget=40, model="gpt-4"),
+    )
+    assert truncated is True
+    assert rendered == []
