@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import os
 import sys
@@ -25,18 +26,18 @@ def _load_extract_commands():
 extract_commands = _load_extract_commands()
 
 # Issue numbers that may use Workflows-local canonical acceptance modules (lazy-loaded).
-_CANONICAL_ACCEPTANCE_ISSUES: frozenset[int] = frozenset({6054})
+_CANONICAL_ACCEPTANCE_ISSUES: frozenset[int] = frozenset({6054, 6358})
 
 
 def _import_acceptance_module(issue_number: int) -> ModuleType | None:
     if issue_number not in _CANONICAL_ACCEPTANCE_ISSUES:
         return None
     try:
-        from scripts import issue_6054_acceptance as mod
+        mod = importlib.import_module(f"scripts.issue_{issue_number}_acceptance")
     except ImportError:
         return None
     current_repo = os.environ.get("GITHUB_REPOSITORY", "stranske/Workflows")
-    if current_repo != mod.REPO:
+    if getattr(mod, "REPO", None) != current_repo:
         return None
     return mod
 

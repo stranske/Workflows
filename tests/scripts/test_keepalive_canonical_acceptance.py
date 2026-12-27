@@ -52,6 +52,22 @@ def test_patch_issue_6054_is_noop_in_consumer_repo(
     assert patch_issue_body_for_extractable_gates(6054, legacy) == legacy
 
 
+def test_patch_pr_6358_legacy_acceptance_yields_pytest_gates() -> None:
+    legacy = """
+### Tasks
+- [x] Test enforcement on main.
+
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+- [ ] Either a merged fix includes a passing regression test for `scripts/repo_review_round2_runner.py` that verifies monthly extensions require `--extend-pick`, or a closing comment cites the code or test showing that monthly extensions already require `--extend-pick`.
+"""
+    patched = patch_pr_body_for_extractable_gates(6358, legacy)
+    commands = extract_commands(patched)
+    assert len(commands) == 2
+    assert all(cmd.command.startswith("pytest ") for cmd in commands)
+
+
 def test_patch_pr_6054_legacy_acceptance_yields_pytest_gates() -> None:
     legacy = """
 ### Tasks
