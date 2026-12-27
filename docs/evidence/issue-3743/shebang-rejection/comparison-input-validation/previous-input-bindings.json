@@ -1,6 +1,6 @@
 {
   "tests/scripts/test_shebang_rejection_matched_comparison.py": {
-    "sha256": "16df6a9dada5d9a6bfa6d275583fd310e46d607243ef87159f7d22f73103d7c8",
+    "sha256": "19fbebc789bb68ba838ee7c366c753d40c9ec23bf5d9ca651fe077e512a05e3b",
     "bytes": 16088
   },
   "docs/evidence/issue-3743/shebang-rejection/compare_matched.py": {

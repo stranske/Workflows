@@ -1,27 +1,27 @@
 {
   "role": "Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.",
-  "check_date": "2026-12-26",
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6285__closer",
+  "check_date": "2026-12-27",
+  "cwd": "/home/runner/work/Workflows/Workflows",
   "interpreter": {
-    "path": "/opt/anaconda3/bin/python3",
-    "version": "3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ]",
+    "path": "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python",
+    "version": "3.14.11 (main, Dec  9 2026, 00:29:10) [GCC 15.2.0]",
     "literal_anaconda_available": true
   },
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 174.168
+      "duration_seconds": 96.884
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 128.712
+      "duration_seconds": 94.912
     }
   },
   "comparison": {
-    "baseline_nodes": 349,
-    "candidate_nodes": 357,
-    "baseline_pass": 349,
-    "candidate_pass": 357,
+    "baseline_nodes": 350,
+    "candidate_nodes": 358,
+    "baseline_pass": 350,
+    "candidate_pass": 358,
     "added_nodes": [
       [
         "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -564,6 +564,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_break_line_target_beats_unrelated_workflow_path",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero",
           "passed"
         ],
         [
@@ -2315,6 +2320,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_cli_skips_without_marker",
           "passed"
         ],
@@ -3756,8 +3766,8 @@
       "bytes": 62128
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "6276a6dc9a56d164cb33a259099a70372609fda682bce13d309238d96aa729e7",
-      "bytes": 109651
+      "sha256": "3cf770c14f161ad8e98717d31c2ad52e2ba2ce4282acb4a409b7a91cdb1df15a",
+      "bytes": 111732
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -3877,9 +3887,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "64e56ba4d34d63c8c504e90982b39bb31b805912e1c299924b161daa361d7542",
-    "bytes": 61730,
+    "sha256": "9f0a341d630cb67124321bbcca94ae5510fca008b23f4d2cd6ecf39a1a2c56f6",
+    "bytes": 61559,
     "verified_manifest_members": 19,
-    "manifest_sha256": "e72d74476ef20e33ed096f224eb66626144570a188adaf960cab3534b038053c"
+    "manifest_sha256": "5ac88ea166d38e686227d05e7128f89c1a5fddbb789c4afd7633847290586952"
   }
 }

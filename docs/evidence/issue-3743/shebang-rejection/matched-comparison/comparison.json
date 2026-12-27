@@ -1,8 +1,8 @@
 {
-  "baseline_nodes": 349,
-  "candidate_nodes": 357,
-  "baseline_pass": 349,
-  "candidate_pass": 357,
+  "baseline_nodes": 350,
+  "candidate_nodes": 358,
+  "baseline_pass": 350,
+  "candidate_pass": 358,
   "added_nodes": [
     [
       "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -545,6 +545,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_break_line_target_beats_unrelated_workflow_path",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero",
         "passed"
       ],
       [
@@ -2292,6 +2297,11 @@
       [
         "tests.scripts.test_check_deliberate_break",
         "test_break_line_target_beats_unrelated_workflow_path",
+        "passed"
+      ],
+      [
+        "tests.scripts.test_check_deliberate_break",
+        "test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero",
         "passed"
       ],
       [
