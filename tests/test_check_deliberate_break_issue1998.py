@@ -29,7 +29,10 @@ def test_issue1998_fallback_marker_targets_contract_and_named_test(helper) -> No
     spec = helper["parse_deliberate_break_spec"](body)
 
     assert spec is not None
-    assert spec.test_id == "tests/test_product_contract.py::test_every_contract_function_names_an_existing_command"
+    assert (
+        spec.test_id
+        == "tests/test_product_contract.py::test_every_contract_function_names_an_existing_command"
+    )
     assert spec.test_file == "tests/test_product_contract.py"
     assert spec.break_file == "docs/PRODUCT_CONTRACT.md"
     assert spec.command == (
