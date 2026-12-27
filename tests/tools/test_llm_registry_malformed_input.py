@@ -199,6 +199,32 @@ def test_a_non_object_selection_is_skipped(registry_at):
     assert len(decisions) == 1
 
 
+def test_a_selection_with_scalar_evidence_does_not_make_a_reviewed_selection_ambiguous(
+    registry_at,
+):
+    reviewed = {
+        "profile": "verifier-balanced",
+        "provider": "openai",
+        "model_id": "reviewed-model",
+        "status": "approved",
+        "evidence_ids": ["benchmark-reviewed"],
+    }
+    registry_at(
+        {
+            "models": [
+                {"provider": "openai", "model_id": model, "lifecycle": "current"}
+                for model in ("reviewed-model", "other-model")
+            ],
+            "selections": [
+                {**reviewed, "model_id": "other-model", "evidence_ids": "benchmark-other"},
+                reviewed,
+            ],
+        }
+    )
+
+    assert llm_registry.select_model_for_profile(provider="openai") == "reviewed-model"
+
+
 def test_a_missing_registry_file_is_empty_not_an_exception(tmp_path, monkeypatch):
     """Callers treat an empty registry as "nothing configured"; an exception would abort the run."""
     monkeypatch.setenv(llm_registry.ENV_MODEL_REGISTRY_CONFIG, str(tmp_path / "absent.json"))
@@ -493,6 +519,39 @@ def test_a_provider_only_override_on_a_retired_slot_takes_the_reviewed_model(slo
         reviewed,
     )
     assert resolved[0].model != "openai/gpt-5"
+
+
+def test_a_blocked_override_cannot_replace_a_retired_slot(registry_at, slots_at, monkeypatch):
+    _clear_slot_env(monkeypatch)
+    registry_at(
+        {
+            "models": [
+                {"provider": "openai", "model_id": "blocked-model", "blocked": True},
+                {"provider": "anthropic", "model_id": "safe-model", "lifecycle": "current"},
+            ],
+            "selection_history": [
+                {
+                    "profile": "verifier-balanced",
+                    "provider": "github-models",
+                    "superseded_by": "retired",
+                }
+            ],
+        }
+    )
+    slots_at(
+        {
+            "slots": [
+                {"provider": "github-models", "model": "old-model"},
+                {"provider": "anthropic", "model": "safe-model"},
+            ]
+        }
+    )
+    monkeypatch.setenv("LANGCHAIN_SLOT1_PROVIDER", "openai")
+    monkeypatch.setenv("LANGCHAIN_SLOT1_MODEL", "blocked-model")
+
+    assert llm_registry.resolve_slots() == [
+        llm_registry.SlotDefinition(name="slot2", provider="anthropic", model="safe-model")
+    ]
 
 
 # --- native_capacity_facts_for: exact-model facts deny execution on any malformed input ---
