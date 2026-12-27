@@ -1564,11 +1564,13 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
 
 @pytest.mark.parametrize("proposed_scope", ["audit", "refactor"])
 @pytest.mark.parametrize("round1_scope", ["fix", None], ids=["explicit-fix", "implicit-fix"])
+@pytest.mark.parametrize("source_mark", ["agree-keep", "agree-merge"])
 def test_round2_merge_proposal_preserves_fix_scope(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     proposed_scope: str,
     round1_scope: str | None,
+    source_mark: str,
 ) -> None:
     repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
     (tmp_path / "reviewed").mkdir()
@@ -1594,6 +1596,7 @@ def test_round2_merge_proposal_preserves_fix_scope(
         "mark": "agree-merge",
         "merge_proposal": {"title": "Add the missing check", "scope": proposed_scope},
     }
+    source_marks = {"agree-keep": keep, "agree-merge": merge}
     _write_attested_turn_cache(
         repo=repo,
         output_dir=output_dir,
@@ -1606,7 +1609,7 @@ def test_round2_merge_proposal_preserves_fix_scope(
                 "marks": [mark],
                 "meta_candidate_proposal": {"proposed": False},
             }
-            for agent, mark in (("codex", keep), ("claude", merge))
+            for agent, mark in (("codex", source_marks[source_mark]), ("claude", merge))
         },
     )
 
