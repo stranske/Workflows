@@ -469,6 +469,68 @@ def test_resolve_completion_commit_returns_latest_real_blockers(tmp_path: Path) 
     assert blockers and "missing named artifact" in blockers[0]
 
 
+def test_resolve_completion_commit_without_start_defers_pure_ledger_head(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    end = _commit(repo, "chore(ledger): ledger-only head with no start sha")
+    task = _task()
+    task["status"] = "doing"
+    task["title"] = "Continue ledger bookkeeping without naming an artifact."
+
+    assert resolve_completion_commit(task, None, end, repo_root=repo) == (None, [])
+
+
+def test_resolve_completion_commit_without_start_returns_head_and_blockers(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    ledger = repo / ".agents" / "issue-1-ledger.yml"
+    ledger.write_text("version: 1\n", encoding="utf-8")
+    end = _commit(repo, "chore(ledger): start")
+    task = _task()
+    task["status"] = "doing"
+
+    commit, blockers = resolve_completion_commit(task, None, end, repo_root=repo)
+    assert commit == end
+    assert blockers and any("missing named artifact" in item for item in blockers)
+
+
+def test_duplicate_artifact_errors_flags_done_task_with_missing_path_at_commit(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    done = _task("")
+    done["status"] = "done"
+    done["title"] = "Edit `shared.py`."
+    peer = _task()
+    peer["id"] = "task-02"
+    peer["title"] = "Edit `shared.py`."
+
+    errors = duplicate_artifact_errors([done, peer], repo_root=repo)
+
+    assert len(errors) == 1
+    assert "done task task-01 lacks it" in errors[0]
+    assert "commit <empty>" in errors[0]
+
+
+def test_duplicate_artifact_errors_flags_done_task_when_path_absent_at_commit(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    (repo / "noise.py").write_text("noise\n", encoding="utf-8")
+    commit = _commit(repo, "unrelated change without shared.py")
+    done = _task(commit)
+    done["title"] = "Edit `shared.py`."
+    peer = _task()
+    peer["id"] = "task-02"
+    peer["title"] = "Edit `shared.py`."
+
+    errors = duplicate_artifact_errors([done, peer], repo_root=repo)
+
+    assert len(errors) == 1
+    assert commit in errors[0]
+    assert "lacks it at commit" in errors[0]
+
+
 def test_duplicate_artifact_errors_ignore_single_claims_and_scoped_targets(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     only = _task("a" * 40)

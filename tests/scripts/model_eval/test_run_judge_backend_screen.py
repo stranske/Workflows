@@ -1498,6 +1498,90 @@ def test_snapshot_matchers_cover_validation_and_manifest_edges():
     assert not screen.snapshot_matches_public_capture(snapshot, manifest)
 
 
+def test_public_capture_manifest_returns_none_when_archive_download_raises(monkeypatch):
+    def fake_run(argv, **_kwargs):
+        joined = " ".join(str(part) for part in argv)
+        if "--jq" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="55\n", stderr="")
+        if "/zip" in joined:
+            raise OSError("download interrupted")
+        return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr="")
+
+    monkeypatch.setattr(screen.subprocess, "run", fake_run)
+    assert screen.public_capture_manifest("o/r", "88") is None
+
+
+def test_require_contributor_tier_counts_capture_when_repo_becomes_non_public_in_loop():
+    snapshot = {
+        "context": "x",
+        "diff_summary": "y",
+        "repository": "stranske/Workflows",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "42",
+        "chain_depth": 0,
+        "input_kind": "production_capture",
+    }
+    case = {
+        "case_id": "visibility-flip",
+        "repo": "stranske/Workflows",
+        "expected_verdict": "PASS",
+        "category": "clean-pass",
+        "production_snapshot": {**snapshot, "sha256": "1" * 64},
+    }
+    calls = {"n": 0}
+
+    def flip_visibility(repo: str) -> str:
+        calls["n"] += 1
+        return "public" if calls["n"] == 1 else "private"
+
+    with pytest.raises(SystemExit, match="unverified case count: 1"):
+        screen.require_contributor_tier_inputs(
+            [case],
+            trusted_digests={},
+            repo_lookup=flip_visibility,
+            manifest_lookup=lambda repo, run_id: None,
+        )
+
+
+def test_public_capture_manifest_skips_failed_downloads_and_non_dict_payload(monkeypatch):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("verifier-input-manifest.json", json.dumps(["not-a-dict"]))
+    zip_bytes = buffer.getvalue()
+    calls: list[str] = []
+
+    def fake_run(argv, **_kwargs):
+        joined = " ".join(str(part) for part in argv)
+        calls.append(joined)
+        if "--jq" in argv:
+            if "comparison-results-77" in joined:
+                return subprocess.CompletedProcess(argv, 0, stdout="11\n", stderr="")
+            if "verifier-input-capture-77" in joined:
+                return subprocess.CompletedProcess(argv, 0, stdout="22\n", stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="null\n", stderr="")
+        if joined.endswith("/11/zip"):
+            return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr="error")
+        if joined.endswith("/22/zip"):
+            return subprocess.CompletedProcess(argv, 0, stdout=zip_bytes, stderr="")
+        return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr="")
+
+    monkeypatch.setattr(screen.subprocess, "run", fake_run)
+    assert screen.public_capture_manifest("o/r", "77") is None
+    assert any("comparison-results-77" in item for item in calls)
+    assert any("verifier-input-capture-77" in item for item in calls)
+
+
+def test_final_verdict_span_ignores_invalid_json_fragments():
+    good = json.dumps(VERDICT)
+    broken = "note {\n then good " + good
+    span = screen.final_verdict_span(broken)
+    assert span == good
+
+
 def test_public_capture_manifest_handles_transport_failures_and_bad_archives(monkeypatch):
     def list_error(argv, **_kwargs):
         raise OSError("gh missing")
