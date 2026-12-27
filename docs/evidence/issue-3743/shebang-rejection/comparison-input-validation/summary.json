@@ -4,7 +4,7 @@
   "interpreter": "/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3",
   "input_sha256": {
     "tests/scripts/test_shebang_rejection_matched_comparison.py": {
-      "sha256": "9b6b42ceee4e32581ee67f5e6c8174862e9f5d50c31af9bea8f16bef9029fd1e",
+      "sha256": "3672aa1690015c181a854cf4a9417bab6c37310d57f7eb816408e9d16cb4058f",
       "bytes": 16088
     },
     "docs/evidence/issue-3743/shebang-rejection/compare_matched.py": {
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "f5cd7cb01e5c30fc4450f27d628fc05a4ab3e6c7ca5196124170b63120b32cec",
-    "bytes": 43634,
+    "sha256": "7fde450b9bd40f14ad4e96484d73cf9da1c41b8fcb922f2a49f02202f5ea75a4",
+    "bytes": 43679,
     "verified_manifest_members": 47,
-    "manifest_sha256": "883feb7a937930430f67ed08636f7818e9c4cfced66c46edc0774fdc75ac2195"
+    "manifest_sha256": "4cfd0b4bcc535c365070726eb8138a2676481de52045e0be09e3490daca5d848"
   },
   "commands": {
     "literal-pytest": {
