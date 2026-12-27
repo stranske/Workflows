@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.65.0](https://github.com/stranske/Workflows/compare/v1.64.4...v1.65.0) (2026-12-27)
+
+
+### Features
+
+* add test reversal detection for user review threads ([#6308](https://github.com/stranske/Workflows/issues/6308)) ([632d6a3](https://github.com/stranske/Workflows/commit/632d6a39f76ad1676e7759ac4b9453021cd9b15f))
+
+
+### Bug Fixes
+
+* preserve assertion checks in surviving tests ([#6386](https://github.com/stranske/Workflows/issues/6386)) ([a1f20f9](https://github.com/stranske/Workflows/commit/a1f20f91f722f16aa120d6a444d0e7470d2765d6))
+* **sync:** check out .github/codex before compiling the sync manifest ([#6379](https://github.com/stranske/Workflows/issues/6379)) ([8096a6d](https://github.com/stranske/Workflows/commit/8096a6daea037d38b102a8d1573b59738939527b))
+* **sync:** let mypy narrow test functions in check_test_reversal ([#6387](https://github.com/stranske/Workflows/issues/6387)) ([21c8e48](https://github.com/stranske/Workflows/commit/21c8e48f3afc1561141080b6d13b646b9d2ae36a))
+* **sync:** load the Workflows-only acceptance module dynamically ([#6384](https://github.com/stranske/Workflows/issues/6384)) ([2142950](https://github.com/stranske/Workflows/commit/2142950c77fe5221af252d15f089b2bc8af7c1ea))
+
 ## [1.64.4](https://github.com/stranske/Workflows/compare/v1.64.3...v1.64.4) (2026-12-27)
 
 
