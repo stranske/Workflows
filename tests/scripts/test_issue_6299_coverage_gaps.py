@@ -1292,3 +1292,190 @@ def test_sync_pythonpath_helpers_recognize_tests_directory_entries() -> None:
     assert not sync_deps._pythonpath_entry_is_tests_dir("src")
     assert sync_deps._pythonpath_has_tests("src tests")
     assert sync_deps._pythonpath_has_tests(["lib", "tests"])
+
+
+def test_parse_pytest_node_id_rejects_trailing_partition_only() -> None:
+    assert deliberate_break._parse_pytest_node_id_in_backticks("see `pkg/widget.py::`") is None
+
+
+def test_fallback_marker_uses_node_id_when_named_line_lacks_tests_substring() -> None:
+    body = """\
+## Acceptance Criteria
+- Named test: `pkg/widget.py::test_widget` proves the break.
+- Deliberate-break: revert `pkg/widget.py`.
+"""
+    spec = parse_deliberate_break_spec(body)
+    assert spec is not None
+    assert spec.test_id == "pkg/widget.py::test_widget"
+
+
+def test_fallback_marker_parses_parametrized_node_via_loose_backtick_regex() -> None:
+    body = """\
+## Acceptance Criteria
+- Named test: `pkg/cases.py::test_case[edge]` must fail when broken.
+- Deliberate-break: revert `pkg/cases.py`.
+"""
+    spec = parse_deliberate_break_spec(body)
+    assert spec is not None
+    assert spec.test_id == "pkg/cases.py::test_case[edge]"
+
+
+def test_parse_pytest_node_id_accepts_parametrized_suffix() -> None:
+    parsed = deliberate_break._parse_pytest_node_id_in_backticks(
+        "see `pkg/cases.py::test_case[param]`"
+    )
+    assert parsed == ("pkg/cases.py", "test_case[param]")
+
+
+def test_fallback_marker_returns_none_without_inferable_paths() -> None:
+    body = """\
+## Acceptance Criteria
+- Named test: add `test_orphan_only` without any pytest path.
+- Deliberate-break: confirm behavior with no cited source files.
+"""
+    assert parse_deliberate_break_spec(body) is None
+
+
+def test_python_module_pytest_probe_rejects_invalid_check_hash_mode() -> None:
+    command = (sys.executable, "--check-hash-based-pycs", "maybe", "-m", "pytest", "-q")
+    assert deliberate_break._python_module_pytest_probe(command, 0) is None
+
+
+def test_python_module_pytest_probe_returns_none_after_consuming_bare_flags() -> None:
+    assert deliberate_break._python_module_pytest_probe((sys.executable, "-v", "-q"), 0) is None
+
+
+def test_test_function_line_ranges_and_nested_def_accept_none_source() -> None:
+    assert deliberate_break._test_function_line_ranges(None) == {}
+    assert deliberate_break._lineno_in_nested_def(1, None) is False
+
+
+def test_test_function_added_returns_false_when_history_is_unparseable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(deliberate_break, "_git_show_file", lambda *_a, **_k: "def broken(")
+    assert not deliberate_break._test_function_added("base", "HEAD", "tests/t.py", "test_x", repo)
+
+
+def test_changed_assertions_reports_nested_helper_removal_with_deliberate_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_example.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text(
+        """
+def test_existing():
+    def helper():
+        assert True, "nested helper assertion"
+    helper()
+    assert True, "outer assertion"
+""",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base with nested helper")
+    test_file.write_text(
+        """
+def test_existing():
+    def helper():
+        pass
+    helper()
+    assert True, "outer assertion"
+
+def test_deliberate():
+    assert False
+""",
+        encoding="utf-8",
+    )
+    _commit(repo, "drop nested assertion and add deliberate test")
+    monkeypatch.chdir(repo)
+    removed = deliberate_break._changed_assertions(
+        base,
+        "HEAD",
+        "tests/test_example.py",
+        repo,
+        deliberate_test_name="test_deliberate",
+    )
+    assert any("nested helper assertion" in line for line in removed)
+
+
+def test_issue_pr_context_cap_sections_pops_empty_tail_and_stuck_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+
+    def tokens(text: str, **_kw) -> int:
+        calls["n"] += 1
+        if calls["n"] <= 3:
+            return 50
+        return 1_000
+
+    monkeypatch.setattr(issue_pr_context, "estimate_tokens", tokens)
+    monkeypatch.setattr(
+        issue_pr_context,
+        "_truncate_section",
+        lambda heading, text, remaining, **kwargs: "",
+    )
+    sections = [("## One", "body")]
+    rendered, truncated = issue_pr_context._cap_sections(
+        "meta",
+        sections,
+        ContextOptions(token_budget=40, model="gpt-4"),
+    )
+    assert truncated is True
+    assert rendered == []
+
+
+def test_issue_pr_context_cap_sections_skips_empty_partial_section(monkeypatch) -> None:
+    monkeypatch.setattr(issue_pr_context, "estimate_tokens", lambda text, **_kw: len(text))
+    monkeypatch.setattr(issue_pr_context, "_truncate_section", lambda *args, **kwargs: "")
+    rendered, truncated = issue_pr_context._cap_sections(
+        "meta",
+        [("## Huge", "x" * 40)],
+        ContextOptions(token_budget=5, model="gpt-4"),
+    )
+    assert truncated is True
+    assert rendered == []
+
+
+def test_extract_requirement_name_returns_none_when_token_is_only_whitespace() -> None:
+    assert sync_deps._extract_requirement_name("   \t  ") is None
+
+
+def test_langchain_client_skips_slot_without_resolved_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    from tools import langchain_client, llm_registry
+
+    fake_module = types.ModuleType("langchain_openai")
+
+    class FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    fake_module.ChatOpenAI = FakeChatOpenAI
+    monkeypatch.setitem(sys.modules, "langchain_openai", fake_module)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv(langchain_client.ENV_ANTHROPIC_KEY, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "oa-token")
+    monkeypatch.setattr(
+        langchain_client,
+        "_resolve_slots",
+        lambda: [
+            llm_registry.SlotDefinition(
+                name="slot-empty",
+                provider=langchain_client.PROVIDER_OPENAI,
+                model="",
+            )
+        ],
+    )
+    assert langchain_client.build_chat_clients() == []
+    assert langchain_client.build_chat_client() is None
