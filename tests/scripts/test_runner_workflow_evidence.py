@@ -161,26 +161,32 @@ def test_rejects_reusable_revision_that_predates_the_merge(monkeypatch):
         proof.verify_run(evidence_for(run, job), "cursor", RUN_ID)
 
 
-def test_finds_cursor_keepalive_round_after_skipped_job(monkeypatch):
+@pytest.mark.parametrize("job_lookup", ["skipped", "unavailable"])
+def test_finds_cursor_keepalive_round_after_unusable_candidate(monkeypatch, job_lookup):
     monkeypatch.setattr(proof, "_verify_ancestry", Mock())
     run, job = candidate()
-    skipped_run_id = RUN_ID + 1
-    skipped_run = {**run, "id": skipped_run_id}
-    skipped_job = {**job, "run_id": skipped_run_id, "conclusion": "skipped"}
-    skipped_endpoint = f"repos/{proof.REPO}/actions/runs/{skipped_run_id}"
+    earlier_id = RUN_ID + 1
+    earlier_run = {**run, "id": earlier_id}
+    earlier_job = {**job, "run_id": earlier_id, "conclusion": "skipped"}
+    earlier_endpoint = f"repos/{proof.REPO}/actions/runs/{earlier_id}"
     other_run = {"id": RUN_ID + 2, "referenced_workflows": []}
-    transport = Mock(
-        side_effect={
-            KEEPALIVE_RUNS: [
-                {"workflow_runs": [other_run, skipped_run], "total_count": 3},
-                {"workflow_runs": [run], "total_count": 3},
-            ],
-            skipped_endpoint: [skipped_run],
-            f"{skipped_endpoint}/jobs": [{"jobs": [skipped_job]}],
-            ENDPOINT: [run],
-            f"{ENDPOINT}/jobs": [{"jobs": [job]}],
-        }.__getitem__
-    )
+    pages = {
+        KEEPALIVE_RUNS: [
+            {"workflow_runs": [other_run, earlier_run], "total_count": 3},
+            {"workflow_runs": [run], "total_count": 3},
+        ],
+        earlier_endpoint: [earlier_run],
+        f"{earlier_endpoint}/jobs": [{"jobs": [earlier_job]}],
+        ENDPOINT: [run],
+        f"{ENDPOINT}/jobs": [{"jobs": [job]}],
+    }
+
+    def get_pages(endpoint):
+        if job_lookup == "unavailable" and endpoint == f"{earlier_endpoint}/jobs":
+            raise OSError("API unavailable")
+        return pages[endpoint]
+
+    transport = Mock(side_effect=get_pages)
 
     result = proof.find_run(Evidence(transport), "cursor")
 
@@ -188,8 +194,8 @@ def test_finds_cursor_keepalive_round_after_skipped_job(monkeypatch):
     assert result["job_conclusion"] == "success"
     assert transport.call_args_list == [
         call(KEEPALIVE_RUNS),
-        call(skipped_endpoint),
-        call(f"{skipped_endpoint}/jobs"),
+        call(earlier_endpoint),
+        call(f"{earlier_endpoint}/jobs"),
         call(ENDPOINT),
         call(f"{ENDPOINT}/jobs"),
     ]
@@ -340,9 +346,16 @@ def test_search_reports_unverified_ancestry_if_no_round_can_be_verified(monkeypa
 
 def test_search_reports_failed_job_api_read():
     run, _ = candidate()
-    transport = Mock(side_effect=[[{"workflow_runs": [run]}], [run], OSError("API unavailable")])
+    transport = Mock(
+        side_effect=[
+            [{"workflow_runs": [run]}],
+            [run],
+            OSError("API unavailable"),
+            [{"workflow_runs": []}],
+        ]
+    )
 
     with pytest.raises(UnknownEvidence, match=f"{ENDPOINT}/jobs: API unavailable"):
         proof.find_run(Evidence(transport), "cursor")
 
-    assert transport.call_count == 3
+    assert transport.call_args_list[-1] == call(AUTOFIX_RUNS)

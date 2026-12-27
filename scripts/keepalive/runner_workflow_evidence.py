@@ -173,6 +173,7 @@ def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
     reusable = _reusable_workflow(agent)
     last_rejection = None
     unverified_ancestry = None
+    unavailable_candidate = None
     for parent in (KEEPALIVE, AUTOFIX):
         workflow = parent.rsplit("/", 1)[-1]
         endpoint = f"repos/{REPO}/actions/workflows/{workflow}/runs?{query}&per_page=100"
@@ -193,7 +194,13 @@ def find_run(evidence: Evidence, agent: str) -> dict[str, str | int]:
                 last_rejection = f"run {run_id}: {exc}"
             except UnverifiedAncestry as exc:
                 unverified_ancestry = f"run {run_id}: {exc}"
+            except UnknownEvidence as exc:
+                unavailable_candidate = f"run {run_id}: {exc}"
 
+    if unavailable_candidate:
+        raise UnknownEvidence(
+            f"Search incomplete for {agent.capitalize()}. {unavailable_candidate}"
+        )
     if unverified_ancestry:
         raise UnverifiedAncestry(f"No verified {agent.capitalize()} round. {unverified_ancestry}")
     message = f"No qualifying post-merge {agent.capitalize()} round in the returned workflow runs"
