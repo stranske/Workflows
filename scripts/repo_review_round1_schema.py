@@ -26,6 +26,8 @@ ALLOWED_IMPL_STATUS = {
 }
 ALLOWED_PRIORITIES = {"high", "normal", "low"}
 ALLOWED_CONFIDENCE = {"high", "medium", "low"}
+# Round-1 `candidates` entries ship per-instance fixes; other scopes use other slots.
+ALLOWED_ROUND1_CANDIDATE_SCOPES = frozenset({"fix"})
 
 DESIGN_SUMMARY_MIN_CHARS = 120
 READINESS_SUMMARY_MIN_CHARS = 120
@@ -137,9 +139,12 @@ def _looks_like_repo_relative_path(value: str) -> bool:
     return bool(re.search(r"[A-Za-z0-9_./\\-]", base))
 
 
-def validate_candidate(candidate: Any, index: int) -> list[str]:
+def validate_candidate(
+    candidate: Any, index: int = 0, *, prefix: str | None = None, check_round1_scope: bool = True
+) -> list[str]:
     errors: list[str] = []
-    prefix = f"candidates[{index}]"
+    if prefix is None:
+        prefix = f"candidates[{index}]"
     if not isinstance(candidate, dict):
         return [f"{prefix}: must be an object"]
 
@@ -197,14 +202,24 @@ def validate_candidate(candidate: Any, index: int) -> list[str]:
         errors.append(f"{prefix}.tasks: must be a list of ≥2 concrete tasks")
 
     priority = candidate.get("priority")
-    if priority not in ALLOWED_PRIORITIES:
+    if not isinstance(priority, str) or priority not in ALLOWED_PRIORITIES:
         errors.append(
             f"{prefix}.priority: must be one of {sorted(ALLOWED_PRIORITIES)} (got {priority!r})"
         )
     confidence = candidate.get("confidence")
-    if confidence not in ALLOWED_CONFIDENCE:
+    if not isinstance(confidence, str) or confidence not in ALLOWED_CONFIDENCE:
         errors.append(
             f"{prefix}.confidence: must be one of {sorted(ALLOWED_CONFIDENCE)} (got {confidence!r})"
+        )
+
+    scope = candidate.get("scope", "fix")
+    if check_round1_scope and (
+        not isinstance(scope, str) or scope not in ALLOWED_ROUND1_CANDIDATE_SCOPES
+    ):
+        errors.append(
+            f"{prefix}.scope: ordinary round-1 candidates must be scope 'fix' "
+            f"(got {scope!r}); use extend_proposal for 'extend' and round-2 meta_candidate "
+            "for 'audit'."
         )
 
     title_lower = str(title).lower()

@@ -332,6 +332,7 @@ def build_dashboard(
         )
         lines.append(f"- Valid: {counts.get('valid', 0)}")
         lines.append(f"- Missing: {counts.get('missing', 0)}")
+        lines.append(f"- Surface name mismatch: {counts.get('surface name mismatch', 0)}")
         lines.append(f"- Stale: {counts.get('stale', 0)}")
         lines.append(f"- Invalid: {counts.get('invalid', 0)}")
         lines.append(f"- Direct evidence: {counts.get('direct', 0)}")

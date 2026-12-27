@@ -40,7 +40,6 @@ TRIP_PLANNER_BLACK_SHIPMENT_PATHS: tuple[str, ...] = (
     "scripts/sync_status_file_ignores.py",
     "scripts/sync_test_dependencies.py",
     "scripts/runner_lib/core.py",
-    "scripts/langchain/pr_verifier.py",
     "tools/discover_model_catalog.py",
     "tools/coverage_trend.py",
     "tools/coverage_guard.py",
@@ -48,7 +47,6 @@ TRIP_PLANNER_BLACK_SHIPMENT_PATHS: tuple[str, ...] = (
     "tools/subscription_llm.py",
     "tools/llm_provider.py",
     "tools/post_ci_summary.py",
-    "tools/verifier_capture_obligation_manifest.py",
 )
 
 

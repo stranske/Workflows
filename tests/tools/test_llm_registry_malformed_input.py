@@ -199,6 +199,32 @@ def test_a_non_object_selection_is_skipped(registry_at):
     assert len(decisions) == 1
 
 
+def test_a_selection_with_scalar_evidence_does_not_make_a_reviewed_selection_ambiguous(
+    registry_at,
+):
+    reviewed = {
+        "profile": "verifier-balanced",
+        "provider": "openai",
+        "model_id": "reviewed-model",
+        "status": "approved",
+        "evidence_ids": ["benchmark-reviewed"],
+    }
+    registry_at(
+        {
+            "models": [
+                {"provider": "openai", "model_id": model, "lifecycle": "current"}
+                for model in ("reviewed-model", "other-model")
+            ],
+            "selections": [
+                {**reviewed, "model_id": "other-model", "evidence_ids": "benchmark-other"},
+                reviewed,
+            ],
+        }
+    )
+
+    assert llm_registry.select_model_for_profile(provider="openai") == "reviewed-model"
+
+
 def test_a_missing_registry_file_is_empty_not_an_exception(tmp_path, monkeypatch):
     """Callers treat an empty registry as "nothing configured"; an exception would abort the run."""
     monkeypatch.setenv(llm_registry.ENV_MODEL_REGISTRY_CONFIG, str(tmp_path / "absent.json"))
@@ -493,3 +519,393 @@ def test_a_provider_only_override_on_a_retired_slot_takes_the_reviewed_model(slo
         reviewed,
     )
     assert resolved[0].model != "openai/gpt-5"
+
+
+def test_a_blocked_override_cannot_replace_a_retired_slot(registry_at, slots_at, monkeypatch):
+    _clear_slot_env(monkeypatch)
+    registry_at(
+        {
+            "models": [
+                {"provider": "openai", "model_id": "blocked-model", "blocked": True},
+                {"provider": "anthropic", "model_id": "safe-model", "lifecycle": "current"},
+            ],
+            "selection_history": [
+                {
+                    "profile": "verifier-balanced",
+                    "provider": "github-models",
+                    "superseded_by": "retired",
+                }
+            ],
+        }
+    )
+    slots_at(
+        {
+            "slots": [
+                {"provider": "github-models", "model": "old-model"},
+                {"provider": "anthropic", "model": "safe-model"},
+            ]
+        }
+    )
+    monkeypatch.setenv("LANGCHAIN_SLOT1_PROVIDER", "openai")
+    monkeypatch.setenv("LANGCHAIN_SLOT1_MODEL", "blocked-model")
+
+    assert llm_registry.resolve_slots() == [
+        llm_registry.SlotDefinition(name="slot2", provider="anthropic", model="safe-model")
+    ]
+
+
+def test_provider_lookup_uses_only_unblocked_fallbacks_without_explicit_slots(
+    registry_at, monkeypatch
+):
+    monkeypatch.delenv(llm_registry.ENV_SLOT_CONFIG, raising=False)
+    registry_at(
+        {
+            "models": [
+                {"provider": "openai", "model_id": "available-model", "lifecycle": "current"},
+                {"provider": "openai", "model_id": "blocked-model", "blocked": True},
+            ],
+            "selections": [],
+        }
+    )
+
+    assert llm_registry.configured_model_for_provider("openai", fallback="blocked-model") == ""
+    assert (
+        llm_registry.configured_model_for_provider("openai", fallback="available-model")
+        == "available-model"
+    )
+
+
+def test_unprofiled_slots_without_a_reviewed_model_are_skipped(registry_at, slots_at, monkeypatch):
+    _clear_slot_env(monkeypatch)
+    registry_at(
+        {
+            "models": [
+                {"provider": "anthropic", "model_id": "current-model", "lifecycle": "current"},
+            ],
+            "selections": [],
+        }
+    )
+    slots_at(
+        {
+            "slots": [
+                {"provider": "openai"},
+                {"provider": "github-models"},
+                {"provider": "anthropic", "model": "current-model"},
+            ],
+        }
+    )
+
+    assert llm_registry.load_slot_config() == [
+        llm_registry.SlotDefinition(name="slot3", provider="anthropic", model="current-model")
+    ]
+
+
+def test_resolved_defaults_drop_unselected_provider_placeholders(
+    registry_at, tmp_path, monkeypatch
+):
+    _clear_slot_env(monkeypatch)
+    monkeypatch.delenv(llm_registry.ENV_SLOT_CONFIG, raising=False)
+    monkeypatch.setattr(llm_registry, "DEFAULT_SLOT_CONFIG_PATH", tmp_path / "absent.json")
+    registry_at(
+        {
+            "models": [
+                {"provider": "anthropic", "model_id": "reviewed-model", "lifecycle": "current"},
+            ],
+            "selections": [
+                {
+                    "profile": llm_registry.DEFAULT_SELECTION_PROFILE,
+                    "provider": "anthropic",
+                    "model_id": "reviewed-model",
+                    "status": "approved",
+                    "evidence_ids": ["benchmark-reviewed"],
+                },
+            ],
+        }
+    )
+
+    assert llm_registry.resolve_slots() == [
+        llm_registry.SlotDefinition(name="slot2", provider="anthropic", model="reviewed-model")
+    ]
+
+
+# --- native_capacity_facts_for: exact-model facts deny execution on any malformed input ---
+
+
+def _native_facts(provider: str, model: str) -> dict[str, object]:
+    as_of = "2026-11-01"
+    if provider == "openai":
+        return {
+            "transport": "openai-responses",
+            "api_root": "https://api.openai.com/v1",
+            "count_endpoint": "https://api.openai.com/v1/responses/input_tokens",
+            "input_limit_source": "documented",
+            "max_input_tokens": 900000,
+            "max_context_tokens": 1000000,
+            "max_output_tokens": 100000,
+            "provenance": f"openai-exact-model-docs:{as_of}",
+            "as_of": as_of,
+            "source_urls": [f"https://developers.openai.com/api/docs/models/{model}"],
+        }
+    slug = model.removeprefix("claude-")
+    return {
+        "transport": "anthropic-messages",
+        "api_root": "https://api.anthropic.com",
+        "count_endpoint": "https://api.anthropic.com/v1/messages/count_tokens",
+        "input_limit_source": "models-api",
+        "max_context_tokens": 200000,
+        "max_output_tokens": 64000,
+        "provenance": f"anthropic-exact-model-api+{slug}-docs:{as_of}",
+        "as_of": as_of,
+        "source_urls": [
+            f"https://platform.claude.com/docs/en/models/{slug}/overview",
+            "https://platform.claude.com/docs/en/api/http/models",
+        ],
+    }
+
+
+def _native_payload() -> dict[str, object]:
+    return {
+        "schema_version": "2.0.0",
+        "models": [
+            {
+                "provider": "openai",
+                "model_id": "gpt-test-1",
+                "native_capacity": _native_facts("openai", "gpt-test-1"),
+            },
+            {
+                "provider": "anthropic",
+                "model_id": "claude-test-2",
+                "native_capacity": _native_facts("anthropic", "claude-test-2"),
+            },
+            {"provider": "openai", "model_id": "gpt-no-facts"},
+        ],
+    }
+
+
+@pytest.fixture()
+def native_registry(tmp_path, monkeypatch):
+    path = tmp_path / "native_registry.json"
+    monkeypatch.setenv(llm_registry.ENV_MODEL_REGISTRY_CONFIG, str(path))
+
+    def write(payload: object, *, raw: str | None = None) -> None:
+        path.write_text(raw if raw is not None else json.dumps(payload), encoding="utf-8")
+
+    return write
+
+
+def test_native_capacity_openai_facts_are_returned_exactly(native_registry):
+    native_registry(_native_payload())
+    facts = llm_registry.native_capacity_facts_for("openai", "gpt-test-1")
+    assert facts == llm_registry.NativeCapacityFacts(
+        provider="openai",
+        model="gpt-test-1",
+        transport="openai-responses",
+        api_root="https://api.openai.com/v1",
+        count_endpoint="https://api.openai.com/v1/responses/input_tokens",
+        max_input_tokens=900000,
+        max_context_tokens=1000000,
+        max_output_tokens=100000,
+        provenance="openai-exact-model-docs:2026-11-01",
+    )
+
+
+def test_native_capacity_anthropic_facts_have_no_input_limit(native_registry):
+    native_registry(_native_payload())
+    facts = llm_registry.native_capacity_facts_for("anthropic", "claude-test-2")
+    assert facts.transport == "anthropic-messages"
+    assert facts.count_endpoint == "https://api.anthropic.com/v1/messages/count_tokens"
+    assert facts.max_input_tokens is None
+    assert facts.max_context_tokens == 200000
+    assert facts.provenance == "anthropic-exact-model-api+test-2-docs:2026-11-01"
+
+
+def test_native_capacity_registered_model_without_facts_is_unavailable(native_registry):
+    native_registry(_native_payload())
+    with pytest.raises(llm_registry.NativeCapacityUnavailable, match="facts unavailable"):
+        llm_registry.native_capacity_facts_for("openai", "gpt-no-facts")
+
+
+@pytest.mark.parametrize("identity", [(None, "gpt-test-1"), ("openai", 7)])
+def test_native_capacity_rejects_non_string_identity(native_registry, identity):
+    native_registry(_native_payload())
+    with pytest.raises(ValueError, match="invalid exact native capacity identity"):
+        llm_registry.native_capacity_facts_for(*identity)
+
+
+def test_native_capacity_unconfigured_registry_path_denies(monkeypatch):
+    monkeypatch.setattr(llm_registry, "_registry_path", lambda: None)
+    with pytest.raises(ValueError, match="unreadable or malformed"):
+        llm_registry.native_capacity_facts_for("openai", "gpt-test-1")
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ("{not json", "unreadable or malformed"),
+        ('{"schema_version": "2.0.0", "schema_version": "2.0.0"}', "unreadable or malformed"),
+        ('{"schema_version": "2.0.0", "models": [], "x": NaN}', "unreadable or malformed"),
+        ("[]", "unsupported native capacity registry schema"),
+        ('{"schema_version": "1.0.0", "models": []}', "unsupported native capacity registry"),
+        ('{"schema_version": "2.0.0", "models": {}}', "models must be a list"),
+        ('{"schema_version": "2.0.0", "models": ["row"]}', "malformed native capacity registry"),
+    ],
+)
+def test_native_capacity_malformed_registry_document_denies(native_registry, raw, message):
+    native_registry(None, raw=raw)
+    with pytest.raises(ValueError, match=message):
+        llm_registry.native_capacity_facts_for("openai", "gpt-test-1")
+
+
+def test_native_capacity_duplicate_key_cause_is_named(native_registry):
+    native_registry(None, raw='{"schema_version": "2.0.0", "schema_version": "2.0.0"}')
+    with pytest.raises(ValueError) as caught:
+        llm_registry.native_capacity_facts_for("openai", "gpt-test-1")
+    assert "duplicate native capacity registry JSON key" in str(caught.value.__cause__)
+
+
+def test_native_capacity_non_finite_cause_is_named(native_registry):
+    native_registry(None, raw='{"schema_version": "2.0.0", "models": [], "x": Infinity}')
+    with pytest.raises(ValueError) as caught:
+        llm_registry.native_capacity_facts_for("openai", "gpt-test-1")
+    assert "non-finite native capacity registry JSON number" in str(caught.value.__cause__)
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ({"provider": "openai", "model_id": " gpt-test-1"}, "malformed exact registry model"),
+        ({"provider": "openai", "model_id": ""}, "malformed exact registry model"),
+        ({"provider": "OpenAI", "model_id": "x"}, "noncanonical native capacity registry"),
+        ({"provider": "openai", "model_id": "gpt-test-1"}, "duplicate exact registry model"),
+    ],
+)
+def test_native_capacity_bad_model_rows_deny(native_registry, row, message):
+    payload = _native_payload()
+    payload["models"].append(row)
+    native_registry(payload)
+    with pytest.raises(ValueError, match=message):
+        llm_registry.native_capacity_facts_for("openai", "gpt-test-1")
+
+
+def test_native_capacity_unregistered_and_blocked_models_deny(native_registry):
+    payload = _native_payload()
+    payload["models"][0]["blocked"] = True
+    native_registry(payload)
+    for identity in [("openai", "gpt-test-1"), ("openai", "gpt-missing")]:
+        with pytest.raises(ValueError, match="unregistered or blocked"):
+            llm_registry.native_capacity_facts_for(*identity)
+
+
+def test_native_capacity_non_object_facts_deny(native_registry):
+    payload = _native_payload()
+    payload["models"][0]["native_capacity"] = ["not", "a", "dict"]
+    native_registry(payload)
+    with pytest.raises(ValueError, match="facts unavailable") as caught:
+        llm_registry.native_capacity_facts_for("openai", "gpt-test-1")
+    assert not isinstance(caught.value, llm_registry.NativeCapacityUnavailable)
+
+
+def test_native_capacity_unknown_provider_transport_denies(native_registry):
+    payload = _native_payload()
+    payload["models"].append(
+        {
+            "provider": "github-models",
+            "model_id": "gh-test",
+            "native_capacity": _native_facts("openai", "gh-test"),
+        }
+    )
+    native_registry(payload)
+    with pytest.raises(ValueError, match="unsupported native capacity provider/transport"):
+        llm_registry.native_capacity_facts_for("github-models", "gh-test")
+
+
+def _mutate_openai(mutation):
+    payload = _native_payload()
+    facts = payload["models"][0]["native_capacity"]
+    mutation(facts)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        (
+            lambda f: f.update(api_root="https://proxy.example/v1"),
+            "unsupported native capacity provider/transport",
+        ),
+        (lambda f: f.pop("max_input_tokens"), "missing or unknown native capacity facts"),
+        (lambda f: f.update(extra=1), "missing or unknown native capacity facts"),
+        (lambda f: f.update(max_output_tokens=0), "limits must be positive integers"),
+        (lambda f: f.update(max_input_tokens=True), "limits must be positive integers"),
+        (lambda f: f.update(max_context_tokens="1000"), "limits must be positive integers"),
+        (lambda f: f.update(as_of="2026-13-01"), "provenance date invalid"),
+        (lambda f: f.update(as_of=20261101), "provenance date invalid"),
+        (lambda f: f.update(as_of="20261101"), "provenance date invalid"),
+        (
+            lambda f: f.update(source_urls=["https://example.com"]),
+            "official exact-model provenance mismatch",
+        ),
+        (
+            lambda f: f.update(provenance="openai-exact-model-docs:2026-10-01"),
+            "official exact-model provenance mismatch",
+        ),
+    ],
+)
+def test_native_capacity_malformed_openai_facts_deny(native_registry, mutation, message):
+    native_registry(_mutate_openai(mutation))
+    with pytest.raises(ValueError, match=message):
+        llm_registry.native_capacity_facts_for("openai", "gpt-test-1")
+
+
+def test_native_capacity_rejects_noncanonical_model_identifier(native_registry):
+    payload = _native_payload()
+    payload["models"].append(
+        {
+            "provider": "openai",
+            "model_id": "GPT_Upper",
+            "native_capacity": _native_facts("openai", "GPT_Upper"),
+        }
+    )
+    native_registry(payload)
+    with pytest.raises(ValueError, match="invalid exact native capacity model identifier"):
+        llm_registry.native_capacity_facts_for("openai", "GPT_Upper")
+
+
+def test_native_capacity_anthropic_rejects_openai_only_input_limit(native_registry):
+    payload = _native_payload()
+    payload["models"][1]["native_capacity"]["max_input_tokens"] = 1000
+    native_registry(payload)
+    with pytest.raises(ValueError, match="missing or unknown native capacity facts"):
+        llm_registry.native_capacity_facts_for("anthropic", "claude-test-2")
+
+
+def test_selection_rows_that_are_not_objects_are_skipped(registry_at):
+    registry_at(
+        {
+            "selections": [
+                "openai:gpt-x",
+                {"profile": "p", "provider": "openai", "model_id": "gpt-x", "evidence_ids": []},
+            ]
+        }
+    )
+    decisions = llm_registry.load_selection_decisions()
+    assert [(d.profile, d.provider, d.model) for d in decisions] == [("p", "openai", "gpt-x")]
+
+
+def test_retired_keys_need_a_readable_registry_and_a_history_list(registry_at, monkeypatch):
+    monkeypatch.setattr(llm_registry, "_registry_path", lambda: None)
+    assert llm_registry.retired_selection_keys() == set()
+    monkeypatch.undo()
+    registry_at({"selection_history": {"profile": "p", "superseded_by": "retired"}})
+    assert llm_registry.retired_selection_keys() == set()
+    registry_at(
+        {
+            "selection_history": [
+                {"profile": "p", "provider": "openai", "superseded_by": "retired"},
+                {"profile": "q", "provider": "anthropic", "superseded_by": "claude-next"},
+                "not-a-row",
+            ]
+        }
+    )
+    # Only a "retired" supersession retires; a model swap does not.
+    assert llm_registry.retired_selection_keys() == {("p", "openai")}

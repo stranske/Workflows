@@ -52,6 +52,13 @@ inputs:
   pr_number_env_name:
     description: Environment variable name that receives runner_pr_number.
     required: true
+  bootstrap_token:
+    description: >-
+      Optional App token scoped for stranske/Workflows checkouts (minted before
+      agent-run-base loads). Used for the .workflows-lib sparse checkout when
+      the runtime App token cannot read that repository.
+    required: false
+    default: ''
 
 outputs:
   checkout_token:
@@ -159,4 +166,4 @@ runs:
           .github
           tools
           scripts
-        token: ${{ steps.auth_token.outputs.checkout_token }}
+        token: ${{ inputs.bootstrap_token || steps.auth_token.outputs.checkout_token }}

@@ -104,7 +104,6 @@ on:
         type: choice
         options:
           - auto
-          - github-models
           - openai
           - anthropic
         default: 'auto'

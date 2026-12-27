@@ -23,7 +23,9 @@ def _write_pins(path: Path) -> None:
 
 def _write_pyproject(path: Path) -> None:
     path.write_text(
-        '[project.optional-dependencies]\ndev = [\n  "black==26.5.1",\n  "ruff==0.16.2",\n]\n',
+        '[project.optional-dependencies]\ndev = [\n  "black==26.5.1",\n  "ruff==0.16.2",\n]\n'
+        + "\n"
+        + sdd.uv_age_limit_block(),
         encoding="utf-8",
     )
 

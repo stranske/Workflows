@@ -83,6 +83,26 @@ def lane_for(pr: dict[str, Any]) -> str:
 RENOVATE_AUTHORS = frozenset({"renovate[bot]", "app/renovate"})
 
 
+def renovate_guard_fresh_eval_open(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Open Renovate PRs whose guard status is stuck on a fresh-eval failure.
+
+    An incomplete guard scan cannot be presented as a measured zero.
+    """
+    collection = snapshot.get("collection") or {}
+    guard_scan_complete = collection.get("guard_scan_complete", True)
+
+    if "open_renovate_guard_fresh_eval" not in snapshot:
+        return {"measured": False, "count": None, "pulls": []}
+
+    # If the guard scan was incomplete, we cannot present this as measured
+    # (an incomplete scan cannot render as a measured zero)
+    if not guard_scan_complete:
+        return {"measured": False, "count": None, "pulls": []}
+
+    pulls = list(snapshot.get("open_renovate_guard_fresh_eval") or [])
+    return {"measured": True, "count": len(pulls), "pulls": pulls}
+
+
 def renovate_liveness(snapshot: dict[str, Any], start: datetime, end: datetime) -> dict[str, Any]:
     """Renovate PRs created per repository in the reporting window.
 
@@ -381,6 +401,7 @@ def calculate(snapshot: dict[str, Any], now: datetime) -> dict[str, Any]:
         "stable_median_head_to_seal_minutes": median_head_to_seal,
         "stable_pr_churn": stable_churn,
         "renovate_liveness": renovate_liveness(snapshot, window_start, window_end),
+        "renovate_guard_fresh_eval_open": renovate_guard_fresh_eval_open(snapshot),
     }
     breaches = {
         "generated_prs": generated_total > THRESHOLDS["generated_prs"],
@@ -410,6 +431,10 @@ def calculate(snapshot: dict[str, Any], now: datetime) -> dict[str, Any]:
     # an unexplained incomplete window or any eligible failure stays unknown.
     if original_failures and not collection["failures"]:
         collection["window_complete"] = True
+    if not collection.get("window_complete", False) or collection.get("failures"):
+        advisory_state = "unknown"
+    else:
+        advisory_state = "breach" if any(breaches.values()) else "baseline-pass"
     return {
         "schema": "dependency-sync-efficiency/v1",
         "generated_at": now.isoformat().replace("+00:00", "Z"),
@@ -423,22 +448,60 @@ def calculate(snapshot: dict[str, Any], now: datetime) -> dict[str, Any]:
         "thresholds": THRESHOLDS,
         "advisory_slo": {
             "breaches": breaches,
-            "state": (
-                "unknown"
-                if not collection.get("window_complete", False) or collection.get("failures")
-                else "breach" if any(breaches.values()) else "baseline-pass"
-            ),
+            "state": advisory_state,
         },
     }
 
 
 def fingerprint(report: dict[str, Any]) -> str:
+    """Identify the report's *result*, not the window it was sampled in.
+
+    Hashes the objective results (advisory SLO state and per-metric breach
+    flags) and the collection status. Timestamps, window bounds, collection
+    limitations (which name the window) and raw metric numbers are left out, so
+    a later window with the same result keeps the same fingerprint and Health 83
+    edits its latest tracker comment instead of posting another one (#6043).
+    Any change in state or in a breach flag (met to missed or back) changes it.
+    """
+    collection = report["collection"]
+    advisory = report["advisory_slo"]
     evidence = {
-        "collection": report["collection"],
-        "metrics": report["metrics"],
-        "advisory_slo": report["advisory_slo"],
+        "collection": {
+            "history_complete": bool(collection.get("history_complete", False)),
+            "window_complete": bool(collection.get("window_complete", False)),
+            "failures": sorted(str(failure) for failure in collection.get("failures", [])),
+        },
+        "advisory_slo": {
+            "state": advisory.get("state"),
+            "breaches": dict(advisory.get("breaches", {})),
+        },
     }
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def renovate_guard_fresh_eval_open_lines(metric: dict[str, Any]) -> list[str]:
+    if not metric.get("measured"):
+        return [
+            "Open Renovate PRs with guard "
+            '"fresh evaluation required": **unmeasured** (guard scan incomplete or collector did not scan).'
+        ]
+    pulls = metric.get("pulls") or []
+    lines = [
+        'Open Renovate PRs with guard "fresh evaluation required": '
+        f"**{metric['count']}** (fleet target after guard fix rollout: 0)",
+    ]
+    if not pulls:
+        return lines
+    lines += [
+        "",
+        "| Repository | PR | Guard description |",
+        "| --- | ---: | --- |",
+        *[
+            f"| {item['repo']} | #{item['number']} | {item.get('guard_description', '')} |"
+            for item in pulls
+        ],
+    ]
+    return lines
 
 
 def renovate_liveness_lines(liveness: dict[str, Any]) -> list[str]:
@@ -545,6 +608,12 @@ def markdown(report: dict[str, Any]) -> str:
             "## Renovate liveness",
             "",
             *renovate_liveness_lines(metrics.get("renovate_liveness") or {}),
+            "",
+            "## Renovate guard fresh-eval stuck (open)",
+            "",
+            *renovate_guard_fresh_eval_open_lines(
+                metrics.get("renovate_guard_fresh_eval_open") or {}
+            ),
             "",
             "## Collection limits",
             "",

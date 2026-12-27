@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import pytest
 from tools import evaluate_model_benchmark as evaluator
@@ -346,3 +348,402 @@ def test_override_must_be_an_object(invalid_overrides):
 
     with pytest.raises(ValueError, match="must be an object"):
         evaluator.evaluate_benchmark(_thin_payload(), policy)
+
+
+def test_wilson_interval_zero_total():
+    result = evaluator.wilson_interval(0, 0)
+    assert result == (0.0, 1.0)
+
+
+def test_nearest_rank_p95_empty_values():
+    result = evaluator._nearest_rank_p95([])
+    assert result == 0.0
+
+
+def test_case_outcome_invalid_expected_verdict():
+    with pytest.raises(ValueError, match="invalid expected_verdict"):
+        evaluator._case_outcome(
+            {
+                "case_id": "1",
+                "expected_verdict": "INVALID",
+                "actual_verdict": "PASS",
+                "schema_valid": True,
+            }
+        )
+
+
+def test_case_outcome_invalid_actual_verdict():
+    with pytest.raises(ValueError, match="invalid actual_verdict"):
+        evaluator._case_outcome(
+            {
+                "case_id": "1",
+                "expected_verdict": "PASS",
+                "actual_verdict": "INVALID",
+                "schema_valid": True,
+            }
+        )
+
+
+def test_required_nonnegative_metric_missing_field():
+    with pytest.raises(ValueError, match="missing"):
+        evaluator._required_nonnegative_metric({"case_id": "1"}, "1", "total_cost_usd")
+
+
+def test_required_nonnegative_metric_invalid_bool():
+    with pytest.raises(ValueError, match="invalid"):
+        evaluator._required_nonnegative_metric(
+            {"case_id": "1", "total_cost_usd": True}, "1", "total_cost_usd"
+        )
+
+
+def test_required_nonnegative_metric_non_finite():
+    with pytest.raises(ValueError, match="invalid"):
+        evaluator._required_nonnegative_metric(
+            {"case_id": "1", "total_cost_usd": float("inf")}, "1", "total_cost_usd"
+        )
+
+
+def test_required_nonnegative_metric_negative():
+    with pytest.raises(ValueError, match="invalid"):
+        evaluator._required_nonnegative_metric(
+            {"case_id": "1", "total_cost_usd": -1.0}, "1", "total_cost_usd"
+        )
+
+
+def test_validate_paired_cases_non_dict_candidate():
+    with pytest.raises(ValueError, match="must be an object"):
+        evaluator._validate_paired_cases(["not-a-dict"])
+
+
+def test_validate_paired_cases_missing_cases_list():
+    with pytest.raises(ValueError, match="requires a cases list"):
+        evaluator._validate_paired_cases([{"not_cases": []}])
+
+
+def test_validate_paired_cases_duplicate_case_ids():
+    with pytest.raises(ValueError, match="unique non-empty case_id values"):
+        evaluator._validate_paired_cases(
+            [
+                {
+                    "cases": [
+                        {
+                            "case_id": "1",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        },
+                        {
+                            "case_id": "1",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        },
+                    ]
+                }
+            ]
+        )
+
+
+def test_validate_paired_cases_empty_case_id():
+    with pytest.raises(ValueError, match="unique non-empty case_id values"):
+        evaluator._validate_paired_cases(
+            [
+                {
+                    "cases": [
+                        {
+                            "case_id": "",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        }
+                    ]
+                }
+            ]
+        )
+
+
+def test_validate_paired_cases_mismatched_case_ids():
+    with pytest.raises(ValueError, match="same paired case IDs"):
+        evaluator._validate_paired_cases(
+            [
+                {
+                    "cases": [
+                        {
+                            "case_id": "1",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        }
+                    ]
+                },
+                {
+                    "cases": [
+                        {
+                            "case_id": "2",
+                            "category": "test",
+                            "expected_verdict": "PASS",
+                            "actual_verdict": "PASS",
+                            "schema_valid": True,
+                            "total_cost_usd": 0.1,
+                            "latency_ms": 100,
+                        }
+                    ]
+                },
+            ]
+        )
+
+
+def test_metrics_missing_category():
+    with pytest.raises(ValueError, match="every case requires case_id and category"):
+        evaluator._metrics(
+            [
+                {
+                    "case_id": "1",
+                    "category": "",
+                    "expected_verdict": "PASS",
+                    "actual_verdict": "PASS",
+                    "schema_valid": True,
+                    "total_cost_usd": 0.1,
+                    "latency_ms": 100,
+                }
+            ]
+        )
+
+
+def test_metrics_duplicate_case_id():
+    with pytest.raises(ValueError, match="duplicate case_id"):
+        evaluator._metrics(
+            [
+                {
+                    "case_id": "1",
+                    "category": "test",
+                    "expected_verdict": "PASS",
+                    "actual_verdict": "PASS",
+                    "schema_valid": True,
+                    "total_cost_usd": 0.1,
+                    "latency_ms": 100,
+                },
+                {
+                    "case_id": "1",
+                    "category": "test",
+                    "expected_verdict": "PASS",
+                    "actual_verdict": "PASS",
+                    "schema_valid": True,
+                    "total_cost_usd": 0.1,
+                    "latency_ms": 100,
+                },
+            ]
+        )
+
+
+def test_evaluate_benchmark_unknown_profile():
+    policy = {"profiles": {}}
+    with pytest.raises(ValueError, match="unknown benchmark profile"):
+        evaluator.evaluate_benchmark({"profile": "unknown", "candidates": []}, policy)
+
+
+def test_evaluate_benchmark_invalid_candidates():
+    policy = _policy()
+    with pytest.raises(ValueError, match="baseline and at least one candidate"):
+        evaluator.evaluate_benchmark({"profile": "verifier-balanced", "candidates": []}, policy)
+
+
+def test_evaluate_benchmark_empty_model_id():
+    policy = _policy()
+    # Two distinct candidates clear the count check, so only the empty id can reject.
+    with pytest.raises(ValueError, match="provider/model_id values must be non-empty and unique"):
+        evaluator.evaluate_benchmark(
+            {
+                "profile": "verifier-balanced",
+                "candidates": [
+                    {"model_id": "  ", "provider": "openai", "cases": []},
+                    {"model_id": "m1", "provider": "openai", "cases": []},
+                ],
+            },
+            policy,
+        )
+
+
+def test_evaluate_benchmark_duplicate_model_id():
+    policy = _policy()
+    with pytest.raises(ValueError, match="provider/model_id values must be non-empty and unique"):
+        evaluator.evaluate_benchmark(
+            {
+                "profile": "verifier-balanced",
+                "candidates": [
+                    {"model_id": "m1", "provider": "openai", "cases": []},
+                    {"model_id": "m1", "provider": "openai", "cases": []},
+                ],
+            },
+            policy,
+        )
+
+
+def test_evaluate_benchmark_baseline_not_in_candidates():
+    policy = _policy()
+    with pytest.raises(ValueError, match="baseline_model_id must identify one candidate"):
+        evaluator.evaluate_benchmark(
+            {
+                "profile": "verifier-balanced",
+                "baseline_model_id": "m1",
+                "candidates": [
+                    {"model_id": "m2", "provider": "openai", "cases": []},
+                    {"model_id": "m3", "provider": "openai", "cases": []},
+                ],
+            },
+            policy,
+        )
+
+
+def test_evaluate_benchmark_missing_required_fields():
+    policy = _policy()
+    with pytest.raises(
+        ValueError, match="benchmark_id.*corpus_version.*prompt_version.*measured_at"
+    ):
+        evaluator.evaluate_benchmark(
+            {
+                "profile": "verifier-balanced",
+                "baseline_model_id": "m1",
+                "benchmark_id": "",
+                "corpus_version": "v1",
+                "prompt_version": "v1",
+                "measured_at": "2026-01-01",
+                "candidates": [
+                    {"model_id": "m1", "provider": "openai", "cases": []},
+                    {"model_id": "m2", "provider": "openai", "cases": []},
+                ],
+            },
+            policy,
+        )
+
+
+def test_load_object_non_dict_json(tmp_path):
+    path = tmp_path / "test.json"
+    path.write_text("[1, 2, 3]")
+    with pytest.raises(ValueError, match="must contain a JSON object"):
+        evaluator._load_object(path)
+
+
+def test_main_writes_report_and_exits_zero_when_recommendation_exists(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    benchmark = tmp_path / "benchmark.json"
+    policy = tmp_path / "policy.json"
+    output = tmp_path / "out.json"
+    benchmark.write_text(json.dumps(_payload()), encoding="utf-8")
+    policy.write_text(json.dumps(_policy()), encoding="utf-8")
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)]) == 0
+
+    rendered = capsys.readouterr().out
+    assert json.loads(rendered)["recommended_model_id"] == "candidate"
+    assert json.loads(output.read_text(encoding="utf-8"))["recommended_model_id"] == "candidate"
+
+
+def test_main_exits_one_when_no_candidate_passes_gates(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    benchmark = tmp_path / "benchmark.json"
+    policy = tmp_path / "policy.json"
+    payload = _payload(candidate_false_passes=8)
+    payload["candidates"][0]["cases"] = _cases(cost=0.02, latency=900, false_passes=8)
+    benchmark.write_text(json.dumps(payload), encoding="utf-8")
+    policy.write_text(json.dumps(_policy()), encoding="utf-8")
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["recommended_model_id"] is None
+
+
+def test_main_exits_two_on_invalid_benchmark_json(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    benchmark = tmp_path / "broken.json"
+    policy = tmp_path / "policy.json"
+    benchmark.write_text("{not json", encoding="utf-8")
+    policy.write_text(json.dumps(_policy()), encoding="utf-8")
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 2
+    assert "benchmark error:" in capsys.readouterr().err
+
+
+def _write_json(path: Path, payload) -> Path:
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_main_prints_and_writes_report_with_recommendation(tmp_path, capsys):
+    benchmark = _write_json(tmp_path / "bench.json", _payload())
+    policy = _write_json(tmp_path / "policy.json", _policy())
+    output = tmp_path / "report.json"
+
+    exit_code = evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)])
+
+    assert exit_code == 0
+    printed = capsys.readouterr().out
+    report = json.loads(printed)
+    assert report["recommended_model_id"] == "candidate"
+    assert report["benchmark_id"] == "bench-1"
+    assert output.read_text(encoding="utf-8") == printed
+
+
+def test_main_returns_one_when_no_model_is_recommended(tmp_path, capsys):
+    benchmark = _write_json(tmp_path / "bench.json", _thin_payload())
+    policy = _write_json(tmp_path / "policy.json", _policy())
+    output = tmp_path / "report.json"
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)]) == 1
+    printed = capsys.readouterr().out
+    report = json.loads(printed)
+    assert report["recommended_model_id"] is None
+    assert output.read_text(encoding="utf-8") == printed
+
+    output.unlink()
+    assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 1
+    assert capsys.readouterr().out == printed
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["bench.json", "policy.json"]
+
+
+def test_main_rejects_non_object_benchmark(tmp_path, capsys):
+    benchmark = _write_json(tmp_path / "bench.json", ["not", "an", "object"])
+    policy = _write_json(tmp_path / "policy.json", _policy())
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"benchmark error: {benchmark} must contain a JSON object\n"
+
+
+@pytest.mark.parametrize("problem", ["missing", "bad-json", "invalid-benchmark"])
+def test_main_reports_load_and_validation_errors(tmp_path, capsys, problem):
+    policy = _write_json(tmp_path / "policy.json", _policy())
+    benchmark = tmp_path / "bench.json"
+    output = tmp_path / "report.json"
+    if problem == "bad-json":
+        benchmark.write_text("{not json", encoding="utf-8")
+    elif problem == "invalid-benchmark":
+        _write_json(benchmark, {"profile": "unknown-profile", "candidates": []})
+
+    assert evaluator.main([str(benchmark), "--policy", str(policy), "--output", str(output)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert not output.exists()
+    assert captured.err.startswith("benchmark error: ")
+    if problem == "missing":
+        assert str(benchmark) in captured.err
+    elif problem == "bad-json":
+        assert "Expecting" in captured.err
+    else:
+        assert "unknown benchmark profile: unknown-profile" in captured.err

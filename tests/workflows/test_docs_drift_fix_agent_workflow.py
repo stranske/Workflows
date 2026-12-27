@@ -46,19 +46,20 @@ def test_docs_drift_apply_lane_is_not_cancelled() -> None:
     assert "steps.plan.outputs.findings != '0'" in apply_step["if"]
 
 
-# Owner decision 2026-12-08: the weekly schedule applies in stranske/Workflows only. Consumer repos
-# get this file byte-identical (test above) and must stay report-only on schedule.
+# Owner decision 2026-12-25 (replacing 2026-12-08's Workflows-only limit): the weekly schedule files a
+# repair in every repository that gets this file, except stranske/Template, where no lane works.
 APPLY_TRIGGER = (
     "(github.event_name == 'workflow_dispatch' && inputs.apply) || "
-    "(github.event_name == 'schedule' && github.repository == 'stranske/Workflows')"
+    "(github.event_name == 'schedule' && github.repository != 'stranske/Template')"
 )
 
 
-def test_scheduled_apply_is_limited_to_workflows_and_labels_a_priority() -> None:
+def test_scheduled_apply_runs_everywhere_but_template_and_labels_a_priority() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     steps = yaml.safe_load(source)["jobs"]["docs-drift-fix-agent"]["steps"]
     apply_step = next(step for step in steps if step["name"] == "Create repair issues")
-    assert "github.repository == 'stranske/Workflows'" in apply_step["if"]
+    assert "github.repository != 'stranske/Template'" in apply_step["if"]
+    assert "github.repository ==" not in source
     assert apply_step["if"].count("github.event_name == 'schedule'") == 1
     assert '--priority-label "priority:normal"' in apply_step["run"]
     assert 'gh label create "priority:normal"' in apply_step["run"]
@@ -74,3 +75,5 @@ def test_workflow_scans_all_docs_with_full_history() -> None:
     for step in (plan_step, apply_step):
         assert step["run"].count("--all-docs") == 1
         assert step["run"].count("--require-history") == 1
+        # One page at a time is what bounds filing in every repository.
+        assert step["run"].count("--worst-page") == 1

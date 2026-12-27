@@ -154,9 +154,31 @@ function summarizeResults(results) {
   return counts;
 }
 
+function normalizeRepoName(repo) {
+  return typeof repo === 'string' ? repo.trim().toLowerCase() : '';
+}
+
+// Targets the run planned to sync that have no result row. A lost result
+// artifact must not look the same as "no repositories were due".
+function findMissingResults(results, targetRepos) {
+  const reported = new Set(
+    (results || []).map((result) => normalizeRepoName(result && result.repo)),
+  );
+  const missing = [];
+  const seen = new Set();
+  for (const repo of targetRepos || []) {
+    const key = normalizeRepoName(repo);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (!reported.has(key)) missing.push(repo);
+  }
+  return missing;
+}
+
 function buildSyncRunReport({
   results = [],
   targetRepos = [],
+  resultsExpected = true,
   registeredRepos = [],
   templateHash = '',
   dryRun = false,
@@ -177,6 +199,8 @@ function buildSyncRunReport({
       force: Boolean(force),
     },
     summary: summarizeResults(results),
+    // When the sync job was skipped on purpose, no results were ever due.
+    missing_results: resultsExpected ? findMissingResults(results, targetRepos) : [],
     results,
   };
 }
@@ -202,6 +226,13 @@ function buildMarkdownSummary(report) {
       lines.push(`| ${status} | ${count} |`);
     }
   }
+  const missing = Array.isArray(report.missing_results) ? report.missing_results : [];
+  if (missing.length) {
+    lines.push('', `### Missing results (${missing.length})`, '');
+    for (const repo of missing) {
+      lines.push(`- ${repo}`);
+    }
+  }
   lines.push('', 'Artifact: `consumer-sync-run-report`');
   return `${lines.join('\n')}\n`;
 }
@@ -213,6 +244,7 @@ module.exports = {
   CANARY_EVIDENCE_SCHEMA,
   buildNoChangeCanaryEvidence,
   summarizeResults,
+  findMissingResults,
   buildSyncRunReport,
   buildMarkdownSummary,
 };

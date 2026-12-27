@@ -22,7 +22,11 @@ function buildMockGithub({ pr, gateConclusion, runId, jobs, logs, rateLimit }) {
   };
   
   return {
+    paginate: async (fn, params) => (await fn(params)).data,
     rest: {
+      issues: {
+        listComments: async () => ({ data: [] }),
+      },
       pulls: {
         get: async () => ({ data: pr }),
       },

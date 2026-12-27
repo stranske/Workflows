@@ -11,9 +11,10 @@ bootstrap path is stuck. Deeper references remain in the linked source docs.
    `summary` in `.github/workflows/pr-00-gate.yml`.
 3. If the PR is docs-only, confirm the Gate detect job marked `doc_only=true`
    and that heavy jobs were skipped intentionally.
-4. If Gate failed because an upstream reusable job failed, use
-   [`docs/ci/WORKFLOWS.md`](../ci/WORKFLOWS.md) to find the workflow file and
-   rerun or patch the underlying job.
+4. If Gate failed because a reusable workflow job failed, use
+   [`docs/ci/WORKFLOWS.md`](../ci/WORKFLOWS.md) to find the source workflow file.
+   Reusable workflows are `workflow_call` only; rerun the failed job inside the
+   Gate run for the current PR head, or fix the source workflow and push a new commit.
 
 Related docs:
 

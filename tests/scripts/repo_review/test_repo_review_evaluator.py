@@ -1387,9 +1387,13 @@ def test_priority_tiering_respects_explicit_naming_and_opt_in(tmp_path: Path) ->
         },
     }
     queue_named = evaluator.build_approved_issue_queue([state], feedback_named, "2026-05-01")
-    named_titles = {item["title"] for item in queue_named["issues"]}
-    assert "Add high-priority release gate" in named_titles
-    assert "Audit duplicate-dedup pattern across modules" not in named_titles
+    assert [
+        (item["title"], item["priority"], item["labels"]) for item in queue_named["issues"]
+    ] == [
+        ("Add high-priority release gate", "high", ["repo-review-approved", "priority:high"]),
+        ("Add normal-priority smoke gate", "normal", ["repo-review-approved", "priority:normal"]),
+        ("Add low-priority cleanup gate", "low", ["repo-review-approved", "priority:low"]),
+    ]
 
     # (b) auto_approve_high opts the repo into unattended high-stakes approval:
     #     all four candidates (incl. high + meta) materialize.
@@ -2454,3 +2458,200 @@ def test_no_new_work_surfaces_agree_on_what_is_substantive(
     assert bool(section) is complete
     assert ("missing review evidence traces" in errors) is not complete
     assert f"Round 2 dual no-new-work justifications: `{substantive}`" in packet
+
+
+def test_write_packet_summary_reports_undecided_agreed_candidates_total_and_by_repo(
+    tmp_path: Path,
+) -> None:
+    alpha_dir = tmp_path / "Alpha"
+    beta_dir = tmp_path / "Beta"
+    alpha_dir.mkdir()
+    beta_dir.mkdir()
+    (alpha_dir / "README.md").write_text("# Alpha\n", encoding="utf-8")
+    (beta_dir / "README.md").write_text("# Beta\n", encoding="utf-8")
+
+    alpha_cfg = evaluator.RepoConfig("stranske/Alpha", "Alpha", "active", "weekly", "alpha anchor")
+    beta_cfg = evaluator.RepoConfig("stranske/Beta", "Beta", "active", "weekly", "beta anchor")
+    alpha_state = evaluator.collect_repo_state(
+        tmp_path,
+        alpha_cfg,
+        round2_converged={
+            "schema_version": "v1",
+            "repo": "stranske/Alpha",
+            "converged_candidates": [
+                {"title": "First alpha gap"},
+                {"title": "Second alpha gap"},
+            ],
+            "deadlocked_candidates": [],
+        },
+        remote_progress={},
+    )
+    beta_state = evaluator.collect_repo_state(
+        tmp_path,
+        beta_cfg,
+        round2_converged={
+            "schema_version": "v1",
+            "repo": "stranske/Beta",
+            "converged_candidates": [{"title": "Beta gap"}],
+            "deadlocked_candidates": [],
+        },
+        remote_progress={},
+    )
+
+    output_dir = tmp_path / "out"
+    evaluator.write_packet(
+        output_dir,
+        [alpha_state, beta_state],
+        generated_on="2026-12-23",
+        approved_queue={
+            "issues": [{"repo": "stranske/Alpha", "title": "First alpha gap"}],
+        },
+    )
+
+    packet = (output_dir / "human-decision-packet.md").read_text(encoding="utf-8")
+    summary_section = packet.split("## Summary", 1)[1].split("## Standard Review Process", 1)[0]
+    assert "- Undecided agreed candidates: `2` (across `2` repos)" in summary_section
+    assert "  - `stranske/Alpha`: `1`" in summary_section
+    assert "  - `stranske/Beta`: `1`" in summary_section
+
+    summary_json = json.loads((output_dir / "repo-review-summary.json").read_text(encoding="utf-8"))
+    assert summary_json["undecided_agreed_candidate_count"] == 2
+    assert summary_json["undecided_agreed_candidates_by_repo"] == {
+        "stranske/Alpha": 1,
+        "stranske/Beta": 1,
+    }
+
+
+def _top_up_state(tmp_path: Path, repo: str) -> dict[str, object]:
+    """Active repo state with a fresh round-2 set: low, normal, high and meta."""
+    name = repo.split("/", 1)[1]
+    repo_dir = tmp_path / name
+    repo_dir.mkdir(parents=True)
+    (repo_dir / "README.md").write_text(f"# {name}\n", encoding="utf-8")
+    config = evaluator.RepoConfig(
+        repo=repo,
+        local_path=name,
+        status="active",
+        cadence="weekly",
+        decision_anchor=f"{name} workflow",
+    )
+    converged = {
+        "schema_version": "v1",
+        "repo": repo,
+        "synthesized_at": "2026-12-20T09:00:00+00:00",
+        "converged_candidates": [
+            _make_converged_candidate(f"Add {name} low-priority cleanup gate", priority="low"),
+            _make_converged_candidate(f"Add {name} normal-priority smoke gate"),
+            _make_converged_candidate(f"Add {name} high-priority release gate", priority="high"),
+        ],
+        "deadlocked_candidates": [],
+        "meta_candidate": _make_converged_candidate(
+            f"Audit {name} duplicate-dedup pattern", scope="audit"
+        ),
+    }
+    return evaluator.collect_repo_state(
+        tmp_path,
+        config,
+        review_profile={
+            "progress_summary": f"{name} has model surfaces and needs operational proof.",
+            "readiness_summary": f"{name} needs deterministic smoke coverage before release.",
+            "review_focus": ["Verify the release smoke path before upload."],
+            "concerns": ["Do not treat fallback-only tests as readiness."],
+        },
+        round2_converged=converged,
+        remote_progress={},
+    )
+
+
+def test_build_approved_issue_queue_top_up(tmp_path: Path) -> None:
+    """#6290/#6074: with the production feedback config, top-up repos queue their
+    agreed round-2 candidates (priority:high included) on a new cycle, whether the
+    repo is omitted (default 'defer'), carries a stale approval pin, or recorded
+    'no_new_work_accept' for an earlier cycle. Meta-audit stays held back and a
+    repo outside top_up.repositories is unaffected.
+
+    Deliberate break: on the pre-fix builder this queue is empty (the 'approve'
+    check, the stale-feedback guard and the high-priority tier hold every item).
+    """
+    config_path = Path(__file__).resolve().parents[3] / "config" / "repo_review_feedback.json"
+    feedback = json.loads(config_path.read_text(encoding="utf-8"))
+    top_up = set(feedback["top_up"]["repositories"])
+    omitted = "stranske/Ready"
+    stale_pin = "stranske/Trend_Model_Project"
+    no_new_work = "stranske/Portable-Alpha-Extension-Model"
+    outside = "stranske/Workflows"
+    # Guard the production shape this test claims to exercise.
+    assert {omitted, stale_pin, no_new_work} <= top_up and outside not in top_up
+    assert omitted not in feedback["decisions"]
+    assert feedback["defaults"]["omitted_repo_decision"] == "defer"
+    assert feedback["decisions"][stale_pin]["approved_converged_synthesized_at"] != (
+        "2026-12-20T09:00:00+00:00"
+    )
+    assert feedback["decisions"][no_new_work]["decision"] == "no_new_work_accept"
+
+    repos = [omitted, stale_pin, no_new_work, outside]
+    states = [_top_up_state(tmp_path, repo) for repo in repos]
+
+    queue = evaluator.build_approved_issue_queue(states, feedback, "2026-12-26")
+
+    queued = {(item["repo"], item["title"], item["priority"]) for item in queue["issues"]}
+    expected = set()
+    for repo in (omitted, stale_pin, no_new_work):
+        name = repo.split("/", 1)[1]
+        expected |= {
+            (repo, f"Add {name} low-priority cleanup gate", "low"),
+            (repo, f"Add {name} normal-priority smoke gate", "normal"),
+            (repo, f"Add {name} high-priority release gate", "high"),
+        }
+    assert queued == expected
+    assert all(item["body_valid"] and item["review_evidence_trace"] for item in queue["issues"])
+    assert not any("stale-feedback guard" in warning for warning in queue["warnings"])
+    held = [w for w in queue["warnings"] if "high-stakes tiering guard" in w]
+    assert len(held) == 3 and all("(meta-audit)" in warning for warning in held)
+
+    # Explicit drops and deeper-review routings still win over top-up.
+    feedback["decisions"][omitted] = {"decision": "deeper-review"}
+    feedback["decisions"][stale_pin] = dict(
+        feedback["decisions"][stale_pin], dropped_candidates=[3]
+    )
+    queue = evaluator.build_approved_issue_queue(states, feedback, "2026-12-26")
+    queued_repos = [(item["repo"], item["candidate_index"]) for item in queue["issues"]]
+    assert all(repo != omitted for repo, _ in queued_repos)
+    assert sorted(i for repo, i in queued_repos if repo == stale_pin) == [1, 2]
+
+
+def test_build_approved_issue_queue_top_up_stale_selector_keeps_tier_guard(
+    tmp_path: Path,
+) -> None:
+    """A top-up repo's stale candidate selectors (pinned to an older converged set)
+    must not exempt the meta-audit candidate now at that index from the tier guard;
+    current-cycle selectors still do."""
+    config_path = Path(__file__).resolve().parents[3] / "config" / "repo_review_feedback.json"
+    feedback = json.loads(config_path.read_text(encoding="utf-8"))
+    repo = "stranske/Trend_Model_Project"
+    name = repo.split("/", 1)[1]
+    meta_title = f"Audit {name} duplicate-dedup pattern"
+    states = [_top_up_state(tmp_path, repo)]
+    # Candidate 4 is the meta-audit; name it by index and by title in a stale pin.
+    feedback["decisions"][repo] = dict(
+        feedback["decisions"][repo],
+        approved_candidates=[1, 4],
+        approved_title_patterns=[f"^{meta_title}"],
+    )
+    assert feedback["decisions"][repo]["approved_converged_synthesized_at"] != (
+        "2026-12-20T09:00:00+00:00"
+    )
+
+    queue = evaluator.build_approved_issue_queue(states, feedback, "2026-12-26")
+    titles = {item["title"] for item in queue["issues"]}
+    assert meta_title not in titles
+    assert len(titles) == 3
+    assert any(
+        "candidate 4 (meta-audit)" in w and "high-stakes tiering guard" in w
+        for w in queue["warnings"]
+    )
+
+    # Bound to the current cycle, the explicit naming exempts the meta candidate.
+    feedback["decisions"][repo]["approved_converged_synthesized_at"] = "2026-12-20T09:00:00+00:00"
+    queue = evaluator.build_approved_issue_queue(states, feedback, "2026-12-26")
+    assert meta_title in {item["title"] for item in queue["issues"]}

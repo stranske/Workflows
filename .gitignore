@@ -129,7 +129,9 @@ Pipfile.lock
 poetry.lock
 
 # --- Local repo-review output (ephemeral human decision packets) ---
-docs/reports/repo-review/
+docs/reports/repo-review/*
+!docs/reports/repo-review/improvements.json
+!docs/reports/repo-review/improvements.md
 
 # --- Local issue-completion dashboard cache (runtime artifact, regenerates) ---
 docs/reports/issue_completion_dashboard.md

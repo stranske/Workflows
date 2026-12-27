@@ -122,6 +122,7 @@ env:
     stranske/Doc-Lineage
     stranske/Deliverable-Render
     stranske/Manager-Mosaic
+    stranske/Manager-Diagnostics
 
 # Maint 68 and Maint 71 are both whole-body/head writers for the same stable
 # consumer PRs.  The shared repository-scoped group is the serialization
@@ -565,6 +566,7 @@ jobs:
           FORCE: ${{ inputs.force || false }}
           REQUESTED_REPOS: ${{ inputs.repos || '' }}
           CLEANUP_BRANCHES: ${{ inputs.cleanup_branches }}
+          URGENT_REASON: ${{ inputs.urgent_reason || '' }}
           REGISTERED_CONSUMER_REPOS: ${{ env.REGISTERED_CONSUMER_REPOS }}
         with:
           github-token: ${{ secrets.OWNER_PR_PAT }}
@@ -663,6 +665,15 @@ jobs:
             }
             core.notice(line);
             await core.summary.addRaw(`${line}\n`).write();
+            if (state.state === 'writer-active'
+                && (context.eventName === 'schedule' || process.env.URGENT_REASON)) {
+              const other = (state.runs || []).find(run => Number(run.id) === Number(state.run_id));
+              const warning = `Nothing was delivered: this ${context.eventName === 'schedule' ? 'scheduled' : 'urgent'} `
+                + `Maint 68 run stood aside because another Maint 68 run is writing (run ${state.run_id}${other?.html_url ? `, ${other.html_url}` : ''}); `
+                + `changed repos ${changedCount} are waiting for the next delivery.`;
+              core.warning(warning);
+              await core.summary.addRaw(`${warning}\n`).write();
+            }
             core.setOutput('allowed', String(state.eligible));
 
       - name: Authorize canary payload mutation
@@ -1833,6 +1844,10 @@ jobs:
           fi
           matching_existing=false
           migrating_legacy_lifecycle=false
+          guard_fail() {
+            echo "::error::Guard check failed. Expected: $1; observed: $2; next action: $3"
+            exit 1
+          }
           if [ "${LMS_GUARD:-false}" = true ]; then
             inspect_guard_slot() {
               node ../.delivery-tools/.github/scripts/consumer_sync/lms_guard_stage.js
@@ -1842,20 +1857,20 @@ jobs:
             case "$guard_action" in
               existing)
                 number=$(jq -er .pr <<<"$guard_slot")
-                [ "$number" = "$existing_pr" ] || exit 1
+                [ "$number" = "$existing_pr" ] || guard_fail "guard PR number to equal existing PR '$existing_pr'" "guard PR number '$number'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing"
                 echo "status=existing_pr" >> "$GITHUB_OUTPUT"
                 echo "pr_number=$number" >> "$GITHUB_OUTPUT"
                 echo "pr_url=https://github.com/$TARGET_REPOSITORY/pull/$number" >> "$GITHUB_OUTPUT"
                 exit 0 ;;
               resume)
-                [ -z "$existing_pr" ] || exit 1
+                [ -z "$existing_pr" ] || guard_fail "no existing PR while resuming the guard slot" "existing PR '$existing_pr'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing"
                 existing_head=$(jq -er .head <<<"$guard_slot")
                 git fetch --quiet origin "$existing_head"
                 matching_existing=true
                 head_observed_sha="$existing_head"
                 head_observed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
-              advance) [ -z "$existing_pr" ] || exit 1 ;;
-              *) exit 1 ;;
+              advance) [ -z "$existing_pr" ] || guard_fail "no existing PR while advancing the guard slot" "existing PR '$existing_pr'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing" ;;
+              *) guard_fail "guard action to be one of existing, resume or advance" "guard action '$guard_action'" "wait for the in-flight guard run to finish, then re-run" ;;
             esac
           fi
           if [ -n "$existing_pr" ] \
@@ -2022,7 +2037,8 @@ jobs:
                 --force-with-lease="refs/heads/$branch_name:$existing_head" \
                 origin "$signed_commit_sha:refs/heads/$branch_name"
             elif [ "${LMS_GUARD:-false}" = true ]; then
-              [ "$(inspect_guard_slot)" = "$guard_slot" ] || exit 1
+              latest_guard_slot=$(inspect_guard_slot)
+              [ "$latest_guard_slot" = "$guard_slot" ] || guard_fail "guard slot to be unchanged before publishing: $guard_slot" "guard slot '$latest_guard_slot'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing"
               previous_guard_head=$(jq -er .head <<<"$guard_slot")
               git merge-base --is-ancestor "$previous_guard_head" "$signed_commit_sha"
               git push --quiet --force-with-lease="refs/heads/$branch_name:$previous_guard_head" \
@@ -2142,8 +2158,11 @@ jobs:
           else
             if [ "${LMS_GUARD:-false}" = true ]; then
               guard_slot=$(inspect_guard_slot)
-              [ "$(jq -er .action <<<"$guard_slot")" = resume ] &&
-                [ "$(jq -er .head <<<"$guard_slot")" = "$head_observed_sha" ] || exit 1
+              guard_action_observed=$(jq -r .action <<<"$guard_slot")
+              guard_head_observed=$(jq -r .head <<<"$guard_slot")
+              if [ "$guard_action_observed" != resume ] || [ "$guard_head_observed" != "$head_observed_sha" ]; then
+                guard_fail "guard action 'resume' with head '$head_observed_sha' before creating the PR" "guard action '$guard_action_observed' with head '$guard_head_observed'" "another run may be writing this branch; wait for it to finish, then re-run instead of force-pushing"
+              fi
             fi
             pr_url=$(gh pr create \
               --head "$branch_name" \
@@ -2344,6 +2363,8 @@ jobs:
           const report = buildSyncRunReport({
             results,
             targetRepos: parseRepos(process.env.TARGET_REPOS_JSON || ''),
+            // A deliberately skipped sync job produces no results by design.
+            resultsExpected: process.env.SYNC_JOB_RESULT !== 'skipped',
             registeredRepos,
             templateHash: process.env.TEMPLATE_HASH || '',
             dryRun: process.env.DRY_RUN === 'true',
@@ -2367,6 +2388,7 @@ jobs:
           REPORT_SCRIPT
         env:
           TARGET_REPOS_JSON: ${{ needs.prepare.outputs.repos || '{"repo":[]}' }}
+          SYNC_JOB_RESULT: ${{ needs.sync.result }}
           TEMPLATE_HASH: ${{ needs.prepare.outputs.template_hash || '' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           FORCE: ${{ inputs.force || 'false' }}
@@ -2443,6 +2465,17 @@ jobs:
           path: ${{ env.CONSUMER_SYNC_RUN_REPORT_JSON }}
           retention-days: 14
           if-no-files-found: warn
+
+      - name: Fail when sync results are missing
+        run: |
+          missing="$(jq -r '(.missing_results // [])[]' "$CONSUMER_SYNC_RUN_REPORT_JSON")"
+          if [ -n "$missing" ]; then
+            echo "::error::Sync results are missing for these target repositories:"
+            printf '%s\n' "$missing" | while read -r repo; do
+              echo "::error::missing sync result: $repo"
+            done
+            exit 1
+          fi
 
   continue-delivery:
     name: Start generated delivery reconciliation

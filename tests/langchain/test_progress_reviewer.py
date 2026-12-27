@@ -146,6 +146,14 @@ def test_filter_bookkeeping_files_strips_codex_artifacts():
     assert filtered == ["src/main.rs"]
 
 
+def test_filter_bookkeeping_files_strips_gemini_artifacts():
+    """_filter_bookkeeping_files removes Gemini orchestrator artifacts."""
+    assert progress_reviewer._filter_bookkeeping_files(["agents/gemini-1212.md"]) == []
+    files = ["scripts/foo.py", "agents/gemini-1212.md"]
+    filtered = progress_reviewer._filter_bookkeeping_files(files)
+    assert filtered == ["scripts/foo.py"]
+
+
 def test_filter_bookkeeping_files_leaves_legit_autofix_names():
     """_filter_bookkeeping_files keeps real source files containing 'autofix'."""
     files = [

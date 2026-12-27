@@ -1439,3 +1439,225 @@ def test_cli_rewrite_prompt_prints_rules_report_and_body(
     assert validator.REWRITE_INSTRUCTIONS.splitlines()[0] in out
     assert "Missing required sections" in out
     assert _RAW_ISSUE in out
+
+
+# Body text of stranske/Workflows#5979 (Gate failure quoting action/repo names).
+WORKFLOWS_5979_BODY = "## Why\n\nWorkflow `Gate` run `50794103288` (attempt 1, head `9ca8092eaa88025de5348a5063a89e9c305fa62a`, `2026-12-21T11:49:32Z`) failed on open PR `#5973` (`chore(deps): update github-actions`), first seen at `2026-12-21T12:01:15.300Z` (occurrences: `1`, auto-heal threshold: 24h stability on success path). Jobs `python ci / python 3.14` (`Finalize check results`), `python ci / python 3.13` (`Finalize check results`), and `summary` (`Enforce explicit Gate success`) failed because two tests in `tests.workflows.test_standalone_maintenance_bodies` fail with an `AssertionError` comparing `peter-evans/...bcfbcabd37b03` against `peter-evans/...d627c0b8cf2d1`.\n\n## Scope\n\nInvestigate and resolve the `Gate` run `50794103288` (`https://github.com/stranske/Workflows/actions/runs/50794103288`) failures in module `tests.workflows.test_standalone_maintenance_bodies` triggered by the `peter-evans/...` GitHub Action SHA update in PR `#5973`, covering both `python ci / python 3.13` and `python ci / python 3.14`.\n\n## Non-Goals\n\nDo not disable or skip `test_standalone_pr_body_reads_real_changes` or `test_standalone_pr_body_bounds_large_detail`, and do not weaken Gate's `Enforce explicit Gate success` check or unpin GitHub Actions tooling.\n\n## Tasks\n\n- [x] Inspect PR `#5973` (`gh pr diff 5973 --repo stranske/Workflows`) and run `50794103288` (`gh run view 50794103288 --log-failed --repo stranske/Workflows`) to confirm which workflow or pin changed between `'peter-evans/...bcfbcabd37b03'` and `'peter-evans/...d627c0b8cf2d1'`, and verify whether any other step emitted the `autofix_env` unpinned-tooling stack token or `ValueError` log lines as an actual failure.\n- [x] Inspect module `tests.workflows.test_standalone_maintenance_bodies` around `test_standalone_pr_body_reads_real_changes` and `test_standalone_pr_body_bounds_large_detail` to identify why the expected and actual `peter-evans/...` SHAs diverge.\n- [x] Update the test fixture, expected SHA derivation, or workflow pin reference in `tests.workflows.test_standalone_maintenance_bodies` (or the corresponding repository configuration surfaced by PR `#5973`) so `test_standalone_pr_body_reads_real_changes[cosmetic-odd-name]` and `test_standalone_pr_body_bounds_large_detail[cosmetic-repair]` pass consistently across `chore(deps): update github-actions` updates.\n- [x] Run `pytest` on `tests.workflows.test_standalone_maintenance_bodies` and verify the `Gate` workflow jobs `python ci / python 3.13`, `python ci / python 3.14`, and `summary` pass.\n\n## Acceptance Criteria\n\n- [ ] Running `python -m pytest tests/workflows/test_standalone_maintenance_bodies.py` executes `test_standalone_pr_body_reads_real_changes[cosmetic-odd-name]` and `test_standalone_pr_body_bounds_large_detail[cosmetic-repair]` with exit code 0 and zero failed or skipped assertions on both Python 3.13 and Python 3.14.\n- [x] With the `peter-evans/...` action SHA change from PR `#5973` (`9ca8092ea`) present, `test_standalone_pr_body_reads_real_changes` and `test_standalone_pr_body_bounds_large_detail` pass without asserting a mismatched hardcoded SHA (`'peter-evans/...bcfbcabd37b03'` vs `'peter-evans/...d627c0b8cf2d1'`).\n- [x] `Gate` jobs `python ci / python 3.13`, `python ci / python 3.14`, and `summary` report `success`.\n\n## Implementation Notes\n\n- Failed test cases from run `50794103288`:\n  - `tests.workflows.test_standalone_maintenance_bodies::test_standalone_pr_body_reads_real_changes[cosmetic-odd-name]` (`AssertionError: assert 'peter-evans/...bcfbcabd37b03' == 'peter-evans/...d627c0b8cf2d1'`)\n  - `tests.workflows.test_standalone_maintenance_bodies::test_standalone_pr_body_bounds_large_detail[cosmetic-repair]` (`AssertionError: assert 'peter-evans/...bcfbcabd37b03' == 'peter-evans/...d627c0b8cf2d1'`)\n- Additional lines matched in the fetched failure log (`echo \"Error: ${tool} must be pinned in ${autofix_env}; refusing to install unpinned tooling.\" >&2`, `except ImportError:`, `issue = case.find(\"error\")`, `except ValueError:`, and `ValueError` raises for `\"oversized resource receipt\"`, `\"resource worker mismatch\"`, `\"invalid resource duration\"`, `\"invalid resource count\"`, and `\"invalid expected worker count\"`) appear as highlighted source lines in the log excerpt; confirm in the full job log that no separate test or setup step failed on them.\n\n<details><summary>Original Issue</summary>\n\n~~~~text\n<!-- ci-failure-managed:start -->\nOccurrences: 6\nLast seen: 2026-12-21T16:14:08.584Z\nLast comment: 2026-12-21T16:01:00.177Z\nHealing threshold: Auto-heal after 24h stability (success path)\n<!-- tracked-run: 50841086010:1 -->\n<!-- tracked-pr: 5973 -->\n\n## Failure summary\nWorkflow: Gate\nRun ID: 50841086010 (attempt 1)\nHead: bf68e0155526c1f5886ff4911af2db09a917a0d4\nRun URL: https://github.com/stranske/Workflows/actions/runs/50841086010\nTracked PR: #5973\n- python ci / python 3.14 (failure)\n- python ci / python 3.13 (failure)\n- summary (failure)\n\nStack token: E AssertionError: assert 'peter-evans/...bcfbcabd37b03' == 'peter-evans/...d627c0b8cf2d1'\n<!-- ci-failure-managed:end -->\n\n~~~~\n</details>\n\n\n\n\n"
+
+
+@pytest.mark.parametrize(
+    "validator_path",
+    [
+        Path(".github/scripts/issue_format.py"),
+        Path("templates/consumer-repo/.github/scripts/issue_format.py"),
+    ],
+)
+def test_action_and_repository_names_are_not_cited_paths(
+    validator_path: Path,
+    tmp_path: Path,
+) -> None:
+    validator = _validator(validator_path)
+    assert validator._cited_paths("`stranske/Workflows` `peter-evans/...abc`") == []
+    assert validator._cited_paths("`stranske/Workflows@main`") == []
+    assert validator._cited_paths("`peter-evans/create-pull-request@v7`") == []
+    assert validator._cited_paths("`actions/checkout@v4`") == []
+    assert validator._cited_paths("`stranske/Workflows:123`") == []
+    assert validator._cited_paths("`src/app.py@main`") == []
+    # A dot in the second segment is not a file extension: dotted repository
+    # names are owner/name pairs, not cited files.
+    assert validator._cited_paths("`stranske/Workflows.github.io`") == []
+    assert validator._cited_paths("`peter-evans/some.action`") == []
+    # Owner/name tokens followed by an @ref stay filtered even when the name
+    # carries a dot, and an elided segment stays filtered at any depth.
+    assert validator._cited_paths("`some-owner/some.repo@v2`") == []
+    assert validator._cited_paths("`peter-evans/actions/.../setup`") == []
+    # A top-level directory that exists on disk (but is not a well-known name)
+    # also makes a two-segment token a cited file; without that directory the
+    # same shape stays an owner/name pair.
+    (tmp_path / "custompkg").mkdir()
+    assert validator._cited_paths("`custompkg/module`", repo_root=tmp_path) == ["custompkg/module"]
+    assert validator._cited_paths("`otherpkg/module`", repo_root=tmp_path) == []
+    # Genuine two-segment files keep being cited, at a known top-level
+    # directory or by recognised file extension alone.
+    assert validator._cited_paths("`src/app.py`") == ["src/app.py"]
+    assert validator._cited_paths("`collect/quality.py`") == ["collect/quality.py"]
+    # C/C++ files with .c, .cc, .cpp, .h, .hpp extensions are also cited paths.
+    assert validator._normalise_cited_path("native/one.c") is not None
+    assert validator._cited_paths("`native/one.c`") == ["native/one.c"]
+    fixture_cited = validator._cited_paths(WORKFLOWS_5979_BODY)
+    assert not any(
+        cited.startswith(("stranske/", "peter-evans/")) for cited in fixture_cited
+    ), fixture_cited
+    fixture_report = validator.validate(WORKFLOWS_5979_BODY, repo_root=tmp_path)
+    assert fixture_report.ok, fixture_report.as_markdown()
+    # Both absent src/ files are counted as citations in their own right;
+    # they are not filtered away as owner/name pairs.
+    two_src = _body_citing("src/missing_a.py", "src/missing_b.py")
+    assert validator._cited_paths(two_src) == ["src/missing_a.py", "src/missing_b.py"]
+    # Two absent src/ files plus a third absent citation still cross the
+    # three-citation threshold, so the body is refused as unaddressable.
+    bad = _body_citing("src/missing_a.py", "src/missing_b.py", "tests/missing_c.py")
+    assert validator._cited_paths(bad) == [
+        "src/missing_a.py",
+        "src/missing_b.py",
+        "tests/missing_c.py",
+    ]
+    report = validator.validate(bad, repo_root=tmp_path)
+    assert not report.ok
+    assert "None of the 3 paths" in report.as_markdown()
+    # Both absent src/ files are named in the refusal, not filtered away as
+    # owner/name pairs.
+    assert "`src/missing_a.py`" in report.as_markdown()
+    assert "`src/missing_b.py`" in report.as_markdown()
+    # The two absent src/ files are refused in their own right too: with one
+    # further absent src/ citation the body crosses the three-citation
+    # threshold, and the refusal still names both of them.
+    two_src_refused = _body_citing("src/missing_a.py", "src/missing_b.py", "src/missing_c.py")
+    assert validator._cited_paths(two_src_refused) == [
+        "src/missing_a.py",
+        "src/missing_b.py",
+        "src/missing_c.py",
+    ]
+    two_src_report = validator.validate(two_src_refused, repo_root=tmp_path)
+    assert not two_src_report.ok
+    assert "None of the 3 paths" in two_src_report.as_markdown()
+    assert "`src/missing_a.py`" in two_src_report.as_markdown()
+    assert "`src/missing_b.py`" in two_src_report.as_markdown()
+    # The same refusal holds when the repository name appears unquoted in a
+    # task (the `_UNQUOTED_PATH` route, not only backticked spans): the
+    # owner/name token must not inflate the citation count, and the two
+    # absent src/ files must still be counted and named.
+    unquoted = (
+        VALID_CONTEXT
+        + "## Tasks\n"
+        + "- [ ] Update src/missing_a.py for stranske/Workflows\n"
+        + "- [ ] Update src/missing_b.py\n"
+        + "- [ ] Update tests/missing_c.py\n\n"
+        + "## Acceptance Criteria\n- pytest tests/test_x.py passes\n"
+    )
+    assert validator._cited_paths(unquoted) == [
+        "src/missing_a.py",
+        "src/missing_b.py",
+        "tests/missing_c.py",
+    ]
+    unquoted_report = validator.validate(unquoted, repo_root=tmp_path)
+    assert not unquoted_report.ok
+    assert "None of the 3 paths" in unquoted_report.as_markdown()
+    assert "`src/missing_a.py`" in unquoted_report.as_markdown()
+    assert "`src/missing_b.py`" in unquoted_report.as_markdown()
+    assert "stranske/Workflows" not in unquoted_report.as_markdown()
+    # Backticked repo/action names inside the same tasks as the absent src/
+    # files must not inflate the count either: the body citing the two absent
+    # src/ files (plus a third absent path) is still refused, and the refusal
+    # names both src/ files rather than the repo or action names.
+    mixed = (
+        VALID_CONTEXT
+        + "## Tasks\n"
+        + "- [ ] Update `src/missing_a.py` for `stranske/Workflows`\n"
+        + "- [ ] Update `src/missing_b.py` via `peter-evans/create-pull-request@v7`\n"
+        + "- [ ] Update `tests/missing_c.py`\n\n"
+        + "## Acceptance Criteria\n- pytest tests/test_x.py passes\n"
+    )
+    assert validator._cited_paths(mixed, repo_root=tmp_path) == [
+        "src/missing_a.py",
+        "src/missing_b.py",
+        "tests/missing_c.py",
+    ]
+    mixed_report = validator.validate(mixed, repo_root=tmp_path)
+    assert not mixed_report.ok
+    assert "None of the 3 paths" in mixed_report.as_markdown()
+    assert "`src/missing_a.py`" in mixed_report.as_markdown()
+    assert "`src/missing_b.py`" in mixed_report.as_markdown()
+    assert "stranske/Workflows" not in mixed_report.as_markdown()
+    assert "peter-evans" not in mixed_report.as_markdown()
+    # The same filtering holds on the unquoted task route: an elided action
+    # token, an owner/name@ref token and a plain owner/name token in prose
+    # tasks must not inflate the citation count, so the two absent src/
+    # files (plus the third absent path) are still the refused citations.
+    unquoted_names = (
+        VALID_CONTEXT
+        + "## Tasks\n"
+        + "- [ ] Update src/missing_a.py for stranske/Workflows@main\n"
+        + "- [ ] Update src/missing_b.py via peter-evans/...d627c0b8cf2d1\n"
+        + "- [ ] Update tests/missing_c.py\n\n"
+        + "## Acceptance Criteria\n- pytest tests/test_x.py passes\n"
+    )
+    assert validator._cited_paths(unquoted_names, repo_root=tmp_path) == [
+        "src/missing_a.py",
+        "src/missing_b.py",
+        "tests/missing_c.py",
+    ]
+    unquoted_names_report = validator.validate(unquoted_names, repo_root=tmp_path)
+    assert not unquoted_names_report.ok
+    assert "None of the 3 paths" in unquoted_names_report.as_markdown()
+    assert "`src/missing_a.py`" in unquoted_names_report.as_markdown()
+    assert "`src/missing_b.py`" in unquoted_names_report.as_markdown()
+    assert "stranske/Workflows" not in unquoted_names_report.as_markdown()
+    assert "peter-evans" not in unquoted_names_report.as_markdown()
+    # Trailing sentence punctuation on owner/name tokens is stripped before the
+    # owner/name filter runs; elided path segments stay rejected.
+    punct_task = (
+        VALID_CONTEXT
+        + "## Tasks\n"
+        + "- [ ] Update stranske/Workflows.\n\n"
+        + "## Acceptance Criteria\n- pytest tests/test_x.py passes\n"
+    )
+    assert validator._cited_paths(punct_task) == []
+    assert validator._normalise_cited_path("src/...") is None
+    # Absent C/C++ header and source paths are refused at the three-citation
+    # threshold; dotted repo and action names stay non-citations.
+    assert validator._cited_paths("`stranske/Workflows.github.io` `peter-evans/some.action`") == []
+    native_absent = _body_citing("native/one.c", "native/two.cpp", "native/three.h")
+    assert validator._cited_paths(native_absent) == [
+        "native/one.c",
+        "native/two.cpp",
+        "native/three.h",
+    ]
+    native_report = validator.validate(native_absent, repo_root=tmp_path)
+    assert not native_report.ok
+    assert "None of the 3 paths" in native_report.as_markdown()
+    # A matching top-level directory in repo_root (not the process CWD) makes
+    # two-segment bespoke/ tokens cited; absent files under it are refused.
+    (tmp_path / "bespoke").mkdir()
+    bespoke_absent = _body_citing("bespoke/FILE_A", "bespoke/FILE_B", "bespoke/FILE_C")
+    assert validator._cited_paths(bespoke_absent, repo_root=tmp_path) == [
+        "bespoke/FILE_A",
+        "bespoke/FILE_B",
+        "bespoke/FILE_C",
+    ]
+    bespoke_report = validator.validate(bespoke_absent, repo_root=tmp_path)
+    assert not bespoke_report.ok
+    assert "None of the 3 paths" in bespoke_report.as_markdown()
+
+
+@pytest.mark.parametrize(
+    "validator_path",
+    [
+        Path(".github/scripts/issue_format.py"),
+        Path("templates/consumer-repo/.github/scripts/issue_format.py"),
+    ],
+)
+def test_cited_paths_without_repo_root_do_not_depend_on_working_directory(
+    validator_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No-repo-root citation checks must not consult the process CWD.
+
+    Regression cover for the Gate failure on PR #6120 (run 51619589156):
+    `_has_matching_top_level_dir` fell back to `Path(first).is_dir()` when
+    `repo_root` was None, so a two-segment token was cited whenever a
+    same-named directory happened to exist in the caller's working
+    directory (the repo root in CI, a temp checkout under pytest-xdist).
+    The same body therefore cited different paths in different runners.
+    """
+    validator = _validator(validator_path)
+    (tmp_path / "otherpkg").mkdir()
+    monkeypatch.chdir(tmp_path)
+    # `otherpkg/` exists in the CWD but is not a known top-level directory
+    # and no repo_root was given, so the token stays an owner/name pair.
+    assert validator._cited_paths("`otherpkg/module`") == []
+    # A matching directory only counts when it is in the given repo_root.
+    assert validator._cited_paths("`otherpkg/module`", repo_root=tmp_path) == ["otherpkg/module"]
+    # Known top-level directories are cited with or without a repo_root.
+    assert validator._cited_paths("`src/app.py`") == ["src/app.py"]

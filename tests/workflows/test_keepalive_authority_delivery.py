@@ -2,9 +2,11 @@
 
 import hashlib
 import os
+import re
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 from scripts.runner_lib import core as runner_core
 
@@ -236,6 +238,160 @@ def test_gate_paths_deny_invalid_claims_and_reporters_can_persist_generation() -
         assert "inputs.pr_number" in run_name
         assert "authority_challenge_claim" in run_name
         assert "authority_challenge_fingerprint" in run_name
+
+
+EXPECTED_RESERVATION_WORKFLOW_PATHS = (
+    ROOT / ".github/workflows/autofix.yml",
+    ROOT / ".github/workflows/agents-autofix-loop.yml",
+    ROOT / ".github/workflows/agents-keepalive-loop.yml",
+    TEMPLATE / ".github/workflows/autofix.yml",
+    TEMPLATE / ".github/workflows/agents-81-gate-followups.yml",
+)
+RESERVATION_COMMAND = re.compile(
+    r"(?<!\S)(?:(?P<option_quote>['\"]?)-m(?P=option_quote)"
+    r"[ \t]*(?P<module_quote>['\"]?)scripts\.runner_lib(?P=module_quote)"
+    r"|(?P<attached_quote>['\"])-mscripts\.runner_lib(?P=attached_quote))"
+    r"[ \t]+(?P<command_quote>['\"]?)should-dispatch(?P=command_quote)(?=[ \t\r\n;&|()<>]|$)"
+)
+
+
+def _runs_reservation_command(script: str) -> bool:
+    logical_line = ""
+    for line in script.splitlines(keepends=True):
+        # A standalone shell comment ends at the newline even if it ends in a backslash.
+        if not logical_line and line.lstrip().startswith("#"):
+            continue
+        if line.endswith("\\\n"):
+            logical_line += line[:-2]
+            continue
+        if RESERVATION_COMMAND.search(logical_line + line):
+            return True
+        logical_line = ""
+    return bool(RESERVATION_COMMAND.search(logical_line))
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("python -m scripts.runner_lib should-dispatch --storage auto", True),
+        ("python -mscripts.runner_lib should-dispatch --storage auto", True),
+        ("python '-m' scripts.runner_lib should-dispatch", True),
+        ('python "-mscripts.runner_lib" should-dispatch', True),
+        ("python -m 'scripts.runner_lib' \\\n  \"should-dispatch\" --storage auto", True),
+        ("python -m scripts.runner_lib should-\\\ndispatch", True),
+        ("python -m scripts.runner_lib\nshould-dispatch", False),
+        ("python -m scripts.runner_lib should-dispatch-other", False),
+        ("# python -m scripts.runner_lib should-dispatch", False),
+        (
+            "# A comment ending in a backslash \\\npython -m scripts.runner_lib should-dispatch",
+            True,
+        ),
+        ("python -m scripts.runner_lib should-dispatch\\\n#suffix", False),
+    ],
+)
+def test_reservation_command_discovery(script: str, expected: bool) -> None:
+    assert _runs_reservation_command(script) is expected
+
+
+def _workflow_files_in_scope() -> list[Path]:
+    """Return the workflow definitions in the root and template repositories."""
+    root_workflows = (ROOT / ".github/workflows").glob("*.y*ml")
+    template_workflows = (ROOT / "templates").glob("**/.github/workflows/*.y*ml")
+    return sorted({*root_workflows, *template_workflows})
+
+
+def _reservation_steps(path: Path) -> list[dict[str, object]]:
+    workflow = yaml.safe_load(path.read_text())
+    if not isinstance(workflow, dict):
+        return []
+    steps: list[dict[str, object]] = []
+    for job in (workflow.get("jobs") or {}).values():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            run = step.get("run")
+            if isinstance(run, str) and _runs_reservation_command(run):
+                steps.append(step)
+    return steps
+
+
+def test_reservation_step_discovery_collects_all_callers_across_jobs(tmp_path: Path) -> None:
+    path = tmp_path / "workflow.yml"
+    ordinary = {"run": "python -m scripts.runner_lib should-dispatch --storage auto"}
+    continued = {"run": "python -m scripts.runner_\\\nlib should-dispatch"}
+    autofix = {"run": "python -m scripts.runner_lib should-dispatch --provider autofix"}
+    workflow = {
+        "jobs": {
+            "dispatch": {
+                "steps": [ordinary, {"run": "python -m scripts.runner_lib --help"}, continued]
+            },
+            "reuse": {"uses": "./.github/workflows/shared.yml"},
+            "autofix": {"steps": [autofix]},
+        }
+    }
+    path.write_text(yaml.safe_dump(workflow, sort_keys=False))
+
+    assert _reservation_steps(path) == [ordinary, continued, autofix]
+
+
+def _discover_reservation_cases() -> list[tuple[str, dict[str, object] | None]]:
+    cases: list[tuple[str, dict[str, object] | None]] = []
+    paths = sorted({*_workflow_files_in_scope(), *EXPECTED_RESERVATION_WORKFLOW_PATHS})
+    for path in paths:
+        workflow = path.relative_to(ROOT).as_posix()
+        steps = _reservation_steps(path) if path.is_file() else []
+        for index, step in enumerate(steps, start=1):
+            cases.append((f"{workflow}:{index}:{step.get('name', 'unnamed')}", step))
+        if not steps and path in EXPECTED_RESERVATION_WORKFLOW_PATHS:
+            cases.append((workflow, None))
+    return cases
+
+
+RESERVATION_CASES = _discover_reservation_cases()
+
+
+def _assert_reservation_alias(caller: str, step: dict[str, object] | None, alias: str) -> None:
+    expected = "${{ secrets.SERVICE_BOT_PAT || secrets.GITHUB_TOKEN }}"
+    if step is None:
+        pytest.fail(f"no should-dispatch caller found in {caller}", pytrace=False)
+    env = step.get("env", {})
+    if not isinstance(env, dict):
+        pytest.fail(f"{caller} has non-mapping env", pytrace=False)
+    actual = " ".join(str(env.get(alias, "")).split())
+    if actual != expected:
+        pytest.fail(f"{caller} uses an unexpected expression for {alias}", pytrace=False)
+
+
+@pytest.mark.parametrize(
+    ("caller", "step"),
+    RESERVATION_CASES,
+    ids=[caller for caller, _ in RESERVATION_CASES],
+)
+@pytest.mark.parametrize("alias", ("GH_TOKEN", "GITHUB_TOKEN"))
+def test_every_reservation_caller_uses_the_service_bot_token(
+    caller: str, step: dict[str, object] | None, alias: str
+) -> None:
+    _assert_reservation_alias(caller, step, alias)
+
+
+@pytest.mark.parametrize(
+    ("changed_alias", "unchanged_alias"),
+    [("GH_TOKEN", "GITHUB_TOKEN"), ("GITHUB_TOKEN", "GH_TOKEN")],
+)
+def test_reservation_check_rejects_a_change_to_either_alias(
+    changed_alias: str, unchanged_alias: str
+) -> None:
+    path = ROOT / ".github/workflows/autofix.yml"
+    step = _reservation_steps(path)[0]
+    env = step["env"]
+    assert isinstance(env, dict)
+    env[changed_alias] = "unexpected-reservation-expression"
+
+    _assert_reservation_alias(path.name, step, unchanged_alias)
+    with pytest.raises(pytest.fail.Exception, match=f"unexpected expression for {changed_alias}"):
+        _assert_reservation_alias(path.name, step, changed_alias)
 
 
 def test_runner_reservation_uses_service_bot_token_without_weakening_storage(

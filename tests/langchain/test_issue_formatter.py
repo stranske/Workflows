@@ -1891,3 +1891,41 @@ def test_format_issue_body_ignores_non_text_blocks(
     assert result["used_llm"] is False
     assert result["provider_used"] is None
     assert result["formatted_body"] == expected["formatted_body"]
+
+
+def test_first_problem_prefers_missing_sections_then_problems_then_placeholder() -> None:
+    report = types.SimpleNamespace(missing_required=["Why", "Tasks"], problems=["p1"])
+    assert issue_formatter._first_problem(report) == "missing required sections: Why, Tasks"
+    report = types.SimpleNamespace(missing_required=[], problems=["first", "second"])
+    assert issue_formatter._first_problem(report) == "first"
+    report = types.SimpleNamespace(missing_required=[], problems=[])
+    assert issue_formatter._first_problem(report) == "validator reported no detail"
+
+
+def test_rewrite_until_valid_returns_none_when_validator_cannot_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken():
+        raise ImportError("validator missing")
+
+    monkeypatch.setattr(issue_formatter, "_issue_format_validator", broken)
+    client = mock.MagicMock()
+    assert issue_formatter._rewrite_until_valid("## Tasks", client) is None
+    client.invoke.assert_not_called()
+
+
+def test_format_issue_body_without_validator_keeps_unrewritten_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prompts = _install_rewrite_client(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(issue_formatter, "_rewrite_until_valid", lambda body, client: None)
+
+    result = issue_formatter.format_issue_body("Why: Because", use_llm=True)
+
+    assert prompts == []
+    # Unvalidated model output is never shipped: the heuristic body replaces it.
+    assert not result.get("rewrite_failed")
+    assert result["used_llm"] is False
+    assert result["provider_used"] is None
+    assert "No required sections." not in result["formatted_body"]
+    assert result["formatted_body"].startswith("## Why")

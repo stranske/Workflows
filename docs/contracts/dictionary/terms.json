@@ -40,7 +40,7 @@
       "added_for_join": "Inv-Man-Intake to Trend_Model_Project (returns path)"
     },
     "perf.annual_return": {
-      "definition": "(product of (1 + r))^(P/N) - 1 over the N periodic returns r of the window, P periods per year",
+      "definition": "(product of (1 + r))^(P/N) - 1 over the N periodic returns r of the window, P periods per year; not reported for a window shorter than one year",
       "value_type": "number",
       "canonical_unit": "ratio_per_year",
       "sign": "any",
@@ -60,7 +60,7 @@
       "added_for_join": "Trend_Model_Project to Deliverable-Render (metrics path)"
     },
     "perf.annual_volatility": {
-      "definition": "sample standard deviation of r (divisor N - 1) times the square root of P",
+      "definition": "sample standard deviation of r (divisor N - 1) times the square root of P; not reported for a window shorter than one year",
       "value_type": "number",
       "canonical_unit": "ratio_per_year",
       "sign": "non_negative",

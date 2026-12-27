@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from scripts.repo_review_notify import (
+    UNREADABLE_CONVERGED_STATUS,
     format_auto_labeled_section,
     format_docs_drift_section,
     format_needs_human_section,
@@ -14,6 +15,7 @@ from scripts.repo_review_notify import (
     load_queue,
     summarize_queue,
     summarize_scorecard,
+    summarize_undecided_candidates,
     write_desktop_reminder,
 )
 
@@ -230,6 +232,8 @@ def test_held_approval_state_requires_review_on_both_surfaces(
             }
         )
     )
+    _write_converged(tmp_path, "stranske/Workflows", [{"title": "Review proposal"}])
+    packet_path = tmp_path / "human-decision-packet.md"
     notifications = []
     monkeypatch.setattr(notify, "display_notification", lambda **kw: notifications.append(kw))
     monkeypatch.setattr(
@@ -237,10 +241,21 @@ def test_held_approval_state_requires_review_on_both_surfaces(
     )
     assert notify.main() == 0
     assert notifications[0]["title"] == "Repo-review: approvals remain held"
-    assert "do not upload" in notifications[0]["message"]
+    assert (
+        "1 agreed candidate awaiting decision · stranske/Workflows (1)"
+        in notifications[0]["subtitle"]
+    )
+    assert str(packet_path.resolve()) in notifications[0]["message"]
+    assert "Decide on 1 agreed candidate" in notifications[0]["message"]
+    assert "before releasing intake" in notifications[0]["message"]
+    assert "do not upload" in notifications[0]["message"].lower()
     desktop = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text()
-    assert "Review approvals remain held" in desktop
-    assert f"{held} approval(s), {conflicts} unresolved scope conflict(s)" in desktop
+    assert (
+        f"## Review approvals remain held: {held} approval(s), "
+        f"{conflicts} unresolved scope conflict(s) · 1 agreed candidate awaiting decision\n"
+    ) in desktop
+    assert "**stranske/Workflows**: 1" in desktop
+    assert str(packet_path.resolve()) in desktop.split("## When you're done", 1)[0]
     assert "Clean week" not in desktop
     assert "--apply" not in desktop
 
@@ -250,6 +265,13 @@ def test_write_desktop_reminder_covers_clean_and_uploadable_states(
 ) -> None:
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    out_dir = tmp_path / "out"
+    converged = out_dir / "round2" / "stranske__Workflows" / "converged.json"
+    converged.parent.mkdir(parents=True)
+    converged.write_text(
+        json.dumps({"repo": "stranske/Workflows", "converged_candidates": []}),
+        encoding="utf-8",
+    )
     clean = write_desktop_reminder(
         queue_summary={"total": 0, "by_repo": {}, "skipped_count": 0, "issue_titles": []},
         backlog={},
@@ -257,7 +279,7 @@ def test_write_desktop_reminder_covers_clean_and_uploadable_states(
         scorecard={},
         packet_path=tmp_path / "packet.md",
         queue_path=tmp_path / "queue.json",
-        output_dir=tmp_path / "out",
+        output_dir=out_dir,
         workflows_steward_root=tmp_path,
     )
     assert "Clean week" in clean.read_text(encoding="utf-8")
@@ -409,3 +431,231 @@ def test_scorecard_and_reminder_cover_error_and_decision_headlines(
     assert "backlog item and 1 doc-drift item need your decision" in path.read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["complete", "partial"])
+def test_desktop_note_lists_upload_and_undecided_agreed_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    from scripts import repo_review_notify as notify
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    packet_path = output_dir / "human-decision-packet.md"
+    queue_path = output_dir / "approved-issue-queue.json"
+    approved_title = "Upload the approved proposal"
+    queue_path.write_text(
+        json.dumps({"issues": [{"repo": "stranske/Beta", "title": approved_title}]}),
+        encoding="utf-8",
+    )
+    _write_converged(output_dir, "stranske/Alpha", [{"title": "Review A"}, {"title": "Review B"}])
+    long_title = f"{approved_title}. " + "Additional context for the repository owner. " * 5
+    _write_converged(output_dir, "stranske/Beta", [{"title": long_title}])
+    if partial:
+        (output_dir / "round2" / "stranske__Missing").mkdir()
+    notifications: list[dict[str, str]] = []
+    monkeypatch.setattr(notify, "display_notification", lambda **kw: notifications.append(kw))
+    monkeypatch.setattr(
+        "sys.argv", ["notify", "--output-dir", str(output_dir), "--queue", str(queue_path)]
+    )
+
+    assert notify.main() == 0
+
+    note = (tmp_path / "Desktop" / notify.DESKTOP_FILENAME).read_text(encoding="utf-8")
+    headline, upload_titles = note.split("### Titles", 1)
+    waiting_text = ("at least " if partial else "") + "2 agreed candidates awaiting decision"
+    assert f"## {waiting_text.capitalize()} · 1 issue ready to upload\n" in headline
+    assert f"- Decision packet: `{packet_path.resolve()}`" in note.splitlines()[:5]
+    assert "### Agreed candidates awaiting decision by repository" in headline
+    assert "**stranske/Alpha**: 2" in headline
+    assert headline.index("**stranske/Alpha**: 2") < headline.index("**stranske/Beta**: 1")
+    assert approved_title in upload_titles
+    assert "## Next action — decide on the agreed candidates" in note
+    assert "## Next action — upload the queued issues" in note
+    assert "1 issue to upload" in notifications[0]["title"]
+    assert notifications[0]["title"].startswith(f"Repo-review: {waiting_text} (+1 issue to upload")
+    assert (
+        notifications[0]["subtitle"]
+        == "stranske/Alpha (2) awaiting decision · Beta (1) ready to upload"
+    )
+    assert str(packet_path.resolve()) in notifications[0]["message"]
+    candidate_label = waiting_text.removesuffix(" awaiting decision")
+    assert f"Decide on {candidate_label}" in notifications[0]["message"]
+    assert "desktop reminder for uploads" in notifications[0]["message"]
+    if partial:
+        assert "could not read 1 converged file" in headline
+        missing_file = output_dir / "round2" / "stranske__Missing" / "converged.json"
+        assert f"- `{missing_file}`: converged.json missing" in headline
+        assert "1 unreadable" in notifications[0]["title"]
+        assert "Some convergence results could not be read" in notifications[0]["message"]
+
+
+def _write_converged(output_dir: Path, repo: str, candidates: list[dict[str, object]]) -> Path:
+    path = output_dir / "round2" / repo.replace("/", "__") / "converged.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"schema_version": "v1", "repo": repo, "converged_candidates": candidates}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_undecided_agreed_candidates_change_the_headline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import repo_review_notify as notify
+
+    out_waiting = tmp_path / "out_waiting"
+    out_waiting.mkdir()
+    queue_waiting = out_waiting / "approved-issue-queue.json"
+    queue_waiting.write_text(json.dumps({"issues": [], "skipped": []}), encoding="utf-8")
+    _write_converged(
+        out_waiting,
+        "stranske/Alpha",
+        [{"title": "Add intake guard"}],
+    )
+    _write_converged(
+        out_waiting,
+        "another-owner/Alpha",
+        [{"title": "Fix sync retry"}],
+    )
+
+    out_clean = tmp_path / "out_clean"
+    out_clean.mkdir()
+    queue_clean = out_clean / "approved-issue-queue.json"
+    queue_clean.write_text(json.dumps({"issues": [], "skipped": []}), encoding="utf-8")
+    _write_converged(out_clean, "stranske/Alpha", [])
+
+    home_waiting = tmp_path / "home_waiting"
+    home_clean = tmp_path / "home_clean"
+    notifications_waiting: list[dict[str, str]] = []
+    notifications_clean: list[dict[str, str]] = []
+
+    monkeypatch.setenv("HOME", str(home_waiting))
+    monkeypatch.setattr(
+        notify, "display_notification", lambda **kw: notifications_waiting.append(kw)
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        ["notify", "--output-dir", str(out_waiting), "--queue", str(queue_waiting)],
+    )
+    assert notify.main() == 0
+    waiting_note = (home_waiting / "Desktop" / notify.DESKTOP_FILENAME).read_text(encoding="utf-8")
+
+    monkeypatch.setenv("HOME", str(home_clean))
+    monkeypatch.setattr(notify, "display_notification", lambda **kw: notifications_clean.append(kw))
+    monkeypatch.setattr(
+        "sys.argv",
+        ["notify", "--output-dir", str(out_clean), "--queue", str(queue_clean)],
+    )
+    assert notify.main() == 0
+    clean_note = (home_clean / "Desktop" / notify.DESKTOP_FILENAME).read_text(encoding="utf-8")
+
+    packet_waiting = str((out_waiting / "human-decision-packet.md").resolve())
+    headline_section = waiting_note.split("## When you're done", 1)[0]
+    assert "2 agreed candidates waiting for your decision" in headline_section
+    assert f"- Decision packet: `{packet_waiting}`" in waiting_note.splitlines()[:5]
+    assert "**stranske/Alpha**: 1" in headline_section
+    assert "**another-owner/Alpha**: 1" in headline_section
+    assert "## Next action — decide on the agreed candidates" in headline_section
+    assert "config/repo_review_feedback.json" in headline_section
+    assert "## Next action — upload the queued issues" not in waiting_note
+    assert "Clean week" not in waiting_note
+    assert "No fresh design-vs-implementation gaps" not in waiting_note
+    assert "2 agreed candidates awaiting decision" in notifications_waiting[0]["title"]
+    assert notifications_waiting[0]["subtitle"] == "another-owner/Alpha (1), stranske/Alpha (1)"
+    assert packet_waiting in notifications_waiting[0]["message"]
+    assert "Decide on 2 agreed candidates" in notifications_waiting[0]["message"]
+    assert "clean week" not in notifications_waiting[0]["title"].lower()
+
+    assert "## ✓ Clean week — no action required" in clean_note
+    assert "## Next action — decide on the agreed candidates" not in clean_note
+    assert notifications_clean[0]["title"] == "Repo-review: clean week"
+
+
+@pytest.mark.parametrize(
+    "contents", [b"{not valid json", bytes([255])], ids=["invalid-json", "invalid-utf8"]
+)
+def test_unreadable_converged_file_is_not_reported_as_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: bytes
+) -> None:
+    from scripts import repo_review_notify as notify
+
+    # 1. Missing round2 directory entirely.
+    missing_dir = tmp_path / "missing_round2"
+    missing_dir.mkdir()
+    missing_queue = missing_dir / "approved-issue-queue.json"
+    missing_queue.write_text(json.dumps({"issues": [], "skipped": []}), encoding="utf-8")
+
+    missing_summary = summarize_undecided_candidates(missing_dir, {"issues": []})
+    assert missing_summary["status"] == UNREADABLE_CONVERGED_STATUS
+    assert missing_summary["readable"] is False
+    assert missing_summary["total"] is None
+    assert missing_summary["total"] != 0
+
+    # 2. Malformed converged.json file.
+    malformed_dir = tmp_path / "malformed_round2"
+    bad_file = malformed_dir / "round2" / "stranske__Broken" / "converged.json"
+    bad_file.parent.mkdir(parents=True)
+    bad_file.write_bytes(contents)
+    malformed_queue = malformed_dir / "approved-issue-queue.json"
+    malformed_queue.write_text(json.dumps({"issues": [], "skipped": []}), encoding="utf-8")
+
+    malformed_summary = summarize_undecided_candidates(malformed_dir, {"issues": []})
+    assert malformed_summary["status"] == UNREADABLE_CONVERGED_STATUS
+    assert malformed_summary["readable"] is False
+    assert malformed_summary["total"] is None
+    assert malformed_summary["total"] != 0
+    assert any(entry["path"] == str(bad_file) for entry in malformed_summary["unreadable"])
+
+    # 3. Missing converged.json inside an existing repo directory under round2/.
+    missing_file_dir = tmp_path / "missing_file_round2"
+    (missing_file_dir / "round2" / "stranske__EmptyDir").mkdir(parents=True)
+    missing_file_summary = summarize_undecided_candidates(missing_file_dir, {"issues": []})
+    assert missing_file_summary["status"] == UNREADABLE_CONVERGED_STATUS
+    assert missing_file_summary["readable"] is False
+    assert missing_file_summary["total"] is None
+
+    # 4. End-to-end main() on malformed output must not report Clean week or No action required.
+    notifications: list[dict[str, str]] = []
+    monkeypatch.setenv("HOME", str(tmp_path / "home_malformed"))
+    monkeypatch.setattr(notify, "display_notification", lambda **kw: notifications.append(kw))
+    monkeypatch.setattr(
+        "sys.argv",
+        ["notify", "--output-dir", str(malformed_dir), "--queue", str(malformed_queue)],
+    )
+    assert notify.main() == 0
+    note = (tmp_path / "home_malformed" / "Desktop" / notify.DESKTOP_FILENAME).read_text(
+        encoding="utf-8"
+    )
+    assert "Could not read agreed candidates" in note
+    assert "Clean week" not in note
+    assert "No fresh design-vs-implementation gaps" not in note
+    assert "clean week" not in notifications[0]["title"].lower()
+    assert "No action required" not in notifications[0]["message"]
+
+
+def test_summarize_undecided_candidates_subtracts_approved_queue_items(tmp_path: Path) -> None:
+    _write_converged(
+        tmp_path,
+        "stranske/Alpha",
+        [
+            {"title": "Fix `foo`."},
+            {"title": "Add bar test"},
+        ],
+    )
+    _write_converged(
+        tmp_path,
+        "stranske/Beta",
+        [{"title": "Held candidate"}],
+    )
+    queue = {
+        "issues": [{"repo": "stranske/Alpha", "title": "Fix foo"}],
+        "held_approved_issues": [{"repo": "stranske/Beta", "title": "Held candidate"}],
+    }
+    summary = summarize_undecided_candidates(tmp_path, queue)
+    assert summary["status"] == "ok"
+    assert summary["readable"] is True
+    assert summary["total"] == 1
+    assert summary["by_repo"] == {"stranske/Alpha": 1}

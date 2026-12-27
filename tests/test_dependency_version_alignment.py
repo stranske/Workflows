@@ -287,10 +287,13 @@ def test_maint68_delivered_script_resolves_reported_wasm_pytest_mismatch(tmp_pat
     shutil.copy2(
         root / ".github/workflows/autofix-versions.env", workflow_dir / "autofix-versions.env"
     )
+    from scripts.sync_dev_dependencies import uv_age_limit_block
+
     pyproject_before = (
         '[project]\nname = "consumer"\nversion = "1.0"\n'
         "[project.optional-dependencies]\n"
         f'dev = ["pytest=={development_version}", "pytest-xdist=={xdist_version}"]\n'
+        "\n" + uv_age_limit_block()
     )
     pyproject_path = consumer / "pyproject.toml"
     pyproject_path.write_text(pyproject_before, encoding="utf-8")

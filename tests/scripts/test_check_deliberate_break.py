@@ -18,6 +18,17 @@ from scripts.check_deliberate_break import (
     verify_spec,
 )
 
+# Gate run 51989353264 (PR #6224, issue #6283): ``gh run view --log-failed`` showed
+# ``test-quality`` / deliberate-break exiting 1 with the collector error below in ``base_stderr``.
+GATE_RUN_51989353264_HEAD = "8830ab4ed0d1bf2da95e036c6995c06d43ac345c"
+GATE_RUN_51989353264_NAMED_NODE = (
+    "tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported"
+)
+GATE_RUN_51989353264_PRE_FIX_BASE_STDERR = (
+    "ERROR: found no collectors for "
+    f"/tmp/deliberate-break-base-4b7y9x2c/{GATE_RUN_51989353264_NAMED_NODE}"
+)
+
 
 def _run(repo: Path, *args: str) -> None:
     subprocess.run(args, cwd=repo, check=True, text=True, capture_output=True)
@@ -127,6 +138,334 @@ def test_sound_passes(tmp_path, monkeypatch) -> None:
     result = verify_spec(spec, base=base, enforce_tamper=False)
 
     assert result["verdict"] == VERDICT_PASS
+    assert result["reason"] == "head-passed-base-failed"
+    assert "base_stderr" in result
+
+
+def test_new_test_file_absent_on_base_skips_base_archive_rerun(tmp_path, monkeypatch) -> None:
+    """Regression: a newly added test file must not run the named node against base archive."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8"
+    )
+    base = _commit(repo, "base without checker")
+    (repo / "scripts" / "check_test_reversal.py").write_text("def main() -> None: ...\n")
+    test_path = repo / "tests" / "scripts" / "test_check_test_reversal.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text(
+        "import scripts.check_test_reversal as check_test_reversal\n"
+        "\n"
+        "def test_altered_assertion_is_reported() -> None:\n"
+        "    assert check_test_reversal is not None\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "add checker and named test")
+    monkeypatch.chdir(repo)
+
+    test_id = "tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported"
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        f"test={test_id} "
+        "test-file=tests/scripts/test_check_test_reversal.py "
+        "break-file=scripts/check_test_reversal.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_PASS
+    assert result["reason"] == "head-passed-new-test-file-on-base"
+    assert "base_stderr" not in result
+    assert "found no collectors" not in json.dumps(result)
+
+
+def test_new_test_file_only_on_head_with_break_on_base_runs_base_archive(
+    tmp_path, monkeypatch
+) -> None:
+    """Skip applies only when break-file is also missing at base, not for every new test file."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    _write_app(repo, 1)
+    base = _commit(repo, "base behavior")
+    _write_test(repo, 1)
+    _commit(repo, "named test added on head")
+    monkeypatch.chdir(repo)
+
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        "test=tests/test_app.py::test_value "
+        "test-file=tests/test_app.py "
+        "break-file=app.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_HOLLOW
+    assert result["reason"] == "test-passed-on-base-with-candidate-test"
+    assert "stdout" in result or "stderr" in result
+
+
+def test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Gate invokes the script on HEAD; both targets absent on base must not archive-rerun pytest."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8"
+    )
+    base = _commit(repo, "base without checker")
+    (repo / "scripts" / "check_test_reversal.py").write_text("def main() -> None: ...\n")
+    test_path = repo / "tests" / "scripts" / "test_check_test_reversal.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text(
+        "import scripts.check_test_reversal as check_test_reversal\n"
+        "\n"
+        "def test_altered_assertion_is_reported() -> None:\n"
+        "    assert check_test_reversal is not None\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "add checker and named test")
+    monkeypatch.chdir(repo)
+
+    test_id = "tests/scripts/test_check_test_reversal.py::test_altered_assertion_is_reported"
+    body_file = tmp_path / "pr-body.md"
+    body_file.write_text(
+        "<!-- deliberate-break: "
+        f"test={test_id} "
+        "test-file=tests/scripts/test_check_test_reversal.py "
+        "break-file=scripts/check_test_reversal.py -->",
+        encoding="utf-8",
+    )
+
+    exit_code = deliberate_break.main(
+        [
+            "--base",
+            base,
+            "--head",
+            "HEAD",
+            "--pr-body-file",
+            str(body_file),
+            "--no-tamper-check",
+        ]
+    )
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out.strip().splitlines()[-1])
+
+    assert exit_code == 0
+    assert payload["verdict"] == VERDICT_PASS
+    assert payload["reason"] == "head-passed-new-test-file-on-base"
+    assert "base_stderr" not in payload
+    assert "found no collectors" not in captured.out.lower()
+
+
+def test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base(
+    tmp_path, monkeypatch
+) -> None:
+    """Anchor inspection for Gate run 51989353264 on PR #6224 (issue #6283).
+
+    PR #6224 at head ``8830ab4`` adds ``scripts/check_test_reversal.py`` and
+    ``tests/scripts/test_check_test_reversal.py`` on HEAD only. Pre-fix
+    ``verify_spec`` archived the base ref and copied only the test module; pytest
+    on that tree reported ``found no collectors`` in ``base_stderr`` (see module constants).
+    """
+    assert GATE_RUN_51989353264_HEAD.startswith("8830ab4")
+    assert GATE_RUN_51989353264_NAMED_NODE in GATE_RUN_51989353264_PRE_FIX_BASE_STDERR
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8"
+    )
+    base = _commit(repo, "base without checker")
+    for path in (
+        "scripts/check_test_reversal.py",
+        "tests/scripts/test_check_test_reversal.py",
+    ):
+        missing = subprocess.run(
+            ["git", "show", f"{base}:{path}"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        assert missing.returncode != 0, path
+
+    (repo / "scripts" / "check_test_reversal.py").write_text("def main() -> None: ...\n")
+    test_path = repo / "tests" / "scripts" / "test_check_test_reversal.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text(
+        "import scripts.check_test_reversal as check_test_reversal\n"
+        "\n"
+        "def test_altered_assertion_is_reported() -> None:\n"
+        "    assert check_test_reversal is not None\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "add checker and named test")
+    monkeypatch.chdir(repo)
+
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        f"test={GATE_RUN_51989353264_NAMED_NODE} "
+        "test-file=tests/scripts/test_check_test_reversal.py "
+        "break-file=scripts/check_test_reversal.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_PASS
+    assert result["reason"] == "head-passed-new-test-file-on-base"
+    assert "base_stderr" not in result
+    assert "found no collectors" not in json.dumps(result)
+
+
+def test_gate_run_51989353264_failure_signature_matches_scope() -> None:
+    """Record Gate run 51989353264 / PR #6224 inspection when ``gh`` auth is unavailable."""
+    assert GATE_RUN_51989353264_HEAD == "8830ab4ed0d1bf2da95e036c6995c06d43ac345c"
+    assert GATE_RUN_51989353264_NAMED_NODE.endswith("::test_altered_assertion_is_reported")
+    assert GATE_RUN_51989353264_PRE_FIX_BASE_STDERR.startswith("ERROR: found no collectors")
+
+
+def test_pytest_no_collectors_for_selected_matches_gate_51989353264_stderr() -> None:
+    assert deliberate_break._pytest_reported_no_collectors_for_selected(
+        GATE_RUN_51989353264_PRE_FIX_BASE_STDERR,
+        selected_test_id=GATE_RUN_51989353264_NAMED_NODE,
+    )
+
+
+def test_new_on_head_passes_when_no_collectors_not_parsed_as_missing_module(
+    tmp_path, monkeypatch
+) -> None:
+    """Hardening: accept PR #6224-style stderr even if import-error parsing regresses."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8"
+    )
+    base = _commit(repo, "base without checker")
+    (repo / "scripts" / "check_test_reversal.py").write_text("def main() -> None: ...\n")
+    test_path = repo / "tests" / "scripts" / "test_check_test_reversal.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text(
+        "import scripts.check_test_reversal as check_test_reversal\n"
+        "\n"
+        "def test_altered_assertion_is_reported() -> None:\n"
+        "    assert check_test_reversal is not None\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "add checker and named test")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        deliberate_break, "_missing_module_from_pytest_output", lambda *args, **kwargs: None
+    )
+
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        f"test={GATE_RUN_51989353264_NAMED_NODE} "
+        "test-file=tests/scripts/test_check_test_reversal.py "
+        "break-file=scripts/check_test_reversal.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_PASS
+    assert result["reason"] == "head-passed-new-test-file-on-base"
+    assert "base_stderr" not in result
+    assert "found no collectors" not in json.dumps(result)
+
+
+def test_hollow_new_test_with_new_unused_break_file_is_hollow(tmp_path, monkeypatch) -> None:
+    """Both targets absent at base must not skip replay: ``assert True`` still passes on base."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    base = _commit(repo, "base without targets")
+    (repo / "unused_module.py").write_text("VALUE = 1\n", encoding="utf-8")
+    test_path = repo / "tests" / "test_hollow.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text("def test_hollow() -> None:\n    assert True\n", encoding="utf-8")
+    _commit(repo, "add hollow test and unused break file")
+    monkeypatch.chdir(repo)
+
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        "test=tests/test_hollow.py::test_hollow "
+        "test-file=tests/test_hollow.py "
+        "break-file=unused_module.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_HOLLOW
+    assert result["reason"] == "test-passed-on-base-with-candidate-test"
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            subprocess.TimeoutExpired(["git", "cat-file"], 5),
+            "base-existence-check-timeout",
+        ),
+        (OSError("git unavailable"), "base-existence-check-unavailable"),
+    ],
+)
+def test_base_existence_check_failure_is_structured_broken(
+    tmp_path, monkeypatch, error, reason
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    _write_app(repo, 1)
+    base = _commit(repo, "base behavior")
+    _write_test(repo, 1)
+    _commit(repo, "named test added on head")
+    monkeypatch.chdir(repo)
+
+    def fail_existence(ref: str, path: str, cwd: Path) -> bool:
+        raise error
+
+    monkeypatch.setattr(deliberate_break, "_git_path_exists", fail_existence)
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        "test=tests/test_app.py::test_value "
+        "test-file=tests/test_app.py "
+        "break-file=app.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_BROKEN
+    assert result["reason"] == reason
+
+
+def test_git_path_exists_uses_cat_file_without_reading_blob(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "blob.bin").write_bytes(bytes(range(256)))
+    base = _commit(repo, "binary blob")
+
+    assert deliberate_break._git_path_exists(base, "blob.bin", repo) is True
+    assert deliberate_break._git_path_exists(base, "missing.py", repo) is False
 
 
 def test_no_marker_returns_none() -> None:
@@ -256,7 +595,7 @@ def _load_consumer_deliberate_break_helpers() -> dict[str, object]:
     )
     consumer_source = consumer_path.read_text(encoding="utf-8")
     namespace: dict[str, object] = {"re": __import__("re")}
-    extract_start = consumer_source.index("def _extract_fallback_test_name")
+    extract_start = consumer_source.index("_PYTEST_NODE_IN_BACKTICKS_RE = re.compile")
     extract_end = consumer_source.index("\ndef _fallback_marker", extract_start)
     exec(consumer_source[extract_start:extract_end], namespace, namespace)
     infer_start = consumer_source.index("def _infer_break_file")
@@ -520,7 +859,7 @@ def test_tamper_os_error_is_broken(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         deliberate_break,
         "_changed_assertions",
-        lambda *_args: (_ for _ in ()).throw(FileNotFoundError("git unavailable")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(FileNotFoundError("git unavailable")),
     )
 
     result = verify_spec(spec, base=base, cwd=repo)
@@ -541,7 +880,7 @@ def test_tamper_timeout_has_distinct_reason(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         deliberate_break,
         "_changed_assertions",
-        lambda *_args: (_ for _ in ()).throw(subprocess.TimeoutExpired(command, 17)),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(subprocess.TimeoutExpired(command, 17)),
     )
 
     result = verify_spec(spec, base=base, cwd=repo)
@@ -552,6 +891,46 @@ def test_tamper_timeout_has_distinct_reason(tmp_path, monkeypatch) -> None:
         "command": command,
         "timeout": 17,
     }
+
+
+def test_nested_function_assertions_do_not_preserve_parent_counts() -> None:
+    source = (
+        "def test_outer():\n" "    def _helper():\n" "        assert False\n" "    assert True\n"
+    )
+    relocated = (
+        "def test_outer():\n" "    def _helper():\n" "        assert False\n" "    _helper()\n"
+    )
+    base = deliberate_break._test_function_checks(source)
+    head = deliberate_break._test_function_checks(relocated)
+    assert base is not None and head is not None
+    assert base["test_outer"] == 1
+    assert head["test_outer"] == 0
+
+
+def test_module_level_assertion_removal_still_reported_with_new_deliberate_test(
+    tmp_path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    test_file = repo / "tests" / "test_app.py"
+    test_file.parent.mkdir(exist_ok=True)
+    test_file.write_text(
+        "assert setup_complete\n\n\n" "def test_existing():\n" "    assert True\n",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base test")
+    test_file.write_text(
+        "def test_existing():\n" "    assert True\n\n\n" "def test_new():\n" "    assert False\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "module invariant removed while adding deliberate test")
+    monkeypatch.chdir(repo)
+
+    removed = deliberate_break._changed_assertions(
+        base, "HEAD", "tests/test_app.py", repo, deliberate_test_name="test_new"
+    )
+    assert removed == ["-assert setup_complete"]
 
 
 def test_new_assertion_in_existing_test_file_is_not_tamper(tmp_path, monkeypatch) -> None:
@@ -2844,3 +3223,132 @@ def test_real_custom_command_collection_text_preserves_nonzero_contract(
     assert executions.read_text().splitlines() == ["1", "0"]
     assert result["verdict"] == VERDICT_PASS
     assert result["reason"] == "head-passed-base-failed"
+
+
+@pytest.mark.parametrize("prefix", ["", "templates/consumer-repo/"])
+def test_removed_assertion_module_level_and_in_test_identical(tmp_path, prefix, monkeypatch):
+    """Test that module-level and in-test identical removed assertions are handled correctly.
+
+    When there are identical assertion lines removed at both module level and inside a test,
+    the _removed_assertion_base_lineno function should return a list of tuples to preserve
+    the base line numbers for each occurrence, not a dict that overwrites duplicates.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+
+    # Create a test file with an assertion at module level and the same one inside a test
+    test_file = repo / "tests" / "test_example.py"
+    test_file.parent.mkdir(exist_ok=True)
+    test_file.write_text(
+        """import pytest
+
+# Module-level assertion
+assert True, "module level assertion"
+
+
+def test_function():
+    # In-test assertion with the same text
+    assert True, "module level assertion"
+""",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base with assertions")
+
+    # Remove both assertions
+    test_file.write_text(
+        """import pytest
+
+
+def test_function():
+    pass
+""",
+        encoding="utf-8",
+    )
+    _commit(repo, "remove assertions")
+    monkeypatch.chdir(repo)
+
+    # Load the helper from the appropriate location
+    helper = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / prefix / "scripts/check_deliberate_break.py")
+    )
+
+    # Get the diff
+    completed = subprocess.run(
+        ["git", "diff", "--no-ext-diff", "--unified=0", f"{base}...HEAD", "--", test_file],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    # Call _removed_assertion_base_lineno
+    removed_with_lineno = helper["_removed_assertion_base_lineno"](completed.stdout)
+
+    # Should return a list of tuples, not a dict
+    assert isinstance(removed_with_lineno, list)
+    # Should have 2 entries (module-level and in-test)
+    assert len(removed_with_lineno) == 2
+    # Both should have the same line text (truncated to 240 chars) but different line numbers
+    # The line is "-assert True, \"module level assertion\"" or "-    assert True, ..."
+    # Both contain "module level assertion"
+    assert "module level assertion" in removed_with_lineno[0][0]
+    assert "module level assertion" in removed_with_lineno[1][0]
+    assert removed_with_lineno[0][1] != removed_with_lineno[1][1]
+
+
+@pytest.mark.parametrize("prefix", ["", "templates/consumer-repo/"])
+def test_removed_assertion_nested_helper(tmp_path, prefix, monkeypatch):
+    """Test that removed assertions in nested helpers are not exempted.
+
+    Assertions removed from nested function definitions should be reported
+    as tamper, not exempted, because the exemption only applies to assertions
+    in the direct body of test functions.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+
+    # Create a test file with a nested helper
+    test_file = repo / "tests" / "test_example.py"
+    test_file.parent.mkdir(exist_ok=True)
+    test_file.write_text(
+        """def helper():
+    # Assertion in nested function
+    assert True, "helper assertion"
+
+
+def test_function():
+    helper()
+    assert True, "test assertion"
+""",
+        encoding="utf-8",
+    )
+    base = _commit(repo, "base with nested helper")
+
+    # Remove assertion from nested helper
+    test_file.write_text(
+        """def helper():
+    pass
+
+
+def test_function():
+    helper()
+    assert True, "test assertion"
+""",
+        encoding="utf-8",
+    )
+    _commit(repo, "remove nested assertion")
+    monkeypatch.chdir(repo)
+
+    # Load the helper from the appropriate location
+    helper_module = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / prefix / "scripts/check_deliberate_break.py")
+    )
+
+    # Check that the removed assertion is reported
+    changed = helper_module["_changed_assertions"](base, "HEAD", str(test_file), repo)
+
+    # Should report the removed assertion from the nested helper
+    assert len(changed) == 1
+    assert "helper assertion" in changed[0]

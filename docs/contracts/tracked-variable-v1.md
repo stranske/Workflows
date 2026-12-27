@@ -82,11 +82,11 @@ may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 | `as_reported_unit` | `string` (non-empty) | Unit label as printed in the source document (e.g. `"percent_per_year"`). |
 | `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date for point-in-time terms (calendar-checked; invalid dates such as `"2024-02-30"` fail). Refused on `window_value` facts. |
 | `period_end` | `string` (`YYYY-MM-DD`) | Period end date for `period_value` terms (same calendar checks as `as_of`). Refused on `window_value` facts. |
-| `window_start` | `string` (`YYYY-MM-DD`) | Start date of the return window for `window_value` terms (calendar-checked; must not be after `window_end`). |
+| `window_start` | `string` (`YYYY-MM-DD`) | First day of the return window for `window_value` terms: the day after the end of the period before the window's first return (calendar-checked; must not be after `window_end`). |
 | `window_end` | `string` (`YYYY-MM-DD`) | End date of the return window for `window_value` terms (calendar-checked; must not be before `window_start`). |
 | `frequency` | `D` \| `W` \| `M` \| `Q` \| `A` | Cadence for a `period_value`, `window_value` or `simulated_value` fact (must be listed on the term when the dictionary restricts frequencies). |
-| `return_basis` | `net` \| `gross` | Required on per-period return terms (`canonical_unit` `ratio_per_period`). |
-| `currency` | `string` (`^[A-Z]{3}$`) | ISO 4217 currency for per-period returns. |
+| `return_basis` | `net` \| `gross` | Required on per-period returns and on `window_value` facts. |
+| `currency` | `string` (`^[A-Z]{3}$`) | ISO 4217 currency for per-period returns and `window_value` facts. |
 | `step` | `integer` (`>= 0`) | Zero-based tier index (`0, 1, 2, ...`) for stepped terms; omit for single-step statements. |
 | `step_label` | `string` (non-empty) | Human-readable tier label (e.g. `"Commitment Period"`, `"thereafter"`). |
 | `text_basis` | `"native" \| "ocr" \| "mixed"` | Source text extraction basis. |
@@ -107,6 +107,7 @@ over a window of periodic input facts rather than extracted from a single page:
   dates with `window_start <= window_end`.
 - `frequency` is required and must be one of the cadences listed on the
   dictionary term (`M`, `Q`, or `A`).
+- `return_basis` and `currency` are required on every `window_value` fact.
 - `as_of` and `period_end` are refused on `window_value` facts and must be
   omitted.
 - `document_id` stays `document:<64 hex>`, carrying the SHA-256 of the input
@@ -125,9 +126,11 @@ Example `perf.annual_return` fact:
   "ontology_key": "perf.annual_return",
   "entity_ref": "fund:summit_arc_special_situations",
   "document_id": "document:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "window_start": "2025-05-31",
+  "window_start": "2025-05-01",
   "window_end": "2026-04-30",
   "frequency": "M",
+  "return_basis": "net",
+  "currency": "USD",
   "value": 0.0842,
   "unit": "ratio_per_year",
   "provenance": {

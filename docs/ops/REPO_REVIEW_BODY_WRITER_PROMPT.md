@@ -4,12 +4,12 @@ You are NOT a reviewer. You are NOT discovering new gaps. The gaps have already 
 
 ## Inputs
 
-1. **Format spec** (canonical): `/Users/teacher/Library/CloudStorage/Dropbox/Learning/Code/Workflows-steward/templates/consumer-repo/docs/AGENT_ISSUE_FORMAT.md`
+1. **Format spec** (canonical): `templates/consumer-repo/docs/AGENT_ISSUE_FORMAT.md`
 2. **Reference high-quality issues** (calibrate to these — match their depth and specificity):
    - `gh issue view 908 --repo stranske/Manager-Database` (source-adapter matrix)
    - `gh issue view 468 --repo stranske/Counter_Risk` (reconciliation checks)
    Both have ~5-7 specific tasks with file paths + behaviors, ~4-5 verifiable acceptance criteria each independently checkable, and Implementation Notes listing 8-12 specific files.
-3. **Source converged.json**: `/Users/teacher/Library/CloudStorage/Dropbox/Learning/Code/Workflows-steward/docs/reports/repo-review-phase2-pilot/round2/<REPO_SAFE>/converged.json`
+3. **Source converged.json**: `<OUTPUT_DIR>/round2/<REPO_SAFE>/converged.json` (repo-review output directory from the coordinator)
 4. **The actual repo at `<LOCAL_REPO_PATH>`** — read every file cited in `design_refs`, `implementation_refs`, and `test_refs` at the cited line numbers. Concrete file refs are the difference between a stub and a quality issue.
 
 ## Procedure for each candidate without a compliant `body` field
@@ -57,7 +57,7 @@ If you can't meet this bar for a candidate (e.g. the structured fields are too t
 ## Output
 
 After writing all bodies, the converged.json must:
-- Still validate against `python /Users/teacher/Library/CloudStorage/Dropbox/Learning/Code/Workflows-steward/scripts/repo_review_round2_schema.py --converged <path>`.
+- Still validate against `python scripts/repo_review_round2_schema.py --converged <path>`.
 - Have a compliant `body` on every `converged_candidates[*]` and `meta_candidate`
   entry, including any non-empty body explicitly named for repair in the
   invocation header.

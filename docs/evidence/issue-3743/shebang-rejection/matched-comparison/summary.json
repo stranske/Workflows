@@ -1,27 +1,27 @@
 {
   "role": "Current matched comparison for the input bytes in input-bindings.json. summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are historical receipts for earlier bytes. They are not this comparison.",
-  "check_date": "2026-12-09",
-  "cwd": "/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__5814__opener",
+  "check_date": "2026-12-27",
+  "cwd": "/home/runner/work/Workflows/Workflows",
   "interpreter": {
-    "path": "/opt/anaconda3/bin/python3",
-    "version": "3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ]",
+    "path": "/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3",
+    "version": "3.14.11 (main, Dec  9 2026, 00:29:10) [GCC 15.2.0]",
     "literal_anaconda_available": true
   },
   "commands": {
     "baseline": {
       "exit": 0,
-      "duration_seconds": 66.305
+      "duration_seconds": 146.609
     },
     "candidate": {
       "exit": 0,
-      "duration_seconds": 62.596
+      "duration_seconds": 157.238
     }
   },
   "comparison": {
-    "baseline_nodes": 342,
-    "candidate_nodes": 350,
-    "baseline_pass": 342,
-    "candidate_pass": 350,
+    "baseline_nodes": 359,
+    "candidate_nodes": 367,
+    "baseline_pass": 359,
+    "candidate_pass": 367,
     "added_nodes": [
       [
         "tests.scripts.test_check_deliberate_break_shebang_rejection",
@@ -71,26 +71,26 @@
     "universes_identical": true,
     "universes": {
       "scripts/check_deliberate_break.py": {
-        "baseline_statements": 631,
-        "candidate_statements": 631,
-        "baseline_branches": 280,
-        "candidate_branches": 280,
-        "statement_universe": 631,
-        "candidate_statement_universe": 631,
-        "branch_universe": 280,
-        "candidate_branch_universe": 280,
+        "baseline_statements": 902,
+        "candidate_statements": 902,
+        "baseline_branches": 436,
+        "candidate_branches": 436,
+        "statement_universe": 902,
+        "candidate_statement_universe": 902,
+        "branch_universe": 436,
+        "candidate_branch_universe": 436,
         "statements_identical": true,
         "branches_identical": true
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
-        "baseline_statements": 631,
-        "candidate_statements": 631,
-        "baseline_branches": 280,
-        "candidate_branches": 280,
-        "statement_universe": 631,
-        "candidate_statement_universe": 631,
-        "branch_universe": 280,
-        "candidate_branch_universe": 280,
+        "baseline_statements": 902,
+        "candidate_statements": 902,
+        "baseline_branches": 436,
+        "candidate_branches": 436,
+        "statement_universe": 902,
+        "candidate_statement_universe": 902,
+        "branch_universe": 436,
+        "candidate_branch_universe": 436,
         "statements_identical": true,
         "branches_identical": true
       }
@@ -104,76 +104,76 @@
         "removed_lines": [],
         "added_branches": [
           [
-            732,
-            739
+            867,
+            874
           ]
         ],
         "removed_branches": []
       },
       "templates/consumer-repo/scripts/check_deliberate_break.py": {
         "added_lines": [
-          672,
-          673,
-          675,
-          678,
-          679,
-          685,
-          731,
-          732
+          807,
+          808,
+          810,
+          813,
+          814,
+          820,
+          866,
+          867
         ],
         "removed_lines": [],
         "added_branches": [
           [
-            674,
-            675
+            809,
+            810
           ],
           [
-            684,
-            685
+            819,
+            820
           ],
           [
-            730,
-            731
+            865,
+            866
           ],
           [
-            732,
-            739
+            867,
+            874
           ]
         ],
         "removed_branches": []
       }
     },
     "baseline_totals": {
-      "covered_lines": 1096,
-      "num_statements": 1262,
-      "percent_covered": 85.29088913282108,
-      "percent_covered_display": "85",
-      "missing_lines": 166,
+      "covered_lines": 1342,
+      "num_statements": 1804,
+      "percent_covered": 70.96412556053812,
+      "percent_covered_display": "71",
+      "missing_lines": 462,
       "excluded_lines": 0,
-      "percent_statements_covered": 86.84627575277338,
-      "percent_statements_covered_display": "87",
-      "num_branches": 560,
-      "num_partial_branches": 56,
-      "covered_branches": 458,
-      "missing_branches": 102,
-      "percent_branches_covered": 81.78571428571429,
-      "percent_branches_covered_display": "82"
+      "percent_statements_covered": 74.39024390243902,
+      "percent_statements_covered_display": "74",
+      "num_branches": 872,
+      "num_partial_branches": 101,
+      "covered_branches": 557,
+      "missing_branches": 315,
+      "percent_branches_covered": 63.87614678899082,
+      "percent_branches_covered_display": "64"
     },
     "candidate_totals": {
-      "covered_lines": 1104,
-      "num_statements": 1262,
-      "percent_covered": 86.00439077936333,
-      "percent_covered_display": "86",
-      "missing_lines": 158,
+      "covered_lines": 1350,
+      "num_statements": 1804,
+      "percent_covered": 71.44992526158445,
+      "percent_covered_display": "71",
+      "missing_lines": 454,
       "excluded_lines": 0,
-      "percent_statements_covered": 87.48019017432647,
-      "percent_statements_covered_display": "87",
-      "num_branches": 560,
-      "num_partial_branches": 53,
-      "covered_branches": 463,
-      "missing_branches": 97,
-      "percent_branches_covered": 82.67857142857143,
-      "percent_branches_covered_display": "83"
+      "percent_statements_covered": 74.83370288248337,
+      "percent_statements_covered_display": "75",
+      "num_branches": 872,
+      "num_partial_branches": 98,
+      "covered_branches": 562,
+      "missing_branches": 310,
+      "percent_branches_covered": 64.44954128440367,
+      "percent_branches_covered_display": "64"
     },
     "expected_added_nodes": [
       [
@@ -423,6 +423,16 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_base_existence_check_failure_is_structured_broken[error0-base-existence-check-timeout]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_base_existence_check_failure_is_structured_broken[error1-base-existence-check-unavailable]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_base_import_diagnostics_preserve_both_streams[consumer-stderr]",
           "passed"
         ],
@@ -564,6 +574,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_break_line_target_beats_unrelated_workflow_path",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero",
           "passed"
         ],
         [
@@ -743,6 +758,16 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_gate_run_51989353264_failure_signature_matches_scope",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_git_path_exists_uses_cat_file_without_reading_blob",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_github_output_ignores_an_empty_variable",
           "passed"
         ],
@@ -759,6 +784,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_hollow_detected",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_hollow_new_test_with_new_unused_break_file_is_hollow",
           "passed"
         ],
         [
@@ -813,6 +843,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_issue_acceptance_named_test_precedes_harness_description",
           "passed"
         ],
@@ -853,6 +888,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_module_level_assertion_removal_still_reported_with_new_deliberate_test",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_named_pytest_command_ignores_suite_wide_addopts[]",
           "passed"
         ],
@@ -863,7 +903,27 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_nested_function_assertions_do_not_preserve_parent_counts",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_new_assertion_in_existing_test_file_is_not_tamper",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_new_on_head_passes_when_no_collectors_not_parsed_as_missing_module",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_new_test_file_absent_on_base_skips_base_archive_rerun",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_new_test_file_only_on_head_with_break_on_base_runs_base_archive",
           "passed"
         ],
         [
@@ -919,6 +979,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_prose_marker_line_with_unbalanced_quote_is_skipped",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_pytest_no_collectors_for_selected_matches_gate_51989353264_stderr",
           "passed"
         ],
         [
@@ -1099,6 +1164,26 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_real_custom_command_collection_text_preserves_nonzero_contract[root-5-stdout]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_removed_assertion_module_level_and_in_test_identical[]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_removed_assertion_module_level_and_in_test_identical[templates/consumer-repo/]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_removed_assertion_nested_helper[]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_removed_assertion_nested_helper[templates/consumer-repo/]",
           "passed"
         ],
         [
@@ -2135,6 +2220,16 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_base_existence_check_failure_is_structured_broken[error0-base-existence-check-timeout]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_base_existence_check_failure_is_structured_broken[error1-base-existence-check-unavailable]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_base_import_diagnostics_preserve_both_streams[consumer-stderr]",
           "passed"
         ],
@@ -2276,6 +2371,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_break_line_target_beats_unrelated_workflow_path",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_cli_pr_6224_new_test_and_break_absent_on_base_exits_zero",
           "passed"
         ],
         [
@@ -2455,6 +2555,16 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_gate_run_51989353264_failure_signature_matches_scope",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_git_path_exists_uses_cat_file_without_reading_blob",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_github_output_ignores_an_empty_variable",
           "passed"
         ],
@@ -2471,6 +2581,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_hollow_detected",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_hollow_new_test_with_new_unused_break_file_is_hollow",
           "passed"
         ],
         [
@@ -2525,6 +2640,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_issue_acceptance_named_test_precedes_harness_description",
           "passed"
         ],
@@ -2565,6 +2685,11 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_module_level_assertion_removal_still_reported_with_new_deliberate_test",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_named_pytest_command_ignores_suite_wide_addopts[]",
           "passed"
         ],
@@ -2575,7 +2700,27 @@
         ],
         [
           "tests.scripts.test_check_deliberate_break",
+          "test_nested_function_assertions_do_not_preserve_parent_counts",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
           "test_new_assertion_in_existing_test_file_is_not_tamper",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_new_on_head_passes_when_no_collectors_not_parsed_as_missing_module",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_new_test_file_absent_on_base_skips_base_archive_rerun",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_new_test_file_only_on_head_with_break_on_base_runs_base_archive",
           "passed"
         ],
         [
@@ -2631,6 +2776,11 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_prose_marker_line_with_unbalanced_quote_is_skipped",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_pytest_no_collectors_for_selected_matches_gate_51989353264_stderr",
           "passed"
         ],
         [
@@ -2811,6 +2961,26 @@
         [
           "tests.scripts.test_check_deliberate_break",
           "test_real_custom_command_collection_text_preserves_nonzero_contract[root-5-stdout]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_removed_assertion_module_level_and_in_test_identical[]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_removed_assertion_module_level_and_in_test_identical[templates/consumer-repo/]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_removed_assertion_nested_helper[]",
+          "passed"
+        ],
+        [
+          "tests.scripts.test_check_deliberate_break",
+          "test_removed_assertion_nested_helper[templates/consumer-repo/]",
           "passed"
         ],
         [
@@ -3678,16 +3848,16 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
-      "bytes": 46557
+      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "bytes": 64568
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "e7edc71218b6d2254a58fb8e4771d6e73637a4157cfe069a4f3aaeb622e06e7e",
-      "bytes": 46557
+      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "bytes": 64568
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "89ff4b415f60dd925701a9fe5c32ec6b8cc6aa793a723c30b84c8de0f82f5c06",
-      "bytes": 102197
+      "sha256": "dfc62907ad7f138cb5926a59b6b2b3bb38fcec3e94d1c409fe20283e526e89e0",
+      "bytes": 120872
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -3757,8 +3927,8 @@
       "bytes": 94
     },
     "docs/evidence/issue-3743/shebang-rejection/replay.py": {
-      "sha256": "e21442de53fbd2979a369023666c936f71f91f741ff9e03ec8c322f4b2c81a95",
-      "bytes": 6376
+      "sha256": "693edd3ca29af1095dc12ab56f0212fc6a854f267be37c4d9587f7ce0d004977",
+      "bytes": 6394
     },
     "docs/evidence/issue-3743/shebang-rejection/summary.json": {
       "sha256": "c4f78b1edef8812eba7f3cf8ce205aab744b3a6498efdbf661c3e3c4463e3e3f",
@@ -3789,12 +3959,12 @@
       "bytes": 2652
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
-      "bytes": 46539
+      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "bytes": 64568
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "2a4656fbd7114f0cedf3bff80c78309ea6763fe227707a07c459bd7d45b3efa2",
-      "bytes": 46539
+      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
+      "bytes": 64568
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -3807,9 +3977,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "c36d336c66baf4e34e8aa00c3874e7337ae367628d11e43c4681731e15350330",
-    "bytes": 44073,
+    "sha256": "238a6e6338f254f8fdf4dc75386929bfb97f76d6ba374908b7723315502a168b",
+    "bytes": 64126,
     "verified_manifest_members": 19,
-    "manifest_sha256": "e32c6442c069780a877d62da66068cf0b42d08eba0334ec3a8ee9c548a2f7474"
+    "manifest_sha256": "f2b1f4441401afc209e11b65faada7573a74647b5f7d2f49de4bb751c008bb15"
   }
 }

@@ -352,6 +352,7 @@ async function withRetry(fn, options = {}) {
   let lastError;
   let currentGithub = github;
   let currentTokenSource = tokenSource;
+  const exhaustedSources = new Set();
   const octokitFactory = resolveOctokitFactory({ github, getOctokit, Octokit });
 
   async function switchToken(reason) {
@@ -366,7 +367,7 @@ async function withRetry(fn, options = {}) {
         capabilities,
         preferredType,
         preferredSource,
-        excludeSources: currentTokenSource ? [currentTokenSource] : [],
+        excludeSources: [...exhaustedSources],
         task,
         minRemaining,
         rateResource,
@@ -481,8 +482,13 @@ async function withRetry(fn, options = {}) {
 
       // Switch tokens on primary rate limit exhaustion
       if (rateLimitError && !secondaryRateLimit) {
+        if (currentTokenSource) {
+          exhaustedSources.add(currentTokenSource);
+        }
         const switched = await switchToken('primary');
         if (switched) {
+          // Token rotation is not a backoff retry; do not consume an attempt.
+          attempt--;
           continue;
         }
         // Primary rate limit exhausted and no alternative token found -> FAIL FAST

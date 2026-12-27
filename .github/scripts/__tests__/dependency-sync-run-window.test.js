@@ -128,7 +128,8 @@ test('the actual workflow records collection failure and does not emit partial r
   const path = require('node:path');
   const source = fs.readFileSync(path.join(__dirname, '../../workflows/health-83-dependency-sync-efficiency.yml'), 'utf8');
   const begin = source.indexOf('try {\n                const runs = await collectRunWindow');
-  const finish = source.indexOf('\n            }\n            fs.writeFileSync', begin);
+  const catchBlockEnd = source.indexOf('collectionFailures.push', begin);
+  const finish = source.indexOf('              }\n', catchBlockEnd) + '              }\n'.length;
   assert.ok(begin >= 0 && finish > begin);
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const execute = new AsyncFunction('collectRunWindow', 'windowStart', 'windowEnd', 'owner', 'name', 'api', 'withRetry', 'sourceByPr', 'workflow_runs', 'collectionFailures', source.slice(begin, finish));

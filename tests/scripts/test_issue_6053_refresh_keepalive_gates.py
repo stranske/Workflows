@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from scripts import issue_6053_acceptance as acceptance
 from scripts import issue_6053_refresh_keepalive_gates as refresh
-from scripts.runner_lib import issue_6053_acceptance as acceptance
 from scripts.runner_lib.acceptance_gate import extract_commands
 
 

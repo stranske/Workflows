@@ -1,5 +1,9 @@
 import json
+import tomllib
 from pathlib import Path
+
+import pytest
+from scripts import sync_dev_dependencies as sdd
 
 PRESET_PATH = Path(__file__).resolve().parents[2] / "renovate-presets" / "fleet.json"
 REPO_ROOT = PRESET_PATH.parents[1]
@@ -175,3 +179,85 @@ def test_fleet_python_runtime_stays_inside_policy() -> None:
     )
     assert trip["allowedVersions"] == "<3.16"
     assert preset["packageRules"].index(trip) > preset["packageRules"].index(cap)
+
+
+def test_lock_refresh_age_limit_lives_in_uv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6136: Renovate's age check can never clear on a whole-lock refresh, so the preset
+    drops it for pip-compile lock maintenance only and uv enforces the same age instead.
+    The two settings are one change: the preset may drop its own age check only while the
+    sync rule writes the same limit into the product pyproject.toml.
+    """
+    preset = _preset()
+    limit = preset["minimumReleaseAge"]
+    assert limit == "3 days"
+
+    # Renovate side: exactly one rule drops the age, and only for pip-compile lock refreshes.
+    dropped = [
+        rule
+        for rule in preset["packageRules"]
+        if "minimumReleaseAge" in rule and rule["minimumReleaseAge"] is None
+    ]
+    assert len(dropped) == 1
+    rule = dropped[0]
+    assert rule["matchUpdateTypes"] == ["lockFileMaintenance"]
+    assert rule["matchManagers"] == ["pip-compile"]
+    assert set(rule) <= {
+        "description",
+        "matchRepositories",
+        "matchManagers",
+        "matchUpdateTypes",
+        "minimumReleaseAge",
+    }
+    assert preset["vulnerabilityAlerts"]["minimumReleaseAge"] is None
+    assert "minimumReleaseAge" not in preset["lockFileMaintenance"]
+
+    # uv side: the sync rule writes the same limit, exempting Workflows-pinned dev tools.
+    assert limit == sdd.UV_EXCLUDE_NEWER
+    # Drive the sync rule's real entry point, as Maint 52 runs it in each product.
+    pin_file = tmp_path / "autofix-versions.env"
+    pin_file.write_text("RUFF_VERSION=0.1.0\n", encoding="utf-8")
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "product"\nversion = "0"\n\n'
+        '[project.optional-dependencies]\ndev = ["ruff==0.1.0"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    assert sdd.main(["--check", "--pin-file", str(pin_file)]) == 1
+    assert sdd.main(["--apply", "--pin-file", str(pin_file)]) == 0
+    assert sdd.main(["--check", "--pin-file", str(pin_file)]) == 0
+    uv = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["uv"]
+    assert uv["exclude-newer"] == limit
+    tools = {name for names in sdd.TOOL_MAPPING.values() for name in names}
+    assert uv["exclude-newer-package"] == dict.fromkeys(tools, False)
+    assert sdd.sync_uv_age_limit(pyproject, apply=True) == ([], [])
+
+    # Every checked-in product pyproject template carries the limit.
+    for template in (
+        REPO_ROOT / "pyproject.toml",
+        REPO_ROOT / "templates" / "integration-repo" / "pyproject.toml",
+    ):
+        assert sdd.sync_uv_age_limit(template, apply=False) == ([], []), template
+
+
+def test_uv_age_limit_sync_preserves_an_existing_uv_table(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "product"\nversion = "0"\n\n'
+        '[tool.uv]\nexclude-newer = "2026-01-01T00:00:00Z"\n'
+        'exclude-newer-package = { "local-pkg" = false }\n'
+        'index-strategy = "first-index"\n\n[tool.ruff]\nline-length = 100\n',
+        encoding="utf-8",
+    )
+    changes, errors = sdd.sync_uv_age_limit(pyproject, apply=True)
+    assert errors == []
+    assert changes
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    uv = data["tool"]["uv"]
+    assert uv["exclude-newer"] == sdd.UV_EXCLUDE_NEWER
+    assert uv["exclude-newer-package"]["local-pkg"] is False
+    assert uv["exclude-newer-package"]["ruff"] is False
+    assert uv["index-strategy"] == "first-index"
+    assert data["tool"]["ruff"] == {"line-length": 100}

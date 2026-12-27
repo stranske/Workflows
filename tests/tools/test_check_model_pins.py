@@ -735,7 +735,7 @@ def test_real_manifest_leaves_create_only_slots_to_the_consumer() -> None:
     manifest = yaml.safe_load((REPO_ROOT / ".github" / "sync-manifest.yml").read_text())
     files, _ = cmp.manifest_synced_paths(manifest, "stranske/Counter_Risk")
     assert "config/llm_slots.json" not in files
-    assert "scripts/langchain/pr_verifier.py" in files
+    assert "scripts/langchain/verifier_config.py" in files
 
 
 def _write(path: Path, text: str) -> None:

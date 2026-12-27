@@ -302,6 +302,7 @@ def test_pinned_models_issue_lifecycle_create_update_and_close(
         # Stale pins plus fleet declaration gaps; these cases have no gaps.
         "ISSUE_ITEMS": str(stale_count),
         "PIN_SUMMARY": summary,
+        "CATALOGS_NOT_READ": "",
     }
     subprocess.run(["bash", "-e", "-c", issue_step["run"]], cwd=tmp_path, env=env, check=True)
 
@@ -312,6 +313,70 @@ def test_pinned_models_issue_lifecycle_create_update_and_close(
     assert "tracker:durable" not in raw_args
     if stale_count == 0 and existing_issue:
         assert "pinned models: 0 stale of 31 pins" in raw_args
+
+
+def _close_step_calls(tmp_path: Path, catalogs_not_read: list[str]) -> tuple[list[str], str]:
+    """Run the real check step, then the real issue step, for an open issue and zero stale pins."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-models"]["steps"]
+    check = next(s for s in steps if s.get("id") == "pins")
+    issue = next(s for s in steps if s.get("name") == "Open, update, or close pinned-models issue")
+
+    report = {
+        "stale_count": 0,
+        "issue_items": 0,
+        "summary": "pinned models: 0 stale of 31 pins",
+        "api_catalogs_not_read": catalogs_not_read,
+        "fleet": {"summary": "fleet clean"},
+    }
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "check_model_pins.py").write_text(
+        f"open('pin-check.json', 'w').write({json.dumps(report)!r})\n", encoding="utf-8"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").symlink_to(sys.executable)
+    gh = bin_dir / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'printf "%s %s\\n" "$1" "$2" >> "$GH_CALLS"\n'
+        'if [ "$2" = list ]; then echo 5800; fi\n',
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GH_CALLS": str(tmp_path / "gh.calls"),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    subprocess.run(["bash", "-e", "-c", check["run"]], cwd=tmp_path, env=env, check=True)
+    outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    for name, value in issue["env"].items():
+        if "steps.pins.outputs." in value:
+            env[name] = outputs[value.split("steps.pins.outputs.")[1].split()[0]]
+    ran = subprocess.run(
+        ["bash", "-e", "-c", issue["run"]],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return (tmp_path / "gh.calls").read_text(encoding="utf-8").splitlines(), ran.stdout
+
+
+def test_the_pin_issue_stays_open_when_a_catalog_was_not_read(tmp_path: Path) -> None:
+    made, printed = _close_step_calls(tmp_path, ["openai"])
+    assert made == ["issue list"]
+    assert "#5800 open" in printed
+    assert "openai" in printed
+
+
+def test_the_pin_issue_closes_after_a_complete_read(tmp_path: Path) -> None:
+    made, _printed = _close_step_calls(tmp_path, [])
+    assert made == ["issue list", "issue close"]
 
 
 def test_fleet_clone_only_exposes_successful_checkouts(tmp_path: Path) -> None:

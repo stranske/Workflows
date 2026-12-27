@@ -313,6 +313,29 @@ def test_consolidated_agent_workflow_deletions_allowed(filename):
     ],
     ids=["source", "consumer-template"],
 )
+def test_retired_auto_label_workflow_deletion_allowed(guard_path):
+    filename = ".github/workflows/agents-auto-label.yml"
+    for repository in ("stranske/Workflows", "stranske/Template"):
+        result = run_guard(
+            files=[{"filename": filename, "status": "removed"}],
+            codeowners=CODEOWNERS_SAMPLE,
+            repository=repository,
+            guard_path=guard_path,
+        )
+        assert result["blocked"] is False, repository
+        assert not result["failureReasons"], repository
+        assert result["commentBody"] is None, repository
+
+
+@skip_if_no_node
+@pytest.mark.parametrize(
+    "guard_path",
+    [
+        ".github/scripts/agents-guard.js",
+        "templates/consumer-repo/.github/scripts/agents-guard.js",
+    ],
+    ids=["source", "consumer-template"],
+)
 def test_restored_agents_70_path_has_normal_removal_protection(guard_path):
     filename = ".github/workflows/agents-70-orchestrator.yml"
     archive = "archives/agents-70-orchestrator.yml"

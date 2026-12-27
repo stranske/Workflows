@@ -77,9 +77,8 @@ def test_synced_consumer_tree_imports_langchain_helpers(tmp_path: Path) -> None:
         import importlib
 
         module_names = {module_names!r}
-        assert "scripts.langchain.pr_verifier" in module_names
-        verifier = importlib.import_module("scripts.langchain.pr_verifier")
-        assert verifier.api_client.__name__ == "scripts.api_client"
+        assert "scripts.langchain.pr_verifier" not in module_names
+        assert "scripts.langchain.verifier_config" in module_names
         for module_name in module_names:
             importlib.import_module(module_name)
         """)

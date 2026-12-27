@@ -2,19 +2,19 @@
 
 Current validation receipts for full-repository Black, focused Ruff, strict template completeness, and git diff --check. Historical README.md, summary.json, proof.tar.gz, path-lookup/, and replay-validation/ are earlier receipts. acceptance-run/ retains the eight-case pytest and replay commands.
 
-Check date: 2026-11-06
-cwd: `/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__4472__closer`
+Check date: 2026-12-26
+cwd: `/Users/teacher/.codex/orchestrator/worktrees/stranske__Workflows__6285__closer`
 Python: `/opt/anaconda3/bin/python3` (3.12.2 | packaged by conda-forge | (main, Feb 16 2024, 20:54:21) [Clang 16.0.6 ])
 Black: `/opt/anaconda3/bin/black`
 Ruff: `/opt/anaconda3/bin/ruff`
 
 Measured file counts:
-- Black files left unchanged: 928
+- Black files left unchanged: 1043
 - Focused Ruff paths: 15
-- Workflow directory YAML files: 130
-- Template workflow YAML files: 35
-- Manifest workflow targets: 35
-- Strict validation input files: 166
+- Workflow directory YAML files: 112
+- Template workflow YAML files: 30
+- Manifest workflow targets: 30
+- Strict validation input files: 143
 
 Commands and exits:
 - `/opt/anaconda3/bin/black --check --line-length 100 --exclude (\.workflows-lib|node_modules) .` exit 0

@@ -103,6 +103,42 @@ test('rejects the routing wakeup when the GitHub PR association moved to a diffe
   await assert.rejects(evaluateRoutingWakeup(subject), /not bound to one current/);
 });
 
+test('wakeup for a merged PR ends without error', async () => {
+  const lookups = [];
+  const withLookup = (subject, pulls) => {
+    subject.github.rest.repos.listPullRequestsAssociatedWithCommit = async (parameters) => {
+      lookups.push(parameters);
+      return { data: pulls };
+    };
+    return subject;
+  };
+  const noAssociation = (run) => { run.pull_requests = []; };
+  const merged = { number: 5304, state: 'closed', merged_at: '2026-11-27T02:00:00Z' };
+  const closed = { number: 5305, state: 'closed', merged_at: null };
+
+  // GitHub returns no pull request once the PR merged; every PR for the head is finished.
+  const result = await evaluateRoutingWakeup(
+    withLookup(fixture({ updateRun: noAssociation }), [merged, closed]),
+  );
+  assert.equal(result, null);
+  assert.deepEqual(lookups.map(({ commit_sha: sha }) => sha), [head]);
+
+  // An open PR with another head still fails closed.
+  const otherHead = fixture({ updateRun: (run) => {
+    run.pull_requests = [{ ...run.pull_requests[0],
+      head: { ...run.pull_requests[0].head, sha: 'bbe9197a9cee9f4836e2f72d61d4235e26c32823' } }];
+  } });
+  await assert.rejects(evaluateRoutingWakeup(withLookup(otherHead, [merged])), /not bound to one current/);
+
+  // No association and a PR for the head that is still open, or none at all, also fails closed.
+  for (const pulls of [[merged, { number: 5306, state: 'open', merged_at: null }], []]) {
+    await assert.rejects(
+      evaluateRoutingWakeup(withLookup(fixture({ updateRun: noAssociation }), pulls)),
+      /not bound to one current/,
+    );
+  }
+});
+
 test('rejects unrelated, rerun, and feature-ref wakeups', async () => {
   for (const fields of [{ path: '.github/workflows/pr-00-gate.yml' }, { run_attempt: 2 }, { event: 'workflow_run' }]) {
     await assert.rejects(

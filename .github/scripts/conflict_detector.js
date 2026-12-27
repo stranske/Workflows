@@ -132,12 +132,16 @@ async function checkGitHubMergeability(github, context, prNumber) {
  */
 async function getConflictFiles(github, context, prNumber) {
   try {
-    const { data: files } = await github.rest.pulls.listFiles({
+    const params = {
       owner: context.repo.owner,
       repo: context.repo.repo,
       pull_number: prNumber,
       per_page: 100,
-    });
+    };
+    const files =
+      typeof github.paginate === 'function'
+        ? await github.paginate(github.rest.pulls.listFiles, params)
+        : (await github.rest.pulls.listFiles(params)).data || [];
 
     // Filter out files that have special merge strategies or should be ignored
     const relevantFiles = files
@@ -241,6 +245,51 @@ async function checkCILogsForConflicts(github, context, prNumber, headSha) {
   }
 }
 
+const COMMENT_PAGE_SIZE = 100;
+const RECENT_COMMENT_COUNT = 10;
+
+/**
+ * Read the newest issue/PR comments without walking the whole thread.
+ * issues.listComments returns oldest-first and ignores sort/direction, so the
+ * tail is located from the thread's comment count and read back-to-front,
+ * stopping once enough non-ignored comments are collected or the thread is exhausted.
+ * Returned comments exclude bot and system noise and are in chronological order.
+ */
+async function listRecentComments(github, context, prNumber) {
+  const baseParams = {
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    issue_number: prNumber,
+  };
+
+  if (typeof github.rest.issues.get !== 'function') {
+    // Minimal clients without issues.get: a single bounded request.
+    const { data } = await github.rest.issues.listComments({
+      ...baseParams,
+      per_page: COMMENT_PAGE_SIZE,
+    });
+    return (data || []).filter((comment) => !isIgnoredComment(comment));
+  }
+
+  const issue = (await github.rest.issues.get(baseParams)).data || {};
+  const totalComments = Number(issue.comments) || 0;
+  const lastPage = Math.max(1, Math.ceil(totalComments / COMMENT_PAGE_SIZE));
+
+  let comments = [];
+  for (let page = lastPage; page >= 1; page--) {
+    const { data } = await github.rest.issues.listComments({
+      ...baseParams,
+      per_page: COMMENT_PAGE_SIZE,
+      page,
+    });
+    comments = (data || []).filter((comment) => !isIgnoredComment(comment)).concat(comments);
+    if (comments.length >= RECENT_COMMENT_COUNT) {
+      break;
+    }
+  }
+  return comments;
+}
+
 /**
  * Check PR comments for conflict mentions.
  * @param {object} github - Octokit instance
@@ -250,17 +299,10 @@ async function checkCILogsForConflicts(github, context, prNumber, headSha) {
  */
 async function checkCommentsForConflicts(github, context, prNumber) {
   try {
-    const { data: comments } = await github.rest.issues.listComments({
-      owner: context.repo.owner,
-      repo: context.repo.repo,
-      issue_number: prNumber,
-      per_page: 20,
-    });
+    const comments = await listRecentComments(github, context, prNumber);
 
     // Check recent comments (last 10) and ignore bot/system noise
-    const recentComments = comments
-      .filter((comment) => !isIgnoredComment(comment))
-      .slice(-10);
+    const recentComments = comments.slice(-RECENT_COMMENT_COUNT);
 
     for (const comment of recentComments) {
       for (const pattern of CONFLICT_PATTERNS) {

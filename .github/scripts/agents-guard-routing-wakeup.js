@@ -124,6 +124,20 @@ async function evaluateRoutingWakeup({ github, context, core, workflowRef, workf
       headRepositoryId !== repository.id) {
     return null;
   }
+  if (Array.isArray(run.pull_requests) && run.pull_requests.length === 0) {
+    // GitHub drops the PR association once the PR merges. Look up the PRs for the head
+    // commit: end quietly when all of them are finished, otherwise keep failing closed.
+    const pulls = await retry.withRetry((client) => client.paginate(
+      client.rest.repos.listPullRequestsAssociatedWithCommit,
+      { owner, repo, commit_sha: head, per_page: 100 },
+    ));
+    if (Array.isArray(pulls) && pulls.length > 0 &&
+        pulls.every((pull) => pull?.state === 'closed' || Boolean(pull?.merged_at))) {
+      core?.info?.(`Routing wakeup run ${run.id} ends: every PR for head ${head} ` +
+        `is merged or closed (${pulls.map((pull) => `#${pull.number}`).join(', ')}).`);
+      return null;
+    }
+  }
   if (headRepositoryId !== repository.id ||
       subject?.base?.repo?.id !== repository.id || subject?.head?.repo?.id !== repository.id ||
       subject.head.sha !== head || subject.head.ref !== run.head_branch ||

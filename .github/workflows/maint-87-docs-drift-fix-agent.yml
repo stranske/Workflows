@@ -16,12 +16,15 @@ name: Maint 87 Docs Drift Fix Agent
 # keeping a dangling reference only if its target once existed in this repository. The configured
 # list alone planned 0 findings for three weeks while 8 removed files were still cited elsewhere.
 #
-# `--apply` creates one issue per repair batch (labelled documentation + priority:normal so the
-# opener can rank it; a finding that already has an open documentation issue is skipped). It runs
-# on workflow_dispatch with `apply`, and on the weekly SCHEDULE only in stranske/Workflows (owner
-# decision 2026-12-08: the schedule had planned 17 times and applied 0, with 0-2 findings a week).
-# Consumer repos receive this file byte-identical and stay report-only on schedule. The script
-# never edits repository files in either mode.
+# `--apply` files a repair issue (labelled documentation + priority:normal so the opener can rank
+# it). It runs on workflow_dispatch with `apply`, and on the weekly SCHEDULE in every repository
+# (owner decision 2026-12-25, replacing 2026-12-08's Workflows-only limit: 73 findings stood open in
+# three consumer repos while Workflows had none). `--worst-page` bounds it: the page with the most
+# findings first, and nothing while a docs-drift repair issue is open in the repository. A page whose
+# name marks a dated record (a PR's evaluation, an issue's plan, a progress log) is counted, never
+# filed. stranske/Template is excluded: no lane works there, so an issue would only sit. This goes
+# back to report-only if Trend_Model_Project is not under 20 findings by 2027-02-28. The script never
+# edits repository files in either mode.
 
 on:
   schedule:
@@ -29,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       apply:
-        description: 'Create one GitHub issue per repair batch'
+        description: 'File the worst page as a repair issue, unless one is open'
         type: boolean
         default: false
 
@@ -40,10 +43,10 @@ permissions:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.ref }}-${{
-      ((github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && github.repository == 'stranske/Workflows')) && 'apply' || 'plan'
+      ((github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && github.repository != 'stranske/Template')) && 'apply' || 'plan'
     }}
   # Never interrupt issue creation; a report-only run may still supersede an older report.
-  cancel-in-progress: ${{ !((github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && github.repository == 'stranske/Workflows')) }}
+  cancel-in-progress: ${{ !((github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && github.repository != 'stranske/Template')) }}
 
 jobs:
   docs-drift-fix-agent:
@@ -76,6 +79,7 @@ jobs:
             --out-dir docs-drift-plan \
             --all-docs \
             --require-history \
+            --worst-page \
             --json > docs-drift-plan.json
           agent_status=$?
           set -e
@@ -85,6 +89,7 @@ jobs:
           cat docs-drift-plan.json
           findings=$(python3 -c "import json;print(json.load(open('docs-drift-plan.json'))['finding_count'])")
           batches=$(python3 -c "import json;print(json.load(open('docs-drift-plan.json'))['batch_count'])")
+          dated=$(python3 -c "import json;print(json.load(open('docs-drift-plan.json')).get('dated_record_count', 0))")
           filtered=$(python3 -c "import json;print(json.load(open('docs-drift-plan.json')).get('history_filtered_count', 0))")
           echo "findings=${findings}" >> "$GITHUB_OUTPUT"
           echo "batches=${batches}" >> "$GITHUB_OUTPUT"
@@ -92,7 +97,8 @@ jobs:
             echo "### Docs-drift fix agent"
             echo ""
             echo "- findings: ${findings}"
-            echo "- repair batches: ${batches}"
+            echo "- pages to repair: ${batches} (worst first, one open repair at a time)"
+            echo "- findings on dated records (counted, never filed): ${dated}"
             echo "- dropped (target never existed in this repo): ${filtered}"
             echo ""
             if [ "${findings}" = "0" ]; then
@@ -111,11 +117,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # Issue creation needs an apply trigger (dispatch with `apply`, or the schedule in
-      # stranske/Workflows) AND findings, so a clean tree never opens an empty issue.
+      # Issue creation needs an apply trigger (dispatch with `apply`, or the schedule) AND findings,
+      # so a clean tree never opens an empty issue.
       - name: Create repair issues
         if: >-
-          ((github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && github.repository == 'stranske/Workflows')) &&
+          ((github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name == 'schedule' && github.repository != 'stranske/Template')) &&
           steps.plan.outputs.findings != '0'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -130,5 +136,6 @@ jobs:
             --out-dir docs-drift-plan \
             --all-docs \
             --require-history \
+            --worst-page \
             --priority-label "priority:normal" \
-            --apply
+            --apply | tee -a "$GITHUB_STEP_SUMMARY"

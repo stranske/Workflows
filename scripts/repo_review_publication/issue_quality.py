@@ -1,4 +1,4 @@
-"""Quality checks for weekly repo-review issue bodies."""
+"""Title normalization and body quality checks for weekly repo-review issues."""
 
 from __future__ import annotations
 
@@ -31,6 +31,36 @@ FRAGMENT_TASKS = {
     "collapse repeated spaces",
     "normalize apostrophes/hyphens where appropriate",
 }
+
+ISSUE_TASK_CHECKBOX_MIN = 4
+ISSUE_ACCEPTANCE_CHECKBOX_MIN = 3
+ISSUE_TASK_MIN_WORDS = 4
+ISSUE_ACCEPTANCE_MIN_WORDS = 6
+
+
+def issue_title_match_key(text: str) -> str:
+    """Stable lowercase key for matching queue titles to converged candidates."""
+    return normalize_issue_title(normalize_issue_title(text)).lower()
+
+
+def normalize_issue_title(text: str, max_length: int = 200) -> str:
+    title = text.strip().rstrip(".")
+    title = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", title)
+    title = re.sub(r"`([^`]+)`", r"\1", title)
+    title = re.sub(r"\s+", " ", title)
+    title = re.sub(r"^(?:then\s+)", "", title, flags=re.I)
+    title = title.strip(" -–—|:")
+    if len(title) <= max_length:
+        return title
+
+    sentence = re.split(r"(?<=[.!?])\s+", title, maxsplit=1)[0].rstrip(".")
+    if 12 <= len(sentence) <= max_length:
+        return sentence
+
+    shortened = title[:max_length].rsplit(" ", 1)[0].strip(" -–—|:")
+    if shortened:
+        return shortened
+    return title
 
 
 def list_value(value: object) -> list[object]:
@@ -66,10 +96,10 @@ def issue_body_quality_errors(body: str) -> list[str]:
 
     tasks = checklist_items(markdown_section(body, "## Tasks"))
     acceptance = checklist_items(markdown_section(body, "## Acceptance Criteria"))
-    if len(tasks) < 4:
-        errors.append("fewer than 4 task checkboxes")
-    if len(acceptance) < 3:
-        errors.append("fewer than 3 acceptance-criteria checkboxes")
+    if len(tasks) < ISSUE_TASK_CHECKBOX_MIN:
+        errors.append(f"fewer than {ISSUE_TASK_CHECKBOX_MIN} task checkboxes")
+    if len(acceptance) < ISSUE_ACCEPTANCE_CHECKBOX_MIN:
+        errors.append(f"fewer than {ISSUE_ACCEPTANCE_CHECKBOX_MIN} acceptance-criteria checkboxes")
 
     for item in tasks:
         lowered = item.lower().strip()
@@ -77,13 +107,13 @@ def issue_body_quality_errors(body: str) -> list[str]:
             errors.append(f"task checkbox is a fragment ending with colon: {item}")
         if lowered in FRAGMENT_TASKS:
             errors.append(f"task checkbox is a fragment: {item}")
-        if len(item.split()) < 4:
+        if len(item.split()) < ISSUE_TASK_MIN_WORDS:
             errors.append(f"task checkbox is too terse: {item}")
 
     for item in acceptance:
         if item.endswith(":"):
             errors.append(f"acceptance checkbox is a fragment ending with colon: {item}")
-        if len(item.split()) < 6:
+        if len(item.split()) < ISSUE_ACCEPTANCE_MIN_WORDS:
             errors.append(f"acceptance checkbox is too terse: {item}")
 
     implementation_notes = markdown_section(body, "## Implementation Notes")
@@ -168,4 +198,48 @@ def review_evidence_trace_errors(trace: object) -> list[str]:
             if len(ref.split()) > 12 and "/" not in ref and "." not in ref:
                 errors.append(f"{label} entry is too broad to be traceable: {ref}")
 
+    return errors
+
+
+def extend_candidate_item_quality_errors(candidate: dict, prefix: str) -> list[str]:
+    """Apply the uploader's task and acceptance wording rules to extend candidates."""
+    errors: list[str] = []
+    tasks = candidate.get("tasks")
+    if isinstance(tasks, list):
+        if len(tasks) < ISSUE_TASK_CHECKBOX_MIN:
+            errors.append(f"{prefix}.tasks: requires at least {ISSUE_TASK_CHECKBOX_MIN} items")
+        for index, item in enumerate(tasks):
+            if not isinstance(item, str):
+                continue
+            if item.endswith(":"):
+                errors.append(
+                    f"{prefix}.tasks[{index}]: task checkbox is a fragment ending with colon: {item}"
+                )
+            lowered = item.lower().strip()
+            if lowered in FRAGMENT_TASKS:
+                errors.append(f"{prefix}.tasks[{index}]: task checkbox is a fragment: {item}")
+            if len(item.split()) < ISSUE_TASK_MIN_WORDS:
+                errors.append(
+                    f"{prefix}.tasks[{index}]: task must be at least "
+                    f"{ISSUE_TASK_MIN_WORDS} words (got {len(item.split())})"
+                )
+    acceptance = candidate.get("acceptance_criteria")
+    if isinstance(acceptance, list):
+        if len(acceptance) < ISSUE_ACCEPTANCE_CHECKBOX_MIN:
+            errors.append(
+                f"{prefix}.acceptance_criteria: requires at least "
+                f"{ISSUE_ACCEPTANCE_CHECKBOX_MIN} items"
+            )
+        for index, item in enumerate(acceptance):
+            if not isinstance(item, str):
+                continue
+            if item.endswith(":"):
+                errors.append(
+                    f"{prefix}.acceptance_criteria[{index}]: acceptance checkbox is a fragment ending with colon: {item}"
+                )
+            if len(item.split()) < ISSUE_ACCEPTANCE_MIN_WORDS:
+                errors.append(
+                    f"{prefix}.acceptance_criteria[{index}]: criterion must be at least "
+                    f"{ISSUE_ACCEPTANCE_MIN_WORDS} words (got {len(item.split())})"
+                )
     return errors

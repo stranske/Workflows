@@ -272,10 +272,12 @@ def test_exact_registry_lookup_rejects_unsupported(provider, model, monkeypatch)
 
 def test_native_facts_and_helper_are_managed_with_exact_template_parity():
     manifest = (ROOT / ".github/sync-manifest.yml").read_text()
-    for name in ("tools/llm_registry.py", "scripts/langchain/pr_verifier.py"):
-        # Delivered from the root; no template copy since cohesion C1.
-        assert f"- source: {name}" in manifest
-        assert not (ROOT / "templates/consumer-repo" / name).exists()
+    # Delivered from the root; no template copy since cohesion C1.
+    assert "- source: tools/llm_registry.py" in manifest
+    assert not (ROOT / "templates/consumer-repo" / "tools/llm_registry.py").exists()
+    # pr_verifier.py runs from .workflows-lib and is retired from consumer delivery (#6071).
+    assert "- target: scripts/langchain/pr_verifier.py" in manifest
+    assert not (ROOT / "templates/consumer-repo" / "scripts/langchain/pr_verifier.py").exists()
     for name in ("config/model_registry.json",):
         assert f"- source: {name}" in manifest
         source_bytes = (ROOT / name).read_bytes()
