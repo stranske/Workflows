@@ -31,6 +31,8 @@ def _write(path: Path, content: str) -> None:
 
 
 def _unpicked_cycles(path: Path, report: dict[str, Any]) -> int:
+    if not report["entries"]:
+        return report.get("prior_unpicked_cycles", 0)
     if any(
         (path.parent / "improvements-details" / f"{entry['id']}.picked").is_file()
         for entry in report["entries"]

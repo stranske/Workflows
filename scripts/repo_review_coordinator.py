@@ -1010,6 +1010,7 @@ def coordinate_repo(
     round2_timeout: int,
     max_turns: int,
     skip_gate_enabled: bool,
+    extend_due: bool = False,
     repair_attempts: int = 2,
 ) -> dict[str, Any]:
     """Run the full Phase-4 flow for one repo. Returns a small report dict."""
@@ -1039,10 +1040,11 @@ def coordinate_repo(
         str(registry_path),
         "--agents",
         *agents,
-        "--extend",
         "--turn-timeout",
         str(round1_timeout),
     ]
+    if extend_due:
+        r1_cmd.append("--extend")
     r1_result, r1_attempts, r1_repairs = run_subprocess_with_repairs(
         r1_cmd,
         cwd=workflows_steward_root,
@@ -1197,6 +1199,7 @@ def coordinate_repo_with_restarts(
     round2_timeout: int,
     max_turns: int,
     skip_gate_enabled: bool,
+    extend_due: bool = False,
     repair_attempts: int = 2,
 ) -> dict[str, Any]:
     """Coordinate a repo, restarting the full provenance chain on head drift."""
@@ -1216,6 +1219,7 @@ def coordinate_repo_with_restarts(
             round2_timeout=round2_timeout,
             max_turns=max_turns,
             skip_gate_enabled=skip_gate_enabled,
+            extend_due=extend_due,
             repair_attempts=repair_attempts,
         )
         failed_phase = failed_repo_phase(report)
@@ -1406,6 +1410,22 @@ def run(args: argparse.Namespace) -> int:
             )
             return 1
 
+    try:
+        from scripts.repo_review_improvements import (
+            active_improvements_markdown,
+            monthly_review_due,
+            write_improvements,
+        )
+    except ModuleNotFoundError:
+        from repo_review_improvements import (  # type: ignore[no-redef]
+            active_improvements_markdown,
+            monthly_review_due,
+            write_improvements,
+        )
+    run_date = date.today()
+    improvements_path = output_dir / "improvements.json"
+    extend_due = monthly_review_due(improvements_path, run_date)
+
     # 2. Per-repo sequential coordination.
     reports: list[dict[str, Any]] = []
     for repo in target_repos:
@@ -1421,6 +1441,7 @@ def run(args: argparse.Namespace) -> int:
             round2_timeout=args.round2_timeout,
             max_turns=args.max_turns,
             skip_gate_enabled=not args.disable_skip_gate,
+            extend_due=extend_due,
             repair_attempts=getattr(args, "repair_attempts", 2),
         )
         reports.append(report)
@@ -1754,19 +1775,10 @@ def run(args: argparse.Namespace) -> int:
         return 1
 
     # 5.5 Publish the monthly improvements report if due.
-    improvements_path = output_dir / "improvements.json"
-    try:
-        from scripts.repo_review_improvements import (
-            active_improvements_markdown,
-            write_improvements,
-        )
-    except ModuleNotFoundError:
-        from repo_review_improvements import (  # type: ignore[no-redef]
-            active_improvements_markdown,
-            write_improvements,
-        )
-    num_improvements = write_improvements(improvements_path, target_repos, date.today())
-    improvements_md_path = active_improvements_markdown(improvements_path, date.today())
+    num_improvements = (
+        write_improvements(improvements_path, target_repos, run_date) if extend_due else 0
+    )
+    improvements_md_path = active_improvements_markdown(improvements_path, run_date)
     if num_improvements > 0:
         print(f"[coordinator] published {num_improvements} improvement(s) to {improvements_path}")
 

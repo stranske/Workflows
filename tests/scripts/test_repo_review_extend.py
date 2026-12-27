@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 from scripts import (
+    repo_review_coordinator,
     repo_review_improvements,
     repo_review_round1_runner,
     repo_review_round2_runner,
@@ -324,6 +325,80 @@ def test_improvements_report_bounds_long_entries_and_displays_proposal_as_text(t
     assert r"\_remaining\_" in markdown_entries[0]
     assert r"!\[Chart\](chart.png)" in markdown_entries[0]
     assert markdown_entries[0].endswith("…")
+
+
+def test_coordinator_requests_extend_only_when_due(tmp_path, monkeypatch):
+    coordinator = repo_review_coordinator
+    report = tmp_path / "improvements.json"
+    converged = round2_converged_path(tmp_path, REPO)
+    converged.parent.mkdir(parents=True)
+    converged.write_text(json.dumps({"extend_candidates": [proposal()]}))
+    commands = []
+
+    def capture_round_one(command, *, name, **kwargs):
+        assert name == "round-1"
+        commands.append(command)
+        return coordinator.StepResult(name, False, 0), 1, []
+
+    monkeypatch.setattr(coordinator, "run_subprocess_with_repairs", capture_round_one)
+    monkeypatch.setattr(
+        coordinator,
+        "load_registry",
+        lambda _: (tmp_path, [], [SimpleNamespace(repo=REPO, status="active")], []),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["coordinator", "--output-dir", str(tmp_path), "--skip-auto-archive", "--skip-preflight"],
+    )
+
+    def round_one_requests_extend(run_date):
+        monkeypatch.setattr(coordinator, "date", SimpleNamespace(today=lambda: run_date))
+        assert coordinator.main() == 1  # Stop after capturing the real child command.
+        command = commands.pop()
+        assert command[1].endswith("/repo_review_round1_runner.py")
+        return "--extend" in command
+
+    first = date(2026, 12, 1)
+    assert round_one_requests_extend(first)
+    assert write_improvements(report, [REPO], first) == 1
+    assert not round_one_requests_extend(date(2026, 12, 31))
+
+    second = date(2027, 1, 5)
+    assert round_one_requests_extend(second)
+    assert write_improvements(report, [REPO], second) == 1
+    assert not round_one_requests_extend(date(2027, 2, 2))
+
+
+def test_bootstrap_and_empty_month_do_not_count_as_unpicked(tmp_path):
+    report = tmp_path / "improvements.json"
+    report.write_text(
+        json.dumps(
+            {"generated_on": None, "expires_on": None, "prior_unpicked_cycles": 0, "entries": []}
+        )
+    )
+    converged = round2_converged_path(tmp_path, REPO)
+    converged.parent.mkdir(parents=True)
+    converged.write_text(json.dumps({"extend_candidates": [proposal()]}))
+
+    first = date(2026, 12, 1)
+    assert monthly_review_due(report, first)
+    assert active_improvements_markdown(report, first) is None
+    assert write_improvements(report, [REPO], first) == 1
+    assert json.loads(report.read_text())["prior_unpicked_cycles"] == 0
+
+    converged.unlink()
+    empty = date(2027, 1, 5)
+    assert write_improvements(report, [REPO], empty) == 0
+    assert not monthly_review_due(report, date(2027, 1, 12))
+    assert json.loads(report.read_text())["prior_unpicked_cycles"] == 1
+
+    second = date(2027, 2, 2)
+    assert monthly_review_due(report, second)
+    converged.write_text(json.dumps({"extend_candidates": [proposal()]}))
+    assert write_improvements(report, [REPO], second) == 1
+    assert json.loads(report.read_text())["prior_unpicked_cycles"] == 1
+    assert not monthly_review_due(report, date(2027, 3, 2))
 
 
 def test_active_improvements_restores_missing_markdown_from_published_list(tmp_path):
