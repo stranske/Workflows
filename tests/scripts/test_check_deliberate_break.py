@@ -330,6 +330,65 @@ def test_issue_6283_gate_run_51989353264_pr6224_targets_absent_at_base(
     assert "found no collectors" not in json.dumps(result)
 
 
+def test_gate_run_51989353264_failure_signature_matches_scope() -> None:
+    """Record Gate run 51989353264 / PR #6224 inspection when ``gh`` auth is unavailable."""
+    assert GATE_RUN_51989353264_HEAD == "8830ab4ed0d1bf2da95e036c6995c06d43ac345c"
+    assert GATE_RUN_51989353264_NAMED_NODE.endswith("::test_altered_assertion_is_reported")
+    assert GATE_RUN_51989353264_PRE_FIX_BASE_STDERR.startswith("ERROR: found no collectors")
+
+
+def test_pytest_no_collectors_for_selected_matches_gate_51989353264_stderr() -> None:
+    assert deliberate_break._pytest_reported_no_collectors_for_selected(
+        GATE_RUN_51989353264_PRE_FIX_BASE_STDERR,
+        selected_test_id=GATE_RUN_51989353264_NAMED_NODE,
+    )
+
+
+def test_new_on_head_passes_when_no_collectors_not_parsed_as_missing_module(
+    tmp_path, monkeypatch
+) -> None:
+    """Hardening: accept PR #6224-style stderr even if import-error parsing regresses."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8"
+    )
+    base = _commit(repo, "base without checker")
+    (repo / "scripts" / "check_test_reversal.py").write_text("def main() -> None: ...\n")
+    test_path = repo / "tests" / "scripts" / "test_check_test_reversal.py"
+    test_path.parent.mkdir(parents=True, exist_ok=True)
+    test_path.write_text(
+        "import scripts.check_test_reversal as check_test_reversal\n"
+        "\n"
+        "def test_altered_assertion_is_reported() -> None:\n"
+        "    assert check_test_reversal is not None\n",
+        encoding="utf-8",
+    )
+    _commit(repo, "add checker and named test")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        deliberate_break, "_missing_module_from_pytest_output", lambda *args, **kwargs: None
+    )
+
+    spec = parse_deliberate_break_spec(
+        "<!-- deliberate-break: "
+        f"test={GATE_RUN_51989353264_NAMED_NODE} "
+        "test-file=tests/scripts/test_check_test_reversal.py "
+        "break-file=scripts/check_test_reversal.py -->"
+    )
+    assert spec is not None
+
+    result = verify_spec(spec, base=base, enforce_tamper=False)
+
+    assert result["verdict"] == VERDICT_PASS
+    assert result["reason"] == "head-passed-new-test-file-on-base"
+    assert "base_stderr" not in result
+    assert "found no collectors" not in json.dumps(result)
+
+
 def test_hollow_new_test_with_new_unused_break_file_is_hollow(tmp_path, monkeypatch) -> None:
     """Both targets absent at base must not skip replay: ``assert True`` still passes on base."""
     repo = tmp_path / "repo"
