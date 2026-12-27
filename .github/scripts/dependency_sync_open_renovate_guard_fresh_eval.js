@@ -20,8 +20,9 @@ function guardFreshEvalFailure(statuses) {
   return null;
 }
 
-async function collectOpenRenovateGuardFreshEval({ repos, withRetry, collectionFailures }) {
+async function collectOpenRenovateGuardFreshEval({ repos, withRetry, paginateWithRetry, collectionFailures }) {
   const openRenovateGuardFreshEval = [];
+  let guardScanIncomplete = false;
   for (const repo of repos) {
     const [owner, name] = repo.includes('/') ? repo.split('/') : [null, repo];
     if (!owner || !name) continue;
@@ -38,10 +39,11 @@ async function collectOpenRenovateGuardFreshEval({ repos, withRetry, collectionF
       for (const pr of prPage.data) {
         if (!isRenovatePull(pr) || !pr.head?.sha) continue;
         try {
-          const combined = await withRetry((client) => client.rest.repos.getCombinedStatusForRef({
-            owner, repo: name, ref: pr.head.sha, per_page: 100,
-          }));
-          const guardDescription = guardFreshEvalFailure(combined.data?.statuses);
+          const allStatuses = await paginateWithRetry(
+            (client) => client.rest.repos.getCombinedStatusForRef,
+            { owner, repo: name, ref: pr.head.sha, per_page: 100 }
+          );
+          const guardDescription = guardFreshEvalFailure(allStatuses?.statuses);
           if (guardDescription) {
             openRenovateGuardFreshEval.push({
               repo: `${owner}/${name}`,
@@ -51,12 +53,13 @@ async function collectOpenRenovateGuardFreshEval({ repos, withRetry, collectionF
           }
         } catch (error) {
           collectionFailures.push(`${owner}/${name}#${pr.number}: guard status: ${error.message}`);
+          guardScanIncomplete = true;
         }
       }
       if (prPage.data.length < 100) break;
     }
   }
-  return openRenovateGuardFreshEval;
+  return { results: openRenovateGuardFreshEval, scanComplete: !guardScanIncomplete };
 }
 
 module.exports = {
@@ -65,4 +68,9 @@ module.exports = {
   isRenovatePull,
   guardFreshEvalFailure,
   collectOpenRenovateGuardFreshEval,
+  // Legacy export for backwards compatibility - returns just the results
+  collectOpenRenovateGuardFreshEvalLegacy: async ({ repos, withRetry, collectionFailures }) => {
+    const { results } = await collectOpenRenovateGuardFreshEval({ repos, withRetry, paginateWithRetry: withRetry, collectionFailures });
+    return results;
+  },
 };

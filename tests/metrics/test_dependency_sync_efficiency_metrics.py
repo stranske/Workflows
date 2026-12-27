@@ -576,3 +576,38 @@ def test_renovate_guard_fresh_eval_open_without_key_is_unmeasured():
     assert metric["count"] is None
     assert metric["pulls"] == []
     assert "**unmeasured**" in metrics.markdown(report)
+
+
+def test_renovate_guard_fresh_eval_open_incomplete_scan_is_unmeasured():
+    report = metrics.calculate(
+        {
+            "collection": {"guard_scan_complete": False, "failures": ["some-repo: guard status: API error"]},
+            "open_renovate_guard_fresh_eval": [
+                {
+                    "repo": "stranske/App",
+                    "number": 123,
+                    "guard_description": "[guard-pr:123] Health 45 Agents Guard policy changed; fresh evaluation required.",
+                }
+            ],
+        },
+        datetime(2026, 1, 10, tzinfo=UTC),
+    )
+    metric = report["metrics"]["renovate_guard_fresh_eval_open"]
+    assert metric["measured"] is False
+    assert metric["count"] is None
+    assert metric["pulls"] == []
+    assert "**unmeasured**" in metrics.markdown(report)
+
+
+def test_renovate_guard_fresh_eval_open_complete_scan_with_zero_is_measured():
+    report = metrics.calculate(
+        {
+            "collection": {"guard_scan_complete": True},
+            "open_renovate_guard_fresh_eval": [],
+        },
+        datetime(2026, 1, 10, tzinfo=UTC),
+    )
+    metric = report["metrics"]["renovate_guard_fresh_eval_open"]
+    assert metric["measured"] is True
+    assert metric["count"] == 0
+    assert metric["pulls"] == []

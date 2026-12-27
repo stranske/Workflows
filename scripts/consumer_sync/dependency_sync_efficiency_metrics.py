@@ -84,9 +84,21 @@ RENOVATE_AUTHORS = frozenset({"renovate[bot]", "app/renovate"})
 
 
 def renovate_guard_fresh_eval_open(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Open Renovate PRs whose guard status is stuck on a fresh-eval failure."""
+    """Open Renovate PRs whose guard status is stuck on a fresh-eval failure.
+
+    An incomplete guard scan cannot be presented as a measured zero.
+    """
+    collection = snapshot.get("collection") or {}
+    guard_scan_complete = collection.get("guard_scan_complete", True)
+
     if "open_renovate_guard_fresh_eval" not in snapshot:
         return {"measured": False, "count": None, "pulls": []}
+
+    # If the guard scan was incomplete, we cannot present this as measured
+    # (an incomplete scan cannot render as a measured zero)
+    if not guard_scan_complete:
+        return {"measured": False, "count": None, "pulls": []}
+
     pulls = list(snapshot.get("open_renovate_guard_fresh_eval") or [])
     return {"measured": True, "count": len(pulls), "pulls": pulls}
 
@@ -471,7 +483,7 @@ def renovate_guard_fresh_eval_open_lines(metric: dict[str, Any]) -> list[str]:
     if not metric.get("measured"):
         return [
             "Open Renovate PRs with guard "
-            '"fresh evaluation required": **unmeasured** (collector did not scan).'
+            '"fresh evaluation required": **unmeasured** (guard scan incomplete or collector did not scan).'
         ]
     pulls = metric.get("pulls") or []
     lines = [

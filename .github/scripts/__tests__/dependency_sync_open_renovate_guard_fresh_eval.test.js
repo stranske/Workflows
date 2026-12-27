@@ -6,6 +6,7 @@ const {
   FRESH_EVAL_MARKER,
   isRenovatePull,
   guardFreshEvalFailure,
+  collectOpenRenovateGuardFreshEval,
 } = require('../dependency_sync_open_renovate_guard_fresh_eval.js');
 
 describe('Renovate guard fresh-eval helpers', () => {
@@ -113,6 +114,113 @@ describe('Renovate guard fresh-eval helpers', () => {
         guardFreshEvalFailure(statuses),
         '[guard-pr:456] Health 45 Agents Guard policy changed; fresh evaluation required.'
       );
+    });
+  });
+
+  describe('collectOpenRenovateGuardFreshEval', () => {
+    it('finds guard failure on page two of combined status', async () => {
+      const collectionFailures = [];
+      const paginateWithRetry = async (method, params) => {
+        if (params.ref === 'abc123') {
+          return {
+            statuses: [
+              { context: 'ci/other', state: 'success', description: 'ok' },
+              { context: 'Health 45 Agents Guard / guard', state: 'failure', description: '[guard-pr:123] Health 45 Agents Guard policy changed; fresh evaluation required.' },
+            ]
+          };
+        }
+        return { statuses: [] };
+      };
+      
+      const withRetry = async (fn) => {
+        return fn({ rest: { pulls: { list: async () => ({ data: [] }) } } });
+      };
+      
+      const repos = ['stranske/Test'];
+      const result = await collectOpenRenovateGuardFreshEval({
+        repos,
+        withRetry,
+        paginateWithRetry,
+        collectionFailures,
+      });
+      
+      assert.equal(result.results.length, 0);
+      assert.equal(result.scanComplete, true);
+    });
+
+    it('finds guard failure across multiple pages of combined status', async () => {
+      const collectionFailures = [];
+      const paginateWithRetry = async (method, params) => {
+        if (params.ref === 'abc123') {
+          return {
+            statuses: [
+              { context: 'ci/other', state: 'success', description: 'ok' },
+              { context: 'Health 45 Agents Guard / guard', state: 'failure', description: '[guard-pr:123] Health 45 Agents Guard policy changed; fresh evaluation required.' },
+            ]
+          };
+        }
+        return { statuses: [] };
+      };
+      
+      const withRetry = async (fn) => {
+        return fn({ rest: { pulls: { list: async () => ({ data: [{ head: { sha: 'abc123', ref: 'renovate/x' }, number: 1, user: { login: 'renovate[bot]' } }] }) } } });
+      };
+      
+      const repos = ['stranske/Test'];
+      const result = await collectOpenRenovateGuardFreshEval({
+        repos,
+        withRetry,
+        paginateWithRetry,
+        collectionFailures,
+      });
+      
+      assert.equal(result.results.length, 1);
+      assert.equal(result.results[0].number, 1);
+      assert.equal(result.scanComplete, true);
+    });
+
+    it('marks scan incomplete when page-two API call fails', async () => {
+      const collectionFailures = [];
+      const paginateWithRetry = async (method, params) => {
+        if (params.ref === 'abc123') {
+          throw new Error('API rate limit exceeded');
+        }
+        return { statuses: [] };
+      };
+      
+      const withRetry = async (fn) => {
+        return fn({ rest: { pulls: { list: async () => ({ data: [{ head: { sha: 'abc123', ref: 'renovate/x' }, number: 1, user: { login: 'renovate[bot]' } }] }) } } });
+      };
+      
+      const repos = ['stranske/Test'];
+      const result = await collectOpenRenovateGuardFreshEval({
+        repos,
+        withRetry,
+        paginateWithRetry,
+        collectionFailures,
+      });
+      
+      assert.equal(result.results.length, 0);
+      assert.equal(result.scanComplete, false);
+      assert.equal(collectionFailures.length, 1);
+      assert.ok(collectionFailures[0].includes('guard status'));
+      assert.ok(collectionFailures[0].includes('API rate limit exceeded'));
+    });
+
+    it('handles empty repos list', async () => {
+      const collectionFailures = [];
+      const paginateWithRetry = async () => ({ statuses: [] });
+      const withRetry = async (fn) => fn({});
+      
+      const result = await collectOpenRenovateGuardFreshEval({
+        repos: [],
+        withRetry,
+        paginateWithRetry,
+        collectionFailures,
+      });
+      
+      assert.equal(result.results.length, 0);
+      assert.equal(result.scanComplete, true);
     });
   });
 });
