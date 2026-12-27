@@ -1751,8 +1751,24 @@ def _resolve_source_item_change(
         return first_required_at, _label_for(first_required_at, enrolled_at)
 
     if item.kind == "drift":
+        content_history = file_history
+        content_label = file_label
+        link_at = None
+        if item.local_file.is_symlink():
+            # The consumer receives the target's contents. The symlink blob only
+            # records its path, which still bounds when those contents applied.
+            resolved_file = item.local_file.resolve()
+            resolved_label = _repo_relative_git_path(resolved_file, repo_root)
+            if resolved_label is not None:
+                target_history = _git_file_history(resolved_file, repo_root, file_history_cache)
+                if target_history is None:
+                    return None
+                if target_history:
+                    content_history = target_history
+                    content_label = resolved_label
+                    link_at = _link_target_introduced_at(file_history)
         match_status, matched_idx = _find_matched_commit_index(
-            file_history,
+            content_history,
             remote_sha=item.remote_sha,
             remote_text=item.remote_text,
             repo_root=repo_root,
@@ -1761,12 +1777,18 @@ def _resolve_source_item_change(
         if match_status == "error":
             return None
         if matched_idx is not None:
-            source_at = file_history[matched_idx - 1].committed_at
+            source_at = content_history[matched_idx - 1].committed_at
+            if link_at is not None and link_at >= source_at:
+                source_at = link_at
+                content_label = file_label
             status, enrolled_at = _lookup_enrollment(source_at)
             if status == "error":
                 return None
             selected_at = max(enrolled_at, source_at) if enrolled_at is not None else source_at
-            return selected_at, _label_for(selected_at, enrolled_at)
+            label = (
+                content_label if selected_at == source_at else _label_for(selected_at, enrolled_at)
+            )
+            return selected_at, label
         if item.remote_text is not None or item.remote_sha is None:
             # Readable remote file matched no historical canonical commit (consumer-side
             # drift): anchor from when this requirement first applied rather than letting

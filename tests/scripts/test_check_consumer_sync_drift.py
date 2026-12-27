@@ -5445,8 +5445,18 @@ def test_new_source_target_pair_starts_enrollment_at_manifest_commit(
     assert state["uncovered_since"] == recent_iso
 
 
-def test_recent_symlink_retarget_is_pending_delivery(tmp_path: Path, monkeypatch) -> None:
-    """A recent source symlink retarget ages from the link change, not old implementations."""
+@pytest.mark.parametrize(
+    ("retarget", "change_age", "expected_state"),
+    [
+        pytest.param(True, timedelta(minutes=20), "pending_delivery", id="recent-retarget"),
+        pytest.param(False, timedelta(minutes=20), "pending_delivery", id="recent-target-edit"),
+        pytest.param(False, timedelta(hours=112), "untracked_drift", id="overdue-target-edit"),
+    ],
+)
+def test_symlink_source_change_starts_delivery_lease(
+    tmp_path: Path, monkeypatch, retarget: bool, change_age: timedelta, expected_state: str
+) -> None:
+    """Both retargeting a symlink and editing its target can start the lease."""
     repo_dir = tmp_path / "workflows"
     repo_dir.mkdir()
     subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
@@ -5454,8 +5464,8 @@ def test_recent_symlink_retarget_is_pending_delivery(tmp_path: Path, monkeypatch
     now = datetime.now(UTC).replace(microsecond=0)
     old_at = now - timedelta(days=30)
     enroll_at = now - timedelta(days=30)
-    retarget_at = now - timedelta(minutes=20)
-    last_delivery_at = now - timedelta(hours=2)
+    changed_at = now - change_age
+    last_delivery_at = now - timedelta(hours=145)
 
     impl_a = repo_dir / "implementations" / "a.py"
     impl_b = repo_dir / "implementations" / "b.py"
@@ -5479,9 +5489,19 @@ def test_recent_symlink_retarget_is_pending_delivery(tmp_path: Path, monkeypatch
     )
     _git_commit(repo_dir, "enroll symlink to A", enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
-    link.unlink()
-    os.symlink("../implementations/b.py", link)
-    _git_commit(repo_dir, "retarget symlink to B", retarget_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    if retarget:
+        link.unlink()
+        os.symlink("../implementations/b.py", link)
+        changed_file = "scripts/canonical.py"
+    else:
+        impl_a.write_text("updated implementation A\n", encoding="utf-8")
+        changed_file = "implementations/a.py"
+    changed_iso = changed_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    _git_commit(repo_dir, "change symlinked source", changed_iso)
+    if expected_state == "untracked_drift":
+        impl_a.write_text("updated implementation A again\n", encoding="utf-8")
+        recent_iso = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _git_commit(repo_dir, "edit symlink target again", recent_iso)
 
     deliveries_path = tmp_path / "deliveries.json"
     deliveries_path.write_text(
@@ -5524,10 +5544,10 @@ def test_recent_symlink_retarget_is_pending_delivery(tmp_path: Path, monkeypatch
     state = json.loads(report_path.read_text(encoding="utf-8"))["sync_remediation"]["repo_states"][
         "owner/repo"
     ]
-    retarget_iso = retarget_at.strftime("%Y-%m-%dT%H:%M:%SZ")
-    assert state["state"] == "pending_delivery"
-    assert state["blocking"] is False
-    assert state["uncovered_since"] == retarget_iso
+    assert state["state"] == expected_state
+    assert state["blocking"] is (expected_state == "untracked_drift")
+    assert state["uncovered_since"] == changed_iso
+    assert changed_file in state["reason"]
 
 
 def test_overdue_symlink_missing_stays_blocking_after_retarget(tmp_path: Path, monkeypatch) -> None:
