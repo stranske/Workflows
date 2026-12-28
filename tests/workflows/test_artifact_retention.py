@@ -1,5 +1,6 @@
 """Keep direct workflow uploads independent of the repository retention default."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,42 @@ ROOT = Path(__file__).resolve().parents[2]
 def _mapping(node):
     assert isinstance(node, yaml.MappingNode), "Expected a workflow YAML mapping"
     return {key.value: value for key, value in node.value}
+
+
+def test_health44_does_not_list_all_artifacts():
+    path = ROOT / ".github/workflows/health-44-gate-branch-protection.yml"
+    workflow = _mapping(yaml.compose(path.read_text(encoding="utf-8")))
+    scans = []
+    for job in _mapping(workflow["jobs"]).values():
+        for node in _mapping(job)["steps"].value:
+            run = _mapping(node).get("run")
+            if run is None:
+                continue
+            for script in re.findall(r"(?:[./]*[\w-]+/)*[\w-]+\.py\b", run.value):
+                source = (ROOT / script).read_text(encoding="utf-8")
+                for query in re.findall(r"""actions/artifacts\?([^\s"'\x60]+)""", source):
+                    if "per_page=100" in query.split("&") and not re.search(r"(?:^|&)name=", query):
+                        scans.append(script)
+    assert not scans, f"Health 44 lists repository-wide artifacts via {scans}"
+
+
+def test_health44_preserves_branch_check_and_snapshot_upload():
+    path = ROOT / ".github/workflows/health-44-gate-branch-protection.yml"
+    workflow = _mapping(yaml.compose(path.read_text(encoding="utf-8")))
+    steps = [
+        _mapping(node) for node in _mapping(_mapping(workflow["jobs"])["enforce"])["steps"].value
+    ]
+    names = {step["name"].value: step for step in steps if "name" in step}
+    for scope in ("admin scope", "read-only"):
+        verify = names[f"Verify gate branch protection is required ({scope})"]["run"].value
+        assert "tools/enforce_gate_branch_protection.py" in verify
+        assert "--check" in verify
+        assert '--snapshot "${SNAPSHOT_DIR}/verification.json"' in verify
+    upload = names["Upload branch protection snapshots"]
+    assert upload["uses"].value.startswith("actions/upload-artifact@")
+    settings = _mapping(upload["with"])
+    assert settings["name"].value == "gate-branch-protection-${{ github.run_id }}"
+    assert settings["path"].value == "${{ env.SNAPSHOT_DIR }}"
 
 
 def test_every_upload_artifact_step_sets_retention_days():
