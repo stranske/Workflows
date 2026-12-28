@@ -1692,11 +1692,29 @@ def _resolution_without_extend_merge(
     resolution: CandidateResolution,
     round1_index: dict[CandidateKey, dict[str, Any]],
 ) -> CandidateResolution:
-    """Drop extend-shaped merges; keep the regular round-1 candidate as agree-keep."""
+    """Drop extend-shaped merges; keep the regular round-1 candidate as agree-keep.
+
+    Marks can merge a monthly ``extend`` proposal into a fix candidate without carrying
+    ``scope: extend`` or source refs; match those copies by title/required_change so they
+    still route through ``extend_candidates`` and ``--extend-pick`` upload (see #6358).
+    """
     if resolution.status != "converged-merge" or not resolution.merge_proposal:
         return resolution
     proposal = resolution.merge_proposal
-    if proposal.get("scope") == "extend":
+    # Merge marks can copy a monthly proposal without its scope or source reference.
+    title = proposal.get("title")
+    required_change = proposal.get("required_change")
+    copies_extend = (
+        title
+        and required_change
+        and any(
+            candidate.get("scope") == "extend"
+            and candidate.get("title") == title
+            and candidate.get("required_change") == required_change
+            for candidate in round1_index.values()
+        )
+    )
+    if proposal.get("scope") == "extend" or copies_extend:
         return CandidateResolution(
             key=resolution.key,
             status="converged-keep",

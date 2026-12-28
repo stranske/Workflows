@@ -41,13 +41,70 @@ async function persistCanonicalAcceptanceBodiesIfNeeded({ pr }) {
   return pr;
 }
 
+const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib/acceptance_gate.py');
+
+async function resolveAcceptanceMarkdown(markdown, issueNumber) {
+  if (!issueNumber || !markdown) return markdown;
+  const commands = await extractAcceptanceCommands(markdown);
+  if (commands.length > 0) return markdown;
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(process.env.PYTHON || 'python3', [
+      ACCEPTANCE_GATE_SCRIPT, '--resolve-markdown', '--issue', String(issueNumber),
+    ], { encoding: 'utf8', timeout: 30000 }, (error, output, stderr) => {
+      if (error) {
+        reject(new Error(`Acceptance markdown resolution failed: ${error.message || stderr}`));
+      } else {
+        resolve(output);
+      }
+    });
+    child.stdin.on('error', (error) => {
+      reject(new Error(`Acceptance markdown resolution failed: ${error.message}`));
+    });
+    child.stdin.end(markdown);
+  });
+  if (!stdout || stdout.trimEnd() === markdown.trimEnd()) {
+    return markdown;
+  }
+  return stdout.trimEnd();
+}
+
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  const markdown = issueSnapshot ?? (issueNumber
-    ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
-    : pr.body || '');
-  const commands = await extractAcceptanceCommands(markdown);
+  let linkedIssueFetchFailed = false;
+  let markdown = issueSnapshot;
+  if (markdown == null) {
+    if (issueNumber) {
+      try {
+        markdown = (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || '';
+      } catch (error) {
+        linkedIssueFetchFailed = true;
+        markdown = '';
+      }
+    } else {
+      markdown = pr.body || '';
+    }
+  }
+  markdown = await resolveAcceptanceMarkdown(markdown, issueNumber);
+  let commands = await extractAcceptanceCommands(markdown);
+  // Acceptance often lives only on the PR; fall back before reporting 0/0 gates.
+  if (commands.length === 0 && pr.body) {
+    const prAcceptance = parseScopeTasksAcceptanceSections(pr.body).acceptance;
+    if (prAcceptance?.trim()) {
+      const resolvedPr = await resolveAcceptanceMarkdown(
+        `### Acceptance Criteria\n${prAcceptance.trim()}`,
+        issueNumber,
+      );
+      const prCommands = await extractAcceptanceCommands(resolvedPr);
+      if (prCommands.length > 0) {
+        markdown = resolvedPr;
+        commands = prCommands;
+      }
+    }
+  }
+  if (linkedIssueFetchFailed && commands.length === 0) {
+    throw new Error('Linked issue unavailable');
+  }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
   const sourceHash = crypto.createHash('sha256').update(JSON.stringify({
@@ -2286,12 +2343,19 @@ function mergeCanonicalAcceptanceSections(sections, deterministicGates) {
  */
 async function resolveAppendixAcceptanceSections(normalisedSections, deterministicGates, pr) {
   const merged = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
-  if (deterministicGates?.markdown) return merged;
   const issueNumber = extractIssueNumberFromPull(pr);
   if (!issueNumber || !merged?.acceptance) return merged;
-  const gateScript = path.join(path.resolve(__dirname, '../..'), 'scripts/runner_lib/acceptance_gate.py');
-  if (!fs.existsSync(gateScript)) return merged;
-  await extractAcceptanceCommands(merged.acceptance);
+  if (!fs.existsSync(ACCEPTANCE_GATE_SCRIPT)) return merged;
+  const acceptanceCommands = await extractAcceptanceCommands(merged.acceptance);
+  if (acceptanceCommands.length > 0) return merged;
+  const resolved = await resolveAcceptanceMarkdown(
+    `### Acceptance Criteria\n${merged.acceptance}`,
+    issueNumber,
+  );
+  const gated = parseKeepaliveChecklistSections(resolved);
+  if (gated?.acceptance) {
+    return { ...merged, acceptance: gated.acceptance };
+  }
   return merged;
 }
 
@@ -7494,6 +7558,7 @@ module.exports = {
   completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
+  resolveAcceptanceMarkdown,
   persistCanonicalAcceptanceBodiesIfNeeded,
   renderDeterministicGates,
   countCheckboxes,
