@@ -11476,33 +11476,46 @@ test('dispatch refusals of an independent verifier pause that verifier and survi
   assert.equal(refusedImplementer.action, 'run', 'refusals of the implementer must not stop another verifier');
   assert.equal(refusedImplementer.reason, 'verify-acceptance');
 
-  const waiting = buildVerifierGithub({ refusedAgent: 'claude' });
-  await updateKeepaliveLoopSummary({
-    github: waiting,
-    context: buildContext(64213),
-    core: buildCore(),
-    inputs: {
-      prNumber: 64213,
-      head_sha: headSha,
-      action: 'wait',
-      reason: 'gate-pending',
-      runResult: 'skipped',
-      agent_execution_started: false,
-      agent_type: 'codex',
-      gateConclusion: '',
-      tasksTotal: 1,
-      tasksUnchecked: 0,
-      keepaliveEnabled: true,
-      iteration: 3,
-      maxIterations: 12,
-      failureThreshold: 3,
-      trace: 'trace-refused-verifier',
-    },
-  });
-  const saved = waiting.actions.filter((entry) => entry.type === 'update').at(-1).body;
+  const summarise = async (overrides) => {
+    const github = buildVerifierGithub({ refusedAgent: 'claude' });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(64213),
+      core: buildCore(),
+      inputs: {
+        prNumber: 64213,
+        head_sha: headSha,
+        action: 'wait',
+        reason: 'gate-pending',
+        runResult: 'skipped',
+        agent_execution_started: false,
+        agent_type: 'codex',
+        gateConclusion: '',
+        tasksTotal: 1,
+        tasksUnchecked: 0,
+        keepaliveEnabled: true,
+        iteration: 3,
+        maxIterations: 12,
+        failureThreshold: 3,
+        trace: 'trace-refused-verifier',
+        ...overrides,
+      },
+    });
+    return github.actions.filter((entry) => entry.type === 'update').at(-1).body;
+  };
+  const saved = await summarise({});
   assert.equal(parseStateComment(saved).data.consecutive_dispatch_refusals, 2);
   assert.equal(parseStateComment(saved).data.dispatch_refusal_agent, 'claude');
   assert.equal((await evaluate(buildVerifierGithub({ body: saved }))).reason, 'dispatch-refused');
+
+  const cancelled = await summarise({
+    action: 'run', reason: 'ready', runResult: 'cancelled', agent_execution_started: true,
+  });
+  assert.equal(
+    parseStateComment(cancelled).data.consecutive_dispatch_refusals,
+    0,
+    'another agent that really started clears the earlier refusals',
+  );
 });
 
 test('no pull request is stopped by refusals prints zero', async () => {

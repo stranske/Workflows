@@ -5322,7 +5322,8 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     const refusedThisRound = isDispatchRefusalRound({ action, runResult, agentExecutionStarted });
     // Waiting rounds report the implementing agent, so only a dispatched round shows a real change
     // of agent; otherwise one Gate wait would erase the refusals of an independent verifier.
-    if (dispatchRefusalPause.headChanged || (dispatchRefusalPause.agentChanged && refusedThisRound)) {
+    const agentWasDispatched = refusedThisRound || agentExecutionStarted === true;
+    if (dispatchRefusalPause.headChanged || (dispatchRefusalPause.agentChanged && agentWasDispatched)) {
       consecutiveDispatchRefusals = 0;
       lastDispatchRefusalAt = '';
       dispatchRefusalHeadSha = '';
