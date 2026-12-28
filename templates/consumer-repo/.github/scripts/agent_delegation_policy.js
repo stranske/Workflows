@@ -1220,7 +1220,6 @@ function hasIntakeRunner(agentConfig = {}) {
   return Boolean(agentConfig.runner_workflow || agentConfig.runner);
 }
 
-const PACE_FORECAST_UNLIMITED_AGENTS = new Set(['codex', 'claude']);
 const POOL_STATE_RANK = {
   ok: 0,
   warn: 1,
@@ -1262,12 +1261,9 @@ function getAgentPoolState(routeWeights, agent, rowOrRows) {
 }
 
 /**
- * Answer whether an agent is really unavailable from pool capacity state
- * (used up, rate limited, missing credentials, or unknown; plus `shed` for
- * agents other than Codex and Claude).
- *
- * The pace forecasts `warn` and `shed` never limit Codex or Claude. For other
- * agents, `warn` counts as available while `shed` still marks them unavailable.
+ * Use the effective pool state for availability. The publisher can report
+ * `shed` for a cooldown, manual hold, or auth failure regardless of the nested
+ * pacing forecast. Only an effective `ok` or `warn` makes the pool available.
  *
  * @param {Object|null|undefined} routeWeights
  * @param {string} agent
@@ -1275,15 +1271,8 @@ function getAgentPoolState(routeWeights, agent, rowOrRows) {
  * @returns {boolean}
  */
 function isAgentPoolUnavailable(routeWeights, agent, rowOrRows) {
-  const key = String(agent || '').trim().toLowerCase();
-  const state = getAgentPoolState(routeWeights, key, rowOrRows);
-  if (state === 'ok' || state === 'warn') {
-    return false;
-  }
-  if (state === 'shed' && PACE_FORECAST_UNLIMITED_AGENTS.has(key)) {
-    return false;
-  }
-  return true;
+  const state = getAgentPoolState(routeWeights, agent, rowOrRows);
+  return state !== 'ok' && state !== 'warn';
 }
 
 function getAgentPoolStateRank(routeWeights, agent, rowOrRows) {

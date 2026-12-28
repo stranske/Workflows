@@ -176,16 +176,21 @@ for (const modulePath of [
   });
 
   test('verification reads the router legacy states and canonical precedence (' + modulePath + ')', () => {
-    // Pace forecasts (warn/shed) never hold Codex or Claude; warn never holds other agents.
     assert.deepEqual(
       [...heldAgentsFromRouteWeights({
-        capacity: { codex: 'shed', claude: 'warn', cursor: 'warn', gemini: 'shed' },
+        capacity: {
+          codex: { state: 'ok', pacing: { state: 'shed' } },
+          claude: 'warn',
+          cursor: 'warn',
+          gemini: 'shed',
+        },
       })],
       ['gemini'],
     );
 
     for (const [agent, blockedState] of [
       ['codex', 'exhausted'],
+      ['codex', 'shed'],
       ['claude', 'rate_limited'],
       ['codex', 'missing_credentials'],
       ['cursor', 'shed'],
@@ -221,7 +226,7 @@ for (const modulePath of [
 
   test('fresh aggregate unavailability survives an elapsed nested pacing reset (' + modulePath + ')', () => {
     const elapsedReset = Math.floor(Date.now() / 1000) - 60;
-    for (const [agent, state] of [['codex', 'exhausted'], ['cursor', 'shed']]) {
+    for (const [agent, state] of [['codex', 'exhausted'], ['codex', 'shed'], ['cursor', 'shed']]) {
       for (const pacingState of ['ok', 'shed']) {
         const doc = {
           capacity: {
@@ -248,7 +253,7 @@ for (const modulePath of [
   });
 
   for (const pendingReason of ['verify-acceptance', 'fix-verification-gaps']) {
-    test('deferred ' + pendingReason + ' preserves attempts and drains on a later export (' + modulePath + ')', async (t) => {
+    test('aggregate shed with pacing ok defers ' + pendingReason + ' until the publisher clears the hold (' + modulePath + ')', async (t) => {
       const receiver = modulePath.includes('templates');
       const originalCwd = process.cwd();
       if (receiver) process.chdir(path.resolve(__dirname, '../../../templates/consumer-repo'));
@@ -279,10 +284,14 @@ for (const modulePath of [
         labels: [{ name: 'agent:codex' }],
         body: '## Tasks\n- [x] Implement change\n## Acceptance Criteria\n- [x] Gate passes',
       };
+      const elapsedReset = Math.floor(Date.now() / 1000) - 60;
       const doc = {
         schema: 'orchestrator.route-weights/v1',
         generated_at: new Date().toISOString(),
-        capacity: { codex: 'exhausted', claude: { state: 'exhausted', pacing: null } },
+        capacity: {
+          codex: { state: 'shed', pacing: { state: 'ok', period_end: elapsedReset } },
+          claude: { state: 'shed', pacing: { state: 'ok', period_end: elapsedReset } },
+        },
       };
       t.mock.method(globalThis, 'fetch', async () => ({ status: 200, json: async () => doc }));
       const verification = pendingReason === 'verify-acceptance'
@@ -320,14 +329,7 @@ for (const modulePath of [
       assert.equal(github.actions.some(({ type }) => type === 'workflow-dispatch'), false);
 
       comments[0].body = comment;
-      // A pace forecast (shed/warn) on Codex and Claude must NOT hold verification.
-      doc.capacity = { codex: 'shed', claude: { state: 'shed', pacing: null } };
-      const forecastResumed = await evaluateKeepaliveLoop({ github, context, core });
-      assert.equal(forecastResumed.action, 'run');
-      assert.equal(forecastResumed.reason, pendingReason);
-      assert.equal(forecastResumed.agentType, 'claude');
-
-      doc.capacity = { codex: 'exhausted', claude: { state: 'ok', pacing: null } };
+      doc.capacity.claude.state = 'ok';
       const resumed = await evaluateKeepaliveLoop({ github, context, core });
       assert.equal(resumed.action, 'run');
       assert.equal(resumed.reason, pendingReason);
@@ -407,9 +409,8 @@ test('the router holds unavailable pools with no reset time recorded', () => {
   // A stale or unreadable export (fetchRouteWeights returns null) holds nothing.
   assert.equal(heldAgentsFromRouteWeights(null).size, 0);
   assert.equal(heldAgentsFromRouteWeights({}).size, 0);
-  // Codex and Claude pace forecasts (warn/shed) do not hold them.
-  assert.equal(heldAgentsFromRouteWeights({ capacity: { codex: 'shed', claude: 'warn' } }).size, 0);
-  // A non-exempt shed pool or truly unavailable pool with no end time still holds while fresh.
+  // An unavailable pool with no end time still holds while fresh.
+  assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { codex: 'shed', claude: 'warn' } })], ['codex']);
   assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { cursor: 'shed' } })], ['cursor']);
   assert.deepEqual([...heldAgentsFromRouteWeights({ capacity: { cursor: { state: 'shed', pacing: null } } })], ['cursor']);
   assert.deepEqual(
