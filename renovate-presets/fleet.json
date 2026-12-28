@@ -72,10 +72,19 @@
       "allowedVersions": "<3.14"
     },
     {
-      "description": "Trusted GitHub Actions digest, pin, minor, and patch updates: group + automerge on green",
+      "description": "Trusted GitHub Actions digest and pin updates: group + automerge on green. Drops minimumReleaseAge (stranske/Workflows#6540): the fleet preset's 3-day default applies to the whole grouped branch, so one minor/patch still inside the window left renovate/stability-days pending and blocked digest/pin automerges in grouped Orchestrator github-actions PRs",
       "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["digest", "pin", "minor", "patch"],
+      "matchUpdateTypes": ["digest", "pin"],
       "groupName": "github-actions",
+      "automerge": true,
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Trusted GitHub Actions minor and patch updates: same github-actions group + automerge on green, keep the fleet 3-day release age so version bumps stay gated separately from digest refreshes (stranske/Workflows#6540)",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "github-actions",
+      "minimumReleaseAge": "3 days",
       "automerge": true
     },
     {
