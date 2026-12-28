@@ -97,6 +97,7 @@ tracked stub is removed. Any subdirectories still require their own table rows.
 | `.github/codex/` | Agent instructions and prompts |
 | `.github/config/` | Required status checks (`required-contexts.json`) |
 | `.github/copilot-skills-local/` | Local Copilot skill notes |
+| `.github/keepalive/` | Committed markers for keepalive finish jobs (for example close-not-planned) |
 | `.github/scripts/` | Code that runs inside Actions jobs; JavaScript tests in `__tests__/` |
 | `.github/signature-fixtures/` | Inputs for the signature-verify action's self-test |
 | `.github/templates/` | Instruction text that workflows post (keepalive instruction) |
