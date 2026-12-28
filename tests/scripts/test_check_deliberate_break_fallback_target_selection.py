@@ -54,6 +54,14 @@ Mutation target: `pa_core/config.py:42` for pydantic `model_config`.
 """
 
 
+def test_named_test_function_token_wins_over_with_decoy(helper) -> None:
+    """``named_test_id`` must return a bare ``test_*`` token before the with-clause parser."""
+    extract = helper["_extract_fallback_test_name"]
+    assert (
+        extract("Named test: `test_primary` with `test_secondary`.") == "test_primary"
+    ), "first named-test backtick must win over a later with-clause decoy"
+
+
 def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     """Regression for Portable-Alpha-Extension-Model deliberate-break parsing."""
     spec = helper["parse_deliberate_break_spec"](_PAEM_IGNORE_EXTRAS_BODY)
@@ -63,9 +71,6 @@ def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     assert spec.test_id == "tests/pa_core/test_config.py::test_model_config_ignore_extras"
 
     extract = helper["_extract_fallback_test_name"]
-    assert (
-        extract("Named test: `test_primary` with `test_secondary`.") == "test_primary"
-    ), "named-test backtick must win over a later with-clause decoy"
     assert extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
 
     section = helper["_acceptance_criteria"](_PAEM_IGNORE_EXTRAS_BODY)
