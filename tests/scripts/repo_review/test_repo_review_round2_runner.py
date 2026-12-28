@@ -1566,6 +1566,7 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
 @pytest.mark.parametrize("round1_scope", ["fix", None], ids=["explicit-fix", "implicit-fix"])
 @pytest.mark.parametrize("source_mark", ["agree-keep", "agree-merge", None])
 @pytest.mark.parametrize("cached", [False, True], ids=["fresh-turn", "cached-turn"])
+@pytest.mark.parametrize("with_meta", [False, True], ids=["without-meta", "with-meta"])
 def test_round2_merge_proposal_preserves_fix_scope(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1573,6 +1574,7 @@ def test_round2_merge_proposal_preserves_fix_scope(
     round1_scope: str | None,
     source_mark: str | None,
     cached: bool,
+    with_meta: bool,
 ) -> None:
     repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
     (tmp_path / "reviewed").mkdir()
@@ -1601,13 +1603,35 @@ def test_round2_merge_proposal_preserves_fix_scope(
     }
     keep_other = {**keep, "source_agent": "claude"}
     source_marks = {"agree-keep": [keep], "agree-merge": [merge], None: []}
+    meta_title = "Audit recurring coverage gaps"
+    meta_proposal: dict[str, object] = {"proposed": False}
+    if with_meta:
+        meta_proposal = {
+            "proposed": True,
+            "scope": "audit",
+            "title": meta_title,
+            "pattern": "Independent findings point to missing checks.",
+            "rationale": "An inventory would identify other gaps in the same area.",
+            "supporting_candidate_indexes": [
+                {"agent": agent, "candidate_index": 1} for agent in agents
+            ],
+            "tasks": ["Enumerate missing checks.", "Classify each gap.", "File follow-up issues."],
+            "acceptance_criteria": [
+                "The audit report lists each reviewed check.",
+                "The report classifies findings by impact.",
+                "Per-instance follow-up issues cover confirmed gaps.",
+            ],
+            "non_goals": ["Do not bundle per-instance fixes into a single PR."],
+            "priority": "normal",
+            "confidence": "medium",
+        }
     outputs: dict[str, dict[str, object]] = {
         agent: {
             "repo": repo,
             "agent": agent,
             "turn": 1,
             "marks": [keep_other, *marks],
-            "meta_candidate_proposal": {"proposed": False},
+            "meta_candidate_proposal": meta_proposal,
         }
         for agent, marks in (("codex", source_marks[source_mark]), ("claude", [merge]))
     }
@@ -1634,7 +1658,12 @@ def test_round2_merge_proposal_preserves_fix_scope(
     assert sorted(
         (candidate["title"], candidate["scope"]) for candidate in converged["converged_candidates"]
     ) == [("Add the missing check", "fix"), (other_title, "fix")]
-    assert converged["meta_candidate"] is None
+    if with_meta:
+        assert converged["meta_status"] == "converged"
+        assert converged["meta_candidate"]["title"] == meta_title
+        assert converged["meta_candidate"]["scope"] == "audit"
+    else:
+        assert converged["meta_candidate"] is None
     state = runner.load_state(output_dir, repo)
     assert state.status == "round2-converged"
     assert state.round2_converged_path == str(converged_path.resolve())
