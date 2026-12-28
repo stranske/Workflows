@@ -1870,6 +1870,7 @@ def test_health_71_uses_owner_pr_pat_for_dead_schedules() -> None:
     assert "--manage-dead-schedules" in text
     dead_step = text.split("- name: Manage dead scheduled workflows", 1)[1].split("- name:", 1)[0]
     assert "OWNER_PR_PAT" in dead_step
+    assert "continue-on-error" not in dead_step
 
 
 def test_api_failure_propagates_instead_of_looking_healthy(monkeypatch) -> None:
