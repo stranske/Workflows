@@ -8,14 +8,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 
 const root = path.resolve(__dirname, '../../..');
 const template = path.join(root, 'templates/consumer-repo');
+const rootSweep = '.github/workflows/agents-keepalive-sweep.yml';
+const runNode = promisify(execFile);
 
 // A consumer gets the template copy of a file where there is one, else the root file.
 const WORKFLOWS = [
-  { file: '.github/workflows/agents-keepalive-sweep.yml', sources: [root], jobs: ['sweep'] },
+  { file: rootSweep, sources: [root], jobs: ['sweep'] },
   {
     file: 'templates/consumer-repo/.github/workflows/agents-keepalive-sweep.yml',
     sources: [template, root],
@@ -48,6 +51,23 @@ function checkoutListsByJob(text) {
   return checkouts;
 }
 
+function stageCheckout(t, listed, sources) {
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'sparse-checkout-'));
+  t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
+  for (const entry of listed) {
+    const source = sources.map((base) => path.join(base, entry)).find(fs.existsSync);
+    assert.ok(source, `${entry} is listed and does not exist`);
+    fs.cpSync(source, path.join(checkout, entry), { recursive: true });
+  }
+  return checkout;
+}
+
+function loadScript(checkout, script) {
+  const run = runNode(process.execPath, ['--require', script, '-'], { cwd: checkout });
+  run.child.stdin.end();
+  return run;
+}
+
 for (const { file, sources, jobs } of WORKFLOWS) {
   const checkouts = checkoutListsByJob(fs.readFileSync(path.join(root, file), 'utf8'));
 
@@ -56,26 +76,28 @@ for (const { file, sources, jobs } of WORKFLOWS) {
   });
 
   for (const job of jobs) {
-    test(`${file} ${job} loads its scripts from its own sparse checkout`, (t) => {
+    test(`${file} ${job} loads its scripts from its own sparse checkout`, async (t) => {
       assert.ok(checkouts.has(job), `${job} has no sparse checkout`);
       const { listed, loaded } = checkouts.get(job);
       assert.ok(listed.length > 0, 'the list is empty');
       assert.ok(loaded.length > 0, 'no loaded script was found');
 
-      const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'sparse-checkout-'));
-      t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
-      for (const entry of listed) {
-        const source = sources.map((base) => path.join(base, entry)).find(fs.existsSync);
-        assert.ok(source, `${entry} is listed and does not exist`);
-        fs.cpSync(source, path.join(checkout, entry), { recursive: true });
-      }
+      const checkout = stageCheckout(t, listed, sources);
       for (const script of loaded) {
-        const result = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(script)})`], {
-          cwd: checkout,
-          encoding: 'utf8',
-        });
-        assert.equal(result.status, 0, `${script} does not load:\n${result.stderr}`);
+        await assert.doesNotReject(loadScript(checkout, script), `${script} does not load`);
       }
     });
   }
 }
+
+test('the root sweep cannot load keepalive when the rate-limit receipt is missing', async (t) => {
+  const workflow = fs.readFileSync(path.join(root, rootSweep), 'utf8');
+  const { listed } = checkoutListsByJob(workflow).get('sweep');
+  const withoutReceipt = listed.filter((entry) => entry !== '.github/scripts/rate_limit_receipt.json');
+  const checkout = stageCheckout(t, withoutReceipt, [root]);
+
+  await assert.rejects(loadScript(checkout, './.github/scripts/keepalive_loop.js'), {
+    code: 1,
+    stderr: /Cannot find module '\.\/rate_limit_receipt\.json'/,
+  });
+});
