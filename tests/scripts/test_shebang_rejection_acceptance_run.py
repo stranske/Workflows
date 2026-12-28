@@ -104,8 +104,13 @@ def test_retained_receipts_match_the_acceptance_run_contract():
     assert focused["argv"][0] == summary["receipt_interpreter"]
     test_rel = "tests/scripts/test_check_deliberate_break_shebang_rejection.py"
     assert summary["historical_sha256"][test_rel] == module["digest"](
-        (ROOT / test_rel).read_bytes()
+        (RUN / "mutation-proof" / "inputs" / test_rel).read_bytes()
     )
+    for helper, expected_sha in summary["production_sha256"].items():
+        assert summary["historical_sha256"][helper] == expected_sha
+        assert expected_sha == module["digest"](
+            (RUN / "mutation-proof" / "inputs" / helper).read_bytes()
+        )
 
     specified = json.loads((RUN / "specified-destination.json").read_text(encoding="utf-8"))
     assert specified["created_by_this_run"] is True
