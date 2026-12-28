@@ -1874,6 +1874,28 @@ def test_keepalive_completion_uses_task_totals_and_actions() -> None:
     assert "Tasks complete rate: 50.0% (1/2)" in summary
 
 
+def test_build_summary_warns_when_coverage_is_under_one_week() -> None:
+    entries = [
+        {
+            "pr_number": 1,
+            "iteration_count": 1,
+            "stop_reason": "tasks-complete",
+            "timestamp": "2026-04-25T10:00:00Z",
+        },
+        {
+            "pr_number": 2,
+            "iteration_count": 1,
+            "stop_reason": "tasks-complete",
+            "timestamp": "2026-04-25T10:30:00Z",
+        },
+    ]
+
+    summary = aggregate_agent_metrics.build_summary(entries, errors=0)
+    lines = summary.splitlines()
+
+    assert lines[2].startswith("This report is not a weekly figure")
+
+
 def test_metric_helper_fallbacks_preserve_safe_defaults(tmp_path: Path) -> None:
     assert aggregate_agent_metrics._normalize_version_text(None) == ""
     assert aggregate_agent_metrics._normalize_version_text("   ") == ""
