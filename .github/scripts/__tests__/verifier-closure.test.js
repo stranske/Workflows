@@ -163,7 +163,7 @@ test('failed open sibling pull request search keeps the issue open', async () =>
 });
 
 test('an open sibling with multiple explicit closing targets keeps the issue open', async () => {
-  const siblingBody = 'Closes #123\n\nCloses #124';
+  const siblingBody = 'Closes #124\n\nCloses #123';
   const openPulls = [{ number: 88, state: 'open', body: siblingBody, title: 'feat: bundle' }];
   const messages = [];
   const writes = [];
