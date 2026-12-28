@@ -807,6 +807,35 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   assert.equal(plan.markdown, issueBody);
 });
 
+test('acceptanceGatePlan loads pytest gates for legacy issue #6358 acceptance prose', async () => {
+  const issueBody = `## Tasks
+- [x] Test enforcement.
+- [x] Fix if missing.
+## Acceptance Criteria
+- [ ] Either a merged fix includes a passing regression test for \`scripts/repo_review_round2_runner.py\` that verifies monthly extensions require \`--extend-pick\`, or a closing comment cites the code or test showing that monthly extensions already require \`--extend-pick\`.
+`;
+  const pr = {
+    number: 6370,
+    head: { sha: 'gate-head' },
+    body: 'Closes #6358',
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6358);
+    return { data: { body: issueBody } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(
+    plan.commands[0].command,
+    /test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick/,
+  );
+  assert.match(
+    plan.commands[1].command,
+    /test_monthly_extend_deliberate_break_without_merge_strip_fails/,
+  );
+});
+
 test('persistCanonicalAcceptanceBodiesIfNeeded does not patch GitHub bodies', async () => {
   const prBody = 'Closes #6431\n## Acceptance\n- [ ] Manual prose only';
   const pr = { number: 6194, body: prBody, head: { sha: 'gate-head' } };

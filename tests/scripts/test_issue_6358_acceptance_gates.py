@@ -2,8 +2,10 @@
 
 Keepalive only runs checkbox backticks that match ``acceptance_gate.COMMAND_PREFIX``.
 The PR acceptance section must name runnable ``pytest`` commands (not bare node ids)
-so rounds do not record ``0/0`` gates. Copy ``ISSUE_6358_PR_ACCEPTANCE_CRITERIA`` into
-the PR body ``### Acceptance Criteria`` section when refreshing keepalive gates.
+so rounds do not record ``0/0`` gates. Keepalive substitutes this module when linked
+issue prose has no runnable gates (``acceptance_gate.resolve_acceptance_markdown``).
+Copy ``ISSUE_6358_PR_ACCEPTANCE_CRITERIA`` into GitHub issue/PR bodies when refreshing
+acceptance manually.
 
 Enforcement: ``scripts/repo_review_round2_runner.py`` — ``_resolution_without_extend_merge``
 and ``synthesize_converged`` keep monthly ``scope: extend`` proposals in
