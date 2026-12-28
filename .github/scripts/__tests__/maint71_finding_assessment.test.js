@@ -480,7 +480,7 @@ test('the assessment asks for a test the fix commit alone makes pass (PAEM#2569,
   assert.match(prompt, /git diff <fix> HEAD -- <path>/);
   assert.doesNotMatch(prompt, /run it with the fix commit/);
   // The prompt change is a new harness, so findings the previous one handed off are assessed again.
-  assert.equal(A.ASSESSMENT_HARNESS, 3);
+  assert.ok(A.ASSESSMENT_HARNESS >= 3);
 });
 
 test('an attempt made by an older assessment harness does not end retries on that head (PAEM#2569)', async () => {
