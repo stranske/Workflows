@@ -622,3 +622,38 @@ def test_top_up_unfiled_ledger_with_issues_raises(tmp_path: Path) -> None:
             allowed_repos={REPO},
             top_up_repos={REPO},
         )
+
+
+def test_every_top_up_repository_has_a_review_profile() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    feedback_path = repo_root / "config" / "repo_review_feedback.json"
+    profiles_path = repo_root / "config" / "repo_review_profiles.json"
+
+    top_up = uploader.load_top_up_config(feedback_path)
+    profiles = json.loads(profiles_path.read_text(encoding="utf-8"))
+
+    missing_profiles = [
+        repo for repo in top_up["repositories"] if not isinstance(profiles.get(repo), dict)
+    ]
+    assert not missing_profiles, f"top_up repositories missing review profiles: {missing_profiles}"
+
+    missing_fields: dict[str, list[str]] = {}
+    for repo in top_up["repositories"]:
+        profile = profiles[repo]
+        repo_missing: list[str] = []
+        for summary_key in ("progress_summary", "readiness_summary"):
+            value = profile.get(summary_key)
+            if not isinstance(value, str) or not value.strip():
+                repo_missing.append(summary_key)
+        for list_key in ("review_focus", "concerns"):
+            entries = profile.get(list_key)
+            if not isinstance(entries, list) or not any(
+                isinstance(item, str) and item.strip() for item in entries
+            ):
+                repo_missing.append(list_key)
+        if repo_missing:
+            missing_fields[repo] = repo_missing
+
+    assert (
+        not missing_fields
+    ), f"top_up repositories with incomplete review profiles: {missing_fields}"
