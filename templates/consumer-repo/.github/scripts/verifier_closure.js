@@ -2,7 +2,30 @@
 
 const { createHash } = require('crypto');
 const { ensureRateLimitWrapped } = require('./github-rate-limited-wrapper.js');
-const { extractIssueSourceFromPull } = require('./source_context.js');
+const { extractClosingIssueNumbersFromText } = require('./source_context.js');
+
+function openPullTargetsIssue(pull, issueNum) {
+  const bodyText = String(pull?.body || '');
+  for (const match of bodyText.matchAll(/<!--\s*meta:issue:([0-9]+)\s*-->/gi)) {
+    if (Number.parseInt(match[1], 10) === issueNum) {
+      return true;
+    }
+  }
+  const closingTargets = new Set([
+    ...extractClosingIssueNumbersFromText(bodyText),
+    ...extractClosingIssueNumbersFromText(pull?.title || ''),
+  ]);
+  if (closingTargets.has(issueNum)) {
+    return true;
+  }
+  const branch = String(pull?.head?.ref || '');
+  const branchMatch = branch.match(/issue-#?([0-9]+)/i)
+    || branch.match(/-issue-#([0-9]+)(?:$|[^0-9])/i);
+  if (branchMatch && Number.parseInt(branchMatch[1], 10) === issueNum) {
+    return true;
+  }
+  return false;
+}
 
 function sourceHash(markdown) {
   return createHash('sha256').update(markdown || '').digest('hex');
@@ -51,7 +74,7 @@ function closingRule(input) {
 }
 
 async function hasOpenSiblingPullRequest({
-  github, owner, repo, issueNumber, excludingPrNumber, maxPages = 3,
+  github, owner, repo, issueNumber, excludingPrNumber,
 }) {
   const issueNum = Number(issueNumber);
   if (!Number.isFinite(issueNum) || issueNum <= 0) {
@@ -60,20 +83,14 @@ async function hasOpenSiblingPullRequest({
   const iterator = github.paginate.iterator(github.rest.pulls.list, {
     owner, repo, state: 'open', per_page: 50,
   });
-  let pages = 0;
   for await (const page of iterator) {
-    pages += 1;
     for (const pull of page.data || []) {
       if (pull.number === excludingPrNumber) {
         continue;
       }
-      const { issueNumber: sourceIssue } = extractIssueSourceFromPull(pull);
-      if (sourceIssue === issueNum) {
+      if (openPullTargetsIssue(pull, issueNum)) {
         return true;
       }
-    }
-    if (pages >= maxPages) {
-      break;
     }
   }
   return false;

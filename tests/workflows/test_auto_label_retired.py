@@ -27,6 +27,15 @@ SKIPPED_TEST_CONSUMERS = {
     "scripts/langchain/integration_layer.py": "stranske/Manager-Database",
 }
 
+# Agents Guard keeps retired workflow paths on its canonical deletion allowlist (#6174).
+GUARD_REMOVAL_ALLOWLIST_PATHS = {
+    ".github/scripts/agents-guard.js",
+    ".github/workflows/agents-guard.yml",
+    "templates/consumer-repo/.github/scripts/agents-guard.js",
+    "templates/consumer-repo/.github/workflows/agents-guard.yml",
+    "templates/consumer-repo/overrides/pr46-legacy/agents-guard.yml",
+}
+
 
 def _manifest_lines_outside_removals(manifest_text: str) -> list[tuple[int, str]]:
     """Return ``(line_number, text)`` pairs outside the top-level ``removals:`` block."""
@@ -129,12 +138,14 @@ def test_nothing_references_the_retired_files() -> None:
                 continue
             if path == MANIFEST_PATH:
                 continue
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel in GUARD_REMOVAL_ALLOWLIST_PATHS:
+                continue
             if "node_modules" in path.parts or "__pycache__" in path.parts:
                 continue
             text = path.read_text(encoding="utf-8", errors="ignore")
             hits = [token for token in RETIRED_TOKENS if token in text]
             if hits:
-                rel = path.relative_to(REPO_ROOT).as_posix()
                 stray_references.append(f"{rel} ({', '.join(hits)})")
 
     assert stray_references == []

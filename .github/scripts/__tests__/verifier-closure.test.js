@@ -162,6 +162,63 @@ test('failed open sibling pull request search keeps the issue open', async () =>
   assert.equal(messages[0], 'owner/repo#123: kept open — open-sibling-pull-request-search-failed');
 });
 
+test('an open sibling with multiple explicit closing targets keeps the issue open', async () => {
+  const siblingBody = 'Closes #123\n\nCloses #124';
+  const openPulls = [{ number: 88, state: 'open', body: siblingBody, title: 'feat: bundle' }];
+  const messages = [];
+  const writes = [];
+  const github = {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: openPulls };
+      })(),
+    },
+    rest: {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async args => writes.push(args),
+        update: async args => writes.push(args),
+      },
+    },
+  };
+  assert.deepEqual(await closeVerifiedSources({
+    github,
+    core: { info: message => messages.push(message), warning: () => {} },
+    context: { repo: { owner: 'owner', repo: 'repo' } },
+    verdict: 'PASS',
+    mergeSha,
+    prNumber: 5,
+    plans: [plan],
+    results: [result],
+    ci,
+  }), []);
+  assert.deepEqual(writes, []);
+  assert.equal(messages[0], 'owner/repo#123: kept open — open-sibling-pull-request');
+});
+
+test('open sibling scan exhausts pagination past the prior three-page cap', async () => {
+  const sibling = { number: 200, state: 'open', body: 'Closes #123', title: 'late sibling' };
+  async function* pages() {
+    for (let page = 0; page < 4; page += 1) {
+      yield { data: page === 3 ? [sibling] : [] };
+    }
+  }
+  const github = {
+    paginate: { iterator: () => pages() },
+    rest: { pulls: { list: async () => ({ data: [] }) } },
+  };
+  assert.equal(await hasOpenSiblingPullRequest({
+    github,
+    owner: 'owner',
+    repo: 'repo',
+    issueNumber: 123,
+    excludingPrNumber: 5,
+  }), true);
+});
+
 test('an issue without an open sibling pull request is still closed', async () => {
   const writes = [];
   const github = {
