@@ -442,7 +442,7 @@ def _fence(text: str) -> str:
 
 
 def build_comment(
-    files: list[str], patch: str, *, run_url: str, head_sha: str, artifact: str
+    files: list[str], patch: str, *, run_url: str, head_sha: str, artifact: str, outcome: str = ""
 ) -> str:
     truncated = len(patch) > COMMENT_PATCH_LIMIT
     shown = patch[:COMMENT_PATCH_LIMIT]
@@ -453,6 +453,17 @@ def build_comment(
         if truncated
         else ""
     )
+    if outcome == WORKFLOW_MERGE_PUSH_REFUSED:
+        action = (
+            f"**A local agent must finish the merge and push.** The workflow file changes are saved "
+            f"as the patch `{PATCH_NAME}` and the unpushed merge commits are in the bundle "
+            f"`{BUNDLE_NAME}`. Both are available in the run artifact `{artifact}`."
+        )
+    else:
+        action = (
+            f"**A local agent must apply this patch** (`git apply {PATCH_NAME}`). It is also saved "
+            f"as the run artifact `{artifact}`."
+        )
     return (
         f"{COMMENT_MARKER}\n"
         "### Workflow file changes refused by GitHub\n\n"
@@ -460,8 +471,7 @@ def build_comment(
         "GitHub App without the `workflows` permission, so the other changes were pushed and "
         "these were not:\n\n"
         f"{listed}\n\n"
-        f"**A local agent must apply this patch** (`git apply {PATCH_NAME}`). It is also saved "
-        f"as the run artifact `{artifact}`.\n\n"
+        f"{action}\n\n"
         f"<details>\n<summary>{PATCH_NAME}</summary>\n\n"
         f"{fence}diff\n{shown}{'' if shown.endswith(chr(10)) else chr(10)}{fence}\n"
         f"</details>{note}\n\n"
@@ -564,6 +574,7 @@ def _cmd_comment(args: argparse.Namespace) -> int:
         run_url=args.run_url,
         head_sha=args.head_sha,
         artifact=args.artifact,
+        outcome=args.outcome,
     )
     try:
         outcome = upsert_comment(args.repo, args.pr_number, body)
@@ -611,6 +622,7 @@ def main(argv: list[str] | None = None) -> int:
     comment.add_argument("--run-url", default="")
     comment.add_argument("--head-sha", default="")
     comment.add_argument("--artifact", default="refused-workflow-files")
+    comment.add_argument("--outcome", default="")
     comment.set_defaults(func=_cmd_comment)
 
     args = parser.parse_args(argv)

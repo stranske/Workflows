@@ -2267,12 +2267,13 @@ jobs:
           HEAD_SHA: ${{ steps.commit.outputs.refusal-head-sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ARTIFACT: refused-workflow-files-${{ inputs.pr_number || github.run_id }}-${{ github.run_attempt }}
+          PUSH_OUTCOME: ${{ steps.commit.outputs.push-outcome }}
         run: |
           python3 .workflows-lib/scripts/push_agent_changes.py comment \
             --repo "$GITHUB_REPOSITORY" --pr-number "$PR_NUMBER" \
             --patch-file "${{ runner.temp }}/refused-workflow-files.patch" \
             --files "$REFUSED_FILES" --head-sha "$HEAD_SHA" \
-            --run-url "$RUN_URL" --artifact "$ARTIFACT"
+            --run-url "$RUN_URL" --artifact "$ARTIFACT" --outcome "$PUSH_OUTCOME"
 
       - name: Upload Codex output
         if: always()
