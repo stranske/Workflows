@@ -3077,8 +3077,8 @@ function logContainsRateLimit(data) {
   const sample = text.length > 500000 ? `${text.slice(0, 250000)}\n${text.slice(-250000)}` : text;
 
   const lines = sample.split('\n');
-  // Pattern to identify error lines: ##[error] or HTTP 403/429 or status 403/429
-  const errorIndicatorPattern = /##\[error\]|HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*(?:403|429)\b|status\s*[:=]?\s*(?:403|429)\b/i;
+  // Pattern to identify error lines: ##[error] or HTTP 403/429 or status 403/429 or plain-text Error:
+  const errorIndicatorPattern = /##\[error\]|HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*(?:403|429)\b|status\s*[:=]?\s*(?:403|429)\b|\bError:/i;
 
   for (const line of lines) {
     const normalisedLine = normalise(line);
