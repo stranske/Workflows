@@ -14,6 +14,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import groupby
 from pathlib import Path, PurePosixPath
 
 import requests
@@ -1399,14 +1400,16 @@ def _requirement_anchor_at(
 def _git_file_history(
     file_path: Path,
     repo_root: Path,
-    history_cache: dict[tuple[Path, str], list[_FileCommit] | None],
+    history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None],
+    *,
+    revision: str = "HEAD",
 ) -> list[_FileCommit] | None:
-    """Return first-parent commit history (with blob SHAs) for ``file_path``'s current lifetime."""
+    """Return first-parent blob history for the file's lifetime at ``revision``."""
     rel = _repo_relative_git_path(file_path, repo_root)
     if rel is None:
         return None
 
-    key = (repo_root, rel)
+    key = (repo_root, rel, revision)
     if key in history_cache:
         return history_cache[key]
 
@@ -1419,6 +1422,7 @@ def _git_file_history(
             "--raw",
             "--no-abbrev",
             "--format=COMMIT %H %cI",
+            revision,
             "--",
             rel,
         ],
@@ -1527,27 +1531,29 @@ def _find_matched_commit_index(
     remote_text: str | None,
     repo_root: Path,
     blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
+    include_latest: bool = False,
 ) -> tuple[str, int | None]:
     """Locate the most recent historical commit matching a consumer's current file.
 
-    Checks commits newest-to-oldest (starting at ``index=1``, since ``index=0`` is HEAD)
-    using exact blob SHA first and header-insensitive ``comparable_lines`` second, so an
+    Checks commits newest-to-oldest, skipping the latest snapshot by default, using
+    exact blob SHA first and header-insensitive ``comparable_lines`` second, so an
     intermediate header-only commit cannot mask a converged consumer. Returns
     ``("ok", index)`` when a match is found, ``("none", None)`` when no historical
     commit matches, or ``("error", None)`` on a git read error.
     """
     remote_lines = comparable_lines(remote_text) if remote_text is not None else None
-    for idx in range(1, len(file_history)):
+    start = 0 if include_latest else 1
+    for idx in range(start, len(file_history)):
         blob_sha = file_history[idx].new_blob
         if not blob_sha or set(blob_sha) == {"0"}:
             continue
         if remote_sha and blob_sha == remote_sha:
-            if remote_lines is None and idx > 1:
+            if remote_lines is None and idx > start:
                 status, matched_lines = _git_blob_comparable_lines(repo_root, blob_sha, blob_cache)
                 if status == "error":
                     return "error", None
                 if status == "ok" and matched_lines is not None:
-                    for newer_idx in range(1, idx):
+                    for newer_idx in range(start, idx):
                         newer_blob = file_history[newer_idx].new_blob
                         if not newer_blob or set(newer_blob) == {"0"}:
                             continue
@@ -1660,29 +1666,19 @@ def _git_oldest_undelivered_removal_time(
 def _find_previous_symlink_target_match(
     file_history: list[_FileCommit],
     item: UndeliveredSourceItem,
+    file_label: str,
     repo_root: Path,
     blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
-    file_history_cache: dict[tuple[Path, str], list[_FileCommit] | None],
-) -> tuple[datetime | None, str]:
-    """Check if consumer content matches any previous symlink target.
-
-    Returns (superseded_at, target_label) if a match is found with a previous target,
-    where superseded_at is when the symlink was changed away from that target.
-    Returns (None, "") if no previous target matches.
-    """
-    if not item.local_file.is_symlink() or len(file_history) < 2:
-        return None, ""
-
-    current_target_blob = file_history[0].new_blob
-    checked_blobs: set[str] = {current_target_blob}
-
-    for i in range(1, len(file_history)):
-        commit = file_history[i]
-        target_blob = commit.new_blob
-
-        if target_blob in checked_blobs:
+    file_history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None],
+) -> tuple[datetime, str] | None:
+    """Find when a matching previous target's contents stopped being syncable."""
+    retired: _FileCommit | None = None
+    for target_blob, commits in groupby(file_history, key=lambda commit: commit.new_blob):
+        introduced = list(commits)[-1]
+        retarget = retired
+        retired = introduced
+        if retarget is None:
             continue
-        checked_blobs.add(target_blob)
 
         try:
             raw = subprocess.check_output(
@@ -1700,51 +1696,42 @@ def _find_previous_symlink_target_match(
         except (ValueError, OSError):
             continue
 
-        target_history = _git_file_history(resolved_target, repo_root, file_history_cache)
-        if target_history is None or not target_history:
+        target_history = _git_file_history(
+            resolved_target, repo_root, file_history_cache, revision=f"{retarget.sha}^1"
+        )
+        if not target_history:
             continue
 
-        # Check if consumer content matches HEAD of the target's history
-        head_blob = target_history[0].new_blob
-        head_matched = False
-        if head_blob and set(head_blob) != {"0"}:
-            if item.remote_sha and head_blob == item.remote_sha:
-                head_matched = True
-            elif item.remote_text is not None:
-                status, lines = _git_blob_comparable_lines(repo_root, head_blob, blob_cache)
-                if status == "ok" and lines == comparable_lines(item.remote_text):
-                    head_matched = True
-
-        if head_matched:
-            superseded_at = None
-            for j in range(i - 1, -1, -1):
-                if file_history[j].new_blob != target_blob:
-                    superseded_at = file_history[j].committed_at
+        # Include the contents present when this link was introduced and the
+        # edits while it was active. Commit ancestry keeps the interval intact
+        # when commits have equal or backdated timestamps.
+        initial_history = _git_file_history(
+            resolved_target, repo_root, file_history_cache, revision=introduced.sha
+        )
+        if initial_history is None:
+            continue
+        if initial_history:
+            for index, commit in enumerate(target_history):
+                if commit.sha == initial_history[0].sha:
+                    target_history = target_history[: index + 1]
                     break
-            if superseded_at is not None:
-                target_label = _repo_relative_git_path(resolved_target, repo_root) or ""
-                return superseded_at, target_label
-            continue
 
-        # Check historical commits
         match_status, matched_idx = _find_matched_commit_index(
             target_history,
             remote_sha=item.remote_sha,
             remote_text=item.remote_text,
             repo_root=repo_root,
             blob_cache=blob_cache,
+            include_latest=True,
         )
         if match_status == "ok" and matched_idx is not None:
-            superseded_at = None
-            for j in range(i - 1, -1, -1):
-                if file_history[j].new_blob != target_blob:
-                    superseded_at = file_history[j].committed_at
-                    break
-            if superseded_at is not None:
-                target_label = _repo_relative_git_path(resolved_target, repo_root) or ""
-                return superseded_at, target_label
+            if matched_idx == 0:
+                return retarget.committed_at, file_label
+            target_label = _repo_relative_git_path(resolved_target, repo_root)
+            if target_label is not None:
+                return target_history[matched_idx - 1].committed_at, target_label
 
-    return None, ""
+    return None
 
 
 def _resolve_source_item_change(
@@ -1756,7 +1743,7 @@ def _resolve_source_item_change(
     root_cache: dict[Path, Path | None],
     shallow_cache: dict[Path, bool],
     manifest_cache: _ManifestHistoryCache,
-    file_history_cache: dict[tuple[Path, str], list[_FileCommit] | None],
+    file_history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None],
     blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
 ) -> tuple[datetime, str] | None:
     if not item.local_file.is_file():
@@ -1869,27 +1856,24 @@ def _resolve_source_item_change(
                 content_label if selected_at == source_at else _label_for(selected_at, enrolled_at)
             )
             return selected_at, label
-        if matched_idx is None and item.local_file.is_symlink():
-            # Consumer content didn't match current target; check previous symlink targets
-            prev_superseded_at, prev_label = _find_previous_symlink_target_match(
+        if item.local_file.is_symlink():
+            previous_match = _find_previous_symlink_target_match(
                 file_history,
                 item,
+                file_label,
                 repo_root,
                 blob_cache,
                 file_history_cache,
             )
-            if prev_superseded_at is not None:
-                status, enrolled_at = _lookup_enrollment(prev_superseded_at)
+            if previous_match is not None:
+                source_at, source_label = previous_match
+                status, enrolled_at = _lookup_enrollment(source_at)
                 if status == "error":
                     return None
-                selected_at = (
-                    max(enrolled_at, prev_superseded_at)
-                    if enrolled_at is not None
-                    else prev_superseded_at
-                )
+                selected_at = max(enrolled_at, source_at) if enrolled_at is not None else source_at
                 label = (
-                    file_label
-                    if selected_at == prev_superseded_at
+                    source_label
+                    if selected_at == source_at
                     else _label_for(selected_at, enrolled_at)
                 )
                 return selected_at, label
@@ -1943,7 +1927,7 @@ def find_oldest_undelivered_source_change(
     _shallow_cache: dict[Path, bool] | None = None,
     _commit_cache: dict[tuple[str, str], datetime | None] | None = None,
     _manifest_cache: _ManifestHistoryCache | None = None,
-    _file_history_cache: dict[tuple[Path, str], list[_FileCommit] | None] | None = None,
+    _file_history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None] | None = None,
     _blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]] | None = None,
 ) -> tuple[datetime | None, str | None]:
     """Find the oldest undelivered source commit among drifted/missing/obsolete items.
@@ -2083,7 +2067,7 @@ def find_oldest_undelivered_changes_by_repo(
     shallow_cache: dict[Path, bool] = {}
     commit_cache: dict[tuple[str, str], datetime | None] = {}
     manifest_cache = _ManifestHistoryCache()
-    file_history_cache: dict[tuple[Path, str], list[_FileCommit] | None] = {}
+    file_history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None] = {}
     blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]] = {}
     results: dict[str, tuple[datetime, str]] = {}
 

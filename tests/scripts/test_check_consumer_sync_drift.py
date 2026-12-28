@@ -5446,15 +5446,27 @@ def test_new_source_target_pair_starts_enrollment_at_manifest_commit(
 
 
 @pytest.mark.parametrize(
-    ("retarget", "change_age", "expected_state"),
+    ("retarget", "change_age", "previous_target_edited", "expected_state"),
     [
-        pytest.param(True, timedelta(minutes=20), "pending_delivery", id="recent-retarget"),
-        pytest.param(False, timedelta(minutes=20), "pending_delivery", id="recent-target-edit"),
-        pytest.param(False, timedelta(hours=112), "untracked_drift", id="overdue-target-edit"),
+        pytest.param(True, timedelta(minutes=20), False, "pending_delivery", id="recent-retarget"),
+        pytest.param(
+            False, timedelta(minutes=20), False, "pending_delivery", id="recent-target-edit"
+        ),
+        pytest.param(
+            False, timedelta(hours=112), False, "untracked_drift", id="overdue-target-edit"
+        ),
+        pytest.param(
+            True, timedelta(minutes=20), True, "untracked_drift", id="retarget-after-overdue-edit"
+        ),
     ],
 )
 def test_symlink_source_change_starts_delivery_lease(
-    tmp_path: Path, monkeypatch, retarget: bool, change_age: timedelta, expected_state: str
+    tmp_path: Path,
+    monkeypatch,
+    retarget: bool,
+    change_age: timedelta,
+    previous_target_edited: bool,
+    expected_state: str,
 ) -> None:
     """Both retargeting a symlink and editing its target can start the lease."""
     repo_dir = tmp_path / "workflows"
@@ -5489,6 +5501,11 @@ def test_symlink_source_change_starts_delivery_lease(
     )
     _git_commit(repo_dir, "enroll symlink to A", enroll_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
+    previous_edit_iso = (now - timedelta(hours=112)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if previous_target_edited:
+        impl_a.write_text("updated implementation A\n", encoding="utf-8")
+        _git_commit(repo_dir, "edit A while it is still linked", previous_edit_iso)
+
     if retarget:
         link.unlink()
         os.symlink("../implementations/b.py", link)
@@ -5498,7 +5515,13 @@ def test_symlink_source_change_starts_delivery_lease(
         changed_file = "implementations/a.py"
     changed_iso = changed_at.strftime("%Y-%m-%dT%H:%M:%SZ")
     _git_commit(repo_dir, "change symlinked source", changed_iso)
-    if expected_state == "untracked_drift":
+    if previous_target_edited:
+        impl_a.write_text("implementation A\n", encoding="utf-8")
+        after_retarget = (now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _git_commit(repo_dir, "restore A after it stopped being linked", after_retarget)
+        changed_iso = previous_edit_iso
+        changed_file = "implementations/a.py"
+    elif expected_state == "untracked_drift":
         impl_a.write_text("updated implementation A again\n", encoding="utf-8")
         recent_iso = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
         _git_commit(repo_dir, "edit symlink target again", recent_iso)
