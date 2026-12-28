@@ -145,14 +145,21 @@ def _repository_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+_CANONICAL_ACCEPTANCE_TEST_MODULES: dict[int, str] = {
+    6358: "tests.scripts.test_issue_6358_acceptance_gates",
+}
+
+
 def load_canonical_acceptance_markdown(issue_number: int) -> str | None:
-    """Load runnable acceptance prose from ``tests/scripts/test_issue_<n>_acceptance_gates.py``."""
+    """Load runnable acceptance prose from whitelisted gate test modules."""
     import importlib
 
+    module_name = _CANONICAL_ACCEPTANCE_TEST_MODULES.get(issue_number)
+    if module_name is None:
+        return None
     root = str(_repository_root())
     if root not in sys.path:
         sys.path.insert(0, root)
-    module_name = f"tests.scripts.test_issue_{issue_number}_acceptance_gates"
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError:
@@ -187,6 +194,13 @@ def resolve_acceptance_markdown(body: str, issue_number: int | None) -> str:
     """Use repository acceptance-gate modules when issue prose has no runnable gates."""
     if issue_number is None or extract_commands(body):
         return body
+    from scripts.runner_lib.keepalive_canonical_acceptance import (
+        patch_issue_body_for_extractable_gates,
+    )
+
+    patched = patch_issue_body_for_extractable_gates(issue_number, body)
+    if extract_commands(patched):
+        return patched
     canonical = load_canonical_acceptance_markdown(issue_number)
     if canonical is None:
         return body

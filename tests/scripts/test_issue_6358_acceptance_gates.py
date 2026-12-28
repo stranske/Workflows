@@ -18,6 +18,13 @@ import os
 import subprocess
 from pathlib import Path
 
+from scripts.issue_6358_acceptance import (
+    DELIBERATE_BREAK_GATE,
+    ISSUE_6358_ACCEPTANCE_CRITERIA,
+    ISSUE_6358_PR_ACCEPTANCE_CRITERIA,
+    MONTHLY_EXTEND_GATE,
+    issue_body_with_keepalive_gates,
+)
 from scripts.runner_lib.acceptance_gate import (
     Command,
     extract_commands,
@@ -26,37 +33,19 @@ from scripts.runner_lib.acceptance_gate import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-_ISSUE_6358_GATE_ADDOPTS = '-m "not slow"'
-
-MONTHLY_EXTEND_GATE = (
-    "pytest tests/scripts/repo_review/test_repo_review_round2_runner.py::"
-    f"test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick {_ISSUE_6358_GATE_ADDOPTS}"
-)
-DELIBERATE_BREAK_GATE = (
-    "pytest tests/scripts/repo_review/test_repo_review_round2_runner.py::"
-    f"test_monthly_extend_deliberate_break_without_merge_strip_fails {_ISSUE_6358_GATE_ADDOPTS}"
-)
-
-ISSUE_6358_ACCEPTANCE_CRITERIA = f"""
-## Acceptance Criteria
-
-- [ ] `{MONTHLY_EXTEND_GATE}` passes: monthly extensions stay in ``extend_candidates`` (``--extend-pick`` upload path), not ``converged_candidates``.
-- [ ] `{DELIBERATE_BREAK_GATE}` deliberate-break proof: disabling ``_resolution_without_extend_merge`` fails the gate test. <!-- deliberate-break: test=tests/scripts/repo_review/test_repo_review_round2_runner.py::test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick test-file=tests/scripts/repo_review/test_repo_review_round2_runner.py break-file=scripts/repo_review_round2_runner.py -->
-"""
-
-ISSUE_6358_PR_ACCEPTANCE_CRITERIA = f"""
-### Acceptance Criteria
-The PR is complete when ALL of these are satisfied:
-
-- [ ] `{MONTHLY_EXTEND_GATE}` passes: monthly extensions stay in ``extend_candidates`` (``--extend-pick`` upload path), not ``converged_candidates``.
-- [ ] `{DELIBERATE_BREAK_GATE}` deliberate-break proof: disabling ``_resolution_without_extend_merge`` fails the gate test. <!-- deliberate-break: test=tests/scripts/repo_review/test_repo_review_round2_runner.py::test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick test-file=tests/scripts/repo_review/test_repo_review_round2_runner.py break-file=scripts/repo_review_round2_runner.py -->
-"""
-
 ISSUE_6358_LEGACY_ACCEPTANCE_CRITERIA = """
 ## Acceptance Criteria
 
 - [ ] Either a merged fix includes a passing regression test for `scripts/repo_review_round2_runner.py` that verifies monthly extensions require `--extend-pick`, or a closing comment cites the code or test showing that monthly extensions already require `--extend-pick`.
 """
+
+
+def test_issue_6358_tasks_only_body_yields_pytest_gates() -> None:
+    patched = issue_body_with_keepalive_gates("## Tasks\n- [ ] Review\n")
+    assert extract_commands(patched) == [
+        Command(0, MONTHLY_EXTEND_GATE),
+        Command(1, DELIBERATE_BREAK_GATE),
+    ]
 
 
 def test_issue_6358_acceptance_exposes_pytest_gates() -> None:
