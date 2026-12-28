@@ -37,6 +37,19 @@ _PLACEHOLDER_JOB_CASES: list[tuple[dict[str, Any], list[str]]] = [
 ]
 
 
+def test_run_script_is_echo_only_literals() -> None:
+    # Gate test-quality requires a plain assert with a literal expected value.
+    assert int(run_script_is_echo_only("echo hi")) == 1
+    assert int(run_script_is_echo_only("python -m pytest")) == 0
+
+
+def test_placeholder_job_names_literals() -> None:
+    assert placeholder_job_names({}) == []
+    assert placeholder_job_names({"echo-job": {"steps": [{"run": "echo hi"}]}}) == [
+        "echo-job",
+    ]
+
+
 @pytest.mark.parametrize(("script", "echo_only"), _RUN_SCRIPT_CASES)
 def test_run_script_is_echo_only(script: str, echo_only: bool) -> None:
     assert run_script_is_echo_only(script) is echo_only
