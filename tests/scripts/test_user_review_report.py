@@ -888,13 +888,22 @@ def test_build_user_review_report_cmd_tracks_cli_fleet_support(tmp_path: Path) -
     """Coordinator passes --fleet only when user_review_report.py advertises --fleet."""
     out_path = tmp_path / "user-review-report.json"
 
+    missing_root = tmp_path / "missing-script"
+    missing_root.mkdir()
+    missing_cmd = coordinator.build_user_review_report_cmd(missing_root, out_path)
+    assert "--fleet" not in missing_cmd
+    assert missing_cmd[-3:] == ["--json", "--output", str(out_path)]
+
     single_repo_root = tmp_path / "single-repo"
     single_script = single_repo_root / "scripts" / "user_review_report.py"
     single_script.parent.mkdir(parents=True)
     single_script.write_text(
         "import argparse\n"
-        "parser = argparse.ArgumentParser()\n"
-        "parser.add_argument('--repo')\n"
+        "parser = argparse.ArgumentParser(formatter_class=argparse.RawTextHelpFormatter)\n"
+        "parser.add_argument(\n"
+        "    '--repo',\n"
+        "    help='Single repository mode.\\n--fleet is not supported yet.',\n"
+        ")\n"
         "parser.add_argument('--json', action='store_true')\n"
         "parser.add_argument('--output')\n"
         "parser.parse_args()\n",
@@ -904,13 +913,25 @@ def test_build_user_review_report_cmd_tracks_cli_fleet_support(tmp_path: Path) -
     assert "--fleet" not in single_cmd
     assert single_cmd[-3:] == ["--json", "--output", str(out_path)]
 
+    failing_help_root = tmp_path / "failing-help"
+    failing_help_script = failing_help_root / "scripts" / "user_review_report.py"
+    failing_help_script.parent.mkdir(parents=True)
+    failing_help_script.write_text(
+        "import sys\n" "print('  --fleet  ignored on nonzero exit')\n" "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    failing_help_cmd = coordinator.build_user_review_report_cmd(failing_help_root, out_path)
+    assert "--fleet" not in failing_help_cmd
+
     fleet_root = tmp_path / "fleet-repo"
     fleet_script = fleet_root / "scripts" / "user_review_report.py"
     fleet_script.parent.mkdir(parents=True)
     fleet_script.write_text(
         "import argparse\n"
+        "from pathlib import Path\n"
         "parser = argparse.ArgumentParser()\n"
-        "parser.add_argument('--fleet', action='store_true')\n"
+        f"if Path.cwd().resolve() == Path({str(fleet_root.resolve())!r}):\n"
+        "    parser.add_argument('--fleet', action='store_true')\n"
         "parser.add_argument('--json', action='store_true')\n"
         "parser.add_argument('--output')\n"
         "parser.parse_args()\n",

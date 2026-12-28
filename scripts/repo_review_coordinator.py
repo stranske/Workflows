@@ -87,13 +87,15 @@ DEFAULT_DOCS_DRIFT_BUFFER_SECONDS = 900
 DEFAULT_USER_REVIEW_REPORT_TIMEOUT = 600
 
 
-def _user_review_report_supports_fleet(script_path: Path) -> bool:
+def _user_review_report_supports_fleet(script_path: Path, *, cwd: Path | None = None) -> bool:
     """Return True when ``script_path`` advertises a ``--fleet`` CLI option."""
     if not script_path.is_file():
         return False
+    probe_cwd = cwd if cwd is not None else script_path.parent.parent
     try:
         completed = subprocess.run(
             [sys.executable, str(script_path), "--help"],
+            cwd=probe_cwd,
             check=False,
             capture_output=True,
             text=True,
@@ -105,7 +107,7 @@ def _user_review_report_supports_fleet(script_path: Path) -> bool:
         return False
     return bool(
         re.search(
-            r"^\s*(?:-\w,\s*)?--fleet(?:\s|,|$)",
+            r"^\s{1,4}(?:-\w,\s*)?--fleet(?:\s|,|=|$)",
             completed.stdout or "",
             re.MULTILINE,
         )
@@ -119,7 +121,7 @@ def build_user_review_report_cmd(
     """Build the ``user_review_report.py`` command matching the CLI's supported flags."""
     script_path = workflows_steward_root / "scripts" / "user_review_report.py"
     cmd = [sys.executable, str(script_path)]
-    if _user_review_report_supports_fleet(script_path):
+    if _user_review_report_supports_fleet(script_path, cwd=workflows_steward_root):
         cmd.append("--fleet")
     cmd.extend(["--json", "--output", str(output_path)])
     return cmd
