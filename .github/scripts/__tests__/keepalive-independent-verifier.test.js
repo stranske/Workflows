@@ -252,8 +252,11 @@ for (const modulePath of [
     assert.deepEqual([...heldAgentsFromRouteWeights(doc, timestamp)].sort(), ['codex', 'cursor']);
   });
 
-  for (const pendingReason of ['verify-acceptance', 'fix-verification-gaps']) {
-    test('aggregate shed with pacing ok defers ' + pendingReason + ' until the publisher clears the hold (' + modulePath + ')', async (t) => {
+  for (const [pendingReason, implementingAgent, verifier] of [
+    ['verify-acceptance', 'codex', 'claude'],
+    ['fix-verification-gaps', 'claude', 'codex'],
+  ]) {
+    test(`aggregate shed with pacing ok defers ${pendingReason} until ${verifier} is released (${modulePath})`, async (t) => {
       const receiver = modulePath.includes('templates');
       const originalCwd = process.cwd();
       if (receiver) process.chdir(path.resolve(__dirname, '../../../templates/consumer-repo'));
@@ -281,7 +284,7 @@ for (const modulePath of [
       const pr = {
         number: 5632,
         head: { ref: 'feature/acceptance', sha: 'verify-head' },
-        labels: [{ name: 'agent:codex' }],
+        labels: [{ name: `agent:${implementingAgent}` }],
         body: '## Tasks\n- [x] Implement change\n## Acceptance Criteria\n- [x] Gate passes',
       };
       const now = Date.now();
@@ -339,17 +342,19 @@ for (const modulePath of [
       const stillDeferred = await evaluateHeldVerification();
       assert.deepEqual(stillDeferred.state.verification, verification);
 
-      doc.capacity.claude.state = 'ok';
+      doc.capacity[verifier].state = 'ok';
+      assert.deepEqual([...heldAgentsFromRouteWeights(doc)], [implementingAgent]);
       const resumed = await evaluateKeepaliveLoop({ github, context, core });
       assert.equal(resumed.action, 'run');
       assert.equal(resumed.reason, pendingReason);
-      assert.equal(resumed.agentType, 'claude');
+      assert.equal(resumed.agentType, verifier);
+      assert.deepEqual(resumed.state.verification, verification);
 
-      doc.capacity.claude.state = 'exhausted';
+      doc.capacity[verifier].state = 'exhausted';
       doc.generated_at = new Date(Date.now() - 15 * 86_400_000).toISOString();
       const stale = await evaluateKeepaliveLoop({ github, context, core });
       assert.equal(stale.action, 'run');
-      assert.equal(stale.agentType, 'claude');
+      assert.equal(stale.agentType, verifier);
       assert.ok(warnings.some((message) => /capacity holds unreadable, none applied.*stale/.test(message)));
 
       // Legacy weights can rank agents for review but omit them for implementation.
@@ -367,7 +372,7 @@ for (const modulePath of [
         const result = await evaluateKeepaliveLoop({ github, context, core });
         const expected = action === 'defer'
           ? ['defer', 'verification-capacity-held', '']
-          : ['run', pendingReason, 'claude'];
+          : ['run', pendingReason, verifier];
         assert.deepEqual([result.action, result.reason, result.agentType], expected, message);
       };
       await assertRouting('defer', 'review-row holds apply to both verification and gap repair');
