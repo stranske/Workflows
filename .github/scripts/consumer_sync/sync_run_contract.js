@@ -128,6 +128,21 @@ function buildNoChangeCanaryEvidence({
   });
 }
 
+// Rows in the Maint 68 sync PR body table use "| repo | `path` | kept |".
+const KEPT_PRODUCT_EDIT_ROW = /\|\s*[^|]+\|\s*`[^`]+`\s*\|\s*kept\s*\|/i;
+
+function keptProductEditsInSyncBody(body) {
+  const text = String(body || '');
+  if (!text.includes('### Product edits kept or merged')) return [];
+  const section = text.split('### Product edits kept or merged')[1] || '';
+  const kept = [];
+  for (const line of section.split('\n')) {
+    if (KEPT_PRODUCT_EDIT_ROW.test(line)) kept.push(line.trim());
+    if (line.startsWith('### ') && kept.length) break;
+  }
+  return kept;
+}
+
 function summarizeResults(results) {
   const counts = {
     no_changes: 0,
@@ -243,6 +258,7 @@ module.exports = {
   REPORT_SCHEMA,
   CANARY_EVIDENCE_SCHEMA,
   buildNoChangeCanaryEvidence,
+  keptProductEditsInSyncBody,
   summarizeResults,
   findMissingResults,
   buildSyncRunReport,

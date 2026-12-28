@@ -400,14 +400,23 @@ def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
         if isinstance(node, ast.FunctionDef) and node.name in names
     ]
     assert {node.name for node in functions} == names
+
+    def reconcile_copy(src, dst):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        return True
+
     namespace = {
         "Path": Path,
         "shutil": shutil,
         "current_repo": "stranske/learning-management-system",
         "manifest_skip_reason": lambda *_: None,
+        "reconcile_copy": reconcile_copy,
+        "record_product_edit_checked": lambda *_: None,
         "force": False,
         "dry_run": False,
         "changes": [],
+        "skipped": [],
     }
     exec(compile(ast.Module(body=functions, type_ignores=[]), "maint68-sync", "exec"), namespace)
     source, receiver = tmp_path / "source.yml", tmp_path / "receiver.yml"
