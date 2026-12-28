@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
+from referencing.jsonschema import DRAFT202012
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
@@ -64,6 +65,27 @@ def test_valid_run_with_manifest_conforms() -> None:
     assert report.conformant, [v.message for v in report.violations]
     assert not report.skipped
     assert report.role == "producer"
+
+
+@pytest.mark.parametrize("record,field", [("envelope", "recorded_at"), ("manifest", "created_at")])
+def test_run_with_manifest_rejects_timestamp_without_zone(record: str, field: str) -> None:
+    mod = _import_validator()
+    records = {
+        "envelope": json.loads((FIXTURES / "valid_run.json").read_text()),
+        "manifest": json.loads((FIXTURES / "valid_manifest.json").read_text()),
+    }
+    records[record][field] = "2026-05-29T18:00:00"
+
+    report = mod.validate_envelope(
+        envelope=records["envelope"],
+        manifest=records["manifest"],
+        schema_dir=SCHEMA_DIR,
+        registry=_registry(),
+        repo=PRODUCER_REPO,
+    )
+
+    assert not report.conformant
+    assert any(v.path == field and "date-time" in v.message for v in report.violations)
 
 
 def test_cli_enforces_opt_in_manifest_evidence_closure(tmp_path: Path, capsys) -> None:
@@ -1681,11 +1703,45 @@ def test_self_smoke_and_tracked_variables_are_mutually_exclusive(capsys) -> None
     assert "mutually exclusive" in capsys.readouterr().err
 
 
+def test_every_schema_format_is_enforced() -> None:
+    mod = _import_validator()
+    checked = 0
+    for path in sorted(SCHEMA_DIR.glob("*.schema.json")):
+        validator = mod._validator_for_schema(SCHEMA_DIR, path.name)
+        pending = [json.loads(path.read_text())]
+        while pending:
+            subschema = pending.pop()
+            pending.extend(DRAFT202012.subresources_of(subschema))
+            if not isinstance(subschema, dict) or "format" not in subschema:
+                continue
+            # Validate the field itself so other required fields and branches cannot
+            # mask a missing format check.
+            errors = validator.evolve(schema=subschema).iter_errors("next tuesday")
+            assert any(
+                error.validator == "format" for error in errors
+            ), f"{path.name} did not enforce {subschema['format']!r}"
+            checked += 1
+    assert checked > 0
+
+
+def test_fact_set_enforces_format_in_referenced_schema() -> None:
+    mod = _import_validator()
+    path = FIXTURES.parent / "interop_self_check" / "level1" / "facts.json"
+    fact_set = json.loads(path.read_text())
+    fact_set["facts"][0]["extracted_at"] = "next tuesday"
+
+    validator = mod._validator_for_schema(SCHEMA_DIR, "fact-set-v1.schema.json")
+    assert [(error.validator, list(error.path)) for error in validator.iter_errors(fact_set)] == [
+        ("format", ["facts", 0, "extracted_at"])
+    ]
+
+
 @pytest.mark.parametrize(
     ("schema_name", "missing_format"),
     [
         ("mosaic-core-v1.schema.json", "date-time"),
         ("document-mirror-v1.schema.json", "uri"),
+        ("run-contract-v1.schema.json", "date-time"),
     ],
 )
 def test_required_format_checker_fails_closed_when_provider_is_unavailable(
