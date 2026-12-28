@@ -9,6 +9,7 @@ const {
   mergeCampaignNoChangeEvidence,
   buildMarkdownSummary,
   buildSyncRunReport,
+  classifyRepositoryOutcomes,
   findMissingResults,
   summarizeResults,
 } = require('../consumer_sync/sync_run_contract');
@@ -244,6 +245,26 @@ test('buildSyncRunReport publishes the sync branch contract', () => {
     product_edit_hold: 0,
     error: 0,
   });
+});
+
+test('partial delivery keeps delivered and failed repositories separate for handover', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready', 'stranske/Orchestrator'],
+    results: [
+      { repo: 'stranske/Ready', status: 'created_pr' },
+      { repo: 'stranske/Orchestrator', status: 'sync_failed' },
+    ],
+  });
+  assert.deepEqual(report.delivered_repositories, ['stranske/Ready']);
+  assert.deepEqual(report.failed_repositories, ['stranske/Orchestrator']);
+  assert.equal(report.has_delivered_repositories, true);
+  const markdown = buildMarkdownSummary(report);
+  assert.match(markdown, /Failed repositories \(1\)[\s\S]*- stranske\/Orchestrator/);
+  assert.match(markdown, /Delivered repositories \(1\)[\s\S]*- stranske\/Ready/);
+  assert.deepEqual(
+    classifyRepositoryOutcomes([], ['stranske/Lost']),
+    { delivered_repositories: [], failed_repositories: ['stranske/Lost'] },
+  );
 });
 
 test('targets without a result are reported', () => {
