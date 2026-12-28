@@ -1315,6 +1315,56 @@
       "category": "clean-pass",
       "provenance": "harvested",
       "harvested_at": "2026-12-21"
+    },
+    {
+      "case_id": "stranske/portable-alpha-extension-model#2554@85745138fdac5403eeed58cc669a74f07ab10593:46204297674:1",
+      "repo": "stranske/Portable-Alpha-Extension-Model",
+      "pr": 2554,
+      "head_sha": "85745138fdac5403eeed58cc669a74f07ab10593",
+      "merge_sha": "1a3d064a7f0d1d9e37f46cd455ab82246c1f7216",
+      "verifier_decision": {
+        "assessment_identity": {
+          "canonical": true,
+          "mode": "compare",
+          "model": "",
+          "model2": "",
+          "provider": ""
+        },
+        "ci_failed": false,
+        "evaluated_sha": "1a3d064a7f0d1d9e37f46cd455ab82246c1f7216",
+        "head_sha": "85745138fdac5403eeed58cc669a74f07ab10593",
+        "pr": "2554",
+        "provider_verdicts": [
+          "PASS",
+          "PASS"
+        ],
+        "repo": "stranske/Portable-Alpha-Extension-Model",
+        "result_admission": {
+          "execution_receipt_sha256": "6efb4dca2801fb7413ba5f3f8d40144def53a89af1e80c734af8330ee3cbe276",
+          "mode": "compare",
+          "payload_sha256": "58965757cf9d68e61b4a2d223a3f324f4f56b926e32fd26a86df2b69e08bf57e",
+          "schema": "verifier-result-admission/v1"
+        },
+        "run_attempt": "1",
+        "run_id": "46204297674",
+        "schema": "verifier-corpus-decision/v1",
+        "verdict": "PASS",
+        "verification_event": {
+          "evaluated_sha": "1a3d064a7f0d1d9e37f46cd455ab82246c1f7216",
+          "event_id": "265d0f4617fad94b4045832bf08d79f6fda39ab83c1da272d43a8cf9d1340fb2",
+          "head_sha": "85745138fdac5403eeed58cc669a74f07ab10593",
+          "material_sha256": "0789fb86bfe58097f8a522dc0a1358d90d10f2725738eca51e1c1aaf1e882a72",
+          "pr": "2554",
+          "repo": "stranske/portable-alpha-extension-model",
+          "request_sha256": "448f641c022dab6a29241178dd719d008fcf58fc8afacf968c566cf2c3291630",
+          "schema": "verification-event/v1"
+        },
+        "source_url": "https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2554#issuecomment-7247835845"
+      },
+      "expected_verdict": "PASS",
+      "category": "clean-pass",
+      "provenance": "harvested",
+      "harvested_at": "2026-12-28"
     }
   ]
 }

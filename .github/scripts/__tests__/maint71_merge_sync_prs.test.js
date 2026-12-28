@@ -1414,7 +1414,7 @@ test('review routing finds the latest source PR behind direct commits across his
   assert.equal(api.comments.length, 1, 'the PR comment must still be deduplicated on retry');
 });
 
-async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, overlappingBlockers = false, guardRecovery = false } = {}) {
+async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, overlappingBlockers = false, guardRecovery = false, keptProductEdit = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `maint71-${state}-canary-`));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repository = require('../../../config/consumer_sync_canaries.json').canaries[0].repo;
@@ -1462,6 +1462,12 @@ async function assertExecutorCanaryRefresh(t, state, { refreshDispatchStatus, ov
       lease_expires_at: '2099-01-01T00:00:00Z', delivery_state: neverSealed ? 'staging' : reviewRecovery ? 'reviewing' : sealRecovery ? 'sealed' : preseal ? 'staging' : 'sealed',
       sealed_at: neverSealed ? '' : observed, sealed_head_sha: neverSealed ? '' : sealRecovery && !alreadySealed ? 'f'.repeat(40) : head, review_started_at: neverSealed ? '' : reviewStarted,
     }) };
+  if (keptProductEdit) {
+    candidate.body += '\n\n### Product edits kept or merged\n\n'
+      + '| Product | File | Action | Last product commit |\n'
+      + '| --- | --- | --- | --- |\n'
+      + `| ${repository} | \`scripts/shared.js\` | kept | \`${head}\` |\n`;
+  }
   const reruns = [], dispatches = [], updates = [], summaries = [], failures = [], merges = [], tipReads = [];
   const gateReads = [], labelWrites = [];
   const github = { rest: {
@@ -1886,6 +1892,15 @@ for (const refreshDispatchStatus of [undefined, 403]) {
 for (const state of ['seal_never_staging', 'seal_never_real_failure', 'seal_never_rerun_refused', 'seal_already_rerun_refused', 'seal_mismatch', 'seal_real_failure', 'seal_already_current', 'seal_already_delivery', 'seal_already_behind', 'seal_already_green', 'seal_already_422', 'seal_already_404', 'seal_review_settled', 'seal_review_wait', 'seal_review_threads', 'seal_drained']) {
   test(`seal recovery ${state} preserves real check blockers`, async (t) => assertExecutorCanaryRefresh(t, state));
 }
+
+test('kept product edits do not block integration staging', async (t) =>
+  assertExecutorCanaryRefresh(t, 'preseal_gate', { keptProductEdit: true }));
+
+test('kept product edits do not block sealing after reviewer settlement', async (t) =>
+  assertExecutorCanaryRefresh(t, 'seal_review_settled', { keptProductEdit: true }));
+
+test('kept product edits do not block final promotion', async (t) =>
+  assertExecutorCanaryRefresh(t, 'aged_green', { keptProductEdit: true }));
 
 test('exact pre-seal Gate failure advances only to the existing seal lifecycle', async (t) =>
   assertExecutorCanaryRefresh(t, 'preseal_gate'));
@@ -3736,6 +3751,27 @@ test('promotion hold names each missing canary and whether its Gate drain is in 
     status: 'checks_failed' }]), [{ repo: 'stranske/Template', drainable: false, state: 'checks_failed' }]);
   assert.deepEqual(missingCanaryDrains(canaries, [...evidence, { ...evidence[0], repo: 'stranske/Template' }], []), [],
     'a fully evidenced set has nothing missing');
+});
+
+test('a plan with a missing canary is not sealed for promotion', () => {
+  const { buildCanaryPromotionEvidence } = require('../consumer_sync/maint71_merge_sync_prs');
+  const planId = `sha256:${'a'.repeat(64)}`;
+  const sourceCommit = 'b'.repeat(40);
+  const expectedCanaries = ['stranske/Ready', 'stranske/Travel-Plan-Permission'];
+  const built = buildCanaryPromotionEvidence([{
+    repo: 'stranske/Ready',
+    plan_id: planId,
+    plan_scope: 'full',
+    scope_base_sha: '',
+    source_commit: sourceCommit,
+    head_sha: 'c'.repeat(40),
+    pr: 1,
+    evidence_source: 'open-candidate',
+    required_check_state: 'success',
+    active_review_thread_count: 0,
+  }], expectedCanaries);
+  assert.equal(built.ok, false);
+  assert.match(built.errors.join(','), /missing_canary_evidence:stranske\/Travel-Plan-Permission/);
 });
 
 for (const state of ['producer_success_red', 'producer_success_staging']) {

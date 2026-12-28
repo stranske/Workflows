@@ -1,5 +1,11 @@
 # Malformed pytest launcher rejection
 
+> **Record scope:** The archives and summaries in this folder describe the exact
+> version and input hashes named in each record, not the current working tree.
+> Archive checks verify each record against its own recorded manifest and hashes;
+> current checker behaviour is verified directly by
+> `tests/scripts/test_check_deliberate_break_shebang_rejection.py`.
+
 This test-only increment protects the root and consumer-template import-probe
 boundary against empty files, absent shebangs, unclosed quotes, and an unresolved
 `env -S python3` interpreter. Each case uses a real executable file and restricted

@@ -206,7 +206,12 @@ these holds:
 Any other issue stays open and unprocessed until the repository owner adds a label (that `labeled` event is
 owner-caused and satisfies the trust rule above). Consumer intake skips its routing job entirely until then.
 Closing an issue always runs the format guard,
-for its label cleanup only. To add an account, change the list in every
+for its label cleanup only.
+
+The shared issue bridge (`reusable-agents-issue-bridge.yml`), which creates the branch and the pull request,
+looks at the author alone (the first two rules). A label on someone else's issue wakes the workflows
+above but starts no agent; the run summary then says so. To start one, run the intake workflow by hand with
+the issue number, which takes write access. To add an account, change the list in every
 workflow that `tests/workflows/test_issue_author_gate.py` names; the test fails while they differ.
 
 ---

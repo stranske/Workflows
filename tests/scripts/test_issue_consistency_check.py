@@ -631,6 +631,18 @@ def test_fallback_helpers_try_all_candidates(monkeypatch) -> None:
         check_issue_consistency._run_git_with_fallbacks_and_flag(["first"], [])
 
 
+def test_run_git_with_fallbacks_and_flag_reraises_primary_when_no_fallback_lists_remain(
+    monkeypatch,
+) -> None:
+    exc = RuntimeError("bad revision")
+    monkeypatch.setattr(
+        check_issue_consistency, "_run_git", lambda _args: (_ for _ in ()).throw(exc)
+    )
+    monkeypatch.setattr(check_issue_consistency, "_should_use_fallback", lambda _msg, _fb: True)
+    with pytest.raises(RuntimeError, match="bad revision"):
+        check_issue_consistency._run_git_with_fallbacks_and_flag(["primary"], [])
+
+
 def test_collect_helpers_cover_sha_and_remote_ranges(monkeypatch) -> None:
     monkeypatch.setattr(check_issue_consistency, "_resolve_base_sha_for_head", lambda _: "base")
     monkeypatch.setattr(check_issue_consistency, "_find_remote_with_ref", lambda *_: "origin")

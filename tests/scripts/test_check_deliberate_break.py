@@ -14,6 +14,7 @@ from scripts.check_deliberate_break import (
     VERDICT_HOLLOW,
     VERDICT_PASS,
     _extract_fallback_test_name,
+    _infer_break_file,
     parse_deliberate_break_spec,
     verify_spec,
 )
@@ -682,6 +683,19 @@ def test_consumer_template_infer_break_file_prefers_workflow_path() -> None:
     )
 
 
+def test_infer_break_file_ignore_extras_selects_pa_core_config() -> None:
+    markdown = "## Scope\nMutation target: `pa_core/config.py:42` in acceptance prose.\n"
+    break_line = "- [ ] Deliberate-break: ignore extras in pydantic model_config."
+    assert (
+        _infer_break_file(
+            break_line=break_line,
+            named_line="- [ ] Named test: `tests/pa_core/test_config.py::test_model_config`",
+            markdown=markdown,
+        )
+        == "pa_core/config.py"
+    )
+
+
 def test_explicit_marker_outside_acceptance_section_is_honored() -> None:
     """Markers outside auto-status AC text must still drive deliberate-break."""
     spec = parse_deliberate_break_spec(
@@ -743,6 +757,27 @@ def test_break_line_prefers_the_path_named_after_reverting() -> None:
     )
     assert spec is not None
     assert spec.break_file == ".github/workflows/ci.yml"
+
+
+def test_contract_break_targets_the_named_document() -> None:
+    acceptance = (
+        "\n### Acceptance Criteria\n"
+        "- [ ] Named test: "
+        "`tests/test_product_contract.py::test_every_contract_function_names_an_existing_command` "
+        "reads `docs/PRODUCT_CONTRACT.md` and asserts that each function names a module "
+        "that exists in `src` and an expected result.\n"
+        "- [ ] Deliberate-break → revert: rename one command in the contract to a missing "
+        "module, confirm that named test FAILS, then revert.\n"
+    )
+    spec = parse_deliberate_break_spec(acceptance)
+
+    assert spec is not None
+    assert (
+        spec.test_id
+        == "tests/test_product_contract.py::test_every_contract_function_names_an_existing_command"
+    )
+    assert spec.test_file == "tests/test_product_contract.py"
+    assert spec.break_file == "docs/PRODUCT_CONTRACT.md"
 
 
 def test_fallback_marker_ignores_backticked_curl_command_and_keeps_trailing_colon_path() -> None:

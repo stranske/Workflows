@@ -3848,16 +3848,16 @@
   },
   "input_sha256": {
     "scripts/check_deliberate_break.py": {
-      "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
-      "bytes": 65203
+      "sha256": "c6eb0df0b75a9c37838404f1f2bc064ff1f209e6ff294d4c61e7c54005dbec62",
+      "bytes": 65389
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "6cfd71c4fddc0a799adccc25afb729c918ad98845a18db2c6c6bf2c3dcb293db",
-      "bytes": 65203
+      "sha256": "c6eb0df0b75a9c37838404f1f2bc064ff1f209e6ff294d4c61e7c54005dbec62",
+      "bytes": 65389
     },
     "tests/scripts/test_check_deliberate_break.py": {
-      "sha256": "816288e574713d913af2f9de4d1c49ff872d95fbb43a42bb1249537b9fbb6de7",
-      "bytes": 122698
+      "sha256": "0ba7144070f0ee598cc25793c58ed58843c44a89513f1837eb52438a24b74397",
+      "bytes": 123598
     },
     "tests/scripts/test_check_deliberate_break_archive.py": {
       "sha256": "b6387a191078d8d33d4efefecc8ec7256ddf4901e7901187f764a7f0f983b5db",
@@ -3977,9 +3977,9 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "1c2a4aca192533c1698446675c9fe3d880731f0694e1fc388ff0f69c8199ed8c",
-    "bytes": 64117,
+    "sha256": "3d4694059d9082d764899dce4ca7950c6eee5e1a6af396abcdea85997d8f4d00",
+    "bytes": 64122,
     "verified_manifest_members": 19,
-    "manifest_sha256": "2a45d98d20671e46b8e85234d59255380dbeade54cf86f917c9e003e58a9ded6"
+    "manifest_sha256": "9941ae51df470539bb211205dcd55dda23f3cf06245fc639413dc8c20061c5bc"
   }
 }

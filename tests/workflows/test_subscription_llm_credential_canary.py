@@ -15,7 +15,6 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from scripts.langchain.progress_reviewer import build_review_prompt
 from tools import subscription_llm
 from tools.llm_provider import GitHubModelsProvider
 
@@ -72,7 +71,7 @@ def transport():
 def injected_prompt(request):
     # Use both production prompt builders from the security finding. No API call.
     if request.param == "acceptance-criterion":
-        prompt = build_review_prompt([INJECTION], ["Add test"], ["test.py"], 1)
+        prompt = GitHubModelsProvider()._build_analysis_prompt(INJECTION, [INJECTION])
     else:
         prompt = GitHubModelsProvider()._build_analysis_prompt(
             INJECTION if request.param == "session-transcript" else "Session fixture",

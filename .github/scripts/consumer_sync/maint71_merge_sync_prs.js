@@ -4442,8 +4442,8 @@ function sealedPromotionHealth({ candidates = [], runs = [], now = Date.now(), d
 
 // Publish an independent check: an overdue health verdict must not turn the
 // recovery promotion itself red, which would prevent a successful receipt.
-async function publishPromotionHealthCheck({ github, context, health }) {
-  return github.rest.checks.create({
+async function publishPromotionHealthCheck({ github, context, health, withRetry }) {
+  const checkParams = {
     owner: context.repo.owner,
     repo: context.repo.repo,
     name: 'health-71',
@@ -4456,7 +4456,10 @@ async function publishPromotionHealthCheck({ github, context, health }) {
       title: health?.line || 'plans sealed awaiting promotion: UNKNOWN',
       summary: health?.line || 'Promotion health could not be measured; inspect the Maint 68 summary.',
     },
-  });
+  };
+  return withRetry
+    ? withRetry((client) => client.rest.checks.create(checkParams))
+    : github.rest.checks.create(checkParams);
 }
 
 async function reportSealedPromotionHealth({ withRetry, context, core, expectedCanaries, now = Date.now() }) {
