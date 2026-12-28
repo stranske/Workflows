@@ -176,7 +176,8 @@ def test_fork_gate_status_publisher_has_trusted_minimal_permissions():
     ):
         assert dependency in source
     helper = HELPER.read_text(encoding="utf-8")
-    assert "is not from a fork; the Gate summary remains its status writer" in helper
+    assert "deferred publication waits for completion" in helper
+    assert "publishBoundCommitStatus" in helper
     assert "createTokenAwareRetry" in helper
     assert "env: {}" in helper
     assert "maxRetries: 0" in helper
@@ -284,27 +285,29 @@ def test_fork_gate_status_revalidates_after_status_pagination(replay, drift, mes
     assert outcome["writes"] == []
 
 
-def test_fork_gate_status_skips_same_repo_and_reuses_identical_status():
-    same_repo = _publish_scenario(same_repo=True)
-    assert same_repo["result"] == {
-        "state": "skipped",
-        "description": "Same-repository PR",
-    }
-    assert same_repo["writes"] == []
+def test_fork_gate_status_deferred_same_repo_publishes_missing_status():
+    missing = _publish_scenario(same_repo=True)
+    assert missing["result"]["state"] == "success"
+    assert len(missing["writes"]) == 1
+    assert missing["writes"][0]["sha"] == "abc"
 
-    replay = _publish_scenario(replay=True)
-    assert replay["result"]["state"] == "success"
-    assert replay["writes"] == []
+    bound = _publish_scenario(same_repo=True, replay=True)
+    assert bound["result"]["state"] == "success"
+    assert bound["writes"] == []
+
+    fork_replay = _publish_scenario(replay=True)
+    assert fork_replay["result"]["state"] == "success"
+    assert fork_replay["writes"] == []
 
 
 def test_fork_gate_status_skips_same_repo_when_no_matching_pr_head():
     outcome = _publish_scenario(same_repo=True, pull_requests=[], open_prs=[])
     assert outcome["result"] == {
         "state": "skipped",
-        "description": "Same-repository PR",
+        "description": "No open PR at Gate head",
     }
     assert outcome["writes"] == []
-    assert outcome["prReads"] == []
+    assert outcome["prReads"] == ["list"]
 
 
 def test_fork_gate_status_skips_when_zero_open_prs_match_head_sha():
