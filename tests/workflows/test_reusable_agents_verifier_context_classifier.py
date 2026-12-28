@@ -10,9 +10,9 @@ WORKFLOW = ROOT / ".github/workflows/reusable-agents-verifier.yml"
 
 def test_context_build_uses_dependency_light_classifier() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert "Setup Python for verifier context" not in text
+    assert text.count("Setup Python for verifier context") == 0
     step = text.split("- name: Build verifier context", 1)[1].split("\n      - name:", 1)[0]
-    assert "requirements-llm.txt" not in step
-    assert "VERIFIER_EVIDENCE_CLASSIFIER" in step
-    assert "classify_collector_required_channels.py" in step
-    assert "PYTHONPATH" not in step
+    assert step.count("requirements-llm.txt") == 0
+    assert step.count("VERIFIER_EVIDENCE_CLASSIFIER") == 1
+    assert step.count("classify_collector_required_channels.py") == 1
+    assert step.count("PYTHONPATH") == 0
