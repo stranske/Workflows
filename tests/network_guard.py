@@ -52,7 +52,7 @@ class _GuardedSocket(_ORIGINAL_SOCKET):
             host = address[0] if isinstance(address, tuple) else address
             if not _host_allowed(host):
                 raise OSError(
-                    "test network guard refused connection in " f"{_test_label()}: host {host!r}"
+                    f"test network guard refused connection in {_test_label()}: host {host!r}"
                 )
         return super().connect(address)
 
@@ -99,7 +99,7 @@ def _prepend_guard_code(command: str) -> str:
         return command
     prefix = (
         "import sys; "
-        f"sys.path.insert(0, { _TESTS_DIR!r}); "
+        f"sys.path.insert(0, {_TESTS_DIR!r}); "
         "import network_guard; network_guard.install(); "
     )
     return prefix + command
@@ -114,13 +114,28 @@ def _rewrite_python_command(cmd: Sequence[str]) -> list[str]:
     if len(argv) >= 3 and argv[1] == "-c":
         argv[2] = _prepend_guard_code(argv[2])
         return argv
+    if len(argv) >= 3 and argv[1] == "-m":
+        module = argv[2]
+        extra = argv[3:]
+        extra_literal = ", ".join(repr(part) for part in extra)
+        argv_parts = [repr(module)]
+        if extra_literal:
+            argv_parts.append(extra_literal)
+        code = _prepend_guard_code(
+            f"import runpy, sys; sys.argv = [{', '.join(argv_parts)}]; "
+            f"runpy.run_module({module!r}, run_name='__main__', alter_sys=True)"
+        )
+        return [argv[0], "-c", code]
     if len(argv) >= 2 and argv[1].endswith(".py"):
         script = argv[1]
         extra = argv[2:]
         argv_literal = ", ".join(repr(part) for part in [script, *extra])
+        script_dir = os.path.dirname(os.path.abspath(script))
         code = _prepend_guard_code(
-            f"import sys; sys.argv = [{argv_literal}]; "
-            f"import runpy; runpy.run_path({script!r}, run_name='__main__')"
+            f"import os, runpy, sys; "
+            f"sys.path.insert(0, os.path.abspath({script_dir!r})); "
+            f"sys.argv = [{argv_literal}]; "
+            f"runpy.run_path(os.path.abspath({script!r}), run_name='__main__')"
         )
         return [argv[0], "-c", code]
     return argv

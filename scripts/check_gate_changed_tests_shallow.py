@@ -66,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
             *tests,
         ]
         completed = subprocess.run(command, cwd=shallow_root, text=True)
+        if completed.returncode == 5:
+            print("shallow gate: changed tests deselected by marker expression; treating as no-op")
+            return 0
         if completed.returncode != 0:
             print(
                 "shallow gate: added/changed tests failed in a depth-1 checkout",
