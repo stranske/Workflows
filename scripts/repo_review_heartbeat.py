@@ -25,10 +25,87 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+SIGTERM_GRACE_SECONDS: float = 15
+SIGKILL_WAIT_SECONDS: float = 5
+_GROUP_POLL_INTERVAL_SECONDS: float = 0.05
+
+
+def _process_group_alive(pgid: int) -> bool:
+    """Return True if any process remains in POSIX process group ``pgid``."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_for_process_group_exit(pgid: int, deadline: float) -> bool:
+    """Poll until no processes remain in ``pgid`` or ``deadline`` is reached."""
+    while True:
+        if not _process_group_alive(pgid):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(_GROUP_POLL_INTERVAL_SECONDS, remaining))
+
+
+def _terminate_process_group(
+    proc: subprocess.Popen[Any],
+    *,
+    grace_seconds: float | None = None,
+    kill_wait_seconds: float | None = None,
+) -> None:
+    """Terminate ``proc`` and every remaining member of its process group.
+
+    Because ``proc`` is started with ``start_new_session=True``, ``proc.pid``
+    remains the process group ID even after the leader exits. Waiting only on
+    ``proc.wait()`` misses surviving workers in the same process group (for
+    example, a worker that ignores SIGTERM after the leader exits).
+    """
+    effective_grace = SIGTERM_GRACE_SECONDS if grace_seconds is None else grace_seconds
+    effective_kill_wait = SIGKILL_WAIT_SECONDS if kill_wait_seconds is None else kill_wait_seconds
+
+    try:
+        pgid = os.getpgid(proc.pid)
+    except ProcessLookupError:
+        # The leader may already have exited while descendants remain in its
+        # process group (pgid == proc.pid because start_new_session=True).
+        pgid = proc.pid
+
+    grace_deadline = time.monotonic() + effective_grace
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=effective_kill_wait)
+        return
+
+    leader_exited = False
+    try:
+        proc.wait(timeout=effective_grace)
+        leader_exited = True
+    except subprocess.TimeoutExpired:
+        leader_exited = False
+
+    if leader_exited and _wait_for_process_group_exit(pgid, grace_deadline):
+        return
+
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    kill_deadline = time.monotonic() + effective_kill_wait
+    if not leader_exited:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=effective_kill_wait)
+    _wait_for_process_group_exit(pgid, kill_deadline)
 
 
 @dataclass
@@ -43,6 +120,7 @@ class HeartbeatResult:
     last_log_mtime: float | None
     note: str
     sentinel_path: Path
+    cancelled: bool = False
 
 
 def _sentinel_path_for_log(log_file: Path) -> Path:
@@ -96,6 +174,7 @@ def run_with_heartbeat(
     stall_threshold: int = 600,
     label: str = "agent",
     progress_files: tuple[Path, ...] = (),
+    cancel_event: threading.Event | None = None,
 ) -> HeartbeatResult:
     """Spawn cmd with stdout/stderr → log_file, supervised by a heartbeat loop.
 
@@ -136,6 +215,32 @@ def run_with_heartbeat(
         stall_for=None,
         note=f"{label}: spawning",
     )
+
+    if cancel_event is not None and cancel_event.is_set():
+        elapsed = time.time() - started_at
+        _write_sentinel(
+            sentinel_path,
+            state="cancelled",
+            pid=None,
+            started_at=started_at,
+            last_check=time.time(),
+            last_log_mtime=None,
+            last_progress_mtime=last_progress_mtime,
+            elapsed=elapsed,
+            stall_for=None,
+            note="cancelled before spawn",
+        )
+        return HeartbeatResult(
+            succeeded=False,
+            returncode=None,
+            elapsed_seconds=elapsed,
+            stuck=False,
+            timed_out=False,
+            last_log_mtime=None,
+            note="cancelled before spawn",
+            sentinel_path=sentinel_path,
+            cancelled=True,
+        )
 
     log_handle = log_file.open("w", encoding="utf-8")
     try:
@@ -187,6 +292,7 @@ def run_with_heartbeat(
 
     stuck = False
     timed_out = False
+    cancelled = False
     note = ""
     try:
         while True:
@@ -241,6 +347,11 @@ def run_with_heartbeat(
                     sentinel_path=sentinel_path,
                 )
 
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                note = f"cancelled after {elapsed:.1f}s"
+                break
+
             if elapsed >= timeout:
                 timed_out = True
                 note = f"hard timeout after {timeout}s (tracked activity {stall_for:.0f}s ago)"
@@ -276,22 +387,20 @@ def run_with_heartbeat(
                     f"{'recent' if stall_for < heartbeat_interval else f'idle for {stall_for:.0f}s'}"
                 ),
             )
-            time.sleep(heartbeat_interval)
+            if cancel_event is not None:
+                if cancel_event.wait(timeout=heartbeat_interval):
+                    cancelled = True
+                    note = f"cancelled after {time.time() - started_at:.1f}s"
+                    break
+            else:
+                time.sleep(heartbeat_interval)
 
-        # Reached only on stuck or timed_out. Terminate.
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                proc.wait(timeout=5)
-        except ProcessLookupError:
-            pass
+        # Reached only on cancelled, stuck, or timed_out. Terminate whole process group.
+        _terminate_process_group(proc)
         elapsed = time.time() - started_at
         _write_sentinel(
             sentinel_path,
-            state="stuck" if stuck else "timed_out",
+            state="cancelled" if cancelled else ("stuck" if stuck else "timed_out"),
             pid=pid,
             started_at=started_at,
             last_check=time.time(),
@@ -310,6 +419,7 @@ def run_with_heartbeat(
             last_log_mtime=last_log_mtime,
             note=note,
             sentinel_path=sentinel_path,
+            cancelled=cancelled,
         )
     finally:
         with contextlib.suppress(OSError):

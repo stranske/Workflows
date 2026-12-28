@@ -13,7 +13,8 @@
 // builds the review-resolution proof Maint 71 needs to resolve the thread.
 // Maint 71 stays the only resolver and merger; nothing here resolves a thread.
 
-const { sha256, isStockFindingReceipt, readProofReceipt } = require('./maint71_finding_verification');
+const { sha256, isStockDetails, isStockFindingReceipt, isStockSummary, readProofReceipt,
+  stockReviewedCommit } = require('./maint71_finding_verification');
 
 const VERIFICATION_SCHEMA = 'workflows-sync-finding-verification/v1';
 const ATTEMPT_MARKER = 'maint71-finding-assessment-attempt:v1';
@@ -69,17 +70,16 @@ function laneForSyncPhase(phase) {
   return '';
 }
 
-// A receipt with the stock marker, reviewed-commit line and footer whose cheer is
-// not yet listed in the policy. Reported (never treated as stock) so a new cheer
-// is visible in the Maint 90 summary instead of silently holding the fleet.
+// A receipt with the stock marker and reviewed-commit line whose cheer or ending is
+// not yet listed in the policy. Reported (never treated as stock) so new connector
+// text is visible in the Maint 90 summary instead of silently holding the fleet.
 function unknownStockSummary(body, profile) {
   const stock = profile?.inline_targeted_stock_completion;
   if (!stock?.marker || !Array.isArray(stock.details)) return null;
-  const lines = String(body || '').trimEnd().split(/\r?\n/);
-  const prefix = (profile.disposition_completion_prefixes || []).find((item) => lines[2]?.startsWith(item));
-  if (lines[0] !== stock.marker || !prefix || !lines[4]?.startsWith(profile.disposition_reviewed_commit_prefix || '\u0000')
-    || lines.slice(6).join('\n') !== stock.details.join('\n')) return null;
-  return lines[2];
+  if (stockReviewedCommit(body, profile) === null) return null;
+  const lines = String(body).trimEnd().split(/\r?\n/);
+  if (isStockDetails(lines.slice(6), stock)) return lines[2];
+  return `${lines[2]} (unlisted ${isStockSummary(lines[2], stock) ? 'ending' : 'cheer and ending'})`;
 }
 
 function findingKey(candidate) {
@@ -124,7 +124,7 @@ function selectAssessableFindings({ repository, pr, state, record, policy, profi
       && Date.parse(item.createdAt || '') > firstRequestedAt
       && !isStockFindingReceipt(item.body, profile));
     if (answers.length) {
-      // An unlisted stock cheer is reported whether or not a real answer also exists.
+      // An unlisted stock cheer or ending is reported whether or not a real answer also exists.
       const unknown = answers.map((item) => unknownStockSummary(item.body, profile)).filter(Boolean);
       const reason = unknown.length === answers.length ? 'unknown_stock_summary' : 'originating_reviewer_answered';
       skipped.push({ thread_id: thread.id, reason, ...(unknown.length ? { summary: unknown[0] } : {}) });

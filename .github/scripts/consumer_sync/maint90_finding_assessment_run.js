@@ -117,8 +117,8 @@ async function discover({ github: rawGithub, context, core, env = process.env, n
         if (item.reason === 'no_request_on_current_head') { counts.no_current_head_request += 1; counts.unresolved_findings_with_request += 1; }
         if (item.reason === 'unknown_stock_summary') { counts.unknown_stock_summary += 1; counts.unresolved_findings_with_request += 1; }
         if (item.summary) {
-          core.warning(`${repository}#${pull.number} ${item.thread_id}: unlisted stock cheer "${item.summary}"; `
-            + 'add it to summary_variants in config/consumer_sync_review_policy.json');
+          core.warning(`${repository}#${pull.number} ${item.thread_id}: unlisted stock receipt "${item.summary}"; `
+            + 'add the cheer to summary_variants or the ending to details_variants in config/consumer_sync_review_policy.json');
         }
       }
       // Any read failure skips the whole PR: work already planned for it is
@@ -200,7 +200,7 @@ async function discover({ github: rawGithub, context, core, env = process.env, n
     + `(assess ${matrix.length}/${counts.assessable}, redispatch ${redispatch.length}; `
     + `unrequested_unresolved_findings ${counts.unrequested_unresolved_findings} / drainable 0, `
     + `window open ${counts.window_open}, answered ${counts.answered}, `
-    + `no current-head request ${counts.no_current_head_request}, unlisted stock cheer ${counts.unknown_stock_summary}, `
+    + `no current-head request ${counts.no_current_head_request}, unlisted stock receipt ${counts.unknown_stock_summary}, `
     + `handed to owner ${counts.already_attempted}, unreadable this run ${counts.unreadable_prs}; `
     + `sync PRs ${counts.sync_prs})`);
   core.setOutput('matrix', JSON.stringify({ item: matrix }));

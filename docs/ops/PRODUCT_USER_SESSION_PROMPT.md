@@ -1,16 +1,18 @@
 # Product User Session Prompt (the user)
 
-This file is the prompt the local caller hands to the first agent of a product user
-session. The second agent gets [`PRODUCT_SECOND_TESTER_PROMPT.md`](PRODUCT_SECOND_TESTER_PROMPT.md).
+This file is the prompt `scripts/product_user_session.py run` hands to the first agent of a
+product user session. The second agent gets
+[`PRODUCT_SECOND_TESTER_PROMPT.md`](PRODUCT_SECOND_TESTER_PROMPT.md).
 The session is described in [`REPO_REVIEW_PROCESS.md`](REPO_REVIEW_PROCESS.md#product-user-sessions);
 `scripts/product_user_session.py next` names the products that are due.
 
-The caller substitutes these variables before launch:
+The runner substitutes these variables before launch:
 
 - `<REPO>` — full `owner/name`, e.g. `stranske/Doc-Lineage`
-- `<COMMIT>` — the pinned commit from `config/product_user_sessions.json`
+- `<COMMIT>` — the current commit of the default branch
 - `<SCRATCH_PATH>` — a scratch copy of the repository checked out at `<COMMIT>`
 - `<SESSION_OUT_PATH>` — where you write the session result file
+- `<PROGRESS_PATH>` — a progress log file; append one line after each scenario so the runner sees signs of life
 - `<DATE>` — today's date, `YYYY-MM-DD`
 
 ---
@@ -53,7 +55,9 @@ already expects to be wrong; this session tests the product as a user meets it.
    change an expected result after seeing the output unless you find a mistake in your
    own calculation; say so in the scenario if you do.
 3. **Run each scenario** at `<COMMIT>`. Keep the exact command and the raw output.
-   Note the exit code and any warning.
+   Note the exit code and any warning. After each scenario finishes, append a one-line
+   progress note to `<PROGRESS_PATH>` (for example, `echo "scenario 1: ok" >> <PROGRESS_PATH>`)
+   so the runner tracks progress while you work.
 4. **Vary one input at a time.** From a scenario that runs, change a single input
    (unit, scale, sign, empty value, date format, order, size, a missing optional field)
    and predict the new expected result before running it. Compare.

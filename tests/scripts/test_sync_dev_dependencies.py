@@ -126,7 +126,7 @@ def test_regenerate_lock_retains_original_extras_and_platform(tmp_path, monkeypa
     assert changes == ["requirements.lock: regenerated transitive dependencies"]
     args = run.call_args.args[0]
     assert args[:4] == ["uv", "pip", "compile", "pyproject.toml"]
-    assert "--extra=app" in args and args[args.index("--extra") + 1] == "dev"
+    assert args[4:6] == ["--extra=app", "--extra=dev"]
     assert "--universal" in args
     assert args[-2:] == ["--upgrade-package", "mypy==2.4.0"]
     assert run.call_args.kwargs == {"check": True}
@@ -245,6 +245,37 @@ def test_regenerate_group_only_compile_uses_local_pyproject(tmp_path, monkeypatc
 )
 def test_precommit_bare_domain_is_exact_segment(repo, expected):
     assert sdd._pre_commit_repo_name("- repo: " + repo) == expected
+
+
+def test_regenerate_joins_options_so_renovate_can_read_the_header(tmp_path, monkeypatch):
+    """Renovate's pip-compile manager rejects ``--extra dev`` and then never refreshes the lock
+    (Fine-Art-Archive, Inv-Man-Intake and Ready until 2026-12-28)."""
+    monkeypatch.chdir(tmp_path)
+    Path("pyproject.toml").write_text("[project]\nname='example'\nversion='1'\n")
+    lock = Path("requirements.lock")
+    lock.write_text(
+        "#    uv pip compile pyproject.toml --extra dev --extra=app -c pyproject.toml "
+        "-P mypy==2.3.0 -P requests==2.0 --universal -o requirements.lock\nmypy==2.3.0\n"
+    )
+    run = Mock()
+    monkeypatch.setattr(sdd.subprocess, "run", run)
+    _, errors = sdd.regenerate_lockfile(lock, {"MYPY_VERSION": "2.4.0"})
+    assert not errors
+    command = run.call_args.args[0]
+    assert command == [
+        "uv",
+        "pip",
+        "compile",
+        "pyproject.toml",
+        "--extra=dev",
+        "--extra=app",
+        "--constraints=pyproject.toml",
+        "--upgrade-package=requests==2.0",
+        "--universal",
+        "--output-file=requirements.lock",
+        "--upgrade-package",
+        "mypy==2.4.0",
+    ]
 
 
 def test_regenerate_unchanged_lock_is_noop(tmp_path, monkeypatch):
@@ -1155,7 +1186,7 @@ def test_regenerate_lock_keeps_non_canonical_upgrade_and_skips_absent_tools(
     changes, errors = sdd.regenerate_lockfile(lock, {"MYPY_VERSION": "2.4.0", "RUFF_VERSION": "1"})
     assert errors == [] and changes
     args = run.call_args.args[0]
-    assert args[args.index("-P") + 1] == "requests==2.0"
+    assert "--upgrade-package=requests==2.0" in args
     assert "mypy==2.4.0" in args
     assert not any(a.startswith("ruff==") for a in args)
 
@@ -1293,3 +1324,57 @@ def test_sync_pre_commit_config_skips_non_rev_lines_inside_managed_repo(tmp_path
     changes, _ = sdd.sync_pre_commit_config(config, {"BLACK_VERSION": "24.0.0"}, apply=True)
     assert changes == [".pre-commit-config.yaml:psf/black: 23.1.0 -> 24.0.0"]
     assert config.read_text(encoding="utf-8").endswith("    rev: 24.0.0\n")
+
+
+def _constraint_repo(tmp_path: Path, monkeypatch, uv_lines: str = "", dev: str = "") -> Path:
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "p"\nversion = "0"\n\n[project.optional-dependencies]\n'
+        f'dev = ["pytest-cov==7.1.0"{dev}]\n\n[tool.uv]\n{uv_lines}\n[tool.ruff]\nline-length = 100\n'
+    )
+    (tmp_path / "requirements.lock").write_text(
+        "# uv pip compile\ncoverage==7.18.1\n    # via pytest-cov\npytest-cov==7.1.0\n"
+    )
+    return project
+
+
+CONSTRAINT_PINS = {"COVERAGE_VERSION": "7.18.0", "PYTEST_COV_VERSION": "7.1.0", "RUFF_VERSION": "1"}
+
+
+def test_uv_tool_constraints_hold_an_undeclared_locked_tool(tmp_path, monkeypatch) -> None:
+    """Doc-Lineage#308 and three more refreshes took coverage 7.18.1 while CI pins 7.18.0."""
+    project = _constraint_repo(tmp_path, monkeypatch)
+    before = project.read_text()
+    changes, errors = sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS)
+    assert changes and not errors and project.read_text() == before
+    changes, errors = sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True)
+    assert changes and not errors
+    data = sdd.tomllib.loads(project.read_text())["tool"]
+    # pytest-cov is pinned in the project and ruff is not locked, so neither is constrained.
+    assert data["uv"]["constraint-dependencies"] == ["coverage==7.18.0"]
+    assert data["ruff"] == {"line-length": 100}
+    assert sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True) == ([], [])
+
+
+def test_uv_tool_constraints_follow_the_pin_and_keep_other_entries(tmp_path, monkeypatch) -> None:
+    line = 'constraint-dependencies = ["numpy<3", "coverage==7.17.0"]\n'
+    project = _constraint_repo(tmp_path, monkeypatch, uv_lines=line)
+    assert sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True)[1] == []
+    uv = sdd.tomllib.loads(project.read_text())["tool"]["uv"]
+    assert uv["constraint-dependencies"] == ["numpy<3", "coverage==7.18.0"]
+
+
+def test_uv_tool_constraints_drop_out_once_the_project_pins_the_tool(tmp_path, monkeypatch) -> None:
+    line = 'constraint-dependencies = ["coverage==7.17.0"]\n'
+    project = _constraint_repo(tmp_path, monkeypatch, line, ', "coverage==7.18.0"')
+    assert sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True)[1] == []
+    assert "constraint-dependencies" not in project.read_text()
+
+
+def test_uv_tool_constraints_refuse_a_multi_line_array(tmp_path, monkeypatch) -> None:
+    line = 'constraint-dependencies = [\n  "numpy<3",\n]\n'
+    project = _constraint_repo(tmp_path, monkeypatch, uv_lines=line)
+    before = project.read_text()
+    changes, errors = sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True)
+    assert not changes and "one-line array" in errors[0] and project.read_text() == before

@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from scripts import repo_review_heartbeat as heartbeat
 
 
@@ -308,9 +309,13 @@ def test_spawn_uses_new_session_and_killpg(tmp_path: Path) -> None:
     mock_proc.poll.return_value = None
     mock_proc.wait.return_value = 0
 
+    def _killpg_exited(_pgid: int, sig: int) -> None:
+        if sig == 0:
+            raise ProcessLookupError
+
     with (
         patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
-        patch("os.killpg") as mock_killpg,
+        patch("os.killpg", side_effect=_killpg_exited) as mock_killpg,
         patch("os.getpgid", return_value=fake_pgid),
     ):
         # Use timeout=1 and stall_threshold=1 so the loop terminates quickly.
@@ -375,10 +380,14 @@ def test_timeout_escalates_to_sigkill_when_sigterm_does_not_exit(tmp_path: Path)
     mock_proc.poll.return_value = None
     mock_proc.wait.side_effect = [subprocess.TimeoutExpired("fake-agent", 15), 0]
 
+    def _killpg_exited(_pgid: int, sig: int) -> None:
+        if sig == 0:
+            raise ProcessLookupError
+
     with (
         patch("subprocess.Popen", return_value=mock_proc),
         patch("os.getpgid", return_value=12345),
-        patch("os.killpg") as killpg,
+        patch("os.killpg", side_effect=_killpg_exited) as killpg,
     ):
         result = heartbeat.run_with_heartbeat(
             ["fake-agent"],
@@ -419,3 +428,265 @@ def test_prompt_broken_pipe_does_not_mask_clean_process_exit(tmp_path: Path) -> 
     assert result.succeeded is True
     assert result.returncode == 0
     mock_proc.stdin.close.assert_not_called()
+
+
+def test_cancel_event_terminates_process_group_promptly(tmp_path: Path) -> None:
+    import os
+    import sys
+    import threading
+
+    pid_file = tmp_path / "group.pids"
+    cancel_event = threading.Event()
+    script = (
+        f"import os, subprocess, sys, time; "
+        f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        f"open({str(pid_file)!r}, 'w').write(f'{{os.getpid()}}\\n{{child.pid}}\\n'); "
+        f"time.sleep(60)"
+    )
+
+    def _trigger() -> None:
+        deadline = time.monotonic() + 5.0
+        while not pid_file.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        cancel_event.set()
+
+    trigger = threading.Thread(target=_trigger, daemon=True)
+    trigger.start()
+    started = time.monotonic()
+    result = heartbeat.run_with_heartbeat(
+        [sys.executable, "-c", script],
+        prompt=None,
+        cwd=tmp_path,
+        env=None,
+        log_file=tmp_path / "cancel.log",
+        timeout=60,
+        heartbeat_interval=30,
+        stall_threshold=60,
+        label="cancel-test",
+        cancel_event=cancel_event,
+    )
+    elapsed = time.monotonic() - started
+    trigger.join(timeout=5)
+
+    assert result.succeeded is False
+    assert result.cancelled is True
+    assert result.timed_out is False
+    assert result.stuck is False
+    assert elapsed < 10
+
+    sentinel = json.loads(result.sentinel_path.read_text(encoding="utf-8"))
+    assert sentinel["state"] == "cancelled"
+
+    pids = [int(line) for line in pid_file.read_text(encoding="utf-8").splitlines() if line]
+    assert len(pids) == 2
+    deadline = time.monotonic() + 0.5
+    for pid in pids:
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            os.kill(pid, signal.SIGKILL)
+            raise AssertionError(f"process {pid} survived cancel_event")
+
+
+def test_cancel_event_already_set_skips_spawn(tmp_path: Path) -> None:
+    import threading
+
+    cancel_event = threading.Event()
+    cancel_event.set()
+    with patch("subprocess.Popen") as mock_popen:
+        result = heartbeat.run_with_heartbeat(
+            ["/bin/echo", "never"],
+            prompt=None,
+            cwd=tmp_path,
+            env=None,
+            log_file=tmp_path / "pre-cancel.log",
+            timeout=10,
+            heartbeat_interval=1,
+            stall_threshold=10,
+            cancel_event=cancel_event,
+        )
+
+    mock_popen.assert_not_called()
+    assert result.succeeded is False
+    assert result.cancelled is True
+    sentinel = json.loads(result.sentinel_path.read_text(encoding="utf-8"))
+    assert sentinel["state"] == "cancelled"
+
+
+def test_cancel_event_kills_sigterm_ignoring_worker_after_leader_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When SIGTERM stops the leader, a worker in the same process group that
+    ignores SIGTERM must still be SIGKILLed before cancellation returns."""
+    import contextlib
+    import os
+    import sys
+    import threading
+
+    monkeypatch.setattr(heartbeat, "SIGTERM_GRACE_SECONDS", 0.5, raising=False)
+
+    leader_pid_file = tmp_path / "leader.pid"
+    worker_pid_file = tmp_path / "worker.pid"
+    cancel_event = threading.Event()
+
+    worker_code = (
+        "import os, signal, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"tmp = {str(worker_pid_file) + '.tmp'!r}; "
+        f"dst = {str(worker_pid_file)!r}; "
+        "f = open(tmp, 'w', encoding='utf-8'); "
+        "f.write(f'{os.getpid()}\\n{os.getpgrp()}\\n'); f.close(); "
+        "os.replace(tmp, dst); "
+        "time.sleep(60)"
+    )
+    leader_code = (
+        "import os, subprocess, sys, time; "
+        f"tmp = {str(leader_pid_file) + '.tmp'!r}; "
+        f"dst = {str(leader_pid_file)!r}; "
+        "f = open(tmp, 'w', encoding='utf-8'); f.write(str(os.getpid())); f.close(); "
+        "os.replace(tmp, dst); "
+        f"subprocess.Popen([sys.executable, '-c', {worker_code!r}]); "
+        "time.sleep(60)"
+    )
+
+    def _trigger() -> None:
+        deadline = time.monotonic() + 5.0
+        while (
+            not (leader_pid_file.is_file() and worker_pid_file.is_file())
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+        cancel_event.set()
+
+    trigger = threading.Thread(target=_trigger, daemon=True)
+    trigger.start()
+    started = time.monotonic()
+    try:
+        result = heartbeat.run_with_heartbeat(
+            [sys.executable, "-c", leader_code],
+            prompt=None,
+            cwd=tmp_path,
+            env=None,
+            log_file=tmp_path / "cancel-ignore-sigterm.log",
+            timeout=60,
+            heartbeat_interval=30,
+            stall_threshold=60,
+            label="cancel-ignore-sigterm",
+            cancel_event=cancel_event,
+        )
+        elapsed = time.monotonic() - started
+        trigger.join(timeout=5)
+
+        assert leader_pid_file.is_file(), "leader did not start"
+        assert worker_pid_file.is_file(), "worker did not install SIG_IGN before cancellation"
+        leader_pid = int(leader_pid_file.read_text(encoding="utf-8").strip())
+        worker_lines = worker_pid_file.read_text(encoding="utf-8").splitlines()
+        worker_pid = int(worker_lines[0].strip())
+        worker_pgid = int(worker_lines[1].strip())
+        assert (
+            worker_pgid == leader_pid
+        ), f"worker {worker_pid} pgid {worker_pgid} must match leader {leader_pid}"
+
+        assert result.succeeded is False
+        assert result.cancelled is True
+        assert result.timed_out is False
+        assert result.stuck is False
+        assert result.returncode == -signal.SIGTERM
+        assert elapsed < 5.0
+
+        sentinel = json.loads(result.sentinel_path.read_text(encoding="utf-8"))
+        assert sentinel["state"] == "cancelled"
+
+        for label, pid in (("leader", leader_pid), ("worker", worker_pid)):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError(f"{label} process {pid} survived cancel_event past deadline")
+    finally:
+        for pid_file in (leader_pid_file, worker_pid_file):
+            if pid_file.is_file():
+                first_line = pid_file.read_text(encoding="utf-8").splitlines()[:1]
+                raw = first_line[0].strip() if first_line else ""
+                if raw.isdigit():
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(int(raw), signal.SIGKILL)
+
+
+def test_termination_budget_stays_within_coordinator_deadline_and_shares_kill_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default SIGTERM+SIGKILL budget fits inside the coordinator's grace window,
+    and post-SIGKILL waiting shares one deadline across proc.wait and group poll."""
+    from scripts import repo_review_coordinator as coordinator
+
+    assert (
+        heartbeat.SIGTERM_GRACE_SECONDS + heartbeat.SIGKILL_WAIT_SECONDS
+        < coordinator.PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS
+    )
+
+    mock_proc = MagicMock()
+    mock_proc.pid = 51515
+
+    def _wait(timeout: float | None = None) -> int:
+        if timeout == 0.05:
+            raise subprocess.TimeoutExpired("fake-agent", timeout)
+        time.sleep(0.08)
+        raise subprocess.TimeoutExpired("fake-agent", timeout or 0)
+
+    mock_proc.wait.side_effect = _wait
+
+    monkeypatch.setattr(heartbeat, "_GROUP_POLL_INTERVAL_SECONDS", 0.01)
+    started = time.monotonic()
+    with (
+        patch("os.getpgid", return_value=51515),
+        patch("os.killpg", side_effect=lambda _pgid, sig: None),
+    ):
+        heartbeat._terminate_process_group(
+            mock_proc,
+            grace_seconds=0.05,
+            kill_wait_seconds=0.1,
+        )
+    elapsed = time.monotonic() - started
+    # Shared kill_deadline keeps post-SIGKILL wait bounded near 0.1s (not 0.1s + 0.1s).
+    assert elapsed < 0.18
+
+
+def test_terminate_process_group_falls_back_to_pid_when_getpgid_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the leader already exited before os.getpgid, killpg still targets proc.pid."""
+    monkeypatch.setattr(heartbeat, "SIGTERM_GRACE_SECONDS", 0.05)
+    monkeypatch.setattr(heartbeat, "SIGKILL_WAIT_SECONDS", 0.05)
+    mock_proc = MagicMock()
+    mock_proc.pid = 42424
+    mock_proc.wait.return_value = 0
+
+    signals_sent: list[tuple[int, int]] = []
+    alive = {"group": True}
+
+    def _fake_killpg(pgid: int, sig: int) -> None:
+        signals_sent.append((pgid, sig))
+        if sig == signal.SIGKILL:
+            alive["group"] = False
+        elif sig == 0 and not alive["group"]:
+            raise ProcessLookupError
+
+    with (
+        patch("os.getpgid", side_effect=ProcessLookupError),
+        patch("os.killpg", side_effect=_fake_killpg),
+    ):
+        heartbeat._terminate_process_group(mock_proc)
+
+    assert signals_sent[0] == (42424, signal.SIGTERM)
+    assert (42424, signal.SIGKILL) in signals_sent
+    assert signals_sent[-1] == (42424, 0)

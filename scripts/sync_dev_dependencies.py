@@ -105,6 +105,9 @@ _UV_TABLE_HEADER = re.compile(r"^\[tool\.uv\][ \t]*(?:#.*)?$", re.MULTILINE)
 _UV_SUBTABLE_HEADER = re.compile(r"^\[tool\.uv\.[^\]]+\][ \t]*(?:#.*)?$", re.MULTILINE)
 _TABLE_HEADER = re.compile(r"^[ \t]*\[", re.MULTILINE)
 _EXCLUDE_NEWER_LINE = re.compile(r"^exclude-newer[ \t]*=.*$", re.MULTILINE)
+_CONSTRAINT_LINE = re.compile(
+    r"^constraint-dependencies[ \t]*=[ \t]*\[[^\]\n]*\][^\n]*\n?", re.MULTILINE
+)
 _EXCLUDE_NEWER_PACKAGE_LINE = re.compile(r"^exclude-newer-package[ \t]*=.*$", re.MULTILINE)
 
 
@@ -209,6 +212,94 @@ def sync_uv_age_limit(pyproject_path: Path, apply: bool = False) -> tuple[list[s
     if missing:
         changes.append("[tool.uv] exclude-newer-package: exempt " + ", ".join(missing))
     return changes, []
+
+
+def _requirement_name(requirement: str) -> str:
+    match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+    return _normalized_package_name(match.group(1)) if match else ""
+
+
+def sync_uv_tool_constraints(
+    pyproject_path: Path, pins: dict[str, str], apply: bool = False
+) -> tuple[list[str], list[str]]:
+    """Hold managed tools that are locked but not pinned in pyproject to the fleet version.
+
+    A whole-lock refresh otherwise moves such a tool to its newest release (``coverage``, which
+    arrives through pytest-cov, went to 7.18.1), and CI then cannot install the lock beside its
+    own pinned tools. uv applies ``constraint-dependencies`` to ``uv pip compile`` and ``uv lock``.
+    Consumer-owned constraints are preserved. Returns (changes, errors).
+    """
+    if not pyproject_path.exists():
+        return [], []
+    content = pyproject_path.read_text(encoding="utf-8")
+    try:
+        data = tomllib.loads(content)
+    except tomllib.TOMLDecodeError as exc:
+        return [], [f"{pyproject_path}: cannot parse TOML ({exc})"]
+    if "project" not in data:  # a tool-only pyproject resolves nothing
+        return [], []
+    project = data["project"]
+    declared = list(project.get("dependencies", []))
+    for extra in project.get("optional-dependencies", {}).values():
+        declared.extend(extra)
+    for group in data.get("dependency-groups", {}).values():
+        declared.extend(entry for entry in group if isinstance(entry, str))
+    pinned = {_requirement_name(entry) for entry in declared if "==" in entry}
+
+    locked: set[str] = set()
+    for lock in (Path("requirements.lock"), Path("requirements-dev.lock")):
+        if lock.exists():
+            locked.update(
+                _requirement_name(line)
+                for line in lock.read_text(encoding="utf-8").splitlines()
+                if line[:1].isalnum()
+            )
+    if Path("uv.lock").exists():
+        packages = tomllib.loads(Path("uv.lock").read_text(encoding="utf-8")).get("package", [])
+        locked.update(_normalized_package_name(package["name"]) for package in packages)
+
+    managed = {
+        _normalized_package_name(name): pins[key]
+        for key, names in TOOL_MAPPING.items()
+        if pins.get(key)
+        for name in names
+    }
+    wanted = [
+        f"{name}=={version}"
+        for name, version in managed.items()
+        if name in locked and name not in pinned
+    ]
+    current = data.get("tool", {}).get("uv", {}).get("constraint-dependencies", [])
+    kept = [entry for entry in current if _requirement_name(entry) not in managed]
+    updated = [*kept, *wanted]
+    if updated == current:
+        return [], []
+
+    line = f"constraint-dependencies = {json.dumps(updated)}\n" if updated else ""
+    header = _UV_TABLE_HEADER.search(content)
+    existing = _CONSTRAINT_LINE.search(content)
+    if current and existing is None:
+        return [], [
+            f"{pyproject_path}: [tool.uv] constraint-dependencies is not a one-line array; "
+            "edit it by hand"
+        ]
+    if existing is not None:
+        new_content = content[: existing.start()] + line + content[existing.end() :]
+    elif header is not None:
+        # After the header line, so the entry cannot land in a following table.
+        at = content.find("\n", header.start()) + 1 or len(content)
+        prefix = "" if content[:at].endswith("\n") else "\n"
+        new_content = content[:at] + prefix + line + content[at:]
+    elif apply:
+        return [], [f"{pyproject_path}: no [tool.uv] table to hold constraint-dependencies"]
+    else:
+        new_content = ""
+    if apply:
+        written = tomllib.loads(new_content).get("tool", {}).get("uv", {})
+        if written.get("constraint-dependencies", []) != updated:
+            return [], [f"{pyproject_path}: constraint-dependencies edit did not take"]
+        pyproject_path.write_text(new_content, encoding="utf-8")
+    return [f"[tool.uv] constraint-dependencies: {current} -> {updated}"], []
 
 
 # Only version pins for tools already governed by autofix-versions.env are managed.
@@ -691,11 +782,14 @@ def regenerate_lockfile(lockfile_path: Path, pins: dict[str, str]) -> tuple[list
         output = None
         sources = []
         canonical = _build_lockfile_targets(pins)
-        remove_indices: set[int] = set()
+        # uv copies these arguments into the lock header, and Renovate's pip-compile manager
+        # rejects a header that separates an option from its value with a space: it then never
+        # refreshes that lock. Always rebuild with ``--option=value``.
+        long_flags = {"-o": "--output-file", "-c": "--constraints", "-P": "--upgrade-package"}
+        joined: list[str] = []
         upgrade_names = set()
         i = 3
         while i < len(tokens):
-            start = i
             token = tokens[i]
             flag, separator, value = token.partition("=")
             if flag in value_flags:
@@ -723,12 +817,16 @@ def regenerate_lockfile(lockfile_path: Path, pins: dict[str, str]) -> tuple[list
                         raise ValueError("invalid package upgrade")
                     name = package.group().lower()
                     if name in canonical:
+                        # Replaced below by the canonical pin.
                         upgrade_names.add(name)
-                        remove_indices.update(range(start, i + 1))
+                        i += 1
+                        continue
+                joined.append(f"{long_flags.get(flag, flag)}={value}")
             elif token in bool_flags:
-                pass
+                joined.append(token)
             elif token == "pyproject.toml" or token.endswith((".in", ".txt")):
                 sources.append(token)
+                joined.append(token)
             else:
                 raise ValueError("unsupported compile argument")
             i += 1
@@ -746,7 +844,7 @@ def regenerate_lockfile(lockfile_path: Path, pins: dict[str, str]) -> tuple[list
             for line in content.splitlines()
             if (match := LOCKFILE_PATTERN.match(line.rstrip().removesuffix("\\").rstrip()))
         }
-        tokens = [token for index, token in enumerate(tokens) if index not in remove_indices]
+        tokens = [*tokens[:3], *joined]
         for name, version in canonical.items():
             if name in present or name in upgrade_names:
                 tokens.extend(["--upgrade-package", f"{name}=={version}"])
@@ -1014,6 +1112,11 @@ def main(argv: list[str] | None = None) -> int:
     uv_changes, uv_errors = sync_uv_age_limit(args.pyproject, apply=args.apply)
     changes.extend(uv_changes)
     errors.extend(uv_errors)
+    constraint_changes, constraint_errors = sync_uv_tool_constraints(
+        args.pyproject, pins, apply=args.apply
+    )
+    changes.extend(constraint_changes)
+    errors.extend(constraint_errors)
 
     for lockfile_path in LOCKFILE_FILES:
         lock_changes, lock_errors = sync_lockfile(lockfile_path, pins, apply=args.apply)
