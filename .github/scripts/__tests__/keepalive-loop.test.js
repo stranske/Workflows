@@ -908,6 +908,49 @@ test('task appendix keeps legacy acceptance when no runnable gates exist', async
   assert.match(appendix, /without a backticked pytest command/);
 });
 
+test('task appendix resolves #6358 legacy acceptance when gate markdown is non-runnable', async () => {
+  const legacyLine =
+    '- [ ] Either a merged fix includes a passing regression test for `scripts/repo_review_round2_runner.py` '
+    + 'that verifies monthly extensions require `--extend-pick`, or a closing comment cites the code or test '
+    + 'showing that monthly extensions already require `--extend-pick`.';
+  const pr = {
+    number: 6370,
+    head: { sha: 'gate-head' },
+    body: `Closes #6358
+### Tasks
+- [x] Test enforcement.
+- [x] Fix if missing.
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const legacySections = {
+    tasks: '- [x] Test enforcement.\n- [x] Fix if missing.',
+    acceptance: legacyLine,
+  };
+  const deterministicGates = {
+    markdown: `## Acceptance Criteria\n${legacyLine}`,
+    commands: [],
+    total: 0,
+    passed: 0,
+    results: [],
+    head_sha: pr.head.sha,
+    source_hash: 'legacy',
+    complete: false,
+  };
+  const appendixSections = await resolveAppendixAcceptanceSections(
+    legacySections,
+    deterministicGates,
+    pr,
+  );
+  const appendix = buildTaskAppendix(
+    appendixSections,
+    { total: 2, checked: 2, unchecked: 0 },
+    {},
+  );
+  assert.match(appendix, /test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick/);
+  assert.match(appendix, /test_monthly_extend_deliberate_break_without_merge_strip_fails/);
+});
+
 test('deterministic verification refuses completion when the linked issue cannot be fetched', async () => {
   const pr = {
     number: 3979,

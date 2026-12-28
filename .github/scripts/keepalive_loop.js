@@ -2329,7 +2329,6 @@ function mergeCanonicalAcceptanceSections(sections, deterministicGates) {
  */
 async function resolveAppendixAcceptanceSections(normalisedSections, deterministicGates, pr) {
   const merged = mergeCanonicalAcceptanceSections(normalisedSections, deterministicGates);
-  if (deterministicGates?.markdown) return merged;
   const issueNumber = extractIssueNumberFromPull(pr);
   if (!issueNumber || !merged?.acceptance) return merged;
   if (!fs.existsSync(ACCEPTANCE_GATE_SCRIPT)) return merged;
