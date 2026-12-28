@@ -1560,14 +1560,18 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
     assert "USER" not in env
 
 
-@pytest.mark.parametrize("proposed_scope", ["audit", "refactor"])
+@pytest.mark.parametrize(
+    "proposed_scope",
+    ["audit", "refactor", "fix", None],
+    ids=["audit", "refactor", "fix", "omitted"],
+)
 @pytest.mark.parametrize("round1_scope", ["fix", None], ids=["explicit-fix", "implicit-fix"])
 @pytest.mark.parametrize("source_mark", ["agree-keep", "agree-merge", None])
 @pytest.mark.parametrize("with_meta", [False, True], ids=["without-meta", "with-meta"])
 def test_round2_merge_proposal_preserves_fix_scope(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    proposed_scope: str,
+    proposed_scope: str | None,
     round1_scope: str | None,
     source_mark: str | None,
     with_meta: bool,
@@ -1592,10 +1596,13 @@ def test_round2_merge_proposal_preserves_fix_scope(
         "mark": "agree-keep",
         "reason": "The existing finding identifies a missing check.",
     }
+    merge_proposal = {"title": "Add the missing check"}
+    if proposed_scope is not None:
+        merge_proposal["scope"] = proposed_scope
     merge = {
         **keep,
         "mark": "agree-merge",
-        "merge_proposal": {"title": "Add the missing check", "scope": proposed_scope},
+        "merge_proposal": merge_proposal,
     }
     keep_other = {**keep, "source_agent": "claude"}
     source_marks = {"agree-keep": [keep], "agree-merge": [merge], None: []}
