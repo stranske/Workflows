@@ -156,6 +156,7 @@ def test_live_wave_blocking_context_describes_schedule_and_inspected_run() -> No
     report = {
         "live_wave_meets_acceptance": False,
         "inspected_run_id": 52060180450,
+        "candidate_created_at": "2026-12-27T05:02:12Z",
         "job_outcomes": {"Sync paired stranske/trip-planner": "failure"},
     }
     ctx = acceptance.live_wave_blocking_context(report)
@@ -164,7 +165,20 @@ def test_live_wave_blocking_context_describes_schedule_and_inspected_run() -> No
     assert "52060180450" in ctx
     assert "#6371" in ctx
     assert acceptance.UV_AGE_LIMIT_UV_PIP_FIX_SHA[:12] in ctx
+    assert acceptance.UV_AGE_LIMIT_UV_PIP_FIX_ISO in ctx
+    assert "autofix-versions.env" in ctx
     assert acceptance.live_wave_blocking_context({"live_wave_meets_acceptance": True}) is None
+
+
+def test_run_created_before_uv_pip_fix_classifies_schedule_52060180450() -> None:
+    run = {
+        "databaseId": 52060180450,
+        "createdAt": "2026-12-27T05:02:12Z",
+    }
+    assert acceptance.run_created_before_uv_pip_fix(run)
+    assert not acceptance.run_created_before_uv_pip_fix(
+        {"createdAt": acceptance.UV_AGE_LIMIT_UV_PIP_FIX_ISO}
+    )
 
 
 def test_runs_as_gh_run_list_json_matches_snapshot_fixture() -> None:

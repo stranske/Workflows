@@ -17,6 +17,8 @@ LIVE_WAVE_EVENTS = frozenset({"schedule", "push"})
 LIVE_WAVE_SCHEDULE_CRON = "0 5 * * 0"
 # Landed in #6371; run 52060180450 (pre-fix) failed ``sync_uv_age_limit`` on ``[tool.uv.pip]``-only consumers.
 UV_AGE_LIMIT_UV_PIP_FIX_SHA = "f557c44eeb2f69f7b9ffe5f6299adb66897756e3"
+# Merge time of #6371 on main (UTC); schedule/push runs before this cannot include the fix.
+UV_AGE_LIMIT_UV_PIP_FIX_ISO = "2026-12-27T22:48:32Z"
 
 GH_RUN_LIST_JSON_KEYS = (
     "databaseId",
@@ -50,6 +52,12 @@ def run_created_at(run: Mapping[str, Any]) -> str:
     """``created_at`` from REST or ``createdAt`` from ``gh run list --json``."""
     value = run.get("created_at", run.get("createdAt"))
     return str(value or "")
+
+
+def run_created_before_uv_pip_fix(run: Mapping[str, Any]) -> bool:
+    """Whether a Maint 52 live run started before the #6371 uv.pip age-limit fix landed."""
+    created = run_created_at(run)
+    return bool(created) and created < UV_AGE_LIMIT_UV_PIP_FIX_ISO
 
 
 def run_head_sha(run: Mapping[str, Any]) -> str:
@@ -226,6 +234,17 @@ def live_wave_blocking_context(report: Mapping[str, Any]) -> str | None:
                 f"(`{UV_AGE_LIMIT_UV_PIP_FIX_SHA[:12]}`); the next schedule/push wave must run "
                 "at or after that commit."
             )
+            candidate_created = report.get("candidate_created_at")
+            if (
+                isinstance(candidate_created, str)
+                and candidate_created < UV_AGE_LIMIT_UV_PIP_FIX_ISO
+            ):
+                lines.append(
+                    f"Inspected run started at `{candidate_created}` (before #6371 landed at "
+                    f"`{UV_AGE_LIMIT_UV_PIP_FIX_ISO}`). Merge a noop refresh to "
+                    "`.github/workflows/autofix-versions.env` on `main` or wait for the next "
+                    f"Sunday cron `{LIVE_WAVE_SCHEDULE_CRON}` to re-run paired sync with the fix."
+                )
     return "\n".join(lines)
 
 
