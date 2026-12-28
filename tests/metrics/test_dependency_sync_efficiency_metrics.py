@@ -558,6 +558,7 @@ def test_renovate_guard_fresh_eval_open_count_and_list():
     assert len(metric["pulls"]) == 2
     text = metrics.markdown(report)
     assert 'Open Renovate PRs with guard "fresh evaluation required": **2**' in text
+    assert "| Repository | PR | Guard description |" in text
     assert "| stranske/App | #123 |" in text
     assert "| stranske/Workflows | #456 |" in text
 
@@ -568,7 +569,9 @@ def test_renovate_guard_fresh_eval_open_without_key_is_unmeasured():
     assert metric["measured"] is False
     assert metric["count"] is None
     assert metric["pulls"] == []
-    assert "**unmeasured**" in metrics.markdown(report)
+    text = metrics.markdown(report)
+    assert "**unmeasured**" in text
+    assert "| Repository |" not in text
 
 
 def test_renovate_guard_fresh_eval_open_incomplete_scan_is_unmeasured():
@@ -642,54 +645,69 @@ def test_timestamped_snapshot_counts_closed_in_reporting_window():
     assert report["metrics"]["closed"]["sync-generated"] == 1
 
 
-def test_timeline_events_ignore_untracked_stable_pr_keys():
+def test_stable_sync_timeline_counts_matching_repo_number_only():
+    events = [
+        {
+            "repo": "stranske/App",
+            "number": 7,
+            "event": "head_ref_force_pushed",
+            "created_at": "2026-01-05T00:00:00Z",
+        },
+        {
+            "repo": "stranske/App",
+            "number": 99,
+            "event": "head_ref_force_pushed",
+            "created_at": "2026-01-05T00:00:00Z",
+        },
+        {
+            "repo": "stranske/OtherApp",
+            "number": 7,
+            "event": "head_ref_force_pushed",
+            "created_at": "2026-01-05T00:00:00Z",
+        },
+    ]
     report = metrics.calculate(
         {
             "pulls": [
                 {
                     "repo": "stranske/App",
-                    "number": 1,
+                    "number": 7,
                     "head_ref": "sync/workflows-candidate",
                     "state": "open",
                 }
             ],
-            "timeline_events": [
-                {
-                    "repo": "stranske/App",
-                    "number": 99,
-                    "event": "head_ref_force_pushed",
-                    "created_at": "2026-01-05T00:00:00Z",
-                }
-            ],
+            "timeline_events": events,
         },
         datetime(2026, 1, 10, tzinfo=UTC),
     )
-    assert report["metrics"]["stable_pr_force_push_events"] == 0
+    assert report["metrics"]["stable_sync_prs_observed"] == 1
+    assert report["metrics"]["stable_pr_force_push_events"] == 1
 
 
-def test_timeline_events_skip_owner_excluded_repo():
-    report = metrics.calculate(
-        {
-            "pulls": [
-                {
-                    "repo": "stranske/App",
-                    "number": 1,
-                    "head_ref": "sync/workflows-candidate",
-                    "state": "open",
-                }
-            ],
-            "timeline_events": [
-                {
-                    "repo": "stranske/Collab-Admin",
-                    "number": 1,
-                    "event": "head_ref_force_pushed",
-                    "created_at": "2026-01-05T00:00:00Z",
-                }
-            ],
-        },
-        datetime(2026, 1, 10, tzinfo=UTC),
-    )
+def test_owner_excluded_stable_sync_pull_and_timeline_stay_out_of_metrics():
+    snapshot = {
+        "pulls": [
+            {
+                "repo": "stranske/Collab-Admin",
+                "number": 7,
+                "head_ref": "sync/workflows-delivery",
+                "state": "open",
+            }
+        ],
+        "timeline_events": [
+            {
+                "repo": "stranske/Collab-Admin",
+                "number": 7,
+                "event": "head_ref_force_pushed",
+                "created_at": "2026-01-05T00:00:00Z",
+            }
+        ],
+    }
+    report = metrics.calculate(snapshot, datetime(2026, 1, 10, tzinfo=UTC))
+    assert report["metrics"]["generated_prs"] == 0
+    assert report["metrics"]["stable_sync_prs_observed"] == 0
     assert report["metrics"]["stable_pr_force_push_events"] == 0
+    assert metrics.stable_sync_key(snapshot["pulls"][0]) is None
 
 
 def test_period_dict_backfills_start_end_when_missing():
@@ -715,6 +733,7 @@ def test_renovate_guard_markdown_omits_table_when_count_is_zero():
     )
     assert len(section) == 1
     assert "| Repository |" not in "\n".join(section)
+    assert "| Repository |" not in metrics.markdown(report)
 
 
 def test_main_writes_json_markdown_and_prints_fingerprint(tmp_path, capsys, monkeypatch):

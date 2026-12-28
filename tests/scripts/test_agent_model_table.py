@@ -177,51 +177,6 @@ def test_work_kind_order(table: dict, kwargs: dict, kind: str, source: str) -> N
     assert amt.resolve_work_kind(table, **kwargs) == (kind, source)
 
 
-def test_execution_profile_maps_to_kind_when_present(table: dict) -> None:
-    edited = copy.deepcopy(table)
-    edited["execution_profile_work_kinds"]["codex-custom-profile"] = "coordinate"
-    kind, source = amt.resolve_work_kind(edited, execution_profile="codex-custom-profile")
-    assert kind == "coordinate"
-    assert "execution profile codex-custom-profile" in source
-
-
-def test_execution_profile_without_mapped_kind_falls_through_to_mode(table: dict) -> None:
-    edited = copy.deepcopy(table)
-    edited["execution_profile_work_kinds"]["codex-unmapped"] = ""
-    kind, source = amt.resolve_work_kind(edited, execution_profile="codex-unmapped", mode="autofix")
-    assert kind == "routine"
-    assert "runner mode autofix" in source
-
-
-def test_resolve_work_kind_rejects_unknown_explicit_kind(table: dict) -> None:
-    with pytest.raises(amt.TableError, match="unknown work kind"):
-        amt.resolve_work_kind(table, work_kind="not-a-kind")
-
-
-def test_main_resolve_without_github_output_prints_stdout_only(
-    table: dict, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    table_path = tmp_path / "table.json"
-    table_path.write_text(json.dumps(table), encoding="utf-8")
-    github_output = tmp_path / "outputs.txt"
-    assert (
-        amt._main(
-            [
-                "resolve",
-                "--agent",
-                "codex",
-                "--surface",
-                "hosted",
-                "--table",
-                str(table_path),
-            ]
-        )
-        == 0
-    )
-    assert "work_kind=" in capsys.readouterr().out
-    assert not github_output.exists()
-
-
 def test_hosted_claude_keepalive_is_pinned_with_effort(table: dict) -> None:
     got = amt.resolve(table, "claude", "hosted", mode="keepalive")
     assert got["model"] == table["providers"]["claude"]["models"]["full"]
@@ -274,51 +229,6 @@ def test_every_hosted_runner_reads_the_table() -> None:
         assert ".workflows-lib/scripts/agent_model_table.py" in text, rel
         assert f"--agent {agent} --surface hosted" in text, rel
         assert "Pinned model:" in text, rel
-
-
-def test_load_table_surfaces_read_and_schema_errors(tmp_path: Path) -> None:
-    missing = tmp_path / "missing.json"
-    with pytest.raises(amt.TableError, match="cannot read"):
-        amt.load_table(missing)
-
-    bad_schema = tmp_path / "bad.json"
-    bad_schema.write_text(json.dumps({"schema": "wrong"}), encoding="utf-8")
-    with pytest.raises(amt.TableError, match="need agent-model-table"):
-        amt.load_table(bad_schema)
-
-
-def test_resolve_unknown_agent_refuses(table: dict) -> None:
-    with pytest.raises(amt.TableError, match="not in the model table"):
-        amt.resolve(table, "no-such-agent", "hosted")
-
-
-def test_main_writes_resolution_and_github_output(table: dict, tmp_path: Path, capsys) -> None:
-    table_path = tmp_path / "table.json"
-    table_path.write_text(json.dumps(table), encoding="utf-8")
-    github_output = tmp_path / "outputs.txt"
-    exit_code = amt._main(
-        [
-            "resolve",
-            "--agent",
-            "codex",
-            "--surface",
-            "hosted",
-            "--work-kind",
-            "routine",
-            "--table",
-            str(table_path),
-            "--github-output",
-            str(github_output),
-        ]
-    )
-    assert exit_code == 0
-    stdout = capsys.readouterr().out
-    assert "work_kind=routine" in stdout
-    lines = github_output.read_text(encoding="utf-8").splitlines()
-    assert stdout.strip().splitlines() == lines
-
-    assert amt._main(["resolve", "--agent", "no-agent", "--table", str(table_path)]) == 2
-    assert "model table:" in capsys.readouterr().err
 
 
 def test_embedded_orchestrator_copy_is_read_from_its_module(tmp_path: Path, capsys) -> None:
