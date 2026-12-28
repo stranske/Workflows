@@ -222,9 +222,6 @@ removals:
     description: "Remove a delivered script nothing loads (round-2 D8: no workflow, action or script in Workflows or the consumers calls it)"
   - target: .github/scripts/keepalive_worker_gate.js
     description: "Retire the receiver helper after its hosted callers moved or retired"
-    skip_repos:
-      - repo: stranske/Trend_Model_Project
-        reason: "The receiver owns keepalive-worker-gate.test.js, which still imports this helper."
   - target: .github/scripts/keepalive_prompt_composer.js
     description: "Remove a delivered script nothing loads (round-2 D8: no workflow, action or script in Workflows or the consumers calls it)"
   - target: .github/scripts/capability_bundle.js
