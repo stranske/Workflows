@@ -109,7 +109,6 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            .github/actions/setup-api-client
             .github/scripts
             tools/__init__.py
             tools/ci_failure_triage.py
@@ -121,24 +120,25 @@ jobs:
         with:
           node-version: 24
 
-      - name: Setup API client
-        uses: ./.github/actions/setup-api-client # zizmor: ignore[self-repository]
-        with:
-          service_bot_pat: ${{ secrets.SERVICE_BOT_PAT }}
-          actions_bot_pat: ${{ secrets.ACTIONS_BOT_PAT }}
-          owner_pr_pat: ${{ secrets.OWNER_PR_PAT }}
-          agents_automation_pat: ${{ secrets.AGENTS_AUTOMATION_PAT }}
-          workflows_app_id: ${{ secrets.WORKFLOWS_APP_ID }}
-          workflows_app_private_key: ${{ secrets.WORKFLOWS_APP_PRIVATE_KEY }}
-          keepalive_app_id: ${{ secrets.KEEPALIVE_APP_ID }}
-          keepalive_app_private_key: ${{ secrets.KEEPALIVE_APP_PRIVATE_KEY }}
-          gh_app_id: ${{ secrets.GH_APP_ID }}
-          gh_app_private_key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          app_1_id: ${{ secrets.APP_1_ID }}
-          app_1_private_key: ${{ secrets.APP_1_PRIVATE_KEY }}
-          app_2_id: ${{ secrets.APP_2_ID }}
-          app_2_private_key: ${{ secrets.APP_2_PRIVATE_KEY }}
-          github_token: ${{ github.token }}
+      - name: Install API client dependencies
+        shell: bash
+        working-directory: .github/scripts
+        run: |
+          set -euo pipefail
+          if [ -d node_modules/@octokit/rest ] && [ -d node_modules/lru-cache ]; then
+            echo "@octokit dependencies already present"
+          else
+            export npm_config_ignore_scripts=true
+            NPM_INSTALL_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/gate-blocker-npm.XXXXXX")
+            printf '%s\n' '{"private":true}' > "$NPM_INSTALL_DIR/package.json"
+            npm install --prefix "$NPM_INSTALL_DIR" --no-save --no-package-lock --location=project \
+              @octokit/rest@20.0.2 @octokit/plugin-retry@6.0.1 @octokit/plugin-paginate-rest@9.1.5 \
+              @octokit/auth-app@6.0.3 lru-cache@10.4.3
+            mkdir -p node_modules
+            cp -R "$NPM_INSTALL_DIR/node_modules/." node_modules/
+            rm -rf "$NPM_INSTALL_DIR"
+          fi
+          echo "NODE_PATH=${GITHUB_WORKSPACE}/.github/scripts/node_modules" >> "$GITHUB_ENV"
 
       - name: Collect Gate blocker inputs
         id: discover
