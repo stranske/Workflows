@@ -68,13 +68,16 @@ def test_valid_run_with_manifest_conforms() -> None:
 
 
 @pytest.mark.parametrize("record,field", [("envelope", "recorded_at"), ("manifest", "created_at")])
-def test_run_with_manifest_rejects_timestamp_without_zone(record: str, field: str) -> None:
+@pytest.mark.parametrize(
+    "zone", ["", "Z", "-04:00", "+05:30"], ids=["missing", "utc", "negative", "positive"]
+)
+def test_run_with_manifest_requires_timestamp_zone(record: str, field: str, zone: str) -> None:
     mod = _import_validator()
     records = {
         "envelope": json.loads((FIXTURES / "valid_run.json").read_text()),
         "manifest": json.loads((FIXTURES / "valid_manifest.json").read_text()),
     }
-    records[record][field] = "2026-05-29T18:00:00"
+    records[record][field] = f"2026-05-29T18:00:00{zone}"
 
     report = mod.validate_envelope(
         envelope=records["envelope"],
@@ -84,8 +87,12 @@ def test_run_with_manifest_rejects_timestamp_without_zone(record: str, field: st
         repo=PRODUCER_REPO,
     )
 
-    assert not report.conformant
-    assert any(v.path == field and "date-time" in v.message for v in report.violations)
+    assert not report.skipped
+    if zone:
+        assert report.conformant, report.violations
+    else:
+        assert not report.conformant
+        assert any(v.path == field and "date-time" in v.message for v in report.violations)
 
 
 def test_cli_enforces_opt_in_manifest_evidence_closure(tmp_path: Path, capsys) -> None:
@@ -1722,6 +1729,23 @@ def test_every_schema_format_is_enforced() -> None:
             ), f"{path.name} did not enforce {subschema['format']!r}"
             checked += 1
     assert checked > 0
+
+
+def test_validator_discovers_nested_format_in_new_schema(tmp_path: Path) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"hosts": {"type": "array", "items": {"type": "string", "format": "ipv4"}}},
+    }
+    name = "hosts-v1.schema.json"
+    (tmp_path / name).write_text(json.dumps(schema), encoding="utf-8")
+
+    validator = _import_validator()._validator_for_schema(tmp_path, name)
+
+    assert validator.is_valid({"hosts": ["192.0.2.1"]})
+    assert [
+        (error.validator, list(error.path))
+        for error in validator.iter_errors({"hosts": ["next tuesday"]})
+    ] == [("format", ["hosts", 0])]
 
 
 def test_fact_set_enforces_format_in_referenced_schema() -> None:
