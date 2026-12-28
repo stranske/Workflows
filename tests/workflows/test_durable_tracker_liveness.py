@@ -1211,6 +1211,70 @@ def test_find_dead_schedules_skips_disabled_workflow() -> None:
     assert scan.looked_at == 0
 
 
+def test_find_dead_schedules_skips_removed_workflow_without_not_read() -> None:
+    repo = "stranske/Example"
+    workflow = "nightly.yml"
+    failures = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=workflow, run_id=2),
+        _schedule_run("2026-12-25T06:00:00Z", "failure", workflow=workflow, run_id=1),
+    ]
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": failures}
+        if f"workflows/{workflow}" in path and "/runs" not in path:
+            return {"message": "Not Found", "documentation_url": "https://docs.github.com/rest"}
+        raise AssertionError(path)
+
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    assert scan.dead == []
+    assert scan.not_read == []
+    assert scan.looked_at == 0
+
+
+def test_dead_schedule_removed_workflow_closes_issue(monkeypatch) -> None:
+    import subprocess
+
+    repo = "stranske/Manager-Database"
+    workflow = "nightly.yml"
+    closed: list[int] = []
+
+    def fake_find_dead(_token: str, **kwargs):
+        return check_durable_tracker_liveness.DeadScheduleScan()
+
+    def fake_search_issues(_repo: str, _token: str):
+        return [
+            {
+                "number": 11,
+                "body": dead_schedule_marker(workflow),
+                "createdAt": "2026-12-01T00:00:00Z",
+            }
+        ]
+
+    def fake_subprocess_run(args, **kwargs):
+        if args[:3] == ["gh", "issue", "close"]:
+            closed.append(int(args[3]))
+        return subprocess.CompletedProcess(args, 0)
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if f"workflows/{workflow}" in path and "/runs" not in path:
+            return {"message": "Not Found", "documentation_url": "https://docs.github.com/rest"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "find_dead_schedules", fake_find_dead)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_search_open_dead_schedule_issues",
+        fake_search_issues,
+    )
+    monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: [repo])
+    monkeypatch.setattr(check_durable_tracker_liveness.subprocess, "run", fake_subprocess_run)
+
+    result = manage_dead_schedules("token", now=DEAD_SCHEDULE_NOW, gh_api=fake_gh_api)
+    assert result.closed_today == 1
+    assert closed == [11]
+
+
 def test_find_dead_schedules_marks_repo_not_read_when_runs_window_unreadable() -> None:
     repo = "stranske/Example"
 

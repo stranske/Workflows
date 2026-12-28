@@ -561,7 +561,7 @@ def _workflow_is_disabled(
     if not isinstance(payload, dict):
         return None
     if payload.get("message") == "Not Found":
-        return None
+        return True
     state = payload.get("state")
     if state is None:
         return None
