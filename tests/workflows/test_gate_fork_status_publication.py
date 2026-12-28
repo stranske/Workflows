@@ -41,6 +41,7 @@ def _publish_scenario(
     final_run=None,
     same_repo=False,
     replay=False,
+    bound_state: str | None = None,
     summary_name="summary",
     base_ref="main",
     status_read_drift=None,
@@ -81,11 +82,11 @@ def _publish_scenario(
             [
                 {
                     "context": "Gate / gate",
-                    "state": "success",
+                    "state": bound_state if bound_state is not None else "success",
                     "target_url": "https://example.test/runs/9",
                 }
             ]
-            if replay
+            if replay or bound_state is not None
             else []
         ),
         "statusReadDrift": status_read_drift,
@@ -298,6 +299,58 @@ def test_fork_gate_status_deferred_same_repo_publishes_missing_status():
     fork_replay = _publish_scenario(replay=True)
     assert fork_replay["result"]["state"] == "success"
     assert fork_replay["writes"] == []
+
+
+def test_fork_gate_status_upgrades_pending_status_bound_to_same_run_url():
+    """In-progress fork publication uses the run URL; completion must not replay-suppress."""
+    outcome = _publish_scenario(bound_state="pending")
+    assert outcome["result"]["state"] == "success"
+    assert len(outcome["writes"]) == 1
+    assert outcome["writes"][0]["state"] == "success"
+    assert outcome["writes"][0]["target_url"] == "https://example.test/runs/9"
+
+
+def test_publish_bound_commit_status_revalidates_after_rate_limit_wait():
+    source = f"""
+const helper = require({json.dumps(str(HELPER))});
+let attempts = 0;
+let validations = 0;
+const rateLimit = Object.assign(new Error('API rate limit exceeded'), {{
+  status: 403,
+  response: {{ headers: {{ 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 2) }} }},
+}});
+const retry = {{
+  withRetry: async (fn) => {{
+    attempts += 1;
+    if (attempts === 1) throw rateLimit;
+    return fn({{ rest: {{ repos: {{ createCommitStatus: async params => ({{data: {{id: 7, ...params}}}}) }} }} }});
+  }},
+}};
+const core = {{ warning() {{}}, setFailed() {{}} }};
+const params = {{
+  owner: 'stranske', repo: 'Workflows', sha: 'abc', state: 'success',
+  context: 'Gate / gate', description: 'ok', target_url: 'https://example.test/runs/9',
+}};
+(async () => {{
+  try {{
+    await helper.publishBoundCommitStatus({{
+      retry, core, params,
+      validationFn: async () => {{
+        validations += 1;
+        throw new Error('Gate run 9 was superseded by 10');
+      }},
+    }});
+    process.stdout.write(JSON.stringify({{error: 'expected validation failure'}}));
+  }} catch (error) {{
+    process.stdout.write(JSON.stringify({{error: error.message, attempts, validations}}));
+  }}
+}})();
+"""
+    completed = subprocess.run(["node", "-e", source], check=True, capture_output=True, text=True)
+    outcome = json.loads(completed.stdout)
+    assert outcome["error"] == "Gate run 9 was superseded by 10"
+    assert outcome["attempts"] == 1
+    assert outcome["validations"] == 1
 
 
 def test_fork_gate_status_skips_same_repo_when_no_matching_pr_head():
