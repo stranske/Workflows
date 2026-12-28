@@ -2003,14 +2003,14 @@ def _terminate_subprocess_group(
         proc.wait(timeout=term_grace_seconds)
         return False
     except subprocess.TimeoutExpired:
-        with suppress(ProcessLookupError, OSError):
+        try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except ProcessLookupError:
-        with suppress(ProcessLookupError, OSError):
-            proc.kill()
-    with suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=5)
-    return True
+        except ProcessLookupError:
+            with suppress(ProcessLookupError, OSError):
+                proc.kill()
+        with suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        return True
 
 
 def run_product_user_sessions(args: argparse.Namespace) -> StepResult | None:
