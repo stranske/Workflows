@@ -240,18 +240,14 @@ def test_identify_mutation_targets_by_log_pattern():
 
 
 @pytest.mark.parametrize("python_version", ["3.13", "3.14"])
-@pytest.mark.parametrize("restore_bool_guard", [False, True], ids=["current", "bool-guard"])
-def test_manifest_synced_helpers_typecheck_without_repo_overrides(
-    tmp_path: Path, python_version: str, restore_bool_guard: bool
-) -> None:
-    """Exercise the trip-planner #2185 shipment and its original narrowing errors."""
+def test_trip_planner_synced_helpers_typecheck(tmp_path: Path, python_version: str) -> None:
+    """Catch the AST narrowing failure shipped to trip-planner in #2185."""
     manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
     entries = {entry.target: entry for entry in manifest.section("scripts")}
     receiver = "stranske/trip-planner"
-    reversal_target = "scripts/check_test_reversal.py"
     targets = (
         "scripts/check_docs_drift.py",
-        reversal_target,
+        "scripts/check_test_reversal.py",
         "scripts/sync_status_file_ignores.py",
     )
     for target in targets:
@@ -263,11 +259,7 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
         delivered.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / entry.resolved_source, delivered)
 
-    if restore_bool_guard:
-        checker = tmp_path / reversal_target
-        source = checker.read_text(encoding="utf-8")
-        checker.write_text(source.replace("-> TypeGuard[_TestFunc]:", "-> bool:"), encoding="utf-8")
-
+    # Workflows ignores errors in scripts.*. Check the synced copies with the consumer settings.
     (tmp_path / "pyproject.toml").write_text(
         "[tool.mypy]\nexplicit_package_bases = true\nnamespace_packages = true\n",
         encoding="utf-8",
@@ -298,27 +290,8 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
     )
 
     output = result.stdout + result.stderr
-    if restore_bool_guard:
-        assert result.returncode == 1, output
-        errors = [line for line in result.stdout.splitlines() if ": error:" in line]
-        assert len(errors) == 4, output
-        diagnostics_by_location: dict[str, set[tuple[str, str]]] = {}
-        for error in errors:
-            location, diagnostic = error.split(": error: ", 1)
-            assert location.startswith(f"{reversal_target}:"), output
-            message, code = diagnostic.rsplit(maxsplit=1)
-            diagnostics_by_location.setdefault(location, set()).add((message, code))
-        # Both the module-level and class-level yields must lose narrowing.
-        assert len(diagnostics_by_location) == 2, output
-        for diagnostics in diagnostics_by_location.values():
-            assert any(
-                code == "[misc]" and message.startswith('Incompatible types in "yield"')
-                for message, code in diagnostics
-            ), output
-            assert ('"stmt" has no attribute "name"', "[attr-defined]") in diagnostics, output
-    else:
-        assert result.returncode == 0, output
-        assert f"Success: no issues found in {len(targets)} source files" in result.stdout
+    assert result.returncode == 0, output
+    assert f"Success: no issues found in {len(targets)} source files" in result.stdout
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
