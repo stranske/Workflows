@@ -212,6 +212,22 @@ class SessionStateStore:
                     break
             write_state_atomic(self.state_path, self._state)
 
+    def mark_running_interrupted(self) -> dict[str, Any]:
+        """Mark leftover ``running`` attempts as ``failed`` (``interrupted``) under lock."""
+        now_iso = dt.datetime.now(dt.UTC).isoformat()
+        with self._thread_lock:
+            changed = False
+            for entry in self._state.get("attempts", []):
+                if isinstance(entry, dict) and entry.get("result") == "running":
+                    entry["result"] = "failed"
+                    entry["reason"] = "interrupted"
+                    entry["ended_at"] = now_iso
+                    changed = True
+            if changed:
+                self._state.setdefault("schema", STATE_SCHEMA)
+                write_state_atomic(self.state_path, self._state)
+            return json.loads(json.dumps(self._state))
+
 
 # --- dates & stop-rule evaluation -------------------------------------------
 
@@ -1140,6 +1156,8 @@ def _classify_agent_failure(info: str, log_file: Path) -> str:
     if _is_capacity_failure(info, log_file):
         return "capacity"
     lowered = info.lower()
+    if "cancelled" in lowered:
+        return "interrupted"
     if "timed out" in lowered or "stuck" in lowered:
         return "timeout"
     return "agent"
@@ -1270,6 +1288,7 @@ def _run_one_product(
         timeout=agent_timeout,
         progress_files=(user_progress_path, user_session_path),
         wait_for_capacity=False,
+        cancel_event=cancel_event,
     )
     if not ok:
         reason = _classify_agent_failure(info, user_log_path)
@@ -1285,6 +1304,17 @@ def _run_one_product(
     user_errors = check_results(user_session, None, require_scenarios_run=True)
     if user_errors:
         return finish(result="failed", reason="check", detail="; ".join(user_errors))
+
+    session_commit = str(user_session.get("commit") or "").strip()
+    if session_commit != commit:
+        return finish(
+            result="failed",
+            reason="check",
+            detail=(
+                f"session commit {session_commit!r} does not match "
+                f"checked-out commit {commit!r}"
+            ),
+        )
 
     stripped_session = {
         "repo": user_session["repo"],
@@ -1349,6 +1379,7 @@ def _run_one_product(
             timeout=agent_timeout,
             progress_files=(second_progress_path, second_tester_path),
             wait_for_capacity=False,
+            cancel_event=cancel_event,
         )
         if not ok2:
             reason = _classify_agent_failure(info2, second_log_path)
@@ -1438,6 +1469,7 @@ def run_sessions(
         tracker.terminate_all()
 
     try:
+        current_state = store.mark_running_interrupted()
         if in_main_thread:
             previous_sigterm = signal.getsignal(signal.SIGTERM)
             signal.signal(signal.SIGTERM, _handle_sigterm)
