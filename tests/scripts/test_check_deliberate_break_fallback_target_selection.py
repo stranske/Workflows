@@ -73,6 +73,18 @@ def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     extract = helper["_extract_fallback_test_name"]
     assert extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
 
+    # ``named_test_id`` must pick the bare ``test_*`` token before ``with`` backticks.
+    split_prose = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `test_only` with `tests/foo/test_bar.py`.\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    split_spec = helper["parse_deliberate_break_spec"](split_prose)
+    assert split_spec is not None
+    assert split_spec.test_id == "tests/foo/test_bar.py::test_only"
+    assert split_spec.test_file == "tests/foo/test_bar.py"
+    assert split_spec.break_file == "src/widget.py"
+
     section = helper["_acceptance_criteria"](_PAEM_IGNORE_EXTRAS_BODY)
     break_line = next(
         line
