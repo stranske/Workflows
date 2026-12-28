@@ -31,6 +31,82 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+SIGTERM_GRACE_SECONDS: float = 15
+SIGKILL_WAIT_SECONDS: float = 5
+_GROUP_POLL_INTERVAL_SECONDS: float = 0.05
+
+
+def _process_group_alive(pgid: int) -> bool:
+    """Return True if any process remains in POSIX process group ``pgid``."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_for_process_group_exit(pgid: int, deadline: float) -> bool:
+    """Poll until no processes remain in ``pgid`` or ``deadline`` is reached."""
+    while True:
+        if not _process_group_alive(pgid):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(_GROUP_POLL_INTERVAL_SECONDS, remaining))
+
+
+def _terminate_process_group(
+    proc: subprocess.Popen[Any],
+    *,
+    grace_seconds: float | None = None,
+    kill_wait_seconds: float | None = None,
+) -> None:
+    """Terminate ``proc`` and every remaining member of its process group.
+
+    Because ``proc`` is started with ``start_new_session=True``, ``proc.pid``
+    remains the process group ID even after the leader exits. Waiting only on
+    ``proc.wait()`` misses surviving workers in the same process group (for
+    example, a worker that ignores SIGTERM after the leader exits).
+    """
+    effective_grace = SIGTERM_GRACE_SECONDS if grace_seconds is None else grace_seconds
+    effective_kill_wait = SIGKILL_WAIT_SECONDS if kill_wait_seconds is None else kill_wait_seconds
+
+    try:
+        pgid = os.getpgid(proc.pid)
+    except ProcessLookupError:
+        # The leader may already have exited while descendants remain in its
+        # process group (pgid == proc.pid because start_new_session=True).
+        pgid = proc.pid
+
+    grace_deadline = time.monotonic() + effective_grace
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=effective_kill_wait)
+        return
+
+    leader_exited = False
+    try:
+        proc.wait(timeout=effective_grace)
+        leader_exited = True
+    except subprocess.TimeoutExpired:
+        leader_exited = False
+
+    if leader_exited and _wait_for_process_group_exit(pgid, grace_deadline):
+        return
+
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    kill_deadline = time.monotonic() + effective_kill_wait
+    if not leader_exited:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=effective_kill_wait)
+    _wait_for_process_group_exit(pgid, kill_deadline)
+
 
 @dataclass
 class HeartbeatResult:
@@ -320,16 +396,7 @@ def run_with_heartbeat(
                 time.sleep(heartbeat_interval)
 
         # Reached only on cancelled, stuck, or timed_out. Terminate whole process group.
-        try:
-            pgid = os.getpgid(proc.pid)
-            os.killpg(pgid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                os.killpg(pgid, signal.SIGKILL)
-                proc.wait(timeout=5)
-        except ProcessLookupError:
-            pass
+        _terminate_process_group(proc)
         elapsed = time.time() - started_at
         _write_sentinel(
             sentinel_path,
