@@ -75,7 +75,22 @@ async function acceptanceGatePlan({ github, context, pr, state, markdown: issueS
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
   markdown = await resolveAcceptanceMarkdown(markdown, issueNumber);
-  const commands = await extractAcceptanceCommands(markdown);
+  let commands = await extractAcceptanceCommands(markdown);
+  // Acceptance often lives only on the PR; fall back before reporting 0/0 gates.
+  if (commands.length === 0 && pr.body) {
+    const prAcceptance = parseScopeTasksAcceptanceSections(pr.body).acceptance;
+    if (prAcceptance?.trim()) {
+      const resolvedPr = await resolveAcceptanceMarkdown(
+        `### Acceptance Criteria\n${prAcceptance.trim()}`,
+        issueNumber,
+      );
+      const prCommands = await extractAcceptanceCommands(resolvedPr);
+      if (prCommands.length > 0) {
+        markdown = resolvedPr;
+        commands = prCommands;
+      }
+    }
+  }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
   const sourceHash = crypto.createHash('sha256').update(JSON.stringify({

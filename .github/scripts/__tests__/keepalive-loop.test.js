@@ -836,6 +836,37 @@ test('acceptanceGatePlan loads pytest gates for legacy issue #6358 acceptance pr
   );
 });
 
+test('acceptanceGatePlan uses PR acceptance when the linked issue body omits criteria', async () => {
+  const legacyLine =
+    '- [ ] Either a merged fix includes a passing regression test for `scripts/repo_review_round2_runner.py` '
+    + 'that verifies monthly extensions require `--extend-pick`, or a closing comment cites the code or test '
+    + 'showing that monthly extensions already require `--extend-pick`.';
+  const pr = {
+    number: 6370,
+    head: { sha: 'gate-head' },
+    body: `Closes #6358
+### Tasks
+- [x] Test enforcement.
+- [x] Fix if missing.
+### Acceptance Criteria
+The PR is complete when ALL of these are satisfied:
+
+${legacyLine}
+`,
+  };
+  const github = buildGithubStub({ pr });
+  github.rest.issues.get = async ({ issue_number }) => {
+    assert.equal(issue_number, 6358);
+    return { data: { body: '## Tasks\n- [x] Test enforcement.\n- [x] Fix if missing.\n' } };
+  };
+  const plan = await acceptanceGatePlan({ github, context: buildContext(pr.number), pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(
+    plan.commands[0].command,
+    /test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick/,
+  );
+});
+
 test('persistCanonicalAcceptanceBodiesIfNeeded does not patch GitHub bodies', async () => {
   const prBody = 'Closes #6431\n## Acceptance\n- [ ] Manual prose only';
   const pr = { number: 6194, body: prBody, head: { sha: 'gate-head' } };
