@@ -216,6 +216,56 @@ def build_live_wave_report(
     return report
 
 
+def format_task1_evidence_markdown(
+    report: dict[str, Any],
+    *,
+    repo: str = DEFAULT_REPO,
+) -> str:
+    """Markdown summary matching ``gh run list`` + ``gh run view --json jobs`` evidence."""
+    inspected = report.get("inspected_run_id")
+    accepting = report.get("accepting_run_id")
+    newest = report.get("newest_post_anchor_run_id")
+    outcomes = report.get("job_outcomes") or {}
+    outcome_lines = "\n".join(f"  - {name}: {value}" for name, value in outcomes.items())
+    gh_list = (
+        f"gh run list -R {repo} --workflow {WORKFLOW_FILE} "
+        "--limit 20 --json databaseId,conclusion,event,headSha,createdAt"
+    )
+    gh_view = (
+        f"gh run view {inspected} -R {repo} --json jobs"
+        if inspected is not None
+        else f"gh run view <run_id> -R {repo} --json jobs"
+    )
+    parts = [
+        "### Maint 52 task-1 live wave evidence",
+        "",
+        f"- Anchor SHA: `{report.get('anchor_sha', acceptance.PAIRED_WAVE_ANCHOR_SHA)}`",
+        f"- Newest post-anchor live run: `{newest}`",
+        f"- Inspected run: `{inspected}`",
+        f"- Accepting run (earliest full success): `{accepting}`",
+        f"- **live_wave_meets_acceptance:** `{report.get('live_wave_meets_acceptance')}`",
+        "",
+        report.get("detail", ""),
+        "",
+    ]
+    if outcome_lines:
+        parts.extend(["**Core job outcomes (inspected run):**", outcome_lines, ""])
+    pair_log = report.get("pair_job_log_inspection")
+    if pair_log is not None:
+        parts.append(f"- **pair_job_log_inspection:** `{pair_log}`")
+        parts.append("")
+    parts.extend(
+        [
+            "**Equivalent `gh` commands:**",
+            "```bash",
+            gh_list,
+            gh_view,
+            "```",
+        ]
+    )
+    return "\n".join(parts)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=DEFAULT_REPO)
@@ -227,6 +277,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Local paired-job log (e.g. from gh run view --log) for task-2 inspection",
     )
     parser.add_argument("--json", action="store_true", help="Print full report JSON")
+    parser.add_argument(
+        "--markdown",
+        action="store_true",
+        help="Print task-1 evidence markdown (gh run list/view equivalent)",
+    )
     args = parser.parse_args(argv)
 
     token = _token()
@@ -238,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.json:
         print(json.dumps(report, indent=2))
+    elif args.markdown:
+        print(format_task1_evidence_markdown(report, repo=args.repo))
     else:
         print(report["detail"])
         if report["pair_job_log_inspection"] is False:

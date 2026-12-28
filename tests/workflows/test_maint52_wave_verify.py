@@ -12,6 +12,23 @@ from scripts import maint52_wave_verify as verify
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
+def test_format_task1_evidence_markdown_matches_fixture_run() -> None:
+    payload = json.loads((FIXTURES / "maint52_run_52060180450_jobs.json").read_text())
+    report = verify.evaluate_live_wave(
+        selected_run=payload["run"],
+        jobs=payload["jobs"],
+    )
+    report["inspected_run_id"] = payload["run"]["id"]
+    report["newest_post_anchor_run_id"] = payload["run"]["id"]
+    report["accepting_run_id"] = None
+    md = verify.format_task1_evidence_markdown(report)
+    assert "52060180450" in md
+    assert "maint-52-sync-dev-versions.yml" in md
+    assert "gh run view 52060180450" in md
+    assert "live_wave_meets_acceptance:** `False`" in md
+    assert acceptance.PAIR_CONSUMER_JOB in md
+
+
 def test_evaluate_live_wave_fixture_52060180450_still_fails_acceptance() -> None:
     payload = json.loads((FIXTURES / "maint52_run_52060180450_jobs.json").read_text())
     runs = [
