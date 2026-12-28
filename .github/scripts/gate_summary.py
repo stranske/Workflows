@@ -25,9 +25,18 @@ class SummaryContext:
     python_required: bool = True
     docs_guard_result: str = "success"
     test_quality_result: str = "skipped"
+    needs_json: str = ""
     delivery_seal_required: bool = False
     delivery_seal_valid: bool = True
     delivery_seal_reason: str = ""
+
+
+@dataclass(slots=True)
+class NeedsVerdict:
+    state: str
+    description: str
+    failed_jobs: tuple[str, ...] = ()
+    cancelled_jobs: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -138,6 +147,72 @@ def _emoji(outcome: str) -> str:
 
 def _friendly(outcome: str) -> str:
     return outcome.replace("_", " ") if outcome else "unknown"
+
+
+def evaluate_needs_verdict(needs: Mapping[str, Mapping[str, object]]) -> NeedsVerdict:
+    """Fail when any upstream Gate job failed; treat skipped as passed."""
+    failed: list[str] = []
+    cancelled: list[str] = []
+    for job_name in sorted(needs):
+        job = needs[job_name]
+        if not isinstance(job, Mapping):
+            continue
+        result = _normalize(str(job.get("result") or ""), "")
+        if result == "failure":
+            failed.append(job_name)
+        elif result == "cancelled":
+            cancelled.append(job_name)
+    if failed:
+        label = ", ".join(failed)
+        return NeedsVerdict(
+            state="failure",
+            description=f"Gate job failed: {label}.",
+            failed_jobs=tuple(failed),
+            cancelled_jobs=tuple(cancelled),
+        )
+    if cancelled:
+        label = ", ".join(cancelled)
+        return NeedsVerdict(
+            state="pending",
+            description=f"Gate job cancelled: {label}; waiting for rerun.",
+            cancelled_jobs=tuple(cancelled),
+        )
+    return NeedsVerdict(state="success", description="All Gate jobs succeeded.")
+
+
+def evaluate_needs_verdict_json(raw: str) -> NeedsVerdict:
+    if not raw or raw == "null":
+        return NeedsVerdict(state="success", description="All Gate jobs succeeded.")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return NeedsVerdict(state="success", description="All Gate jobs succeeded.")
+    if isinstance(payload, Mapping):
+        return evaluate_needs_verdict(payload)
+    return NeedsVerdict(state="success", description="All Gate jobs succeeded.")
+
+
+def _write_needs_verdict_outputs(verdict: NeedsVerdict) -> None:
+    output_path = _resolve_path("GITHUB_OUTPUT")
+    if output_path is None:
+        return
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("a", encoding="utf-8") as handle:
+        handle.write(f"state={verdict.state}\n")
+        handle.write(f"description={verdict.description}\n")
+        if verdict.failed_jobs:
+            handle.write("failed_jobs=" + ",".join(verdict.failed_jobs) + "\n")
+        else:
+            handle.write("failed_jobs=\n")
+
+
+def _needs_verdict_from_context(context: SummaryContext) -> NeedsVerdict | None:
+    if not context.needs_json:
+        return None
+    verdict = evaluate_needs_verdict_json(context.needs_json)
+    if verdict.state == "success":
+        return None
+    return verdict
 
 
 def _pick_best(outcomes: Iterable[str]) -> str:
@@ -368,6 +443,14 @@ def _active_lines(
 def summarize(context: SummaryContext) -> SummaryResult:
     docs_guard_result = _normalize(context.docs_guard_result or "success")
 
+    needs_verdict = _needs_verdict_from_context(context)
+    if needs_verdict is not None:
+        return SummaryResult(
+            lines=["### Gate status", needs_verdict.description],
+            state=needs_verdict.state,
+            description=needs_verdict.description,
+        )
+
     if context.delivery_seal_required and not context.delivery_seal_valid:
         reason = context.delivery_seal_reason or "exact-head seal missing"
         return SummaryResult(
@@ -398,6 +481,26 @@ def summarize(context: SummaryContext) -> SummaryResult:
                 lines=lines,
                 state="failure",
                 description=f"Docs guard result: {docs_guard_result}.",
+            )
+        needs_verdict = _needs_verdict_from_context(context)
+        if needs_verdict is not None:
+            return SummaryResult(
+                lines=lines,
+                state=needs_verdict.state,
+                description=needs_verdict.description,
+            )
+        test_quality_result = _normalize(context.test_quality_result or "skipped")
+        if test_quality_result == "cancelled":
+            return SummaryResult(
+                lines=lines,
+                state="pending",
+                description="Test-quality cancelled; waiting for rerun.",
+            )
+        if test_quality_result not in ("success", "skipped"):
+            return SummaryResult(
+                lines=lines,
+                state="failure",
+                description=f"Test-quality result: {test_quality_result}.",
             )
         return SummaryResult(lines=lines, state="success", description=description)
 
@@ -543,6 +646,7 @@ def build_context() -> SummaryContext:
         docs_guard_result=docs_guard_result,
         docker_result=docker_result,
         test_quality_result=test_quality_result,
+        needs_json=os.environ.get("GATE_NEEDS_JSON") or "",
         docker_changed=docker_changed,
         artifacts_root=artifacts_root,
         summary_path=summary_path,
@@ -585,6 +689,10 @@ def _write_outputs(result: SummaryResult, output_path: Path | None) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--needs-verdict":
+        verdict = evaluate_needs_verdict_json(os.environ.get("GATE_NEEDS_JSON") or "")
+        _write_needs_verdict_outputs(verdict)
+        return 0
     context = build_context()
     result = summarize(context)
     _write_summary(result, context.summary_path)

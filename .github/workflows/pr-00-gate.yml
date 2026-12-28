@@ -960,9 +960,15 @@ jobs:
       GATE_PR_JSON: ${{ needs.resolve-pr.outputs.pull_request }}
       REQUIRED_JOB_GROUPS_JSON: ${{ vars.REQUIRED_JOB_GROUPS_JSON || '' }}
     outputs:
-      state: ${{ needs.resolve-pr.result != 'success' && 'failure' || steps.summarize.outputs.state || steps.docs_only.outputs.state || 'success' }}
+      state: >-
+        ${{ needs.resolve-pr.result != 'success' && 'failure' ||
+            steps.needs_verdict.outputs.state == 'failure' && 'failure' ||
+            steps.summarize.outputs.state || steps.docs_only.outputs.state ||
+            steps.needs_verdict.outputs.state || 'success' }}
       description: >-
-        ${{ steps.summarize.outputs.description || steps.docs_only.outputs.description || '' }}
+        ${{ steps.needs_verdict.outputs.state == 'failure' &&
+            steps.needs_verdict.outputs.description ||
+            steps.summarize.outputs.description || steps.docs_only.outputs.description || '' }}
       cosmetic_failure: ${{ steps.summarize.outputs.cosmetic_failure || 'false' }}
       failure_checks: ${{ steps.summarize.outputs.failure_checks || '' }}
       format_failure: ${{ steps.summarize.outputs.format_failure || 'false' }}
@@ -1038,8 +1044,16 @@ jobs:
           node-version: '24'
       - name: Install GitHub API dependencies
         run: npm install --no-save --no-package-lock @octokit/rest @octokit/auth-app
+      - name: Evaluate upstream Gate job results
+        if: ${{ always() && needs.resolve-pr.result == 'success' }}
+        id: needs_verdict
+        env:
+          GATE_NEEDS_JSON: ${{ toJSON(needs) }}
+        run: python .github/scripts/gate_summary.py --needs-verdict
       - name: Handle docs-only change
-        if: needs.detect.outputs.doc_only == 'true'
+        if: >-
+          needs.detect.outputs.doc_only == 'true' &&
+          steps.needs_verdict.outputs.state == 'success'
         id: docs_only
         uses: actions/github-script@v9
         env:
@@ -1195,6 +1209,7 @@ jobs:
         if: ${{ always() && needs.resolve-pr.result == 'success' }}
         id: summarize
         env:
+          GATE_NEEDS_JSON: ${{ toJSON(needs) }}
           # A selected package result needs the existing full verdict path even
           # when Git classified the new side of a rename as docs-only.
           DOC_ONLY: >-
@@ -1678,9 +1693,13 @@ jobs:
         env:
           RESOLVER_RESULT: ${{ needs.resolve-pr.result }}
           STATE: >-
-            ${{ steps.summarize.outputs.state || steps.docs_only.outputs.state || 'pending' }}
+            ${{ steps.needs_verdict.outputs.state == 'failure' && 'failure' ||
+                steps.summarize.outputs.state || steps.docs_only.outputs.state ||
+                steps.needs_verdict.outputs.state || 'pending' }}
           DESCRIPTION: >-
             ${{
+              steps.needs_verdict.outputs.state == 'failure' &&
+              steps.needs_verdict.outputs.description ||
               steps.summarize.outputs.description ||
               steps.docs_only.outputs.description ||
               'Gate status pending'

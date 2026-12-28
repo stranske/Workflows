@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 # Add script directory to path before importing gate_summary
 SCRIPT_DIR = Path(__file__).resolve().parents[3] / ".github" / "scripts"
@@ -12,6 +13,52 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import gate_summary  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+GATE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pr-00-gate.yml"
+SUMMARY_NEEDS: tuple[str, ...] = tuple(
+    yaml.safe_load(GATE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["summary"]["needs"]
+)
+
+
+def _summary_needs_payload(*, failing_job: str | None = None, outcome: str = "failure") -> dict:
+    needs: dict[str, dict[str, str]] = {}
+    for job_name in SUMMARY_NEEDS:
+        if job_name == failing_job:
+            needs[job_name] = {"result": outcome}
+        else:
+            needs[job_name] = {"result": "success"}
+    return needs
+
+
+@pytest.mark.parametrize("failing_job", SUMMARY_NEEDS)
+def test_any_failed_job_makes_gate_fail(failing_job: str) -> None:
+    verdict = gate_summary.evaluate_needs_verdict(_summary_needs_payload(failing_job=failing_job))
+    assert verdict.state == "failure"
+    assert failing_job in verdict.failed_jobs
+    assert failing_job in verdict.description
+
+
+def test_documents_shortcut_does_not_hide_a_failed_job() -> None:
+    needs_json = json.dumps(_summary_needs_payload())
+    context = gate_summary.SummaryContext(
+        doc_only=False,
+        run_core=False,
+        reason="workflow_only",
+        python_result="skipped",
+        docker_result="skipped",
+        docker_changed=False,
+        artifacts_root=Path("/tmp/nonexistent"),
+        summary_path=None,
+        output_path=None,
+        docs_guard_result="success",
+        test_quality_result="failure",
+        needs_json=needs_json,
+    )
+
+    result = gate_summary.summarize(context)
+    assert result.state == "failure"
+    assert result.description == "Test-quality result: failure."
 
 
 def write_summary(
