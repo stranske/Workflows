@@ -205,7 +205,7 @@ function validateHistoricalManualArtifact(binding,artifact,archiveSha256) {
 const WORKFLOWS_REPO_ROOT = path.resolve(__dirname, '..', '..');
 const PR_HISTORICAL_FAILURE_CONCLUSIONS = new Set(
   ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required']);
-function resolveRequiredEvidenceChannels(acceptanceTexts) {
+function resolveRequiredEvidenceChannels(acceptanceTexts, core) {
   const acceptance = (acceptanceTexts || []).filter(text => String(text || '').trim()).join('\n\n');
   if (!acceptance) return new Set(['comments', 'artifacts']);
   const script = `
@@ -225,13 +225,16 @@ for section in acceptance.split("\\n\\n"):
 print(json.dumps(sorted(channels)))
 `;
   try {
-    const python = process.env.PYTHON || '/opt/anaconda3/bin/python3';
+    const python = process.env.PYTHON || 'python3';
     const out = execFileSync(python, ['-c', script], {
       cwd: WORKFLOWS_REPO_ROOT, input: acceptance, encoding: 'utf8', timeout: 30000,
+      env: { ...process.env, PYTHONPATH: process.env.PYTHONPATH || WORKFLOWS_REPO_ROOT },
     });
     const parsed = new Set(JSON.parse(String(out || '[]').trim()));
     return parsed.size ? parsed : new Set(['comments', 'artifacts']);
-  } catch {
+  } catch (error) {
+    const message = `Verifier required evidence channel classification unavailable: ${error?.message || error}`;
+    core?.warning?.(message) ?? console.warn(message);
     return new Set(['comments', 'artifacts']);
   }
 }
@@ -776,10 +779,11 @@ function positiveEvidenceLines(text) {
   let fence = null;
   const label = /^(?:evidence|validation|artifacts?|test results?|red\s+(?:then\s+)?green)(?:\s+(?:evidence|validation|artifacts?|runs?))*\s*:?$/i;
   for (const line of String(text || '').split('\n')) {
-    const marker = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    const marker = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
     if (marker) {
-      if (!fence) fence = marker[1];
-      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
+      const token = marker[1];
+      if (!fence) fence = token;
+      else if (token[0] === fence[0] && token.length >= fence.length && !marker[2].trim()) fence = null;
       section = false;
       continue;
     }
@@ -1768,13 +1772,14 @@ async function fetchVerifierEvidence({
               run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
               evidence_role: 'historical-pr-evidence', historical_binding: historical});
             (diagnostics.references.historical_pr_evidence ||= []).push(historical);
+            if (!selectedRunIds.has(runId)) continue;
+          } else {
+            artifactIncomplete = true;
+            artifacts.reason = `referenced workflow run ${runId} does not match the exact PR head or merge commit`;
+            fail('artifacts', 'provenance', artifacts.reason);
+            diagnostics.counters.provenance_failures += 1;
             continue;
           }
-          artifactIncomplete = true;
-          artifacts.reason = `referenced workflow run ${runId} does not match the exact PR head or merge commit`;
-          fail('artifacts', 'provenance', artifacts.reason);
-          diagnostics.counters.provenance_failures += 1;
-          continue;
         }
       }
       if (sourceIssueLabelledRunIds.has(runId) && exactCommitShas.has(runHeadSha)) {
@@ -1782,9 +1787,12 @@ async function fetchVerifierEvidence({
       }
       Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
         run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
-        evidence_role: downstream ? 'downstream-evidence' : historicalBaselineBindings.has(runId)
+        evidence_role: downstream ? 'downstream-evidence' : historicalExplicitRunIds.has(runId)
+          ? 'historical-pr-evidence' : historicalBaselineBindings.has(runId)
           ? 'historical-baseline' : pendingManualBindings.has(runId) ? 'historical-manual-verifier' : 'exact-source',
-        ...(downstream ? {downstream_binding: downstreamBindings.get(runId)} : {})});
+        ...(downstream ? {downstream_binding: downstreamBindings.get(runId)} : {}),
+        ...(historicalExplicitRunIds.has(runId)
+          ? {historical_binding: lookup.historical_binding} : {})});
       seenRunIds.add(runId);
       runIds.push(runId);
       runHeads.set(runId, runHeadSha);
@@ -2214,8 +2222,10 @@ async function fetchVerifierEvidence({
       diagnostics.counters.provenance_failures+=1;
     }
   }
+  const blockingOptionalArtifactFailures = diagnostics.failures.some(failure =>
+    failure.channel === 'artifacts' && (failure.kind === 'provenance' || failure.kind === 'expired'));
   if (artifactIncomplete) {
-    if (criteriaChannels.has('artifacts')) {
+    if (criteriaChannels.has('artifacts') || blockingOptionalArtifactFailures) {
       artifacts.status = 'unavailable';
       artifacts.complete = false;
     } else {
@@ -2903,7 +2913,7 @@ async function buildVerifierContext({
   const acceptanceCriteriaTexts = [pull.body || '', ...closingIssues.map((issue) => issue.body || '')]
     .map((body) => parseScopeTasksAcceptanceSections(body).acceptance)
     .filter((section) => String(section || '').trim());
-  const requiredEvidenceChannels = resolveRequiredEvidenceChannels(acceptanceCriteriaTexts);
+  const requiredEvidenceChannels = resolveRequiredEvidenceChannels(acceptanceCriteriaTexts, core);
   const verifierEvidence = await fetchVerifierEvidence({
     github,
     core,
