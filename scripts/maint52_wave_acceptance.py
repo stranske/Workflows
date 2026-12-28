@@ -169,9 +169,7 @@ def pr_body_with_live_wave_gate_state(
     """Toggle PR task-1 / AC-1 checkboxes from a live Maint 52 wave report."""
     updated: list[str] = []
     for line in body.splitlines():
-        if _TASK1_MARKER in line and "Run gh run list" in line:
-            updated.append(_set_checkbox(line, live_wave_meets_acceptance))
-        elif _AC1_MARKER in line:
+        if _TASK1_MARKER in line and "Run gh run list" in line or _AC1_MARKER in line:
             updated.append(_set_checkbox(line, live_wave_meets_acceptance))
         else:
             updated.append(line)

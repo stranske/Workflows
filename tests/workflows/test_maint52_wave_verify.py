@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from scripts import maint52_wave_acceptance as acceptance
 from scripts import maint52_wave_verify as verify
 
