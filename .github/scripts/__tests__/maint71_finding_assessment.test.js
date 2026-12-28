@@ -99,6 +99,42 @@ test('rotating stock cheers do not count as an answer (Portable-Alpha-Extension-
   assert.equal(select(AFTER_WINDOW, nodes).selected.length, 1);
 });
 
+// The reply of 2026-12-28 as posted: listed cheer, new ending. It counted as an
+// answer, so the thread could never reach an assessment.
+const PAEM_2682_RECEIPT = [
+  '<!-- codex-review-receipt:v1 -->', '',
+  "Codex Review: Didn't find any major issues. Chef's kiss.", '',
+  '**Reviewed commit:** `892c7680c8`', '',
+  '<details> <summary>ℹ️ About Codex in GitHub</summary>', '<br/>', '',
+  'Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you',
+  '- Open a pull request for review', '- Mark a draft as ready', '- Comment "@codex review".', '',
+  'If Codex has suggestions, it will comment; otherwise it will react with 👍.', '', '', '</details>',
+].join('\n');
+
+test('the second stock ending does not count as an answer (Portable-Alpha-Extension-Model#2682)', () => {
+  const codex = policy.reviewers.find((item) => item.id === 'codex');
+  assert.equal(isStockFindingReceipt(PAEM_2682_RECEIPT, codex), true);
+  const nodes = structuredClone(timeline);
+  nodes[2].body = PAEM_2682_RECEIPT;
+  assert.equal(select(AFTER_WINDOW, nodes).selected.length, 1);
+});
+
+test('an unlisted ending holds the thread and is named, not silent', () => {
+  const codex = policy.reviewers.find((item) => item.id === 'codex');
+  const changed = PAEM_2682_RECEIPT.replace('- Mark a draft as ready', 'The second list still lacks the file.');
+  assert.equal(isStockFindingReceipt(changed, codex), false);
+  const nodes = structuredClone(timeline);
+  nodes[2].body = changed;
+  const { selected, skipped } = select(AFTER_WINDOW, nodes);
+  assert.equal(selected.length, 0);
+  assert.deepEqual(skipped[0], { thread_id: THREAD, reason: 'unknown_stock_summary',
+    summary: "Codex Review: Didn't find any major issues. Chef's kiss. (unlisted ending)" });
+  // Text after the ending is not receipt-shaped: it stays a plain answer.
+  nodes[2].body = `${PAEM_2682_RECEIPT}\nREJECT: the second list still lacks the file.`;
+  assert.deepEqual(select(AFTER_WINDOW, nodes).skipped[0],
+    { thread_id: THREAD, reason: 'originating_reviewer_answered' });
+});
+
 test('an unlisted cheer is named even when the reviewer replied more than once', () => {
   const nodes = structuredClone(timeline);
   const cheer = nodes[2].body.replace('Hooray!', 'Still broken.');
