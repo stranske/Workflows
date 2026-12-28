@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.65.1](https://github.com/stranske/Workflows/compare/v1.65.0...v1.65.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **user-review:** count review markers only from the publishing account ([#6399](https://github.com/stranske/Workflows/issues/6399)) ([8529b1e](https://github.com/stranske/Workflows/commit/8529b1e44e665b7574ca49f47bbe2a7536e1285f))
+
+## [1.65.0](https://github.com/stranske/Workflows/compare/v1.64.4...v1.65.0) (2026-12-27)
+
+
+### Features
+
+* add test reversal detection for user review threads ([#6308](https://github.com/stranske/Workflows/issues/6308)) ([632d6a3](https://github.com/stranske/Workflows/commit/632d6a39f76ad1676e7759ac4b9453021cd9b15f))
+
+
+### Bug Fixes
+
+* preserve assertion checks in surviving tests ([#6386](https://github.com/stranske/Workflows/issues/6386)) ([a1f20f9](https://github.com/stranske/Workflows/commit/a1f20f91f722f16aa120d6a444d0e7470d2765d6))
+* **sync:** check out .github/codex before compiling the sync manifest ([#6379](https://github.com/stranske/Workflows/issues/6379)) ([8096a6d](https://github.com/stranske/Workflows/commit/8096a6daea037d38b102a8d1573b59738939527b))
+* **sync:** let mypy narrow test functions in check_test_reversal ([#6387](https://github.com/stranske/Workflows/issues/6387)) ([21c8e48](https://github.com/stranske/Workflows/commit/21c8e48f3afc1561141080b6d13b646b9d2ae36a))
+* **sync:** load the Workflows-only acceptance module dynamically ([#6384](https://github.com/stranske/Workflows/issues/6384)) ([2142950](https://github.com/stranske/Workflows/commit/2142950c77fe5221af252d15f089b2bc8af7c1ea))
+
+## [1.64.4](https://github.com/stranske/Workflows/compare/v1.64.3...v1.64.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* **evidence:** rebind shebang acceptance after [#6346](https://github.com/stranske/Workflows/issues/6346) deliberate-break bytes ([#6348](https://github.com/stranske/Workflows/issues/6348)) ([#6350](https://github.com/stranske/Workflows/issues/6350)) ([157880c](https://github.com/stranske/Workflows/commit/157880c924b8492a78c42d16e7110aa2654f3eb0))
+* **renovate:** leave deliberate Python 3.13 jobs alone ([#6378](https://github.com/stranske/Workflows/issues/6378)) ([2912e62](https://github.com/stranske/Workflows/commit/2912e627227adb9c4d0e6c41cd3f4a1f1508946f))
+
+## [1.64.3](https://github.com/stranske/Workflows/compare/v1.64.2...v1.64.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **sync:** add the uv age limit beside an existing [tool.uv.pip] table ([#6371](https://github.com/stranske/Workflows/issues/6371)) ([f557c44](https://github.com/stranske/Workflows/commit/f557c44eeb2f69f7b9ffe5f6299adb66897756e3))
+
+## [1.64.2](https://github.com/stranske/Workflows/compare/v1.64.1...v1.64.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **maint71:** base-refresh head evidence and forced restage ([#6319](https://github.com/stranske/Workflows/issues/6319)) ([6f62b91](https://github.com/stranske/Workflows/commit/6f62b91bace9b3173bfae6a1ea2c2e074d1d1bfe))
+
 ## [1.64.1](https://github.com/stranske/Workflows/compare/v1.64.0...v1.64.1) (2026-12-27)
 
 

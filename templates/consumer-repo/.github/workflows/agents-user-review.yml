@@ -61,6 +61,12 @@ jobs:
         with:
           script: |
             const MARKER = '<!-- user-review:v1 -->';
+            // The post job uses github.token. Anyone who can comment can type the markers, so they
+            // count only on this account's comments and reviews (same rule as post_user_review.js).
+            const REVIEW_PUBLISHER = 'github-actions[bot]';
+            const isPublished = (entry) =>
+              ((entry && entry.user && entry.user.login) || '') === REVIEW_PUBLISHER &&
+              String((entry && entry.body) || '').includes(MARKER);
             const IGNORED_BOTS = new Set([
               'renovate[bot]',
               'dependabot[bot]',
@@ -154,8 +160,7 @@ jobs:
               per_page: 100,
             });
             const hasReview = reviews.some((review) => {
-              const body = (review && review.body) || '';
-              return body.includes(MARKER) && (review.commit_id === headSha || body.includes(headTag));
+              return isPublished(review) && (review.commit_id === headSha || review.body.includes(headTag));
             });
 
             const reviewComments = hasReview
@@ -167,9 +172,8 @@ jobs:
                   per_page: 100,
                 });
             const hasReviewComment = reviewComments.some((comment) => {
-              const body = (comment && comment.body) || '';
               return (
-                body.includes(MARKER) &&
+                isPublished(comment) &&
                 (comment.commit_id === headSha || comment.original_commit_id === headSha)
               );
             });
@@ -184,8 +188,7 @@ jobs:
                     per_page: 100,
                   });
             const hasNoProblemsComment = issueComments.some((comment) => {
-              const body = (comment && comment.body) || '';
-              return body.includes(MARKER) && body.includes(headTag);
+              return isPublished(comment) && comment.body.includes(headTag);
             });
 
             if (hasReview || hasReviewComment || hasNoProblemsComment) {

@@ -9,6 +9,7 @@ const {
   mergeCampaignNoChangeEvidence,
   buildMarkdownSummary,
   buildSyncRunReport,
+  classifyRepositoryOutcomes,
   findMissingResults,
   summarizeResults,
 } = require('../consumer_sync/sync_run_contract');
@@ -246,6 +247,26 @@ test('buildSyncRunReport publishes the sync branch contract', () => {
   });
 });
 
+test('partial delivery keeps delivered and failed repositories separate for handover', () => {
+  const report = buildSyncRunReport({
+    targetRepos: ['stranske/Ready', 'stranske/Orchestrator'],
+    results: [
+      { repo: 'stranske/Ready', status: 'created_pr' },
+      { repo: 'stranske/Orchestrator', status: 'sync_failed' },
+    ],
+  });
+  assert.deepEqual(report.delivered_repositories, ['stranske/Ready']);
+  assert.deepEqual(report.failed_repositories, ['stranske/Orchestrator']);
+  assert.equal(report.has_delivered_repositories, true);
+  const markdown = buildMarkdownSummary(report);
+  assert.match(markdown, /Failed repositories \(1\)[\s\S]*- stranske\/Orchestrator/);
+  assert.match(markdown, /Delivered repositories \(1\)[\s\S]*- stranske\/Ready/);
+  assert.deepEqual(
+    classifyRepositoryOutcomes([], ['stranske/Lost']),
+    { delivered_repositories: [], failed_repositories: ['stranske/Lost'] },
+  );
+});
+
 test('targets without a result are reported', () => {
   const report = buildSyncRunReport({
     targetRepos: ['stranske/Ready', 'stranske/Lost'],
@@ -313,4 +334,25 @@ test('a product-edit hold is counted on its own and is never no-change evidence 
   assert.equal(counts.product_edit_hold, 1);
   assert.equal(counts.no_changes, 0);
   assert.equal(counts.error, 0);
+});
+
+test('keptProductEditsInSyncBody finds held rows in the Maint 68 PR summary (#6134)', () => {
+  const { keptProductEditsInSyncBody } = require('../consumer_sync/sync_run_contract');
+  const body = [
+    '## Sync Summary',
+    '',
+    '### Product edits kept or merged',
+    '',
+    '| Product | File | Action | Last product commit |',
+    '| --- | --- | --- | --- |',
+    '| stranske/Held | `docs/x.md` | kept | `abc` |',
+    '| stranske/Held | `docs/y.md` | merged | `def` |',
+    '',
+    '### Files Updated',
+    '- readme: example',
+  ].join('\n');
+  assert.deepEqual(keptProductEditsInSyncBody(body), [
+    '| stranske/Held | `docs/x.md` | kept | `abc` |',
+  ]);
+  assert.deepEqual(keptProductEditsInSyncBody('no product-edit section'), []);
 });

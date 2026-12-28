@@ -358,21 +358,34 @@ Supported English clause forms (case insensitive, normalized spaces) are exactly
 
 - `The Partnership shall pay the General Partner an annual management fee equal to X% of aggregate Capital Commitments.`
 - The same sentence with ` during the Commitment Period, and Y% of invested capital thereafter.` replacing its final period.
+- Staff-memo bullet form: `Management Fee: X% of capital commitments during the investment period[, including a Dbps first-close discount]. Afterward, Y% of invested capital.` where the optional first-close discount uses 1 to 3 digits `D`.
 
-An optional numbered `N. MANAGEMENT FEE ` heading is accepted. X and Y are
-literal percentages between 0 and 100 inclusive, with at most four decimal places.
-`value_structured.unit` is `percent_per_annum`, **not** a fractional rate. The
-`schedule` retains each rate, basis and period: `Commitment Period`/`thereafter`
-for the two-tier form and `all` for the flat form. `value_text` preserves the
-clause substring. No rate is selected by position from unrelated percentages.
+An optional numbered `N. MANAGEMENT FEE ` heading is accepted for the LPA forms.
+X and Y are literal percentages between 0 and 100 inclusive, with at most four
+decimal places. `value_structured.unit` is `percent_per_annum`, **not** a
+fractional rate. The `schedule` retains each rate, basis and period:
+`Commitment Period`/`thereafter` for the two-tier LPA form, `all` for the flat
+LPA form, and `capital commitments`/`investment period` plus
+`invested capital`/`thereafter` for the staff-memo bullet form. `value_text`
+preserves the matched clause or bullet substring. No rate is selected by
+position from unrelated percentages.
 
-Offline ingest can place several sections in one page segment. Only numbered
-uppercase headings delimit sections. Text before the fee section in that segment
-must be empty or an LPA title of the form `[SYNTHETIC ]LIMITED PARTNERSHIP AGREEMENT
-<Name> L.P.` (one to twelve capitalized name tokens, with spaces/commas). An
-unrecognized preamble is unresolved. The complete original segment quote must
-fit in the ingest evidence excerpt; truncated quotes cannot support an assertion.
-These limits intentionally leave other layouts and wording unresolved.
+Offline ingest can place several sections or bullets in one page segment. Only
+numbered uppercase headings delimit LPA sections. Text before the fee section in
+that segment must be empty or an LPA title of the form `[SYNTHETIC ]LIMITED
+PARTNERSHIP AGREEMENT <Name> L.P.` (one to twelve capitalized name tokens, with
+spaces/commas). An unrecognized preamble is unresolved. For the staff-memo
+bullet form, the matched sentence must be bounded at its start and end by
+segment boundaries or a bullet marker (`•` or `\uf0b7`) separated by a single
+space. When a flattened segment is split on those bullet markers, at most one
+bullet may mention `management fee` (or `management fees`); if more than one
+bullet in the segment mentions a management fee — even when only one matches the
+supported form and another uses differently worded competing language —
+extraction yields **no asserted record** and records an unresolved entry with
+`reason: "multiple_management_fee_candidates"` and candidate `evidence_refs`.
+The complete original segment quote must fit in the ingest evidence excerpt;
+truncated quotes cannot support an assertion. These limits intentionally leave
+other layouts and wording unresolved.
 
 Ranges, conditional/qualified language, competing fee candidates, missing fee
 text and incomplete ingest coverage yield **no asserted record** and an entry

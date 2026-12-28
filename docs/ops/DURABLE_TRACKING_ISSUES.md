@@ -160,7 +160,7 @@ addressed. Examples:
   is actionable and closes it on the next clean comparison. A later incident
   creates a new issue instead of reopening a permanent red dashboard. Since
   #2878 the checker classifies each consumer as `converged`, `covered`,
-  `pending_delivery`, `blocked`, `untracked_drift`, or `stale`. Since round-2 A2
+  `pending_delivery`, `blocked`, `untracked_drift`, `stuck`, or `unknown`. Since round-2 A2
   (2026-11-28) Health 68 measures on Maint 68's cadence (the daily schedule and
   the scheduled Maint 71 pass), not on every push, and ages uncovered drift from
   Maint 68's own delivery history:
@@ -168,9 +168,10 @@ addressed. Examples:
   | State | Meaning | Exit code | Opens or refreshes an alert |
   |-------|---------|-----------|-----------------------------|
   | `converged` | No drift against the compiled plan | 0 | No |
-  | `covered` | Drift exists, but an open stable candidate/delivery PR matches the current plan and is inside the 108-hour coverage lease | 0 | No |
+  | `covered` | Drift exists, but an open stable candidate/delivery PR matches the current plan and its creation time is inside the 108-hour coverage lease | 0 | No |
   | `pending_delivery` | The current plan has not been delivered yet and the oldest undelivered source change is within the lease (falling back to the last Maint 68 promote when git history is unavailable), so the next delivery covers it | 0 | No |
-  | `stale` | A plan-matching sync PR is open but has not been updated inside the lease | non-zero | Yes |
+  | `stuck` | A plan-matching sync PR is open, but its `created_at` age exceeded the coverage lease (even if recently updated) | non-zero | Yes |
+  | `unknown` | A plan-matching sync PR is open, but it has no readable `created_at` timestamp | non-zero | Yes |
   | `blocked` | A global comparison error, or a per-repo lookup/content error, prevented classification | non-zero | Yes |
   | `untracked_drift` | Drift with no open PR on the current plan's branch. Uncovered since Maint 68 first delivered the current plan: within the lease it drains (exit 0, no alert); past the lease, or when the delivery history cannot be read, it is blocking | non-zero once blocking | Only when blocking |
 

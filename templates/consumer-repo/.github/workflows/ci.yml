@@ -35,7 +35,7 @@ jobs:
       actions: read
     uses: stranske/Workflows/.github/workflows/reusable-10-ci-python.yml@main
     with:
-      python-versions: '["3.13", "3.14"]'
+      python-versions: '["3.13", "3.14", "3.15"]'
       typecheck: true
       coverage: true
       coverage-python-version: '3.14'

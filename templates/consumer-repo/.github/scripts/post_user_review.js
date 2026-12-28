@@ -4,9 +4,18 @@ const { ensureRateLimitWrapped } = require('./github-rate-limited-wrapper.js');
 
 const USER_REVIEW_MARKER = '<!-- user-review:v1 -->';
 const MAX_POINTS = 5;
+// agents-user-review.yml posts with github.token. Anyone who can comment can type the markers,
+// so they count only on this account's comments and reviews.
+const REVIEW_PUBLISHER = 'github-actions[bot]';
 
 function headMarker(headSha) {
   return `<!-- user-review-head:${headSha} -->`;
+}
+
+function isPublishedUserReview(entry) {
+  const login = (entry && entry.user && entry.user.login) || '';
+  const body = (entry && entry.body) || '';
+  return login === REVIEW_PUBLISHER && body.includes(USER_REVIEW_MARKER);
 }
 
 function normalizePath(rawPath) {
@@ -207,11 +216,10 @@ async function hasExistingReviewForHead({
     per_page: 100,
   });
   for (const review of reviews) {
-    const body = (review && review.body) || '';
-    if (!body.includes(USER_REVIEW_MARKER)) {
+    if (!isPublishedUserReview(review)) {
       continue;
     }
-    if (review.commit_id === headSha || body.includes(expectedHeadTag)) {
+    if (review.commit_id === headSha || review.body.includes(expectedHeadTag)) {
       return true;
     }
   }
@@ -224,8 +232,7 @@ async function hasExistingReviewForHead({
       per_page: 100,
     });
     for (const comment of reviewComments) {
-      const body = (comment && comment.body) || '';
-      if (!body.includes(USER_REVIEW_MARKER)) {
+      if (!isPublishedUserReview(comment)) {
         continue;
       }
       if (comment.commit_id === headSha || comment.original_commit_id === headSha) {
@@ -241,8 +248,7 @@ async function hasExistingReviewForHead({
     per_page: 100,
   });
   for (const comment of issueComments) {
-    const body = (comment && comment.body) || '';
-    if (body.includes(USER_REVIEW_MARKER) && body.includes(expectedHeadTag)) {
+    if (isPublishedUserReview(comment) && comment.body.includes(expectedHeadTag)) {
       return true;
     }
   }
@@ -361,6 +367,7 @@ async function postUserReview({
 
 module.exports = {
   MAX_POINTS,
+  REVIEW_PUBLISHER,
   USER_REVIEW_MARKER,
   formatPointBody,
   hasExistingReviewForHead,

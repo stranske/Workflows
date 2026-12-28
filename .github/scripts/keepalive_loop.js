@@ -561,6 +561,9 @@ const PROMPT_ROUTES = {
 };
 
 const AGENT_EXECUTION_ACTIONS = new Set(['run', 'fix', 'conflict']);
+const ZERO_ACTIVITY_ROUND_THRESHOLD = 2;
+const DISPATCH_REFUSAL_ROUND_THRESHOLD = 2;
+const DISPATCH_REFUSAL_CLEAR_MS = 24 * 60 * 60 * 1000;
 
 // Resolve default agent from registry
 let _defaultAgent = 'codex';
@@ -1977,6 +1980,171 @@ function isActionableChecklistItemText(text) {
   return !isStatusMetricChecklistItem(text) && !isPlaceholderChecklistItem(text);
 }
 
+const SOURCE_ISSUE_DETAILS_SUMMARY_RE = /^(?:full issue text|original issue)$/i;
+
+function isAdditionalPrTasksHeading(line) {
+  const heading = String(line || '').trim().match(/^(#{1,6})\s+(.+)$/);
+  if (!heading) return null;
+  const level = heading[1].length;
+  const title = heading[2].trim();
+  if (level === 3 && /^additional pr tasks$/i.test(title)) {
+    return 'enter';
+  }
+  if (level <= 3) {
+    return 'exit';
+  }
+  return null;
+}
+
+function advanceSourceIssueDetailsState(line, state) {
+  const text = String(line || '');
+  const applySummaryLabel = (rawLabel) => {
+    const top = state.stack[state.stack.length - 1];
+    if (!top || !top.awaitingSummary) return;
+    top.awaitingSummary = false;
+    const label = String(rawLabel || '').replace(/<[^>]+>/g, '').trim();
+    if (SOURCE_ISSUE_DETAILS_SUMMARY_RE.test(label)) {
+      top.isSourceIssueCopy = true;
+    }
+  };
+
+  let remaining = text;
+  if (state.pendingSummary !== null) {
+    const closeIdx = remaining.search(/<\/summary>/i);
+    if (closeIdx < 0) {
+      state.pendingSummary += ` ${remaining}`;
+      return;
+    }
+    state.pendingSummary += ` ${remaining.slice(0, closeIdx)}`;
+    applySummaryLabel(state.pendingSummary);
+    state.pendingSummary = null;
+    remaining = remaining.slice(closeIdx + '</summary>'.length);
+  }
+
+  let cursor = 0;
+  const tagRe = /<details\b[^>]*>|<\/details>|<summary\b[^>]*>([\s\S]*?)<\/summary>|<summary\b[^>]*>/gi;
+  let match;
+  while ((match = tagRe.exec(remaining)) !== null) {
+    const before = remaining.slice(cursor, match.index).trim();
+    if (before && state.stack.length > 0) {
+      state.stack[state.stack.length - 1].awaitingSummary = false;
+    }
+    const token = match[0].toLowerCase();
+    if (token.startsWith('<details')) {
+      state.stack.push({ isSourceIssueCopy: false, awaitingSummary: true });
+    } else if (token.startsWith('</details')) {
+      state.stack.pop();
+    } else if (match[1] !== undefined) {
+      applySummaryLabel(match[1]);
+    } else {
+      state.pendingSummary = remaining.slice(match.index + match[0].length);
+      return;
+    }
+    cursor = match.index + match[0].length;
+  }
+  const tail = remaining.slice(cursor).trim();
+  if (tail && state.stack.length > 0) {
+    state.stack[state.stack.length - 1].awaitingSummary = false;
+  }
+}
+
+function isAutomationWrittenTaskEcho(
+  item,
+  checkedCanonicalTaskKeys,
+  { inCollapsedSourceIssueCopy, inAdditionalPrTasks },
+) {
+  if (!item || item.checked || !isActionableChecklistItemText(item.text)) {
+    return false;
+  }
+  if (!checkedCanonicalTaskKeys.has(normaliseTaskKey(item.text))) {
+    return false;
+  }
+  return Boolean(inCollapsedSourceIssueCopy || inAdditionalPrTasks);
+}
+
+function stripAutomationTaskEchoesFromTasksSection(tasksMarkdown) {
+  const lines = String(tasksMarkdown || '').split('\n');
+  const checkedCanonicalTaskKeys = new Set();
+  let inAdditional = false;
+  let hasAdditionalSection = false;
+  for (const line of lines) {
+    const headingState = isAdditionalPrTasksHeading(line);
+    if (headingState === 'enter') {
+      inAdditional = true;
+      hasAdditionalSection = true;
+      continue;
+    }
+    if (headingState === 'exit') {
+      inAdditional = false;
+    }
+    if (!inAdditional) {
+      const item = extractChecklistItems(line)[0];
+      if (item && item.checked && isActionableChecklistItemText(item.text)) {
+        checkedCanonicalTaskKeys.add(normaliseTaskKey(item.text));
+      }
+    }
+  }
+  if (!hasAdditionalSection) {
+    return { tasks: String(tasksMarkdown || ''), checkedCanonicalTaskKeys };
+  }
+
+  const kept = [];
+  let pendingAdditionalHeading = null;
+  let pendingAdditionalLines = [];
+  let skippingContinuation = false;
+  const flushAdditional = () => {
+    if (pendingAdditionalHeading === null) return;
+    if (pendingAdditionalLines.some((entry) => entry.trim())) {
+      kept.push(pendingAdditionalHeading, ...pendingAdditionalLines);
+    }
+    pendingAdditionalHeading = null;
+    pendingAdditionalLines = [];
+    skippingContinuation = false;
+  };
+
+  inAdditional = false;
+  for (const line of lines) {
+    const headingState = isAdditionalPrTasksHeading(line);
+    if (headingState === 'enter') {
+      flushAdditional();
+      inAdditional = true;
+      pendingAdditionalHeading = line;
+      continue;
+    }
+    if (headingState === 'exit') {
+      flushAdditional();
+      inAdditional = false;
+      kept.push(line);
+      continue;
+    }
+    if (!inAdditional) {
+      kept.push(line);
+      continue;
+    }
+    const item = extractChecklistItems(line)[0];
+    if (item) {
+      const echo = isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, {
+        inCollapsedSourceIssueCopy: false,
+        inAdditionalPrTasks: true,
+      });
+      skippingContinuation = echo;
+      if (!echo) {
+        pendingAdditionalLines.push(line);
+      }
+    } else if (skippingContinuation && /^\s+\S/.test(line)) {
+      continue;
+    } else {
+      skippingContinuation = false;
+      pendingAdditionalLines.push(line);
+    }
+  }
+  flushAdditional();
+  return {
+    tasks: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+    checkedCanonicalTaskKeys,
+  };
+}
+
 // The source-derived summary remains the canonical section parser input, but
 // visible checkboxes outside it must also reach both dispatch and live reporting.
 function parseKeepaliveChecklistSections(body) {
@@ -1985,6 +2153,9 @@ function parseKeepaliveChecklistSections(body) {
   for (const key of ['tasks', 'acceptance']) {
     sections[key] = visibleChecklistContent(sections[key]);
   }
+  const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks);
+  sections.tasks = canonicalTasks.tasks;
+  const { checkedCanonicalTaskKeys } = canonicalTasks;
   const outside = String(body || '').replace(
     /<!-- auto-status-summary:start -->[\s\S]*?<!-- auto-status-summary:end -->/g, '',
   );
@@ -1994,10 +2165,29 @@ function parseKeepaliveChecklistSections(body) {
     : new Set();
   const additional = [];
   let capturing = false;
+  const detailsState = { stack: [], pendingSummary: null };
+  let additionalPrTasksDepth = null;
   for (const line of visibleChecklistContent(outside).split('\n')) {
+    advanceSourceIssueDetailsState(line, detailsState);
+    if (additionalPrTasksDepth !== null && detailsState.stack.length < additionalPrTasksDepth) {
+      additionalPrTasksDepth = null;
+    }
+    const headingState = isAdditionalPrTasksHeading(line);
+    if (headingState === 'enter') {
+      additionalPrTasksDepth = detailsState.stack.length;
+    } else if (headingState === 'exit') {
+      additionalPrTasksDepth = null;
+    }
+    const echoContext = {
+      inCollapsedSourceIssueCopy: detailsState.stack.some((frame) => frame.isSourceIssueCopy),
+      inAdditionalPrTasks: additionalPrTasksDepth !== null,
+    };
     const item = extractChecklistItems(line)[0];
     if (item) {
-      capturing = isActionableChecklistItemText(item.text) && !represented.has(itemKey(item));
+      const echo = isAutomationWrittenTaskEcho(item, checkedCanonicalTaskKeys, echoContext);
+      capturing = !echo
+        && isActionableChecklistItemText(item.text)
+        && !represented.has(itemKey(item));
       if (capturing) additional.push(line);
     } else if (capturing && /^\s+\S/.test(line)) {
       additional.push(line);
@@ -2048,6 +2238,20 @@ function buildTaskProgressSnapshot(body) {
 }
 
 /**
+ * Strip trailing line/anchor references from a scope path pattern
+ * (e.g. `src/foo.py:10-20`, `path:12,30-40`, `path#L12-L20`).
+ *
+ * @param {string} pattern - Raw pattern before normalization.
+ * @returns {string} Path-only pattern for scope matching.
+ */
+function stripScopePatternLineReference(pattern) {
+  let p = String(pattern || '').trim();
+  p = p.replace(/#L\d+(?:-L?\d+)?$/i, '');
+  p = p.replace(/:\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/, '');
+  return p;
+}
+
+/**
  * Extract file-path glob patterns from the scope section text.
  * Looks for patterns like `runtime/**`, `src/foo.py`, or backtick-quoted paths.
  * Returns an array of pattern strings suitable for minimatch-style matching.
@@ -2061,12 +2265,18 @@ function extractScopePatterns(scopeText) {
 
   const patterns = new Set();
 
+  const addPattern = (raw) => {
+    const cleaned = stripScopePatternLineReference(raw);
+    if (!cleaned) return;
+    patterns.add(cleaned);
+  };
+
   // Match backtick-quoted paths (e.g., `runtime/**`, `src/foo.py`)
   const backtickPaths = text.match(/`([^`]+\.[a-z*]+[^`]*)`|`([^`]*\/[^`]+)`/gi) || [];
   backtickPaths.forEach(p => {
     const cleaned = p.replace(/`/g, '').trim();
     if (cleaned && (cleaned.includes('/') || cleaned.includes('*') || cleaned.includes('.'))) {
-      patterns.add(cleaned);
+      addPattern(cleaned);
     }
   });
 
@@ -2074,14 +2284,14 @@ function extractScopePatterns(scopeText) {
   const globPatterns = text.match(/(?:^|\s)([\w./-]+\*\*?[\w./*-]*)(?:\s|$|,)/gm) || [];
   globPatterns.forEach(p => {
     const cleaned = p.trim().replace(/,+$/, '');
-    if (cleaned) patterns.add(cleaned);
+    if (cleaned) addPattern(cleaned);
   });
 
   // Match explicit file paths with extensions (e.g., src/main.py, config.yml)
   const filePaths = text.match(/(?:^|\s)([\w][\w./-]*\.(?:py|js|ts|yml|yaml|json|md|txt|cfg|toml|ini))(?:\s|$|,|`)/gm) || [];
   filePaths.forEach(p => {
     const cleaned = p.trim().replace(/,+$/, '').replace(/`/g, '');
-    if (cleaned && cleaned.includes('/')) patterns.add(cleaned);
+    if (cleaned && cleaned.includes('/')) addPattern(cleaned);
   });
 
   return Array.from(patterns);
@@ -3225,6 +3435,97 @@ function resolveAgentRunFailurePause({
   };
 }
 
+function agentExecutionStartedForRound(agentExecutionStarted) {
+  if (agentExecutionStarted === undefined || agentExecutionStarted === null || agentExecutionStarted === '') {
+    return true;
+  }
+  return toBool(agentExecutionStarted, false);
+}
+
+function agentRoundRanForZeroActivity({ action, runResult, agentExecutionStarted }) {
+  if (!AGENT_EXECUTION_ACTIONS.has(action) || !runResult) {
+    return false;
+  }
+  if (['skipped', 'cancelled'].includes(runResult)) {
+    return false;
+  }
+  return agentExecutionStartedForRound(agentExecutionStarted);
+}
+
+function isDispatchRefusalRound({ action, runResult, agentExecutionStarted }) {
+  return (
+    ['run', 'fix'].includes(action) &&
+    runResult === 'skipped' &&
+    agentExecutionStarted === false
+  );
+}
+
+function evaluateDispatchRefusalStop(state = {}, { headSha = '', agentType = '', now = Date.now() } = {}) {
+  const count = toNumber(state.consecutive_dispatch_refusals, 0);
+  const threshold = DISPATCH_REFUSAL_ROUND_THRESHOLD;
+  const refusalHead = normalise(state.dispatch_refusal_head_sha) || normalise(state.head_sha);
+  const refusalAgent = normalise(state.dispatch_refusal_agent) || normalise(state.current_agent);
+  const head = normalise(headSha);
+  const agent = normalise(agentType);
+  const headChanged = Boolean(refusalHead && head && refusalHead !== head);
+  const agentChanged = Boolean(refusalAgent && agent && refusalAgent !== agent);
+  const lastAt = state.last_dispatch_refusal_at;
+  const lastMs = lastAt ? Date.parse(lastAt) : NaN;
+  const clearAtMs = Number.isFinite(lastMs) ? lastMs + DISPATCH_REFUSAL_CLEAR_MS : null;
+  const timeClears = clearAtMs !== null && now >= clearAtMs;
+  const clearAt = clearAtMs !== null ? new Date(clearAtMs).toISOString() : '';
+  const stopped = count >= threshold && !headChanged && !agentChanged && !timeClears;
+  return {
+    count,
+    threshold,
+    stopped,
+    headChanged,
+    agentChanged,
+    timeClears,
+    clearAt,
+  };
+}
+
+async function summarizeDispatchRefusedStopsForPullRequests({
+  github,
+  context,
+  pullRequests = [],
+  core,
+} = {}) {
+  let stoppedCount = 0;
+  let pastClearTimeCount = 0;
+  const now = Date.now();
+  for (const pr of pullRequests) {
+    if (!pr || !pr.number) {
+      continue;
+    }
+    try {
+      const { state } = await loadKeepaliveState({
+        github,
+        context,
+        prNumber: pr.number,
+      });
+      const activeState = state || {};
+      const evalResult = evaluateDispatchRefusalStop(activeState, {
+        headSha: pr.head?.sha || activeState.head_sha,
+        agentType: activeState.current_agent,
+        now,
+      });
+      if (evalResult.stopped) {
+        stoppedCount += 1;
+      }
+      if (evalResult.count >= evalResult.threshold && evalResult.timeClears) {
+        pastClearTimeCount += 1;
+      }
+    } catch (error) {
+      core?.debug?.(`Dispatch-refusal sweep skipped PR #${pr.number}: ${error.message}`);
+    }
+  }
+  const text =
+    `Dispatch-refused stops: ${stoppedCount}; past clear time: ${pastClearTimeCount}`;
+  return { stoppedCount, pastClearTimeCount, text };
+}
+
 /**
  * Remove every concrete `agent:<key>` label on a PR except `agent:<keepAgent>`.
  * `agent:auto` and the control labels (agent:rate-limited, ...) are never removed,
@@ -3826,11 +4127,16 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     // Treat the persisted state as the source of truth; updateKeepaliveLoopSummary
     // increments or resets this counter after each agent run.
     // forceRetry resets this counter as well — the user wants a fresh start.
-    const zeroActivityThreshold = 2;
+    const zeroActivityThreshold = ZERO_ACTIVITY_ROUND_THRESHOLD;
     const persistedConsecutiveZeroActivityRounds = forceRetry
       ? 0
       : toNumber(state.consecutive_zero_activity_rounds, 0);
     const shouldStopForZeroActivity = persistedConsecutiveZeroActivityRounds >= zeroActivityThreshold;
+    const dispatchRefusalStop = evaluateDispatchRefusalStop(state, {
+      headSha: pr.head.sha,
+      agentType,
+    });
+    const shouldStopForDispatchRefusal = dispatchRefusalStop.stopped;
 
     const prevCompleteGateFailureRounds = toNumber(state.complete_gate_failure_rounds, 0);
     // Only increment the complete-gate-failure counter when gate actually failed
@@ -4072,6 +4378,15 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         action = 'stop';
         reason = 'tasks-complete';
       }
+    } else if (shouldStopForDispatchRefusal) {
+      action = 'stop';
+      reason = 'dispatch-refused';
+      if (core) {
+        core.warning(
+          `Dispatcher refused ${dispatchRefusalStop.count} consecutive agent starts on this head — stopping until ` +
+          'a new head, a different agent, or 24 hours since the last refusal.',
+        );
+      }
     } else if (shouldStopForZeroActivity) {
       // Zero file changes and zero task completion for multiple consecutive rounds = infrastructure failure.
       // Stop immediately — no amount of retries will help without manual intervention.
@@ -4091,6 +4406,21 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     } else if (tasksRemaining) {
       action = 'run';
       reason = 'ready';
+    }
+
+    if (
+      shouldStopForDispatchRefusal &&
+      ['run', 'fix'].includes(action) &&
+      !forceRetry
+    ) {
+      action = 'stop';
+      reason = 'dispatch-refused';
+      if (core) {
+        core.warning(
+          `Dispatcher refused ${dispatchRefusalStop.count} consecutive agent starts on this head — stopping until ` +
+          'a new head, a different agent, or 24 hours since the last refusal.',
+        );
+      }
     }
 
     // Another hosted round would repeat work GitHub already refused for this exact head, whether it
@@ -5057,17 +5387,52 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     // Negative deltas should not be treated as activity for zero-activity detection.
     const zeroActivityTaskDelta = totalsStable ? Math.max(0, tasksCompletedThisRound) : 0;
     const actionRunsAgent = AGENT_EXECUTION_ACTIONS.has(action);
+    const agentRoundRan = agentRoundRanForZeroActivity({
+      action,
+      runResult,
+      agentExecutionStarted,
+    });
     const zeroActivityCandidate =
-      actionRunsAgent &&
+      agentRoundRan &&
       currentIteration > 0 &&
       agentFilesChanged === 0 &&
       zeroActivityTaskDelta === 0 &&
       !checklistChanged;
     const consecutiveZeroActivityRounds = zeroActivityCandidate
       ? previousZeroActivityRounds + 1
-      : actionRunsAgent
+      : agentRoundRan
         ? 0
         : previousZeroActivityRounds;
+    let consecutiveDispatchRefusals = toNumber(previousState?.consecutive_dispatch_refusals, 0);
+    let lastDispatchRefusalAt = normalise(previousState?.last_dispatch_refusal_at);
+    let dispatchRefusalHeadSha =
+      normalise(previousState?.dispatch_refusal_head_sha) || normalise(previousState?.head_sha);
+    let dispatchRefusalAgent =
+      normalise(previousState?.dispatch_refusal_agent) || normalise(previousState?.current_agent);
+    const dispatchRefusalPause = evaluateDispatchRefusalStop(previousState || {}, {
+      headSha: resolvedHeadSha,
+      agentType,
+    });
+    if (dispatchRefusalPause.headChanged || dispatchRefusalPause.agentChanged) {
+      consecutiveDispatchRefusals = 0;
+      lastDispatchRefusalAt = '';
+      dispatchRefusalHeadSha = '';
+      dispatchRefusalAgent = '';
+    } else if (isDispatchRefusalRound({ action, runResult, agentExecutionStarted })) {
+      consecutiveDispatchRefusals += 1;
+      lastDispatchRefusalAt = new Date().toISOString();
+      dispatchRefusalHeadSha = normalise(resolvedHeadSha);
+      dispatchRefusalAgent = normalise(agentType);
+    } else if (agentRoundRan) {
+      consecutiveDispatchRefusals = 0;
+      lastDispatchRefusalAt = '';
+      dispatchRefusalHeadSha = '';
+      dispatchRefusalAgent = '';
+    }
+    const dispatchRefusalClearAt =
+      lastDispatchRefusalAt
+        ? new Date(Date.parse(lastDispatchRefusalAt) + DISPATCH_REFUSAL_CLEAR_MS).toISOString()
+        : '';
     const metricsIteration = actionRunsAgent ? currentIteration + 1 : currentIteration;
     const durationMs = resolveDurationMs({
       durationMs: toOptionalNumber(inputs.duration_ms ?? inputs.durationMs),
@@ -5153,6 +5518,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       ...(allTasksComplete ? [`| Agent status | ✅ ALL TASKS COMPLETE |`] : runFailed ? [`| Agent status | ❌ AGENT FAILED |`] : []),
       `| Gate | ${gateConclusion || 'unknown'} |`,
       `| Tasks | ${tasksComplete}/${tasksTotal} complete |`,
+      `| Zero-activity rounds | ${consecutiveZeroActivityRounds}/${ZERO_ACTIVITY_ROUND_THRESHOLD} |`,
+      `| Dispatch refusals | ${consecutiveDispatchRefusals}/${DISPATCH_REFUSAL_ROUND_THRESHOLD} |`,
+      ...(dispatchRefusalClearAt
+        ? [`| Dispatch-refused clears | ${dispatchRefusalClearAt} or new head / other agent |`]
+        : []),
       `| Timeout | ${formatTimeoutMinutes(timeoutStatus.resolvedMinutes)} min (${timeoutStatus.source || 'default'}) |`,
       `| Keepalive | ${keepaliveEnabled ? '✅ enabled' : '❌ disabled'} |`,
       `| Autofix | ${autofixEnabled ? '✅ enabled' : '❌ disabled'} |`,
@@ -5549,6 +5919,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       rounds_without_task_completion: roundsWithoutTaskCompletion,
       // Infrastructure failure detection (zero files + zero tasks multiple rounds)
       consecutive_zero_activity_rounds: consecutiveZeroActivityRounds,
+      consecutive_dispatch_refusals: consecutiveDispatchRefusals,
+      ...(lastDispatchRefusalAt ? { last_dispatch_refusal_at: lastDispatchRefusalAt } : {}),
+      ...(dispatchRefusalHeadSha ? { dispatch_refusal_head_sha: dispatchRefusalHeadSha } : {}),
+      ...(dispatchRefusalAgent ? { dispatch_refusal_agent: dispatchRefusalAgent } : {}),
       complete_gate_failure_rounds: completeGateFailureRounds,
       complete_gate_failure_rounds_max: completeGateFailureMax,
       // Track consecutive fix attempts so evaluate can bypass after threshold
@@ -7252,4 +7626,8 @@ module.exports = {
   buildAuthorityChallengeEvidence,
   parseCapabilityBundlesInput,
   selectEscalationDisposition,
+  evaluateDispatchRefusalStop,
+  summarizeDispatchRefusedStopsForPullRequests,
+  agentRoundRanForZeroActivity,
+  isDispatchRefusalRound,
 };

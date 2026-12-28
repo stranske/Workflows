@@ -89,6 +89,13 @@ and full model outputs must be represented by hashes, excerpts of bounded
 length, or artifact references** — never inlined. Output *data* lives in named
 artifacts referenced by the manifest, not in the envelope body.
 
+Consumer conformance diagnostics (CLI stderr and `--report-json` violations for
+ingested satellite schemas such as `capability-bundle/v1`) must likewise stay
+**instance-free**: report jsonschema validator keywords and JSON pointers only,
+never echo rejected field values. The canonical `scripts/validate_run_contract.py`
+implementation is owned by Workflows (see Design Decision); consumer repos should
+coordinate validator changes there rather than forking disclosure fixes locally.
+
 ## Pension-Data reference run
 
 `stranske/Pension-Data` is the fleet's first conforming **producer** for this

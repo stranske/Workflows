@@ -24,7 +24,7 @@
       "bytes": 13804
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/summary.json": {
-      "sha256": "1d83cf815d8601ea397b12004c47986090376e9b8223348007a3a1f6b5d6f4d2",
+      "sha256": "b28eafb0d4c308ffe8e7da82f473bfbfab5d52f7d55a60d2086af237aae56075",
       "bytes": 142647
     },
     "docs/evidence/issue-3743/shebang-rejection/matched-comparison/baseline-command.json": {
@@ -56,12 +56,12 @@
       "bytes": 128374
     },
     "scripts/check_deliberate_break.py": {
-      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-      "bytes": 64568
+      "sha256": "c6eb0df0b75a9c37838404f1f2bc064ff1f209e6ff294d4c61e7c54005dbec62",
+      "bytes": 65389
     },
     "templates/consumer-repo/scripts/check_deliberate_break.py": {
-      "sha256": "585e3950f49ade795058fb0466d2df4ea6328ce1724ec273e686c1b82c6b1a6a",
-      "bytes": 64568
+      "sha256": "c6eb0df0b75a9c37838404f1f2bc064ff1f209e6ff294d4c61e7c54005dbec62",
+      "bytes": 65389
     },
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py": {
       "sha256": "e1a4ad6a51b8a29075e63a1ba67c3a294cd438a07abf27595d26d7f40e1ab89a",
@@ -70,10 +70,10 @@
   },
   "archive": {
     "path": "proof.tar.gz",
-    "sha256": "47be4a0361114bed3973160679300f42230a93e2c484a4feff457f64dfa032ce",
-    "bytes": 43674,
+    "sha256": "e99786f9ce7cee966a84d77043b24ae0282380083254b844e01a9bfa7dc4c9c7",
+    "bytes": 43689,
     "verified_manifest_members": 47,
-    "manifest_sha256": "81bca0fcab9fea99144f0d163a69063b4e3d26476b863fcfcfe593b6e8951c84"
+    "manifest_sha256": "842ae80f6cc47d8704616dbf5be7e025b52ea2e2f8a620fcbef0bc0dc13ab676"
   },
   "commands": {
     "literal-pytest": {
@@ -269,6 +269,6 @@
   },
   "binding_refresh": {
     "check_date": "2026-12-27",
-    "scope": "Refresh current bindings after verify_spec absent-on-base hardening (PR #6285)."
+    "scope": "Refresh current bindings after check_deliberate_break.py contract-target fix (issue #6392)."
   }
 }

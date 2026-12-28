@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from importlib import import_module, metadata
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 _OSERROR_UNICODE_INDEX_ERRORS = (OSError, UnicodeError, IndexError)
 _SUBPROCESS_IMPORT_OS_ERRORS = (
@@ -352,6 +352,11 @@ def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | 
     break_paths = _candidate_paths(break_line)
     if break_paths:
         return break_paths[0]
+
+    if re.search(r"\bcontract\b", break_line, re.IGNORECASE):
+        for path in _candidate_paths(named_line):
+            if path.lower().endswith(".md"):
+                return path
 
     text_mutation = re.search(
         r"\b(?:drop|remove|omit)\s+`[^`]+`\s+from\s+the\s+text\b", break_line, re.IGNORECASE
@@ -1046,6 +1051,29 @@ def _pytest_reported_no_collectors_for_selected(
     return file_part in normalized
 
 
+def _missing_module_is_break_file(missing: str, break_file: str) -> bool:
+    """Return whether a collection-time missing module is the declared new break-file module.
+
+    Any dotted suffix of the break file's path counts (``src/pkg/mod.py`` may be imported as
+    ``pkg.mod``), as does a missing parent package of that path when the package itself is new.
+    """
+    path = PurePosixPath(break_file.replace("\\", "/"))
+    if path.suffix != ".py":
+        return False
+    parts = [*path.parent.parts, path.stem]
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    parts = [part for part in parts if part not in ("", ".")]
+    if not parts:
+        return False
+    for start in range(len(parts)):
+        candidate = parts[start:]
+        dotted = ".".join(candidate)
+        if missing == dotted or (len(candidate) > 1 and dotted.startswith(f"{missing}.")):
+            return True
+    return False
+
+
 def _missing_module_from_pytest_output(
     *streams: str | None, executed_test_id: str | None = None
 ) -> str | None:
@@ -1635,23 +1663,15 @@ def verify_spec(
         "break_file": spec.break_file,
         "command": list(spec.command),
     }
-    if missing is not None and targets_new_on_head:
-        return _json_result(
-            VERDICT_PASS,
-            reason="head-passed-new-test-file-on-base",
-            missing_module=missing,
-            **new_head_pass_fields,
-        )
     if (
-        targets_new_on_head
-        and _is_pytest_command(spec.command)
-        and _pytest_reported_no_collectors_for_selected(
-            base_run.stdout, base_run.stderr, selected_test_id=spec.test_id
-        )
+        missing is not None
+        and targets_new_on_head
+        and _missing_module_is_break_file(missing, spec.break_file)
     ):
         return _json_result(
             VERDICT_PASS,
             reason="head-passed-new-test-file-on-base",
+            missing_module=missing,
             **new_head_pass_fields,
         )
     if missing is not None:

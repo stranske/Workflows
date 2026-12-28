@@ -17,6 +17,11 @@ from tests.workflows.github_scripts.consumer_primary_runtime_black import (
     run_consumer_black_check,
     write_consumer_black_workspace,
 )
+from tests.workflows.github_scripts.consumer_primary_runtime_mypy import (
+    TRIP_PLANNER_MYPY_SHIPMENT_PATHS,
+    run_consumer_mypy_check,
+    write_consumer_mypy_workspace,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
@@ -75,6 +80,48 @@ def test_scheduled_canary_plan_selects_trip_planner_formatter_paths(
         "scripts/interop_self_check.py",
         ".github/scripts/gate_summary.py",
     } <= set(delivery["affected_paths"])
+
+
+@pytest.fixture(scope="module")
+def trip_planner_mypy_shipment_sources(compiled_manifest: CompiledManifest) -> dict[str, Path]:
+    sources: dict[str, Path] = {}
+    for name in TRIP_PLANNER_MYPY_SHIPMENT_PATHS:
+        entry = next(entry for entry in compiled_manifest.all_entries() if entry.target == name)
+        source = REPO_ROOT / entry.resolved_source
+        assert source.is_file(), f"missing shipment source for {name}: {source}"
+        sources[name] = source
+    return sources
+
+
+def test_mypy_matches_reusable_python_ci(
+    tmp_path: Path, trip_planner_mypy_shipment_sources: dict[str, Path]
+) -> None:
+    """Check mypy on shipped scripts matches reusable-10-ci-python's consumer gate."""
+    workspace = write_consumer_mypy_workspace(tmp_path, trip_planner_mypy_shipment_sources)
+    completed = run_consumer_mypy_check(workspace)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_check_test_reversal_pre_typeguard_mypy_fails_consumer_primary_runtime(
+    tmp_path: Path, trip_planner_mypy_shipment_sources: dict[str, Path]
+) -> None:
+    """Deliberate-break guard: bool _is_test_function fails the matrix mypy gate (#6389)."""
+
+    def _revert_typeguard(_destination: Path, text: str) -> str:
+        return text.replace(
+            "def _is_test_function(node: ast.AST) -> TypeGuard[_TestFunc]:",
+            "def _is_test_function(node: ast.AST) -> bool:",
+        ).replace("from typing import TypeGuard\n", "")
+
+    workspace = write_consumer_mypy_workspace(
+        tmp_path, trip_planner_mypy_shipment_sources, mutate=_revert_typeguard
+    )
+    completed = run_consumer_mypy_check(workspace)
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "scripts/check_test_reversal.py" in output
+    assert 'Incompatible types in "yield"' in output
+    assert '"stmt" has no attribute "name"' in output
 
 
 def test_black_format_matches_pre_commit_gate(

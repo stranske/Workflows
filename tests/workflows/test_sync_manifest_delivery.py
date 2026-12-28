@@ -906,6 +906,7 @@ def _run_maint68_detect_and_apply(
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "manifest.json").write_text(json.dumps(plan), encoding="utf-8")
     (workdir / "workflows").symlink_to(REPO_ROOT, target_is_directory=True)
+    (workdir / ".product-edit-tools").symlink_to(REPO_ROOT, target_is_directory=True)
     consumer = workdir / "consumer"
     consumer.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=consumer, check=True)
@@ -1006,11 +1007,15 @@ def test_maint68_detect_and_apply_preserves_trip_planner_python_315_pins(
         assert target not in tp_targets
         assert f"- {target}:" in tp_summary
 
+    template_seeded = {
+        ".github/workflows/backplane-conformance.yml": template_backplane,
+        ".github/workflows/ci-python-versions.env": "CI_PYTHON_VERSIONS=3.14\nCI_PYTHON_VERSION=3.14\n",
+    }
     tpl_consumer, tpl_targets, _ = _run_maint68_detect_and_apply(
         tmp_path / "template",
         plan=plan,
         repo="stranske/Template",
-        consumer_files=seeded_files,
+        consumer_files=template_seeded,
     )
     tpl_backplane = yaml.safe_load(
         (tpl_consumer / ".github" / "workflows" / "backplane-conformance.yml").read_text(

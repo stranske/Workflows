@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import os
 import sys
@@ -32,7 +33,9 @@ def _import_acceptance_module(issue_number: int) -> ModuleType | None:
     if issue_number not in _CANONICAL_ACCEPTANCE_ISSUES:
         return None
     try:
-        from scripts import issue_6054_acceptance as mod
+        # Workflows-only module. A static import fails type checking in consumers, which receive
+        # runner_lib without it.
+        mod = importlib.import_module("scripts.issue_6054_acceptance")
     except ImportError:
         return None
     current_repo = os.environ.get("GITHUB_REPOSITORY", "stranske/Workflows")
