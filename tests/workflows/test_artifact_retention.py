@@ -8,7 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = re.compile(r"(?<![\w./:-])(?:[\w.-]+/)*[\w.-]+\.(?:py|sh|[cm]?js)(?![\w./-])")
-ARTIFACT_QUERY = re.compile(r"""actions/artifacts\?([^\s"'`]+)""")
+ARTIFACT_QUERY = re.compile(r"""actions/artifacts(?:\?([^\s"'`]*))?(?=$|[\s"'`])""")
 
 
 def _mapping(node):
@@ -19,7 +19,7 @@ def _mapping(node):
 def _has_unfiltered_artifact_query(source: str) -> bool:
     for query in ARTIFACT_QUERY.findall(source):
         parameters = query.split("&")
-        if "per_page=100" in parameters and not any(
+        if not any(
             parameter.startswith("name=") and parameter != "name=" for parameter in parameters
         ):
             return True
@@ -87,17 +87,22 @@ def test_artifact_listing_scanner_checks_step_bodies_and_scripts(tmp_path, step,
 
 
 @pytest.mark.parametrize(
-    "query, unfiltered",
+    "suffix, unfiltered",
     [
-        ("per_page=100", True),
-        ("per_page=100&name=", True),
-        ("per_page=100&filename=snapshot", True),
-        ("per_page=100&name=snapshot", False),
-        ("name=snapshot&per_page=100", False),
+        ("?per_page=100", True),
+        ("?per_page=30", True),
+        ("?page=1", True),
+        ("", True),
+        ("?per_page=100&name=", True),
+        ("?per_page=100&filename=snapshot", True),
+        ("?per_page=100&name=snapshot", False),
+        ("?name=snapshot&per_page=100", False),
+        ("?name=snapshot", False),
+        ("/42/zip", False),
     ],
 )
-def test_artifact_listing_scanner_accepts_name_filters(query, unfiltered):
-    assert _has_unfiltered_artifact_query(f"'actions/artifacts?{query}'") is unfiltered
+def test_artifact_listing_scanner_accepts_name_filters(suffix, unfiltered):
+    assert _has_unfiltered_artifact_query(f"'actions/artifacts{suffix}'") is unfiltered
 
 
 def test_health44_preserves_branch_check_and_snapshot_upload():
