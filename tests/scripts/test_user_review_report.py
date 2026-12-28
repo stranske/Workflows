@@ -488,6 +488,18 @@ def test_fleet_total_decides(
     )
     assert "status: PASS" in lines[-1]
 
+    # The JSON status also comes from the total, not from the last product (5/40 alone).
+    json_exit_code = user_review_report.main(
+        ["--fleet", "--json", "--registry", str(registry_path)],
+        runner=runner,
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert json_exit_code == 0
+    assert report["repos"]["stranske/Product-C"]["reviewed_prs"] == 5
+    assert report["total"]["reviewed_prs"] == 40
+    assert report["total"]["status"] == "PASS"
+    assert report["status"] == "PASS"
+
 
 def test_default_fleet_uses_registry_not_top_up_list() -> None:
     """Fleet list comes from active config/repo_review_registry.json entries minus Workflows/Orchestrator."""
