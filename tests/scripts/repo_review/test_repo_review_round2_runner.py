@@ -1560,8 +1560,137 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
     assert "USER" not in env
 
 
+@pytest.mark.parametrize(
+    "proposed_scope",
+    ["audit", "refactor", "fix", None],
+    ids=["audit", "refactor", "fix", "omitted"],
+)
+@pytest.mark.parametrize("round1_scope", ["fix", None], ids=["explicit-fix", "implicit-fix"])
+@pytest.mark.parametrize("source_mark", ["agree-keep", "agree-merge", None])
+@pytest.mark.parametrize("with_meta", [False, True], ids=["without-meta", "with-meta"])
+def test_round2_merge_proposal_preserves_fix_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    proposed_scope: str | None,
+    round1_scope: str | None,
+    source_mark: str | None,
+    with_meta: bool,
+) -> None:
+    repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
+    (tmp_path / "reviewed").mkdir()
+    monkeypatch.setattr(
+        runner,
+        "load_registry",
+        lambda _path: (tmp_path, [], [SimpleNamespace(repo=repo, local_path="reviewed")], []),
+    )
+    monkeypatch.setattr(runner, "validate_reviewed_source_commit", lambda *_args: "")
+    round1_candidate = _candidate()
+    if round1_scope is not None:
+        round1_candidate["scope"] = round1_scope
+    _write_round1_findings(agents["codex"], agent="codex", candidates=[round1_candidate])
+    other_title = "Keep the independent finding"
+    _write_round1_findings(agents["claude"], agent="claude", candidates=[_candidate(other_title)])
+    keep = {
+        "source_agent": "codex",
+        "candidate_index": 1,
+        "mark": "agree-keep",
+        "reason": "The existing finding identifies a missing check.",
+    }
+    merge_proposal = {"title": "Add the missing check"}
+    if proposed_scope is not None:
+        merge_proposal["scope"] = proposed_scope
+    merge = {
+        **keep,
+        "mark": "agree-merge",
+        "merge_proposal": merge_proposal,
+    }
+    keep_other = {**keep, "source_agent": "claude"}
+    source_marks = {"agree-keep": [keep], "agree-merge": [merge], None: []}
+    meta_title = "Audit recurring coverage gaps"
+    meta_proposal: dict[str, object] = {"proposed": False}
+    if with_meta:
+        meta_proposal = {
+            "proposed": True,
+            "scope": "audit",
+            "title": meta_title,
+            "pattern": "Independent findings point to missing checks.",
+            "rationale": "An inventory would identify other gaps in the same area.",
+            "supporting_candidate_indexes": [
+                {"agent": agent, "candidate_index": 1} for agent in agents
+            ],
+            "tasks": ["Enumerate missing checks.", "Classify each gap.", "File follow-up issues."],
+            "acceptance_criteria": [
+                "The audit report lists each reviewed check.",
+                "The report classifies findings by impact.",
+                "Per-instance follow-up issues cover confirmed gaps.",
+            ],
+            "non_goals": ["Do not bundle per-instance fixes into a single PR."],
+            "priority": "normal",
+            "confidence": "medium",
+        }
+    outputs: dict[str, dict[str, object]] = {
+        agent: {
+            "repo": repo,
+            "agent": agent,
+            "turn": 1,
+            "marks": [keep_other, *marks],
+            "meta_candidate_proposal": meta_proposal,
+        }
+        for agent, marks in (("codex", source_marks[source_mark]), ("claude", [merge]))
+    }
+    replay = False
+
+    def invoke_agent(
+        agent: str, _prompt: str, *, progress_files: tuple[Path, ...], **_kwargs: object
+    ) -> tuple[bool, str]:
+        assert not replay, "cached proposals must converge without another call"
+        (out_path,) = progress_files
+        assert out_path == runner.round2_turn_path(output_dir, repo, 1, agent)
+        out_path.write_text(json.dumps(outputs[agent]) + "\n", encoding="utf-8")
+        return True, "ok"
+
+    monkeypatch.setattr(runner, "invoke_agent", invoke_agent)
+
+    args = _run_args(repo, output_dir, tmp_path / "registry.json", dry_run=False)
+    args.max_turns = 2
+    first_result = runner.run(args)
+    converged_path = runner.round2_converged_path(output_dir, repo)
+    first_candidates = None
+    if first_result == 0:
+        first_candidates = json.loads(converged_path.read_text(encoding="utf-8"))[
+            "converged_candidates"
+        ]
+    converged_path.unlink(missing_ok=True)
+    replay = True
+    replay_result = runner.run(args)
+
+    assert (first_result, replay_result) == (0, 0)
+    converged = json.loads(converged_path.read_text(encoding="utf-8"))
+    assert converged["turns_completed"] == 1
+    assert converged["converged_candidates"] == first_candidates
+    assert sorted(
+        (candidate["title"], candidate["scope"]) for candidate in converged["converged_candidates"]
+    ) == [("Add the missing check", "fix"), (other_title, "fix")]
+    if with_meta:
+        assert converged["meta_status"] == "converged"
+        assert converged["meta_candidate"]["title"] == meta_title
+        assert converged["meta_candidate"]["scope"] == "audit"
+    else:
+        assert converged["meta_candidate"] is None
+    state = runner.load_state(output_dir, repo)
+    assert state.status == "round2-converged"
+    assert state.round2_converged_path == str(converged_path.resolve())
+
+
+@pytest.mark.parametrize(
+    ("first_scope", "second_scope"),
+    [(None, None), ("audit", "refactor"), ("refactor", "audit")],
+    ids=["null-scopes", "audit-first", "refactor-first"],
+)
 def test_synthesize_converged_collapses_duplicate_merges_and_surfaces_human_work(
     tmp_path: Path,
+    first_scope: str | None,
+    second_scope: str | None,
 ) -> None:
     repo = "stranske/Example"
     output_dir = tmp_path / "review"
@@ -1579,12 +1708,12 @@ def test_synthesize_converged_collapses_duplicate_merges_and_surfaces_human_work
         runner.CandidateKey("codex", 1): runner.CandidateResolution(
             key=runner.CandidateKey("codex", 1),
             status="converged-merge",
-            merge_proposal=proposal,
+            merge_proposal={**proposal, "scope": first_scope},
         ),
         runner.CandidateKey("codex", 2): runner.CandidateResolution(
             key=runner.CandidateKey("codex", 2),
             status="converged-merge",
-            merge_proposal=proposal,
+            merge_proposal={**proposal, "scope": second_scope},
         ),
         runner.CandidateKey("codex", 3): runner.CandidateResolution(
             key=runner.CandidateKey("codex", 3),
@@ -1620,8 +1749,11 @@ def test_synthesize_converged_collapses_duplicate_merges_and_surfaces_human_work
         deadlocked_reason_max_turns_exhausted=False,
     )
 
-    assert [candidate["title"] for candidate in payload["converged_candidates"]] == ["Merged seam"]
-    assert payload["converged_candidates"][0]["origin"]["merged_from"] == [
+    (candidate,) = payload["converged_candidates"]
+    assert candidate["title"] == "Merged seam"
+    assert candidate["required_change"] == "One joined change."
+    assert candidate["scope"] == "fix"
+    assert candidate["origin"]["merged_from"] == [
         {"agent": "codex", "round1_index": 1},
         {"agent": "codex", "round1_index": 2},
     ]
