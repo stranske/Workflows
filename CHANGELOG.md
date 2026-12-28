@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes are called out with a **BREAKING** marker and scheduled according to the policy in `COMPATIBILITY.md`.
 
+## [1.66.1](https://github.com/stranske/Workflows/compare/v1.66.0...v1.66.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **maint-90:** recognize the second stock ending of Codex receipts ([#6537](https://github.com/stranske/Workflows/issues/6537)) ([061402a](https://github.com/stranske/Workflows/commit/061402a616ceaec499a64d3bb2dc92882f6d27a8))
+* **sync:** let Renovate refresh every requirements.lock, and widen the uv age rule ([#6538](https://github.com/stranske/Workflows/issues/6538)) ([a1f8530](https://github.com/stranske/Workflows/commit/a1f85309a6dd7e3760e2b583f26bb6a4f2e53c5b))
+
 ## [1.66.0](https://github.com/stranske/Workflows/compare/v1.65.3...v1.66.0) (2026-12-28)
 
 
