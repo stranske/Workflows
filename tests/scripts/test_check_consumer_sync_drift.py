@@ -5566,17 +5566,32 @@ def test_new_source_target_pair_starts_enrollment_at_manifest_commit(
 
 
 @pytest.mark.parametrize(
-    ("retarget", "change_age", "previous_target_edited", "expected_state"),
+    ("retarget", "change_age", "previous_target_edited", "shared_baseline", "expected_state"),
     [
-        pytest.param(True, timedelta(minutes=20), False, "pending_delivery", id="recent-retarget"),
         pytest.param(
-            False, timedelta(minutes=20), False, "pending_delivery", id="recent-target-edit"
+            True, timedelta(minutes=20), False, False, "pending_delivery", id="recent-retarget"
         ),
         pytest.param(
-            False, timedelta(hours=112), False, "untracked_drift", id="overdue-target-edit"
+            False, timedelta(minutes=20), False, False, "pending_delivery", id="recent-target-edit"
         ),
         pytest.param(
-            True, timedelta(minutes=20), True, "untracked_drift", id="retarget-after-overdue-edit"
+            False, timedelta(hours=112), False, False, "untracked_drift", id="overdue-target-edit"
+        ),
+        pytest.param(
+            True,
+            timedelta(minutes=20),
+            True,
+            False,
+            "untracked_drift",
+            id="retarget-after-overdue-edit",
+        ),
+        pytest.param(
+            True,
+            timedelta(minutes=20),
+            True,
+            True,
+            "untracked_drift",
+            id="retarget-after-overdue-edit-with-shared-baseline",
         ),
     ],
 )
@@ -5586,6 +5601,7 @@ def test_symlink_source_change_starts_delivery_lease(
     retarget: bool,
     change_age: timedelta,
     previous_target_edited: bool,
+    shared_baseline: bool,
     expected_state: str,
 ) -> None:
     """Both retargeting a symlink and editing its target can start the lease."""
@@ -5603,7 +5619,9 @@ def test_symlink_source_change_starts_delivery_lease(
     impl_b = repo_dir / "implementations" / "b.py"
     impl_a.parent.mkdir(parents=True)
     impl_a.write_text("implementation A\n", encoding="utf-8")
-    impl_b.write_text("implementation B\n", encoding="utf-8")
+    impl_b.write_text(
+        "implementation A\n" if shared_baseline else "implementation B\n", encoding="utf-8"
+    )
     link = repo_dir / "scripts" / "canonical.py"
     link.parent.mkdir(parents=True)
     manifest = repo_dir / ".github" / "sync-manifest.yml"
@@ -5625,6 +5643,11 @@ def test_symlink_source_change_starts_delivery_lease(
     if previous_target_edited:
         impl_a.write_text("updated implementation A\n", encoding="utf-8")
         _git_commit(repo_dir, "edit A while it is still linked", previous_edit_iso)
+
+    if shared_baseline:
+        impl_b.write_text("implementation B\n", encoding="utf-8")
+        unused_target_edit_iso = (now - timedelta(hours=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _git_commit(repo_dir, "edit B while A is still linked", unused_target_edit_iso)
 
     if retarget:
         link.unlink()
@@ -5691,6 +5714,7 @@ def test_symlink_source_change_starts_delivery_lease(
     assert state["blocking"] is (expected_state == "untracked_drift")
     assert state["uncovered_since"] == changed_iso
     assert changed_file in state["reason"]
+    assert changed_iso in state["reason"]
 
 
 def test_symlink_unmatched_custom_content_anchored_at_enrollment(

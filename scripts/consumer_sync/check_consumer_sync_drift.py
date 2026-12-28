@@ -1846,7 +1846,8 @@ def _resolve_source_item_change(
         content_history = file_history
         content_label = file_label
         link_at = None
-        if item.local_file.is_symlink():
+        is_symlink = item.local_file.is_symlink()
+        if is_symlink:
             # The consumer receives the target's contents. The symlink blob only
             # records its path, which still bounds when those contents applied.
             resolved_file = item.local_file.resolve()
@@ -1868,20 +1869,16 @@ def _resolve_source_item_change(
         )
         if match_status == "error":
             return None
+        matched_change = None
         if matched_idx is not None:
             source_at = content_history[matched_idx - 1].committed_at
             if link_at is not None and link_at >= source_at:
-                source_at = link_at
-                content_label = file_label
-            status, enrolled_at = _lookup_enrollment(source_at)
-            if status == "error":
-                return None
-            selected_at = max(enrolled_at, source_at) if enrolled_at is not None else source_at
-            label = (
-                content_label if selected_at == source_at else _label_for(selected_at, enrolled_at)
-            )
-            return selected_at, label
-        if item.local_file.is_symlink():
+                matched_change = (link_at, file_label)
+            else:
+                matched_change = (source_at, content_label)
+        if is_symlink and (matched_change is None or matched_change[0] == link_at):
+            # A match predating the retarget may never have been synced through
+            # the current link. Check whether the previous target diverged earlier.
             previous_match = _find_previous_symlink_target_match(
                 file_history,
                 item,
@@ -1891,17 +1888,17 @@ def _resolve_source_item_change(
                 file_history_cache,
             )
             if previous_match is not None:
-                source_at, source_label = previous_match
-                status, enrolled_at = _lookup_enrollment(source_at)
-                if status == "error":
-                    return None
-                selected_at = max(enrolled_at, source_at) if enrolled_at is not None else source_at
-                label = (
-                    source_label
-                    if selected_at == source_at
-                    else _label_for(selected_at, enrolled_at)
-                )
-                return selected_at, label
+                matched_change = previous_match
+        if matched_change is not None:
+            source_at, source_label = matched_change
+            status, enrolled_at = _lookup_enrollment(source_at)
+            if status == "error":
+                return None
+            selected_at = max(enrolled_at, source_at) if enrolled_at is not None else source_at
+            label = (
+                source_label if selected_at == source_at else _label_for(selected_at, enrolled_at)
+            )
+            return selected_at, label
         if item.remote_text is not None or item.remote_sha is None:
             # Readable remote file matched no historical canonical commit (consumer-side
             # drift): anchor from when this requirement first applied rather than letting
