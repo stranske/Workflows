@@ -434,13 +434,11 @@ def _write_attested_turn_cache(
     agents: dict[str, Path],
     turn: int = 1,
     prior_turn_paths: list[Path] | None = None,
-    outputs: dict[str, dict[str, object]] | None = None,
 ) -> None:
     for agent in agents:
         out_path = runner.round2_turn_path(output_dir, repo, turn, agent)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        output = outputs[agent] if outputs is not None else {}
-        out_path.write_text(json.dumps(output) + "\n", encoding="utf-8")
+        out_path.write_text("{}\n", encoding="utf-8")
         manifest, error = runner.round2_input_manifest(
             repo=repo,
             turn=turn,
@@ -1565,7 +1563,6 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
 @pytest.mark.parametrize("proposed_scope", ["audit", "refactor"])
 @pytest.mark.parametrize("round1_scope", ["fix", None], ids=["explicit-fix", "implicit-fix"])
 @pytest.mark.parametrize("source_mark", ["agree-keep", "agree-merge", None])
-@pytest.mark.parametrize("cached", [False, True], ids=["fresh-turn", "cached-turn"])
 @pytest.mark.parametrize("with_meta", [False, True], ids=["without-meta", "with-meta"])
 def test_round2_merge_proposal_preserves_fix_scope(
     tmp_path: Path,
@@ -1573,7 +1570,6 @@ def test_round2_merge_proposal_preserves_fix_scope(
     proposed_scope: str,
     round1_scope: str | None,
     source_mark: str | None,
-    cached: bool,
     with_meta: bool,
 ) -> None:
     repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
@@ -1635,13 +1631,12 @@ def test_round2_merge_proposal_preserves_fix_scope(
         }
         for agent, marks in (("codex", source_marks[source_mark]), ("claude", [merge]))
     }
-    if cached:
-        _write_attested_turn_cache(repo=repo, output_dir=output_dir, agents=agents, outputs=outputs)
+    replay = False
 
     def invoke_agent(
         agent: str, _prompt: str, *, progress_files: tuple[Path, ...], **_kwargs: object
     ) -> tuple[bool, str]:
-        assert not cached, "cached proposals must converge without another call"
+        assert not replay, "cached proposals must converge without another call"
         (out_path,) = progress_files
         assert out_path == runner.round2_turn_path(output_dir, repo, 1, agent)
         out_path.write_text(json.dumps(outputs[agent]) + "\n", encoding="utf-8")
@@ -1651,10 +1646,21 @@ def test_round2_merge_proposal_preserves_fix_scope(
 
     args = _run_args(repo, output_dir, tmp_path / "registry.json", dry_run=False)
     args.max_turns = 2
-    assert runner.run(args) == 0
+    first_result = runner.run(args)
     converged_path = runner.round2_converged_path(output_dir, repo)
+    first_candidates = None
+    if first_result == 0:
+        first_candidates = json.loads(converged_path.read_text(encoding="utf-8"))[
+            "converged_candidates"
+        ]
+    converged_path.unlink(missing_ok=True)
+    replay = True
+    replay_result = runner.run(args)
+
+    assert (first_result, replay_result) == (0, 0)
     converged = json.loads(converged_path.read_text(encoding="utf-8"))
     assert converged["turns_completed"] == 1
+    assert converged["converged_candidates"] == first_candidates
     assert sorted(
         (candidate["title"], candidate["scope"]) for candidate in converged["converged_candidates"]
     ) == [("Add the missing check", "fix"), (other_title, "fix")]
