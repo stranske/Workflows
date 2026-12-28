@@ -387,7 +387,7 @@ def test_preexisting_unchanged_artifact_cannot_complete(tmp_path: Path, title: s
 
 def test_task_artifacts_skips_non_path_tokens() -> None:
     title = (
-        "Touch `http://evil`, `stranske/Foo`, `--flag`, `pkg::sym`, `schema/v1`, "
+        "Touch `http://evil/a.py`, `stranske/Foo.py`, `--flag.py`, `pkg::sym.py`, `schema/v1`, "
         "`no-extension`, `../escape.py`, and ` spaced path.py`."
     )
     assert task_artifacts({"title": title}) == []

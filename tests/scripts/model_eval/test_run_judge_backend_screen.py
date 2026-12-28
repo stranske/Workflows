@@ -1373,11 +1373,16 @@ def test_public_capture_manifest_skips_corrupt_zip_and_tries_next_artifact(monke
 
 
 def test_chat_api_judge_uses_provider_registry():
+    expected_base_url, expected_key_env, expected_label = screen.CHAT_API_PROVIDERS["gemini-api"]
     judge = screen.chat_api_judge("gemini-api", "gemini-test")
     assert judge.name == "gemini-api:gemini-test"
+    assert judge.model == "gemini-test"
+    assert judge.base_url == expected_base_url
+    assert judge.key_env == expected_key_env
+    assert judge.label == expected_label
 
 
-def test_main_writes_output_and_prints_judge_summary(tmp_path, monkeypatch):
+def test_main_writes_output_and_prints_judge_summary(tmp_path, monkeypatch, capsys):
     corpus = tmp_path / "corpus.json"
     registry = tmp_path / "registry.json"
     policy = tmp_path / "policy.json"
@@ -1441,6 +1446,8 @@ def test_main_writes_output_and_prints_judge_summary(tmp_path, monkeypatch):
         == 0
     )
     assert json.loads(output.read_text())["judges"][0]["judge"] == "stub"
+    out = capsys.readouterr().out
+    assert "stub: 1/1 correct, false PASS 0, schema errors 0, screen MEETS" in out
 
 
 def test_extract_payload_skips_invalid_json_objects_embedded_in_prose():
@@ -1494,22 +1501,25 @@ def test_muse_cli_honors_model_flag_and_ignores_malformed_event_lines(tmp_path, 
     model_dump = tmp_path / "model.txt"
     fake = _script(
         tmp_path / "muse",
-        f"echo --model muse-custom > {model_dump}\ncat {out}\n",
+        f'echo "$@" > {model_dump}\ncat {out}\n',
     )
     outcome = screen.MuseCliJudge(muse=fake, model="muse-custom").invoke("PROMPT")
     assert outcome.payload["verdict"] == "PASS"
-    assert model_dump.read_text().strip() == "--model muse-custom"
+    argv = model_dump.read_text().split()
+    assert "--model" in argv
+    assert argv[argv.index("--model") + 1] == "muse-custom"
 
 
 def test_cursor_cli_honors_model_flag_and_reports_non_json_stdout(tmp_path, monkeypatch):
     monkeypatch.setenv("CURSOR_API_KEY", "cur-test-key-not-real")
-    model_dump = tmp_path / "model.txt"
-    fake = _script(
-        tmp_path / "cursor-agent", f"echo --model custom > {model_dump}\necho not-json\n"
-    )
+    argv_dump = tmp_path / "argv.txt"
+    fake = _script(tmp_path / "cursor-agent", f'echo "$@" > {argv_dump}\necho not-json\n')
     outcome = screen.CursorCliJudge(cursor=fake, model="custom").invoke("PROMPT")
     assert outcome.payload is None and "not JSON" in (outcome.error or "")
-    assert model_dump.read_text().strip() == "--model custom"
+    argv = argv_dump.read_text().split()
+    assert "--model" in argv
+    assert argv[argv.index("--model") + 1] == "custom"
+    assert "PROMPT" not in argv
 
 
 def test_trusted_screen_snapshot_digests_skip_malformed_corpus_entries(tmp_path):
@@ -1598,18 +1608,33 @@ def test_require_contributor_tier_counts_capture_when_repo_becomes_non_public_in
         "production_snapshot": {**snapshot, "sha256": "1" * 64},
     }
     calls = {"n": 0}
+    manifest_calls = {"n": 0}
+    valid_manifest = {
+        "schema": "workflows-verifier-input-snapshot/v1",
+        "repository": "stranske/Workflows",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "42",
+        "chain_depth": 0,
+        **screen.snapshot_content_hashes(snapshot),
+    }
 
     def flip_visibility(repo: str) -> str:
         calls["n"] += 1
         return "public" if calls["n"] == 1 else "private"
+
+    def manifest_lookup(repo: str, run_id: str) -> dict[str, Any]:
+        manifest_calls["n"] += 1
+        return valid_manifest
 
     with pytest.raises(SystemExit, match="unverified case count: 1"):
         screen.require_contributor_tier_inputs(
             [case],
             trusted_digests={},
             repo_lookup=flip_visibility,
-            manifest_lookup=lambda repo, run_id: None,
+            manifest_lookup=manifest_lookup,
         )
+    assert manifest_calls["n"] == 0
 
 
 def test_public_capture_manifest_skips_failed_downloads_and_non_dict_payload(monkeypatch):
@@ -1716,17 +1741,31 @@ def test_require_contributor_tier_counts_non_dict_and_controlled_defect_cases():
         "expected_verdict": "PASS",
         "category": "clean-pass",
     }
+    defect_snapshot = {
+        "context": "x",
+        "diff_summary": "y",
+        "repository": "stranske/Workflows",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "42",
+        "chain_depth": 0,
+        "input_kind": "controlled_defect",
+    }
+    valid_manifest = {
+        "schema": "workflows-verifier-input-snapshot/v1",
+        "repository": "stranske/Workflows",
+        "pr": 1,
+        "merge_sha": "a" * 40,
+        "source_run_id": "42",
+        "chain_depth": 0,
+        **screen.snapshot_content_hashes(defect_snapshot),
+    }
     cases = [
         {**base, "production_snapshot": "not-a-dict"},
         {
             **base,
             "case_id": "defect",
-            "production_snapshot": {
-                "context": "x",
-                "diff_summary": "y",
-                "repository": "stranske/Workflows",
-                "input_kind": "controlled_defect",
-            },
+            "production_snapshot": defect_snapshot,
         },
     ]
     with pytest.raises(SystemExit, match="unverified case count: 2"):
@@ -1734,7 +1773,7 @@ def test_require_contributor_tier_counts_non_dict_and_controlled_defect_cases():
             cases,
             trusted_digests={},
             repo_lookup=lambda repo: "public",
-            manifest_lookup=lambda repo, run_id: None,
+            manifest_lookup=lambda repo, run_id: valid_manifest,
         )
 
 
