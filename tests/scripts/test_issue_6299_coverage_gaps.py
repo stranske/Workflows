@@ -2277,3 +2277,248 @@ def test_cmd_detect_model_reads_provider_output_files(
     assert runner_core._cmd_detect_model(args) == 0
     outputs = gh_out.read_text(encoding="utf-8")
     assert "gpt-detected" in outputs
+
+
+def test_claude_reported_model_skips_sidechain_and_prefers_last_assistant() -> None:
+    events = [
+        json.dumps({"type": "system", "subtype": "init", "model": "claude-init"}),
+        json.dumps(
+            {
+                "type": "assistant",
+                "isSidechain": True,
+                "message": {"model": "claude-sidechain"},
+            }
+        ),
+        json.dumps({"type": "assistant", "message": {"model": "claude-assistant"}}),
+    ]
+    raw = "\n".join(events)
+    assert runner_core.extract_reported_model("claude", raw) == "claude-assistant"
+
+
+def test_extract_reported_model_returns_empty_for_unsupported_provider() -> None:
+    assert runner_core.extract_reported_model("cursor", "model: anything") == ""
+
+
+def test_cmd_detect_model_skips_missing_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_out = tmp_path / "github-output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    args = runner_core.build_parser().parse_args(
+        [
+            "detect-model",
+            "--provider",
+            "codex",
+            "--source-file",
+            str(tmp_path / "missing.jsonl"),
+        ]
+    )
+    assert runner_core._cmd_detect_model(args) == 0
+    assert gh_out.read_text(encoding="utf-8") == "reported-model=\n"
+
+
+def test_cmd_normalize_evidence_writes_github_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_out = tmp_path / "github-output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    args = runner_core.build_parser().parse_args(["normalize-evidence"])
+    assert runner_core._cmd_normalize_evidence(args) == 0
+    written = gh_out.read_text(encoding="utf-8")
+    assert "capability-id=" in written
+
+
+def test_subscription_claude_auth_via_oauth_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools import subscription_llm
+
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-token")
+    monkeypatch.setattr(subscription_llm.shutil, "which", lambda _: "/usr/bin/claude")
+    client = subscription_llm.SubscriptionClient(agent="claude", model="claude-fixture")
+    assert client.available() is True
+
+
+def test_subscription_claude_auth_treats_config_resolution_oserror_as_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import subscription_llm
+
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~/no/such/path")
+
+    def explode(self):  # type: ignore[no-untyped-def]
+        raise OSError("resolve failed")
+
+    monkeypatch.setattr(Path, "expanduser", explode, raising=False)
+    monkeypatch.setattr(subscription_llm.shutil, "which", lambda _: "/usr/bin/claude")
+    client = subscription_llm.SubscriptionClient(agent="claude", model="claude-fixture")
+    assert client.available() is False
+
+
+def test_subscription_invoke_raises_when_auth_or_binary_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import subscription_llm
+
+    monkeypatch.setattr(subscription_llm.shutil, "which", lambda _: None)
+    client = subscription_llm.SubscriptionClient(agent="codex", model="gpt-fixture")
+    with pytest.raises(RuntimeError, match="unavailable"):
+        client.invoke("prompt")
+
+
+def test_sync_pytest_toml_pythonpath_returns_false_on_invalid_toml(tmp_path: Path) -> None:
+    broken = tmp_path / "pytest.toml"
+    broken.write_bytes(b"[[[not valid toml")
+    assert sync_deps._tests_dir_on_pytest_toml_pythonpath(broken) is False
+
+
+def test_sync_tests_dir_on_pythonpath_reads_tox_ini_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "tox.ini").write_text("[pytest]\npythonpath = tests\n", encoding="utf-8")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sync_deps, "PYPROJECT_FILE", root / "missing-pyproject.toml")
+    assert sync_deps._tests_dir_on_pythonpath() is True
+
+
+def test_sync_pyproject_pythonpath_reads_ini_options_table(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[tool.pytest.ini_options]\npythonpath = ["tests"]\n', encoding="utf-8")
+    assert sync_deps._tests_dir_on_pyproject_pythonpath(pyproject) is True
+
+
+def test_sync_read_local_modules_skips_comments_and_blanks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    modules_file = tmp_path / ".project_modules.txt"
+    modules_file.write_text("# ignore\n\nhelper\n  \n", encoding="utf-8")
+    monkeypatch.setattr(sync_deps, "LOCAL_MODULES_FILE", modules_file)
+    assert sync_deps._read_local_modules() == {"helper"}
+
+
+def test_sync_pythonpath_has_tests_returns_false_for_non_string_iterable() -> None:
+    assert sync_deps._pythonpath_has_tests(42) is False
+
+
+def test_langchain_client_build_openai_uses_responses_api_for_gpt6_family() -> None:
+    from tools import langchain_client
+
+    captured: dict[str, object] = {}
+
+    class FakeChat:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    langchain_client._build_openai_client(
+        FakeChat, model="gpt-6.2-sol", token="tok", timeout=30, max_retries=1
+    )
+    assert captured.get("use_responses_api") is True
+    assert "temperature" not in captured
+
+
+def test_langchain_client_build_openai_sets_temperature_for_non_reasoning() -> None:
+    from tools import langchain_client
+
+    captured: dict[str, object] = {}
+
+    class FakeChat:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    langchain_client._build_openai_client(
+        FakeChat, model="gpt-4o-mini", token="tok", timeout=30, max_retries=1
+    )
+    assert captured["temperature"] == 0.1
+
+
+def test_langchain_client_anthropic_claude5_sets_max_tokens() -> None:
+    from tools import langchain_client
+
+    captured: dict[str, object] = {}
+
+    class FakeChat:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    langchain_client._build_anthropic_client(
+        FakeChat,
+        model="claude-sonnet-5-6",
+        token="tok",
+        timeout=30,
+        max_retries=1,
+    )
+    assert captured["max_tokens"] == langchain_client._ANTHROPIC_THINKING_MAX_TOKENS
+    assert "temperature" not in captured
+
+
+def test_langchain_client_github_model_id_namespace_bare_ids() -> None:
+    from tools import langchain_client
+
+    assert langchain_client._github_model_id("codex-mini-latest") == "openai/codex-mini-latest"
+    assert langchain_client._github_model_id("openai/gpt-5") == "openai/gpt-5"
+
+
+def test_is_terminal_artifact_rejects_pending_repair_payload() -> None:
+    from scripts.langchain.verifier_config import is_terminal_artifact
+
+    assert is_terminal_artifact({"verdict": "PASS", "repair_pending": True}) is False
+    assert is_terminal_artifact({"verdict": "PASS"}) is True
+    assert is_terminal_artifact({"disposition": "verifier-pass"}) is True
+
+
+def test_latest_verifier_report_splits_legacy_concatenated_history() -> None:
+    from scripts.langchain.verifier_config import latest_verifier_report
+
+    older = "## PR Verification\nverdict: PASS"
+    newer = "## PR Verification\nverdict: FAIL"
+    combined = f"{older}\n\n---\n\n{newer}"
+    assert "verdict: FAIL" in latest_verifier_report(combined)
+
+
+def test_estimate_tokens_uses_tiktoken_encoding_when_import_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    class FakeEncoding:
+        def encode(self, value: str) -> list[int]:
+            return [0] * 12
+
+    fake_tiktoken = SimpleNamespace(
+        get_encoding=lambda _name: FakeEncoding(),
+        encoding_for_model=lambda _model: FakeEncoding(),
+    )
+    monkeypatch.setitem(sys.modules, "tiktoken", fake_tiktoken)
+    assert issue_pr_context.estimate_tokens("hello") == 12
+
+
+def test_estimate_tokens_falls_back_when_tiktoken_encode_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    class BrokenEncoding:
+        def encode(self, value: str) -> list[int]:
+            raise RuntimeError("encoding unavailable")
+
+    fake_tiktoken = SimpleNamespace(
+        get_encoding=lambda _name: BrokenEncoding(),
+        encoding_for_model=lambda _model: BrokenEncoding(),
+    )
+    monkeypatch.setitem(sys.modules, "tiktoken", fake_tiktoken)
+    assert issue_pr_context.estimate_tokens("abcdefgh") == 2
+
+
+def test_task_validator_triage_flags_warning_signals() -> None:
+    from scripts.langchain.task_validator import triage_tasks
+
+    result = triage_tasks(
+        [
+            "### Input Sanitization",
+            "Create scripts/parser.py with parse_input function",
+        ]
+    )
+    assert len(result["flagged"]) == 1
+    assert result["flagged"][0]["warnings"]
+    assert "Create scripts/parser.py" in result["clean"][0]
