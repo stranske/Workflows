@@ -7,6 +7,7 @@ revert, and a collection error is never evidence.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -31,7 +32,9 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _repo_with_fix(tmp_path: Path, base_lib: str, fixed_lib: str) -> tuple[Path, str]:
+def _repo_with_fix(
+    tmp_path: Path, base_lib: str, fixed_lib: str, test_file: str = "test_reg.py"
+) -> tuple[Path, str]:
     """A repo whose fix commit changes lib.py AND adds the regression test."""
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -42,13 +45,15 @@ def _repo_with_fix(tmp_path: Path, base_lib: str, fixed_lib: str) -> tuple[Path,
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "base")
     (repo / "lib.py").write_text(fixed_lib)
-    (repo / "test_reg.py").write_text(TEST_BODY)
+    (repo / test_file).write_text(TEST_BODY)
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "fix")
     return repo, _git(repo, "rev-parse", "HEAD")
 
 
-def _run(tmp_path: Path, repo: Path, fix_sha: str, command: str) -> dict:
+def _run(
+    tmp_path: Path, repo: Path, fix_sha: str, command: str, shims: dict[str, str] | None = None
+) -> dict:
     assessment = {
         "ok": True,
         "assessment": {
@@ -62,9 +67,10 @@ def _run(tmp_path: Path, repo: Path, fix_sha: str, command: str) -> dict:
     # The command runs `python -m pytest`; point `python` at this interpreter.
     shim = tmp_path / "bin"
     shim.mkdir()
-    wrapper = shim / "python"
-    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-    wrapper.chmod(0o755)
+    for name, line in {"python": f'exec "{sys.executable}" "$@"', **(shims or {})}.items():
+        wrapper = shim / name
+        wrapper.write_text(f"#!/bin/sh\n{line}\n")
+        wrapper.chmod(0o755)
     env = {**os.environ, "PATH": f"{shim}{os.pathsep}{os.environ.get('PATH', '')}"}
     out = tmp_path / "regression.json"
     subprocess.run(
@@ -111,6 +117,70 @@ def test_fix_that_adds_its_test_is_established(tmp_path: Path) -> None:
     assert result["without_fix"]["exit_code"] == 1
     assert result["without_fix"]["tests"]["failed"] == 1
     assert result["negative_failed_tests"] == ["test_reg::test_inc"]
+
+
+# Stands in for the `node` of the runner image: it writes the JUnit report of Node 24.24, whose
+# `file` attribute is absolute. The node on a developer's machine may be older and omit it.
+FAKE_NODE = """
+import os, sys
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
+
+dest = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--test-reporter-destination="))
+file = quoteattr(os.path.abspath(sys.argv[-1]))
+failed = "x + 1" not in Path("lib.py").read_text()
+Path(dest).write_text(
+    "<testsuites>"
+    f'<testcase name="loads" classname="test" file={file}/>'
+    f'<testcase name="adds one" classname="test" file={file}>'
+    + ('<failure message="wrong"/>' if failed else "")
+    + "</testcase></testsuites>"
+)
+sys.exit(1 if failed else 0)
+"""
+
+
+def test_node_report_with_absolute_paths_is_a_negative_control(tmp_path: Path) -> None:
+    repo, fix_sha = _repo_with_fix(
+        tmp_path,
+        "def inc(x):\n    return x + 2\n",
+        "def inc(x):\n    return x + 1\n",
+        test_file="reg.test.js",
+    )
+    script = tmp_path / "fake_node.py"
+    script.write_text(FAKE_NODE)
+    result = _run(
+        tmp_path,
+        repo,
+        fix_sha,
+        "node --test reg.test.js",
+        shims={"node": f'exec "{sys.executable}" "{script}" "$@"'},
+    )
+    assert result["with_fix"]["tests"] == {"passed": 2, "failed": 0, "errors": 0, "skipped": 0}
+    assert result["without_fix"]["tests"] == {"passed": 1, "failed": 1, "errors": 0, "skipped": 0}
+    assert result["negative_failed_tests"] == ["reg.test.js::test::adds one"]
+    assert result["reason"] == ""
+
+
+def test_equal_test_names_in_two_files_stay_two_tests(tmp_path: Path) -> None:
+    spec = importlib.util.spec_from_file_location("maint90_run_regression_names", RUNNER)
+    assert spec and spec.loader
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    report = tmp_path / "results.xml"
+    report.write_text(
+        "<testsuites>"
+        f'<testcase name="t" classname="test" file="{tree}/a.test.js"/>'
+        f'<testcase name="t" classname="test" file="{tree}/b.test.js"><failure/></testcase>'
+        '<testcase name="t" classname="test" file="/elsewhere/c.test.js"/>'
+        "</testsuites>"
+    )
+    results = runner.read_results(report, tree)
+    assert results is not None
+    assert results["passed"] == ["a.test.js::test::t", "/elsewhere/c.test.js::test::t"]
+    assert results["failed"] == ["b.test.js::test::t"]
 
 
 def test_collection_error_is_not_a_negative_control(tmp_path: Path) -> None:
@@ -210,8 +280,6 @@ def test_fix_point_runs_the_current_named_test_however_the_command_spells_it(
 def test_python_install_includes_the_declared_test_extra(tmp_path: Path, monkeypatch) -> None:
     # Workflows keeps jsonschema in its `dev` extra; `-e .` alone left the named
     # test failing at collection on the fixed tree (PAEM#2569, exit 4).
-    import importlib.util
-
     spec = importlib.util.spec_from_file_location("maint90_run_regression", RUNNER)
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
