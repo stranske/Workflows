@@ -72,8 +72,9 @@ function stageCheckout(t, listed, sources) {
   return checkout;
 }
 
-function loadScript(checkout, script) {
-  const run = runNode(process.execPath, ['--require', script, '-'], { cwd: checkout });
+function loadScripts(checkout, scripts) {
+  const args = scripts.flatMap((script) => ['--require', script]);
+  const run = runNode(process.execPath, [...args, '-'], { cwd: checkout });
   run.child.stdin.end();
   return run;
 }
@@ -91,12 +92,11 @@ for (const { file, sources, entryPoints } of WORKFLOWS) {
       assert.ok(checkoutList, `${job} has no sparse checkout`);
       const { listed, loaded } = checkoutList;
       assert.ok(listed.length > 0, 'the list is empty');
+      assert.ok(loaded.includes(entryPoint), `${job} does not load ${entryPoint}`);
 
       const checkout = stageCheckout(t, listed, sources);
-      // Exercise the entry point even if discovery misses its import.
-      for (const script of new Set([entryPoint, ...loaded])) {
-        await assert.doesNotReject(loadScript(checkout, script), `${script} does not load`);
-      }
+      // The workflow loads these imports in order in the same Node process.
+      await loadScripts(checkout, loaded);
     });
 
     if (entryPoint !== keepaliveLoop) continue;
@@ -106,7 +106,7 @@ for (const { file, sources, entryPoints } of WORKFLOWS) {
       const checkout = stageCheckout(t, checkoutList.listed, sources);
       fs.rmSync(path.join(checkout, rateLimitReceipt), { force: true });
 
-      await assert.rejects(loadScript(checkout, keepaliveLoop), {
+      await assert.rejects(loadScripts(checkout, checkoutList.loaded), {
         code: 1,
         stderr: /Cannot find module '\.\/rate_limit_receipt\.json'/,
       });
