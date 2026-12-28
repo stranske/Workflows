@@ -4388,6 +4388,21 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       reason = 'ready';
     }
 
+    if (
+      shouldStopForDispatchRefusal &&
+      ['run', 'fix'].includes(action) &&
+      !forceRetry
+    ) {
+      action = 'stop';
+      reason = 'dispatch-refused';
+      if (core) {
+        core.warning(
+          `Dispatcher refused ${dispatchRefusalStop.count} consecutive agent starts on this head — stopping until ` +
+          'a new head, a different agent, or 24 hours since the last refusal.',
+        );
+      }
+    }
+
     // Another hosted round would repeat work GitHub already refused for this exact head, whether it
     // would be reached as a normal round, a Gate-failure fix, or a Gate bypass. Forced retries stay.
     if (

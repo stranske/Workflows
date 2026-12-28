@@ -52,14 +52,24 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/setup-api-client
+            .github/scripts/agent_delegation_policy.js
             .github/scripts/agent_registry.js
+            .github/scripts/conflict_detector.js
             .github/scripts/error_classifier.js
+            .github/scripts/failure_comment_formatter.js
+            .github/scripts/github-api-cache-client.js
+            .github/scripts/github-api-cache.js
             .github/scripts/github-api-with-retry.js
-            .github/scripts/keepalive_challenge_due.js
-            .github/scripts/keepalive_authority_state.js
-            .github/scripts/keepalive_state.js
-            .github/scripts/keepalive_loop.js
             .github/scripts/github-rate-limited-wrapper.js
+            .github/scripts/issue_scope_parser.js
+            .github/scripts/keepalive_authority_state.js
+            .github/scripts/keepalive_challenge_due.js
+            .github/scripts/keepalive_loop.js
+            .github/scripts/keepalive_prompt_routing.js
+            .github/scripts/keepalive_state.js
+            .github/scripts/rate_limit_receipt.js
+            .github/scripts/source_context.js
+            .github/scripts/timeout_config.js
             .github/scripts/token_load_balancer.js
           sparse-checkout-cone-mode: false
 
