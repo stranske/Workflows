@@ -4443,36 +4443,23 @@ function sealedPromotionHealth({ candidates = [], runs = [], now = Date.now(), d
 // Publish an independent check: an overdue health verdict must not turn the
 // recovery promotion itself red, which would prevent a successful receipt.
 async function publishPromotionHealthCheck({ github, context, health, withRetry }) {
-  const createCheck = withRetry
-    ? () => withRetry((client) => client.rest.checks.create({
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        name: 'health-71',
-        head_sha: context.sha,
-        status: 'completed',
-        conclusion: health && !health.overdue && health.state !== 'unknown' ? 'success' : 'failure',
-        external_id: `maint68-promotion-health:${context.runId}:${context.runAttempt || 1}`,
-        details_url: `${context.serverUrl || 'https://github.com'}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-        output: {
-          title: health?.line || 'plans sealed awaiting promotion: UNKNOWN',
-          summary: health?.line || 'Promotion health could not be measured; inspect the Maint 68 summary.',
-        },
-      }))
-    : () => github.rest.checks.create({
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        name: 'health-71',
-        head_sha: context.sha,
-        status: 'completed',
-        conclusion: health && !health.overdue && health.state !== 'unknown' ? 'success' : 'failure',
-        external_id: `maint68-promotion-health:${context.runId}:${context.runAttempt || 1}`,
-        details_url: `${context.serverUrl || 'https://github.com'}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-        output: {
-          title: health?.line || 'plans sealed awaiting promotion: UNKNOWN',
-          summary: health?.line || 'Promotion health could not be measured; inspect the Maint 68 summary.',
-        },
-      });
-  return createCheck();
+  const checkParams = {
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    name: 'health-71',
+    head_sha: context.sha,
+    status: 'completed',
+    conclusion: health && !health.overdue && health.state !== 'unknown' ? 'success' : 'failure',
+    external_id: `maint68-promotion-health:${context.runId}:${context.runAttempt || 1}`,
+    details_url: `${context.serverUrl || 'https://github.com'}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+    output: {
+      title: health?.line || 'plans sealed awaiting promotion: UNKNOWN',
+      summary: health?.line || 'Promotion health could not be measured; inspect the Maint 68 summary.',
+    },
+  };
+  return withRetry
+    ? withRetry((client) => client.rest.checks.create(checkParams))
+    : github.rest.checks.create(checkParams);
 }
 
 async function reportSealedPromotionHealth({ withRetry, context, core, expectedCanaries, now = Date.now() }) {
