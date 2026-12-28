@@ -1940,6 +1940,56 @@ def run(args: argparse.Namespace) -> int:
     )
 
 
+PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS = 90 * 60
+
+
+def run_product_user_sessions(args: argparse.Namespace) -> StepResult | None:
+    """Run due product user sessions as one bounded subprocess after ``run()`` returns."""
+    if args.repos:
+        print(
+            "[coordinator] product-user-sessions: skipped (--repos subset specified)",
+            file=sys.stderr,
+        )
+        return None
+    output_dir = Path(args.output_dir).resolve()
+    registry_path = Path(args.registry).resolve()
+    workflows_steward_root = registry_path.parent.parent
+    script_path = workflows_steward_root / "scripts" / "product_user_session.py"
+    if not script_path.is_file():
+        script_path = Path(__file__).resolve().parent / "product_user_session.py"
+    cmd = [
+        sys.executable,
+        str(script_path),
+        "run",
+        "--output-dir",
+        str(output_dir),
+    ]
+    config_path = workflows_steward_root / "config" / "product_user_sessions.json"
+    if config_path.is_file():
+        cmd.extend(["--config", str(config_path)])
+    if registry_path.is_file():
+        cmd.extend(["--registry", str(registry_path)])
+    agents = getattr(args, "agents", None) or []
+    if len(agents) == 2:
+        cmd.extend(["--agents", ",".join(agents)])
+    log_path = output_dir / "logs" / "coordinator" / "product-user-sessions.log"
+    result = run_subprocess(
+        cmd,
+        cwd=workflows_steward_root if workflows_steward_root.is_dir() else Path.cwd(),
+        log_path=log_path,
+        name="product-user-sessions",
+        timeout=PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS,
+    )
+    if not result.succeeded:
+        print(
+            f"[coordinator] product-user-sessions FAILED (non-fatal): {result.notes}",
+            file=sys.stderr,
+        )
+    else:
+        print(f"[coordinator] product-user-sessions: ok ({result.notes})")
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -2019,7 +2069,9 @@ def main() -> int:
         "before starting (useful for re-running a cycle in place)",
     )
     args = parser.parse_args()
-    return run(args)
+    rc = run(args)
+    run_product_user_sessions(args)
+    return rc
 
 
 if __name__ == "__main__":
