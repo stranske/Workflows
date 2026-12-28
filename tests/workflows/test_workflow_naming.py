@@ -115,14 +115,34 @@ def test_gate_docs_only_branching_logic():
 
     gate_job = jobs.get("summary") or {}
     gate_steps = gate_job.get("steps") or []
+    needs_verdict_steps = [
+        step for step in gate_steps if isinstance(step, dict) and step.get("id") == "needs_verdict"
+    ]
+    assert (
+        needs_verdict_steps
+    ), "Summary job must evaluate upstream needs before docs-only fast-pass"
+    needs_verdict_step = needs_verdict_steps[0]
+    assert needs_verdict_step.get("run") == "python .github/scripts/gate_summary.py --needs-verdict"
+    env_block = needs_verdict_step.get("env") or {}
+    assert env_block.get("GATE_NEEDS_JSON") == "${{ toJSON(needs) }}"
+
     docs_only_steps = [
         step for step in gate_steps if isinstance(step, dict) and step.get("id") == "docs_only"
     ]
     assert docs_only_steps, "Summary job must include docs-only handling step"
     docs_only_step = docs_only_steps[0]
+    docs_only_condition = docs_only_step.get("if") or ""
     assert (
-        docs_only_step.get("if") == "needs.detect.outputs.doc_only == 'true'"
+        "needs.detect.outputs.doc_only == 'true'" in docs_only_condition
     ), "Docs-only step must run only for doc-only changes"
+    assert (
+        "steps.needs_verdict.outputs.state == 'success'" in docs_only_condition
+    ), "Docs-only fast-pass must not run when an upstream Gate job failed"
+    needs_verdict_index = gate_steps.index(needs_verdict_step)
+    docs_only_index = gate_steps.index(docs_only_step)
+    assert (
+        needs_verdict_index < docs_only_index
+    ), "Needs verdict must run before docs-only fast-pass"
 
     script_block = ((docs_only_step.get("with") or {}).get("script")) or ""
     assert "require('./.github/scripts/gate-docs-only.js')" in script_block
