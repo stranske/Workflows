@@ -1851,3 +1851,179 @@ def test_subscription_cli_provider_reuses_github_models_prompt_pipeline(
     assert result.provider_used == "subscription-openai"
     assert result.model_name == "gpt-test"
     assert "task one" in captured["prompt"]
+
+
+def test_assemble_prompt_keepalive_reads_relative_task_appendix(tmp_path: Path) -> None:
+    from scripts.runner_lib import assemble_prompt
+
+    (tmp_path / "base.md").write_text("base", encoding="utf-8")
+    (tmp_path / "appendix.md").write_text("relative lane appendix", encoding="utf-8")
+    prompt = assemble_prompt(
+        None,
+        {
+            "workspace": tmp_path,
+            "base_prompt_file": "base.md",
+            "mode": "keepalive",
+            "task_appendix_file": "appendix.md",
+        },
+        "codex",
+    )
+    assert "relative lane appendix" in prompt.text
+
+
+def test_parse_runner_output_collects_direct_string_errors() -> None:
+    from scripts.runner_lib import parse_runner_output
+
+    line = json.dumps({"type": "error", "error": " plain string error "})
+    result = parse_runner_output("codex", line)
+    assert result.success is False
+    assert "plain string error" in (result.error or "")
+
+
+def test_codex_reported_model_reads_turn_context_payload() -> None:
+    raw = json.dumps({"type": "turn_context", "payload": {"model": "gpt-ranked-model"}})
+    assert runner_core.extract_reported_model("codex", raw) == "gpt-ranked-model"
+
+
+def test_json_lines_skips_non_json_prefix_lines() -> None:
+    payload = json.dumps({"model": "legacy-slot"})
+    raw = f"noise line\n{payload}\n"
+    assert runner_core.extract_reported_model("codex", raw) == "legacy-slot"
+
+
+def test_release_authority_challenge_returns_false_for_non_fallback_storage() -> None:
+    from tests.scripts.test_issue_6291_coverage_gaps import MemoryRunnerStorage
+
+    storage = MemoryRunnerStorage()
+    assert runner_core.release_authority_challenge(42, "a" * 40, "codex", storage=storage) is False
+
+
+def test_record_completion_rejects_invalid_completion_reason() -> None:
+    from scripts.runner_lib import record_completion, should_dispatch
+
+    from tests.scripts.test_issue_6291_coverage_gaps import MemoryRunnerStorage
+
+    storage = MemoryRunnerStorage()
+    head = "b" * 40
+    should_dispatch(42, head, "codex", storage=storage)
+    with pytest.raises(ValueError, match="Invalid runner completion reason"):
+        record_completion(
+            42,
+            head,
+            "codex",
+            {"success": True},
+            storage=storage,
+            completion_reason="not-a-real-reason",
+        )
+
+
+def test_derive_completion_productivity_marks_head_unmeasured_with_after_snapshot() -> None:
+    snapshot = {
+        "schema": 1,
+        "fingerprint": "f" * 64,
+        "completed": 1,
+        "total": 2,
+    }
+    _productive, fields = runner_core._derive_completion_productivity(
+        {"status": "pending"},
+        reserved_head_sha="c" * 40,
+        observed_head_sha="",
+        task_progress_after=snapshot,
+        fallback=False,
+    )
+    assert fields["task_progress_reason"] == "head-unmeasured"
+
+
+def test_pr_comment_iter_rejects_repeated_pagination_cursor() -> None:
+    class FakeApi:
+        repo = "owner/repo"
+
+        def request(self, _method: str, _path: str, _body: dict[str, object]) -> dict[str, object]:
+            return {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "comments": {
+                                "nodes": [
+                                    {
+                                        "fullDatabaseId": "9",
+                                        "body": "comment",
+                                        "author": None,
+                                        "authorAssociation": None,
+                                    }
+                                ],
+                                "pageInfo": {"hasNextPage": True, "endCursor": "same-cursor"},
+                            }
+                        }
+                    }
+                }
+            }
+
+    storage = runner_core.PrCommentRunnerStorage(FakeApi())  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="Unstable runner comment cursor"):
+        list(storage._iter_comments(42))
+
+
+def test_fallback_marker_builds_spec_from_test_file_and_fallback_name() -> None:
+    section = (
+        "- Named test: `tests/unit/test_app.py` with test_widget passes.\n"
+        "- Deliberate-break: revert `src/app.py` so test_widget fails.\n"
+    )
+    markdown = "`src/app.py:1-5`: snippet target."
+    spec = deliberate_break._fallback_marker(section, markdown)
+    assert spec is not None
+    assert spec.test_id == "tests/unit/test_app.py::test_widget"
+    assert spec.break_file == "src/app.py"
+
+
+def test_test_function_line_ranges_skips_non_function_nodes() -> None:
+    source = "class Wrapper:\n    value = 1\n"
+    tree = ast.parse(source)
+    member = tree.body[0]
+    assert isinstance(member, ast.ClassDef)
+    ranges: dict[str, tuple[int, int]] = {}
+
+    def _record(name: str, node: ast.AST) -> None:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return
+        ranges[name] = (node.lineno, node.end_lineno or node.lineno)
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _record(node.name, node)
+        elif isinstance(node, ast.ClassDef):
+            for class_member in node.body:
+                if isinstance(class_member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _record(f"{node.name}.{class_member.name}", class_member)
+    assert ranges == {}
+    assert deliberate_break._test_function_line_ranges(source) == {}
+
+
+def test_pr_verifier_load_prompt_reads_existing_prompt_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompt_path = tmp_path / "pr_eval.md"
+    prompt_path.write_text("Custom evaluation prompt body\n", encoding="utf-8")
+    monkeypatch.setattr(pr_verifier, "PROMPT_PATH", prompt_path)
+    loaded = pr_verifier._load_prompt()
+    assert "Custom evaluation prompt body" in loaded
+    assert "correctness" in loaded.lower()
+
+
+def test_pr_verifier_code_fence_marker_rejects_backtick_inside_info_string() -> None:
+    assert pr_verifier._code_fence_marker("```text`broken suffix") is None
+
+
+def test_get_llm_provider_uses_subscription_cli_when_env_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.llm_provider import SubscriptionCLIProvider, get_llm_provider
+
+    resolved = MagicMock()
+    monkeypatch.setenv("WORKFLOWS_ANALYSIS_CLI", "codex")
+    monkeypatch.setattr(
+        "tools.subscription_llm.build_subscription_client",
+        lambda: resolved,
+    )
+    provider = get_llm_provider()
+    assert isinstance(provider, SubscriptionCLIProvider)
