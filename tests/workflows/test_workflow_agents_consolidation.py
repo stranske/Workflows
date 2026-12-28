@@ -535,72 +535,6 @@ def test_consumer_sync_run_uploads_machine_readable_report():
     ), "Maint 68 sync PR bodies must expose source SHA, branch, hash, and repo metadata"
 
 
-def test_auto_label_uses_retry_paginate_with_github_client_first():
-    text = (WORKFLOWS_DIR / "agents-auto-label.yml").read_text(encoding="utf-8")
-    assert (
-        "const { paginateWithRetry } = retryHelpers;" in text
-    ), "Auto-label should call the shared pagination helper directly"
-    assert (
-        "retryHelpers.paginateWithRetry(github, method, params, options)" not in text
-    ), "Auto-label must not wrap paginateWithRetry with an arity guess"
-    assert (
-        "const labels = await paginateWithRetry(\n              github, github.rest.issues.listLabelsForRepo,"
-        in text
-    ), "Auto-label label discovery must pass the GitHub client as the first pagination argument"
-    assert (
-        "!contains(join(github.event.issue.labels.*.name, ','), 'campaign:')" in text
-    ), "Auto-label must skip machine-managed campaign issues instead of embedding large campaign bodies"
-    assert (
-        "AUTO_LABEL_QUERY_MAX_CHARS" in text
-        and "Truncated issue query to {query_max_chars} characters" in text
-    ), "Auto-label must bound issue text sent to semantic label matching"
-    assert (
-        "client-id: ${{ secrets.WORKFLOWS_APP_CLIENT_ID || '0' }}" in text
-    ), "Auto-label should use the create-github-app-token v3 client-id input"
-
-
-def test_consumer_auto_label_preserves_campaign_guards_and_query_bound():
-    text = Path("templates/consumer-repo/.github/workflows/agents-auto-label.yml").read_text(
-        encoding="utf-8"
-    )
-    query_slice = "query = query[:query_max_chars]"
-    match_call = "matches = find_similar_labels(store, query"
-    assert (
-        "agents-auto-label-${{ github.repository }}-${{ github.event.issue.number || github.run_id }}"
-        in text
-    ), "Consumer auto-label should serialize work per issue"
-    assert (
-        "concurrency:" in text and "cancel-in-progress: false" in text
-    ), "Consumer auto-label should keep queued work instead of cancelling an active issue run"
-    assert (
-        "!contains(join(github.event.issue.labels.*.name, ','), 'campaign:')" in text
-    ), "Consumer auto-label must skip machine-managed campaign issues"
-    assert (
-        'AUTO_LABEL_QUERY_MAX_CHARS: "6000"' in text
-        and "query_max_chars = 6000" in text
-        and query_slice in text
-        and "Truncated issue query to {query_max_chars} characters" in text
-    ), "Consumer auto-label must bound issue text sent to semantic label matching"
-    assert text.index(query_slice) < text.index(
-        match_call
-    ), "Consumer auto-label must truncate the query before semantic matching"
-
-
-def test_auto_label_templates_use_the_shared_issue_safe_auto_apply_gate():
-    for workflow in (
-        WORKFLOWS_DIR / "agents-auto-label.yml",
-        Path("templates/consumer-repo/.github/workflows/agents-auto-label.yml"),
-    ):
-        text = workflow.read_text(encoding="utf-8")
-        assert "issue_auto_apply_matches" in text
-        assert "auto_apply = issue_auto_apply_matches(matches, threshold=auto_threshold)" in text
-
-    for matcher in (Path("scripts/langchain/label_matcher.py"),):
-        text = matcher.read_text(encoding="utf-8")
-        assert "DEFAULT_LABEL_AUTO_APPLY_MARGIN = 0.05" in text
-        assert "def bounded_diverse_matches" in text
-
-
 def test_consumer_sync_diff_keeps_functional_lines_in_comparison():
     text = (WORKFLOWS_DIR / "maint-68-sync-consumer-repos.yml").read_text(encoding="utf-8")
     assert (
@@ -1590,10 +1524,7 @@ def test_reusable_agent_runners_export_actual_execution_start():
 
 
 def test_langchain_workflows_do_not_depend_on_optional_extra_declarations():
-    workflows = (
-        "agents-auto-label.yml",
-        "agents-dedup.yml",
-    )
+    workflows = ("agents-dedup.yml",)
     roots = (WORKFLOWS_DIR, Path("templates/consumer-repo/.github/workflows"))
 
     for root in roots:

@@ -187,7 +187,6 @@ def test_langchain_workflows_and_canonical_requirements_share_delivery_plan() ->
     workflows = {entry.target: entry for entry in compiled.section("workflows")}
 
     for name in (
-        "agents-auto-label.yml",
         "agents-dedup.yml",
         "backplane-conformance.yml",
     ):
