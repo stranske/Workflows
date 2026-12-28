@@ -63,6 +63,11 @@ fingerprint materially changes. Timestamps alone do not constitute new work.
 Local watchers consume the normalized handoff record and do not independently
 decide merge or close disposition.
 
+Per registered consumer, discovery performs one open-PR listing per pass. It
+scans a repository only when that listing includes an open PR on the same
+repository whose head branch matches `sync/workflows-*`, `dependabot/`, or
+`renovate/`; unrelated head names stop after that single listing.
+
 The same marker is the timed continuation queue. Maint 71 classifies every
 handoff as `transient`, `actionable`, or `terminal`, names its candidate,
 delivery, or dev-tool lane, and records an immutable `resume_after` for

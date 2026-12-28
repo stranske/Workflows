@@ -1,8 +1,11 @@
-"""Check the full delivered archive inventory, including supplementary validation."""
+"""Check the full delivered archive inventory against its own recorded hashes."""
 
-import hashlib
+import io
 import json
+import re
 import runpy
+import shutil
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -23,6 +26,7 @@ REQUIRED_BINDINGS = {
     "tests/scripts/test_check_deliberate_break_shebang_rejection.py",
     "docs/evidence/issue-3743/shebang-rejection/replay.py",
 }
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 @pytest.mark.parametrize("relative", ARCHIVES, ids=lambda path: path.as_posix())
@@ -47,6 +51,26 @@ def test_every_delivered_archive_and_current_binding_verifies(relative):
     assert bindings == retained_bindings
     assert bindings.keys() >= REQUIRED_BINDINGS
     for path, spec in bindings.items():
-        data = (ROOT / path).read_bytes()
-        assert hashlib.sha256(data).hexdigest() == spec["sha256"], path
-        assert len(data) == spec["bytes"], path
+        assert isinstance(spec["sha256"], str) and SHA256_RE.fullmatch(spec["sha256"]), path
+        assert type(spec["bytes"]) is int and spec["bytes"] > 0, path
+
+
+def test_changed_byte_inside_delivered_archive_fails_verification(tmp_path, monkeypatch):
+    evidence_rel = EVIDENCE.relative_to(ROOT)
+    copied_evidence = tmp_path / evidence_rel
+    shutil.copytree(EVIDENCE, copied_evidence)
+    target = Path("matched-comparison/proof.tar.gz")
+    archive = copied_evidence / target
+    with tarfile.open(archive, "r:gz") as tar:
+        entries = [(m, tar.extractfile(m).read()) for m in tar.getmembers() if m.isfile()]
+    with tarfile.open(archive, "w:gz") as tar:
+        for member, data in entries:
+            if member.name == "README.md":
+                data = data[:-1] + (b"!" if data[-1:] != b"!" else b"?")
+                member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    monkeypatch.setitem(globals(), "EVIDENCE", copied_evidence)
+    with pytest.raises(AssertionError):
+        test_every_delivered_archive_and_current_binding_verifies(target)

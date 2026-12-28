@@ -12,6 +12,10 @@ const PREVIEW_UPLOAD = 'Upload no-impact source delta evidence';
 const PREVIEW_PROOF = 'Qualify exact default heads, dependencies and required checks';
 const PREVIEW_ADMISSION = 'Require exact default-branch no-impact preview';
 const PREVIEW_WORKFLOWS = new Set([
+  // Partial sync failures still hand off to Maint 71 when any repository delivered (#6428).
+  // Summary outputs and continue-delivery gating only; preview admission, source resolution,
+  // read-only jobs, and artifact publication are unchanged.
+  '76b231c6fd0d04fe999e63f9fdfa54f161752a8d7f12c481bc34d417f803a2e3',
   // Maint 68 reconciles and reports product edits and upstream issues (#6134).
   '29c05dec3cc795a800688efc087469e72b124bb82a2ecabbfc9a02cf3e738274',
   // The prepare checkout also includes .github/codex, from the same immutable source commit, so the
@@ -142,6 +146,10 @@ function proveEmptyCanaryProjection({ workflow, config, phase, plan, entry, conf
 // initial validation. An inserted checkout/effect step must not preserve this
 // positive exclusion proof merely by leaving the initial checks unchanged.
 const SOURCE_WORKFLOWS = new Set([
+  // Partial sync failures still hand off to Maint 71 when any repository delivered (#6428).
+  // Summary run-report outputs, failure naming, and continue-delivery gating only; immutable source
+  // resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
+  '76b231c6fd0d04fe999e63f9fdfa54f161752a8d7f12c481bc34d417f803a2e3',
   // Maint 68 reconciles and reports product edits and upstream issues (#6134).
   '29c05dec3cc795a800688efc087469e72b124bb82a2ecabbfc9a02cf3e738274',
   // The prepare checkout also includes .github/codex, from the same immutable source commit, so the

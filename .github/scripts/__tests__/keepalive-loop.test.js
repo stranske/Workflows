@@ -29,7 +29,34 @@ const {
   buildTaskAppendix,
   hasRecentRateLimitNotification,
   RATE_LIMIT_COMMENT_MARKER,
+  extractScopePatterns,
+  validateScopeCompliance,
 } = require('../keepalive_loop.js');
+
+test('scope patterns ignore line references', () => {
+  const scopeText = [
+    'Edit `src/total.py:10-20` and `src/anchor.py:12`.',
+    'Also `lib/util.js:12-20`, `pkg/mod.ts:12,30-40`, and `docs/readme.md#L12-L20`.',
+    'No path mentioned in this sentence.',
+  ].join(' ');
+
+  const patterns = extractScopePatterns(scopeText);
+  assert.ok(patterns.includes('src/total.py'));
+  assert.ok(patterns.includes('src/anchor.py'));
+  assert.ok(patterns.includes('lib/util.js'));
+  assert.ok(patterns.includes('pkg/mod.ts'));
+  assert.ok(patterns.includes('docs/readme.md'));
+
+  const compliance = validateScopeCompliance(
+    ['src/total.py', 'src/other.py'],
+    patterns,
+  );
+  assert.ok(compliance.inScope.includes('src/total.py'));
+  assert.ok(compliance.outOfScope.includes('src/other.py'));
+  assert.equal(compliance.compliant, false);
+
+  assert.deepEqual(extractScopePatterns('No path mentioned in this sentence.'), []);
+});
 
 test('task progress snapshot preserves actionable checklist identity across check changes', () => {
   const before = buildTaskProgressSnapshot(`
@@ -1933,38 +1960,72 @@ test('evaluateKeepaliveLoop falls back to default budget for invalid max iterati
   }
 });
 
-test('evaluateKeepaliveLoop triggers progress review without file changes', async () => {
-  const pr = {
-    number: 406,
-    head: { ref: 'feature/progress-review', sha: 'sha-progress' },
-    labels: [{ name: 'agent:codex' }],
-    body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
-  };
-  const stateComment = formatStateComment({
-    trace: '',
-    iteration: 2,
-    max_iterations: 6,
-    progress_review_threshold: 2,
-    rounds_without_task_completion: 1,
-    last_files_changed: 0,
-    prev_files_changed: 0,
-    tasks: { unchecked: 2 },
+test('rounds without a ticked task lead to an agent round', async (t) => {
+  for (const rounds of [4, 9]) {
+    await t.test(`${rounds} consecutive rounds`, async () => {
+      const pr = {
+        number: 6400 + rounds,
+        head: { ref: `feature/no-task-ticks-${rounds}`, sha: `sha-no-ticks-${rounds}` },
+        labels: [{ name: 'agent:codex' }],
+        body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+      };
+      const stateComment = formatStateComment({
+        trace: '',
+        iteration: rounds,
+        max_iterations: 20,
+        rounds_without_task_completion: rounds - 1,
+        last_files_changed: 1,
+        prev_files_changed: 1,
+        tasks: { unchecked: 2 },
+      });
+      const github = buildGithubStub({
+        pr,
+        comments: [{ id: 24 + rounds, body: stateComment, html_url: `https://example.com/${rounds}` }],
+        workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+      });
+      const result = await evaluateKeepaliveLoop({
+        github,
+        context: buildContext(pr.number),
+        core: buildCore(),
+      });
+      assert.equal(result.action, 'run');
+      assert.equal(result.reason, 'ready');
+      assert.match(
+        result.taskAppendix,
+        new RegExp(`Rounds without ticking a task: ${rounds}`),
+      );
+    });
+  }
+
+  await t.test('legacy saved state with review counts as run', async () => {
+    const pr = {
+      number: 6423,
+      head: { ref: 'feature/legacy-review-state', sha: 'sha-legacy-review' },
+      labels: [{ name: 'agent:codex' }],
+      body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+    };
+    const stateComment = formatStateComment({
+      trace: '',
+      iteration: 1,
+      max_iterations: 12,
+      last_action: 'review',
+      last_reason: 'progress-review-4',
+      last_files_changed: 2,
+      tasks: { unchecked: 2 },
+    });
+    const github = buildGithubStub({
+      pr,
+      comments: [{ id: 99, body: stateComment, html_url: 'https://example.com/legacy' }],
+      workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+    });
+    const result = await evaluateKeepaliveLoop({
+      github,
+      context: buildContext(pr.number),
+      core: buildCore(),
+    });
+    assert.equal(result.action, 'run');
+    assert.equal(result.reason, 'ready');
   });
-  const comments = [
-    { id: 24, body: stateComment, html_url: 'https://example.com/24' },
-  ];
-  const github = buildGithubStub({
-    pr,
-    comments,
-    workflowRuns: [{ head_sha: 'sha-progress', conclusion: 'success' }],
-  });
-  const result = await evaluateKeepaliveLoop({
-    github,
-    context: buildContext(pr.number),
-    core: buildCore(),
-  });
-  assert.equal(result.action, 'review');
-  assert.equal(result.reason, 'progress-review-2');
 });
 
 test('evaluateKeepaliveLoop triggers fix mode when gate fails with test failures', async () => {
@@ -11231,4 +11292,156 @@ test('hasRecentRateLimitNotification bounds the comment read with a since filter
     assert.ok(windowMs >= 60 * 60 * 1000 - 5000 && windowMs <= 60 * 60 * 1000 + 60000);
   }
   assert.equal(requests.length, 1, 'only the bounded window should be fetched');
+});
+
+test('skipped and cancelled runs do not count as zero activity', async () => {
+  const headSha = 'sha-zero-activity-non-execution';
+  let body = formatStateComment({
+    trace: 'trace-zero-activity-non-execution',
+    iteration: 2,
+    max_iterations: 12,
+    failure_threshold: 3,
+    consecutive_zero_activity_rounds: 0,
+  });
+  const runSummary = async (overrides) => {
+    const github = buildGithubStub({
+      pr: {
+        number: 64210,
+        head: { ref: 'feature/zero-activity', sha: headSha },
+        labels: [{ name: 'agent:codex' }],
+        body: prBodyFixture,
+      },
+      comments: [{ id: 64210, body, html_url: 'https://example.com/64210' }],
+    });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(64210),
+      core: buildCore(),
+      inputs: {
+        prNumber: 64210,
+        head_sha: headSha,
+        action: 'run',
+        reason: 'ready',
+        runResult: 'skipped',
+        agent_execution_started: false,
+        agent_type: 'codex',
+        gateConclusion: 'success',
+        tasksTotal: 2,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 2,
+        maxIterations: 12,
+        failureThreshold: 3,
+        trace: 'trace-zero-activity-non-execution',
+        agent_files_changed: 0,
+        ...overrides,
+      },
+    });
+    body = github.actions.filter((action) => action.type === 'update').at(-1).body;
+    return parseStateComment(body).data;
+  };
+
+  const afterSkipped = await runSummary({ runResult: 'skipped', agent_execution_started: false });
+  assert.equal(afterSkipped.consecutive_zero_activity_rounds, 0);
+  const afterSecondSkipped = await runSummary({ runResult: 'skipped', agent_execution_started: false });
+  assert.equal(afterSecondSkipped.consecutive_zero_activity_rounds, 0);
+
+  const afterCancelled = await runSummary({ runResult: 'cancelled', agent_execution_started: false });
+  assert.equal(afterCancelled.consecutive_zero_activity_rounds, 0);
+
+  const afterQuietSuccess = await runSummary({
+    runResult: 'success',
+    agent_execution_started: true,
+    agent_files_changed: 0,
+  });
+  assert.equal(afterQuietSuccess.consecutive_zero_activity_rounds, 1);
+});
+
+test('a dispatch-refused stop clears by new head, other agent or time', async () => {
+  const headSha = 'sha-dispatch-refused-stop';
+  const buildDispatchRefusalGithub = ({ head = headSha, labels = [{ name: 'agent:codex' }], stateOverrides = {} } = {}) =>
+    buildGithubStub({
+      pr: {
+        number: 64211,
+        head: { ref: 'feature/dispatch-refused', sha: head },
+        labels,
+        body: prBodyFixture,
+      },
+      comments: [{
+        id: 64211,
+        body: formatStateComment({
+          trace: 'fixture-trace',
+          iteration: 3,
+          max_iterations: 12,
+          failure_threshold: 3,
+          consecutive_dispatch_refusals: 2,
+          last_dispatch_refusal_at: new Date(Date.now() - 60_000).toISOString(),
+          dispatch_refusal_head_sha: headSha,
+          dispatch_refusal_agent: 'codex',
+          current_agent: 'codex',
+          head_sha: headSha,
+          tasks: { total: 2, unchecked: 2 },
+          ...stateOverrides,
+        }),
+        html_url: 'https://example.com/64211',
+      }],
+      workflowRuns: [{ head_sha: head, conclusion: 'success' }],
+    });
+
+  const stopped = await evaluateKeepaliveLoop({
+    github: buildDispatchRefusalGithub(),
+    context: buildContext(64211),
+    core: buildCore(),
+  });
+  assert.equal(stopped.action, 'stop');
+  assert.equal(stopped.reason, 'dispatch-refused');
+
+  const clearedByHead = await evaluateKeepaliveLoop({
+    github: buildDispatchRefusalGithub({ head: 'sha-dispatch-refused-new-head' }),
+    context: buildContext(64211),
+    core: buildCore(),
+  });
+  assert.notEqual(clearedByHead.reason, 'dispatch-refused');
+  assert.equal(clearedByHead.action, 'run');
+
+  const prevClaudeAuth = process.env.HAS_CLAUDE_OAUTH;
+  process.env.HAS_CLAUDE_OAUTH = 'true';
+  try {
+    const clearedByAgent = await evaluateKeepaliveLoop({
+      github: buildDispatchRefusalGithub({ labels: [{ name: 'agent:claude' }] }),
+      context: buildContext(64211),
+      core: buildCore(),
+    });
+    assert.notEqual(clearedByAgent.reason, 'dispatch-refused');
+    assert.equal(clearedByAgent.action, 'run');
+    assert.equal(clearedByAgent.agentType, 'claude');
+  } finally {
+    if (prevClaudeAuth === undefined) {
+      delete process.env.HAS_CLAUDE_OAUTH;
+    } else {
+      process.env.HAS_CLAUDE_OAUTH = prevClaudeAuth;
+    }
+  }
+
+  const clearedByTime = await evaluateKeepaliveLoop({
+    github: buildDispatchRefusalGithub({
+      stateOverrides: {
+        last_dispatch_refusal_at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+      },
+    }),
+    context: buildContext(64211),
+    core: buildCore(),
+  });
+  assert.notEqual(clearedByTime.reason, 'dispatch-refused');
+  assert.equal(clearedByTime.action, 'run');
+});
+
+test('no pull request is stopped by refusals prints zero', async () => {
+  const { summarizeDispatchRefusedStopsForPullRequests } = require('../keepalive_loop.js');
+  const summary = await summarizeDispatchRefusedStopsForPullRequests({ pullRequests: [] });
+  assert.equal(summary.stoppedCount, 0);
+  assert.equal(summary.pastClearTimeCount, 0);
+  assert.match(summary.text, /Dispatch-refused stops: 0/);
+  assert.match(summary.text, /past clear time: 0/);
 });

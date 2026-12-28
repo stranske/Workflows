@@ -2,12 +2,12 @@
 
 Historical receipts are `README.md`, `summary.json`, `proof.tar.gz`, `path-lookup/`, and `replay-validation/`.
 Their input hashes describe earlier bytes and are not current acceptance.
-Historical summary input rows that differ from the tree: 15.
-Archive-internal copies in those historical receipts still match their own summaries.
+Historical summary archive-internal input rows verified: 41.
+Archive-internal copies in those historical receipts match their own summaries.
 
 Current acceptance is `acceptance-run/`, `validation-run/`, and `matched-comparison/`.
-`raw-comparison-validation/` binds the current verifier and its regression tests; its literal command attempts returned 127 because the required interpreter is absent.
-Current input bindings in those records match the files in this tree.
+`raw-comparison-validation/` records the verifier and its regression tests; its literal command attempts returned 127 because the required interpreter is absent.
+Each record describes the input versions named in its own summary and manifest.
 `main-acceptance-map.json` remains the pre-change inspection record.
 
 ## Actual interpreter paths

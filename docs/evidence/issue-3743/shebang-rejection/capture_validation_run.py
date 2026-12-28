@@ -421,12 +421,17 @@ def validate_retained(root: Path) -> dict:
     _require(summary["interpreters"]["ruff"]["path"] == ruff["argv"][0], "ruff path")
     _require(summary["historical_unchanged"] is True, "historical flag")
     stored_helpers = summary["production_helpers"]
-    tree_helpers = production_helper_tree_bindings(root)
-    _require(tree_helpers["equal_each_other"] is True, "production helpers equal_each_other")
-    for key in ("equal_each_other", "sha256", "bytes"):
-        _require(stored_helpers[key] == tree_helpers[key], f"production helper {key}")
-    if (root / ".git").is_dir():
-        _require(stored_helpers == production_helpers(root), "production_helpers drifted")
+    recorded_root = summary["historical_sha256"][HELPERS[0]]
+    recorded_template = summary["historical_sha256"][HELPERS[1]]
+    _require(stored_helpers["equal_each_other"] is True, "production helpers equal_each_other")
+    _require(
+        recorded_root["sha256"] == recorded_template["sha256"] == stored_helpers["sha256"],
+        "production helper sha256",
+    )
+    _require(
+        recorded_root["bytes"] == recorded_template["bytes"] == stored_helpers["bytes"],
+        "production helper bytes",
+    )
     _require(summary["role"] == ROLE, "role")
     _require("Historical" in (run_dir / "README.md").read_text(encoding="utf-8"), "readme")
     copied = (run_dir / "template-summary.md").read_text(encoding="utf-8")

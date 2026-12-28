@@ -1742,6 +1742,107 @@ test('discoverRepoWork lists each repo\'s open PRs exactly once per pass (A4)', 
   }
 });
 
+test('a repository with only a Renovate pull request is not skipped', async () => {
+  const pullsList = function pullsList() {};
+  const reviewThreadsResponse = {
+    repository: {
+      pullRequest: {
+        reviewThreads: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [
+            {
+              id: 'thread-renovate',
+              isResolved: false,
+              isOutdated: false,
+              path: 'package.json',
+              line: 3,
+              comments: {
+                nodes: [
+                  {
+                    id: 'comment-renovate',
+                    url: 'https://github.test/comment-renovate',
+                    body: 'Please confirm this bump.',
+                    author: { login: 'Copilot' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  const github = {
+    rest: { pulls: { list: pullsList } },
+    paginate: async (method) => {
+      assert.equal(method, pullsList);
+      return [
+        {
+          number: 201,
+          title: 'Update actions/checkout digest',
+          html_url: 'https://github.com/stranske/App/pull/201',
+          user: { login: 'renovate[bot]' },
+          head: {
+            ref: 'renovate/github-actions',
+            sha: 'renovate-sha',
+            repo: { full_name: 'stranske/App' },
+          },
+          base: { ref: 'main' },
+        },
+      ];
+    },
+    graphql: async (_query, variables) => {
+      assert.equal(variables.number, 201);
+      return reviewThreadsResponse;
+    },
+  };
+
+  const result = await discoverRepoWork({
+    github,
+    core: { info() {}, warning() {} },
+    repoEntry: { owner: 'stranske', repo: 'App', fullName: 'stranske/App' },
+    now: '2026-12-27T12:00:00Z',
+    defaultOwner: 'stranske',
+  });
+
+  assert.equal(result.dependabotPrsOpen, 1);
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].pr_number, 201);
+
+  let skippedListCalls = 0;
+  const skippedGithub = {
+    rest: { pulls: { list: pullsList } },
+    paginate: async (method) => {
+      if (method === pullsList) skippedListCalls += 1;
+      return [
+        {
+          number: 77,
+          title: 'human work',
+          user: { login: 'stranske' },
+          head: {
+            ref: 'feature/unrelated',
+            sha: 'human-sha',
+            repo: { full_name: 'stranske/App' },
+          },
+        },
+      ];
+    },
+    graphql: async () => {
+      assert.fail('graphql must not run when no campaign PR is present');
+    },
+  };
+  const skipped = await discoverRepoWork({
+    github: skippedGithub,
+    core: { info() {}, warning() {} },
+    repoEntry: { owner: 'stranske', repo: 'App', fullName: 'stranske/App' },
+    now: '2026-12-27T12:00:00Z',
+    defaultOwner: 'stranske',
+  });
+  assert.equal(skippedListCalls, 1);
+  assert.equal(skipped.dependabotPrsOpen, 0);
+  assert.equal(skipped.items.length, 0);
+});
+
 test('findCampaignIssue only returns marker-backed campaign issues', async () => {
   const issueList = function issueList() {};
   const markerBody = formatCampaignBody(mergeCampaignState({}, [], '2026-04-21T05:52:00Z'));

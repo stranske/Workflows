@@ -1,5 +1,7 @@
 import ast
+import json
 import shutil
+import subprocess
 import threading
 from pathlib import Path
 
@@ -431,3 +433,58 @@ def test_ordinary_sync_keeps_mode_when_only_the_mode_differs(tmp_path):
     assert namespace["sync_file"](source, receiver, "Registry") is True
     assert receiver.read_bytes() == source.read_bytes()
     assert receiver.stat().st_mode & 0o777 == 0o755
+
+
+def test_one_failed_consumer_does_not_stop_the_handover():
+    """Maint 71 must start when at least one repository delivered, not when the matrix is green."""
+    repo_root = Path(__file__).resolve().parents[2]
+    maint68 = (repo_root / ".github/workflows/maint-68-sync-consumer-repos.yml").read_text()
+    workflow = yaml.load(maint68, Loader=yaml.BaseLoader)
+    continuation = workflow["jobs"]["continue-delivery"]
+    summary = workflow["jobs"]["summary"]
+    cond = continuation["if"]
+
+    assert set(continuation["needs"]) == {"prepare", "sync", "summary"}
+    assert "needs.sync.result=='success'" not in cond.replace(" ", "")
+    assert "needs.summary.outputs.has_delivered_repositories == 'true'" in cond
+    assert summary["outputs"]["has_delivered_repositories"] == (
+        "${{ steps.sync_run_report.outputs.has_delivered_repositories }}"
+    )
+    assert summary["outputs"]["failed_repositories"] == (
+        "${{ steps.sync_run_report.outputs.failed_repositories }}"
+    )
+    assert "id: sync_run_report" in maint68
+    assert "Fail when sync repositories did not all succeed" in maint68
+    assert "Record partial-sync failures in handover summary" in maint68
+    assert "Maint 71 handover proceeds after sync failures" in maint68
+
+    snippet = """
+    const { buildSyncRunReport } = require('./.github/scripts/consumer_sync/sync_run_contract');
+    const partial = buildSyncRunReport({
+      targetRepos: ['stranske/Ready', 'stranske/Orchestrator'],
+      results: [
+        { repo: 'stranske/Ready', status: 'created_pr' },
+        { repo: 'stranske/Orchestrator', status: 'sync_failed' },
+      ],
+    });
+    const none = buildSyncRunReport({
+      targetRepos: ['stranske/Orchestrator'],
+      results: [{ repo: 'stranske/Orchestrator', status: 'sync_failed' }],
+    });
+    console.log(JSON.stringify({
+      partial_handover: partial.has_delivered_repositories,
+      none_handover: none.has_delivered_repositories,
+      partial_failed: partial.failed_repositories,
+    }));
+    """
+    proc = subprocess.run(
+        ["node", "-e", snippet],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["partial_handover"] is True
+    assert payload["none_handover"] is False
+    assert payload["partial_failed"] == ["stranske/Orchestrator"]

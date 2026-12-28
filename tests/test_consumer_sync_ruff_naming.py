@@ -181,7 +181,6 @@ MANIFEST_PATH = REPO_ROOT / ".github" / "sync-manifest.yml"
 DOC_LINEAGE_RUFF_NAMING_PATHS: tuple[str, ...] = (
     "scripts/check_deliberate_break.py",
     "scripts/langchain/issue_pr_context.py",
-    "scripts/langchain/progress_reviewer.py",
     "scripts/ledger_validate.py",
     "scripts/runner_lib/core.py",
     "scripts/sync_status_file_ignores.py",
@@ -436,12 +435,6 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
             "N816",
         ),
         (
-            "scripts/langchain/progress_reviewer.py",
-            "_JSON_VALIDATION_ERRORS",
-            "_jsonVali_ERRORS",
-            "N816",
-        ),
-        (
             "scripts/ledger_validate.py",
             "_SUBPROCESS_ERRORS",
             "_subpsubp_ERRORS",
@@ -533,7 +526,6 @@ def test_all_synced_python_targets_pass_doc_lineage_consumer_ruff_config(
         "global-n816-check-deliberate-break-os-unicode-index",
         "global-n816-template-check-deliberate-break-os-unicode-index",
         "global-n816-issue-pr-context",
-        "global-n816-progress-reviewer",
         "global-n816-ledger-validate",
         "global-n816-runner-lib-core",
         "global-n816-sync-status-file-ignores",
