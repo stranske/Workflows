@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 # Landed in #6110; acceptance cares about the first live wave strictly after this SHA.
@@ -18,6 +19,33 @@ REQUIRED_SUCCESS_JOBS = (
     "Sync stranske/Travel-Plan-Permission",
     "Sync paired stranske/trip-planner",
 )
+
+PAIR_CONSUMER_JOB = REQUIRED_SUCCESS_JOBS[2]
+DEFAULT_PIN_ENV_KEY = "TPP_PINNED_REF"
+DEFAULT_SNAPSHOT_PREFIX = "tests/fixtures/tpp_dev_pins/"
+
+_PAIR_ADVANCED_RE = re.compile(
+    r"dev-pin pairing: advanced .+ \((?P<pin_key>[A-Za-z_][A-Za-z0-9_]*)\):"
+)
+_PAIR_DEFERRED_RE = re.compile(r"dev-pin pairing: DEFERRED ")
+_PAIR_CO_RESOLVES_RE = re.compile(r"dev-pin pairing: .+ co-resolves; blocking=0")
+_WAVE_DEFERRED_WARNING_RE = re.compile(
+    r"Dev-tool wave deferred for .+ until its configured producer default-branch HEAD co-resolves"
+)
+
+
+def run_created_at(run: Mapping[str, Any]) -> str:
+    """``created_at`` from REST or ``createdAt`` from ``gh run list --json``."""
+    value = run.get("created_at", run.get("createdAt"))
+    return str(value or "")
+
+
+def run_database_id(run: Mapping[str, Any]) -> int | None:
+    for key in ("databaseId", "database_id", "id"):
+        value = run.get(key)
+        if isinstance(value, int):
+            return value
+    return None
 
 
 def job_conclusions(jobs: Iterable[dict[str, Any]]) -> dict[str, str | None]:
@@ -51,9 +79,39 @@ def first_live_wave_run_after_anchor(
         run
         for run in runs
         if str(run.get("event")) in LIVE_WAVE_EVENTS
-        and str(run.get("created_at", "")) >= PAIRED_WAVE_ANCHOR_ISO
+        and run_created_at(run) >= PAIRED_WAVE_ANCHOR_ISO
         and run.get("conclusion") in {"success", "failure", "cancelled", "timed_out"}
     ]
     if not candidates:
         return None
-    return max(candidates, key=lambda run: str(run.get("created_at")))
+    return max(candidates, key=run_created_at)
+
+
+def classify_pair_job_log(log_text: str) -> str:
+    """Classify ``pair_dev_pin_wave.py`` output embedded in a Maint 52 paired job log."""
+    if _PAIR_DEFERRED_RE.search(log_text) or _WAVE_DEFERRED_WARNING_RE.search(log_text):
+        return "deferred"
+    if _PAIR_ADVANCED_RE.search(log_text):
+        return "advanced"
+    if _PAIR_CO_RESOLVES_RE.search(log_text):
+        return "co_resolves"
+    return "unknown"
+
+
+def pair_job_log_meets_inspection(
+    log_text: str,
+    *,
+    pin_env_key: str = DEFAULT_PIN_ENV_KEY,
+    snapshot_prefix: str = DEFAULT_SNAPSHOT_PREFIX,
+) -> bool:
+    """Task #6115 paired-job log check: advance pin + snapshot or defer (exit 3)."""
+    outcome = classify_pair_job_log(log_text)
+    if outcome == "deferred":
+        return True
+    if outcome == "co_resolves":
+        return True
+    if outcome == "advanced":
+        advanced = _PAIR_ADVANCED_RE.search(log_text)
+        pin_ok = advanced is not None and advanced.group("pin_key") == pin_env_key
+        return pin_ok and snapshot_prefix in log_text
+    return False

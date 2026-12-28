@@ -68,3 +68,38 @@ def test_first_live_wave_after_anchor_prefers_newest_schedule_run() -> None:
     pick = acceptance.first_live_wave_run_after_anchor(runs)
     assert pick is not None
     assert pick["id"] == 52060180450
+
+
+def test_first_live_wave_accepts_gh_run_list_created_at_field() -> None:
+    runs = [
+        {
+            "databaseId": 52060180450,
+            "event": "schedule",
+            "conclusion": "failure",
+            "createdAt": "2026-12-27T05:02:12Z",
+        }
+    ]
+    pick = acceptance.first_live_wave_run_after_anchor(runs)
+    assert pick is not None
+    assert acceptance.run_database_id(pick) == 52060180450
+
+
+def test_pair_job_log_deferred_and_advanced_inspection() -> None:
+    deferred = (
+        "dev-pin pairing: DEFERRED stranske/Travel-Plan-Permission@abc (TPP_PINNED_REF): "
+        "blocking=1 pairable=0; producer HEAD def conflicts: pytest pin."
+    )
+    assert acceptance.classify_pair_job_log(deferred) == "deferred"
+    assert acceptance.pair_job_log_meets_inspection(deferred)
+
+    advanced = (
+        "dev-pin pairing: advanced stranske/Travel-Plan-Permission@abc123456789 -> "
+        "fedcba987654 (TPP_PINNED_REF): blocking=1 pairable=1 (missing snapshot); "
+        "updated .github/workflows/ci.yml, tests/fixtures/tpp_dev_pins/fedcba987654/pyproject.toml"
+    )
+    assert acceptance.classify_pair_job_log(advanced) == "advanced"
+    assert acceptance.pair_job_log_meets_inspection(advanced)
+
+    co_resolves = "dev-pin pairing: stranske/Travel-Plan-Permission@abc (TPP_PINNED_REF) co-resolves; blocking=0"
+    assert acceptance.classify_pair_job_log(co_resolves) == "co_resolves"
+    assert acceptance.pair_job_log_meets_inspection(co_resolves)
