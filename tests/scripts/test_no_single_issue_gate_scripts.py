@@ -22,6 +22,9 @@ _ALLOWED_LEGACY_ISSUE_NAMED_SCRIPTS: dict[str, str] = {
     "scripts/reconcile_issue_4426_coverage.py": (
         "Operator-run coverage replay CLI documented in docs/STRUCTURE.md (Workflows#6431 non-goal)."
     ),
+    "scripts/issue_6358_acceptance.py": (
+        "Canonical keepalive acceptance for open #6358 until monthly extend --extend-pick gates ship."
+    ),
 }
 
 
