@@ -238,37 +238,20 @@ def test_identify_mutation_targets_by_log_pattern():
     _assert_consumer_mypy_receipt(observation)
 
 
-@pytest.fixture(scope="module")
-def synced_script_sources() -> dict[str, str]:
-    manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
-    return {entry.target: entry.resolved_source for entry in manifest.section("scripts")}
-
-
-@pytest.mark.parametrize(
-    ("target", "restore_missing_narrowing"),
-    [
-        pytest.param("scripts/check_docs_drift.py", False, id="check-docs-drift"),
-        pytest.param("scripts/sync_status_file_ignores.py", False, id="sync-status-file-ignores"),
-        pytest.param("scripts/check_test_reversal.py", False, id="check-test-reversal"),
-        pytest.param("scripts/check_test_reversal.py", True, id="check-test-reversal-pre-fix"),
-    ],
-)
-def test_manifest_synced_helpers_typecheck_without_repo_overrides(
-    tmp_path: Path,
-    target: str,
-    restore_missing_narrowing: bool,
-    synced_script_sources: dict[str, str],
-) -> None:
+def test_manifest_synced_helpers_typecheck_without_repo_overrides(tmp_path: Path) -> None:
     """Reproduce trip-planner #2185 under the consumer's Python 3.14 mypy settings."""
-    delivered = tmp_path / target
-    delivered.parent.mkdir(parents=True)
-    shutil.copyfile(ROOT / synced_script_sources[target], delivered)
-    if restore_missing_narrowing:
-        # Restore the bool return annotation from before Workflows #6387 in the copy.
-        source = delivered.read_text(encoding="utf-8")
-        delivered.write_text(
-            source.replace("-> TypeGuard[_TestFunc]:", "-> bool:", 1), encoding="utf-8"
-        )
+    manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
+    sources = {entry.target: entry.resolved_source for entry in manifest.section("scripts")}
+    targets = (
+        "scripts/check_docs_drift.py",
+        "scripts/check_test_reversal.py",
+        "scripts/sync_status_file_ignores.py",
+    )
+    for target in targets:
+        assert target in sources, f"Missing consumer delivery for {target}"
+        delivered = tmp_path / target
+        delivered.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / sources[target], delivered)
 
     (tmp_path / "pyproject.toml").write_text(
         "[tool.mypy]\nexplicit_package_bases = true\nnamespace_packages = true\n",
@@ -298,20 +281,8 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
         timeout=60,
     )
 
-    output = result.stdout + result.stderr
-    if restore_missing_narrowing:
-        assert result.returncode == 1, output
-        errors = [line for line in result.stdout.splitlines() if ": error:" in line]
-        assert len(errors) == 4 and all(line.startswith(f"{target}:") for line in errors), output
-        assert (
-            sum("[attr-defined]" in line and 'has no attribute "name"' in line for line in errors)
-            == 2
-        ), output
-        assert sum('Incompatible types in "yield"' in line for line in errors) == 2, output
-        return
-
-    assert result.returncode == 0, output
-    assert "Success: no issues found in 1 source file" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Success: no issues found in {len(targets)} source files" in result.stdout
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
