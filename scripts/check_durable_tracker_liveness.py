@@ -503,7 +503,7 @@ def _schedule_runs_in_window(
         payload = gh_api(page_path, token)
         batch = payload.get("workflow_runs")
         if not isinstance(batch, list):
-            break
+            raise ValueError(f"unreadable workflow_runs for {repo}")
         runs.extend(run for run in batch if isinstance(run, dict))
         if len(batch) < 100:
             break
@@ -524,7 +524,9 @@ def _last_good_scheduled_run(
     )
     payload = gh_api(path, token)
     runs = payload.get("workflow_runs")
-    if not isinstance(runs, list) or not runs:
+    if not isinstance(runs, list):
+        raise ValueError(f"unreadable workflow_runs for {repo}/{workflow_file}")
+    if not runs:
         return None
     run = runs[0]
     return run if isinstance(run, dict) else None
