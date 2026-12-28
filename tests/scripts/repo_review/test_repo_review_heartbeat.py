@@ -542,7 +542,8 @@ def test_cancel_event_kills_sigterm_ignoring_worker_after_leader_exits(
         "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
         f"tmp = {str(worker_pid_file) + '.tmp'!r}; "
         f"dst = {str(worker_pid_file)!r}; "
-        "f = open(tmp, 'w', encoding='utf-8'); f.write(str(os.getpid())); f.close(); "
+        "f = open(tmp, 'w', encoding='utf-8'); "
+        "f.write(f'{os.getpid()}\\n{os.getpgrp()}\\n'); f.close(); "
         "os.replace(tmp, dst); "
         "time.sleep(60)"
     )
@@ -587,7 +588,12 @@ def test_cancel_event_kills_sigterm_ignoring_worker_after_leader_exits(
         assert leader_pid_file.is_file(), "leader did not start"
         assert worker_pid_file.is_file(), "worker did not install SIG_IGN before cancellation"
         leader_pid = int(leader_pid_file.read_text(encoding="utf-8").strip())
-        worker_pid = int(worker_pid_file.read_text(encoding="utf-8").strip())
+        worker_lines = worker_pid_file.read_text(encoding="utf-8").splitlines()
+        worker_pid = int(worker_lines[0].strip())
+        worker_pgid = int(worker_lines[1].strip())
+        assert (
+            worker_pgid == leader_pid
+        ), f"worker {worker_pid} pgid {worker_pgid} must match leader {leader_pid}"
 
         assert result.succeeded is False
         assert result.cancelled is True
@@ -609,10 +615,50 @@ def test_cancel_event_kills_sigterm_ignoring_worker_after_leader_exits(
     finally:
         for pid_file in (leader_pid_file, worker_pid_file):
             if pid_file.is_file():
-                raw = pid_file.read_text(encoding="utf-8").strip()
+                first_line = pid_file.read_text(encoding="utf-8").splitlines()[:1]
+                raw = first_line[0].strip() if first_line else ""
                 if raw.isdigit():
                     with contextlib.suppress(ProcessLookupError):
                         os.kill(int(raw), signal.SIGKILL)
+
+
+def test_termination_budget_stays_within_coordinator_deadline_and_shares_kill_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default SIGTERM+SIGKILL budget fits inside the coordinator's grace window,
+    and post-SIGKILL waiting shares one deadline across proc.wait and group poll."""
+    from scripts import repo_review_coordinator as coordinator
+
+    assert (
+        heartbeat.SIGTERM_GRACE_SECONDS + heartbeat.SIGKILL_WAIT_SECONDS
+        < coordinator.PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS
+    )
+
+    mock_proc = MagicMock()
+    mock_proc.pid = 51515
+
+    def _wait(timeout: float | None = None) -> int:
+        if timeout == 0.05:
+            raise subprocess.TimeoutExpired("fake-agent", timeout)
+        time.sleep(0.08)
+        raise subprocess.TimeoutExpired("fake-agent", timeout or 0)
+
+    mock_proc.wait.side_effect = _wait
+
+    monkeypatch.setattr(heartbeat, "_GROUP_POLL_INTERVAL_SECONDS", 0.01)
+    started = time.monotonic()
+    with (
+        patch("os.getpgid", return_value=51515),
+        patch("os.killpg", side_effect=lambda _pgid, sig: None),
+    ):
+        heartbeat._terminate_process_group(
+            mock_proc,
+            grace_seconds=0.05,
+            kill_wait_seconds=0.1,
+        )
+    elapsed = time.monotonic() - started
+    # Shared kill_deadline keeps post-SIGKILL wait bounded near 0.1s (not 0.1s + 0.1s).
+    assert elapsed < 0.18
 
 
 def test_terminate_process_group_falls_back_to_pid_when_getpgid_raises(

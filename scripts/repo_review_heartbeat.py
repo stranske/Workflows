@@ -99,12 +99,13 @@ def _terminate_process_group(
     if leader_exited and _wait_for_process_group_exit(pgid, grace_deadline):
         return
 
-    with contextlib.suppress(ProcessLookupError):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, signal.SIGKILL)
+    kill_deadline = time.monotonic() + effective_kill_wait
     if not leader_exited:
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=effective_kill_wait)
-    _wait_for_process_group_exit(pgid, time.monotonic() + effective_kill_wait)
+    _wait_for_process_group_exit(pgid, kill_deadline)
 
 
 @dataclass
