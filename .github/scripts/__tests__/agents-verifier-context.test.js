@@ -1682,6 +1682,63 @@ test('buildVerifierContext preserves exact-head artifacts when PR comment retrie
   removeVerifierDiffArtifacts(result);
 });
 
+const artifactOnlyAcceptancePrBody = [
+  '# Summary',
+  'Artifact-only acceptance classifier exercise.',
+  '',
+  '## Tasks',
+  '- [ ] Upload workflow artifact proof',
+  '',
+  '## Acceptance Criteria',
+  '- [ ] Evidence must be uploaded as a workflow artifact.',
+].join('\n');
+
+test('buildVerifierContext omits unavailable optional comment retrieval when only artifacts are required', async () => {
+  const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const { core, result } = await buildEvidenceContext({
+    prBody: artifactOnlyAcceptancePrBody,
+    commentError: new Error('secondary rate limit'),
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'head-proof', size_in_bytes: 120, expired: false }] },
+    artifactDownloads: { 17: Buffer.from('zip bytes') },
+  }, {
+    extractArtifactText() {
+      return { text: 'artifact-only proof', entryCount: 1, truncated: false };
+    },
+  });
+  assert.equal(core.outputs.evidence_status, 'present');
+  assert.match(result.markdown, /Referenced workflow artifacts: \*\*present\*\*/);
+  removeVerifierDiffArtifacts(result);
+});
+
+test('buildVerifierContext keeps comment retrieval unavailable when comments are required', async () => {
+  const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const commentRequiredBody = [
+    '# Summary',
+    'Comment-required classifier exercise.',
+    '',
+    '## Tasks',
+    '- [ ] Post PR comment proof',
+    '',
+    '## Acceptance Criteria',
+    '- [ ] Evidence must be posted in a PR comment.',
+  ].join('\n');
+  const { core, result } = await buildEvidenceContext({
+    prBody: commentRequiredBody,
+    commentError: new Error('secondary rate limit'),
+    runsForRepo: { [headSha]: [{ id: 321, head_sha: headSha }] },
+    artifactsByRun: { 321: [{ id: 17, name: 'head-proof', size_in_bytes: 120, expired: false }] },
+    artifactDownloads: { 17: Buffer.from('zip bytes') },
+  }, {
+    extractArtifactText() {
+      return { text: 'ignored artifact body', entryCount: 1, truncated: false };
+    },
+  });
+  assert.equal(core.outputs.evidence_status, 'unavailable');
+  assert.match(result.markdown, /PR comments: \*\*unavailable\*\*/);
+  removeVerifierDiffArtifacts(result);
+});
+
 test('buildVerifierContext fails closed when workflow discovery returns a different head SHA', async () => {
   const headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   const { core, result } = await buildEvidenceContext({
@@ -6594,6 +6651,52 @@ test('a cited failing run on an earlier commit does not withhold the verdict', a
       const lookup = evidence.diagnostics.references.run_lookups.find(row => row.run_id === failingRunId);
       assert.equal(lookup.evidence_role, 'historical-pr-evidence');
       assert.ok(!evidence.artifacts.records.some(record => record.runId === failingRunId));
+    });
+    await t.test(`${label}: historical-only cite discovers current proof without withholding artifacts`, async () => {
+      const evidence = await fetchEvidence({
+        github: buildGithubStub({
+          prDetails: { head: { sha: prHead }, merge_commit_sha: mergeSha },
+          workflowRunsById: {
+            [failingRunId]: {
+              id: failingRunId,
+              head_sha: earlierHead,
+              status: 'completed',
+              conclusion: 'failure',
+              run_attempt: 1,
+              repository: { full_name: 'octo/workflows' },
+              pull_requests: [{ number: pullNumber }],
+            },
+            [passingRunId]: {
+              id: passingRunId,
+              head_sha: prHead,
+              status: 'completed',
+              conclusion: 'success',
+              run_attempt: 1,
+              repository: { full_name: 'octo/workflows' },
+            },
+          },
+          runsForRepo: { [prHead]: [{ id: passingRunId, head_sha: prHead }] },
+          artifactsByRun: {
+            [passingRunId]: [{ id: 103, name: 'validation', size_in_bytes: 10, expired: false }],
+          },
+          artifactDownloads: { 103: Buffer.from('zip') },
+        }),
+        core: buildCore(),
+        owner: 'octo',
+        repo: 'workflows',
+        pullNumber,
+        pullRequestBody: `Red then green: ${failingUrl}`,
+        associatedCommitShas: [prHead, mergeSha],
+        requiredEvidenceChannels: new Set(['artifacts']),
+        extractArtifactText: () => ({ text: 'GREEN', truncated: false }),
+      });
+      assert.equal(evidence.artifacts.complete, true);
+      assert.ok(evidence.artifacts.records.some(record => record.runId === passingRunId));
+      assert.ok(evidence.diagnostics.references.historical_pr_evidence.some(
+        row => row.run_id === failingRunId));
+      assert.ok(!evidence.artifacts.records.some(record => record.runId === failingRunId));
+      const failingLookup = evidence.diagnostics.references.run_lookups.find(row => row.run_id === failingRunId);
+      assert.equal(failingLookup.evidence_role, 'historical-pr-evidence');
     });
     await t.test(`${label}: foreign head explicit proof still fails provenance`, async () => {
       const foreignRunId = 99142;

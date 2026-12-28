@@ -208,27 +208,17 @@ const PR_HISTORICAL_FAILURE_CONCLUSIONS = new Set(
 function resolveRequiredEvidenceChannels(acceptanceTexts, core) {
   const acceptance = (acceptanceTexts || []).filter(text => String(text || '').trim()).join('\n\n');
   if (!acceptance) return new Set(['comments', 'artifacts']);
-  const script = `
-import json, sys
-from scripts.langchain.pr_verifier import _required_evidence_channels
-acceptance = sys.stdin.read()
-channels = set()
-for section in acceptance.split("\\n\\n"):
-    section = section.strip()
-    if not section:
-        continue
-    for channel in _required_evidence_channels(section):
-        if channel == "overall":
-            channels.add("artifacts")
-        elif channel in ("comments", "artifacts", "body"):
-            channels.add(channel)
-print(json.dumps(sorted(channels)))
-`;
+  const classifierScript = path.join(
+    WORKFLOWS_REPO_ROOT, 'scripts/verifier/classify_collector_required_channels.py');
+  const classifierCmd = (process.env.VERIFIER_EVIDENCE_CLASSIFIER || '')
+    .trim().split(/\s+/).filter(Boolean);
+  const classifierArgv = classifierCmd.length
+    ? classifierCmd
+    : [process.env.PYTHON || 'python3', classifierScript];
   try {
-    const python = process.env.PYTHON || 'python3';
-    const out = execFileSync(python, ['-c', script], {
+    const [python, ...classifierArgs] = classifierArgv;
+    const out = execFileSync(python, classifierArgs, {
       cwd: WORKFLOWS_REPO_ROOT, input: acceptance, encoding: 'utf8', timeout: 30000,
-      env: { ...process.env, PYTHONPATH: process.env.PYTHONPATH || WORKFLOWS_REPO_ROOT },
     });
     const parsed = new Set(JSON.parse(String(out || '[]').trim()));
     return parsed.size ? parsed : new Set(['comments', 'artifacts']);
@@ -1895,11 +1885,13 @@ async function fetchVerifierEvidence({
   // head/merge jobs must not exhaust its budget or invalidate retrieved proof.
   // Incomplete reference-bearing channels or provenance still require bounded
   // associated-run discovery and retain the existing fail-closed behavior.
-  const proofRunIds = [...explicitEvidenceRunIds].filter(runId =>
+  const accountedExplicitRunIds = [...explicitEvidenceRunIds].filter(runId =>
     runIds.includes(runId) || historicalExplicitRunIds.has(runId));
+  const hasEligibleCurrentProof = runIds.some(runId => !historicalExplicitRunIds.has(runId));
   const completeExplicitReferences = (
-    proofRunIds.length > 0
-    && proofRunIds.length === explicitEvidenceRunIds.size
+    hasEligibleCurrentProof
+    && accountedExplicitRunIds.length > 0
+    && accountedExplicitRunIds.length === explicitEvidenceRunIds.size
     && allRunIds.length === referencedRunIds.length
     && referenceInspectionComplete
     && commitShas.every(isValidSha)
