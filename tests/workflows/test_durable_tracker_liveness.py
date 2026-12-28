@@ -1066,13 +1066,84 @@ def test_dead_schedule_success_between_recent_failures_is_not_dead() -> None:
     assert is_schedule_dead(runs, runs[1], now=DEAD_SCHEDULE_NOW) is False
 
 
-def test_dead_schedule_deliberate_break_ignoring_last_success(monkeypatch) -> None:
+def test_find_dead_schedules_success_between_recent_failures_is_not_dead() -> None:
+    repo = "stranske/Example"
+    workflow = "nightly.yml"
     runs = [
-        _schedule_run("2026-12-26T06:00:00Z", "failure"),
-        _schedule_run("2026-12-25T06:00:00Z", "failure"),
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=workflow, run_id=3),
+        _schedule_run("2026-12-25T06:00:00Z", "success", workflow=workflow, run_id=2),
+        _schedule_run("2026-12-24T06:00:00Z", "failure", workflow=workflow, run_id=1),
+    ]
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": runs}
+        if f"workflows/{workflow}/runs" in path and "status=success" in path:
+            return {"workflow_runs": [runs[1]]}
+        if f"workflows/{workflow}" in path and "/runs" not in path:
+            return {"state": "active"}
+        raise AssertionError(path)
+
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    assert scan.dead == []
+    assert scan.not_read == []
+
+
+def test_find_dead_schedules_two_failures_with_recent_last_good_not_dead() -> None:
+    """Two failures with a successful run three days ago must not count as dead (weekly cadence)."""
+    repo = "stranske/Example"
+    workflow = "weekly.yml"
+    failures = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=workflow, run_id=2),
+        _schedule_run("2026-12-25T06:00:00Z", "failure", workflow=workflow, run_id=1),
+    ]
+    last_good = _schedule_run("2026-12-24T06:00:00Z", "success", workflow=workflow, run_id=3)
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": failures + [last_good]}
+        if f"workflows/{workflow}/runs" in path and "status=success" in path:
+            return {"workflow_runs": [last_good]}
+        if f"workflows/{workflow}" in path and "/runs" not in path:
+            return {"state": "active"}
+        raise AssertionError(path)
+
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    assert scan.dead == []
+
+
+def test_dead_schedule_deliberate_break_ignoring_last_success(monkeypatch) -> None:
+    repo = "stranske/Example"
+    workflow = "nightly.yml"
+    runs = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=workflow, run_id=2),
+        _schedule_run("2026-12-25T06:00:00Z", "failure", workflow=workflow, run_id=1),
     ]
     last_good = {"created_at": "2026-12-20T06:00:00Z"}
     assert is_schedule_dead(runs, last_good, now=DEAD_SCHEDULE_NOW) is False
+
+    sandwiched = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=workflow),
+        _schedule_run("2026-12-25T06:00:00Z", "success", workflow=workflow),
+        _schedule_run("2026-12-24T06:00:00Z", "failure", workflow=workflow),
+    ]
+    assert (
+        is_schedule_dead(sandwiched, sandwiched[1], now=DEAD_SCHEDULE_NOW) is False
+    ), "success between recent failures must stay healthy"
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": runs}
+        if f"workflows/{workflow}/runs" in path and "status=success" in path:
+            return {"workflow_runs": [last_good]}
+        if f"workflows/{workflow}" in path and "/runs" not in path:
+            return {"state": "active"}
+        raise AssertionError(path)
+
+    assert (
+        find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api).dead
+        == []
+    )
 
     def broken(
         scheduled: list[dict[str, object]], _last_good: dict[str, object] | None, *, now: datetime
@@ -1087,6 +1158,10 @@ def test_dead_schedule_deliberate_break_ignoring_last_success(monkeypatch) -> No
         check_durable_tracker_liveness.is_schedule_dead(runs, last_good, now=DEAD_SCHEDULE_NOW)
         is True
     )
+    assert (
+        find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api).dead
+        != []
+    ), "ignoring last-success age would mis-flag through find_dead_schedules"
 
 
 def test_dead_schedule_repo_not_read(monkeypatch) -> None:
@@ -1142,6 +1217,20 @@ def test_find_dead_schedules_marks_repo_not_read_when_runs_window_unreadable() -
     def fake_gh_api(path: str, _token: str) -> dict[str, object]:
         if path.startswith(f"repos/{repo}/actions/runs?"):
             return {"message": "forbidden"}
+        raise AssertionError(path)
+
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    assert scan.dead == []
+    assert scan.not_read == [repo]
+    assert scan.looked_at == 0
+
+
+def test_find_dead_schedules_marks_repo_not_read_when_window_workflow_runs_malformed() -> None:
+    repo = "stranske/Example"
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": "not-a-list"}
         raise AssertionError(path)
 
     scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
