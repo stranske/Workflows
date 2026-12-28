@@ -86,6 +86,22 @@
           "Codex can also answer questions or update the PR. Try commenting \"@codex address that feedback\".",
           "            ",
           "</details>"
+        ],
+        "details_variants": [
+          [
+            "<details> <summary>ℹ️ About Codex in GitHub</summary>",
+            "<br/>",
+            "",
+            "Codex has been enabled to automatically review pull requests in this repo. Reviews are triggered when you",
+            "- Open a pull request for review",
+            "- Mark a draft as ready",
+            "- Comment \"@codex review\".",
+            "",
+            "If Codex has suggestions, it will comment; otherwise it will react with 👍.",
+            "",
+            "",
+            "</details>"
+          ]
         ]
       }
     },

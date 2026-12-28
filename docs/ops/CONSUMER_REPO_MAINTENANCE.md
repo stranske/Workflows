@@ -2609,9 +2609,11 @@ the hand-off quotes Maint 71's rejection reasons. After four dispatch receipts
 without enough proof receipts, the finding is handed off as
 `maint71_runs_unconfirmed`. The Codex connector rotates
 the cheer after its stock summary, so the known cheers are listed in
-`inline_targeted_stock_completion.summary_variants`. A receipt-shaped reply with
-an unlisted cheer still counts as an answer, and Maint 90 reports it as
-`unknown_stock_summary` so the list can be extended. Maint 90 prints
+`inline_targeted_stock_completion.summary_variants`. It also has more than one
+ending below the reviewed commit; `details` holds the first and
+`details_variants` each further one, line by line. A receipt-shaped reply with
+an unlisted cheer or ending still counts as an answer, and Maint 90 reports it
+as `unknown_stock_summary` so the lists can be extended. Maint 90 prints
 `findings held N, drainable now M` on every run.
 
 Pass the normal resolution proof with
