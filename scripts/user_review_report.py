@@ -949,7 +949,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--json",
         action="store_true",
-        help="Print machine-readable JSON instead of the text summary.",
+        help="Render machine-readable JSON instead of the text summary.",
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Write the report to PATH instead of stdout.",
     )
     return parser.parse_args(argv)
 
@@ -961,6 +966,22 @@ def _resolve_count_from(args: argparse.Namespace) -> datetime:
             raise ValueError(f"Invalid --count-from value: {args.count_from!r}")
         return parsed
     return load_count_from(Path(args.config))
+
+
+def _write_output(rendered: str, output_path: str | None) -> None:
+    """Write ``rendered`` to ``output_path`` atomically, or print it to stdout."""
+    if not output_path:
+        print(rendered)
+        return
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text(rendered + "\n", encoding="utf-8")
+        tmp_path.replace(target)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def main(
@@ -982,6 +1003,7 @@ def main(
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    exit_code = 0
     if args.fleet:
         try:
             fleet_repos = load_fleet_repos(Path(args.registry))
@@ -1013,43 +1035,48 @@ def main(
             unreadable_repos=unreadable,
         )
         if args.json:
-            print(
-                json.dumps(
-                    {
-                        "count_from": count_from.isoformat(),
-                        "repos": {repo: asdict(report.per_repo[repo]) for repo in report.repos},
-                        "total": {**asdict(report.total), "status": report.status},
-                        "unreadable": [
-                            {"repo": repo, "error": err} for repo, err in report.unreadable_repos
-                        ],
-                        "status": report.status,
-                    },
-                    indent=2,
-                )
+            rendered = json.dumps(
+                {
+                    "count_from": count_from.isoformat(),
+                    "repos": {repo: asdict(report.per_repo[repo]) for repo in report.repos},
+                    "total": {**asdict(report.total), "status": report.status},
+                    "unreadable": [
+                        {"repo": repo, "error": err} for repo, err in report.unreadable_repos
+                    ],
+                    "status": report.status,
+                },
+                indent=2,
             )
         else:
-            print(format_fleet_report(report))
-        return 1 if unreadable else 0
+            rendered = format_fleet_report(report)
+        exit_code = 1 if unreadable else 0
+    else:
+        try:
+            owner, repo = resolve_repo(args.repo, runner=runner)
+            pr_nodes = fetch_reviewed_prs(
+                owner,
+                repo,
+                limit=args.limit,
+                count_from=count_from,
+                runner=runner,
+            )
+        except (RuntimeError, ValueError, json.JSONDecodeError) as exc:
+            print(f"NOT READABLE: {exc}", file=sys.stderr)
+            return 1
+
+        stats = collect_review_stats(pr_nodes, limit=args.limit, count_from=count_from)
+        rendered = (
+            json.dumps({**asdict(stats), "status": stats.status}, indent=2)
+            if args.json
+            else format_report(stats)
+        )
 
     try:
-        owner, repo = resolve_repo(args.repo, runner=runner)
-        pr_nodes = fetch_reviewed_prs(
-            owner,
-            repo,
-            limit=args.limit,
-            count_from=count_from,
-            runner=runner,
-        )
-    except (RuntimeError, ValueError, json.JSONDecodeError) as exc:
-        print(f"NOT READABLE: {exc}", file=sys.stderr)
+        _write_output(rendered, args.output)
+    except OSError as exc:
+        print(f"error: failed to write {args.output}: {exc}", file=sys.stderr)
         return 1
-
-    stats = collect_review_stats(pr_nodes, limit=args.limit, count_from=count_from)
-    if args.json:
-        print(json.dumps({**asdict(stats), "status": stats.status}, indent=2))
-    else:
-        print(format_report(stats))
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":
