@@ -7673,4 +7673,5 @@ module.exports = {
   summarizeDispatchRefusedStopsForPullRequests,
   agentRoundRanForZeroActivity,
   isDispatchRefusalRound,
+  advanceSourceIssueDetailsState,
 };

@@ -1605,6 +1605,41 @@ function assertCollapsedEchoProgressRegressions(snapshotFor, { summary, taskA, m
   );
 }
 
+function isInCollapsedSourceIssueCopy(detailsState) {
+  return detailsState.stack.some((frame) => frame.isSourceIssueCopy);
+}
+
+test('advanceSourceIssueDetailsState ignores backtick-wrapped details tags (#6471)', () => {
+  for (const modulePath of [
+    '../keepalive_loop.js',
+    '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+  ]) {
+    const { advanceSourceIssueDetailsState: advanceDetails } = require(modulePath);
+    const lines = [
+      '<details>',
+      '<summary>Full Issue Text</summary>',
+      'Avoid raw `` `<details>` `` tokens in prose.',
+      '</details>',
+      '',
+      '- [ ] reviewer follow-up after closed block',
+    ];
+    const detailsState = { stack: [], pendingSummary: null };
+    let inCopyOnFollowUp = null;
+    for (const line of lines) {
+      advanceDetails(line, detailsState);
+      if (/reviewer follow-up/.test(line)) {
+        inCopyOnFollowUp = isInCollapsedSourceIssueCopy(detailsState);
+      }
+    }
+    assert.equal(
+      inCopyOnFollowUp,
+      false,
+      `${modulePath} must clear source-issue copy before post-details checklist lines`,
+    );
+    assert.equal(detailsState.stack.length, 0);
+  }
+});
+
 test('buildTaskProgressSnapshot ignores collapsed issue echoes (Orchestrator #2020)', () => {
   const taskA = 'Wire the primary reader before downstream consumers run';
   const summary = [
