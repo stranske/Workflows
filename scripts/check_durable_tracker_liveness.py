@@ -548,7 +548,10 @@ def _workflow_is_disabled(
         return None
     if payload.get("message") == "Not Found":
         return None
-    return str(payload.get("state") or "").lower() in WORKFLOW_DISABLED_STATES
+    state = payload.get("state")
+    if state is None:
+        return None
+    return str(state).lower() in WORKFLOW_DISABLED_STATES
 
 
 def _workflow_runs_daily(scheduled_runs: list[dict[str, Any]]) -> bool:

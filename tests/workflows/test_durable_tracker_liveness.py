@@ -1282,6 +1282,28 @@ def test_find_dead_schedules_marks_repo_not_read_when_workflow_metadata_unreadab
     assert scan.not_read == [repo]
 
 
+def test_find_dead_schedules_marks_repo_not_read_when_workflow_metadata_error_body() -> None:
+    """A JSON error body without ``state`` must not count the workflow as active or dead."""
+    repo = "stranske/Example"
+    workflow = "nightly.yml"
+    failures = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=workflow, run_id=2),
+        _schedule_run("2026-12-25T06:00:00Z", "failure", workflow=workflow, run_id=1),
+    ]
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": failures}
+        if f"workflows/{workflow}" in path and "/runs" not in path:
+            return {"message": "Resource not accessible by integration"}
+        raise AssertionError(path)
+
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    assert scan.dead == []
+    assert scan.not_read == [repo]
+    assert scan.looked_at == 0
+
+
 def test_find_dead_schedules_not_read_clears_partial_dead_for_same_repo() -> None:
     """An unreadable answer for one workflow must not leave siblings marked dead."""
     repo = "stranske/Example"
