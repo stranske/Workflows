@@ -807,6 +807,81 @@ test('acceptanceGatePlan leaves prose-only criteria unchanged when no runnable g
   assert.equal(plan.markdown, issueBody);
 });
 
+test('linked prose-only issue ignores PR make test gate and still requires verification', async () => {
+  const issueBody = [
+    '## Tasks',
+    '- [x] Complete prose-only work.',
+    '## Acceptance Criteria',
+    '- [ ] Manual prose criterion without a runnable command.',
+  ].join('\n');
+  const pr = {
+    number: 6519,
+    head: { ref: 'feature/prose-only-issue', sha: 'gate-head' },
+    labels: [{ name: 'agent:codex' }],
+    body: [
+      'Closes #6518',
+      '## Tasks',
+      '- [x] Complete prose-only work.',
+      '## Acceptance Criteria',
+      '- [x] `make test` passes',
+    ].join('\n'),
+  };
+  const context = buildContext(pr.number);
+  const fetchedIssues = [];
+  const stubIssuesGet = async ({ issue_number }) => {
+    fetchedIssues.push(issue_number);
+    if (issue_number === 6518) {
+      return { data: { body: issueBody } };
+    }
+    if (issue_number === pr.number) {
+      return { data: { body: pr.body } };
+    }
+    assert.fail(`Unexpected issue lookup: #${issue_number}`);
+  };
+  const github = buildGithubStub({
+    pr,
+    workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+  });
+  github.rest.issues.get = stubIssuesGet;
+
+  const plan = await acceptanceGatePlan({ github, context, pr, state: {} });
+  assert.deepEqual(fetchedIssues, [6518]);
+  assert.deepEqual(plan.commands, []);
+  assert.equal(plan.total, 0);
+  assert.equal(plan.complete, true);
+  assert.equal(plan.markdown, issueBody);
+
+  // Zero deterministic gates must not skip acceptance verification before verification completes.
+  const pendingVerification = await evaluateKeepaliveLoop({
+    github,
+    context,
+    core: buildCore(),
+    deterministicGatesEnabled: true,
+  });
+  assert.equal(pendingVerification.action, 'run');
+  assert.equal(pendingVerification.reason, 'verify-acceptance');
+  assert.equal(pendingVerification.deterministicGates.total, 0);
+  assert.equal(pendingVerification.deterministicGates.complete, true);
+
+  // Once verification is done, a linked prose-only issue stops without adopting PR-body gates.
+  const verifiedGithub = buildGithubStub({
+    pr,
+    comments: [{ id: 24, body: formatStateComment({ verification: { status: 'done' } }) }],
+    workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+  });
+  verifiedGithub.rest.issues.get = stubIssuesGet;
+  const completed = await evaluateKeepaliveLoop({
+    github: verifiedGithub,
+    context,
+    core: buildCore(),
+    deterministicGatesEnabled: true,
+  });
+  assert.equal(completed.action, 'stop');
+  assert.equal(completed.reason, 'tasks-complete');
+  assert.equal(completed.deterministicGates.total, 0);
+  assert.equal(completed.deterministicGates.complete, true);
+});
+
 test('persistCanonicalAcceptanceBodiesIfNeeded does not patch GitHub bodies', async () => {
   const prBody = 'Closes #6431\n## Acceptance\n- [ ] Manual prose only';
   const pr = { number: 6194, body: prBody, head: { sha: 'gate-head' } };
