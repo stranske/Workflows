@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import yaml
 
@@ -44,6 +45,9 @@ DEAD_SCHEDULE_ISSUE_TITLE_PREFIX = "[P2] Scheduled workflow failing every run:"
 LOG_TAIL_LINES = 15
 TRACKER_DOC = REPO_ROOT / "docs" / "ops" / "DURABLE_TRACKING_ISSUES.md"
 EXECUTABLE_CONCLUSIONS = frozenset({"success", "failure", "cancelled", "timed_out"})
+WORKFLOW_DISABLED_STATES = frozenset(
+    {"disabled", "disabled_manually", "disabled_inactivity"},
+)
 
 # How many job-level-executable runs to probe across a complete lookup when a tracker
 # configures `require_step`. Bounded so a workflow that has been debouncing for weeks
@@ -515,16 +519,14 @@ def _last_good_scheduled_run(
 ) -> dict[str, Any] | None:
     path = (
         f"repos/{repo}/actions/workflows/{workflow_file}/runs"
-        "?event=schedule&status=completed&per_page=100"
+        "?event=schedule&status=success&per_page=1"
     )
     payload = gh_api(path, token)
     runs = payload.get("workflow_runs")
-    if not isinstance(runs, list):
+    if not isinstance(runs, list) or not runs:
         return None
-    for run in runs:
-        if isinstance(run, dict) and str(run.get("conclusion") or "") == "success":
-            return run
-    return None
+    run = runs[0]
+    return run if isinstance(run, dict) else None
 
 
 def _workflow_is_disabled(
@@ -543,7 +545,7 @@ def _workflow_is_disabled(
         return None
     if payload.get("message") == "Not Found":
         return None
-    return str(payload.get("state") or "").lower() == "disabled"
+    return str(payload.get("state") or "").lower() in WORKFLOW_DISABLED_STATES
 
 
 def _workflow_runs_daily(scheduled_runs: list[dict[str, Any]]) -> bool:
@@ -729,29 +731,44 @@ def _gh_json(args: list[str], token: str) -> Any:
     return json.loads(result.stdout)
 
 
+def _search_open_dead_schedule_issues(repo: str, token: str) -> list[dict[str, Any]]:
+    """Open issues in `repo` whose body contains a Health 71 dead-schedule marker."""
+    query = f"repo:{repo} is:issue state:open health-71:dead-schedule in:body"
+    issues: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        payload = _gh_json(
+            [
+                "gh",
+                "api",
+                f"search/issues?q={quote(query)}&per_page=100&page={page}",
+            ],
+            token,
+        )
+        if not isinstance(payload, dict):
+            break
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            break
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            issues.append(
+                {
+                    "number": item.get("number"),
+                    "body": item.get("body"),
+                    "createdAt": item.get("created_at"),
+                }
+            )
+        if len(items) < 100:
+            break
+        page += 1
+    return issues
+
+
 def _find_open_dead_schedule_issue(repo: str, workflow: str, token: str) -> int | None:
     marker = dead_schedule_marker(workflow)
-    issues = _gh_json(
-        [
-            "gh",
-            "issue",
-            "list",
-            "--repo",
-            repo,
-            "--state",
-            "open",
-            "--limit",
-            "100",
-            "--json",
-            "number,body",
-        ],
-        token,
-    )
-    if not isinstance(issues, list):
-        return None
-    for issue in issues:
-        if not isinstance(issue, dict):
-            continue
+    for issue in _search_open_dead_schedule_issues(repo, token):
         if marker in str(issue.get("body") or ""):
             return int(issue["number"])
     return None
@@ -811,34 +828,14 @@ def manage_dead_schedules(
         if repo in ACTIONS_OFF_REPOS:
             continue
         try:
-            open_issues = _gh_json(
-                [
-                    "gh",
-                    "issue",
-                    "list",
-                    "--repo",
-                    repo,
-                    "--state",
-                    "open",
-                    "--limit",
-                    "100",
-                    "--json",
-                    "number,body,createdAt",
-                ],
-                token,
-            )
+            open_issues = _search_open_dead_schedule_issues(repo, token)
         except Exception:
-            result.refused_writes += 1
-            continue
-        if not isinstance(open_issues, list):
             result.refused_writes += 1
             continue
         for issue in open_issues:
             if not isinstance(issue, dict):
                 continue
             body = str(issue.get("body") or "")
-            if "<!-- health-71:dead-schedule:" not in body:
-                continue
             marker_match = re.search(r"<!-- health-71:dead-schedule:([^>]+) -->", body)
             if not marker_match:
                 continue
@@ -849,7 +846,9 @@ def manage_dead_schedules(
                 continue
             should_close = False
             disabled = _workflow_is_disabled(repo, workflow, token, gh_api=gh_api)
-            if disabled is None or disabled:
+            if disabled is None:
+                continue
+            if disabled:
                 should_close = True
             else:
                 try:

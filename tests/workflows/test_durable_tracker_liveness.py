@@ -957,6 +957,13 @@ def _issue_format_validator():
     return module
 
 
+def _last_good_payload_from_runs(runs: list[dict[str, object]]) -> dict[str, object]:
+    for run in sorted(runs, key=lambda r: str(r["created_at"]), reverse=True):
+        if str(run.get("conclusion") or "") == "success":
+            return {"workflow_runs": [run]}
+    return {"workflow_runs": []}
+
+
 def test_dead_schedule_two_failures_eight_days_without_success(monkeypatch) -> None:
     repo = "stranske/Manager-Database"
     workflow = "nightly.yml"
@@ -969,6 +976,8 @@ def test_dead_schedule_two_failures_eight_days_without_success(monkeypatch) -> N
         if path.startswith(f"repos/{repo}/actions/runs?"):
             return {"workflow_runs": failures}
         if f"workflows/{workflow}/runs" in path:
+            if "status=success" in path:
+                return {"workflow_runs": []}
             return {"workflow_runs": failures}
         if f"workflows/{workflow}" in path and "/runs" not in path:
             return {"state": "active", "path": f".github/workflows/{workflow}"}
@@ -1004,12 +1013,16 @@ def test_dead_schedule_daily_threshold_three_days_not_weekly(monkeypatch) -> Non
         if path.startswith(f"repos/{repo}/actions/runs?"):
             return {"workflow_runs": all_runs}
         if f"workflows/{daily}/runs" in path:
+            if "status=success" in path:
+                return _last_good_payload_from_runs(daily_runs)
             return {
                 "workflow_runs": sorted(
                     daily_runs, key=lambda r: str(r["created_at"]), reverse=True
                 )
             }
         if f"workflows/{weekly}/runs" in path:
+            if "status=success" in path:
+                return _last_good_payload_from_runs(weekly_runs)
             return {
                 "workflow_runs": sorted(
                     weekly_runs, key=lambda r: str(r["created_at"]), reverse=True
@@ -1034,6 +1047,8 @@ def test_dead_schedule_one_failure_is_not_dead(monkeypatch) -> None:
         if path.startswith(f"repos/{repo}/actions/runs?"):
             return {"workflow_runs": runs}
         if "workflows/nightly.yml/runs" in path:
+            if "status=success" in path:
+                return {"workflow_runs": []}
             return {"workflow_runs": runs}
         return {"state": "active"}
 
@@ -1136,16 +1151,14 @@ def test_dead_schedule_success_closes_open_issue(monkeypatch) -> None:
     def fake_last_good(*_args, **_kwargs) -> dict[str, str]:
         return {"created_at": "2026-12-27T06:00:00Z"}
 
-    def fake_gh_json(args: list[str], _token: str):
-        if args[2] == "list":
-            return [
-                {
-                    "number": 7,
-                    "body": dead_schedule_marker(workflow),
-                    "createdAt": "2026-12-20T06:00:00Z",
-                }
-            ]
-        return None
+    def fake_search_issues(_repo: str, _token: str):
+        return [
+            {
+                "number": 7,
+                "body": dead_schedule_marker(workflow),
+                "createdAt": "2026-12-20T06:00:00Z",
+            }
+        ]
 
     def fake_subprocess_run(args, **kwargs):
         if args[:3] == ["gh", "issue", "close"]:
@@ -1155,15 +1168,77 @@ def test_dead_schedule_success_closes_open_issue(monkeypatch) -> None:
     monkeypatch.setattr(check_durable_tracker_liveness, "find_dead_schedules", fake_find_dead)
     monkeypatch.setattr(check_durable_tracker_liveness, "_last_good_scheduled_run", fake_last_good)
     monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_search_open_dead_schedule_issues",
+        fake_search_issues,
+    )
+    monkeypatch.setattr(
         check_durable_tracker_liveness, "_workflow_is_disabled", lambda *_a, **_k: False
     )
-    monkeypatch.setattr(check_durable_tracker_liveness, "_gh_json", fake_gh_json)
     monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: [repo])
     monkeypatch.setattr(check_durable_tracker_liveness.subprocess, "run", fake_subprocess_run)
 
     result = manage_dead_schedules("token", now=DEAD_SCHEDULE_NOW)
     assert result.closed_today == 1
     assert closed == [7]
+
+
+def test_workflow_is_disabled_recognizes_manual_and_inactivity_states() -> None:
+    for state in ("disabled_manually", "disabled_inactivity", "disabled"):
+
+        def gh_api(_p: str, _t: str, *, workflow_state: str = state) -> dict[str, str]:
+            return {"state": workflow_state}
+
+        assert (
+            check_durable_tracker_liveness._workflow_is_disabled(
+                "stranske/Example",
+                "nightly.yml",
+                "token",
+                gh_api=gh_api,
+            )
+            is True
+        )
+
+
+def test_dead_schedule_unknown_workflow_state_does_not_close_issue(monkeypatch) -> None:
+    import subprocess
+
+    repo = "stranske/Manager-Database"
+    workflow = "nightly.yml"
+    closed: list[int] = []
+
+    def fake_find_dead(_token: str, **kwargs):
+        return check_durable_tracker_liveness.DeadScheduleScan()
+
+    def fake_search_issues(_repo: str, _token: str):
+        return [
+            {
+                "number": 9,
+                "body": dead_schedule_marker(workflow),
+                "createdAt": "2026-12-01T00:00:00Z",
+            }
+        ]
+
+    def fake_subprocess_run(args, **kwargs):
+        if args[:3] == ["gh", "issue", "close"]:
+            closed.append(int(args[3]))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "find_dead_schedules", fake_find_dead)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness, "_workflow_is_disabled", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_search_open_dead_schedule_issues",
+        fake_search_issues,
+    )
+    monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: [repo])
+    monkeypatch.setattr(check_durable_tracker_liveness.subprocess, "run", fake_subprocess_run)
+
+    result = manage_dead_schedules("token", now=DEAD_SCHEDULE_NOW)
+    assert result.closed_today == 0
+    assert closed == []
 
 
 def test_dead_schedule_disabled_workflow_closes_issue(monkeypatch) -> None:
@@ -1176,16 +1251,14 @@ def test_dead_schedule_disabled_workflow_closes_issue(monkeypatch) -> None:
     def fake_find_dead(_token: str, **kwargs):
         return check_durable_tracker_liveness.DeadScheduleScan()
 
-    def fake_gh_json(args: list[str], _token: str):
-        if args[2] == "list":
-            return [
-                {
-                    "number": 3,
-                    "body": dead_schedule_marker(workflow),
-                    "createdAt": "2026-12-01T00:00:00Z",
-                }
-            ]
-        return None
+    def fake_search_issues(_repo: str, _token: str):
+        return [
+            {
+                "number": 3,
+                "body": dead_schedule_marker(workflow),
+                "createdAt": "2026-12-01T00:00:00Z",
+            }
+        ]
 
     def fake_subprocess_run(args, **kwargs):
         if args[:3] == ["gh", "issue", "close"]:
@@ -1196,7 +1269,11 @@ def test_dead_schedule_disabled_workflow_closes_issue(monkeypatch) -> None:
     monkeypatch.setattr(
         check_durable_tracker_liveness, "_workflow_is_disabled", lambda *_a, **_k: True
     )
-    monkeypatch.setattr(check_durable_tracker_liveness, "_gh_json", fake_gh_json)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_search_open_dead_schedule_issues",
+        fake_search_issues,
+    )
     monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: [repo])
     monkeypatch.setattr(check_durable_tracker_liveness.subprocess, "run", fake_subprocess_run)
 
@@ -1220,8 +1297,8 @@ def test_dead_schedule_refused_write_still_serves_other_repos(monkeypatch) -> No
         )
         return check_durable_tracker_liveness.DeadScheduleScan(looked_at=1, dead=[dead])
 
-    def fake_gh_json(args: list[str], _token: str):
-        if len(args) > 4 and args[4] == "stranske/A":
+    def fake_search_issues(repo: str, _token: str):
+        if repo == "stranske/A":
             raise RuntimeError("write refused")
         return []
 
@@ -1229,7 +1306,11 @@ def test_dead_schedule_refused_write_still_serves_other_repos(monkeypatch) -> No
         opened.append(item.repo)
 
     monkeypatch.setattr(check_durable_tracker_liveness, "find_dead_schedules", fake_find_dead)
-    monkeypatch.setattr(check_durable_tracker_liveness, "_gh_json", fake_gh_json)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_search_open_dead_schedule_issues",
+        fake_search_issues,
+    )
     monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: repos)
     monkeypatch.setattr(
         check_durable_tracker_liveness, "_find_open_dead_schedule_issue", lambda *_a: None
