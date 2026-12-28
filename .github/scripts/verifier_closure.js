@@ -4,16 +4,17 @@ const { createHash } = require('crypto');
 const { ensureRateLimitWrapped } = require('./github-rate-limited-wrapper.js');
 const { extractClosingIssueNumbersFromText } = require('./source_context.js');
 
-function openPullTargetsIssue(pull, issueNum) {
+function openPullTargetsIssue(pull, issueNum, repository) {
   const bodyText = String(pull?.body || '');
+  const closingOptions = repository ? { repository } : {};
   for (const match of bodyText.matchAll(/<!--\s*meta:issue:([0-9]+)\s*-->/gi)) {
     if (Number.parseInt(match[1], 10) === issueNum) {
       return true;
     }
   }
   const closingTargets = new Set([
-    ...extractClosingIssueNumbersFromText(bodyText),
-    ...extractClosingIssueNumbersFromText(pull?.title || ''),
+    ...extractClosingIssueNumbersFromText(bodyText, closingOptions),
+    ...extractClosingIssueNumbersFromText(pull?.title || '', closingOptions),
   ]);
   if (closingTargets.has(issueNum)) {
     return true;
@@ -88,7 +89,7 @@ async function hasOpenSiblingPullRequest({
       if (pull.number === excludingPrNumber) {
         continue;
       }
-      if (openPullTargetsIssue(pull, issueNum)) {
+      if (openPullTargetsIssue(pull, issueNum, `${owner}/${repo}`)) {
         return true;
       }
     }

@@ -162,6 +162,77 @@ test('failed open sibling pull request search keeps the issue open', async () =>
   assert.equal(messages[0], 'owner/repo#123: kept open — open-sibling-pull-request-search-failed');
 });
 
+test('an open sibling with a repository-qualified closing reference keeps the issue open', async () => {
+  const siblingBody = 'Partial work.\n\nCloses owner/repo#123';
+  const openPulls = [{ number: 99, state: 'open', body: siblingBody, title: 'feat: part one' }];
+  const messages = [];
+  const writes = [];
+  const github = {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: openPulls };
+      })(),
+    },
+    rest: {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async args => writes.push(args),
+        update: async args => writes.push(args),
+      },
+    },
+  };
+  assert.deepEqual(await closeVerifiedSources({
+    github,
+    core: { info: message => messages.push(message), warning: () => {} },
+    context: { repo: { owner: 'owner', repo: 'repo' } },
+    verdict: 'PASS',
+    mergeSha,
+    prNumber: 5,
+    plans: [plan],
+    results: [result],
+    ci,
+  }), []);
+  assert.deepEqual(writes, []);
+  assert.equal(messages[0], 'owner/repo#123: kept open — open-sibling-pull-request');
+});
+
+test('an open sibling closing another repository does not block closure', async () => {
+  const siblingBody = 'Tracks cross-repo work.\n\nCloses other/repo#123';
+  const openPulls = [{ number: 99, state: 'open', body: siblingBody, title: 'feat: external' }];
+  const writes = [];
+  const github = {
+    paginate: {
+      iterator: () => (async function* () {
+        yield { data: openPulls };
+      })(),
+    },
+    rest: {
+      pulls: {
+        get: async () => ({ data: { merged: true, merge_commit_sha: mergeSha } }),
+      },
+      issues: {
+        get: async () => ({ data: { body, state: 'open' } }),
+        createComment: async args => writes.push(args),
+        update: async args => writes.push(args),
+      },
+    },
+  };
+  assert.deepEqual(await closeVerifiedSources({
+    github,
+    context: { repo: { owner: 'owner', repo: 'repo' } },
+    verdict: 'PASS',
+    mergeSha,
+    prNumber: 5,
+    plans: [plan],
+    results: [result],
+    ci,
+  }), [123]);
+  assert.equal(writes[1].state, 'closed');
+});
+
 test('an open sibling with multiple explicit closing targets keeps the issue open', async () => {
   const siblingBody = 'Closes #124\n\nCloses #123';
   const openPulls = [{ number: 88, state: 'open', body: siblingBody, title: 'feat: bundle' }];
