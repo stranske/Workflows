@@ -1637,8 +1637,15 @@ def test_round2_merge_proposal_preserves_fix_scope(
     assert state.round2_converged_path == str(converged_path.resolve())
 
 
+@pytest.mark.parametrize(
+    ("first_scope", "second_scope"),
+    [(None, None), ("audit", "refactor"), ("refactor", "audit")],
+    ids=["null-scopes", "audit-first", "refactor-first"],
+)
 def test_synthesize_converged_collapses_duplicate_merges_and_surfaces_human_work(
     tmp_path: Path,
+    first_scope: str | None,
+    second_scope: str | None,
 ) -> None:
     repo = "stranske/Example"
     output_dir = tmp_path / "review"
@@ -1656,12 +1663,12 @@ def test_synthesize_converged_collapses_duplicate_merges_and_surfaces_human_work
         runner.CandidateKey("codex", 1): runner.CandidateResolution(
             key=runner.CandidateKey("codex", 1),
             status="converged-merge",
-            merge_proposal=proposal,
+            merge_proposal={**proposal, "scope": first_scope},
         ),
         runner.CandidateKey("codex", 2): runner.CandidateResolution(
             key=runner.CandidateKey("codex", 2),
             status="converged-merge",
-            merge_proposal=proposal,
+            merge_proposal={**proposal, "scope": second_scope},
         ),
         runner.CandidateKey("codex", 3): runner.CandidateResolution(
             key=runner.CandidateKey("codex", 3),
@@ -1697,8 +1704,11 @@ def test_synthesize_converged_collapses_duplicate_merges_and_surfaces_human_work
         deadlocked_reason_max_turns_exhausted=False,
     )
 
-    assert [candidate["title"] for candidate in payload["converged_candidates"]] == ["Merged seam"]
-    assert payload["converged_candidates"][0]["origin"]["merged_from"] == [
+    (candidate,) = payload["converged_candidates"]
+    assert candidate["title"] == "Merged seam"
+    assert candidate["required_change"] == "One joined change."
+    assert candidate["scope"] == "fix"
+    assert candidate["origin"]["merged_from"] == [
         {"agent": "codex", "round1_index": 1},
         {"agent": "codex", "round1_index": 2},
     ]
