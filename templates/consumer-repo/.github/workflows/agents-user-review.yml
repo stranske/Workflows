@@ -456,6 +456,7 @@ jobs:
           '
 
       - name: Checkout shared model table
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stranske/Workflows
@@ -502,6 +503,7 @@ jobs:
 
       - name: Assemble Claude action args
         id: claude_args
+        working-directory: ${{ runner.temp }}
         env:
           MODEL: ${{ steps.model_table.outputs.model }}
           MODEL_EFFORT: ${{ steps.model_table.outputs.reasoning_effort }}
@@ -528,10 +530,11 @@ jobs:
           if [ -n "${MODEL_FALLBACK:-}" ]; then
             args+=(--fallback-model "$MODEL_FALLBACK")
           fi
-          delim="CLAUDE_ARGS_$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
+          delim="CLAUDE_ARGS_$(node -e 'console.log(require("crypto").randomBytes(12).toString("hex"))')"
+          serialized="$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' -- "${args[@]}")"
           {
             echo "args<<${delim}"
-            printf '%s\n' "${args[@]}"
+            printf '%s\n' "$serialized"
             echo "${delim}"
           } >> "$GITHUB_OUTPUT"
 

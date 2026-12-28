@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 from pathlib import Path
@@ -276,13 +277,14 @@ def test_review_job_cannot_write() -> None:
     table_checkout = next(
         step for step in checkout_steps if step.get("name") == "Checkout shared model table"
     )
+    assert table_checkout.get("continue-on-error") is True
     table_with = table_checkout.get("with", {})
     assert table_with.get("repository") == "stranske/Workflows"
     assert table_with.get("path") == ".workflows-lib"
     assert table_with.get("persist-credentials") is False
 
     # Inline helper steps must run outside the untrusted PR checkout.
-    trusted_repo_root_run_ids = {"model_table", "claude_args"}
+    trusted_repo_root_run_ids = {"model_table"}
     for step in steps:
         if isinstance(step, dict) and "run" in step:
             if step.get("id") in trusted_repo_root_run_ids:
@@ -522,7 +524,9 @@ def _run_assemble_claude_args_script(
         output_text = handle.read()
     match = re.search(r"^args<<([^\n]+)\n(.*)\n\1\n?$", output_text, re.MULTILINE | re.DOTALL)
     assert match is not None, output_text
-    return [line for line in match.group(2).splitlines() if line.strip()]
+    serialized = match.group(2).strip()
+    assert serialized, output_text
+    return shlex.split(serialized)
 
 
 def _claude_action_step() -> dict[str, Any]:
@@ -582,6 +586,13 @@ def test_review_model_comes_from_the_model_table() -> None:
         fallback=expected3["fallback_model"],
     )
     assert args3[args3.index("--model") + 1] == "claude-opus-test-only"
+
+    assemble_run = str(steps["claude_args"]["run"])
+    assert "shlex.join" in assemble_run
+    mcp_index = args.index("--mcp-config")
+    assert args[mcp_index + 1] == '{"mcpServers":{}}'
+    schema_index = args.index("--json-schema")
+    assert '"type":"object"' in args[schema_index + 1]
 
 
 def test_unreadable_table_still_reviews() -> None:
