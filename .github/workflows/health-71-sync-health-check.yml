@@ -374,3 +374,25 @@ jobs:
               echo "The tracker-liveness checker encountered a coverage, setup, or runtime error; no liveness disposition was inferred."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Manage dead scheduled workflows
+        id: dead_schedules
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.OWNER_PR_PAT }}
+        run: |
+          set -euo pipefail
+          pip install pyyaml --quiet
+          requests_pin=$(grep -E '^requests==' requirements.txt)
+          pip install --quiet "${requests_pin}"
+          set +e
+          output=$(python3 scripts/check_durable_tracker_liveness.py --manage-dead-schedules 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          {
+            echo "## Dead scheduled workflows"
+            echo ""
+            echo "$output"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

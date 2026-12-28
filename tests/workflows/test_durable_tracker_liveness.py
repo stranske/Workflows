@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
 from scripts import check_durable_tracker_liveness
-from scripts.check_durable_tracker_liveness import tracker_doc_workflows
+from scripts.check_durable_tracker_liveness import (
+    DeadScheduleWorkflow,
+    build_dead_schedule_issue_body,
+    dead_schedule_marker,
+    find_dead_schedules,
+    is_schedule_dead,
+    manage_dead_schedules,
+    tracker_doc_workflows,
+)
 
 TRACKER_DOC = Path("docs/ops/DURABLE_TRACKING_ISSUES.md")
 LIVENESS_CONFIG = Path("config/durable_tracker_liveness.yml")
@@ -74,8 +85,10 @@ def test_consumer_metrics_tracker_uses_its_configured_repository(monkeypatch) ->
     monkeypatch.setattr(
         check_durable_tracker_liveness,
         "_latest_executable_run",
-        lambda repo, *_args, **_kwargs: seen.append(repo)
-        or {"conclusion": "success", "created_at": "recent", "html_url": "https://run/recent"},
+        lambda repo, *_args, **_kwargs: (
+            seen.append(repo)
+            or {"conclusion": "success", "created_at": "recent", "html_url": "https://run/recent"}
+        ),
     )
     monkeypatch.setattr(check_durable_tracker_liveness, "_hours_since", lambda _created: 1.0)
 
@@ -913,6 +926,352 @@ def test_hold_is_named_not_just_reported_as_missing() -> None:
     assert "Approve and run" in msg
     assert "No REST endpoint clears it" in msg
     assert mod._held_by_workflow_protection(False, "owner/repo", "health-68.yml") == ""
+
+
+DEAD_SCHEDULE_NOW = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
+
+
+def _schedule_run(
+    created_at: str,
+    conclusion: str,
+    *,
+    workflow: str = "nightly.yml",
+    run_id: int = 1,
+) -> dict[str, object]:
+    return {
+        "id": run_id,
+        "created_at": created_at,
+        "conclusion": conclusion,
+        "event": "schedule",
+        "path": f".github/workflows/{workflow}",
+    }
+
+
+def _issue_format_validator():
+    path = Path(".github/scripts/issue_format.py")
+    spec = importlib.util.spec_from_file_location("issue_format_dead_schedules", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_dead_schedule_two_failures_eight_days_without_success(monkeypatch) -> None:
+    repo = "stranske/Manager-Database"
+    workflow = "nightly.yml"
+    failures = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=workflow, run_id=2),
+        _schedule_run("2026-12-25T06:00:00Z", "failure", workflow=workflow, run_id=1),
+    ]
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": failures}
+        if f"workflows/{workflow}/runs" in path:
+            return {"workflow_runs": failures}
+        if f"workflows/{workflow}" in path and "/runs" not in path:
+            return {"state": "active", "path": f".github/workflows/{workflow}"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: [repo])
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    assert len(scan.dead) == 1
+    assert scan.dead[0].workflow == workflow
+
+
+def test_dead_schedule_daily_threshold_three_days_not_weekly(monkeypatch) -> None:
+    repo = "stranske/Trend_Model_Project"
+    daily = "nightly.yml"
+    weekly = "weekly.yml"
+    daily_runs = [
+        _schedule_run(
+            f"2026-12-{day:02d}T06:00:00Z",
+            "failure" if day >= 25 else "success",
+            workflow=daily,
+            run_id=day,
+        )
+        for day in range(20, 28)
+    ]
+    weekly_runs = [
+        _schedule_run("2026-12-21T06:00:00Z", "failure", workflow=weekly, run_id=30),
+        _schedule_run("2026-12-20T06:00:00Z", "success", workflow=weekly, run_id=31),
+        _schedule_run("2026-12-14T06:00:00Z", "failure", workflow=weekly, run_id=32),
+    ]
+    all_runs = daily_runs + weekly_runs
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": all_runs}
+        if f"workflows/{daily}/runs" in path:
+            return {
+                "workflow_runs": sorted(
+                    daily_runs, key=lambda r: str(r["created_at"]), reverse=True
+                )
+            }
+        if f"workflows/{weekly}/runs" in path:
+            return {
+                "workflow_runs": sorted(
+                    weekly_runs, key=lambda r: str(r["created_at"]), reverse=True
+                )
+            }
+        if "/runs" not in path:
+            return {"state": "active", "path": ".github/workflows/x.yml"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: [repo])
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    dead_names = {item.workflow for item in scan.dead}
+    assert daily in dead_names
+    assert weekly not in dead_names
+
+
+def test_dead_schedule_one_failure_is_not_dead(monkeypatch) -> None:
+    repo = "stranske/Example"
+    runs = [_schedule_run("2026-12-26T06:00:00Z", "failure")]
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": runs}
+        if "workflows/nightly.yml/runs" in path:
+            return {"workflow_runs": runs}
+        return {"state": "active"}
+
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    assert scan.dead == []
+
+
+def test_dead_schedule_success_between_recent_failures_is_not_dead() -> None:
+    runs = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure"),
+        _schedule_run("2026-12-25T06:00:00Z", "success"),
+        _schedule_run("2026-12-24T06:00:00Z", "failure"),
+    ]
+    assert is_schedule_dead(runs, runs[1], now=DEAD_SCHEDULE_NOW) is False
+
+
+def test_dead_schedule_deliberate_break_ignoring_last_success(monkeypatch) -> None:
+    runs = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure"),
+        _schedule_run("2026-12-25T06:00:00Z", "failure"),
+    ]
+    last_good = {"created_at": "2026-12-20T06:00:00Z"}
+    assert is_schedule_dead(runs, last_good, now=DEAD_SCHEDULE_NOW) is False
+
+    def broken(
+        scheduled: list[dict[str, object]], _last_good: dict[str, object] | None, *, now: datetime
+    ) -> bool:
+        ordered = [run for run in scheduled if run.get("event") == "schedule"]
+        return len(ordered) >= 2 and all(
+            str(run.get("conclusion") or "") == "failure" for run in ordered[:2]
+        )
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "is_schedule_dead", broken)
+    assert (
+        check_durable_tracker_liveness.is_schedule_dead(runs, last_good, now=DEAD_SCHEDULE_NOW)
+        is True
+    )
+
+
+def test_dead_schedule_repo_not_read(monkeypatch) -> None:
+    def boom(_path: str, _token: str) -> dict[str, object]:
+        raise RuntimeError("403")
+
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=["stranske/Oops"], gh_api=boom)
+    assert scan.not_read == ["stranske/Oops"]
+    assert scan.dead == []
+
+
+def test_dead_schedule_second_pass_does_not_open_duplicate_issue(monkeypatch) -> None:
+    repo = "stranske/Manager-Database"
+    workflow = "nightly.yml"
+    dead = DeadScheduleWorkflow(
+        repo=repo,
+        workflow=workflow,
+        failure_count=2,
+        last_good_created_at=None,
+        latest_failure_run_id=None,
+        oldest_failure_at="2026-12-25T06:00:00Z",
+    )
+    opens: list[str] = []
+
+    def fake_find_dead(_token: str, **kwargs) -> check_durable_tracker_liveness.DeadScheduleScan:
+        scan = check_durable_tracker_liveness.DeadScheduleScan(looked_at=1, dead=[dead])
+        return scan
+
+    def fake_find_open(_repo: str, _workflow: str, _token: str) -> int | None:
+        return 42 if opens else None
+
+    def fake_issue_runner(item, _body, _title) -> None:
+        opens.append(item.workflow)
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "find_dead_schedules", fake_find_dead)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness, "_find_open_dead_schedule_issue", fake_find_open
+    )
+    monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: [repo])
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "_gh_json",
+        lambda *_args, **_kwargs: [],
+    )
+
+    first = manage_dead_schedules("token", now=DEAD_SCHEDULE_NOW, issue_runner=fake_issue_runner)
+    second = manage_dead_schedules("token", now=DEAD_SCHEDULE_NOW, issue_runner=fake_issue_runner)
+    assert first.opened_today == 1
+    assert second.opened_today == 0
+    assert second.issue_open == 1
+
+
+def test_dead_schedule_success_closes_open_issue(monkeypatch) -> None:
+    import subprocess
+
+    repo = "stranske/Manager-Database"
+    workflow = "nightly.yml"
+    closed: list[int] = []
+
+    def fake_find_dead(_token: str, **kwargs) -> check_durable_tracker_liveness.DeadScheduleScan:
+        return check_durable_tracker_liveness.DeadScheduleScan()
+
+    def fake_last_good(*_args, **_kwargs) -> dict[str, str]:
+        return {"created_at": "2026-12-27T06:00:00Z"}
+
+    def fake_gh_json(args: list[str], _token: str):
+        if args[2] == "list":
+            return [
+                {
+                    "number": 7,
+                    "body": dead_schedule_marker(workflow),
+                    "createdAt": "2026-12-20T06:00:00Z",
+                }
+            ]
+        return None
+
+    def fake_subprocess_run(args, **kwargs):
+        if args[:3] == ["gh", "issue", "close"]:
+            closed.append(int(args[3]))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "find_dead_schedules", fake_find_dead)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_last_good_scheduled_run", fake_last_good)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness, "_workflow_is_disabled", lambda *_a, **_k: False
+    )
+    monkeypatch.setattr(check_durable_tracker_liveness, "_gh_json", fake_gh_json)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: [repo])
+    monkeypatch.setattr(check_durable_tracker_liveness.subprocess, "run", fake_subprocess_run)
+
+    result = manage_dead_schedules("token", now=DEAD_SCHEDULE_NOW)
+    assert result.closed_today == 1
+    assert closed == [7]
+
+
+def test_dead_schedule_disabled_workflow_closes_issue(monkeypatch) -> None:
+    import subprocess
+
+    repo = "stranske/Manager-Database"
+    workflow = "nightly.yml"
+    closed: list[int] = []
+
+    def fake_find_dead(_token: str, **kwargs):
+        return check_durable_tracker_liveness.DeadScheduleScan()
+
+    def fake_gh_json(args: list[str], _token: str):
+        if args[2] == "list":
+            return [
+                {
+                    "number": 3,
+                    "body": dead_schedule_marker(workflow),
+                    "createdAt": "2026-12-01T00:00:00Z",
+                }
+            ]
+        return None
+
+    def fake_subprocess_run(args, **kwargs):
+        if args[:3] == ["gh", "issue", "close"]:
+            closed.append(int(args[3]))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "find_dead_schedules", fake_find_dead)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness, "_workflow_is_disabled", lambda *_a, **_k: True
+    )
+    monkeypatch.setattr(check_durable_tracker_liveness, "_gh_json", fake_gh_json)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: [repo])
+    monkeypatch.setattr(check_durable_tracker_liveness.subprocess, "run", fake_subprocess_run)
+
+    result = manage_dead_schedules("token", now=DEAD_SCHEDULE_NOW)
+    assert result.closed_today == 1
+    assert closed == [3]
+
+
+def test_dead_schedule_refused_write_still_serves_other_repos(monkeypatch) -> None:
+    repos = ["stranske/A", "stranske/B"]
+    opened: list[str] = []
+
+    def fake_find_dead(_token: str, **kwargs):
+        dead = DeadScheduleWorkflow(
+            repo="stranske/B",
+            workflow="nightly.yml",
+            failure_count=2,
+            last_good_created_at=None,
+            latest_failure_run_id=None,
+            oldest_failure_at="2026-12-20T06:00:00Z",
+        )
+        return check_durable_tracker_liveness.DeadScheduleScan(looked_at=1, dead=[dead])
+
+    def fake_gh_json(args: list[str], _token: str):
+        if len(args) > 4 and args[4] == "stranske/A":
+            raise RuntimeError("write refused")
+        return []
+
+    def fake_issue_runner(item, _body, _title) -> None:
+        opened.append(item.repo)
+
+    monkeypatch.setattr(check_durable_tracker_liveness, "find_dead_schedules", fake_find_dead)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_gh_json", fake_gh_json)
+    monkeypatch.setattr(check_durable_tracker_liveness, "_fleet_repositories", lambda: repos)
+    monkeypatch.setattr(
+        check_durable_tracker_liveness, "_find_open_dead_schedule_issue", lambda *_a: None
+    )
+
+    result = manage_dead_schedules("token", now=DEAD_SCHEDULE_NOW, issue_runner=fake_issue_runner)
+    assert result.refused_writes == 1
+    assert opened == ["stranske/B"]
+
+
+def test_dead_schedule_summary_prints_dead_zero(monkeypatch) -> None:
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "manage_dead_schedules",
+        lambda _token: check_durable_tracker_liveness.DeadScheduleManageResult(),
+    )
+    assert check_durable_tracker_liveness.main(["--manage-dead-schedules"]) == 0
+
+
+def test_dead_schedule_issue_body_passes_issue_format() -> None:
+    body = build_dead_schedule_issue_body(
+        DeadScheduleWorkflow(
+            repo="stranske/Manager-Database",
+            workflow="nightly.yml",
+            failure_count=2,
+            last_good_created_at="2026-10-17T06:00:00Z",
+            latest_failure_run_id=99,
+            oldest_failure_at="2026-12-20T06:00:00Z",
+            failing_job="check",
+            failing_step="pytest",
+            log_tail="Error: failed",
+        )
+    )
+    report = _issue_format_validator().validate(body, repo_root=Path.cwd())
+    assert report.ok, report.problems
+
+
+def test_health_71_uses_owner_pr_pat_for_dead_schedules() -> None:
+    text = HEALTH_71.read_text(encoding="utf-8")
+    assert "--manage-dead-schedules" in text
+    dead_step = text.split("- name: Manage dead scheduled workflows", 1)[1].split("- name:", 1)[0]
+    assert "OWNER_PR_PAT" in dead_step
 
 
 def test_api_failure_propagates_instead_of_looking_healthy(monkeypatch) -> None:

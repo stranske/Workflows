@@ -6,9 +6,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +30,18 @@ if str(REPO_ROOT) not in sys.path:
 # GitHub's SECONDARY rate limit - a separate cap on rapid sequential requests,
 # invisible to /rate_limit - which this probe previously had no defence against
 # at all: one 403 aborted the whole liveness check.
+from scripts.list_registered_consumer_repos import extract_repos  # noqa: E402
 from scripts.workflow_startup_failure_diagnostic import _gh_api  # noqa: E402
 
 CONFIG_PATH = REPO_ROOT / "config" / "durable_tracker_liveness.yml"
+ACTIONS_OFF_REPOS = frozenset({"stranske/Counter_Risk"})
+SCHEDULE_LOOKBACK_DAYS = 8
+DAILY_NO_GOOD_DAYS = 3
+NON_DAILY_NO_GOOD_DAYS = 8
+DAILY_MIN_DISTINCT_RUN_DAYS = 6
+MAX_DEAD_SCHEDULE_OPENS_PER_DAY = 3
+DEAD_SCHEDULE_ISSUE_TITLE_PREFIX = "[P2] Scheduled workflow failing every run:"
+LOG_TAIL_LINES = 15
 TRACKER_DOC = REPO_ROOT / "docs" / "ops" / "DURABLE_TRACKING_ISSUES.md"
 EXECUTABLE_CONCLUSIONS = frozenset({"success", "failure", "cancelled", "timed_out"})
 
@@ -441,6 +453,504 @@ def _comment_on_tracker(repo: str, issue: int, body: str, token: str) -> None:
     )
 
 
+def dead_schedule_marker(workflow: str) -> str:
+    return f"<!-- health-71:dead-schedule:{workflow} -->"
+
+
+def _workflow_file_from_run(run: dict[str, Any]) -> str:
+    path = str(run.get("path") or "")
+    return path.rsplit("/", 1)[-1] if path else ""
+
+
+def _parse_github_time(iso_timestamp: str) -> datetime:
+    return datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+
+
+def _iso_days_ago(now: datetime, days: int) -> str:
+    return (now - timedelta(days=days)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _fleet_repositories() -> list[str]:
+    manifest = REPO_ROOT / ".github/workflows/maint-68-sync-consumer-repos.yml"
+    repos = list(extract_repos(manifest))
+    if "stranske/Workflows" not in repos:
+        repos.append("stranske/Workflows")
+    return repos
+
+
+def _schedule_runs_in_window(
+    repo: str,
+    token: str,
+    *,
+    now: datetime,
+    gh_api: Callable[[str, str], dict[str, Any]] = _gh_api,
+) -> list[dict[str, Any]]:
+    """Failed-or-not, every completed schedule run in the lookback window (one repo query)."""
+    created = _iso_days_ago(now, SCHEDULE_LOOKBACK_DAYS)
+    path = (
+        f"repos/{repo}/actions/runs?event=schedule&status=completed"
+        f"&created=>={created}&per_page=100"
+    )
+    runs: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        page_path = path if page == 1 else f"{path}&page={page}"
+        payload = gh_api(page_path, token)
+        batch = payload.get("workflow_runs")
+        if not isinstance(batch, list):
+            break
+        runs.extend(run for run in batch if isinstance(run, dict))
+        if len(batch) < 100:
+            break
+        page += 1
+    return runs
+
+
+def _last_good_scheduled_run(
+    repo: str,
+    workflow_file: str,
+    token: str,
+    *,
+    gh_api: Callable[[str, str], dict[str, Any]] = _gh_api,
+) -> dict[str, Any] | None:
+    path = (
+        f"repos/{repo}/actions/workflows/{workflow_file}/runs"
+        "?event=schedule&status=completed&per_page=100"
+    )
+    payload = gh_api(path, token)
+    runs = payload.get("workflow_runs")
+    if not isinstance(runs, list):
+        return None
+    for run in runs:
+        if isinstance(run, dict) and str(run.get("conclusion") or "") == "success":
+            return run
+    return None
+
+
+def _workflow_is_disabled(
+    repo: str,
+    workflow_file: str,
+    token: str,
+    *,
+    gh_api: Callable[[str, str], dict[str, Any]] = _gh_api,
+) -> bool | None:
+    """Return True/False, or None when the workflow file cannot be read."""
+    try:
+        payload = gh_api(f"repos/{repo}/actions/workflows/{workflow_file}", token)
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("message") == "Not Found":
+        return None
+    return str(payload.get("state") or "").lower() == "disabled"
+
+
+def _workflow_runs_daily(scheduled_runs: list[dict[str, Any]]) -> bool:
+    distinct_days = {
+        _parse_github_time(str(run.get("created_at") or "1970-01-01T00:00:00Z")).date()
+        for run in scheduled_runs
+        if run.get("event") == "schedule"
+    }
+    return len(distinct_days) >= DAILY_MIN_DISTINCT_RUN_DAYS
+
+
+def is_schedule_dead(
+    scheduled_runs_newest_first: list[dict[str, Any]],
+    last_good: dict[str, Any] | None,
+    *,
+    now: datetime,
+) -> bool:
+    """True when the last two scheduled runs failed and no good run inside the cadence window."""
+    runs = [run for run in scheduled_runs_newest_first if str(run.get("event") or "") == "schedule"]
+    if len(runs) < 2:
+        return False
+    if any(str(run.get("conclusion") or "") != "failure" for run in runs[:2]):
+        return False
+    no_good_days = DAILY_NO_GOOD_DAYS if _workflow_runs_daily(runs) else NON_DAILY_NO_GOOD_DAYS
+    if last_good is None:
+        return True
+    last_good_at = _parse_github_time(str(last_good["created_at"]))
+    days_since_good = (now - last_good_at).total_seconds() / 86400.0
+    return days_since_good >= no_good_days
+
+
+@dataclass
+class DeadScheduleWorkflow:
+    repo: str
+    workflow: str
+    failure_count: int
+    last_good_created_at: str | None
+    latest_failure_run_id: int | None
+    oldest_failure_at: str
+    failing_job: str = "unknown"
+    failing_step: str = "unknown"
+    log_tail: str = ""
+
+
+@dataclass
+class DeadScheduleScan:
+    looked_at: int = 0
+    dead: list[DeadScheduleWorkflow] = field(default_factory=list)
+    not_read: list[str] = field(default_factory=list)
+
+
+def find_dead_schedules(
+    token: str,
+    *,
+    now: datetime | None = None,
+    repos: list[str] | None = None,
+    gh_api: Callable[[str, str], dict[str, Any]] = _gh_api,
+) -> DeadScheduleScan:
+    moment = now or datetime.now(UTC)
+    scan = DeadScheduleScan()
+    for repo in repos or _fleet_repositories():
+        if repo in ACTIONS_OFF_REPOS:
+            continue
+        try:
+            window_runs = _schedule_runs_in_window(repo, token, now=moment, gh_api=gh_api)
+        except Exception:
+            scan.not_read.append(repo)
+            continue
+        failures_by_workflow: dict[str, list[dict[str, Any]]] = {}
+        for run in window_runs:
+            workflow = _workflow_file_from_run(run)
+            if not workflow:
+                continue
+            if str(run.get("conclusion") or "") != "failure":
+                continue
+            failures_by_workflow.setdefault(workflow, []).append(run)
+        for workflow, failure_runs in sorted(failures_by_workflow.items()):
+            disabled = _workflow_is_disabled(repo, workflow, token, gh_api=gh_api)
+            if disabled is None or disabled:
+                continue
+            workflow_runs = sorted(
+                [run for run in window_runs if _workflow_file_from_run(run) == workflow],
+                key=lambda run: str(run.get("created_at") or ""),
+                reverse=True,
+            )
+            try:
+                last_good = _last_good_scheduled_run(repo, workflow, token, gh_api=gh_api)
+            except Exception:
+                scan.not_read.append(repo)
+                continue
+            scan.looked_at += 1
+            if not is_schedule_dead(workflow_runs, last_good, now=moment):
+                continue
+            failure_runs_sorted = sorted(
+                failure_runs, key=lambda run: str(run.get("created_at") or "")
+            )
+            latest_failure = max(failure_runs, key=lambda run: str(run.get("created_at") or ""))
+            scan.dead.append(
+                DeadScheduleWorkflow(
+                    repo=repo,
+                    workflow=workflow,
+                    failure_count=len(failure_runs),
+                    last_good_created_at=(str(last_good.get("created_at")) if last_good else None),
+                    latest_failure_run_id=int(latest_failure.get("id") or 0) or None,
+                    oldest_failure_at=str(failure_runs_sorted[0].get("created_at") or ""),
+                )
+            )
+    scan.dead.sort(key=lambda item: item.oldest_failure_at)
+    return scan
+
+
+def _failed_job_details(
+    repo: str,
+    run_id: int,
+    token: str,
+    *,
+    gh_api: Callable[[str, str], dict[str, Any]] = _gh_api,
+    log_fetcher: Callable[[str, int, str], str] | None = None,
+) -> tuple[str, str, str]:
+    payload = gh_api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", token)
+    jobs = payload.get("jobs") if isinstance(payload, dict) else None
+    if not isinstance(jobs, list):
+        return "unknown", "unknown", ""
+    failed_job: dict[str, Any] | None = None
+    failed_step: dict[str, Any] | None = None
+    for job in jobs:
+        if not isinstance(job, dict) or str(job.get("conclusion") or "") != "failure":
+            continue
+        failed_job = job
+        for step in job.get("steps") or []:
+            if isinstance(step, dict) and str(step.get("conclusion") or "") == "failure":
+                failed_step = step
+                break
+        break
+    job_name = str((failed_job or {}).get("name") or "unknown")
+    step_name = str((failed_step or {}).get("name") or "unknown")
+    job_id = (failed_job or {}).get("id")
+    tail = ""
+    if job_id and log_fetcher is not None:
+        tail = log_fetcher(repo, int(job_id), token)
+    return job_name, step_name, tail
+
+
+def build_dead_schedule_issue_body(item: DeadScheduleWorkflow) -> str:
+    marker = dead_schedule_marker(item.workflow)
+    last_good = item.last_good_created_at or "never"
+    log_block = item.log_tail.strip() or "(log unavailable)"
+    return (
+        f"{marker}\n\n"
+        "## Why\n\n"
+        f"Scheduled workflow `{item.workflow}` in `{item.repo}` has failed every "
+        "scheduled run recently.\n\n"
+        f"- Failing job: `{item.failing_job}`\n"
+        f"- Failing step: `{item.failing_step}`\n"
+        f"- Last good scheduled run: {last_good}\n"
+        f"- Failures in the last {SCHEDULE_LOOKBACK_DAYS} days: {item.failure_count}\n\n"
+        "### Last log lines\n\n"
+        f"```\n{log_block}\n```\n\n"
+        "## Tasks\n\n"
+        f"- [ ] Diagnose and repair `{item.workflow}` so scheduled runs succeed again\n"
+        f"- [ ] Run `gh workflow view {item.workflow} --repo {item.repo}` and inspect "
+        "recent failed scheduled runs\n\n"
+        "## Acceptance Criteria\n\n"
+        f"- [ ] `gh run list --repo {item.repo} --workflow {item.workflow} "
+        "--event schedule --limit 1` shows a completed run with conclusion `success`\n\n"
+        "## Effect to look for after the merge\n\n"
+        f"The first successful scheduled run of `{item.workflow}` after the repair merges."
+    )
+
+
+def _gh_json(args: list[str], token: str) -> Any:
+    result = subprocess.run(
+        args,
+        check=False,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GH_TOKEN": token},
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "gh failed")
+    if not result.stdout.strip():
+        return None
+    return json.loads(result.stdout)
+
+
+def _find_open_dead_schedule_issue(repo: str, workflow: str, token: str) -> int | None:
+    marker = dead_schedule_marker(workflow)
+    issues = _gh_json(
+        [
+            "gh",
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--limit",
+            "100",
+            "--json",
+            "number,body",
+        ],
+        token,
+    )
+    if not isinstance(issues, list):
+        return None
+    for issue in issues:
+        if not isinstance(issue, dict):
+            continue
+        if marker in str(issue.get("body") or ""):
+            return int(issue["number"])
+    return None
+
+
+@dataclass
+class DeadScheduleManageResult:
+    looked_at: int = 0
+    dead: int = 0
+    issue_open: int = 0
+    opened_today: int = 0
+    closed_today: int = 0
+    not_read: int = 0
+    refused_writes: int = 0
+
+
+def format_dead_schedule_summary(result: DeadScheduleManageResult) -> str:
+    return (
+        f"scheduled looked_at={result.looked_at} dead={result.dead} "
+        f"issue_open={result.issue_open} opened_today={result.opened_today} "
+        f"closed_today={result.closed_today} not_read={result.not_read}"
+    )
+
+
+def manage_dead_schedules(
+    token: str,
+    *,
+    now: datetime | None = None,
+    dry_run: bool = False,
+    gh_api: Callable[[str, str], dict[str, Any]] = _gh_api,
+    log_fetcher: Callable[[str, int, str], str] | None = None,
+    issue_runner: Callable[..., Any] | None = None,
+) -> DeadScheduleManageResult:
+    moment = now or datetime.now(UTC)
+    scan = find_dead_schedules(token, now=moment, gh_api=gh_api)
+    result = DeadScheduleManageResult(
+        looked_at=scan.looked_at,
+        dead=len(scan.dead),
+        not_read=len(scan.not_read),
+    )
+
+    def run_gh(args: list[str]) -> None:
+        if dry_run:
+            return
+        proc = subprocess.run(
+            args,
+            check=False,
+            env={**os.environ, "GH_TOKEN": token},
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"gh failed: {' '.join(args)}")
+
+    opens_remaining = MAX_DEAD_SCHEDULE_OPENS_PER_DAY
+    dead_keys = {(item.repo, item.workflow) for item in scan.dead}
+
+    for repo in _fleet_repositories():
+        if repo in ACTIONS_OFF_REPOS:
+            continue
+        try:
+            open_issues = _gh_json(
+                [
+                    "gh",
+                    "issue",
+                    "list",
+                    "--repo",
+                    repo,
+                    "--state",
+                    "open",
+                    "--limit",
+                    "100",
+                    "--json",
+                    "number,body,createdAt",
+                ],
+                token,
+            )
+        except Exception:
+            result.refused_writes += 1
+            continue
+        if not isinstance(open_issues, list):
+            result.refused_writes += 1
+            continue
+        for issue in open_issues:
+            if not isinstance(issue, dict):
+                continue
+            body = str(issue.get("body") or "")
+            if "<!-- health-71:dead-schedule:" not in body:
+                continue
+            marker_match = re.search(r"<!-- health-71:dead-schedule:([^>]+) -->", body)
+            if not marker_match:
+                continue
+            workflow = marker_match.group(1).strip()
+            issue_no = int(issue["number"])
+            key = (repo, workflow)
+            if key in dead_keys:
+                continue
+            should_close = False
+            disabled = _workflow_is_disabled(repo, workflow, token, gh_api=gh_api)
+            if disabled is None or disabled:
+                should_close = True
+            else:
+                try:
+                    last_good = _last_good_scheduled_run(repo, workflow, token, gh_api=gh_api)
+                except Exception:
+                    result.refused_writes += 1
+                    continue
+                created_at = str(issue.get("createdAt") or "")
+                issue_opened = (
+                    _parse_github_time(created_at)
+                    if created_at
+                    else datetime.min.replace(tzinfo=UTC)
+                )
+                if last_good and _parse_github_time(str(last_good["created_at"])) > issue_opened:
+                    should_close = True
+            if not should_close:
+                continue
+            try:
+                run_gh(
+                    [
+                        "gh",
+                        "issue",
+                        "close",
+                        str(issue_no),
+                        "--repo",
+                        repo,
+                        "--reason",
+                        "completed",
+                        "--comment",
+                        "Closed automatically by Health 71: scheduled workflow recovered, "
+                        "was removed, or was disabled.",
+                    ]
+                )
+                result.closed_today += 1
+            except Exception:
+                result.refused_writes += 1
+
+    for item in scan.dead:
+        if _find_open_dead_schedule_issue(item.repo, item.workflow, token) is not None:
+            result.issue_open += 1
+            continue
+        if opens_remaining <= 0:
+            continue
+        if item.latest_failure_run_id:
+            job, step, tail = _failed_job_details(
+                item.repo,
+                item.latest_failure_run_id,
+                token,
+                gh_api=gh_api,
+                log_fetcher=log_fetcher,
+            )
+            item.failing_job = job
+            item.failing_step = step
+            item.log_tail = tail
+        body = build_dead_schedule_issue_body(item)
+        title = f"{DEAD_SCHEDULE_ISSUE_TITLE_PREFIX} `{item.workflow}`"
+        body_path = REPO_ROOT / ".dead-schedule-issue-body.md"
+        try:
+            body_path.write_text(body, encoding="utf-8")
+            if issue_runner is not None:
+                issue_runner(item, body, title)
+            else:
+                run_gh(
+                    [
+                        "gh",
+                        "label",
+                        "create",
+                        "priority:normal",
+                        "--repo",
+                        item.repo,
+                        "--color",
+                        "fbca04",
+                        "--force",
+                    ]
+                )
+                run_gh(
+                    [
+                        "gh",
+                        "issue",
+                        "create",
+                        "--repo",
+                        item.repo,
+                        "--title",
+                        title,
+                        "--body-file",
+                        str(body_path),
+                        "--label",
+                        "priority:normal",
+                    ]
+                )
+            opens_remaining -= 1
+            result.opened_today += 1
+        except Exception:
+            result.refused_writes += 1
+        finally:
+            if body_path.exists():
+                body_path.unlink()
+
+    return result
+
+
 def comment_unhealthy_trackers(unhealthy: list[dict[str, Any]], token: str) -> None:
     """Post each durable liveness alert in the repository that owns its tracker."""
     for item in unhealthy:
@@ -480,8 +990,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "stranske/Workflows"))
     parser.add_argument("--comment-on-failure", action="store_true")
+    parser.add_argument("--manage-dead-schedules", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+
+    if args.manage_dead_schedules:
+        token = _github_token()
+        result = manage_dead_schedules(token)
+        line = format_dead_schedule_summary(result)
+        print(f"dead {result.dead}")
+        print(line)
+        return 1 if result.refused_writes > 0 else 0
 
     configured = _documented_liveness_workflows()
     documented = tracker_doc_workflows()
