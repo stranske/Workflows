@@ -14,6 +14,7 @@ _ORIGINAL_SOCKET = socket.socket
 _INSTALLED = False
 _ACTIVE = True
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+_GUARD_MODULE_PATH = os.path.join(_TESTS_DIR, "network_guard.py")
 
 
 def _test_label() -> str:
@@ -78,10 +79,6 @@ def uninstall() -> None:
 def apply_to_env(env: MutableMapping[str, str] | None = None) -> MutableMapping[str, str]:
     target = os.environ if env is None else env
     target[_GUARD_ENV] = "1" if _ACTIVE and _guard_enabled() else "0"
-    existing = target.get("PYTHONPATH", "")
-    parts = [part for part in existing.split(os.pathsep) if part]
-    if _TESTS_DIR not in parts:
-        target["PYTHONPATH"] = os.pathsep.join([_TESTS_DIR, *parts])
     return target
 
 
@@ -94,15 +91,22 @@ def _is_guard_import(command: str) -> bool:
     return "network_guard" in command and "install()" in command
 
 
+def _guard_bootstrap_prefix() -> str:
+    # Load by file path so we never prepend tests/ onto sys.path (tests/scripts shadows scripts).
+    return (
+        "import importlib.util; "
+        f"_spec = importlib.util.spec_from_file_location('_workflows_network_guard', {_GUARD_MODULE_PATH!r}); "
+        "_mod = importlib.util.module_from_spec(_spec); "
+        "assert _spec.loader is not None; "
+        "_spec.loader.exec_module(_mod); "
+        "_mod.install(); "
+    )
+
+
 def _prepend_guard_code(command: str) -> str:
     if _is_guard_import(command):
         return command
-    prefix = (
-        "import sys; "
-        f"sys.path.insert(0, {_TESTS_DIR!r}); "
-        "import network_guard; network_guard.install(); "
-    )
-    return prefix + command
+    return _guard_bootstrap_prefix() + command
 
 
 def _rewrite_python_command(cmd: Sequence[str]) -> list[str]:
