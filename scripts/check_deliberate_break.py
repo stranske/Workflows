@@ -181,6 +181,14 @@ def _extract_fallback_test_name(named_line: str) -> str | None:
     if node:
         return node[1]
 
+    named_test_id = re.search(r"\bnamed test:\s*`([^`]+)`", named_line, re.IGNORECASE)
+    if named_test_id:
+        token = named_test_id.group(1).strip()
+        if "::" in token:
+            return token.rsplit("::", 1)[-1]
+        if token.startswith("test_"):
+            return token
+
     quoted_with = re.search(r"\bwith\s+`([^`]+)`", named_line)
     if quoted_with:
         return quoted_with.group(1).strip()
@@ -304,16 +312,24 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
     if node:
         test_file, test_name = node
     else:
-        node_id = _parse_pytest_node_id_in_backticks(named_line)
-        if node_id:
-            test_file, test_name = node_id
+        named_node = re.search(
+            r"\bnamed test:\s*`([^`]*\.py::test_[^`]+)`",
+            named_line,
+            re.IGNORECASE,
+        )
+        if named_node:
+            test_file, test_name = named_node.group(1).split("::", 1)
         else:
-            test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-            fallback_name = _extract_fallback_test_name(named_line)
-            if not test_file_match or fallback_name is None:
-                return None
-            test_file = test_file_match.group(1)
-            test_name = fallback_name
+            node_id = _parse_pytest_node_id_in_backticks(named_line)
+            if node_id:
+                test_file, test_name = node_id
+            else:
+                test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
+                fallback_name = _extract_fallback_test_name(named_line)
+                if not test_file_match or fallback_name is None:
+                    return None
+                test_file = test_file_match.group(1)
+                test_name = fallback_name
     if not break_file:
         return None
     test_id = f"{test_file}::{test_name}"
