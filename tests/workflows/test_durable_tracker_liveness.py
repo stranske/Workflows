@@ -1127,9 +1127,9 @@ def test_dead_schedule_deliberate_break_ignoring_last_success(monkeypatch) -> No
         _schedule_run("2026-12-25T06:00:00Z", "success", workflow=workflow),
         _schedule_run("2026-12-24T06:00:00Z", "failure", workflow=workflow),
     ]
-    assert is_schedule_dead(sandwiched, sandwiched[1], now=DEAD_SCHEDULE_NOW) is False, (
-        "success between recent failures must stay healthy"
-    )
+    assert (
+        is_schedule_dead(sandwiched, sandwiched[1], now=DEAD_SCHEDULE_NOW) is False
+    ), "success between recent failures must stay healthy"
 
     def fake_gh_api(path: str, _token: str) -> dict[str, object]:
         if path.startswith(f"repos/{repo}/actions/runs?"):
