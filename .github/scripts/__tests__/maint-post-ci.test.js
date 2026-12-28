@@ -6,6 +6,8 @@ const path = require('path');
 
 const {
   discoverWorkflowRuns,
+  collectBlockerData,
+  prepareGateBlockerPublish,
   propagateGateCommitStatus,
   resolveAutofixContext,
   inspectFailingJobs,
@@ -89,7 +91,7 @@ test('discoverWorkflowRuns collects gate run metadata', async () => {
   assert.equal(collected[0].jobs.length, 1);
 });
 
-test('discoverWorkflowRuns passes failed-job logs, statuses, checks and mergeable state', async () => {
+test('collectBlockerData attaches failed-job logs, statuses, checks and mergeable state', async () => {
   const core = createCore();
   const logsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-job-logs-'));
   const workflowRun = {
@@ -145,12 +147,22 @@ test('discoverWorkflowRuns passes failed-job logs, statuses, checks and mergeabl
     },
   };
   delete process.env.WORKFLOW_TARGETS_JSON;
-  process.env.GATE_BLOCKER_DATA = 'true';
   process.env.GATE_JOB_LOGS_DIR = logsDir;
   try {
     await discoverWorkflowRuns({ github, context, core });
+    const collected = JSON.parse(core.outputs.runs);
+    await collectBlockerData({
+      github,
+      owner: 'octo',
+      repo: 'demo',
+      headSha: 'abc123',
+      prNumber: 6140,
+      collected,
+      core,
+      logsDir,
+    });
+    core.setOutput('runs', JSON.stringify(collected));
   } finally {
-    delete process.env.GATE_BLOCKER_DATA;
     delete process.env.GATE_JOB_LOGS_DIR;
   }
   assert.deepEqual(downloaded, [11]);
@@ -204,7 +216,7 @@ test('discoverWorkflowRuns drops the running summary job from the inline Gate', 
   assert.equal(core.outputs.statuses, undefined);
 });
 
-test('discoverWorkflowRuns also drops the running summary job from check runs when blocker data is enabled', async () => {
+test('collectBlockerData drops the running summary job from check runs', async () => {
   const core = createCore();
   const context = {
     eventName: 'pull_request', repo: { owner: 'octo', repo: 'demo' }, runId: 5, sha: 'merge',
@@ -240,13 +252,24 @@ test('discoverWorkflowRuns also drops the running summary job from check runs wh
     },
   };
   delete process.env.WORKFLOW_TARGETS_JSON;
-  process.env.GATE_BLOCKER_DATA = 'true';
   process.env.GATE_SELF_JOB_NAME = 'summary';
   process.env.GITHUB_RUN_ATTEMPT = '1';
   try {
     await discoverWorkflowRuns({ github, context, core });
+    const collected = JSON.parse(core.outputs.runs);
+    await collectBlockerData({
+      github,
+      owner: 'octo',
+      repo: 'demo',
+      headSha: 'abc123',
+      prNumber: 7,
+      collected,
+      core,
+      logsDir: fs.mkdtempSync(path.join(os.tmpdir(), 'gate-job-logs-')),
+      selfJobName: 'summary',
+      excludedJobIds: new Set([2]),
+    });
   } finally {
-    delete process.env.GATE_BLOCKER_DATA;
     delete process.env.GATE_SELF_JOB_NAME;
     delete process.env.GITHUB_RUN_ATTEMPT;
   }

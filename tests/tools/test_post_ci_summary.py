@@ -1433,7 +1433,7 @@ def test_summary_block_lists_merge_conflict_waiting_job_and_check(tmp_path: Path
     assert "FAILED tests/test_x.py::test_y" in block
     error_lines = [line for line in block.splitlines() if line.startswith("  FAILED")]
     assert error_lines
-    assert len(block.split("```text", 1)[1].split("```", 1)[0]) <= 520
+    assert len(block.split("```text", 1)[1].split("```", 1)[0]) <= 1220
     assert "**Docker Smoke** has not finished" in block
     assert "Check **Verifier** is queued" in block
     assert "The branch conflicts with `main`" in block
@@ -1569,3 +1569,54 @@ def test_required_segment_without_match_falls_back_to_group_label() -> None:
     )
 
     assert segments == ["Docs: ⏳ pending"]
+
+
+def test_blocker_section_states_the_facts(tmp_path: Path) -> None:
+    pytest_log = tmp_path / "pytest-failure-long.log"
+    pytest_log.write_text(
+        "\n".join(
+            [
+                "2026-12-28T01:00:01.0Z FAILED tests/tools/test_widget.py::test_reports_expected_value",
+                "2026-12-28T01:00:01.1Z E   AssertionError: widget mismatch in src/widgets/widget.py",
+                "2026-12-28T01:00:01.2Z E   expected: 42",
+                "2026-12-28T01:00:01.3Z E   actual: 7",
+                "2026-12-28T01:00:01.4Z E   detail: " + ("x" * 1250),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    runs: list[dict[str, object]] = [
+        {
+            "present": True,
+            "jobs": [
+                {
+                    "name": "python ci / tests",
+                    "conclusion": "failure",
+                    "status": "completed",
+                    "log_file": str(pytest_log),
+                }
+            ],
+        }
+    ]
+    source_issue = {
+        "read": True,
+        "number": 6400,
+        "state": "closed",
+        "closed_by_pr": 6399,
+    }
+    lines = post_ci_summary._collect_blocker_section(
+        runs,
+        pr_files=["src/widgets/widget.py", "README.md"],
+        source_issue=source_issue,
+    )
+    rendered = "\n".join(lines)
+    assert post_ci_summary.BLOCKER_HEADING in rendered
+    assert "tests/tools/test_widget.py::test_reports_expected_value" in rendered
+    assert "`src/widgets/widget.py`" in rendered
+    assert "Source issue #6400 is closed; PR #6399 closed it." in rendered
+    assert "detail: " in rendered
+    assert rendered.count("x") >= 1000
+    assert "…" in rendered
+    assert "changed" not in rendered.casefold()
+    assert "test file" not in rendered.casefold()

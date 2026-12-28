@@ -1589,6 +1589,20 @@ def test_reusable_agent_runners_export_actual_execution_start():
         assert 'echo "agent-execution-started=true" >> "$GITHUB_OUTPUT"' in run_region
 
 
+def test_blocker_section_does_not_need_the_consumer_gate() -> None:
+    followups = Path(
+        "templates/consumer-repo/.github/workflows/agents-81-gate-followups.yml"
+    ).read_text(encoding="utf-8")
+    gate = Path("templates/consumer-repo/.github/workflows/pr-00-gate.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "prepareGateBlockerPublish" in followups
+    assert "python -m tools.post_ci_summary" in followups
+    assert "upsertGateBlockerComment" in followups
+    assert "GATE_BLOCKER_DATA" not in followups
+    assert "GATE_BLOCKER_DATA" not in gate
+
+
 def test_langchain_workflows_do_not_depend_on_optional_extra_declarations():
     workflows = (
         "agents-auto-label.yml",
