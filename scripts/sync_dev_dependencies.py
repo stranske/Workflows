@@ -691,11 +691,14 @@ def regenerate_lockfile(lockfile_path: Path, pins: dict[str, str]) -> tuple[list
         output = None
         sources = []
         canonical = _build_lockfile_targets(pins)
-        remove_indices: set[int] = set()
+        # uv copies these arguments into the lock header, and Renovate's pip-compile manager
+        # rejects a header that separates an option from its value with a space: it then never
+        # refreshes that lock. Always rebuild with ``--option=value``.
+        long_flags = {"-o": "--output-file", "-c": "--constraints", "-P": "--upgrade-package"}
+        joined: list[str] = []
         upgrade_names = set()
         i = 3
         while i < len(tokens):
-            start = i
             token = tokens[i]
             flag, separator, value = token.partition("=")
             if flag in value_flags:
@@ -723,12 +726,16 @@ def regenerate_lockfile(lockfile_path: Path, pins: dict[str, str]) -> tuple[list
                         raise ValueError("invalid package upgrade")
                     name = package.group().lower()
                     if name in canonical:
+                        # Replaced below by the canonical pin.
                         upgrade_names.add(name)
-                        remove_indices.update(range(start, i + 1))
+                        i += 1
+                        continue
+                joined.append(f"{long_flags.get(flag, flag)}={value}")
             elif token in bool_flags:
-                pass
+                joined.append(token)
             elif token == "pyproject.toml" or token.endswith((".in", ".txt")):
                 sources.append(token)
+                joined.append(token)
             else:
                 raise ValueError("unsupported compile argument")
             i += 1
@@ -746,7 +753,7 @@ def regenerate_lockfile(lockfile_path: Path, pins: dict[str, str]) -> tuple[list
             for line in content.splitlines()
             if (match := LOCKFILE_PATTERN.match(line.rstrip().removesuffix("\\").rstrip()))
         }
-        tokens = [token for index, token in enumerate(tokens) if index not in remove_indices]
+        tokens = [*tokens[:3], *joined]
         for name, version in canonical.items():
             if name in present or name in upgrade_names:
                 tokens.extend(["--upgrade-package", f"{name}=={version}"])
