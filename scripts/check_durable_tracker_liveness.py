@@ -31,6 +31,7 @@ if str(REPO_ROOT) not in sys.path:
 # GitHub's SECONDARY rate limit - a separate cap on rapid sequential requests,
 # invisible to /rate_limit - which this probe previously had no defence against
 # at all: one 403 aborted the whole liveness check.
+from scripts.api_client import fetch_actions_job_log  # noqa: E402
 from scripts.list_registered_consumer_repos import extract_repos  # noqa: E402
 from scripts.workflow_startup_failure_diagnostic import _gh_api  # noqa: E402
 
@@ -624,7 +625,11 @@ def find_dead_schedules(
             failures_by_workflow.setdefault(workflow, []).append(run)
         for workflow, failure_runs in sorted(failures_by_workflow.items()):
             disabled = _workflow_is_disabled(repo, workflow, token, gh_api=gh_api)
-            if disabled is None or disabled:
+            if disabled is None:
+                if repo not in scan.not_read:
+                    scan.not_read.append(repo)
+                continue
+            if disabled:
                 continue
             workflow_runs = sorted(
                 [run for run in window_runs if _workflow_file_from_run(run) == workflow],
@@ -654,7 +659,18 @@ def find_dead_schedules(
                 )
             )
     scan.dead.sort(key=lambda item: item.oldest_failure_at)
+    scan.not_read = list(dict.fromkeys(scan.not_read))
     return scan
+
+
+def _job_log_tail(repo: str, job_id: int, token: str) -> str:
+    owner, name = repo.split("/", 1)
+    try:
+        full_log = fetch_actions_job_log(owner, name, job_id, token)
+    except Exception:
+        return ""
+    lines = full_log.splitlines()
+    return "\n".join(lines[-LOG_TAIL_LINES:])
 
 
 def _failed_job_details(
@@ -782,6 +798,7 @@ class DeadScheduleManageResult:
     opened_today: int = 0
     closed_today: int = 0
     not_read: int = 0
+    not_read_repos: list[str] = field(default_factory=list)
     refused_writes: int = 0
 
 
@@ -803,11 +820,13 @@ def manage_dead_schedules(
     issue_runner: Callable[..., Any] | None = None,
 ) -> DeadScheduleManageResult:
     moment = now or datetime.now(UTC)
+    log_tail_fetcher = log_fetcher if log_fetcher is not None else _job_log_tail
     scan = find_dead_schedules(token, now=moment, gh_api=gh_api)
     result = DeadScheduleManageResult(
         looked_at=scan.looked_at,
         dead=len(scan.dead),
         not_read=len(scan.not_read),
+        not_read_repos=list(scan.not_read),
     )
 
     def run_gh(args: list[str]) -> None:
@@ -898,7 +917,7 @@ def manage_dead_schedules(
                 item.latest_failure_run_id,
                 token,
                 gh_api=gh_api,
-                log_fetcher=log_fetcher,
+                log_fetcher=log_tail_fetcher,
             )
             item.failing_job = job
             item.failing_step = step
@@ -996,6 +1015,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.manage_dead_schedules:
         token = _github_token()
         result = manage_dead_schedules(token)
+        for repo in result.not_read_repos:
+            print(f"{repo} not read")
         line = format_dead_schedule_summary(result)
         print(f"dead {result.dead}")
         print(line)
