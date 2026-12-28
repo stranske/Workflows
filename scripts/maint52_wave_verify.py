@@ -170,11 +170,30 @@ def main(argv: list[str] | None = None) -> int:
 
     token = _token()
     runs = fetch_workflow_runs(args.repo, token=token)
-    candidate = acceptance.first_live_wave_run_after_anchor(runs)
+    newest_post_anchor = acceptance.first_live_wave_run_after_anchor(runs)
+    candidate: dict[str, Any] | None = None
+    if args.run_id is None:
+        jobs_by_run_id: dict[int, list[dict[str, Any]]] = {}
+        for run in sorted(
+            acceptance.post_anchor_live_runs(runs),
+            key=acceptance.run_created_at,
+        ):
+            if run.get("conclusion") != "success":
+                continue
+            run_id_probe = acceptance.run_database_id(run)
+            if run_id_probe is None:
+                continue
+            jobs_by_run_id[run_id_probe] = fetch_run_jobs(args.repo, run_id_probe, token=token)
+        candidate = acceptance.accepting_live_wave_run_after_anchor(
+            runs, jobs_for_run=jobs_by_run_id
+        )
+    else:
+        candidate = newest_post_anchor
+
+    selected_run = candidate if candidate is not None else newest_post_anchor
     run_id = args.run_id
-    if run_id is None and candidate is not None:
-        run_id = acceptance.run_database_id(candidate)
-    selected_run = candidate
+    if run_id is None and selected_run is not None:
+        run_id = acceptance.run_database_id(selected_run)
     if (
         run_id is not None
         and candidate is not None
@@ -207,6 +226,11 @@ def main(argv: list[str] | None = None) -> int:
 
     report = evaluate_live_wave(selected_run=selected_run, jobs=jobs, pair_job_log=pair_log)
     report["inspected_run_id"] = run_id
+    if newest_post_anchor is not None:
+        report["newest_post_anchor_run_id"] = acceptance.run_database_id(newest_post_anchor)
+    report["accepting_run_id"] = (
+        acceptance.run_database_id(candidate) if candidate is not None else None
+    )
     if args.json:
         print(json.dumps(report, indent=2))
     else:

@@ -70,6 +70,34 @@ def test_first_live_wave_after_anchor_prefers_newest_schedule_run() -> None:
     assert pick["id"] == 52060180450
 
 
+def test_accepting_live_wave_skips_failed_and_picks_earliest_success() -> None:
+    runs = [
+        {
+            "id": 52060180450,
+            "event": "schedule",
+            "conclusion": "failure",
+            "created_at": "2026-12-27T05:02:12Z",
+        },
+        {
+            "id": 52100000001,
+            "event": "schedule",
+            "conclusion": "success",
+            "created_at": "2026-12-28T05:02:12Z",
+        },
+    ]
+    ok_jobs = [
+        {"name": "Prepare version sync", "conclusion": "success"},
+        {"name": "Sync stranske/Travel-Plan-Permission", "conclusion": "success"},
+        {"name": "Sync paired stranske/trip-planner", "conclusion": "success"},
+    ]
+    jobs_for_run = {
+        52100000001: ok_jobs,
+    }
+    pick = acceptance.accepting_live_wave_run_after_anchor(runs, jobs_for_run=jobs_for_run)
+    assert pick is not None
+    assert pick["id"] == 52100000001
+
+
 def test_first_live_wave_accepts_gh_run_list_created_at_field() -> None:
     runs = [
         {

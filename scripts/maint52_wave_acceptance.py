@@ -71,20 +71,51 @@ def live_wave_meets_acceptance(
     return all(outcome == "success" for outcome in outcomes.values())
 
 
-def first_live_wave_run_after_anchor(
-    runs: Iterable[dict[str, Any]],
-) -> dict[str, Any] | None:
-    """First completed schedule/push run at or after the anchor commit time (newest first)."""
-    candidates = [
+_COMPLETED_LIVE_CONCLUSIONS = frozenset({"success", "failure", "cancelled", "timed_out"})
+
+
+def post_anchor_live_runs(runs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Completed schedule/push Maint 52 runs at or after the #6110 anchor time."""
+    return [
         run
         for run in runs
         if str(run.get("event")) in LIVE_WAVE_EVENTS
         and run_created_at(run) >= PAIRED_WAVE_ANCHOR_ISO
-        and run.get("conclusion") in {"success", "failure", "cancelled", "timed_out"}
+        and run.get("conclusion") in _COMPLETED_LIVE_CONCLUSIONS
     ]
+
+
+def first_live_wave_run_after_anchor(
+    runs: Iterable[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Newest completed schedule/push run at or after the anchor (including failures)."""
+    candidates = post_anchor_live_runs(runs)
     if not candidates:
         return None
     return max(candidates, key=run_created_at)
+
+
+def accepting_live_wave_run_after_anchor(
+    runs: Iterable[dict[str, Any]],
+    *,
+    jobs_for_run: Mapping[int, Iterable[dict[str, Any]]],
+) -> dict[str, Any] | None:
+    """Earliest post-anchor schedule/push run whose three core jobs all succeeded."""
+    by_id = jobs_for_run
+    for run in sorted(post_anchor_live_runs(runs), key=run_created_at):
+        run_id = run_database_id(run)
+        if run_id is None:
+            continue
+        jobs = by_id.get(run_id)
+        if jobs is None:
+            continue
+        if live_wave_meets_acceptance(
+            event=str(run.get("event", "")),
+            run_conclusion=run.get("conclusion"),
+            jobs=jobs,
+        ):
+            return run
+    return None
 
 
 def classify_pair_job_log(log_text: str) -> str:
