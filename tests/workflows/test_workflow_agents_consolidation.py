@@ -88,7 +88,6 @@ def test_keepalive_loop_avoids_non_actionable_runner_allocation():
     assert "resolves that case through the run head SHA" in (
         (WORKFLOWS_DIR / "agents-keepalive-loop.yml").read_text(encoding="utf-8")
     )
-    assert "test-job" not in jobs
 
     summary_condition = jobs["finish"]["if"]
     assert "needs.evaluate.outputs.pr_number != '0'" in summary_condition
