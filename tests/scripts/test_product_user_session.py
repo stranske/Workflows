@@ -1598,6 +1598,24 @@ def test_interrupted_attempt_counts_as_failed_at_next_run(
     assert f"not measured: {repo} (interrupted)" in report_out.splitlines()[-1]
 
 
+def test_deliberate_break_skipping_mark_running_interrupted_fails_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Acceptance for #6536: leaving ``running`` attempts must fail the interrupted regression."""
+
+    def noop_mark_running_interrupted(self: pus.SessionStateStore) -> dict[str, object]:
+        return self.state
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            pus.SessionStateStore,
+            "mark_running_interrupted",
+            noop_mark_running_interrupted,
+        )
+        with pytest.raises(AssertionError):
+            test_interrupted_attempt_counts_as_failed_at_next_run(tmp_path, patched, capsys)
+
+
 def test_coordinator_time_limit_ends_the_agents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
