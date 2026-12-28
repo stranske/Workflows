@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from scripts.consumer_sync.check_consumer_sync_drift import manifest_skip_reason
 from scripts.sync_manifest_compiler import compile_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -245,7 +246,8 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
 ) -> None:
     """Exercise the trip-planner #2185 shipment and its original narrowing errors."""
     manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
-    sources = {entry.target: entry.resolved_source for entry in manifest.section("scripts")}
+    entries = {entry.target: entry for entry in manifest.section("scripts")}
+    receiver = "stranske/trip-planner"
     reversal_target = "scripts/check_test_reversal.py"
     targets = (
         "scripts/check_docs_drift.py",
@@ -253,10 +255,13 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
         "scripts/sync_status_file_ignores.py",
     )
     for target in targets:
-        assert target in sources, f"Missing consumer delivery for {target}"
+        assert target in entries, f"Missing consumer delivery for {target}"
+        entry = entries[target]
+        skip_reason = manifest_skip_reason(entry, receiver)
+        assert not skip_reason, f"{target} is excluded from {receiver}: {skip_reason}"
         delivered = tmp_path / target
         delivered.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / sources[target], delivered)
+        shutil.copyfile(ROOT / entry.resolved_source, delivered)
 
     if restore_bool_guard:
         checker = tmp_path / reversal_target
@@ -282,6 +287,7 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
             ".workflows-lib",
             "--python-version",
             python_version,
+            "--show-error-codes",
             ".",
         ],
         cwd=tmp_path,
@@ -296,9 +302,20 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
         assert result.returncode == 1, output
         errors = [line for line in result.stdout.splitlines() if ": error:" in line]
         assert len(errors) == 4, output
-        assert all(line.startswith(f"{reversal_target}:") for line in errors), output
-        assert sum('Incompatible types in "yield"' in line for line in errors) == 2, output
-        assert sum('"stmt" has no attribute "name"' in line for line in errors) == 2, output
+        diagnostics_by_location: dict[str, set[tuple[str, str]]] = {}
+        for error in errors:
+            location, diagnostic = error.split(": error: ", 1)
+            assert location.startswith(f"{reversal_target}:"), output
+            message, code = diagnostic.rsplit(maxsplit=1)
+            diagnostics_by_location.setdefault(location, set()).add((message, code))
+        # Both the module-level and class-level yields must lose narrowing.
+        assert len(diagnostics_by_location) == 2, output
+        for diagnostics in diagnostics_by_location.values():
+            assert any(
+                code == "[misc]" and message.startswith('Incompatible types in "yield"')
+                for message, code in diagnostics
+            ), output
+            assert ('"stmt" has no attribute "name"', "[attr-defined]") in diagnostics, output
     else:
         assert result.returncode == 0, output
         assert f"Success: no issues found in {len(targets)} source files" in result.stdout
