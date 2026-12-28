@@ -136,9 +136,10 @@ def _carried_refusal() -> list[str]:
         for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
             key, _, value = line.partition("=")
             values[key] = value  # later writes win, as in GitHub Actions
-        if values.get(outcome) in {WORKFLOW_FILE_REFUSED, WORKFLOW_MERGE_PUSH_REFUSED} and values.get(
-            names
-        ):
+        if values.get(outcome) in {
+            WORKFLOW_FILE_REFUSED,
+            WORKFLOW_MERGE_PUSH_REFUSED,
+        } and values.get(names):
             # Append new refused files to the carried ones, not overwrite.
             additional = [name for name in values[names].split(",") if name]
             files = list(dict.fromkeys(files + additional))  # preserve order, dedup
