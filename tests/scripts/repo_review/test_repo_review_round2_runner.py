@@ -1565,12 +1565,14 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
 @pytest.mark.parametrize("proposed_scope", ["audit", "refactor"])
 @pytest.mark.parametrize("round1_scope", ["fix", None], ids=["explicit-fix", "implicit-fix"])
 @pytest.mark.parametrize("source_mark", ["agree-keep", "agree-merge", None])
+@pytest.mark.parametrize("cached", [False, True], ids=["fresh-turn", "cached-turn"])
 def test_round2_merge_proposal_preserves_fix_scope(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     proposed_scope: str,
     round1_scope: str | None,
     source_mark: str | None,
+    cached: bool,
 ) -> None:
     repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
     (tmp_path / "reviewed").mkdir()
@@ -1599,28 +1601,29 @@ def test_round2_merge_proposal_preserves_fix_scope(
     }
     keep_other = {**keep, "source_agent": "claude"}
     source_marks = {"agree-keep": [keep], "agree-merge": [merge], None: []}
-    _write_attested_turn_cache(
-        repo=repo,
-        output_dir=output_dir,
-        agents=agents,
-        outputs={
-            agent: {
-                "repo": repo,
-                "agent": agent,
-                "turn": 1,
-                "marks": [keep_other, *marks],
-                "meta_candidate_proposal": {"proposed": False},
-            }
-            for agent, marks in (("codex", source_marks[source_mark]), ("claude", [merge]))
-        },
-    )
-    monkeypatch.setattr(
-        runner,
-        "invoke_agent",
-        lambda *_args, **_kwargs: pytest.fail(
-            "cached proposals must converge without another call"
-        ),
-    )
+    outputs: dict[str, dict[str, object]] = {
+        agent: {
+            "repo": repo,
+            "agent": agent,
+            "turn": 1,
+            "marks": [keep_other, *marks],
+            "meta_candidate_proposal": {"proposed": False},
+        }
+        for agent, marks in (("codex", source_marks[source_mark]), ("claude", [merge]))
+    }
+    if cached:
+        _write_attested_turn_cache(repo=repo, output_dir=output_dir, agents=agents, outputs=outputs)
+
+    def invoke_agent(
+        agent: str, _prompt: str, *, progress_files: tuple[Path, ...], **_kwargs: object
+    ) -> tuple[bool, str]:
+        assert not cached, "cached proposals must converge without another call"
+        (out_path,) = progress_files
+        assert out_path == runner.round2_turn_path(output_dir, repo, 1, agent)
+        out_path.write_text(json.dumps(outputs[agent]) + "\n", encoding="utf-8")
+        return True, "ok"
+
+    monkeypatch.setattr(runner, "invoke_agent", invoke_agent)
 
     args = _run_args(repo, output_dir, tmp_path / "registry.json", dry_run=False)
     args.max_turns = 2
