@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -84,6 +85,46 @@ DEFAULT_DOCS_DRIFT_PER_DOC_TIMEOUT = 600
 DEFAULT_DOCS_DRIFT_MIN_TIMEOUT = 1800
 DEFAULT_DOCS_DRIFT_BUFFER_SECONDS = 900
 DEFAULT_USER_REVIEW_REPORT_TIMEOUT = 600
+
+
+def _user_review_report_supports_fleet(script_path: Path, *, cwd: Path | None = None) -> bool:
+    """Return True when ``script_path`` advertises a ``--fleet`` CLI option."""
+    if not script_path.is_file():
+        return False
+    probe_cwd = cwd if cwd is not None else script_path.parent.parent
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(script_path), "--help"],
+            cwd=probe_cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if completed.returncode != 0:
+        return False
+    return bool(
+        re.search(
+            r"^\s{1,4}(?:-\w,\s*)?--fleet(?:\s|,|=|$)",
+            completed.stdout or "",
+            re.MULTILINE,
+        )
+    )
+
+
+def build_user_review_report_cmd(
+    workflows_steward_root: Path,
+    output_path: Path,
+) -> list[str]:
+    """Build the ``user_review_report.py`` command matching the CLI's supported flags."""
+    script_path = workflows_steward_root / "scripts" / "user_review_report.py"
+    cmd = [sys.executable, str(script_path)]
+    if _user_review_report_supports_fleet(script_path, cwd=workflows_steward_root):
+        cmd.append("--fleet")
+    cmd.extend(["--json", "--output", str(output_path)])
+    return cmd
 
 
 def provider_capacity_wait_max_seconds() -> int:
@@ -1442,14 +1483,10 @@ def run(args: argparse.Namespace) -> int:
     if not args.repos:
         user_review_report_path.unlink(missing_ok=True)
         print("[coordinator] running user-review report")
-        user_review_cmd = [
-            sys.executable,
-            str(workflows_steward_root / "scripts" / "user_review_report.py"),
-            "--fleet",
-            "--json",
-            "--output",
-            str(user_review_report_path),
-        ]
+        user_review_cmd = build_user_review_report_cmd(
+            workflows_steward_root,
+            user_review_report_path,
+        )
         user_review_result = run_subprocess(
             user_review_cmd,
             cwd=workflows_steward_root,

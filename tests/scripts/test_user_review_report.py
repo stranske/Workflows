@@ -376,6 +376,17 @@ def test_weekly_review_prints_the_user_review_line(
     (steward_root / "config" / "source_of_truth_docs.yml").write_text(
         "repos: {}\n", encoding="utf-8"
     )
+    fleet_report_cli = steward_root / "scripts" / "user_review_report.py"
+    fleet_report_cli.parent.mkdir(parents=True)
+    fleet_report_cli.write_text(
+        "import argparse\n"
+        "parser = argparse.ArgumentParser()\n"
+        "parser.add_argument('--fleet', action='store_true')\n"
+        "parser.add_argument('--json', action='store_true')\n"
+        "parser.add_argument('--output')\n"
+        "parser.parse_args()\n",
+        encoding="utf-8",
+    )
 
     monkeypatch.setattr(
         coordinator,
@@ -720,3 +731,212 @@ def test_notify_user_review_verdict_meanings_and_stale_report(tmp_path: Path) ->
     )
     assert predated_line.startswith("user review: not measured (")
     assert "archived" in predated_line
+
+
+def test_coordinator_invokes_real_user_review_report_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Coordinator invokes the real scripts/user_review_report.py CLI and produces a report."""
+    repo_root = Path(__file__).resolve().parents[2]
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    monkeypatch.setenv("HOME", str(home_dir))
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    monkeypatch.setattr(notify, "display_notification", lambda **_kwargs: None)
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_gh = fake_bin / "gh"
+    fake_gh.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:2] == ['repo', 'view']:\n"
+        "    print('stranske/Workflows')\n"
+        "elif args[:2] == ['api', 'graphql']:\n"
+        "    print(json.dumps({\n"
+        "        'data': {\n"
+        "            'repository': {\n"
+        "                'pullRequests': {\n"
+        "                    'pageInfo': {'hasNextPage': False, 'endCursor': None},\n"
+        "                    'nodes': [],\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "    }))\n"
+        "else:\n"
+        "    sys.stderr.write(f'unexpected gh args: {args!r}\\n')\n"
+        "    sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    output_dir = tmp_path / "out-real-cli"
+    output_dir.mkdir()
+    stale_report = output_dir / "user-review-report.json"
+    stale_report.write_text(
+        json.dumps(
+            {
+                "status": "STOP",
+                "reviewed_prs": 40,
+                "limit": 40,
+                "answered_with_code_change": 1,
+                "answered_as_wrong": 9,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        coordinator,
+        "load_registry",
+        lambda _path: (
+            repo_root,
+            [],
+            [SimpleNamespace(repo="stranske/Example", status="active", local_path="Example")],
+            [],
+        ),
+    )
+    monkeypatch.setattr(
+        coordinator,
+        "coordinate_repo_with_restarts",
+        lambda **kwargs: (
+            _write_minimal_converged(kwargs["output_dir"], kwargs["repo"])
+            or {
+                "repo": kwargs["repo"],
+                "round1": {"succeeded": True, "duration_seconds": 0.01},
+                "round2": {"succeeded": True, "duration_seconds": 0.01},
+                "body_writer": {"succeeded": True, "duration_seconds": 0.01},
+                "skip_gate_fired": False,
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        coordinator,
+        "validate_fleet_provenance",
+        lambda **_kwargs: {"ok": True, "checked_at": "test", "repos": []},
+    )
+
+    real_run_subprocess = coordinator.run_subprocess
+    user_review_results: list[coordinator.StepResult] = []
+
+    def hybrid_run_subprocess(
+        cmd: list[str], *, cwd: Path, log_path: Path, name: str, timeout: int
+    ) -> coordinator.StepResult:
+        if name == "user-review-report":
+            result = real_run_subprocess(
+                cmd, cwd=cwd, log_path=log_path, name=name, timeout=timeout
+            )
+            user_review_results.append(result)
+            return result
+        if name == "final-evaluator":
+            (output_dir / "approved-issue-queue.json").write_text(
+                json.dumps({"issues": [], "skipped": []}), encoding="utf-8"
+            )
+            (output_dir / "human-decision-packet.md").write_text("# Packet\n", encoding="utf-8")
+        elif name == "docs-drift-scan":
+            _write_minimal_docs_drift(cmd)
+        elif name == "notify":
+            monkeypatch.setattr("sys.argv", ["repo_review_notify.py", *cmd[2:]])
+            rc_notify = notify.main()
+            return coordinator.StepResult(
+                name=name, succeeded=(rc_notify == 0), duration_seconds=0.01
+            )
+        return coordinator.StepResult(name=name, succeeded=True, duration_seconds=0.01)
+
+    monkeypatch.setattr(coordinator, "run_subprocess", hybrid_run_subprocess)
+
+    args = SimpleNamespace(
+        output_dir=str(output_dir),
+        registry=str(repo_root / "config" / "repo_review_registry.json"),
+        repos=[],
+        agents=["codex", "claude"],
+        skip_preflight=False,
+        skip_gitnexus_preflight=True,
+        round1_timeout=30,
+        round2_timeout=30,
+        max_turns=1,
+        disable_skip_gate=True,
+        skip_auto_archive=False,
+        repair_attempts=0,
+        docs_drift_timeout=None,
+    )
+    rc = coordinator.run(args)
+    assert rc == 0
+    assert len(user_review_results) == 1
+    assert user_review_results[0].succeeded, (
+        f"real user_review_report.py CLI failed: {user_review_results[0].notes}\n"
+        f"{(output_dir / 'logs' / 'coordinator' / 'user-review-report.log').read_text(encoding='utf-8')}"
+    )
+
+    assert stale_report.is_file(), "real CLI must replace user-review-report.json"
+    payload = json.loads(stale_report.read_text(encoding="utf-8"))
+    stats = payload["total"] if isinstance(payload.get("total"), dict) else payload
+    assert (payload.get("status") or stats.get("status")) == "IN_PROGRESS"
+    assert stats["reviewed_prs"] == 0
+
+    packet = (home_dir / "Desktop" / notify.DESKTOP_FILENAME).read_text(encoding="utf-8")
+    lines = [line for line in packet.splitlines() if line.startswith("user review:")]
+    assert len(lines) == 1
+    assert "not measured" not in lines[0]
+    assert "IN_PROGRESS" in lines[0]
+    assert "reviewed 0/40" in lines[0]
+
+
+def test_build_user_review_report_cmd_tracks_cli_fleet_support(tmp_path: Path) -> None:
+    """Coordinator passes --fleet only when user_review_report.py advertises --fleet."""
+    out_path = tmp_path / "user-review-report.json"
+
+    missing_root = tmp_path / "missing-script"
+    missing_root.mkdir()
+    missing_cmd = coordinator.build_user_review_report_cmd(missing_root, out_path)
+    assert "--fleet" not in missing_cmd
+    assert missing_cmd[-3:] == ["--json", "--output", str(out_path)]
+
+    single_repo_root = tmp_path / "single-repo"
+    single_script = single_repo_root / "scripts" / "user_review_report.py"
+    single_script.parent.mkdir(parents=True)
+    single_script.write_text(
+        "import argparse\n"
+        "parser = argparse.ArgumentParser(formatter_class=argparse.RawTextHelpFormatter)\n"
+        "parser.add_argument(\n"
+        "    '--repo',\n"
+        "    help='Single repository mode.\\n--fleet is not supported yet.',\n"
+        ")\n"
+        "parser.add_argument('--json', action='store_true')\n"
+        "parser.add_argument('--output')\n"
+        "parser.parse_args()\n",
+        encoding="utf-8",
+    )
+    single_cmd = coordinator.build_user_review_report_cmd(single_repo_root, out_path)
+    assert "--fleet" not in single_cmd
+    assert single_cmd[-3:] == ["--json", "--output", str(out_path)]
+
+    failing_help_root = tmp_path / "failing-help"
+    failing_help_script = failing_help_root / "scripts" / "user_review_report.py"
+    failing_help_script.parent.mkdir(parents=True)
+    failing_help_script.write_text(
+        "import sys\n" "print('  --fleet  ignored on nonzero exit')\n" "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    failing_help_cmd = coordinator.build_user_review_report_cmd(failing_help_root, out_path)
+    assert "--fleet" not in failing_help_cmd
+
+    fleet_root = tmp_path / "fleet-repo"
+    fleet_script = fleet_root / "scripts" / "user_review_report.py"
+    fleet_script.parent.mkdir(parents=True)
+    fleet_script.write_text(
+        "import argparse\n"
+        "from pathlib import Path\n"
+        "parser = argparse.ArgumentParser()\n"
+        f"if Path.cwd().resolve() == Path({str(fleet_root.resolve())!r}):\n"
+        "    parser.add_argument('--fleet', action='store_true')\n"
+        "parser.add_argument('--json', action='store_true')\n"
+        "parser.add_argument('--output')\n"
+        "parser.parse_args()\n",
+        encoding="utf-8",
+    )
+    fleet_cmd = coordinator.build_user_review_report_cmd(fleet_root, out_path)
+    assert "--fleet" in fleet_cmd
+    assert fleet_cmd[-4:] == ["--fleet", "--json", "--output", str(out_path)]
