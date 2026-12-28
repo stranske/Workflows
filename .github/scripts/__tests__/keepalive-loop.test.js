@@ -1960,38 +1960,72 @@ test('evaluateKeepaliveLoop falls back to default budget for invalid max iterati
   }
 });
 
-test('evaluateKeepaliveLoop triggers progress review without file changes', async () => {
-  const pr = {
-    number: 406,
-    head: { ref: 'feature/progress-review', sha: 'sha-progress' },
-    labels: [{ name: 'agent:codex' }],
-    body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
-  };
-  const stateComment = formatStateComment({
-    trace: '',
-    iteration: 2,
-    max_iterations: 6,
-    progress_review_threshold: 2,
-    rounds_without_task_completion: 1,
-    last_files_changed: 0,
-    prev_files_changed: 0,
-    tasks: { unchecked: 2 },
+test('rounds without a ticked task lead to an agent round', async (t) => {
+  for (const rounds of [4, 9]) {
+    await t.test(`${rounds} consecutive rounds`, async () => {
+      const pr = {
+        number: 6400 + rounds,
+        head: { ref: `feature/no-task-ticks-${rounds}`, sha: `sha-no-ticks-${rounds}` },
+        labels: [{ name: 'agent:codex' }],
+        body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+      };
+      const stateComment = formatStateComment({
+        trace: '',
+        iteration: rounds,
+        max_iterations: 20,
+        rounds_without_task_completion: rounds - 1,
+        last_files_changed: 1,
+        prev_files_changed: 1,
+        tasks: { unchecked: 2 },
+      });
+      const github = buildGithubStub({
+        pr,
+        comments: [{ id: 24 + rounds, body: stateComment, html_url: `https://example.com/${rounds}` }],
+        workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+      });
+      const result = await evaluateKeepaliveLoop({
+        github,
+        context: buildContext(pr.number),
+        core: buildCore(),
+      });
+      assert.equal(result.action, 'run');
+      assert.equal(result.reason, 'ready');
+      assert.match(
+        result.taskAppendix,
+        new RegExp(`Rounds without ticking a task: ${rounds}`),
+      );
+    });
+  }
+
+  await t.test('legacy saved state with review counts as run', async () => {
+    const pr = {
+      number: 6423,
+      head: { ref: 'feature/legacy-review-state', sha: 'sha-legacy-review' },
+      labels: [{ name: 'agent:codex' }],
+      body: '## Tasks\n- [ ] one\n## Acceptance Criteria\n- [ ] a',
+    };
+    const stateComment = formatStateComment({
+      trace: '',
+      iteration: 1,
+      max_iterations: 12,
+      last_action: 'review',
+      last_reason: 'progress-review-4',
+      last_files_changed: 2,
+      tasks: { unchecked: 2 },
+    });
+    const github = buildGithubStub({
+      pr,
+      comments: [{ id: 99, body: stateComment, html_url: 'https://example.com/legacy' }],
+      workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+    });
+    const result = await evaluateKeepaliveLoop({
+      github,
+      context: buildContext(pr.number),
+      core: buildCore(),
+    });
+    assert.equal(result.action, 'run');
+    assert.equal(result.reason, 'ready');
   });
-  const comments = [
-    { id: 24, body: stateComment, html_url: 'https://example.com/24' },
-  ];
-  const github = buildGithubStub({
-    pr,
-    comments,
-    workflowRuns: [{ head_sha: 'sha-progress', conclusion: 'success' }],
-  });
-  const result = await evaluateKeepaliveLoop({
-    github,
-    context: buildContext(pr.number),
-    core: buildCore(),
-  });
-  assert.equal(result.action, 'review');
-  assert.equal(result.reason, 'progress-review-2');
 });
 
 test('evaluateKeepaliveLoop triggers fix mode when gate fails with test failures', async () => {

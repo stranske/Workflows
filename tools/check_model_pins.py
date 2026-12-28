@@ -105,7 +105,6 @@ TEXT_PIN_SOURCES: dict[str, str] = {
     ".github/workflows/agents-issue-optimizer.yml": "api",
     "templates/consumer-repo/.github/workflows/agents-issue-optimizer.yml": "api",
     "scripts/langchain/followup_issue_generator.py": "api",
-    "scripts/langchain/progress_reviewer.py": "api",
     "scripts/verifier/run_verify_paired.py": "api",
     ".github/workflows/reusable-agents-verifier.yml": "cli",
     ".github/workflows/agents-autofix-loop.yml": "cli",
