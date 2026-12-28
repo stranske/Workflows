@@ -205,14 +205,6 @@ function validateHistoricalManualArtifact(binding,artifact,archiveSha256) {
 const WORKFLOWS_REPO_ROOT = path.resolve(__dirname, '..', '..');
 const PR_HISTORICAL_FAILURE_CONCLUSIONS = new Set(
   ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required']);
-const AVAILABILITY_FAILURE_KINDS = new Set([
-  'record', 'character', 'page', 'transport', 'clause_length', 'reference_record', 'reference_source',
-  'workflow_listing', 'run_record', 'run_page', 'run_transport', 'artifact_page', 'artifact_transport',
-  'artifact_record', 'expired', 'archive_byte', 'global_archive_byte', 'global_extraction_byte',
-  'global_character', 'entry', 'extraction_byte', 'extraction_incomplete', 'unselected_member',
-  'unrenderable_media', 'unrenderable_coverage_sqlite',
-]);
-
 function resolveRequiredEvidenceChannels(acceptanceTexts) {
   const acceptance = (acceptanceTexts || []).filter(text => String(text || '').trim()).join('\n\n');
   if (!acceptance) return new Set(['comments', 'artifacts']);
@@ -237,15 +229,11 @@ print(json.dumps(sorted(channels)))
     const out = execFileSync(python, ['-c', script], {
       cwd: WORKFLOWS_REPO_ROOT, input: acceptance, encoding: 'utf8', timeout: 30000,
     });
-    return new Set(JSON.parse(String(out || '[]').trim()));
+    const parsed = new Set(JSON.parse(String(out || '[]').trim()));
+    return parsed.size ? parsed : new Set(['comments', 'artifacts']);
   } catch {
     return new Set(['comments', 'artifacts']);
   }
-}
-
-function channelFailuresAreAvailabilityOnly(failures, channel) {
-  const kinds = (failures || []).filter(failure => failure.channel === channel).map(failure => failure.kind);
-  return kinds.length > 0 && kinds.every(kind => AVAILABILITY_FAILURE_KINDS.has(kind));
 }
 
 async function samePullRequestHistoricalRunEvidence(github, run, {owner, repo, pullNumber, exactCommitShas}) {
@@ -795,7 +783,14 @@ function positiveEvidenceLines(text) {
       section = false;
       continue;
     }
-    if (fence || /^\s*>/.test(line)) { section = false; continue; }
+    if (fence) { section = false; continue; }
+    if (/^\s*>/.test(line)) {
+      if (!section) {
+        const blockquoted = line.replace(/^\s*(?:>\s*)+/, '').replace(/^#{1,6}\s+/, '').replace(/[`*_]/g, '').trim();
+        if (label.test(blockquoted)) { section = true; continue; }
+        continue;
+      }
+    }
     if (line.length > EVIDENCE_CLAUSE_MAX_LEN) { section = false; continue; }
     const normalized = line.trim().replace(/^(?:>\s*)*/, '').replace(/^#{1,6}\s+/, '').replace(/[`*_]/g, '').trim();
     if (label.test(normalized)) { section = true; continue; }
@@ -1670,6 +1665,7 @@ async function fetchVerifierEvidence({
   const downstreamBindings = new Map();
   const pendingManualBindings = new Map();
   const historicalBaselineBindings = new Map();
+  const historicalExplicitRunIds = new Set();
   const seenRunIds = new Set();
   let artifactIncomplete = allRunIds.length > referencedRunIds.length;
   if (artifactIncomplete) fail("artifacts", "reference_record", "explicit reference union exceeds run limit");
@@ -1767,6 +1763,7 @@ async function fetchVerifierEvidence({
             owner, repo, pullNumber, exactCommitShas,
           });
           if (historical) {
+            historicalExplicitRunIds.add(runId);
             Object.assign(lookup, {status: 'authenticated', head_sha: runHeadSha,
               run_attempt: workflowRun.run_attempt, conclusion: workflowRun.conclusion,
               evidence_role: 'historical-pr-evidence', historical_binding: historical});
@@ -1890,7 +1887,8 @@ async function fetchVerifierEvidence({
   // head/merge jobs must not exhaust its budget or invalidate retrieved proof.
   // Incomplete reference-bearing channels or provenance still require bounded
   // associated-run discovery and retain the existing fail-closed behavior.
-  const proofRunIds = [...explicitEvidenceRunIds].filter(runId => runIds.includes(runId));
+  const proofRunIds = [...explicitEvidenceRunIds].filter(runId =>
+    runIds.includes(runId) || historicalExplicitRunIds.has(runId));
   const completeExplicitReferences = (
     proofRunIds.length > 0
     && proofRunIds.length === explicitEvidenceRunIds.size
@@ -2109,7 +2107,11 @@ async function fetchVerifierEvidence({
 
         if (artifact.expired) {
           capture.reason = 'expired';
-          if (selectedForArtifact.length || transportReferenced) {
+          const optionalExpired = !selectedForArtifact.length && !transportReferenced
+            && explicitEvidenceRunIds.size > 0
+            && !explicitEvidenceRunIds.has(runId)
+            && !selectedRunIds.has(runId);
+          if (!optionalExpired) {
             fail("artifacts", "expired", `artifact ${artifact.id}`);
             artifactIncomplete = true;
           } else {
@@ -2213,8 +2215,13 @@ async function fetchVerifierEvidence({
     }
   }
   if (artifactIncomplete) {
-    artifacts.status = 'unavailable';
-    artifacts.complete = false;
+    if (criteriaChannels.has('artifacts')) {
+      artifacts.status = 'unavailable';
+      artifacts.complete = false;
+    } else {
+      artifacts.status = 'omitted';
+      artifacts.complete = true;
+    }
     if (!artifacts.reason) artifacts.reason = 'run, artifact, archive, entry, or character limit prevented complete inspection';
   } else {
     artifacts.status = artifacts.records.length ? 'present' : 'absent';
@@ -2388,10 +2395,7 @@ function buildContextSourceCoverage({ planSources, diffText, diffMaxChars, evide
     if ((!retrieval.complete && retrieval.reason) || retrieval.status === 'omitted') {
       const failureKinds = [...new Set((evidence.diagnostics?.failures || [])
         .filter(failure => failure.channel === channel).map(failure => failure.kind))];
-      const omitted = retrieval.status === 'omitted' || (
-        !retrieval.complete
-        && failureKinds.length > 0
-        && failureKinds.every(kind => AVAILABILITY_FAILURE_KINDS.has(kind)));
+      const omitted = retrieval.status === 'omitted';
       acceptanceEvidenceSources.push({
         channel, source: channel, status: omitted ? 'omitted' : 'unavailable',
         reason: retrieval.reason,
