@@ -18,7 +18,11 @@ import os
 import subprocess
 from pathlib import Path
 
-from scripts.runner_lib.acceptance_gate import Command, extract_commands
+from scripts.runner_lib.acceptance_gate import (
+    Command,
+    extract_commands,
+    resolve_acceptance_markdown,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -86,3 +90,23 @@ def test_issue_6358_documented_gate_commands_pass() -> None:
             env=gate_env,
         )
         assert completed.returncode == 0, gate
+
+
+def test_issue_6358_legacy_acceptance_resolves_to_passing_regression_gates() -> None:
+    """Legacy PR prose ('merged fix includes passing regression test') maps to runnable gates."""
+    resolved = resolve_acceptance_markdown(ISSUE_6358_LEGACY_ACCEPTANCE_CRITERIA, 6358)
+    commands = extract_commands(resolved)
+    assert [command.command for command in commands] == [
+        MONTHLY_EXTEND_GATE,
+        DELIBERATE_BREAK_GATE,
+    ]
+    gate_env = {**os.environ, "PYTEST_ADDOPTS": ""}
+    for command in commands:
+        completed = subprocess.run(
+            command.command,
+            cwd=REPO_ROOT,
+            shell=True,
+            check=False,
+            env=gate_env,
+        )
+        assert completed.returncode == 0, command.command
