@@ -1564,13 +1564,13 @@ def test_invoke_claude_rejects_missing_binary_and_builds_a_clean_token_env(
 
 @pytest.mark.parametrize("proposed_scope", ["audit", "refactor"])
 @pytest.mark.parametrize("round1_scope", ["fix", None], ids=["explicit-fix", "implicit-fix"])
-@pytest.mark.parametrize("source_mark", ["agree-keep", "agree-merge"])
+@pytest.mark.parametrize("source_mark", ["agree-keep", "agree-merge", None])
 def test_round2_merge_proposal_preserves_fix_scope(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     proposed_scope: str,
     round1_scope: str | None,
-    source_mark: str,
+    source_mark: str | None,
 ) -> None:
     repo, output_dir, agents = _round2_cache_inputs(tmp_path, monkeypatch)
     (tmp_path / "reviewed").mkdir()
@@ -1584,7 +1584,8 @@ def test_round2_merge_proposal_preserves_fix_scope(
     if round1_scope is not None:
         round1_candidate["scope"] = round1_scope
     _write_round1_findings(agents["codex"], agent="codex", candidates=[round1_candidate])
-    _write_round1_findings(agents["claude"], agent="claude", candidates=[])
+    other_title = "Keep the independent finding"
+    _write_round1_findings(agents["claude"], agent="claude", candidates=[_candidate(other_title)])
     keep = {
         "source_agent": "codex",
         "candidate_index": 1,
@@ -1596,7 +1597,8 @@ def test_round2_merge_proposal_preserves_fix_scope(
         "mark": "agree-merge",
         "merge_proposal": {"title": "Add the missing check", "scope": proposed_scope},
     }
-    source_marks = {"agree-keep": keep, "agree-merge": merge}
+    keep_other = {**keep, "source_agent": "claude"}
+    source_marks = {"agree-keep": [keep], "agree-merge": [merge], None: []}
     _write_attested_turn_cache(
         repo=repo,
         output_dir=output_dir,
@@ -1606,10 +1608,10 @@ def test_round2_merge_proposal_preserves_fix_scope(
                 "repo": repo,
                 "agent": agent,
                 "turn": 1,
-                "marks": [mark],
+                "marks": [keep_other, *marks],
                 "meta_candidate_proposal": {"proposed": False},
             }
-            for agent, mark in (("codex", source_marks[source_mark]), ("claude", merge))
+            for agent, marks in (("codex", source_marks[source_mark]), ("claude", [merge]))
         },
     )
     monkeypatch.setattr(
@@ -1626,9 +1628,9 @@ def test_round2_merge_proposal_preserves_fix_scope(
     converged_path = runner.round2_converged_path(output_dir, repo)
     converged = json.loads(converged_path.read_text(encoding="utf-8"))
     assert converged["turns_completed"] == 1
-    (candidate,) = converged["converged_candidates"]
-    assert candidate["scope"] == "fix"
-    assert candidate["title"] == "Add the missing check"
+    assert sorted(
+        (candidate["title"], candidate["scope"]) for candidate in converged["converged_candidates"]
+    ) == [("Add the missing check", "fix"), (other_title, "fix")]
     assert converged["meta_candidate"] is None
     state = runner.load_state(output_dir, repo)
     assert state.status == "round2-converged"
