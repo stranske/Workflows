@@ -97,6 +97,7 @@ jobs:
             .github/scripts/keepalive_prompt_routing.js
             .github/scripts/keepalive_state.js
             .github/scripts/rate_limit_receipt.js
+            .github/scripts/rate_limit_receipt.json
             .github/scripts/source_context.js
             .github/scripts/timeout_config.js
             .github/scripts/token_load_balancer.js
@@ -327,6 +328,7 @@ jobs:
             .github/scripts/keepalive_prompt_routing.js
             .github/scripts/keepalive_state.js
             .github/scripts/rate_limit_receipt.js
+            .github/scripts/rate_limit_receipt.json
             .github/scripts/source_context.js
             .github/scripts/timeout_config.js
             .github/scripts/token_load_balancer.js
