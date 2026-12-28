@@ -2596,19 +2596,20 @@ jobs:
           github-token: ${{ github.token }}
           script: |
             const fs = require('fs');
-            const { createTokenAwareRetry } = require('./.github/scripts/github-api-with-retry.js');
+            const { createTokenAwareRetry, isRateLimitError, isSecondaryRateLimitError, withRetry: rawWithRetry } = require('./.github/scripts/github-api-with-retry.js');
             const { reportSealedPromotionHealth, publishPromotionHealthCheck } = require(
               './.github/scripts/consumer_sync/maint71_merge_sync_prs.js'
             );
+            const { withRetry: readWithRetry } = await createTokenAwareRetry({
+              github, core, env: process.env,
+              task: 'maint-68-promotion-health', capabilities: ['pulls:read', 'actions:read'],
+            });
+            const writeWithRetry = (fn) => rawWithRetry(fn, { github, core, tokenRegistry: null });
             let health;
             try {
-              const { withRetry } = await createTokenAwareRetry({
-                github, core, env: process.env,
-                task: 'maint-68-promotion-health', capabilities: ['pulls:read', 'actions:read'],
-              });
               const config = JSON.parse(fs.readFileSync('config/consumer_sync_canaries.json', 'utf8'));
               health = await reportSealedPromotionHealth({
-                withRetry, context, core,
+                withRetry: readWithRetry, context, core,
                 expectedCanaries: config.canaries.map((entry) => entry.repo),
               });
             } catch (error) {
@@ -2617,7 +2618,20 @@ jobs:
               await core.summary.addRaw(`${health.line}\n`).write();
               core.warning(`Promotion health unavailable: ${error.message}`);
             }
-            await publishPromotionHealthCheck({ github, context, health });
+            try {
+              await publishPromotionHealthCheck({ github, context, health, withRetry: writeWithRetry });
+            } catch (error) {
+              if (isRateLimitError(error) && !isSecondaryRateLimitError(error)) {
+                core.warning(`health-71 check not written due to API rate limit: ${error.message}`);
+                await core.summary.addRaw(
+                  `\n> :warning: health-71 check was not written due to API rate limit; ` +
+                  `the delivery run completed successfully but the health note could not be published.\n` +
+                  `Health status: ${health.line}\n`
+                ).write();
+              } else {
+                throw error;
+              }
+            }
 
       - name: Upload sync run report
         if: always()
