@@ -7061,8 +7061,14 @@ async function analyzeTaskCompletion({ github: rawGithub, context, prNumber, bas
     // Check for explicit file creation (high confidence if exact file was created)
     const exactFileMatch = cleanFileRefs.some(ref => {
       const refBase = ref.split('/').pop(); // Get just filename
+      const hasFolder = ref.includes('/');
       return filesChanged.some(f => {
         const fBase = f.split('/').pop().toLowerCase();
+        // When task names a path with folder, require changed file ends with that path.
+        // Compare the bare name only when the task names no folder.
+        if (hasFolder) {
+          return f.toLowerCase().endsWith(ref);
+        }
         return fBase === refBase || f.toLowerCase().endsWith(ref);
       });
     });
