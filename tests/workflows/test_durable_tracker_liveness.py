@@ -1710,7 +1710,7 @@ def test_dead_schedule_refused_write_still_serves_other_repos(monkeypatch) -> No
 
 
 def test_dead_schedule_summary_prints_dead_zero(monkeypatch, capsys) -> None:
-    monkeypatch.setenv("GH_TOKEN", "offline-test-token")
+    monkeypatch.setattr(check_durable_tracker_liveness, "_github_token", lambda: "token")
     monkeypatch.setattr(
         check_durable_tracker_liveness,
         "manage_dead_schedules",
@@ -1721,7 +1721,7 @@ def test_dead_schedule_summary_prints_dead_zero(monkeypatch, capsys) -> None:
 
 
 def test_dead_schedule_main_exits_red_on_refused_write(monkeypatch) -> None:
-    monkeypatch.setenv("GH_TOKEN", "offline-test-token")
+    monkeypatch.setattr(check_durable_tracker_liveness, "_github_token", lambda: "token")
     monkeypatch.setattr(
         check_durable_tracker_liveness,
         "manage_dead_schedules",
@@ -1731,7 +1731,7 @@ def test_dead_schedule_main_exits_red_on_refused_write(monkeypatch) -> None:
 
 
 def test_dead_schedule_main_prints_not_read_repos(monkeypatch, capsys) -> None:
-    monkeypatch.setenv("GH_TOKEN", "offline-test-token")
+    monkeypatch.setattr(check_durable_tracker_liveness, "_github_token", lambda: "token")
     monkeypatch.setattr(
         check_durable_tracker_liveness,
         "manage_dead_schedules",
