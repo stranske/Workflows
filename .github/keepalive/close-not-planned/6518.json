@@ -1,0 +1,10 @@
+{
+  "issue_number": 6518,
+  "advisory_ref": "stranske/Workflows#6467 (adversarial review panel BLOCKED finding; unverified)",
+  "test_name_pattern": "linked prose-only issue ignores PR make test gate",
+  "evidence": {
+    "extra": [
+      "Uncheck PR-body `make test` gates when the linked issue is prose-only; keepalive still requires acceptance verification before stop."
+    ]
+  }
+}

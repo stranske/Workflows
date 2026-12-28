@@ -1218,6 +1218,7 @@ jobs:
        needs.evaluate.outputs.action == 'conflict')
     permissions:
       contents: write
+      issues: write
       pull-requests: write
       actions: write
       models: read
@@ -1529,6 +1530,28 @@ jobs:
             echo "::error::A dedicated keepalive or Workflows App token is required to persist trusted keepalive state."
             exit 1
           fi
+
+      - name: Close investigation issues marked not planned
+        uses: actions/github-script@v9
+        with:
+          github-token: >-
+            ${{
+              steps.summary_keepalive_app_token.outputs.token ||
+              steps.summary_workflows_app_token.outputs.token
+            }}
+          script: |
+            const {
+              applyPendingInvestigationClosures,
+            } = require('./.github/scripts/investigation_issue_closure.js');
+            const prNumber = Number('${{ needs.evaluate.outputs.pr_number }}') || 0;
+            const { processed } = await applyPendingInvestigationClosures({
+              github,
+              context,
+              core,
+              repoRoot: process.env.GITHUB_WORKSPACE,
+              pullNumber: prNumber,
+            });
+            core.info(`Investigation closures: ${JSON.stringify(processed)}`);
 
       - name: Update summary comment
         id: update-summary
