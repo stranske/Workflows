@@ -47,6 +47,15 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
 
 DESKTOP_FILENAME = "REPO-REVIEW-ACTION-NEEDED.md"
 UNREADABLE_CONVERGED_STATUS = "could_not_read"
+USER_REVIEW_REPORT_MAX_AGE_SECONDS = 48 * 3600
+USER_REVIEW_VERDICT_MEANINGS: dict[str, str] = {
+    "PASS": "may be widened to all product changes",
+    "STOP": (
+        "the rule in #6171 says: switch off with USER_REVIEW_ENABLED=false; "
+        "nothing does this by itself"
+    ),
+    "HOLD": "stays as it is",
+}
 
 
 def _approved_title_counts(queue: dict[str, Any] | None) -> Counter[tuple[str, str]]:
@@ -604,6 +613,192 @@ def format_scorecard_section(scorecard: dict[str, Any]) -> str:
     return "".join(parts)
 
 
+def _sanitize_single_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    normalized = raw.strip()
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _latest_archived_cycle_mtime(output_dir: Path | None) -> datetime | None:
+    if output_dir is None:
+        return None
+    archive_root = output_dir / "archive"
+    if not archive_root.is_dir():
+        return None
+    latest: float | None = None
+    try:
+        for path in archive_root.glob("*/round2/*/converged.json"):
+            if not path.is_file():
+                continue
+            mtime = path.stat().st_mtime
+            if latest is None or mtime > latest:
+                latest = mtime
+    except OSError:
+        return None
+    if latest is None:
+        return None
+    return datetime.fromtimestamp(latest, tz=UTC)
+
+
+def _extract_unreadable_products(payload: dict[str, Any], stats: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    sources = (
+        payload.get("unreadable"),
+        payload.get("unreadable_repos"),
+        stats.get("unreadable"),
+        stats.get("unreadable_repos"),
+    )
+    for source in sources:
+        if not isinstance(source, list):
+            continue
+        for item in source:
+            name = ""
+            if isinstance(item, dict):
+                name = str(item.get("repo") or "").strip()
+            elif isinstance(item, (list, tuple)) and item:
+                name = str(item[0] or "").strip()
+            elif isinstance(item, str):
+                name = item.strip()
+            if name and name not in seen:
+                seen.add(name)
+                names.append(name)
+    return names
+
+
+def load_user_review_report(
+    path: Path | None,
+    *,
+    output_dir: Path | None = None,
+    now: datetime | None = None,
+    max_age_seconds: int = USER_REVIEW_REPORT_MAX_AGE_SECONDS,
+) -> dict[str, Any]:
+    """Load and validate user-review-report.json for the current weekly run."""
+    if path is None:
+        return {"measured": False, "reason": "no report for this run"}
+    if not path.is_file():
+        return {"measured": False, "reason": "report file missing"}
+
+    current_time = now.astimezone(UTC) if now is not None else datetime.now(tz=UTC)
+    try:
+        report_mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+    except OSError as exc:
+        return {"measured": False, "reason": f"cannot stat report: {exc}"}
+
+    archived_mtime = _latest_archived_cycle_mtime(output_dir)
+    if archived_mtime is not None and report_mtime < archived_mtime:
+        return {"measured": False, "reason": "report predates archived prior cycle"}
+    if (current_time - report_mtime).total_seconds() > max_age_seconds:
+        return {"measured": False, "reason": "report is stale and not from this run"}
+
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return {"measured": False, "reason": f"report file unreadable: {exc}"}
+    if not isinstance(payload, dict):
+        return {"measured": False, "reason": "report root must be a JSON object"}
+
+    if "generated_at" in payload and payload["generated_at"] is not None:
+        generated_at = _parse_iso_utc(payload["generated_at"])
+        if generated_at is None:
+            return {"measured": False, "reason": "report has invalid generated_at timestamp"}
+        if (current_time - generated_at).total_seconds() > max_age_seconds:
+            return {"measured": False, "reason": "report is stale and not from this run"}
+
+    stats = payload["total"] if isinstance(payload.get("total"), dict) else payload
+    status = str(payload.get("status") or stats.get("status") or "").strip()
+    if not status:
+        return {"measured": False, "reason": "report missing status"}
+
+    def _nonneg_int(mapping: dict[str, Any], key: str) -> int | None:
+        value = mapping.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        return value
+
+    reviewed_prs = _nonneg_int(stats, "reviewed_prs")
+    answered_with_code_change = _nonneg_int(stats, "answered_with_code_change")
+    answered_as_wrong = _nonneg_int(stats, "answered_as_wrong")
+    raw_limit = stats.get("limit", 40)
+    limit = (
+        raw_limit
+        if (not isinstance(raw_limit, bool) and isinstance(raw_limit, int) and raw_limit > 0)
+        else None
+    )
+    if (
+        reviewed_prs is None
+        or answered_with_code_change is None
+        or answered_as_wrong is None
+        or limit is None
+    ):
+        return {"measured": False, "reason": "report missing required counts"}
+
+    explicit_settled = _nonneg_int(stats, "settled_prs")
+    if explicit_settled is not None:
+        settled_prs = explicit_settled
+    elif isinstance(stats.get("open_prs"), list):
+        settled_prs = max(0, reviewed_prs - len(stats["open_prs"]))
+    else:
+        open_prs_int = _nonneg_int(stats, "open_prs")
+        settled_prs = (
+            max(0, reviewed_prs - open_prs_int) if open_prs_int is not None else reviewed_prs
+        )
+
+    unreadable_products = _extract_unreadable_products(payload, stats)
+    return {
+        "measured": True,
+        "status": status,
+        "reviewed_prs": reviewed_prs,
+        "settled_prs": settled_prs,
+        "limit": limit,
+        "answered_with_code_change": answered_with_code_change,
+        "answered_as_wrong": answered_as_wrong,
+        "unreadable_products": unreadable_products,
+    }
+
+
+def format_user_review_line(summary: dict[str, Any] | None) -> str:
+    """Format the single informational user-review line for the owner's packet."""
+    if not summary or not summary.get("measured"):
+        reason = _sanitize_single_line(
+            str((summary or {}).get("reason") or "no report for this run")
+        )
+        return f"user review: not measured ({reason})"
+
+    status = _sanitize_single_line(str(summary["status"]))
+    meaning = USER_REVIEW_VERDICT_MEANINGS.get(status.upper())
+    status_part = f"{status} ({meaning})" if meaning else status
+    limit = summary["limit"]
+    parts = [
+        f"user review: {status_part}",
+        f"reviewed {summary['reviewed_prs']}/{limit}",
+        f"settled {summary['settled_prs']}/{limit}",
+        f"answered with a code change: {summary['answered_with_code_change']}",
+        f"answered as wrong: {summary['answered_as_wrong']}",
+    ]
+    unreadable = [
+        _sanitize_single_line(str(name))
+        for name in (summary.get("unreadable_products") or [])
+        if str(name).strip()
+    ]
+    if unreadable:
+        parts.append(f"could not read: {', '.join(unreadable)}")
+    return " | ".join(parts)
+
+
 def write_desktop_reminder(
     *,
     queue_summary: dict[str, Any],
@@ -616,6 +811,7 @@ def write_desktop_reminder(
     workflows_steward_root: Path,
     undecided_summary: dict[str, Any] | None = None,
     improvements: Path | None = None,
+    user_review_line: str | None = None,
 ) -> Path:
     """Write a persistent reminder file to the user's desktop.
 
@@ -869,9 +1065,16 @@ def write_desktop_reminder(
     improvements_link = (
         f"- Monthly product improvements: `{improvements}`\n" if improvements else ""
     )
+    resolved_user_review_line = (
+        _sanitize_single_line(user_review_line)
+        if user_review_line is not None
+        else format_user_review_line(None)
+    )
     body = f"""# Weekly repo-review packet ready — {today}
 
 - Decision packet: `{packet_path}`
+
+{resolved_user_review_line}
 
 {headline}
 {skipped_note}{decision_action}{upload_action}{backlog_section}{docs_drift_section}{scorecard_section}
@@ -953,6 +1156,13 @@ def main() -> int:
         help="suppress the desktop file (still shows the notification)",
     )
     parser.add_argument("--improvements", type=Path, help="Link to the separate monthly list.")
+    parser.add_argument(
+        "--user-review-report",
+        type=Path,
+        default=None,
+        help="path to user-review-report.json from scripts/user_review_report.py "
+        "for this run; prints one informational user review line in the owner's packet",
+    )
     args = parser.parse_args()
 
     output_dir = args.output_dir.resolve()
@@ -997,6 +1207,11 @@ def main() -> int:
         else output_dir / "scorecard-scan.json"
     )
     scorecard = load_scorecard_scan(scorecard_path)
+    user_review_report = load_user_review_report(
+        args.user_review_report,
+        output_dir=output_dir,
+    )
+    user_review_line = format_user_review_line(user_review_report)
     auto_labeled_count = len(backlog.get("auto_labeled", []) or [])
     needs_human_count = len(backlog.get("needs_human", []) or [])
     backlog_count = auto_labeled_count + needs_human_count
@@ -1113,6 +1328,7 @@ def main() -> int:
             workflows_steward_root=workflows_steward_root,
             undecided_summary=undecided,
             improvements=improvements_path,
+            user_review_line=user_review_line,
         )
         print(f"[notify] wrote {target}")
 
