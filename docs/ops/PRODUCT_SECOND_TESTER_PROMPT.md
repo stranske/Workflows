@@ -1,17 +1,19 @@
 # Product Second Tester Prompt (the doubter)
 
-This file is the prompt the local caller hands to the second agent of a product user
-session, after the user (see [`PRODUCT_USER_SESSION_PROMPT.md`](PRODUCT_USER_SESSION_PROMPT.md))
+This file is the prompt `scripts/product_user_session.py run` hands to the second agent of a
+product user session, after the user (see
+[`PRODUCT_USER_SESSION_PROMPT.md`](PRODUCT_USER_SESSION_PROMPT.md))
 has written its session file. On 2026-12-24 this step corrected or narrowed several
 claims that would otherwise have been filed as written.
 
-The caller substitutes these variables before launch:
+The runner substitutes these variables before launch:
 
 - `<REPO>` — full `owner/name`
 - `<COMMIT>` — the commit the user ran, from the session file
 - `<SCRATCH_PATH>` — a fresh scratch copy of the repository checked out at `<COMMIT>`
-- `<SESSION_PATH>` — the user's session result file
+- `<SESSION_PATH>` — the user's session result file (containing only repo, commit, date, and `claims`)
 - `<SECOND_TESTER_OUT_PATH>` — where you write your verdicts
+- `<PROGRESS_PATH>` — a progress log file; append one line after each claim/scenario so the runner sees signs of life
 
 ---
 
@@ -58,7 +60,9 @@ For each claim:
      filed.
    - `refuted` — your input does not show the fault, or the user's expectation is wrong.
 5. Give the `path:line` where you saw the fault produced, or, for a refutation, the
-   line that shows correct behaviour.
+   line that shows correct behaviour. After each claim/scenario, append a one-line progress
+   note to `<PROGRESS_PATH>` (for example, `echo "C1: checked" >> <PROGRESS_PATH>`) so the
+   runner tracks progress while you work.
 
 ## Output
 
