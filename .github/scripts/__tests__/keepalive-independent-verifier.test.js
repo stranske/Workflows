@@ -284,10 +284,11 @@ for (const modulePath of [
         labels: [{ name: 'agent:codex' }],
         body: '## Tasks\n- [x] Implement change\n## Acceptance Criteria\n- [x] Gate passes',
       };
-      const elapsedReset = Math.floor(Date.now() / 1000) - 60;
+      const now = Date.now();
+      const elapsedReset = Math.floor(now / 1000) - 120;
       const doc = {
         schema: 'orchestrator.route-weights/v1',
-        generated_at: new Date().toISOString(),
+        generated_at: new Date(now - 60_000).toISOString(),
         capacity: {
           codex: { state: 'shed', pacing: { state: 'ok', period_end: elapsedReset } },
           claude: { state: 'shed', pacing: { state: 'ok', period_end: elapsedReset } },
@@ -306,12 +307,17 @@ for (const modulePath of [
       const context = buildContext(pr.number);
       const warnings = [];
       const core = { ...buildCore(), warning: (message) => warnings.push(message) };
-      const deferred = await evaluateKeepaliveLoop({ github, context, core });
-      assert.deepEqual(
-        { action: deferred.action, reason: deferred.reason, agent: deferred.agentType, profile: deferred.executionProfile },
-        { action: 'defer', reason: 'verification-capacity-held', agent: '', profile: null },
-      );
-      assert.deepEqual(github.actions, []);
+      const evaluateHeldVerification = async () => {
+        const actionCount = github.actions.length;
+        const result = await evaluateKeepaliveLoop({ github, context, core });
+        assert.deepEqual(
+          { action: result.action, reason: result.reason, agent: result.agentType, profile: result.executionProfile },
+          { action: 'defer', reason: 'verification-capacity-held', agent: '', profile: null },
+        );
+        assert.deepEqual(github.actions.slice(actionCount), []);
+        return result;
+      };
+      const deferred = await evaluateHeldVerification();
       await updateKeepaliveLoopSummary({ github, context, core, inputs: {
         pr_number: pr.number,
         action: deferred.action,
@@ -329,6 +335,10 @@ for (const modulePath of [
       assert.equal(github.actions.some(({ type }) => type === 'workflow-dispatch'), false);
 
       comments[0].body = comment;
+      doc.generated_at = new Date(now).toISOString();
+      const stillDeferred = await evaluateHeldVerification();
+      assert.deepEqual(stillDeferred.state.verification, verification);
+
       doc.capacity.claude.state = 'ok';
       const resumed = await evaluateKeepaliveLoop({ github, context, core });
       assert.equal(resumed.action, 'run');
