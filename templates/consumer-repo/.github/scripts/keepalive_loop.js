@@ -5590,12 +5590,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
 
     // LLM analysis details - show which provider was used for task completion detection
     if (llmAnalysisRun && llmProvider) {
-      const providerIcon = llmProvider === 'github-models' ? '✅' :
-        llmProvider === 'openai' ? '⚠️' :
-          llmProvider === 'regex-fallback' ? '🔶' : 'ℹ️';
-      const providerLabel = llmProvider === 'github-models' ? 'GitHub Models (primary)' :
-        llmProvider === 'openai' ? 'OpenAI (fallback)' :
-          llmProvider === 'regex-fallback' ? 'Regex (fallback)' : llmProvider;
+      const providerIcon = llmProvider === 'regex-fallback' ? '🔶' : '✅';
+      const providerLabel = llmProvider === 'github-models' ? 'GitHub Models' :
+        llmProvider === 'openai' ? 'OpenAI' :
+          llmProvider === 'anthropic' ? 'Anthropic' :
+            llmProvider === 'regex-fallback' ? 'Regex (fallback)' : llmProvider;
       const confidencePercent = Math.round(llmConfidence * 100);
 
       summaryLines.push(
@@ -5657,10 +5656,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
       }
 
-      if (llmProvider !== 'github-models') {
+      if (llmProvider === 'regex-fallback') {
         summaryLines.push(
           '',
-          `> ⚠️ Primary provider (GitHub Models) was unavailable; used ${providerLabel} instead.`,
+          `> ⚠️ No LLM provider was available; used ${providerLabel} instead. Task detection quality may be reduced.`,
         );
       }
     } else if (agentChangesMade === 'true' && iteration > 0) {
