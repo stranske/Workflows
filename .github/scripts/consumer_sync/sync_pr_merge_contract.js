@@ -1936,7 +1936,10 @@ function buildCampaignCommitAuthorization({
   if (!String(planId || '').trim()) errors.push('campaign plan id is missing');
   if (!String(sourceCommit || '').trim()) errors.push('campaign source commit is missing');
   const expected = [...new Set((expectedRepositories || []).map(String).filter(Boolean))].sort();
-  const canaries = new Set(expectedCanaries);
+  const canaries = new Set(
+    (Array.isArray(expectedCanaries) ? expectedCanaries : [])
+      .map((value) => String(value || '').trim()).filter(Boolean),
+  );
   for (const repository of canaries) {
     if (!expected.includes(repository)) errors.push(`${repository}: canary is missing from the campaign roster`);
   }
@@ -2014,9 +2017,18 @@ function buildCampaignCommitAuthorization({
     if (canaries.size > 0 && !canaries.has(repository)) {
       const unfinished = actionable.find((result) =>
         branchNameFromRef(result.branch) === SYNC_DELIVERY_BRANCH
-        && result.plan_id === planId && result.source_commit === sourceCommit
+        && String(result.plan_id || '') === String(planId || '')
+        && String(result.source_commit || '') === String(sourceCommit || '')
         && result.status && !isBlockingSyncSystemFailure(result.status)
-        && !['stale_closed', 'branch_deleted', 'branch_delete_failed'].includes(result.status),
+        && ![
+          'stale_closed', 'branch_deleted', 'branch_delete_failed',
+          'campaign_no_change_verified', 'consumer_actions_disabled',
+          'delivery_contract_blocked', 'delivery_plan_handoff',
+          'merge_blocked_repository_policy', 'merge_blocked_runtime_ac',
+          'sealed_head_mismatch', 'head_changed', 'unknown', 'no_prs',
+          'candidate_evidence_required', 'campaign_authorization_required',
+          'closed unmerged', 'cancelled',
+        ].includes(String(result.status)),
       );
       if (unfinished) {
         notReady.push({ repository, status: unfinished.status });
