@@ -1679,3 +1679,175 @@ def test_issue_pr_context_cap_sections_records_truncation_without_appending_empt
     )
     assert truncated is True
     assert rendered == []
+
+
+def test_uses_pytest_runtime_false_when_pytest_missing_from_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(deliberate_break.shutil, "which", lambda _name: None)
+    assert deliberate_break._uses_pytest_runtime(("pytest", "-q")) is False
+
+
+def test_uses_pytest_runtime_false_when_pytest_shebang_is_not_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = tmp_path / "pytest"
+    launcher.write_text("#!/bin/sh\nexec true\n", encoding="utf-8")
+    monkeypatch.setattr(
+        deliberate_break.shutil,
+        "which",
+        lambda name: str(launcher) if name == "pytest" else None,
+    )
+    assert deliberate_break._uses_pytest_runtime(("pytest", "-q")) is False
+
+
+def test_uv_pytest_python_launcher_returns_none_when_uv_which_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        deliberate_break,
+        "_run",
+        lambda command, _cwd: subprocess.CompletedProcess(command, 1, "", ""),
+    )
+    assert deliberate_break._uv_pytest_python_launcher(("uv", "run"), tmp_path) is None
+
+
+def test_uv_pytest_python_launcher_returns_none_when_env_python_cannot_resolve(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest_launcher = tmp_path / "pytest"
+    pytest_launcher.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+
+    def fake_run(command, _cwd):
+        if command[-1] == "pytest":
+            return subprocess.CompletedProcess(command, 0, f"{pytest_launcher}\n", "")
+        return subprocess.CompletedProcess(command, 1, "", "")
+
+    monkeypatch.setattr(deliberate_break, "_run", fake_run)
+    monkeypatch.setattr(deliberate_break.shutil, "which", lambda _name: None)
+    assert deliberate_break._uv_pytest_python_launcher(("uv", "run"), tmp_path) is None
+
+
+def test_run_with_runtime_deps_treats_failed_probe_as_missing_pyyaml_for_wrappers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stderr = 'File "/other/venv/lib/site-packages/yaml/parser.py", line 1\nbroken\n'
+    completed = subprocess.CompletedProcess(("uv", "run", "pytest"), 1, "", stderr)
+    attempts = [completed, subprocess.CompletedProcess(("probe",), 1, "", "")]
+    monkeypatch.setattr(deliberate_break, "_run", lambda *_args: attempts.pop(0))
+    monkeypatch.setattr(deliberate_break, "_uses_pytest_runtime", lambda *_args: False)
+    monkeypatch.setattr(
+        deliberate_break,
+        "_pyyaml_probe_command",
+        lambda *_args: ("probe",),
+    )
+    with pytest.raises(deliberate_break.RuntimeDependencyError) as caught:
+        deliberate_break._run_with_runtime_deps(("uv", "run", "pytest"), tmp_path)
+    assert "wrapped or custom" in str(caught.value.error)
+
+
+def test_archive_ref_materializes_directory_members(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = tmp_path / "extracted"
+    target.mkdir()
+
+    directory = tarfile.TarInfo(name="nested/dir/")
+    directory.type = tarfile.DIRTYPE
+
+    class TarCtx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def __iter__(self):
+            yield directory
+
+        def extractfile(self, _member):
+            return None
+
+    monkeypatch.setattr(
+        deliberate_break.subprocess,
+        "run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(["git", "archive"], 0, b"tar"),
+    )
+    monkeypatch.setattr(deliberate_break.tarfile, "open", lambda *_args, **_kwargs: TarCtx())
+    deliberate_break._archive_ref("deadbeef", target, repo)
+    assert (target / "nested" / "dir").is_dir()
+
+
+def test_sync_declared_dependencies_skip_unnamed_requirement_tokens(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    pyproject = root / "pyproject.toml"
+    pyproject.write_text(
+        "\n".join(
+            [
+                "[project]",
+                'dependencies = ["===1.0"]',
+                "",
+                "[project.optional-dependencies]",
+                "dev = []",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sync_deps, "PYPROJECT_FILE", pyproject)
+    declared, groups = sync_deps.get_declared_dependencies()
+    assert declared == set()
+    assert groups["dependencies"] == ["===1.0"]
+
+
+def test_sync_pythonpath_has_tests_accepts_list_entries() -> None:
+    assert sync_deps._pythonpath_has_tests(["src", "tests", "extra"]) is True
+
+
+def test_subscription_cli_provider_reuses_github_models_prompt_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.llm_provider import CompletionAnalysis, GitHubModelsProvider, SubscriptionCLIProvider
+
+    class FakeClient:
+        def invoke(self, prompt: str):
+            captured["prompt"] = prompt
+            response = MagicMock()
+            response.content = '{"completed_tasks": []}'
+            return response
+
+    captured: dict[str, str] = {}
+    resolved = MagicMock()
+    resolved.provider = "subscription-openai"
+    resolved.model = "gpt-test"
+    resolved.client = FakeClient()
+    analysis = CompletionAnalysis(
+        completed_tasks=[],
+        in_progress_tasks=[],
+        blocked_tasks=[],
+        confidence=0.5,
+        reasoning="ok",
+        provider_used="github-models",
+        model_name="github-default",
+    )
+
+    monkeypatch.setattr(
+        "tools.subscription_llm.build_subscription_client",
+        lambda: resolved,
+    )
+    monkeypatch.setattr(
+        GitHubModelsProvider,
+        "_parse_response",
+        lambda *_args, **_kwargs: analysis,
+    )
+    provider = SubscriptionCLIProvider()
+    result = provider.analyze_completion("session text", ["task one"], context="ctx")
+    assert result.provider_used == "subscription-openai"
+    assert result.model_name == "gpt-test"
+    assert "task one" in captured["prompt"]
