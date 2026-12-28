@@ -22,11 +22,7 @@ def _markdown_tables(lines: list[str]) -> list[list[str]]:
 
 
 def _cell_count(row: str) -> int:
-    return len(row.strip().strip("|").split("|"))
-
-
-def _pipe_count(row: str) -> int:
-    return row.count("|")
+    return len(row.strip().removeprefix("|").removesuffix("|").split("|"))
 
 
 def test_labels_markdown_tables_have_consistent_column_counts() -> None:
@@ -36,9 +32,9 @@ def test_labels_markdown_tables_have_consistent_column_counts() -> None:
     assert tables, "Expected docs/LABELS.md to contain Markdown tables"
 
     for table in tables:
-        expected = _pipe_count(table[0])
+        expected = _cell_count(table[0])
         for row in table[1:]:
-            assert _pipe_count(row) == expected, row
+            assert _cell_count(row) == expected, row
 
 
 def test_reviewed_label_rows_stay_three_column_rows() -> None:

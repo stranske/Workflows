@@ -222,9 +222,6 @@ removals:
     description: "Remove a delivered script nothing loads (round-2 D8: no workflow, action or script in Workflows or the consumers calls it)"
   - target: .github/scripts/keepalive_worker_gate.js
     description: "Retire the receiver helper after its hosted callers moved or retired"
-    skip_repos:
-      - repo: stranske/Trend_Model_Project
-        reason: "The receiver owns keepalive-worker-gate.test.js, which still imports this helper."
   - target: .github/scripts/keepalive_prompt_composer.js
     description: "Remove a delivered script nothing loads (round-2 D8: no workflow, action or script in Workflows or the consumers calls it)"
   - target: .github/scripts/capability_bundle.js
@@ -244,6 +241,8 @@ removals:
     description: "Remove the retired pre-agent capability check; the opener and closer lanes decide what an agent can start and what is checked after the merge"
   - target: scripts/langchain/capability_check.py
     description: "Remove the script only the retired capability check workflow loaded"
+  - target: scripts/langchain/progress_reviewer.py
+    description: "Remove the Workflows-only progress reviewer; keepalive no longer dispatches progress-review and consumers never ran that job"
   - target: .github/workflows/agents-decompose.yml
     description: "Remove the retired Task Decomposition workflow; Issue Optimizer retains task splitting and the shared decomposer"
   - target: .github/scripts/sync_tracker_state/index.js
@@ -822,10 +821,6 @@ scripts:
 
   - source: scripts/langchain/injection_guard.py
     description: "Prompt injection guard - validates prompts before LLM submission"
-    delivery: copy
-
-  - source: scripts/langchain/progress_reviewer.py
-    description: "Progress reviewer - evaluates agent progress for keepalive rounds"
     delivery: copy
 
   # Context and semantic analysis

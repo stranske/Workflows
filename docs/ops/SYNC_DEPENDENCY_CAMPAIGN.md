@@ -169,8 +169,9 @@ pass.
 Maint 68 ([Maint 68 Consumer Sync](../../.github/workflows/maint-68-sync-consumer-repos.yml)) delivers
 template copies on a twice-weekly schedule: **Monday and Thursday at 05:00 UTC** (`0 5 * * 1,4`).
 Routine changes to copied files wait for the next Monday or Thursday run; shared reusable workflows
-called at `@main` take effect immediately without waiting for Maint 68. Health 68's drift coverage
-lease is 108 hours (the 96-hour Thursday-to-Monday gap plus 12 hours).
+called at `@main` take effect immediately. See the
+[Health 68 drift coverage rules](CONSUMER_REPO_MAINTENANCE.md#drift-coverage-states)
+for when delayed delivery becomes actionable.
 
 To send an urgent new-source canary outside the Monday/Thursday schedule, dispatch Maint 68 with an
 explicit `urgent_reason`:

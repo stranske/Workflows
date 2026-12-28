@@ -65,12 +65,16 @@ result from moving the running transition into `evaluate`.
 
 The consumer `Agents Gate Followups` hub uses `evaluate` → `preflight` (check
 credentials and mark running) → `run-<agent>` → `finish`. Its unrelated autofix,
-automerge, metrics and authority-release jobs retain their own lifecycles. The
-root's alternate `progress-review` branch is outside the agent-round chain.
+automerge, metrics and authority-release jobs retain their own lifecycles.
 The contract limits each keepalive chain to four non-`run-*` jobs and four
-`setup-api-client` calls; the root's total API-client budget, including progress
-review, is also four. The root currently has four chain jobs and the consumer
+`setup-api-client` calls. The root chain has four non-runner jobs and the consumer
 has three. The consumer hub does not currently define an isolated acceptance job.
+
+When many keepalive rounds pass without any task checkbox being ticked, the
+loop dispatches another ordinary agent round and records the streak in the agent
+prompt appendix (`rounds_without_task_completion`). Legacy saved state that still
+records `last_action: review` from the retired progress-review branch is treated
+as `run` on read.
 
 The consumer Codex caller forwards `evaluateKeepaliveLoop`'s authenticated PR
 `baseRef` through the evaluation step and job outputs to the reusable runner's
@@ -79,8 +83,8 @@ where the event has no pull-request base-ref fallback.
 
 `finish` shares one checkout, Node setup and API-client setup. It reconciles tasks
 and updates the Automated Status Summary before measuring productivity and
-recording the dispatch completion. Its `always()` job condition preserves review,
-stop and failure summaries; the completion steps independently use `always()`
+recording the dispatch completion. Its `always()` job condition preserves stop
+and failure summaries; the completion steps independently use `always()`
 and the original dispatch/runner predicates so summary failures cannot suppress
 a matching completion. A failed productivity measurement still prevents recording.
 The workflow names, reusable runner inputs, state fingerprint and authority

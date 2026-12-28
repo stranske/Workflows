@@ -260,63 +260,95 @@ answers worked out separately. All eight gave a wrong or missing result, nearly 
 with exit code 0 and no warning, and the review's queue had not listed the main faults.
 The session complements the weekly review; it does not replace it.
 
-Roster and state live in `config/product_user_sessions.json`: the 14 product
+Roster and policy live in `config/product_user_sessions.json`: the 15 product
 repositories (the active registry repos except `stranske/Workflows` and
 `stranske/Orchestrator`), each with `last_session` (`null` when never used) and
-`pinned_commit` (the commit the next or latest session runs at; `null` when not recorded),
-plus `enabled`, `interval_days` (28), `max_products_per_run` (3) and `stop_rule`.
+`pinned_commit` (historical field; `run` always fetches the current commit of the
+default branch), plus `enabled`, `interval_days` (28), `max_products_per_run` (3)
+and `stop_rule`. Attempt history (start, end, date, commit, result, reason and queue
+file) is written by the parent process under an exclusive lock to
+`docs/reports/repo-review/product-sessions.json`, which is the default state file
+for `run`, `next` and `report`.
 
-One session per due product, run by the local caller (which also starts the agents and
-checks model capacity; the script does neither):
+After `repo_review_coordinator.py` finishes `run()` (whatever its exit code),
+`main()` starts `python scripts/product_user_session.py run --output-dir <output-dir>`
+as one subprocess with a 90-minute timeout. The coordinator's exit code stays as it
+was, and `--repos` skips this step (logging why). A full review started by hand runs
+the sessions that are due, no more than the weekly run would. `repo_review_notify.py`
+prints the last line of `report` in the owner's weekly packet (or
+`product sessions: not recorded`); because notify runs before `main()` launches the
+current week's sessions, each week's packet shows the sessions from the week before.
 
-1. `python scripts/product_user_session.py next` prints the up to 3 products whose last
-   session is oldest and more than 28 days ago, never-used products first, with the pinned
-   commit. With nothing to do it prints `0 products due`. If `pinned_commit` is `null`, pin
-   the default-branch HEAD and record it.
-2. The user agent gets `docs/ops/PRODUCT_USER_SESSION_PROMPT.md`. In a scratch copy at the
-   pinned commit, with invented data, no network service and no real records, it reads only
-   the README and linked user documents (never issues or reviews), writes scenarios and
-   expected results before the first run, varies one input at a time, and records each wrong
-   or missing result as a claim in a `product-user-session/v1` file.
-3. The second tester gets `docs/ops/PRODUCT_SECOND_TESTER_PROMPT.md` and the claims only. It
-   tries to disprove each with its own input, and records `confirmed`, `partly_confirmed`
-   (with the `confirmed_part`) or `refuted`, plus `intended_by`: the `path:line` of a document
-   that declares the behaviour intended, or `null`.
-4. `python scripts/product_user_session.py check --session S --second-tester D` refuses any
-   claim without a command, a raw output line, a `path:line` location and a verdict, naming
-   the missing field, and any session claim the second tester did not judge.
-5. `python scripts/product_user_session.py queue --session S --second-tester D --output Q`
-   writes review items in the uploader's queue format (`issues` list, quality-checked). It
-   leaves out claims the second tester did not confirm, claims a document declares intended,
-   and claims matching an open issue (per-item marker, exact title, or an issue citing the
-   same file with at least half of the claim's distinctive title words). A partly confirmed
-   claim is queued as its confirmed part only. A claim matching only a closed issue is kept,
-   because it reproduced again: the item names the closed issue in its title and body, so the
-   uploader's marker and exact-title checks do not treat it as already filed. Reasons for
-   every left-out claim are kept in the queue file's `left_out` list.
-6. File with `scripts/upload_repo_review_issues.py --queue Q`. The intake hold and duplicate
-   checks still apply. What limits filing is the top-up rule of #6074: at most 2 open review
-   items per repository, and a closed issue makes room whether or not a session runs. Until
-   that `--top-up` mode lands, note that the uploader's word-similarity check also consults
-   closed review issues and can hold back a reproduced fault; #6074 specifies skipping only
-   on marker or exact title.
-7. Update `last_session` and `pinned_commit` for each product used.
+What `scripts/product_user_session.py run --output-dir D` does for each product from
+`due_products` (side by side, 30 minutes per agent, no capacity-wait deferral):
 
-`python scripts/product_user_session.py report --queue Q1 --queue Q2 …` prints products
-used, claims, confirmed, already known (matched an open issue), new (queued), filed (an
-issue carries the item's marker) and closed with a merged pull request, per product and in
-total, followed by the stop-rule result.
+1. `due_products` puts `stop_rule.products` first until each has a finished session
+   on or after `stop_rule.decided` or is `not measured` (fewest attempts first); the
+   28-day interval applies only after that, and attempts, failures and sessions before
+   `stop_rule.decided` do not count. `python scripts/product_user_session.py next`
+   prints the due products or `0 products due` with the reason when none are due.
+2. For each due product, `run` fetches the current commit of the default branch once
+   (not `pinned_commit`), clones it into a fresh folder, and installs what the product
+   needs. A failed install ends the attempt with the reason `environment`.
+3. The user agent gets `docs/ops/PRODUCT_USER_SESSION_PROMPT.md` (with the absolute
+   path to `scripts/product_user_session.py` filled in and a progress file passed in
+   `progress_files`) through `invoke_agent` with capacity waiting switched off (a
+   capacity limit ends the attempt with the reason `capacity`). In the scratch clone,
+   with invented data, no network service and no real records, it reads only the
+   README and linked user documents (never issues or reviews), writes scenarios and
+   expected results before the first run, varies one input at a time, appends a line to
+   the progress file after each scenario, and records each wrong or missing result as
+   a claim in a `product-user-session/v1` file with `scenarios_run >= 1`.
+4. `run` validates the session file with `check` (refusing sessions with zero run
+   scenarios or incomplete claims), then starts a second tester from a different agent
+   family with `docs/ops/PRODUCT_SECOND_TESTER_PROMPT.md` in a second fresh clone at
+   the same commit and a stripped session file holding only `repo`, `commit`, `date`
+   and `claims`. It tries to disprove each claim with its own input and records
+   `confirmed`, `partly_confirmed` (with `confirmed_part`) or `refuted`, plus
+   `intended_by` (`path:line` or `null`).
+5. `run` validates the pair with `check` and writes review items with `queue` in the
+   uploader's queue format (`issues` list, quality-checked). It leaves out claims the
+   second tester did not confirm, claims a document declares intended, and claims
+   matching an open issue (per-item marker, exact title, or an issue citing the same
+   file with at least half of the claim's distinctive title words). A partly confirmed
+   claim is queued as its confirmed part only. A claim matching only a closed issue is
+   kept, because it reproduced again: the item names the closed issue in its title and
+   body, so the uploader's marker and exact-title checks do not treat it as already
+   filed. Reasons for every left-out claim are kept in the queue file's `left_out` list.
+6. At the limit of a session, `run` terminates its install and agent processes before
+   recording the attempt as failed. A second `run` that finds the lock taken exits
+   immediately with that reason.
+7. File queued items with `scripts/upload_repo_review_issues.py --queue Q`. The intake
+   hold, duplicate checks and top-up limits of #6074 still apply.
+
+`python scripts/product_user_session.py report` (reading
+`docs/reports/repo-review/product-sessions.json` by default, or explicit `--queue`
+files) prints products used, claims, confirmed, already known (matched an open issue),
+new (queued), filed (an issue carries the item's marker) and closed with a merged pull
+request, per product and in total, followed by the stop-rule result.
 
 **Stop rule.** The owner decided on 2026-12-24 that the six products not yet used go first
 (Doc-Lineage, Fine-Art-Archive, learning-management-system, Manager-Database, Ready,
-trip-planner). Sessions continue monthly only if those six give at least 4 new confirmed
-faults (`stop_rule.min_new_confirmed_faults`); a fault that reproduced after its issue
-closed counts as new. `report` prints `pass: continue monthly`, `pending` while some of the
-six are unused, or `below the pass number: set enabled to false`.
+trip-planner). For the stop rule `report` counts the first finished session of each
+named product on or after `stop_rule.decided`. After three failed attempts (`capacity`
+does not count), a product is `not measured`: it counts as 0 new faults and `report`
+names it with its last reason so it cannot block the verdict. When only `capacity`
+holds a product back, `report` says `waiting for capacity since <date>` and the next
+review tries again. Sessions continue monthly only if those six give at least 4 new
+confirmed faults (`stop_rule.min_new_confirmed_faults`); a fault that reproduced after
+its issue closed counts as new. `report` prints `pass: continue monthly`, `pending`
+while some of the six are unresolved, or
+`below the pass number: sessions stopped until stop_rule.decided changes`.
 
-**Switching it off.** Set `"enabled": false` in `config/product_user_sessions.json`. `next`
-then prints `0 products due (switched off: enabled is false)` and the caller starts no
-session. Setting it back to `true` resumes with the oldest products.
+**Switching it off.** Sessions stop automatically when the stop rule fails: `report`
+prints `below the pass number: sessions stopped until stop_rule.decided changes`, and
+`next` prints `0 products due (below the pass number: sessions stopped until stop_rule.decided changes)`
+so `run` starts nothing until `stop_rule.decided` is updated to a later date. To
+switch sessions off manually at any time, set `"enabled": false` in
+`config/product_user_sessions.json` (`next` prints `0 products due (switched off: enabled is false)`
+and `run` starts no session). Setting `"enabled": true` resumes (and updating
+`stop_rule.decided` starts a fresh stop-rule window). Passing `--repos` to
+`repo_review_coordinator.py` skips product user sessions for that focused run.
 
 Measured cost on 2026-12-24: 3 to 18 minutes and about 100,000 to 300,000 tokens per
 product, plus the second tester.

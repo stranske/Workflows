@@ -37,126 +37,17 @@ function findGateResult(results, command) {
       || result.original_command === (command.original_command ?? null)));
 }
 
-async function patchMarkdownForCanonicalGates(issueNumber, markdown, mode) {
-  if (!issueNumber || !markdown) return markdown;
-  const preliminary = await extractAcceptanceCommands(markdown);
-  if (preliminary.length > 0) return markdown;
-  const repoRoot = path.resolve(__dirname, '../..');
-  const helper = path.join(repoRoot, 'scripts/runner_lib/keepalive_canonical_acceptance.py');
-  if (!fs.existsSync(helper)) return markdown;
-  const flag = mode === 'pr' ? '--patch-pr' : '--patch';
-  const stdout = await new Promise((resolve, reject) => {
-    const child = execFile(process.env.PYTHON || 'python3', [helper, flag, String(issueNumber)], {
-      encoding: 'utf8',
-      timeout: 30000,
-      cwd: repoRoot,
-      env: { ...process.env, PYTHONPATH: repoRoot },
-    }, (error, output, stderr) => {
-      if (error) {
-        reject(new Error(`Canonical acceptance patch failed: ${error.message || stderr}`));
-      } else {
-        resolve(output);
-      }
-    });
-    child.stdin.on('error', (error) => {
-      reject(new Error(`Canonical acceptance patch failed: ${error.message}`));
-    });
-    child.stdin.end(markdown);
-  });
-  return stdout || markdown;
-}
-
-async function patchIssueMarkdownForCanonicalGates(issueNumber, markdown) {
-  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'issue');
-}
-
-async function patchPullMarkdownForCanonicalGates(issueNumber, markdown) {
-  return patchMarkdownForCanonicalGates(issueNumber, markdown, 'pr');
-}
-
-/**
- * When a linked issue defines repo-local canonical acceptance (pytest gates) but GitHub
- * still has legacy prose, persist patched issue/PR bodies so extractAcceptanceCommands and
- * operators see the same runnable commands.
- */
-async function persistCanonicalAcceptanceBodiesIfNeeded({ github, context, core, pr }) {
-  const issueNumber = extractIssueNumberFromPull(pr);
-  if (!issueNumber) return pr;
-
-  if ((await extractAcceptanceCommands(pr.body || '')).length > 0) {
-    return pr;
-  }
-
-  let patchedIssueBody = null;
-  try {
-    const { data: issue } = await github.rest.issues.get({
-      ...context.repo,
-      issue_number: issueNumber,
-    });
-    const issueBody = issue.body || '';
-    const candidate = await patchIssueMarkdownForCanonicalGates(issueNumber, issueBody);
-    if (
-      candidate !== issueBody
-      && (await extractAcceptanceCommands(candidate)).length > 0
-    ) {
-      patchedIssueBody = candidate;
-    }
-  } catch (error) {
-    core?.warning?.(
-      `Could not load issue #${issueNumber} for canonical acceptance refresh: ${error.message}`,
-    );
-  }
-
-  const patchedPrBody = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
-  const prHasGates = (await extractAcceptanceCommands(patchedPrBody)).length > 0;
-  const prNeedsUpdate = prHasGates && patchedPrBody !== (pr.body || '');
-
-  if (!patchedIssueBody && !prNeedsUpdate) {
-    return pr;
-  }
-
-  if (patchedIssueBody) {
-    await github.rest.issues.update({
-      ...context.repo,
-      issue_number: issueNumber,
-      body: patchedIssueBody,
-    });
-    core?.info?.(
-      `Updated issue #${issueNumber} acceptance criteria with extractable pytest gates.`,
-    );
-  }
-  if (prNeedsUpdate) {
-    const { data: updatedPull } = await github.rest.pulls.update({
-      ...context.repo,
-      pull_number: pr.number,
-      body: patchedPrBody,
-    });
-    core?.info?.(
-      `Updated PR #${pr.number} acceptance criteria with extractable pytest gates.`,
-    );
-    return { ...pr, body: updatedPull.body || patchedPrBody };
-  }
+async function persistCanonicalAcceptanceBodiesIfNeeded({ pr }) {
   return pr;
 }
 
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  let markdown = issueSnapshot ?? (issueNumber
+  const markdown = issueSnapshot ?? (issueNumber
     ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
     : pr.body || '');
-  if (issueNumber) {
-    markdown = await patchIssueMarkdownForCanonicalGates(issueNumber, markdown);
-  }
-  let commands = await extractAcceptanceCommands(markdown);
-  if (commands.length === 0 && issueNumber && pr.body) {
-    const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body);
-    const prCommands = await extractAcceptanceCommands(patchedPr);
-    if (prCommands.length > 0) {
-      markdown = patchedPr;
-      commands = prCommands;
-    }
-  }
+  const commands = await extractAcceptanceCommands(markdown);
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
   const sourceHash = crypto.createHash('sha256').update(JSON.stringify({
@@ -316,6 +207,17 @@ const KEEPALIVE_TASK = 'keepalive-loop';
 const ATTEMPT_HISTORY_LIMIT = 20;
 const ATTEMPTED_TASK_LIMIT = 20;
 const AUTOMATION_ATTENTION_LABELS = ['agent:needs-attention'];
+
+/** Legacy progress-review rounds stored `review`; treat them as ordinary agent rounds. */
+function normalizePersistedKeepaliveState(state) {
+  if (!state || typeof state !== 'object') {
+    return state;
+  }
+  if (normalise(state.last_action).toLowerCase() === 'review') {
+    return { ...state, last_action: 'run' };
+  }
+  return state;
+}
 
 /** Classify captured provider output, independently of GitHub API quota deferral. */
 function classifyCompletion(output, exitCode, producedWork = false, pushOutcome = '') {
@@ -2389,14 +2291,8 @@ async function resolveAppendixAcceptanceSections(normalisedSections, determinist
   if (!issueNumber || !merged?.acceptance) return merged;
   const gateScript = path.join(path.resolve(__dirname, '../..'), 'scripts/runner_lib/acceptance_gate.py');
   if (!fs.existsSync(gateScript)) return merged;
-  const preliminary = await extractAcceptanceCommands(merged.acceptance);
-  if (preliminary.length > 0) return merged;
-  const patchedPr = await patchPullMarkdownForCanonicalGates(issueNumber, pr.body || '');
-  const patchedSections = parseKeepaliveChecklistSections(patchedPr);
-  if (!patchedSections?.acceptance || patchedSections.acceptance === merged.acceptance) {
-    return merged;
-  }
-  return { ...merged, acceptance: patchedSections.acceptance };
+  await extractAcceptanceCommands(merged.acceptance);
+  return merged;
 }
 
 /**
@@ -2416,6 +2312,31 @@ function buildTaskAppendix(sections, checkboxCounts, state = {}, options = {}) {
   lines.push('');
   lines.push(`**Progress:** ${checkboxCounts.checked}/${checkboxCounts.total} tasks complete, ${checkboxCounts.unchecked} remaining`);
   lines.push('');
+
+  const iteration = toNumber(state.iteration, 0);
+  const roundsWithoutTaskCompletion = toNumber(state.rounds_without_task_completion, 0);
+  const lastFilesChanged = toNumber(state.last_files_changed, 0);
+  const consecutiveZeroActivityRounds = toNumber(state.consecutive_zero_activity_rounds, 0);
+  if (
+    iteration > 0 ||
+    roundsWithoutTaskCompletion > 0 ||
+    lastFilesChanged > 0 ||
+    consecutiveZeroActivityRounds > 0
+  ) {
+    lines.push('### Keepalive round facts');
+    lines.push('');
+    if (iteration > 0) {
+      lines.push(`- Keepalive iteration completed: ${iteration}`);
+    }
+    lines.push(`- Rounds without ticking a task: ${roundsWithoutTaskCompletion}`);
+    if (lastFilesChanged > 0) {
+      lines.push(`- Files changed in the last agent round: ${lastFilesChanged}`);
+    }
+    if (consecutiveZeroActivityRounds > 0) {
+      lines.push(`- Consecutive zero-activity rounds: ${consecutiveZeroActivityRounds}`);
+    }
+    lines.push('');
+  }
 
   // Add reconciliation reminder if the previous iteration made changes but didn't check off tasks
   if (state.needs_task_reconciliation) {
@@ -3854,7 +3775,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
           hasConflict: false,
           conflictSource: null,
           conflictFiles: [],
-          needsProgressReview: false,
           roundsWithoutTaskCompletion: 0,
           rateLimitStatus,
           scopeCompliance,
@@ -3862,7 +3782,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       }
       throw error;
     }
-    const state = stateResult.state || {};
+    const state = normalizePersistedKeepaliveState(stateResult.state || {});
     let completion = null;
     try {
       completion = await loadLatestCompletion({ github, context, prNumber });
@@ -4083,7 +4003,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const stateMaxIterations = toPositiveInteger(state.max_iterations, 0);
     const maxIterations = configMaxIterations || stateMaxIterations || 12;
     const failureThreshold = toNumber(config.failure_threshold ?? state.failure_threshold, 3);
-    const progressReviewThreshold = toNumber(config.progress_review_threshold ?? state.progress_review_threshold, 4);
     // Default 3 rounds allows 2 fix attempts before stopping (round 1 = fix,
     // round 2 = fix retry, round 3 = stop).  Previous default of 2 only
     // allowed 1 fix attempt, which was insufficient for multi-issue lint failures.
@@ -4113,7 +4032,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       ? rawCompletionDelta
       : 0;
 
-    // Track consecutive rounds without task completion (for progress review trigger).
+    // Track consecutive rounds without task completion (surfaced in the agent prompt).
     // When forceRetry is active (user added agent:retry), reset the counter — the
     // human explicitly judged the agent productive enough to continue.
     const prevRoundsWithoutCompletion = toNumber(state.rounds_without_task_completion, 0);
@@ -4154,12 +4073,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const fixAttemptMax = 2;
     const consecutiveFixRounds = toNumber(state.consecutive_fix_rounds, 0);
 
-    // Progress review threshold: trigger after N rounds of activity without task completion
-    // This catches "productive but unfocused" patterns where agent makes changes but doesn't advance criteria
-    // Default is 4 rounds - enough leeway for prep work but early enough for course correction
-    const needsProgressReview = roundsWithoutTaskCompletion >= progressReviewThreshold
-      && (!allComplete || gateNormalized !== 'success');
-
     // Calculate productivity score (0-100)
     // This is evidence-based: higher score = more confidence work is happening.
     // Includes a cumulative track-record signal: agents that have completed tasks
@@ -4195,7 +4108,12 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     );
     const taskAppendix = [
       deterministicGatePrompt(deterministicGates),
-      buildTaskAppendix(appendixSections, checkboxCounts, state, { prBody: pr.body }),
+      buildTaskAppendix(
+        appendixSections,
+        checkboxCounts,
+        { ...state, rounds_without_task_completion: roundsWithoutTaskCompletion },
+        { prBody: pr.body },
+      ),
     ].filter(Boolean).join('\n\n');
 
     // Check for merge conflicts - this takes priority over other work
@@ -4397,12 +4315,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
           `Agent produced 0 file changes and 0 tasks completed for ${persistedConsecutiveZeroActivityRounds} consecutive rounds — likely infrastructure failure (auth, permissions, sandbox). Stopping.`,
         );
       }
-    } else if (needsProgressReview) {
-      // Trigger LLM-based progress review when agent is active but not completing tasks
-      // This allows legitimate prep work while catching scope drift early
-      // Checked after max-iteration handling to avoid trapping the loop in review-only mode
-      action = 'review';
-      reason = `progress-review-${roundsWithoutTaskCompletion}`;
     } else if (tasksRemaining) {
       action = 'run';
       reason = 'ready';
@@ -4622,8 +4534,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       hasConflict: conflictResult.hasConflict,
       conflictSource: conflictResult.primarySource || null,
       conflictFiles: conflictResult.files || [],
-      // Progress review data for LLM-based alignment check
-      needsProgressReview,
       roundsWithoutTaskCompletion,
       // Rate limit status for monitoring
       rateLimitStatus,
@@ -4664,7 +4574,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         hasConflict: false,
         conflictSource: null,
         conflictFiles: [],
-        needsProgressReview: false,
         roundsWithoutTaskCompletion: 0,
       };
     }
@@ -4702,6 +4611,9 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
 
     const gateConclusion = normalise(inputs.gateConclusion || inputs.gate_conclusion);
     let action = normalise(inputs.action);
+    if (action === 'review') {
+      action = 'run';
+    }
     let reason = normalise(inputs.reason);
     if (action === 'wait' && reason === 'state-unreadable') {
       core?.warning?.(
@@ -4763,11 +4675,12 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       throw error;
     }
     const {
-      state: previousState,
+      state: loadedPreviousState,
       commentId,
       commentAuthorLogin,
       commentAuthorType,
     } = loadedState;
+    const previousState = normalizePersistedKeepaliveState(loadedPreviousState || {});
     const trustedSummaryAuthor = normalise(
       inputs.trusted_summary_author ?? inputs.trustedSummaryAuthor,
     ).toLowerCase();
@@ -4998,9 +4911,6 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     // tasks off.  Re-derive the counter here with the authoritative counts.
     // When force_retry is active, honour the evaluate-step's reset to 0 and
     // do not overwrite it — the human explicitly wants a fresh start.
-    // After a review action, reset to 0 so the next evaluate triggers a run
-    // instead of another review (the review already provided course-correction
-    // feedback — the agent needs a chance to act on it).
     if (isForceRetry) {
       if (roundsWithoutTaskCompletion !== 0) {
         core?.info?.(
@@ -5009,12 +4919,6 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
         roundsWithoutTaskCompletion = 0;
       }
-    } else if (action === 'review') {
-      core?.info?.(
-        `[summary] review action completed — resetting rounds_without_task_completion ` +
-        `from ${roundsWithoutTaskCompletion} to 0 so next iteration runs the agent`,
-      );
-      roundsWithoutTaskCompletion = 0;
     } else {
       const prevTasks = previousState?.tasks || {};
       const prevUncheckedForCounter = toNumber(prevTasks.unchecked, tasksUnchecked);
@@ -5686,12 +5590,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
 
     // LLM analysis details - show which provider was used for task completion detection
     if (llmAnalysisRun && llmProvider) {
-      const providerIcon = llmProvider === 'github-models' ? '✅' :
-        llmProvider === 'openai' ? '⚠️' :
-          llmProvider === 'regex-fallback' ? '🔶' : 'ℹ️';
-      const providerLabel = llmProvider === 'github-models' ? 'GitHub Models (primary)' :
-        llmProvider === 'openai' ? 'OpenAI (fallback)' :
-          llmProvider === 'regex-fallback' ? 'Regex (fallback)' : llmProvider;
+      const providerIcon = llmProvider === 'regex-fallback' ? '🔶' : '✅';
+      const providerLabel = llmProvider === 'github-models' ? 'GitHub Models' :
+        llmProvider === 'openai' ? 'OpenAI' :
+          llmProvider === 'anthropic' ? 'Anthropic' :
+            llmProvider === 'regex-fallback' ? 'Regex (fallback)' : llmProvider;
       const confidencePercent = Math.round(llmConfidence * 100);
 
       summaryLines.push(
@@ -5753,10 +5656,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
       }
 
-      if (llmProvider !== 'github-models') {
+      if (llmProvider === 'regex-fallback') {
         summaryLines.push(
           '',
-          `> ⚠️ Primary provider (GitHub Models) was unavailable; used ${providerLabel} instead.`,
+          `> ⚠️ No LLM provider was available; used ${providerLabel} instead. Task detection quality may be reduced.`,
         );
       }
     } else if (agentChangesMade === 'true' && iteration > 0) {
@@ -5915,7 +5818,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       prev_files_changed: actionRunsAgent
         ? toNumber(previousState?.last_files_changed, 0)
         : toNumber(previousState?.prev_files_changed, 0),
-      // Track consecutive rounds without task completion for progress review
+      // Track consecutive rounds without task completion (agent prompt + stall signals)
       rounds_without_task_completion: roundsWithoutTaskCompletion,
       // Infrastructure failure detection (zero files + zero tasks multiple rounds)
       consecutive_zero_activity_rounds: consecutiveZeroActivityRounds,
@@ -7486,15 +7389,15 @@ function agentHasCredentials(key, env) {
 }
 
 /**
- * Read shed states from the validated export using the router's precedence.
- * The published state can include an infrastructure, authentication or manual
- * hold. The nested pacing reset alone cannot clear that aggregate state.
+ * Read unavailable pool states from the validated export using the router's
+ * precedence. The published state can include an infrastructure, authentication
+ * or manual hold. The nested pacing reset alone cannot clear that aggregate state.
  */
 function heldAgentsFromRouteWeights(routeWeights, taskTypes = null) {
   const held = new Set();
   if (!routeWeights) return held;
 
-  const { getAgentPoolState } = require('./agent_delegation_policy.js');
+  const { isAgentPoolUnavailable } = require('./agent_delegation_policy.js');
   // Historical callers pass a timestamp as the second argument. Only the
   // export loader checks freshness, so such callers use the default review task.
   const relevantTasks = Array.isArray(taskTypes) ? taskTypes : ['review'];
@@ -7518,7 +7421,7 @@ function heldAgentsFromRouteWeights(routeWeights, taskTypes = null) {
   ]);
   for (const name of candidates) {
     const key = name.trim().toLowerCase();
-    if (key && getAgentPoolState(routeWeights, key, rowsByAgent.get(key)) === 'shed') {
+    if (key && isAgentPoolUnavailable(routeWeights, key, rowsByAgent.get(key))) {
       held.add(key);
     }
   }
