@@ -51,7 +51,12 @@ def test_evaluate_live_wave_fixture_52060180450_still_fails_acceptance() -> None
 @pytest.mark.integration
 def test_task1_live_maint52_wave_via_github_actions_api() -> None:
     """Same evidence as ``gh run list`` + ``gh run view --json jobs`` (public REST)."""
-    report = verify.build_live_wave_report(verify.DEFAULT_REPO, token=verify._token())
+    try:
+        report = verify.build_live_wave_report(verify.DEFAULT_REPO, token=verify._token())
+    except RuntimeError as exc:
+        if "rate limit" in str(exc).lower():
+            pytest.skip(str(exc))
+        raise
     assert report["anchor_sha"] == acceptance.PAIRED_WAVE_ANCHOR_SHA
     assert report["newest_post_anchor_run_id"] is not None
     if report["accepting_run_id"] is not None:
