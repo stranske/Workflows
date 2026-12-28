@@ -17,19 +17,16 @@ import argparse
 import json
 import os
 import sys
-import urllib.error
-import urllib.request
 import zipfile
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from scripts import api_client
 from scripts import maint52_wave_acceptance as acceptance
 
 DEFAULT_REPO = "stranske/Workflows"
 WORKFLOW_FILE = "maint-52-sync-dev-versions.yml"
-GITHUB_API = "https://api.github.com"
-USER_AGENT = "workflows-maint52-wave-verify"
 
 
 def _token() -> str | None:
@@ -41,16 +38,14 @@ def _token() -> str | None:
 
 
 def _api_json(path: str, *, token: str | None) -> Any:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": USER_AGENT,
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(GITHUB_API + path, headers=headers)
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
+    if not path.startswith("/"):
+        path = f"/{path}"
+    return api_client._request_json(
+        "GET",
+        f"{api_client.GITHUB_API}{path}",
+        token,
+        None,
+    )
 
 
 def fetch_workflow_runs(
@@ -86,18 +81,12 @@ def fetch_run_jobs(repo: str, run_id: int, *, token: str | None) -> list[dict[st
 def fetch_job_log_text(repo: str, job_id: int, *, token: str | None) -> str | None:
     if not token:
         return None
-    path = f"/repos/{repo}/actions/jobs/{job_id}/logs"
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": USER_AGENT,
-        "Authorization": f"Bearer {token}",
-    }
-    request = urllib.request.Request(GITHUB_API + path, headers=headers)
+    url = f"{api_client.GITHUB_API}/repos/{repo}/actions/jobs/{job_id}/logs"
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            raw = response.read()
-    except urllib.error.HTTPError:
+        response = api_client._request_response("GET", url, token, None)
+    except RuntimeError:
         return None
+    raw = response.content if hasattr(response, "content") else response.text.encode()
     try:
         with zipfile.ZipFile(BytesIO(raw)) as archive:
             parts = [
