@@ -13,6 +13,8 @@ PAIRED_WAVE_ANCHOR_ISO = "2026-12-23T22:59:33Z"
 
 # Schedule and autofix-versions.env push are live; workflow_dispatch is excluded.
 LIVE_WAVE_EVENTS = frozenset({"schedule", "push"})
+# From maint-52-sync-dev-versions.yml schedule trigger (weekly Sundays 05:00 UTC).
+LIVE_WAVE_SCHEDULE_CRON = "0 5 * * 0"
 
 REQUIRED_SUCCESS_JOBS = (
     "Prepare version sync",
@@ -159,6 +161,29 @@ def _set_checkbox(line: str, checked: bool) -> str:
         return line
     prefix = "- [x] " if checked else "- [ ] "
     return prefix + line[match.end() :]
+
+
+def live_wave_blocking_context(report: Mapping[str, Any]) -> str | None:
+    """Operator-facing note when task-1 live wave acceptance is not met yet."""
+    if report.get("live_wave_meets_acceptance"):
+        return None
+    lines = [
+        "No completed schedule/push Maint 52 wave after the #6110 anchor meets acceptance.",
+        (
+            "Live triggers: push to `main` changing `.github/workflows/autofix-versions.env`, "
+            f"or weekly cron `{LIVE_WAVE_SCHEDULE_CRON}` (Sundays 05:00 UTC). "
+            "`workflow_dispatch` is excluded."
+        ),
+    ]
+    inspected = report.get("inspected_run_id") or report.get("newest_post_anchor_run_id")
+    if inspected is not None:
+        outcomes = report.get("job_outcomes") or {}
+        paired = outcomes.get(PAIR_CONSUMER_JOB)
+        lines.append(
+            f"Newest post-anchor live run `{inspected}` "
+            f"(paired job: {paired!r}) must be fully succeeded or superseded."
+        )
+    return "\n".join(lines)
 
 
 def pr_body_with_live_wave_gate_state(

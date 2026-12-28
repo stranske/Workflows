@@ -21,12 +21,14 @@ def test_format_task1_evidence_markdown_matches_fixture_run() -> None:
     report["inspected_run_id"] = payload["run"]["id"]
     report["newest_post_anchor_run_id"] = payload["run"]["id"]
     report["accepting_run_id"] = None
+    report["blocking_context"] = acceptance.live_wave_blocking_context(report)
     md = verify.format_task1_evidence_markdown(report)
     assert "52060180450" in md
     assert "maint-52-sync-dev-versions.yml" in md
     assert "gh run view 52060180450" in md
     assert "live_wave_meets_acceptance:** `False`" in md
     assert acceptance.PAIR_CONSUMER_JOB in md
+    assert "Blocking context" in md
 
 
 def test_evaluate_live_wave_fixture_52060180450_still_fails_acceptance() -> None:

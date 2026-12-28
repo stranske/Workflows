@@ -192,6 +192,7 @@ def build_live_wave_report(
         report["inspected_run_id"] = None
         report["newest_post_anchor_run_id"] = None
         report["accepting_run_id"] = None
+        report["blocking_context"] = acceptance.live_wave_blocking_context(report)
         return report
 
     jobs = fetch_run_jobs(repo, inspect_run_id, token=token)
@@ -213,6 +214,7 @@ def build_live_wave_report(
     report["accepting_run_id"] = (
         acceptance.run_database_id(candidate) if candidate is not None else None
     )
+    report["blocking_context"] = acceptance.live_wave_blocking_context(report)
     return report
 
 
@@ -236,6 +238,7 @@ def format_task1_evidence_markdown(
         if inspected is not None
         else f"gh run view <run_id> -R {repo} --json jobs"
     )
+    blocking = report.get("blocking_context")
     parts = [
         "### Maint 52 task-1 live wave evidence",
         "",
@@ -248,6 +251,8 @@ def format_task1_evidence_markdown(
         report.get("detail", ""),
         "",
     ]
+    if blocking:
+        parts.extend(["**Blocking context:**", blocking, ""])
     if outcome_lines:
         parts.extend(["**Core job outcomes (inspected run):**", outcome_lines, ""])
     pair_log = report.get("pair_job_log_inspection")

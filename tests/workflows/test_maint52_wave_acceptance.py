@@ -150,3 +150,27 @@ def test_pr_body_live_wave_gate_checks_when_acceptance_met() -> None:
     body = "- [ ] Run gh run list confirm the next 1 completed live run.\n"
     updated = acceptance.pr_body_with_live_wave_gate_state(body, live_wave_meets_acceptance=True)
     assert updated.startswith("- [x] Run gh run list")
+
+
+def test_live_wave_blocking_context_describes_schedule_and_inspected_run() -> None:
+    report = {
+        "live_wave_meets_acceptance": False,
+        "inspected_run_id": 52060180450,
+        "job_outcomes": {"Sync paired stranske/trip-planner": "failure"},
+    }
+    ctx = acceptance.live_wave_blocking_context(report)
+    assert ctx is not None
+    assert acceptance.LIVE_WAVE_SCHEDULE_CRON in ctx
+    assert "52060180450" in ctx
+    assert acceptance.live_wave_blocking_context({"live_wave_meets_acceptance": True}) is None
+
+
+def test_post_anchor_snapshot_still_has_no_accepting_live_wave() -> None:
+    """Pinned Actions list snapshot; refresh when a post-anchor live wave fully succeeds."""
+    payload = json.loads(
+        (FIXTURES / "maint52_post_anchor_live_runs_snapshot.json").read_text(encoding="utf-8")
+    )
+    runs = payload["runs"]
+    jobs_fixture = json.loads((FIXTURES / "maint52_run_52060180450_jobs.json").read_text())
+    jobs_for_run = {jobs_fixture["run"]["id"]: jobs_fixture["jobs"]}
+    assert acceptance.accepting_live_wave_run_after_anchor(runs, jobs_for_run=jobs_for_run) is None
