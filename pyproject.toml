@@ -42,7 +42,7 @@ dev = [
     "pytest==9.2.0",
     "anyio>=4.15.1",  # pytest 9.2 plugin startup with warnings treated as errors.
     "pytest-cov==7.1.0",
-    "coverage==7.18.0",
+    "coverage==7.18.1",
     "pytest-xdist==3.9.0",
     "httpx==0.29.0",  # Native SDK MockTransport regression tests.
     "openai==2.54.0",  # Direct native SDK imports in inert Verify transport tests.
