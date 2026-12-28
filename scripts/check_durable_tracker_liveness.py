@@ -600,6 +600,19 @@ class DeadScheduleScan:
     not_read: list[str] = field(default_factory=list)
 
 
+def _mark_repo_not_read(
+    scan: DeadScheduleScan,
+    repo: str,
+    *,
+    looked_at_by_repo: dict[str, int],
+) -> None:
+    """Record an unreadable repo and drop any partial dead/looked-at counts for it."""
+    if repo not in scan.not_read:
+        scan.not_read.append(repo)
+    looked_at_by_repo[repo] = 0
+    scan.dead = [item for item in scan.dead if item.repo != repo]
+
+
 def find_dead_schedules(
     token: str,
     *,
@@ -609,13 +622,14 @@ def find_dead_schedules(
 ) -> DeadScheduleScan:
     moment = now or datetime.now(UTC)
     scan = DeadScheduleScan()
+    looked_at_by_repo: dict[str, int] = {}
     for repo in repos or _fleet_repositories():
         if repo in ACTIONS_OFF_REPOS:
             continue
         try:
             window_runs = _schedule_runs_in_window(repo, token, now=moment, gh_api=gh_api)
         except Exception:
-            scan.not_read.append(repo)
+            _mark_repo_not_read(scan, repo, looked_at_by_repo=looked_at_by_repo)
             continue
         failures_by_workflow: dict[str, list[dict[str, Any]]] = {}
         for run in window_runs:
@@ -628,8 +642,7 @@ def find_dead_schedules(
         for workflow, failure_runs in sorted(failures_by_workflow.items()):
             disabled = _workflow_is_disabled(repo, workflow, token, gh_api=gh_api)
             if disabled is None:
-                if repo not in scan.not_read:
-                    scan.not_read.append(repo)
+                _mark_repo_not_read(scan, repo, looked_at_by_repo=looked_at_by_repo)
                 continue
             if disabled:
                 continue
@@ -641,9 +654,9 @@ def find_dead_schedules(
             try:
                 last_good = _last_good_scheduled_run(repo, workflow, token, gh_api=gh_api)
             except Exception:
-                scan.not_read.append(repo)
+                _mark_repo_not_read(scan, repo, looked_at_by_repo=looked_at_by_repo)
                 continue
-            scan.looked_at += 1
+            looked_at_by_repo[repo] = looked_at_by_repo.get(repo, 0) + 1
             if not is_schedule_dead(workflow_runs, last_good, now=moment):
                 continue
             failure_runs_sorted = sorted(
@@ -662,6 +675,11 @@ def find_dead_schedules(
             )
     scan.dead.sort(key=lambda item: item.oldest_failure_at)
     scan.not_read = list(dict.fromkeys(scan.not_read))
+    not_read_set = set(scan.not_read)
+    scan.dead = [item for item in scan.dead if item.repo not in not_read_set]
+    scan.looked_at = sum(
+        count for repo_name, count in looked_at_by_repo.items() if repo_name not in not_read_set
+    )
     return scan
 
 

@@ -1127,9 +1127,9 @@ def test_dead_schedule_deliberate_break_ignoring_last_success(monkeypatch) -> No
         _schedule_run("2026-12-25T06:00:00Z", "success", workflow=workflow),
         _schedule_run("2026-12-24T06:00:00Z", "failure", workflow=workflow),
     ]
-    assert (
-        is_schedule_dead(sandwiched, sandwiched[1], now=DEAD_SCHEDULE_NOW) is False
-    ), "success between recent failures must stay healthy"
+    assert is_schedule_dead(sandwiched, sandwiched[1], now=DEAD_SCHEDULE_NOW) is False, (
+        "success between recent failures must stay healthy"
+    )
 
     def fake_gh_api(path: str, _token: str) -> dict[str, object]:
         if path.startswith(f"repos/{repo}/actions/runs?"):
@@ -1280,6 +1280,35 @@ def test_find_dead_schedules_marks_repo_not_read_when_workflow_metadata_unreadab
     scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
     assert scan.dead == []
     assert scan.not_read == [repo]
+
+
+def test_find_dead_schedules_not_read_clears_partial_dead_for_same_repo() -> None:
+    """An unreadable answer for one workflow must not leave siblings marked dead."""
+    repo = "stranske/Example"
+    dead_workflow = "nightly.yml"
+    other_workflow = "weekly.yml"
+    window_runs = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=dead_workflow, run_id=4),
+        _schedule_run("2026-12-25T06:00:00Z", "failure", workflow=dead_workflow, run_id=3),
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=other_workflow, run_id=2),
+        _schedule_run("2026-12-25T06:00:00Z", "failure", workflow=other_workflow, run_id=1),
+    ]
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": window_runs}
+        if f"workflows/{dead_workflow}" in path and "/runs" not in path:
+            return {"state": "active"}
+        if f"workflows/{dead_workflow}/runs" in path and "status=success" in path:
+            return {"workflow_runs": []}
+        if f"workflows/{other_workflow}" in path and "/runs" not in path:
+            raise RuntimeError("403")
+        raise AssertionError(path)
+
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    assert scan.not_read == [repo]
+    assert scan.dead == []
+    assert scan.looked_at == 0
 
 
 def test_dead_schedule_second_pass_does_not_open_duplicate_issue(monkeypatch) -> None:
