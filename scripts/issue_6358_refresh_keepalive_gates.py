@@ -153,6 +153,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if not args.apply:
+        if updated_issue == body and pr_updates:
+            print(
+                f"Issue #{acceptance.ISSUE_NUMBER} already has keepalive gate wording; "
+                f"refreshing PR(s): {', '.join(f'#{n}' for n, _ in pr_updates)}.",
+                file=sys.stderr,
+            )
         if updated_issue != body:
             print("--- issue body ---")
             print(updated_issue)
