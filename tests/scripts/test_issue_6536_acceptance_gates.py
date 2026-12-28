@@ -43,12 +43,24 @@ ISSUE_6536_ACCEPTANCE_CRITERIA = f"""
 - [ ] `{DELIBERATE_BREAK_GATE}` passes (reverting killpg or mark_running_interrupted fails those regressions).
 """
 
+# Legacy issue/PR wording (prose only) — keepalive cannot run these as deterministic gates.
+ISSUE_6536_LEGACY_ACCEPTANCE_CRITERIA = """
+## Acceptance Criteria
+- [ ] If a fix is made, run the timeout and interrupted-attempt regression test before and after the fix and record that it fails before and passes after. The test checks that the child process does not survive the timeout and that the stop rule counts interrupted attempts as failures rather than leaving them `running`.
+- [ ] If no fix is made, verify that an issue comment cites code paths or test results for both reported behaviors and states whether the finding does not reproduce on current main or the behavior is intended.
+"""
+
 
 def test_issue_6536_acceptance_exposes_pytest_gates() -> None:
     assert extract_commands(ISSUE_6536_ACCEPTANCE_CRITERIA) == [
         Command(0, REGRESSION_GATE),
         Command(1, DELIBERATE_BREAK_GATE),
     ]
+
+
+def test_issue_6536_legacy_acceptance_yields_no_deterministic_gates() -> None:
+    """Regression: prose-only acceptance criteria yield 0/0 keepalive gates (issue #6041 pattern)."""
+    assert extract_commands(ISSUE_6536_LEGACY_ACCEPTANCE_CRITERIA) == []
 
 
 def test_issue_6536_documented_gate_commands_pass() -> None:
