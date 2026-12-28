@@ -1286,17 +1286,17 @@ the workflow is the source of truth.
 Health 68 measures on the drain's cadence: its 06:15 schedule, the scheduled (05:30)
 Maint 71 janitor pass, and manual dispatch. It has no push trigger, and dispatched Maint 71
 continuations end its run `skipped` (round-2 A2). It classifies each
-consumer as `converged`, `covered`, `pending_delivery`, `blocked`, `untracked_drift`, or
-`stale`. `pending_delivery` means main moved after the last successful Maint 68 promote,
+consumer as `converged`, `covered`, `pending_delivery`, `blocked`, `untracked_drift`,
+`stuck`, or `unknown`. `pending_delivery` means main moved after the last successful Maint 68 promote,
 which ran within the lease, so the next delivery covers it. Uncovered drift is aged from
 when Maint 68 first delivered the current plan (read from Maint 68's own run history) and is
 blocking only past the lease; an unreadable history makes it blocking at once. An open
-sync PR covers drift only when it matches the current compiled plan and is within the
-36-hour coverage lease. Configured canaries use the stable `sync/workflows-candidate`
+sync PR covers drift only when it matches the current compiled plan and its `created_at`
+age is within the coverage lease (PRs without a readable `created_at` are reported as
+`unknown`, and PRs open past the lease are `stuck`). Configured canaries use the stable `sync/workflows-candidate`
 branch; promoted non-canaries use the stable `sync/workflows-delivery` branch. Fully covered drift
-exits zero and does not append a durable-tracker comment; stale (including expired
-coverage), blocked (including global/lookup failures), and untracked states past the lease
-remain actionable failures. The run summary prints `Gate: blocking N repo(s) ...;
+exits zero and does not append a durable-tracker comment; stuck, unknown, blocked (including
+global/lookup failures), and untracked states past the lease remain actionable failures. The run summary prints `Gate: blocking N repo(s) ...;
 drainable M (...)` so a stuck gate shows its drain.
 
 ### Adding a New Consumer Repo
@@ -3766,7 +3766,7 @@ Workflows runs **Health 68 Consumer Sync Drift Check** to detect divergence betw
 templates/manifest entries and the registered consumer repos. It runs daily after the
 Maint 68 delivery and the scheduled Maint 71 pass (see Drift coverage states).
 
-Actionable `stale`, `blocked`, or `untracked_drift` (past the lease) states create or
+Actionable `stuck`, `unknown`, `blocked`, or `untracked_drift` (past the lease) states create or
 refresh one transient alert. `converged`, `covered` and `pending_delivery` states, and
 uncovered drift within the lease, exit cleanly; the clean run
 closes any open alert so a recovered incident cannot remain as a stale red issue.
