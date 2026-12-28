@@ -7486,15 +7486,15 @@ function agentHasCredentials(key, env) {
 }
 
 /**
- * Read shed states from the validated export using the router's precedence.
- * The published state can include an infrastructure, authentication or manual
- * hold. The nested pacing reset alone cannot clear that aggregate state.
+ * Read unavailable pool states from the validated export using the router's
+ * precedence. The published state can include an infrastructure, authentication
+ * or manual hold. The nested pacing reset alone cannot clear that aggregate state.
  */
 function heldAgentsFromRouteWeights(routeWeights, taskTypes = null) {
   const held = new Set();
   if (!routeWeights) return held;
 
-  const { getAgentPoolState } = require('./agent_delegation_policy.js');
+  const { isAgentPoolUnavailable } = require('./agent_delegation_policy.js');
   // Historical callers pass a timestamp as the second argument. Only the
   // export loader checks freshness, so such callers use the default review task.
   const relevantTasks = Array.isArray(taskTypes) ? taskTypes : ['review'];
@@ -7518,7 +7518,7 @@ function heldAgentsFromRouteWeights(routeWeights, taskTypes = null) {
   ]);
   for (const name of candidates) {
     const key = name.trim().toLowerCase();
-    if (key && getAgentPoolState(routeWeights, key, rowsByAgent.get(key)) === 'shed') {
+    if (key && isAgentPoolUnavailable(routeWeights, key, rowsByAgent.get(key))) {
       held.add(key);
     }
   }
