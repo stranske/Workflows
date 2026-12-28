@@ -1097,6 +1097,44 @@ def test_dead_schedule_repo_not_read(monkeypatch) -> None:
     assert scan.dead == []
 
 
+def test_find_dead_schedules_skips_actions_off_counter_risk() -> None:
+    calls: list[str] = []
+
+    def boom(path: str, _token: str) -> dict[str, object]:
+        calls.append(path)
+        raise AssertionError("should not query Counter_Risk")
+
+    scan = find_dead_schedules(
+        "token",
+        now=DEAD_SCHEDULE_NOW,
+        repos=["stranske/Counter_Risk"],
+        gh_api=boom,
+    )
+    assert scan.dead == []
+    assert scan.not_read == []
+    assert calls == []
+
+
+def test_find_dead_schedules_skips_disabled_workflow() -> None:
+    repo = "stranske/Example"
+    workflow = "nightly.yml"
+    failures = [
+        _schedule_run("2026-12-26T06:00:00Z", "failure", workflow=workflow, run_id=2),
+        _schedule_run("2026-12-25T06:00:00Z", "failure", workflow=workflow, run_id=1),
+    ]
+
+    def fake_gh_api(path: str, _token: str) -> dict[str, object]:
+        if path.startswith(f"repos/{repo}/actions/runs?"):
+            return {"workflow_runs": failures}
+        if f"workflows/{workflow}" in path and "/runs" not in path:
+            return {"state": "disabled_manually"}
+        raise AssertionError(path)
+
+    scan = find_dead_schedules("token", now=DEAD_SCHEDULE_NOW, repos=[repo], gh_api=fake_gh_api)
+    assert scan.dead == []
+    assert scan.looked_at == 0
+
+
 def test_dead_schedule_second_pass_does_not_open_duplicate_issue(monkeypatch) -> None:
     repo = "stranske/Manager-Database"
     workflow = "nightly.yml"
@@ -1321,13 +1359,25 @@ def test_dead_schedule_refused_write_still_serves_other_repos(monkeypatch) -> No
     assert opened == ["stranske/B"]
 
 
-def test_dead_schedule_summary_prints_dead_zero(monkeypatch) -> None:
+def test_dead_schedule_summary_prints_dead_zero(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("GH_TOKEN", "offline-test-token")
     monkeypatch.setattr(
         check_durable_tracker_liveness,
         "manage_dead_schedules",
         lambda _token: check_durable_tracker_liveness.DeadScheduleManageResult(),
     )
     assert check_durable_tracker_liveness.main(["--manage-dead-schedules"]) == 0
+    assert "dead 0" in capsys.readouterr().out
+
+
+def test_dead_schedule_main_exits_red_on_refused_write(monkeypatch) -> None:
+    monkeypatch.setenv("GH_TOKEN", "offline-test-token")
+    monkeypatch.setattr(
+        check_durable_tracker_liveness,
+        "manage_dead_schedules",
+        lambda _token: check_durable_tracker_liveness.DeadScheduleManageResult(refused_writes=1),
+    )
+    assert check_durable_tracker_liveness.main(["--manage-dead-schedules"]) == 1
 
 
 def test_dead_schedule_issue_body_passes_issue_format() -> None:
