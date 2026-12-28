@@ -2007,6 +2007,24 @@ function isAdditionalPrTasksHeading(line) {
   return null;
 }
 
+function maskInlineCodeSpansForHtmlScan(text) {
+  const s = String(text || '');
+  let out = '';
+  let inCode = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '`') {
+      inCode = !inCode;
+      out += c;
+    } else if (inCode) {
+      out += ' ';
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
 function advanceSourceIssueDetailsState(line, state) {
   const text = String(line || '');
   const applySummaryLabel = (rawLabel) => {
@@ -2021,7 +2039,7 @@ function advanceSourceIssueDetailsState(line, state) {
 
   let remaining = text;
   if (state.pendingSummary !== null) {
-    const closeIdx = remaining.search(/<\/summary>/i);
+    const closeIdx = maskInlineCodeSpansForHtmlScan(remaining).search(/<\/summary>/i);
     if (closeIdx < 0) {
       state.pendingSummary += ` ${remaining}`;
       return;
@@ -2034,8 +2052,9 @@ function advanceSourceIssueDetailsState(line, state) {
 
   let cursor = 0;
   const tagRe = /<details\b[^>]*>|<\/details>|<summary\b[^>]*>([\s\S]*?)<\/summary>|<summary\b[^>]*>/gi;
+  const scanRemaining = maskInlineCodeSpansForHtmlScan(remaining);
   let match;
-  while ((match = tagRe.exec(remaining)) !== null) {
+  while ((match = tagRe.exec(scanRemaining)) !== null) {
     const before = remaining.slice(cursor, match.index).trim();
     if (before && state.stack.length > 0) {
       state.stack[state.stack.length - 1].awaitingSummary = false;
@@ -2167,6 +2186,11 @@ function parseKeepaliveChecklistSections(body) {
   const canonicalTasks = stripAutomationTaskEchoesFromTasksSection(sections.tasks);
   sections.tasks = canonicalTasks.tasks;
   const { checkedCanonicalTaskKeys } = canonicalTasks;
+  for (const item of extractChecklistItems(sections.acceptance || '')) {
+    if (item.checked && isActionableChecklistItemText(item.text)) {
+      checkedCanonicalTaskKeys.add(normaliseTaskKey(item.text));
+    }
+  }
   const outside = String(body || '').replace(
     /<!-- auto-status-summary:start -->[\s\S]*?<!-- auto-status-summary:end -->/g, '',
   );

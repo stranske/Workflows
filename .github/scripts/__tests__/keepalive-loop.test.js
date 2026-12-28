@@ -1629,6 +1629,48 @@ test('automation-written echoes of checked tasks do not hold progress', async ()
       { total: 4, completed: 3 },
       `${modulePath} must keep counting reviewer work inside non-source-issue details blocks`,
     );
+
+    const tasks = ['Task 1', 'Task 2', 'Task 3', 'Task 4', 'Task 5'];
+    const acceptance = ['AC 1', 'AC 2', 'AC 3', 'AC 4'];
+    const orchestratorStyleBody = [
+      '<!-- auto-status-summary:start -->',
+      '## Tasks',
+      ...tasks.map((t) => `- [x] ${t}`),
+      '## Acceptance Criteria',
+      ...acceptance.map((a) => `- [x] ${a}`),
+      '<!-- auto-status-summary:end -->',
+      '',
+      '<details>',
+      '<summary>Full Issue Text</summary>',
+      '### Tasks',
+      ...tasks.map((t) => `- [ ] ${t}`),
+      '### Acceptance Criteria',
+      ...acceptance.map((a) => `- [ ] ${a}`),
+      '</details>',
+    ].join('\n');
+    const orchestratorSnapshot = snapshotFor(orchestratorStyleBody);
+    assert.deepEqual(
+      { total: orchestratorSnapshot.total, completed: orchestratorSnapshot.completed },
+      { total: 9, completed: 9 },
+      `${modulePath} must not count unchecked acceptance echoes in Full Issue Text`,
+    );
+
+    const backtickDetailsBody = [
+      summary,
+      '',
+      '<details>',
+      '<summary>Full Issue Text</summary>',
+      'Avoid raw `` `<details>` `` tokens in prose.',
+      '</details>',
+      '',
+      `- [ ] ${taskA}`,
+    ].join('\n');
+    const backtickSnapshot = snapshotFor(backtickDetailsBody);
+    assert.deepEqual(
+      { total: backtickSnapshot.total, completed: backtickSnapshot.completed },
+      { total: 4, completed: 3 },
+      `${modulePath} must count reviewer follow-ups after Full Issue Text with backtick-wrapped details tokens`,
+    );
   }
   const result = await evaluateKeepaliveLoop({
     github,
