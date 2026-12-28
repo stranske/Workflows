@@ -147,7 +147,7 @@ function statusBoundToRun(status, run) {
   return status?.context === GATE_CONTEXT && status?.target_url === run.html_url;
 }
 
-async function publishBoundCommitStatus({ retry, core, params }) {
+async function publishBoundCommitStatus({ retry, core, params, validationFn = null }) {
   const { calculateWaitUntilReset, isRateLimitError, sleep } = require('./github-api-with-retry.js');
   const writeOnce = () => retry.withRetry(
     client => client.rest.repos.createCommitStatus(params),
@@ -163,6 +163,9 @@ async function publishBoundCommitStatus({ retry, core, params }) {
     core.warning(`Gate status write rate limited; waiting ${waitMs}ms for quota reset (one retry).`);
     await sleep(waitMs);
     try {
+      if (validationFn) {
+        await validationFn();
+      }
       return await writeOnce();
     } catch (retryError) {
       const reason = String(retryError?.message || retryError);
@@ -273,7 +276,7 @@ async function publishGateForkStatus({ github, context, core }) {
   await assertLatestAttempt({ github, retry, owner, repo, run });
 
   const current = statuses.find(status => status.context === GATE_CONTEXT);
-  if (statusBoundToRun(current, run)) {
+  if (statusBoundToRun(current, run) && current.state === result.state) {
     core.info(`Gate status already bound to run ${run.id} for ${pr.head.sha}; no write needed.`);
     return result;
   }
@@ -289,6 +292,15 @@ async function publishGateForkStatus({ github, context, core }) {
       context: GATE_CONTEXT,
       description: result.description,
       target_url: run.html_url,
+    },
+    validationFn: async () => {
+      run = await getFreshRun({ retry, owner, repo, runId: payloadRun.id });
+      pr = (await retry.withRetry(client =>
+        client.rest.pulls.get({ owner, repo, pull_number: pr.number })
+      )).data;
+      validateBinding({ run, workflow, pr, repository, allowSameRepository: sameRepository });
+      assertRunUnchanged(evaluatedRun, run);
+      await assertLatestAttempt({ github, retry, owner, repo, run });
     },
   });
   core.info('GATE_FORK_STATUS_RECEIPT=' + JSON.stringify({
