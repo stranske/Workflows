@@ -44,6 +44,23 @@ def test_fleet_renovate_intake_budget_is_bounded_to_the_weekly_window() -> None:
     assert preset["minimumReleaseAge"] == "3 days"
 
 
+def _assert_github_actions_digest_pin_skips_release_age(preset: dict) -> None:
+    digest_pin = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+    )
+    minor_patch = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["minor", "patch"],
+    )
+
+    assert "minimumReleaseAge" in digest_pin and digest_pin["minimumReleaseAge"] is None
+    assert minor_patch["minimumReleaseAge"] == preset["minimumReleaseAge"] == "3 days"
+    assert "6540" in digest_pin["description"]
+
+
 def test_trusted_action_digests_are_grouped() -> None:
     preset = _preset()
     digest_pin = _rule(
@@ -63,21 +80,20 @@ def test_trusted_action_digests_are_grouped() -> None:
 
 
 def test_action_digests_do_not_wait_for_a_release_age() -> None:
+    _assert_github_actions_digest_pin_skips_release_age(_preset())
+
+
+def test_deliberate_break_github_actions_digest_without_null_fails_release_age_policy() -> None:
+    """Acceptance deliberate-break: dropping minimumReleaseAge: null lets digests inherit the 3-day wait."""
     preset = _preset()
     digest_pin = _rule(
         preset,
         matchManagers=["github-actions"],
         matchUpdateTypes=["digest", "pin"],
     )
-    minor_patch = _rule(
-        preset,
-        matchManagers=["github-actions"],
-        matchUpdateTypes=["minor", "patch"],
-    )
-
-    assert digest_pin["minimumReleaseAge"] is None
-    assert minor_patch["minimumReleaseAge"] == preset["minimumReleaseAge"] == "3 days"
-    assert "6540" in digest_pin["description"]
+    digest_pin.pop("minimumReleaseAge", None)
+    with pytest.raises(AssertionError):
+        _assert_github_actions_digest_pin_skips_release_age(preset)
 
 
 def test_fleet_preset_keeps_workflows_owned_dev_tool_pins_out_of_renovate() -> None:
