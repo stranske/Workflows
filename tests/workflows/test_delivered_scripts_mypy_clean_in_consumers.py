@@ -238,8 +238,11 @@ def test_identify_mutation_targets_by_log_pattern():
     _assert_consumer_mypy_receipt(observation)
 
 
-def test_manifest_synced_helpers_typecheck_without_repo_overrides(tmp_path: Path) -> None:
-    """Reproduce trip-planner #2185 under the consumer's Python 3.14 mypy settings."""
+@pytest.mark.parametrize("python_version", ["3.13", "3.14"])
+def test_manifest_synced_helpers_typecheck_without_repo_overrides(
+    tmp_path: Path, python_version: str
+) -> None:
+    """Check the trip-planner #2185 shipment for Python 3.13 and 3.14."""
     manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
     sources = {entry.target: entry.resolved_source for entry in manifest.section("scripts")}
     targets = (
@@ -271,7 +274,7 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(tmp_path: Path
             "--exclude",
             ".workflows-lib",
             "--python-version",
-            "3.14",
+            python_version,
             ".",
         ],
         cwd=tmp_path,
