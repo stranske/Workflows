@@ -824,10 +824,6 @@ scripts:
     description: "Prompt injection guard - validates prompts before LLM submission"
     delivery: copy
 
-  - source: scripts/langchain/progress_reviewer.py
-    description: "Progress reviewer - evaluates agent progress for keepalive rounds"
-    delivery: copy
-
   # Context and semantic analysis
   - source: scripts/langchain/context_extractor.py
     description: "Context extractor - extracts relevant context from issues/PRs"

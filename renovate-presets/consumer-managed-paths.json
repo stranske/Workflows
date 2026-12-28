@@ -211,7 +211,6 @@
         "scripts/langchain/issue_optimizer.py",
         "scripts/langchain/issue_pr_context.py",
         "scripts/langchain/label_matcher.py",
-        "scripts/langchain/progress_reviewer.py",
         "scripts/langchain/prompts/analyze_issue.md",
         "scripts/langchain/prompts/apply_suggestions.md",
         "scripts/langchain/prompts/context_extract.md",

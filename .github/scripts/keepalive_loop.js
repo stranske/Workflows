@@ -317,6 +317,17 @@ const ATTEMPT_HISTORY_LIMIT = 20;
 const ATTEMPTED_TASK_LIMIT = 20;
 const AUTOMATION_ATTENTION_LABELS = ['agent:needs-attention'];
 
+/** Legacy progress-review rounds stored `review`; treat them as ordinary agent rounds. */
+function normalizePersistedKeepaliveState(state) {
+  if (!state || typeof state !== 'object') {
+    return state;
+  }
+  if (normalise(state.last_action).toLowerCase() === 'review') {
+    return { ...state, last_action: 'run' };
+  }
+  return state;
+}
+
 /** Classify captured provider output, independently of GitHub API quota deferral. */
 function classifyCompletion(output, exitCode, producedWork = false, pushOutcome = '') {
   // GitHub refused a .github/workflows/ file from the App (push_agent_changes.py). Record that
@@ -2394,6 +2405,31 @@ function buildTaskAppendix(sections, checkboxCounts, state = {}, options = {}) {
   lines.push(`**Progress:** ${checkboxCounts.checked}/${checkboxCounts.total} tasks complete, ${checkboxCounts.unchecked} remaining`);
   lines.push('');
 
+  const iteration = toNumber(state.iteration, 0);
+  const roundsWithoutTaskCompletion = toNumber(state.rounds_without_task_completion, 0);
+  const lastFilesChanged = toNumber(state.last_files_changed, 0);
+  const consecutiveZeroActivityRounds = toNumber(state.consecutive_zero_activity_rounds, 0);
+  if (
+    iteration > 0 ||
+    roundsWithoutTaskCompletion > 0 ||
+    lastFilesChanged > 0 ||
+    consecutiveZeroActivityRounds > 0
+  ) {
+    lines.push('### Keepalive round facts');
+    lines.push('');
+    if (iteration > 0) {
+      lines.push(`- Keepalive iteration completed: ${iteration}`);
+    }
+    lines.push(`- Rounds without ticking a task: ${roundsWithoutTaskCompletion}`);
+    if (lastFilesChanged > 0) {
+      lines.push(`- Files changed in the last agent round: ${lastFilesChanged}`);
+    }
+    if (consecutiveZeroActivityRounds > 0) {
+      lines.push(`- Consecutive zero-activity rounds: ${consecutiveZeroActivityRounds}`);
+    }
+    lines.push('');
+  }
+
   // Add reconciliation reminder if the previous iteration made changes but didn't check off tasks
   if (state.needs_task_reconciliation) {
     lines.push('### ⚠️ IMPORTANT: Task Reconciliation Required');
@@ -3740,7 +3776,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
           hasConflict: false,
           conflictSource: null,
           conflictFiles: [],
-          needsProgressReview: false,
           roundsWithoutTaskCompletion: 0,
           rateLimitStatus,
           scopeCompliance,
@@ -3748,7 +3783,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       }
       throw error;
     }
-    const state = stateResult.state || {};
+    const state = normalizePersistedKeepaliveState(stateResult.state || {});
     let completion = null;
     try {
       completion = await loadLatestCompletion({ github, context, prNumber });
@@ -3969,7 +4004,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     const stateMaxIterations = toPositiveInteger(state.max_iterations, 0);
     const maxIterations = configMaxIterations || stateMaxIterations || 12;
     const failureThreshold = toNumber(config.failure_threshold ?? state.failure_threshold, 3);
-    const progressReviewThreshold = toNumber(config.progress_review_threshold ?? state.progress_review_threshold, 4);
     // Default 3 rounds allows 2 fix attempts before stopping (round 1 = fix,
     // round 2 = fix retry, round 3 = stop).  Previous default of 2 only
     // allowed 1 fix attempt, which was insufficient for multi-issue lint failures.
@@ -3999,7 +4033,7 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       ? rawCompletionDelta
       : 0;
 
-    // Track consecutive rounds without task completion (for progress review trigger).
+    // Track consecutive rounds without task completion (surfaced in the agent prompt).
     // When forceRetry is active (user added agent:retry), reset the counter — the
     // human explicitly judged the agent productive enough to continue.
     const prevRoundsWithoutCompletion = toNumber(state.rounds_without_task_completion, 0);
@@ -4034,12 +4068,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     // This prevents lint/type-check/test failures from blocking all progress.
     const fixAttemptMax = 2;
     const consecutiveFixRounds = toNumber(state.consecutive_fix_rounds, 0);
-
-    // Progress review threshold: trigger after N rounds of activity without task completion
-    // This catches "productive but unfocused" patterns where agent makes changes but doesn't advance criteria
-    // Default is 4 rounds - enough leeway for prep work but early enough for course correction
-    const needsProgressReview = roundsWithoutTaskCompletion >= progressReviewThreshold
-      && (!allComplete || gateNormalized !== 'success');
 
     // Calculate productivity score (0-100)
     // This is evidence-based: higher score = more confidence work is happening.
@@ -4076,7 +4104,12 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     );
     const taskAppendix = [
       deterministicGatePrompt(deterministicGates),
-      buildTaskAppendix(appendixSections, checkboxCounts, state, { prBody: pr.body }),
+      buildTaskAppendix(
+        appendixSections,
+        checkboxCounts,
+        { ...state, rounds_without_task_completion: roundsWithoutTaskCompletion },
+        { prBody: pr.body },
+      ),
     ].filter(Boolean).join('\n\n');
 
     // Check for merge conflicts - this takes priority over other work
@@ -4269,12 +4302,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
           `Agent produced 0 file changes and 0 tasks completed for ${persistedConsecutiveZeroActivityRounds} consecutive rounds — likely infrastructure failure (auth, permissions, sandbox). Stopping.`,
         );
       }
-    } else if (needsProgressReview) {
-      // Trigger LLM-based progress review when agent is active but not completing tasks
-      // This allows legitimate prep work while catching scope drift early
-      // Checked after max-iteration handling to avoid trapping the loop in review-only mode
-      action = 'review';
-      reason = `progress-review-${roundsWithoutTaskCompletion}`;
     } else if (tasksRemaining) {
       action = 'run';
       reason = 'ready';
@@ -4479,8 +4506,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       hasConflict: conflictResult.hasConflict,
       conflictSource: conflictResult.primarySource || null,
       conflictFiles: conflictResult.files || [],
-      // Progress review data for LLM-based alignment check
-      needsProgressReview,
       roundsWithoutTaskCompletion,
       // Rate limit status for monitoring
       rateLimitStatus,
@@ -4521,7 +4546,6 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         hasConflict: false,
         conflictSource: null,
         conflictFiles: [],
-        needsProgressReview: false,
         roundsWithoutTaskCompletion: 0,
       };
     }
@@ -4559,6 +4583,9 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
 
     const gateConclusion = normalise(inputs.gateConclusion || inputs.gate_conclusion);
     let action = normalise(inputs.action);
+    if (action === 'review') {
+      action = 'run';
+    }
     let reason = normalise(inputs.reason);
     if (action === 'wait' && reason === 'state-unreadable') {
       core?.warning?.(
@@ -4620,11 +4647,12 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       throw error;
     }
     const {
-      state: previousState,
+      state: loadedPreviousState,
       commentId,
       commentAuthorLogin,
       commentAuthorType,
     } = loadedState;
+    const previousState = normalizePersistedKeepaliveState(loadedPreviousState || {});
     const trustedSummaryAuthor = normalise(
       inputs.trusted_summary_author ?? inputs.trustedSummaryAuthor,
     ).toLowerCase();
@@ -4855,9 +4883,6 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     // tasks off.  Re-derive the counter here with the authoritative counts.
     // When force_retry is active, honour the evaluate-step's reset to 0 and
     // do not overwrite it — the human explicitly wants a fresh start.
-    // After a review action, reset to 0 so the next evaluate triggers a run
-    // instead of another review (the review already provided course-correction
-    // feedback — the agent needs a chance to act on it).
     if (isForceRetry) {
       if (roundsWithoutTaskCompletion !== 0) {
         core?.info?.(
@@ -4866,12 +4891,6 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
         );
         roundsWithoutTaskCompletion = 0;
       }
-    } else if (action === 'review') {
-      core?.info?.(
-        `[summary] review action completed — resetting rounds_without_task_completion ` +
-        `from ${roundsWithoutTaskCompletion} to 0 so next iteration runs the agent`,
-      );
-      roundsWithoutTaskCompletion = 0;
     } else {
       const prevTasks = previousState?.tasks || {};
       const prevUncheckedForCounter = toNumber(prevTasks.unchecked, tasksUnchecked);
@@ -5732,7 +5751,7 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       prev_files_changed: actionRunsAgent
         ? toNumber(previousState?.last_files_changed, 0)
         : toNumber(previousState?.prev_files_changed, 0),
-      // Track consecutive rounds without task completion for progress review
+      // Track consecutive rounds without task completion (agent prompt + stall signals)
       rounds_without_task_completion: roundsWithoutTaskCompletion,
       // Infrastructure failure detection (zero files + zero tasks multiple rounds)
       consecutive_zero_activity_rounds: consecutiveZeroActivityRounds,
