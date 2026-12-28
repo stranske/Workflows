@@ -41,12 +41,49 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from scripts import product_user_session as _product_user_session
     from scripts.repo_review_publication.issue_quality import issue_title_match_key
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution.
+    import product_user_session as _product_user_session  # type: ignore[no-redef]
     from repo_review_publication.issue_quality import issue_title_match_key
 
 DESKTOP_FILENAME = "REPO-REVIEW-ACTION-NEEDED.md"
 UNREADABLE_CONVERGED_STATUS = "could_not_read"
+PRODUCT_SESSIONS_NOT_RECORDED = "product sessions: not recorded"
+
+
+def product_sessions_summary_line(
+    output_dir: Path,
+    workflows_steward_root: Path | None = None,
+) -> str:
+    """Return the last line of product user session ``report``, or not-recorded notice."""
+    state_path = output_dir / "product-sessions.json"
+    if not state_path.is_file():
+        return PRODUCT_SESSIONS_NOT_RECORDED
+    try:
+        state = _product_user_session.load_state(state_path)
+    except (OSError, ValueError, KeyError):
+        return PRODUCT_SESSIONS_NOT_RECORDED
+    if not state.get("attempts"):
+        return PRODUCT_SESSIONS_NOT_RECORDED
+
+    candidates: list[Path] = []
+    if workflows_steward_root is not None:
+        candidates.append(workflows_steward_root / "config" / "product_user_sessions.json")
+    candidates.append(
+        Path(__file__).resolve().parent.parent / "config" / "product_user_sessions.json"
+    )
+    config_path = next((p for p in candidates if p.is_file()), None)
+    if config_path is None:
+        return PRODUCT_SESSIONS_NOT_RECORDED
+    try:
+        config = _product_user_session.load_json(config_path)
+        queues = _product_user_session.queues_from_state(state)
+        report = _product_user_session.build_report(config, queues, issues_by_repo={}, state=state)
+        lines = _product_user_session.format_report(report).splitlines()
+    except (OSError, ValueError, KeyError):
+        return PRODUCT_SESSIONS_NOT_RECORDED
+    return lines[-1] if lines else PRODUCT_SESSIONS_NOT_RECORDED
 
 
 def _approved_title_counts(queue: dict[str, Any] | None) -> Counter[tuple[str, str]]:
@@ -616,6 +653,7 @@ def write_desktop_reminder(
     workflows_steward_root: Path,
     undecided_summary: dict[str, Any] | None = None,
     improvements: Path | None = None,
+    product_sessions_line: str | None = None,
 ) -> Path:
     """Write a persistent reminder file to the user's desktop.
 
@@ -866,6 +904,8 @@ def write_desktop_reminder(
 """
     )
 
+    if product_sessions_line is None:
+        product_sessions_line = product_sessions_summary_line(output_dir, workflows_steward_root)
     improvements_link = (
         f"- Monthly product improvements: `{improvements}`\n" if improvements else ""
     )
@@ -889,6 +929,7 @@ rm "{target}"
 
 - Packet: `{packet_path}`
 - Queue: `{queue_path}`
+- {product_sessions_line}
 {improvements_link}- Output dir: `{output_dir}`
 - Generated: {today} (UTC)
 
@@ -1101,6 +1142,8 @@ def main() -> int:
                 message=f"Action required — review {packet_path} and ~/Desktop/{DESKTOP_FILENAME}",
             )
 
+    product_sessions_line = product_sessions_summary_line(output_dir, workflows_steward_root)
+
     if not args.skip_desktop:
         target = write_desktop_reminder(
             queue_summary=summary,
@@ -1113,6 +1156,7 @@ def main() -> int:
             workflows_steward_root=workflows_steward_root,
             undecided_summary=undecided,
             improvements=improvements_path,
+            product_sessions_line=product_sessions_line,
         )
         print(f"[notify] wrote {target}")
 
