@@ -561,6 +561,9 @@ const PROMPT_ROUTES = {
 };
 
 const AGENT_EXECUTION_ACTIONS = new Set(['run', 'fix', 'conflict']);
+const ZERO_ACTIVITY_ROUND_THRESHOLD = 2;
+const DISPATCH_REFUSAL_ROUND_THRESHOLD = 2;
+const DISPATCH_REFUSAL_CLEAR_MS = 24 * 60 * 60 * 1000;
 
 // Resolve default agent from registry
 let _defaultAgent = 'codex';
@@ -3412,6 +3415,97 @@ function resolveAgentRunFailurePause({
   };
 }
 
+function agentExecutionStartedForRound(agentExecutionStarted) {
+  if (agentExecutionStarted === undefined || agentExecutionStarted === null || agentExecutionStarted === '') {
+    return true;
+  }
+  return toBool(agentExecutionStarted, false);
+}
+
+function agentRoundRanForZeroActivity({ action, runResult, agentExecutionStarted }) {
+  if (!AGENT_EXECUTION_ACTIONS.has(action) || !runResult) {
+    return false;
+  }
+  if (['skipped', 'cancelled'].includes(runResult)) {
+    return false;
+  }
+  return agentExecutionStartedForRound(agentExecutionStarted);
+}
+
+function isDispatchRefusalRound({ action, runResult, agentExecutionStarted }) {
+  return (
+    ['run', 'fix'].includes(action) &&
+    runResult === 'skipped' &&
+    agentExecutionStarted === false
+  );
+}
+
+function evaluateDispatchRefusalStop(state = {}, { headSha = '', agentType = '', now = Date.now() } = {}) {
+  const count = toNumber(state.consecutive_dispatch_refusals, 0);
+  const threshold = DISPATCH_REFUSAL_ROUND_THRESHOLD;
+  const refusalHead = normalise(state.dispatch_refusal_head_sha) || normalise(state.head_sha);
+  const refusalAgent = normalise(state.dispatch_refusal_agent) || normalise(state.current_agent);
+  const head = normalise(headSha);
+  const agent = normalise(agentType);
+  const headChanged = Boolean(refusalHead && head && refusalHead !== head);
+  const agentChanged = Boolean(refusalAgent && agent && refusalAgent !== agent);
+  const lastAt = state.last_dispatch_refusal_at;
+  const lastMs = lastAt ? Date.parse(lastAt) : NaN;
+  const clearAtMs = Number.isFinite(lastMs) ? lastMs + DISPATCH_REFUSAL_CLEAR_MS : null;
+  const timeClears = clearAtMs !== null && now >= clearAtMs;
+  const clearAt = clearAtMs !== null ? new Date(clearAtMs).toISOString() : '';
+  const stopped = count >= threshold && !headChanged && !agentChanged && !timeClears;
+  return {
+    count,
+    threshold,
+    stopped,
+    headChanged,
+    agentChanged,
+    timeClears,
+    clearAt,
+  };
+}
+
+async function summarizeDispatchRefusedStopsForPullRequests({
+  github,
+  context,
+  pullRequests = [],
+  core,
+} = {}) {
+  let stoppedCount = 0;
+  let pastClearTimeCount = 0;
+  const now = Date.now();
+  for (const pr of pullRequests) {
+    if (!pr || !pr.number) {
+      continue;
+    }
+    try {
+      const { state } = await loadKeepaliveState({
+        github,
+        context,
+        prNumber: pr.number,
+      });
+      const activeState = state || {};
+      const evalResult = evaluateDispatchRefusalStop(activeState, {
+        headSha: pr.head?.sha || activeState.head_sha,
+        agentType: activeState.current_agent,
+        now,
+      });
+      if (evalResult.stopped) {
+        stoppedCount += 1;
+      }
+      if (evalResult.count >= evalResult.threshold && evalResult.timeClears) {
+        pastClearTimeCount += 1;
+      }
+    } catch (error) {
+      core?.debug?.(`Dispatch-refusal sweep skipped PR #${pr.number}: ${error.message}`);
+    }
+  }
+  const text =
+    `Dispatch-refused stops: ${stoppedCount}; past clear time: ${pastClearTimeCount}`;
+  return { stoppedCount, pastClearTimeCount, text };
+}
+
 /**
  * Remove every concrete `agent:<key>` label on a PR except `agent:<keepAgent>`.
  * `agent:auto` and the control labels (agent:rate-limited, ...) are never removed,
@@ -4013,11 +4107,16 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     // Treat the persisted state as the source of truth; updateKeepaliveLoopSummary
     // increments or resets this counter after each agent run.
     // forceRetry resets this counter as well — the user wants a fresh start.
-    const zeroActivityThreshold = 2;
+    const zeroActivityThreshold = ZERO_ACTIVITY_ROUND_THRESHOLD;
     const persistedConsecutiveZeroActivityRounds = forceRetry
       ? 0
       : toNumber(state.consecutive_zero_activity_rounds, 0);
     const shouldStopForZeroActivity = persistedConsecutiveZeroActivityRounds >= zeroActivityThreshold;
+    const dispatchRefusalStop = evaluateDispatchRefusalStop(state, {
+      headSha: pr.head.sha,
+      agentType,
+    });
+    const shouldStopForDispatchRefusal = dispatchRefusalStop.stopped;
 
     const prevCompleteGateFailureRounds = toNumber(state.complete_gate_failure_rounds, 0);
     // Only increment the complete-gate-failure counter when gate actually failed
@@ -4259,6 +4358,15 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
         action = 'stop';
         reason = 'tasks-complete';
       }
+    } else if (shouldStopForDispatchRefusal) {
+      action = 'stop';
+      reason = 'dispatch-refused';
+      if (core) {
+        core.warning(
+          `Dispatcher refused ${dispatchRefusalStop.count} consecutive agent starts on this head — stopping until ` +
+          'a new head, a different agent, or 24 hours since the last refusal.',
+        );
+      }
     } else if (shouldStopForZeroActivity) {
       // Zero file changes and zero task completion for multiple consecutive rounds = infrastructure failure.
       // Stop immediately — no amount of retries will help without manual intervention.
@@ -4278,6 +4386,21 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     } else if (tasksRemaining) {
       action = 'run';
       reason = 'ready';
+    }
+
+    if (
+      shouldStopForDispatchRefusal &&
+      ['run', 'fix'].includes(action) &&
+      !forceRetry
+    ) {
+      action = 'stop';
+      reason = 'dispatch-refused';
+      if (core) {
+        core.warning(
+          `Dispatcher refused ${dispatchRefusalStop.count} consecutive agent starts on this head — stopping until ` +
+          'a new head, a different agent, or 24 hours since the last refusal.',
+        );
+      }
     }
 
     // Another hosted round would repeat work GitHub already refused for this exact head, whether it
@@ -5244,17 +5367,52 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
     // Negative deltas should not be treated as activity for zero-activity detection.
     const zeroActivityTaskDelta = totalsStable ? Math.max(0, tasksCompletedThisRound) : 0;
     const actionRunsAgent = AGENT_EXECUTION_ACTIONS.has(action);
+    const agentRoundRan = agentRoundRanForZeroActivity({
+      action,
+      runResult,
+      agentExecutionStarted,
+    });
     const zeroActivityCandidate =
-      actionRunsAgent &&
+      agentRoundRan &&
       currentIteration > 0 &&
       agentFilesChanged === 0 &&
       zeroActivityTaskDelta === 0 &&
       !checklistChanged;
     const consecutiveZeroActivityRounds = zeroActivityCandidate
       ? previousZeroActivityRounds + 1
-      : actionRunsAgent
+      : agentRoundRan
         ? 0
         : previousZeroActivityRounds;
+    let consecutiveDispatchRefusals = toNumber(previousState?.consecutive_dispatch_refusals, 0);
+    let lastDispatchRefusalAt = normalise(previousState?.last_dispatch_refusal_at);
+    let dispatchRefusalHeadSha =
+      normalise(previousState?.dispatch_refusal_head_sha) || normalise(previousState?.head_sha);
+    let dispatchRefusalAgent =
+      normalise(previousState?.dispatch_refusal_agent) || normalise(previousState?.current_agent);
+    const dispatchRefusalPause = evaluateDispatchRefusalStop(previousState || {}, {
+      headSha: resolvedHeadSha,
+      agentType,
+    });
+    if (dispatchRefusalPause.headChanged || dispatchRefusalPause.agentChanged) {
+      consecutiveDispatchRefusals = 0;
+      lastDispatchRefusalAt = '';
+      dispatchRefusalHeadSha = '';
+      dispatchRefusalAgent = '';
+    } else if (isDispatchRefusalRound({ action, runResult, agentExecutionStarted })) {
+      consecutiveDispatchRefusals += 1;
+      lastDispatchRefusalAt = new Date().toISOString();
+      dispatchRefusalHeadSha = normalise(resolvedHeadSha);
+      dispatchRefusalAgent = normalise(agentType);
+    } else if (agentRoundRan) {
+      consecutiveDispatchRefusals = 0;
+      lastDispatchRefusalAt = '';
+      dispatchRefusalHeadSha = '';
+      dispatchRefusalAgent = '';
+    }
+    const dispatchRefusalClearAt =
+      lastDispatchRefusalAt
+        ? new Date(Date.parse(lastDispatchRefusalAt) + DISPATCH_REFUSAL_CLEAR_MS).toISOString()
+        : '';
     const metricsIteration = actionRunsAgent ? currentIteration + 1 : currentIteration;
     const durationMs = resolveDurationMs({
       durationMs: toOptionalNumber(inputs.duration_ms ?? inputs.durationMs),
@@ -5340,6 +5498,11 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       ...(allTasksComplete ? [`| Agent status | ✅ ALL TASKS COMPLETE |`] : runFailed ? [`| Agent status | ❌ AGENT FAILED |`] : []),
       `| Gate | ${gateConclusion || 'unknown'} |`,
       `| Tasks | ${tasksComplete}/${tasksTotal} complete |`,
+      `| Zero-activity rounds | ${consecutiveZeroActivityRounds}/${ZERO_ACTIVITY_ROUND_THRESHOLD} |`,
+      `| Dispatch refusals | ${consecutiveDispatchRefusals}/${DISPATCH_REFUSAL_ROUND_THRESHOLD} |`,
+      ...(dispatchRefusalClearAt
+        ? [`| Dispatch-refused clears | ${dispatchRefusalClearAt} or new head / other agent |`]
+        : []),
       `| Timeout | ${formatTimeoutMinutes(timeoutStatus.resolvedMinutes)} min (${timeoutStatus.source || 'default'}) |`,
       `| Keepalive | ${keepaliveEnabled ? '✅ enabled' : '❌ disabled'} |`,
       `| Autofix | ${autofixEnabled ? '✅ enabled' : '❌ disabled'} |`,
@@ -5736,6 +5899,10 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       rounds_without_task_completion: roundsWithoutTaskCompletion,
       // Infrastructure failure detection (zero files + zero tasks multiple rounds)
       consecutive_zero_activity_rounds: consecutiveZeroActivityRounds,
+      consecutive_dispatch_refusals: consecutiveDispatchRefusals,
+      ...(lastDispatchRefusalAt ? { last_dispatch_refusal_at: lastDispatchRefusalAt } : {}),
+      ...(dispatchRefusalHeadSha ? { dispatch_refusal_head_sha: dispatchRefusalHeadSha } : {}),
+      ...(dispatchRefusalAgent ? { dispatch_refusal_agent: dispatchRefusalAgent } : {}),
       complete_gate_failure_rounds: completeGateFailureRounds,
       complete_gate_failure_rounds_max: completeGateFailureMax,
       // Track consecutive fix attempts so evaluate can bypass after threshold
@@ -7439,4 +7606,8 @@ module.exports = {
   buildAuthorityChallengeEvidence,
   parseCapabilityBundlesInput,
   selectEscalationDisposition,
+  evaluateDispatchRefusalStop,
+  summarizeDispatchRefusedStopsForPullRequests,
+  agentRoundRanForZeroActivity,
+  isDispatchRefusalRound,
 };

@@ -11232,3 +11232,155 @@ test('hasRecentRateLimitNotification bounds the comment read with a since filter
   }
   assert.equal(requests.length, 1, 'only the bounded window should be fetched');
 });
+
+test('skipped and cancelled runs do not count as zero activity', async () => {
+  const headSha = 'sha-zero-activity-non-execution';
+  let body = formatStateComment({
+    trace: 'trace-zero-activity-non-execution',
+    iteration: 2,
+    max_iterations: 12,
+    failure_threshold: 3,
+    consecutive_zero_activity_rounds: 0,
+  });
+  const runSummary = async (overrides) => {
+    const github = buildGithubStub({
+      pr: {
+        number: 64210,
+        head: { ref: 'feature/zero-activity', sha: headSha },
+        labels: [{ name: 'agent:codex' }],
+        body: prBodyFixture,
+      },
+      comments: [{ id: 64210, body, html_url: 'https://example.com/64210' }],
+    });
+    await updateKeepaliveLoopSummary({
+      github,
+      context: buildContext(64210),
+      core: buildCore(),
+      inputs: {
+        prNumber: 64210,
+        head_sha: headSha,
+        action: 'run',
+        reason: 'ready',
+        runResult: 'skipped',
+        agent_execution_started: false,
+        agent_type: 'codex',
+        gateConclusion: 'success',
+        tasksTotal: 2,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 2,
+        maxIterations: 12,
+        failureThreshold: 3,
+        trace: 'trace-zero-activity-non-execution',
+        agent_files_changed: 0,
+        ...overrides,
+      },
+    });
+    body = github.actions.filter((action) => action.type === 'update').at(-1).body;
+    return parseStateComment(body).data;
+  };
+
+  const afterSkipped = await runSummary({ runResult: 'skipped', agent_execution_started: false });
+  assert.equal(afterSkipped.consecutive_zero_activity_rounds, 0);
+  const afterSecondSkipped = await runSummary({ runResult: 'skipped', agent_execution_started: false });
+  assert.equal(afterSecondSkipped.consecutive_zero_activity_rounds, 0);
+
+  const afterCancelled = await runSummary({ runResult: 'cancelled', agent_execution_started: false });
+  assert.equal(afterCancelled.consecutive_zero_activity_rounds, 0);
+
+  const afterQuietSuccess = await runSummary({
+    runResult: 'success',
+    agent_execution_started: true,
+    agent_files_changed: 0,
+  });
+  assert.equal(afterQuietSuccess.consecutive_zero_activity_rounds, 1);
+});
+
+test('a dispatch-refused stop clears by new head, other agent or time', async () => {
+  const headSha = 'sha-dispatch-refused-stop';
+  const buildDispatchRefusalGithub = ({ head = headSha, labels = [{ name: 'agent:codex' }], stateOverrides = {} } = {}) =>
+    buildGithubStub({
+      pr: {
+        number: 64211,
+        head: { ref: 'feature/dispatch-refused', sha: head },
+        labels,
+        body: prBodyFixture,
+      },
+      comments: [{
+        id: 64211,
+        body: formatStateComment({
+          trace: 'fixture-trace',
+          iteration: 3,
+          max_iterations: 12,
+          failure_threshold: 3,
+          consecutive_dispatch_refusals: 2,
+          last_dispatch_refusal_at: new Date(Date.now() - 60_000).toISOString(),
+          dispatch_refusal_head_sha: headSha,
+          dispatch_refusal_agent: 'codex',
+          current_agent: 'codex',
+          head_sha: headSha,
+          tasks: { total: 2, unchecked: 2 },
+          ...stateOverrides,
+        }),
+        html_url: 'https://example.com/64211',
+      }],
+      workflowRuns: [{ head_sha: head, conclusion: 'success' }],
+    });
+
+  const stopped = await evaluateKeepaliveLoop({
+    github: buildDispatchRefusalGithub(),
+    context: buildContext(64211),
+    core: buildCore(),
+  });
+  assert.equal(stopped.action, 'stop');
+  assert.equal(stopped.reason, 'dispatch-refused');
+
+  const clearedByHead = await evaluateKeepaliveLoop({
+    github: buildDispatchRefusalGithub({ head: 'sha-dispatch-refused-new-head' }),
+    context: buildContext(64211),
+    core: buildCore(),
+  });
+  assert.notEqual(clearedByHead.reason, 'dispatch-refused');
+  assert.equal(clearedByHead.action, 'run');
+
+  const prevClaudeAuth = process.env.HAS_CLAUDE_OAUTH;
+  process.env.HAS_CLAUDE_OAUTH = 'true';
+  try {
+    const clearedByAgent = await evaluateKeepaliveLoop({
+      github: buildDispatchRefusalGithub({ labels: [{ name: 'agent:claude' }] }),
+      context: buildContext(64211),
+      core: buildCore(),
+    });
+    assert.notEqual(clearedByAgent.reason, 'dispatch-refused');
+    assert.equal(clearedByAgent.action, 'run');
+    assert.equal(clearedByAgent.agentType, 'claude');
+  } finally {
+    if (prevClaudeAuth === undefined) {
+      delete process.env.HAS_CLAUDE_OAUTH;
+    } else {
+      process.env.HAS_CLAUDE_OAUTH = prevClaudeAuth;
+    }
+  }
+
+  const clearedByTime = await evaluateKeepaliveLoop({
+    github: buildDispatchRefusalGithub({
+      stateOverrides: {
+        last_dispatch_refusal_at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+      },
+    }),
+    context: buildContext(64211),
+    core: buildCore(),
+  });
+  assert.notEqual(clearedByTime.reason, 'dispatch-refused');
+  assert.equal(clearedByTime.action, 'run');
+});
+
+test('no pull request is stopped by refusals prints zero', async () => {
+  const { summarizeDispatchRefusedStopsForPullRequests } = require('../keepalive_loop.js');
+  const summary = await summarizeDispatchRefusedStopsForPullRequests({ pullRequests: [] });
+  assert.equal(summary.stoppedCount, 0);
+  assert.equal(summary.pastClearTimeCount, 0);
+  assert.match(summary.text, /Dispatch-refused stops: 0/);
+  assert.match(summary.text, /past clear time: 0/);
+});
