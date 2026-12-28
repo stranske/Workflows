@@ -31,6 +31,7 @@ const {
   RATE_LIMIT_COMMENT_MARKER,
   extractScopePatterns,
   validateScopeCompliance,
+  logContainsRateLimit,
 } = require('../keepalive_loop.js');
 
 test('scope patterns ignore line references', () => {
@@ -11525,4 +11526,51 @@ test('no pull request is stopped by refusals prints zero', async () => {
   assert.equal(summary.pastClearTimeCount, 0);
   assert.match(summary.text, /Dispatch-refused stops: 0/);
   assert.match(summary.text, /past clear time: 0/);
+});
+
+test('script text in a cancelled Gate log is not a rate limit', () => {
+  // Log with script content containing "rate limit" but no actual error
+  const scriptLog = `
+Run node .github/scripts/keepalive_loop.js
+// This script checks for rate limit issues
+const patterns = [/rate limit/i, /api rate/i];
+if (error.message.includes('rate limit')) {
+  console.log('Found rate limit');
+}
+`;
+  // Should NOT detect rate limit (no error line)
+  assert.equal(logContainsRateLimit(scriptLog), false);
+
+  // Log with real rate limit error via ##[error]
+  const errorLog = `
+##[error]API rate limit exceeded
+`;
+  // Should detect rate limit (has error line with rate limit text)
+  assert.equal(logContainsRateLimit(errorLog), true);
+
+  // Log with HTTP 429 and rate limit text on same line
+  const httpErrorLog = `
+##[error]HttpError: rate limit exceeded (HTTP 429)
+`;
+  assert.equal(logContainsRateLimit(httpErrorLog), true);
+
+  // Log with status: 429 and rate limit text on same line
+  const status429Log = `
+##[error]Error: status 429 - rate limit exceeded
+`;
+  assert.equal(logContainsRateLimit(status429Log), true);
+
+  // Log with status 403 and rate limit text on same line
+  const status403Log = `
+##[error]Error: status 403 - rate limit exceeded
+`;
+  assert.equal(logContainsRateLimit(status403Log), true);
+
+  // Log with script text AND error (should still detect)
+  const mixedLog = `
+Run node script.js
+// check rate limit
+##[error]Rate limit exceeded
+`;
+  assert.equal(logContainsRateLimit(mixedLog), true);
 });

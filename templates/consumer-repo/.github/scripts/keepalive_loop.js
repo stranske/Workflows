@@ -3139,7 +3139,18 @@ function logContainsRateLimit(data) {
     return false;
   }
   const sample = text.length > 500000 ? `${text.slice(0, 250000)}\n${text.slice(-250000)}` : text;
-  return hasRateLimitSignal(sample);
+
+  const lines = sample.split('\n');
+  // Pattern to identify error lines: ##[error] or HTTP 403/429 or status 403/429 or plain-text Error:
+  const errorIndicatorPattern = /##\[error\]|HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*(?:403|429)\b|status\s*[:=]?\s*(?:403|429)\b|\bError:/i;
+
+  for (const line of lines) {
+    const normalisedLine = normalise(line);
+    if (errorIndicatorPattern.test(normalisedLine) && hasRateLimitSignal(normalisedLine)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function detectRateLimitCancellation({ github, context, runId, core }) {
@@ -7598,4 +7609,6 @@ module.exports = {
   summarizeDispatchRefusedStopsForPullRequests,
   agentRoundRanForZeroActivity,
   isDispatchRefusalRound,
+  // Rate limit detection for testing
+  logContainsRateLimit,
 };
