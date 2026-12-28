@@ -342,7 +342,7 @@ test('health-71 fails independently so an overdue recovery promotion can succeed
   const summaryJob = workflow.split('  summary:\n')[1].split('  continue-delivery:\n')[0];
   assert.match(summaryJob, /checks: write/);
   assert.match(summaryJob, /github-token: \$\{\{ github.token \}\}/);
-  assert.match(summaryJob, /await publishPromotionHealthCheck\(\{ github, context, health, withRetry \}\)/);
+  assert.match(summaryJob, /await publishPromotionHealthCheck\(\{ github, context, health, withRetry: writeWithRetry \}\)/);
 });
 
 test('live-verified no-change canary evidence remains eligible without a PR', async () => {
