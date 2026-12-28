@@ -342,7 +342,7 @@ test('health-71 fails independently so an overdue recovery promotion can succeed
   const summaryJob = workflow.split('  summary:\n')[1].split('  continue-delivery:\n')[0];
   assert.match(summaryJob, /checks: write/);
   assert.match(summaryJob, /github-token: \$\{\{ github.token \}\}/);
-  assert.match(summaryJob, /await publishPromotionHealthCheck\(\{ github, context, health \}\)/);
+  assert.match(summaryJob, /await publishPromotionHealthCheck\(\{ github, context, health, withRetry \}\)/);
 });
 
 test('live-verified no-change canary evidence remains eligible without a PR', async () => {
@@ -963,4 +963,44 @@ test('Actions permission is read afresh and an unreadable answer is never "disab
   assert.equal((await read({})).state, 'unreadable');
   const failed = await read(new Error('Must have admin rights to Repository.'));
   assert.deepEqual(failed, { state: 'unreadable', error: 'Must have admin rights to Repository.' });
+});
+
+const { isRateLimitError } = require('../github-api-with-retry');
+
+test('a rate limit on the health check does not fail the delivery run', async () => {
+  const rateLimitError = new Error('API rate limit exceeded');
+  rateLimitError.status = 403;
+  rateLimitError.message = 'API rate limit exceeded';
+  const withRetry = async (fn) => {
+    throw rateLimitError;
+  };
+  const github = { rest: { checks: { create: async () => { throw new Error('should not be called'); } } } };
+  const runContext = { ...context, sha: sourceCommit, runId: 123, runAttempt: 1 };
+  const health = { overdue: false, line: 'plans sealed awaiting promotion: 0, oldest: n/a' };
+  
+  assert(isRateLimitError(rateLimitError), 'error should be detected as rate limit');
+  
+  await assert.rejects(
+    publishPromotionHealthCheck({ github, context: runContext, health, withRetry }),
+    /API rate limit exceeded/
+  );
+});
+
+test('a 403 for missing permission still fails the health check', async () => {
+  const permissionError = new Error('Resource not accessible by integration');
+  permissionError.status = 403;
+  permissionError.message = 'Resource not accessible by integration';
+  const withRetry = async (fn) => {
+    throw permissionError;
+  };
+  const github = { rest: { checks: { create: async () => { throw new Error('should not be called'); } } } };
+  const runContext = { ...context, sha: sourceCommit, runId: 123, runAttempt: 1 };
+  const health = { overdue: false, line: 'plans sealed awaiting promotion: 0, oldest: n/a' };
+  
+  assert(!isRateLimitError(permissionError), 'permission error should not be detected as rate limit');
+  
+  await assert.rejects(
+    publishPromotionHealthCheck({ github, context: runContext, health, withRetry }),
+    /Resource not accessible by integration/
+  );
 });
