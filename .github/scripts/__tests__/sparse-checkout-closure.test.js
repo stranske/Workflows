@@ -14,16 +14,25 @@ const { promisify } = require('node:util');
 const root = path.resolve(__dirname, '../../..');
 const template = path.join(root, 'templates/consumer-repo');
 const keepaliveLoop = './.github/scripts/keepalive_loop.js';
+const reclaimClaims = './.github/scripts/belt_claim_reclaim.js';
 const rateLimitReceipt = '.github/scripts/rate_limit_receipt.json';
 const runNode = promisify(execFile);
 
 // A consumer gets the template copy of a file where there is one, else the root file.
 const WORKFLOWS = [
-  { file: '.github/workflows/agents-keepalive-sweep.yml', sources: [root], jobs: ['sweep'] },
+  {
+    file: '.github/workflows/agents-keepalive-sweep.yml',
+    sources: [root],
+    entryPoints: { sweep: keepaliveLoop },
+  },
   {
     file: 'templates/consumer-repo/.github/workflows/agents-keepalive-sweep.yml',
     sources: [template, root],
-    jobs: ['sweep_consolidated', 'sweep_nonconsolidated', 'reclaim_stale_belt_claims'],
+    entryPoints: {
+      sweep_consolidated: keepaliveLoop,
+      sweep_nonconsolidated: keepaliveLoop,
+      reclaim_stale_belt_claims: reclaimClaims,
+    },
   },
 ];
 
@@ -69,32 +78,33 @@ function loadScript(checkout, script) {
   return run;
 }
 
-for (const { file, sources, jobs } of WORKFLOWS) {
+for (const { file, sources, entryPoints } of WORKFLOWS) {
   const checkouts = checkoutListsByJob(fs.readFileSync(path.join(root, file), 'utf8'));
 
   test(`${file} has a sparse checkout for each expected job`, () => {
-    assert.deepEqual(new Set(checkouts.keys()), new Set(jobs));
+    assert.deepEqual(new Set(checkouts.keys()), new Set(Object.keys(entryPoints)));
   });
 
-  for (const job of jobs) {
+  for (const [job, entryPoint] of Object.entries(entryPoints)) {
     const checkoutList = checkouts.get(job);
     test(`${file} ${job} loads its scripts from its own sparse checkout`, async (t) => {
       assert.ok(checkoutList, `${job} has no sparse checkout`);
       const { listed, loaded } = checkoutList;
       assert.ok(listed.length > 0, 'the list is empty');
-      assert.ok(loaded.length > 0, 'no loaded script was found');
 
       const checkout = stageCheckout(t, listed, sources);
-      for (const script of loaded) {
+      // Exercise the entry point even if discovery misses its import.
+      for (const script of new Set([entryPoint, ...loaded])) {
         await assert.doesNotReject(loadScript(checkout, script), `${script} does not load`);
       }
     });
 
-    if (!checkoutList?.loaded.includes(keepaliveLoop)) continue;
+    if (entryPoint !== keepaliveLoop) continue;
 
     test(`${file} ${job} cannot load keepalive without the rate-limit receipt`, async (t) => {
-      const withoutReceipt = checkoutList.listed.filter((entry) => entry !== rateLimitReceipt);
-      const checkout = stageCheckout(t, withoutReceipt, sources);
+      assert.ok(checkoutList, `${job} has no sparse checkout`);
+      const checkout = stageCheckout(t, checkoutList.listed, sources);
+      fs.rmSync(path.join(checkout, rateLimitReceipt), { force: true });
 
       await assert.rejects(loadScript(checkout, keepaliveLoop), {
         code: 1,
