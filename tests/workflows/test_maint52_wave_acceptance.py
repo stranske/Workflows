@@ -131,3 +131,22 @@ def test_pair_job_log_deferred_and_advanced_inspection() -> None:
     co_resolves = "dev-pin pairing: stranske/Travel-Plan-Permission@abc (TPP_PINNED_REF) co-resolves; blocking=0"
     assert acceptance.classify_pair_job_log(co_resolves) == "co_resolves"
     assert acceptance.pair_job_log_meets_inspection(co_resolves)
+
+
+def test_pr_body_live_wave_gate_unchecks_false_ac1() -> None:
+    body = (
+        "### Tasks\n"
+        "- [ ] Run gh run list confirm the next 1 completed live run (DRY_RUN: false).\n"
+        "### Acceptance Criteria\n"
+        "- [x] gh run list show the next 1 completed live wave after commit 43d41d38.\n"
+    )
+    updated = acceptance.pr_body_with_live_wave_gate_state(body, live_wave_meets_acceptance=False)
+    assert "- [ ] Run gh run list" in updated
+    assert "- [x] gh run list show" not in updated
+    assert "- [ ] gh run list show" in updated
+
+
+def test_pr_body_live_wave_gate_checks_when_acceptance_met() -> None:
+    body = "- [ ] Run gh run list confirm the next 1 completed live run.\n"
+    updated = acceptance.pr_body_with_live_wave_gate_state(body, live_wave_meets_acceptance=True)
+    assert updated.startswith("- [x] Run gh run list")

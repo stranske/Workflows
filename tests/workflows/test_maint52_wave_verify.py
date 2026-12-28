@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from scripts import maint52_wave_acceptance as acceptance
 from scripts import maint52_wave_verify as verify
 
@@ -28,3 +30,17 @@ def test_evaluate_live_wave_fixture_52060180450_still_fails_acceptance() -> None
     assert report["candidate_run_id"] == 52060180450
     assert report["live_wave_meets_acceptance"] is False
     assert report["job_outcomes"]["Sync paired stranske/trip-planner"] == "failure"
+
+
+@pytest.mark.integration
+def test_task1_live_maint52_wave_via_github_actions_api() -> None:
+    """Same evidence as ``gh run list`` + ``gh run view --json jobs`` (public REST)."""
+    report = verify.build_live_wave_report(verify.DEFAULT_REPO, token=verify._token())
+    assert report["anchor_sha"] == acceptance.PAIRED_WAVE_ANCHOR_SHA
+    assert report["newest_post_anchor_run_id"] is not None
+    if report["accepting_run_id"] is not None:
+        assert report["live_wave_meets_acceptance"]
+        assert all(outcome == "success" for outcome in report["job_outcomes"].values())
+    else:
+        assert not report["live_wave_meets_acceptance"]
+        assert report["accepting_run_id"] is None

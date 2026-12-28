@@ -155,6 +155,78 @@ def evaluate_live_wave(
     }
 
 
+def build_live_wave_report(
+    repo: str,
+    *,
+    token: str | None,
+    run_id: int | None = None,
+    pair_log_file: str | None = None,
+) -> dict[str, Any]:
+    """Build task-1 report using GitHub Actions REST (same fields as ``gh run list/view``)."""
+    runs = fetch_workflow_runs(repo, token=token)
+    newest_post_anchor = acceptance.first_live_wave_run_after_anchor(runs)
+    candidate: dict[str, Any] | None = None
+    if run_id is None:
+        jobs_by_run_id: dict[int, list[dict[str, Any]]] = {}
+        for run in sorted(
+            acceptance.post_anchor_live_runs(runs),
+            key=acceptance.run_created_at,
+        ):
+            if run.get("conclusion") != "success":
+                continue
+            run_id_probe = acceptance.run_database_id(run)
+            if run_id_probe is None:
+                continue
+            jobs_by_run_id[run_id_probe] = fetch_run_jobs(repo, run_id_probe, token=token)
+        candidate = acceptance.accepting_live_wave_run_after_anchor(
+            runs, jobs_for_run=jobs_by_run_id
+        )
+    else:
+        candidate = newest_post_anchor
+
+    selected_run = candidate if candidate is not None else newest_post_anchor
+    inspect_run_id = run_id
+    if inspect_run_id is None and selected_run is not None:
+        inspect_run_id = acceptance.run_database_id(selected_run)
+    if (
+        inspect_run_id is not None
+        and candidate is not None
+        and acceptance.run_database_id(candidate) != inspect_run_id
+    ):
+        selected_run = next(
+            (run for run in runs if acceptance.run_database_id(run) == inspect_run_id),
+            selected_run,
+        )
+
+    if inspect_run_id is None:
+        report = evaluate_live_wave(selected_run=None, jobs=[], pair_job_log=None)
+        report["inspected_run_id"] = None
+        report["newest_post_anchor_run_id"] = None
+        report["accepting_run_id"] = None
+        return report
+
+    jobs = fetch_run_jobs(repo, inspect_run_id, token=token)
+    pair_log: str | None = None
+    if pair_log_file:
+        pair_log = Path(pair_log_file).read_text(encoding="utf-8")
+    else:
+        for job in jobs:
+            if job.get("name") == acceptance.PAIR_CONSUMER_JOB:
+                job_id = job.get("id")
+                if isinstance(job_id, int):
+                    pair_log = fetch_job_log_text(repo, job_id, token=token)
+                break
+
+    report = evaluate_live_wave(selected_run=selected_run, jobs=jobs, pair_job_log=pair_log)
+    report["inspected_run_id"] = inspect_run_id
+    if newest_post_anchor is not None:
+        report["newest_post_anchor_run_id"] = acceptance.run_database_id(newest_post_anchor)
+    report["accepting_run_id"] = (
+        acceptance.run_database_id(candidate) if candidate is not None else None
+    )
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=DEFAULT_REPO)
@@ -169,67 +241,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     token = _token()
-    runs = fetch_workflow_runs(args.repo, token=token)
-    newest_post_anchor = acceptance.first_live_wave_run_after_anchor(runs)
-    candidate: dict[str, Any] | None = None
-    if args.run_id is None:
-        jobs_by_run_id: dict[int, list[dict[str, Any]]] = {}
-        for run in sorted(
-            acceptance.post_anchor_live_runs(runs),
-            key=acceptance.run_created_at,
-        ):
-            if run.get("conclusion") != "success":
-                continue
-            run_id_probe = acceptance.run_database_id(run)
-            if run_id_probe is None:
-                continue
-            jobs_by_run_id[run_id_probe] = fetch_run_jobs(args.repo, run_id_probe, token=token)
-        candidate = acceptance.accepting_live_wave_run_after_anchor(
-            runs, jobs_for_run=jobs_by_run_id
-        )
-    else:
-        candidate = newest_post_anchor
-
-    selected_run = candidate if candidate is not None else newest_post_anchor
-    run_id = args.run_id
-    if run_id is None and selected_run is not None:
-        run_id = acceptance.run_database_id(selected_run)
-    if (
-        run_id is not None
-        and candidate is not None
-        and acceptance.run_database_id(candidate) != run_id
-    ):
-        selected_run = next(
-            (run for run in runs if acceptance.run_database_id(run) == run_id),
-            selected_run,
-        )
-
-    if run_id is None:
-        report = evaluate_live_wave(selected_run=None, jobs=[], pair_job_log=None)
-        if args.json:
-            print(json.dumps(report, indent=2))
-        else:
-            print(report["detail"])
-        return 1
-
-    jobs = fetch_run_jobs(args.repo, run_id, token=token)
-    pair_log: str | None = None
-    if args.pair_log_file:
-        pair_log = Path(args.pair_log_file).read_text(encoding="utf-8")
-    else:
-        for job in jobs:
-            if job.get("name") == acceptance.PAIR_CONSUMER_JOB:
-                job_id = job.get("id")
-                if isinstance(job_id, int):
-                    pair_log = fetch_job_log_text(args.repo, job_id, token=token)
-                break
-
-    report = evaluate_live_wave(selected_run=selected_run, jobs=jobs, pair_job_log=pair_log)
-    report["inspected_run_id"] = run_id
-    if newest_post_anchor is not None:
-        report["newest_post_anchor_run_id"] = acceptance.run_database_id(newest_post_anchor)
-    report["accepting_run_id"] = (
-        acceptance.run_database_id(candidate) if candidate is not None else None
+    report = build_live_wave_report(
+        args.repo,
+        token=token,
+        run_id=args.run_id,
+        pair_log_file=args.pair_log_file,
     )
     if args.json:
         print(json.dumps(report, indent=2))

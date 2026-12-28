@@ -146,3 +146,34 @@ def pair_job_log_meets_inspection(
         pin_ok = advanced is not None and advanced.group("pin_key") == pin_env_key
         return pin_ok and snapshot_prefix in log_text
     return False
+
+
+_TASK1_MARKER = "confirm the next 1 completed live run"
+_AC1_MARKER = "show the next 1 completed live wave after commit"
+_CHECKBOX_RE = re.compile(r"^(- \[[ xX]\]) ")
+
+
+def _set_checkbox(line: str, checked: bool) -> str:
+    match = _CHECKBOX_RE.match(line)
+    if not match:
+        return line
+    prefix = "- [x] " if checked else "- [ ] "
+    return prefix + line[match.end() :]
+
+
+def pr_body_with_live_wave_gate_state(
+    body: str,
+    *,
+    live_wave_meets_acceptance: bool,
+) -> str:
+    """Toggle PR task-1 / AC-1 checkboxes from a live Maint 52 wave report."""
+    updated: list[str] = []
+    for line in body.splitlines():
+        if _TASK1_MARKER in line and "Run gh run list" in line:
+            updated.append(_set_checkbox(line, live_wave_meets_acceptance))
+        elif _AC1_MARKER in line:
+            updated.append(_set_checkbox(line, live_wave_meets_acceptance))
+        else:
+            updated.append(line)
+    suffix = "\n" if body.endswith("\n") else ""
+    return "\n".join(updated) + suffix
