@@ -1612,18 +1612,27 @@ def test_round2_merge_proposal_preserves_fix_scope(
             for agent, mark in (("codex", source_marks[source_mark]), ("claude", merge))
         },
     )
+    monkeypatch.setattr(
+        runner,
+        "invoke_agent",
+        lambda *_args, **_kwargs: pytest.fail(
+            "cached proposals must converge without another call"
+        ),
+    )
 
-    args = _run_args(repo, output_dir, tmp_path / "registry.json")
+    args = _run_args(repo, output_dir, tmp_path / "registry.json", dry_run=False)
     args.max_turns = 2
     assert runner.run(args) == 0
-    converged = json.loads(
-        runner.round2_converged_path(output_dir, repo).read_text(encoding="utf-8")
-    )
+    converged_path = runner.round2_converged_path(output_dir, repo)
+    converged = json.loads(converged_path.read_text(encoding="utf-8"))
     assert converged["turns_completed"] == 1
     (candidate,) = converged["converged_candidates"]
     assert candidate["scope"] == "fix"
     assert candidate["title"] == "Add the missing check"
     assert converged["meta_candidate"] is None
+    state = runner.load_state(output_dir, repo)
+    assert state.status == "round2-converged"
+    assert state.round2_converged_path == str(converged_path.resolve())
 
 
 def test_synthesize_converged_collapses_duplicate_merges_and_surfaces_human_work(
