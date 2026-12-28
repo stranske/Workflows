@@ -239,15 +239,17 @@ def test_identify_mutation_targets_by_log_pattern():
 
 
 @pytest.mark.parametrize("python_version", ["3.13", "3.14"])
+@pytest.mark.parametrize("restore_bool_guard", [False, True], ids=["current", "bool-guard"])
 def test_manifest_synced_helpers_typecheck_without_repo_overrides(
-    tmp_path: Path, python_version: str
+    tmp_path: Path, python_version: str, restore_bool_guard: bool
 ) -> None:
-    """Check the trip-planner #2185 shipment for Python 3.13 and 3.14."""
+    """Exercise the trip-planner #2185 shipment and its original narrowing errors."""
     manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
     sources = {entry.target: entry.resolved_source for entry in manifest.section("scripts")}
+    reversal_target = "scripts/check_test_reversal.py"
     targets = (
         "scripts/check_docs_drift.py",
-        "scripts/check_test_reversal.py",
+        reversal_target,
         "scripts/sync_status_file_ignores.py",
     )
     for target in targets:
@@ -255,6 +257,11 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
         delivered = tmp_path / target
         delivered.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / sources[target], delivered)
+
+    if restore_bool_guard:
+        checker = tmp_path / reversal_target
+        source = checker.read_text(encoding="utf-8")
+        checker.write_text(source.replace("-> TypeGuard[_TestFunc]:", "-> bool:"), encoding="utf-8")
 
     (tmp_path / "pyproject.toml").write_text(
         "[tool.mypy]\nexplicit_package_bases = true\nnamespace_packages = true\n",
@@ -284,8 +291,17 @@ def test_manifest_synced_helpers_typecheck_without_repo_overrides(
         timeout=60,
     )
 
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"Success: no issues found in {len(targets)} source files" in result.stdout
+    output = result.stdout + result.stderr
+    if restore_bool_guard:
+        assert result.returncode == 1, output
+        errors = [line for line in result.stdout.splitlines() if ": error:" in line]
+        assert len(errors) == 4, output
+        assert all(line.startswith(f"{reversal_target}:") for line in errors), output
+        assert sum('Incompatible types in "yield"' in line for line in errors) == 2, output
+        assert sum('"stmt" has no attribute "name"' in line for line in errors) == 2, output
+    else:
+        assert result.returncode == 0, output
+        assert f"Success: no issues found in {len(targets)} source files" in result.stdout
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
