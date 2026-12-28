@@ -103,12 +103,18 @@ for (const { file, sources, entryPoints } of WORKFLOWS) {
 
     test(`${file} ${job} cannot load keepalive without the rate-limit receipt`, async (t) => {
       assert.ok(checkoutList, `${job} has no sparse checkout`);
-      const checkout = stageCheckout(t, checkoutList.listed, sources);
-      fs.rmSync(path.join(checkout, rateLimitReceipt), { force: true });
+      const { listed, loaded } = checkoutList;
+      const preFixEntries = listed.filter((entry) => entry !== rateLimitReceipt);
+      const checkout = stageCheckout(t, preFixEntries, sources);
 
-      await assert.rejects(loadScripts(checkout, checkoutList.loaded), {
-        code: 1,
-        stderr: /Cannot find module '\.\/rate_limit_receipt\.json'/,
+      await assert.rejects(loadScripts(checkout, loaded), (error) => {
+        assert.equal(error.code, 1);
+        assert.match(error.stderr, /Cannot find module '\.\/rate_limit_receipt\.json'/);
+        assert.match(
+          error.stderr,
+          /Require stack:\r?\n- .*rate_limit_receipt\.js\r?\n- .*keepalive_loop\.js/,
+        );
+        return true;
       });
     });
   }
