@@ -3,25 +3,23 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C11:61CBC:8A619B3:18EFD247:6B2FAE73 and timestamp 2026-12-26 12:09:23 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 8.15,
       "name": "Python CI / python 3.13",
       "url": "https://github.com/stranske/Counter_Risk/actions/runs/51720740291/job/159886846992"
     },
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": 2.7,
     "p50_series": {
-      "2026-12-20": 2.2666666666666666,
-      "2026-12-21": 2.2666666666666666,
       "2026-12-22": 2.2666666666666666,
       "2026-12-23": 2.216666666666667,
       "2026-12-24": 2.35,
-      "2026-12-26": 2.7
+      "2026-12-26": 2.7,
+      "2026-12-28": 2.7
     },
-    "p90": 7.35,
-    "sample_count": 116,
+    "p90": 7.356666666666667,
+    "sample_count": 115,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -30,25 +28,23 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C16:311A24:1359197E:37D2D912:6B2FAE76 and timestamp 2026-12-26 12:09:26 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 2.1,
       "name": "detect changed files",
       "url": "https://github.com/stranske/Deliverable-Render/actions/runs/51771615069/job/160050207585"
     },
-    "measured_at": "2026-12-26T11:38:13+00:00",
-    "p50": 0.75,
+    "measured_at": "2026-12-28T11:41:10+00:00",
+    "p50": 0.7666666666666667,
     "p50_series": {
-      "2026-12-20": 0.6833333333333333,
-      "2026-12-21": 0.7333333333333334,
       "2026-12-22": 0.7333333333333334,
       "2026-12-23": 0.7166666666666667,
       "2026-12-24": 0.7,
-      "2026-12-26": 0.75
+      "2026-12-26": 0.75,
+      "2026-12-28": 0.7666666666666667
     },
-    "p90": 0.9333333333333333,
-    "sample_count": 119,
+    "p90": 0.9416666666666667,
+    "sample_count": 146,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -57,25 +53,23 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C10:89894:1011575:2E63106:6B2FAE7A and timestamp 2026-12-26 12:09:30 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 7.333333333333333,
       "name": "docs guard",
       "url": "https://github.com/stranske/Doc-Lineage/actions/runs/51906123473/job/160485147388"
     },
-    "measured_at": "2026-12-26T11:38:13+00:00",
-    "p50": 1.55,
+    "measured_at": "2026-12-28T11:41:10+00:00",
+    "p50": 1.5833333333333333,
     "p50_series": {
-      "2026-12-20": 1.4333333333333333,
-      "2026-12-21": 1.425,
       "2026-12-22": 1.425,
       "2026-12-23": 1.525,
       "2026-12-24": 1.55,
-      "2026-12-26": 1.55
+      "2026-12-26": 1.55,
+      "2026-12-28": 1.5833333333333333
     },
-    "p90": 1.8966666666666672,
-    "sample_count": 75,
+    "p90": 1.8816666666666666,
+    "sample_count": 78,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -84,25 +78,23 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C10:80CBE:215CF19:608AF10:6B2FAE7D and timestamp 2026-12-26 12:09:33 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 5.6,
       "name": "Python CI / python 3.14",
       "url": "https://github.com/stranske/Fine-Art-Archive/actions/runs/51387079337/job/158778230836"
     },
-    "measured_at": "2026-12-26T11:38:13+00:00",
-    "p50": 2.783333333333333,
+    "measured_at": "2026-12-28T11:41:10+00:00",
+    "p50": 2.775,
     "p50_series": {
-      "2026-12-20": 0.26666666666666666,
-      "2026-12-21": 0.7416666666666667,
       "2026-12-22": 1.2166666666666666,
       "2026-12-23": 1.2583333333333333,
       "2026-12-24": 2.75,
-      "2026-12-26": 2.783333333333333
+      "2026-12-26": 2.783333333333333,
+      "2026-12-28": 2.775
     },
-    "p90": 3.396666666666667,
-    "sample_count": 45,
+    "p90": 3.3566666666666674,
+    "sample_count": 48,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -111,25 +103,23 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C13:73E62:20A38DD:5E6C98C:6B2FAE80 and timestamp 2026-12-26 12:09:36 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 7.166666666666667,
       "name": "Python CI / python 3.14",
       "url": "https://github.com/stranske/Inv-Man-Intake/actions/runs/51765841310/job/160033565692"
     },
-    "measured_at": "2026-12-26T11:38:13+00:00",
-    "p50": 3.35,
+    "measured_at": "2026-12-28T11:41:10+00:00",
+    "p50": 3.3666666666666667,
     "p50_series": {
-      "2026-12-20": 1.6,
-      "2026-12-21": 1.6,
       "2026-12-22": 2.2,
       "2026-12-23": 2.2,
       "2026-12-24": 3.1083333333333334,
-      "2026-12-26": 3.35
+      "2026-12-26": 3.35,
+      "2026-12-28": 3.3666666666666667
     },
-    "p90": 3.7333333333333334,
-    "sample_count": 111,
+    "p90": 3.7633333333333336,
+    "sample_count": 142,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -138,25 +128,23 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C10:80CBE:215E599:608F051:6B2FAE83 and timestamp 2026-12-26 12:09:39 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 4.683333333333334,
       "name": "Python CI / python 3.14",
       "url": "https://github.com/stranske/Manager-Database/actions/runs/51734228033/job/159930340120"
     },
-    "measured_at": "2026-12-26T11:38:13+00:00",
-    "p50": 3.4,
+    "measured_at": "2026-12-28T11:41:10+00:00",
+    "p50": 3.15,
     "p50_series": {
-      "2026-12-20": 2.8333333333333335,
-      "2026-12-21": 2.8333333333333335,
       "2026-12-22": 2.8583333333333334,
       "2026-12-23": 2.8583333333333334,
       "2026-12-24": 2.8083333333333336,
-      "2026-12-26": 3.4
+      "2026-12-26": 3.4,
+      "2026-12-28": 3.15
     },
-    "p90": 4.381666666666667,
-    "sample_count": 42,
+    "p90": 4.3066666666666675,
+    "sample_count": 63,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -165,19 +153,19 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C12:1F7F:243180F:692B25C:6B2FAE86 and timestamp 2026-12-26 12:09:42 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "longest_job": {
-      "minutes": 0.9,
+      "minutes": 0.9666666666666667,
       "name": "python ci / python 3.14",
-      "url": "https://github.com/stranske/Manager-Diagnostics/actions/runs/51866382944/job/160355365228"
+      "url": "https://github.com/stranske/Manager-Diagnostics/actions/runs/52001187451/job/160782697339"
     },
-    "measured_at": "2026-12-26T11:38:13+00:00",
-    "p50": 0.725,
+    "measured_at": "2026-12-28T11:41:10+00:00",
+    "p50": 0.7333333333333333,
     "p50_series": {
-      "2026-12-26": 0.725
+      "2026-12-26": 0.725,
+      "2026-12-28": 0.7333333333333333
     },
-    "p90": 0.8716666666666667,
-    "sample_count": 28,
+    "p90": 0.895,
+    "sample_count": 34,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -186,25 +174,23 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C15:34BB47:28C02C5:7621FEA:6B2FAE8A and timestamp 2026-12-26 12:09:46 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
-      "minutes": 1.7166666666666666,
+      "minutes": 4.433333333333334,
       "name": "python ci / python 3.14",
-      "url": "https://github.com/stranske/Manager-Mosaic/actions/runs/51674178379/job/159737579469"
+      "url": "https://github.com/stranske/Manager-Mosaic/actions/runs/51996145556/job/160766014447"
     },
-    "measured_at": "2026-12-26T11:38:13+00:00",
-    "p50": 1.3416666666666668,
+    "measured_at": "2026-12-28T11:41:10+00:00",
+    "p50": 1.35,
     "p50_series": {
-      "2026-12-20": 0.55,
-      "2026-12-21": 0.575,
       "2026-12-22": 0.6,
       "2026-12-23": 0.6,
       "2026-12-24": 1.275,
-      "2026-12-26": 1.3416666666666668
+      "2026-12-26": 1.3416666666666668,
+      "2026-12-28": 1.35
     },
-    "p90": 1.5650000000000002,
-    "sample_count": 82,
+    "p90": 1.5833333333333333,
+    "sample_count": 104,
     "share": 0.0,
     "status": "measured",
     "target": 10.0
@@ -213,18 +199,17 @@
     "daily_observations": {},
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C12:20D37B:87F45CF:187E9BC7:6B2FAE52 and timestamp 2026-12-26 12:08:50 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0444:15B0C2:45035DF:C799A56:6B325470 and timestamp 2026-12-28 12:22:08 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 3.6333333333333333,
-      "2026-12-21": 3.65,
       "2026-12-22": 3.6333333333333333,
       "2026-12-23": 3.65,
       "2026-12-24": 3.7,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
@@ -236,18 +221,17 @@
     "daily_observations": {},
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C10:89894:100781D:2E46671:6B2FAE55 and timestamp 2026-12-26 12:08:53 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0441:6AFF0:4074D5F:BAFE373:6B325473 and timestamp 2026-12-28 12:22:11 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 1.1583333333333332,
-      "2026-12-21": 1.2,
       "2026-12-22": 1.2,
       "2026-12-23": 1.25,
       "2026-12-24": 1.25,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
@@ -259,18 +243,17 @@
     "daily_observations": {},
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C11:61CBC:8A599DD:18EE5A2F:6B2FAE59 and timestamp 2026-12-26 12:08:57 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0444:11A5E7:42455AE:C02C1F0:6B325476 and timestamp 2026-12-28 12:22:14 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 3.0,
-      "2026-12-21": 2.6,
       "2026-12-22": 2.966666666666667,
       "2026-12-23": 2.7333333333333334,
       "2026-12-24": 3.091666666666667,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
@@ -282,7 +265,7 @@
     "daily_observations": {},
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C10:89894:1009253:2E4B2AA:6B2FAE5C and timestamp 2026-12-26 12:09:00 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 044B:21B8E5:24B526C:6A542BC:6B32547A and timestamp 2026-12-28 12:22:18 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "filed_under_24h": true,
     "filing_latency_hours": 0.12666666666666668,
     "first_over_target_at": "2026-11-27T11:38:25+00:00",
@@ -290,15 +273,14 @@
     "issue_numbers": [],
     "issue_updated_on": "2026-11-27",
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 4.875,
-      "2026-12-21": 5.05,
       "2026-12-22": 3.8833333333333333,
       "2026-12-23": 5.05,
       "2026-12-24": 7.6,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
@@ -310,18 +292,17 @@
     "daily_observations": {},
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C11:61CBC:8A5B5FF:18EEAC9C:6B2FAE5F and timestamp 2026-12-26 12:09:03 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0441:6AFF0:40775C7:BB05A0D:6B32547D and timestamp 2026-12-28 12:22:21 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 0.75,
-      "2026-12-21": 0.7083333333333333,
       "2026-12-22": 0.6416666666666666,
       "2026-12-23": 0.675,
       "2026-12-24": 0.7166666666666667,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
@@ -333,18 +314,17 @@
     "daily_observations": {},
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C10:89894:100ADE1:2E503BC:6B2FAE62 and timestamp 2026-12-26 12:09:06 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0444:11A5E7:424810A:C034140:6B325480 and timestamp 2026-12-28 12:22:24 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 3.3833333333333333,
-      "2026-12-21": 3.375,
       "2026-12-22": 3.3833333333333333,
       "2026-12-23": 3.375,
       "2026-12-24": 3.4,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
@@ -356,18 +336,17 @@
     "daily_observations": {},
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C11:61CBC:8A5D33F:18EF01DA:6B2FAE65 and timestamp 2026-12-26 12:09:09 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 044A:1ACE6:479B6A0:CEAFB1B:6B325483 and timestamp 2026-12-28 12:22:27 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 4.783333333333333,
-      "2026-12-21": 4.783333333333333,
       "2026-12-22": 4.783333333333333,
       "2026-12-23": 5.033333333333333,
       "2026-12-24": 5.15,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
@@ -377,24 +356,6 @@
   },
   "stranske/Workflows": {
     "daily_observations": {
-      "2026-11-27": {
-        "date": "2026-11-27",
-        "measured_at": "2026-11-27T11:38:25+00:00",
-        "p50_minutes": 5.733333333333333,
-        "run_attempt": 1,
-        "run_id": 45992095555,
-        "source_run_url": "https://github.com/stranske/Workflows/actions/runs/45992095555",
-        "window_start": "2026-11-20T11:38:25+00:00"
-      },
-      "2026-11-28": {
-        "date": "2026-11-28",
-        "measured_at": "2026-11-28T11:38:42+00:00",
-        "p50_minutes": 6.416666666666667,
-        "run_attempt": 1,
-        "run_id": 46140828271,
-        "source_run_url": "https://github.com/stranske/Workflows/actions/runs/46140828271",
-        "window_start": "2026-11-21T11:38:42+00:00"
-      },
       "2026-11-29": {
         "date": "2026-11-29",
         "measured_at": "2026-11-29T11:38:26+00:00",
@@ -610,22 +571,30 @@
         "run_id": 51942226469,
         "source_run_url": "https://github.com/stranske/Workflows/actions/runs/51942226469",
         "window_start": "2026-12-19T11:38:13+00:00"
+      },
+      "2026-12-28": {
+        "date": "2026-12-28",
+        "measured_at": "2026-12-28T11:41:10+00:00",
+        "p50_minutes": null,
+        "run_attempt": 1,
+        "run_id": 52287003774,
+        "source_run_url": "https://github.com/stranske/Workflows/actions/runs/52287003774",
+        "window_start": "2026-12-21T11:41:10+00:00"
       }
     },
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C10:89894:100CACD:2E55872:6B2FAE69 and timestamp 2026-12-26 12:09:13 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0440:F2D9B:25C347A:6D42059:6B325486 and timestamp 2026-12-28 12:22:30 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 8.191666666666666,
-      "2026-12-21": 9.1,
       "2026-12-22": 8.991666666666667,
       "2026-12-23": 8.991666666666667,
       "2026-12-24": 8.783333333333333,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
@@ -637,18 +606,17 @@
     "daily_observations": {},
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C11:61CBC:8A5F6CD:18EF6AF4:6B2FAE6C and timestamp 2026-12-26 12:09:16 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0443:246960:4060633:BA85996:6B32548A and timestamp 2026-12-28 12:22:34 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 4.533333333333333,
-      "2026-12-21": 4.6,
       "2026-12-22": 5.333333333333333,
       "2026-12-23": 5.283333333333333,
       "2026-12-24": 5.266666666666667,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
@@ -660,18 +628,17 @@
     "daily_observations": {},
     "distance": null,
     "drainable_in": 7,
-    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 8C16:311A24:1358F8B4:37D279BB:6B2FAE6F and timestamp 2026-12-26 12:09:19 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0449:3823D6:431CFDB:C29CFD5:6B32548D and timestamp 2026-12-28 12:22:37 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": null,
-    "measured_at": "2026-12-26T11:38:13+00:00",
+    "measured_at": "2026-12-28T11:41:10+00:00",
     "p50": null,
     "p50_series": {
-      "2026-12-20": 4.541666666666666,
-      "2026-12-21": 4.166666666666667,
       "2026-12-22": 4.125,
       "2026-12-23": 4.25,
       "2026-12-24": 5.291666666666667,
-      "2026-12-26": null
+      "2026-12-26": null,
+      "2026-12-28": null
     },
     "p90": null,
     "sample_count": 0,
