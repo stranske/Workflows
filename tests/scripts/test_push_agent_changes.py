@@ -620,6 +620,65 @@ def test_refusal_only_publish_binds_to_the_rejected_target_head(
     assert _git(agent_repo["remote"], "rev-parse", "refs/heads/feature") == advanced
 
 
+def test_refused_push_never_flattens_a_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "agent")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "agent@example.com")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "agent")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "agent@example.com")
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "feature", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "feature", str(work)], check=True)
+    (work / ".github/workflows").mkdir(parents=True)
+    (work / "src").mkdir()
+    (work / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
+    (work / "src/app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "feature base")
+    remote_tip = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-q", str(remote), "HEAD:refs/heads/feature")
+
+    _git(work, "branch", "main")
+    _git(work, "checkout", "-q", "main")
+    (work / ".github/workflows/ci.yml").write_text("name: CI\non: main\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "main workflow")
+    _git(work, "push", "-q", str(remote), "main:refs/heads/main")
+    _git(work, "checkout", "-q", "feature")
+    (work / "src/app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "feature work")
+    _git(work, "merge", "-q", "--no-ff", "main", "-m", "merge main with workflow")
+
+    hook = remote / "hooks/pre-receive"
+    hook.write_text(PRE_RECEIVE, encoding="utf-8")
+    hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
+
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.chdir(work)
+
+    merge_head = _git(work, "rev-parse", "HEAD")
+    assert len(_git(work, "rev-parse", "--parents", "-n1", "HEAD").split()) == 3
+
+    status = pac.push_agent_changes(
+        str(remote), "feature", tmp_path / "out" / pac.PATCH_NAME, sleep_seconds=0
+    )
+
+    assert status == 0
+    assert _git(remote, "rev-parse", "refs/heads/feature") == remote_tip
+    assert _git(work, "rev-parse", "HEAD") == merge_head
+    assert len(_git(work, "rev-parse", "--parents", "-n1", "HEAD").split()) == 3
+    outputs = _outputs(output)
+    assert outputs["push-outcome"] == pac.WORKFLOW_MERGE_PUSH_REFUSED
+    assert outputs["commit-sha"] == ""
+    assert outputs["refusal-head-sha"] == remote_tip
+    assert ".github/workflows/ci.yml" in outputs["refused-files"]
+
+
 def test_publish_does_not_split_for_other_failures_or_verification(
     agent_repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

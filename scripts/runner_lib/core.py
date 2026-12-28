@@ -1768,6 +1768,18 @@ def should_dispatch(
 
     if prior and prior.get("head_sha") == head_sha:
         status = str(prior.get("status") or "")
+        if (
+            status == "completed"
+            and (prior.get("completion") or {}).get("reason") == "workflow_merge_push_refused"
+        ):
+            return DebounceDecision(
+                False,
+                "merge-push-refused",
+                key,
+                prior_status=status,
+                prior_head_sha=head_sha,
+                drainable="a local agent must finish the merge and push",
+            )
         if status == "completed" and (
             _completion_was_unproductive(prior) or _completion_needs_continuation(prior)
         ):
@@ -1991,8 +2003,17 @@ def _authority_challenge_command(
 STORAGE_FAILURE_MESSAGE_MAX_CHARS = 200
 # Accepted runner completion reasons. workflow_file_refused: GitHub refused the push of a
 # `.github/workflows/` file from the App; the other changes were pushed (#6138).
+# workflow_merge_push_refused: the same refusal on an unpushed merge commit that must not be
+# flattened; a local agent must finish the merge (#6414).
 COMPLETION_REASONS = frozenset(
-    {"rate_limited", "failed", "progressed", "no_progress", "workflow_file_refused"}
+    {
+        "rate_limited",
+        "failed",
+        "progressed",
+        "no_progress",
+        "workflow_file_refused",
+        "workflow_merge_push_refused",
+    }
 )
 # API message text is untrusted. Discard credential-bearing diagnostics entirely:
 # guessing value boundaries can leave spaced, quoted or multiword secrets behind.
@@ -2197,7 +2218,7 @@ def record_completion(
     # The JS classifier supplies provider failures; productivity is reconciled here.
     # A workflow-file refusal stays visible even when the rest of the work was pushed: keepalive
     # uses it to stop re-running a hosted agent on work only a local agent can push (#6138).
-    if completion_reason == "workflow_file_refused":
+    if completion_reason in {"workflow_file_refused", "workflow_merge_push_refused"}:
         pass  # keep the refusal; productivity_fields still record whether the head moved
     elif produced_work is True:
         completion_reason = "progressed"
@@ -2230,6 +2251,8 @@ def record_completion(
         # remote head the rejected push targeted. ``observed_head_sha`` stays the productivity
         # evidence and may be a later head.
         record["completion"]["refused_head_sha"] = str(refused_head_sha or "").strip()
+    elif completion_reason == "workflow_merge_push_refused":
+        record["completion"]["refused_head_sha"] = str(refused_head_sha or head_sha or "").strip()
     if completion_reason == "rate_limited":
         ttl_config = json.loads(
             (

@@ -28,7 +28,8 @@ Subcommands:
     but refused files changed.
 
 Outputs (appended to ``$GITHUB_OUTPUT`` when set, each name prefixed by ``$PUSH_OUTPUT_PREFIX``):
-``push-outcome`` (``pushed`` or ``workflow_file_refused``), ``refused-files`` (comma-separated),
+``push-outcome`` (``pushed``, ``workflow_file_refused``, or ``workflow_merge_push_refused``),
+``refused-files`` (comma-separated),
 ``refusal-head-sha`` (the verified delivery SHA, or for a refusal-only round the exact remote head
 the rejected push targeted), ``refused-patch`` and ``commit-sha``.
 """
@@ -51,6 +52,9 @@ WORKFLOW_DIR = ".github/workflows/"
 PATCH_NAME = "refused-workflow-files.patch"
 COMMENT_MARKER = "<!-- refused-workflow-files:v1 -->"
 WORKFLOW_FILE_REFUSED = "workflow_file_refused"
+# GitHub refused a push that still carries an unpushed merge commit whose history touches a
+# workflow file. Flattening would drop the merge (#6414).
+WORKFLOW_MERGE_PUSH_REFUSED = "workflow_merge_push_refused"
 # GitHub's wording: "refusing to allow a GitHub App to create or update workflow
 # `.github/workflows/x.yml` without `workflows` permission". OAuth Apps and tokens get the same
 # sentence with a different subject; all of them are the same permission refusal.
@@ -77,6 +81,7 @@ class Split:
     patch_path: Path
     remaining: bool
     rejected_head: str = ""
+    blocked_merge: bool = False
 
 
 def is_workflow_refusal(log: str) -> bool:
@@ -186,6 +191,11 @@ def _exists_at(rev: str, path: str) -> bool:
     return _git("cat-file", "-e", f"{rev}:{path}", check=False).returncode == 0
 
 
+def _unpushed_includes_merge(base: str) -> bool:
+    log = _git("log", "--format=%P", f"{base}..HEAD").stdout.strip()
+    return any(len(parents.split()) >= 2 for parents in log.splitlines() if parents)
+
+
 def _save_patch(patch_path: Path, base: str, files: list[str]) -> None:
     """Write the refused changes without dropping an earlier refusal in this job.
 
@@ -228,6 +238,26 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
             )
     else:
         _save_patch(patch_path, base, files)
+    if files and _unpushed_includes_merge(base):
+        _write_outputs(
+            push_outcome=WORKFLOW_MERGE_PUSH_REFUSED,
+            refused_files=",".join(_refused_so_far(files)),
+            refused_patch=str(patch_path),
+            refusal_head_sha=base,
+        )
+        print(
+            f"::warning::GitHub refused {len(files)} workflow file(s) on an unpushed merge commit "
+            f"({', '.join(files)}). Leaving the branch unchanged; a local agent must finish the "
+            "merge and push.",
+            file=sys.stderr,
+        )
+        return Split(
+            files=files,
+            patch_path=patch_path,
+            remaining=False,
+            rejected_head=base,
+            blocked_merge=True,
+        )
     message = _git("log", "-1", "--format=%B", "HEAD").stdout.strip() or "Agent update"
 
     # One new commit replaces the agent's commits: GitHub checks every pushed commit, so a later
@@ -301,6 +331,9 @@ def push_agent_changes(
             except PushError as exc:
                 print(f"::error::{exc}", file=sys.stderr)
                 return 1
+            if split.blocked_merge:
+                _write_outputs(commit_sha="", changes_made="false")
+                return 0
             if not split.remaining:
                 _write_outputs(commit_sha="", changes_made="false")
                 print("::notice::Only refused workflow files changed; nothing else to push.")
@@ -373,6 +406,9 @@ def publish_with_refusal_recovery(
         except PushError as exc:
             print(f"::error::{exc}", file=sys.stderr)
             return 1, ""
+        if split.blocked_merge:
+            _write_outputs(commit_sha="", changes_made="false")
+            return 78, ""
         if not split.remaining:
             return 78, ""
         status, sha, log = _run_publisher(remote, branch, **kwargs)
