@@ -215,6 +215,48 @@ def _needs_verdict_from_context(context: SummaryContext) -> NeedsVerdict | None:
     return verdict
 
 
+def _should_inspect_cosmetic_artifacts(
+    context: SummaryContext,
+    *,
+    needs_verdict: NeedsVerdict | None = None,
+) -> bool:
+    python_result = _normalize(context.python_result or "success")
+    if python_result not in ("success", "skipped"):
+        return True
+    if needs_verdict is None:
+        return False
+    return any(job in needs_verdict.failed_jobs for job in ("python-ci", "python-ci-grammar"))
+
+
+def _cosmetic_repair_classification(
+    context: SummaryContext,
+) -> tuple[bool, tuple[str, ...], bool]:
+    records = _load_summary_records(context.artifacts_root)
+    cosmetic_failure, failure_checks = _detect_cosmetic_failure(records)
+    return cosmetic_failure, failure_checks, "format" in failure_checks
+
+
+def _summary_result_for_needs_verdict(
+    context: SummaryContext,
+    needs_verdict: NeedsVerdict,
+    *,
+    lines: list[str] | None = None,
+) -> SummaryResult:
+    cosmetic_failure = False
+    failure_checks: tuple[str, ...] = ()
+    format_failure = False
+    if _should_inspect_cosmetic_artifacts(context, needs_verdict=needs_verdict):
+        cosmetic_failure, failure_checks, format_failure = _cosmetic_repair_classification(context)
+    return SummaryResult(
+        lines=lines if lines is not None else ["### Gate status", needs_verdict.description],
+        state=needs_verdict.state,
+        description=needs_verdict.description,
+        cosmetic_failure=cosmetic_failure,
+        failure_checks=failure_checks,
+        format_failure=format_failure,
+    )
+
+
 def _pick_best(outcomes: Iterable[str]) -> str:
     best = "pending"
     for outcome in outcomes:
@@ -445,11 +487,7 @@ def summarize(context: SummaryContext) -> SummaryResult:
 
     needs_verdict = _needs_verdict_from_context(context)
     if needs_verdict is not None:
-        return SummaryResult(
-            lines=["### Gate status", needs_verdict.description],
-            state=needs_verdict.state,
-            description=needs_verdict.description,
-        )
+        return _summary_result_for_needs_verdict(context, needs_verdict)
 
     if context.delivery_seal_required and not context.delivery_seal_valid:
         reason = context.delivery_seal_reason or "exact-head seal missing"
@@ -484,11 +522,7 @@ def summarize(context: SummaryContext) -> SummaryResult:
             )
         needs_verdict = _needs_verdict_from_context(context)
         if needs_verdict is not None:
-            return SummaryResult(
-                lines=lines,
-                state=needs_verdict.state,
-                description=needs_verdict.description,
-            )
+            return _summary_result_for_needs_verdict(context, needs_verdict, lines=lines)
         test_quality_result = _normalize(context.test_quality_result or "skipped")
         if test_quality_result == "cancelled":
             return SummaryResult(
