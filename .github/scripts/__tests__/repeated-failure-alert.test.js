@@ -9,6 +9,7 @@ const {
   GitHubRefusalError,
   composeIssueBody,
   countFailureStreak,
+  issueTitle,
   processRepeatedFailureAlert,
   replayAlertOpens,
   WATCHED_WORKFLOWS,
@@ -98,7 +99,15 @@ function makeOctokit(state, { failOperations = new Set() } = {}) {
           }
           const marker = Object.values(WATCHED_WORKFLOWS).map((cfg) => cfg.marker).find((m) => q.includes(m));
           const hits = state.issues.filter((issue) => (!marker || (issue.body || '').includes(marker)));
-          return { data: { items: hits.map((issue) => ({ ...issue, pull_request: undefined })) } };
+          return {
+            data: {
+              items: hits.map((issue) => ({
+                ...issue,
+                updated_at: issue.updated_at || issue.created_at || '2026-01-01T00:00:00Z',
+                pull_request: undefined,
+              })),
+            },
+          };
         },
       },
     },
@@ -209,6 +218,51 @@ test('cancelled and skipped runs neither count nor end a streak; other branches 
   ];
   const { streak } = countFailureStreak(runs);
   assert.equal(streak, 3);
+});
+
+test('prefers an open alert issue over a more recently updated closed issue', async () => {
+  const state = makeStore();
+  const workflowName = 'Merge Sync PRs';
+  const workflowFile = WATCHED_WORKFLOWS[workflowName].workflowFile;
+  const marker = WATCHED_WORKFLOWS[workflowName].marker;
+  const octokit = makeOctokit(state);
+  const failures = [
+    run({ id: 3, conclusion: 'failure', created_at: '2026-12-27T12:00:00Z' }),
+    run({ id: 2, conclusion: 'failure', created_at: '2026-12-27T11:00:00Z' }),
+    run({ id: 1, conclusion: 'failure', created_at: '2026-12-27T10:00:00Z' }),
+  ];
+  seedRuns(state, workflowFile, failures);
+  state.issues.push({
+    number: 20,
+    state: 'open',
+    title: issueTitle(workflowName),
+    body: `${composeIssueBody({
+      config: WATCHED_WORKFLOWS[workflowName],
+      workflowName,
+      failuresOldestFirst: failures,
+    })}`,
+    labels: [{ name: 'priority:high' }],
+    closed_at: null,
+    updated_at: '2026-12-20T00:00:00Z',
+  });
+  state.issues.push({
+    number: 5,
+    state: 'closed',
+    title: 'old alert',
+    body: `closed body\n${marker}`,
+    labels: [{ name: 'priority:high' }],
+    closed_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-28T00:00:00Z',
+  });
+  const result = await processRepeatedFailureAlert({
+    octokit,
+    owner: 'stranske',
+    repo: 'Workflows',
+    workflowName,
+  });
+  assert.equal(result.action, 'updated');
+  assert.equal(result.issue, 20);
+  assert.equal(state.issues.length, 2);
 });
 
 test('when github.token client answers 403 the job refuses and opens nothing', async () => {

@@ -1,7 +1,5 @@
 'use strict';
 
-const { Octokit } = require('@octokit/rest');
-
 const STREAK_START = '<!-- streak:start -->';
 const STREAK_END = '<!-- streak:end -->';
 const REOPEN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -204,8 +202,10 @@ async function findTrackedIssue(octokit, owner, repo, marker) {
   if (!issues.length) {
     return null;
   }
-  issues.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-  return issues[0];
+  const open = issues.filter((item) => item.state === 'open');
+  const pool = open.length ? open : issues;
+  pool.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+  return pool[0];
 }
 
 function withinReopenWindow(closedAt, nowMs) {
@@ -372,6 +372,7 @@ async function main() {
     process.exitCode = 1;
     return;
   }
+  const { Octokit } = require('@octokit/rest');
   const octokit = new Octokit({ auth: token });
   try {
     await processRepeatedFailureAlert({ octokit, owner, repo, workflowName });
