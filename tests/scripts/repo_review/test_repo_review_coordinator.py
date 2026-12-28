@@ -2841,3 +2841,129 @@ def test_run_skips_auto_archive_for_focused_diagnostic_repos(
     )
     assert coordinator.run(args) == 0
     assert "focused diagnostic run" in capsys.readouterr().out
+
+
+def test_run_product_user_sessions_timeout_uses_process_group_termination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+    import subprocess
+    from unittest.mock import MagicMock
+
+    script = tmp_path / "scripts" / "product_user_session.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("# stub\n", encoding="utf-8")
+    config = tmp_path / "config" / "product_user_sessions.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{}", encoding="utf-8")
+    registry = tmp_path / "config" / "repo_review_registry.json"
+    registry.write_text("{}", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS", 2)
+
+    mock_proc = MagicMock()
+    mock_proc.pid = 4242
+    mock_proc.poll.return_value = None
+    mock_proc.wait.side_effect = [
+        subprocess.TimeoutExpired(cmd=["python"], timeout=1),
+        None,
+    ]
+    mock_proc.returncode = -15
+
+    popen_calls: list[dict[str, object]] = []
+    killpg_calls: list[tuple[int, int]] = []
+
+    def fake_popen(_cmd, **kwargs):
+        popen_calls.append(kwargs)
+        return mock_proc
+
+    monkeypatch.setattr(coordinator.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(coordinator.os, "getpgid", lambda _pid: 4242)
+
+    def capture_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+
+    monkeypatch.setattr(coordinator.os, "killpg", capture_killpg)
+
+    args = SimpleNamespace(
+        repos=None,
+        output_dir=str(output_dir),
+        registry=str(registry),
+        agents=None,
+    )
+    result = coordinator.run_product_user_sessions(args)
+    assert result is not None
+    assert result.succeeded is False
+    assert "timed out after 1s" in result.notes
+    assert popen_calls and popen_calls[0].get("start_new_session") is True
+    assert killpg_calls == [(4242, signal.SIGTERM)]
+
+
+def test_deliberate_break_coordinator_timeout_without_killpg_fails_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Acceptance for #6536: SIGTERM-only teardown must fail the coordinator regression."""
+
+    import contextlib
+    import signal
+    import subprocess
+    from unittest.mock import MagicMock
+
+    def broken_terminate(proc: subprocess.Popen[bytes], *, term_grace_seconds: int) -> bool:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=term_grace_seconds)
+        return False
+
+    monkeypatch.setattr(coordinator, "_terminate_subprocess_group", broken_terminate)
+
+    script = tmp_path / "scripts" / "product_user_session.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("# stub\n", encoding="utf-8")
+    config = tmp_path / "config" / "product_user_sessions.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{}", encoding="utf-8")
+    registry = tmp_path / "config" / "repo_review_registry.json"
+    registry.write_text("{}", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(coordinator, "PRODUCT_USER_SESSIONS_TERM_GRACE_SECONDS", 2)
+
+    mock_proc = MagicMock()
+    mock_proc.pid = 4242
+    mock_proc.poll.return_value = None
+    mock_proc.wait.side_effect = [
+        subprocess.TimeoutExpired(cmd=["python"], timeout=1),
+        None,
+    ]
+    mock_proc.returncode = -15
+
+    popen_calls: list[dict[str, object]] = []
+    killpg_calls: list[tuple[int, int]] = []
+
+    def fake_popen(_cmd, **kwargs):
+        popen_calls.append(kwargs)
+        return mock_proc
+
+    monkeypatch.setattr(coordinator.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(coordinator.os, "getpgid", lambda _pid: 4242)
+
+    def capture_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+
+    monkeypatch.setattr(coordinator.os, "killpg", capture_killpg)
+
+    args = SimpleNamespace(
+        repos=None,
+        output_dir=str(output_dir),
+        registry=str(registry),
+        agents=None,
+    )
+    coordinator.run_product_user_sessions(args)
+    with pytest.raises(AssertionError):
+        assert killpg_calls == [(4242, signal.SIGTERM)]

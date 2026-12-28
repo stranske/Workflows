@@ -1450,6 +1450,58 @@ def test_coordinator_runs_sessions_even_when_review_fails_and_preserves_exit_cod
     assert called == ["ran"]
 
 
+def test_stop_rule_pending_while_attempts_stuck_running() -> None:
+    repo = "stranske/Demo-Product"
+    cfg = {
+        "stop_rule": {
+            "decided": "2026-12-24",
+            "products": [repo],
+            "min_new_confirmed_faults": 4,
+        },
+    }
+    state = {
+        "attempts": [
+            {
+                "repo": repo,
+                "date": f"2026-12-2{4 + idx}",
+                "started_at": f"2026-12-2{4 + idx}T01:00:00+00:00",
+                "result": "running",
+            }
+            for idx in range(1, 4)
+        ],
+    }
+    stop_eval = pus.evaluate_stop_rule(cfg, state)
+    assert stop_eval["verdict"] == pus.STOP_RULE_PENDING_VERDICT
+    assert repo not in stop_eval["not_measured"]
+
+
+def test_stop_rule_counts_interrupted_failures_as_not_measured() -> None:
+    repo = "stranske/Demo-Product"
+    cfg = {
+        "stop_rule": {
+            "decided": "2026-12-24",
+            "products": [repo],
+            "min_new_confirmed_faults": 4,
+        },
+    }
+    state = {
+        "attempts": [
+            {
+                "repo": repo,
+                "date": f"2026-12-2{4 + idx}",
+                "started_at": f"2026-12-2{4 + idx}T01:00:00+00:00",
+                "ended_at": f"2026-12-2{4 + idx}T02:00:00+00:00",
+                "result": "failed",
+                "reason": "interrupted",
+            }
+            for idx in range(1, 4)
+        ],
+    }
+    stop_eval = pus.evaluate_stop_rule(cfg, state)
+    assert stop_eval["verdict"] == pus.STOP_RULE_FAIL_VERDICT
+    assert stop_eval["not_measured"] == {repo: "interrupted"}
+
+
 def test_interrupted_attempt_counts_as_failed_at_next_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
@@ -1544,6 +1596,24 @@ def test_interrupted_attempt_counts_as_failed_at_next_run(
     assert rc_report == 0
     assert f"{repo}: not measured (interrupted)" in report_out
     assert f"not measured: {repo} (interrupted)" in report_out.splitlines()[-1]
+
+
+def test_deliberate_break_skipping_mark_running_interrupted_fails_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Acceptance for #6536: leaving ``running`` attempts must fail the interrupted regression."""
+
+    def noop_mark_running_interrupted(self: pus.SessionStateStore) -> dict[str, object]:
+        return self.state
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            pus.SessionStateStore,
+            "mark_running_interrupted",
+            noop_mark_running_interrupted,
+        )
+        with pytest.raises(AssertionError):
+            test_interrupted_attempt_counts_as_failed_at_next_run(tmp_path, patched, capsys)
 
 
 def test_coordinator_time_limit_ends_the_agents(
