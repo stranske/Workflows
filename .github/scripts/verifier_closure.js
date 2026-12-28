@@ -124,19 +124,21 @@ async function closeVerifiedSources({ github, context, core, verdict, mergeSha, 
       continue;
     }
     let openSiblingPullRequest = false;
-    try {
-      openSiblingPullRequest = await hasOpenSiblingPullRequest({
-        github,
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        issueNumber: plan.issue_number,
-        excludingPrNumber: prNumber,
-      });
-    } catch (error) {
-      core?.warning?.(
-        `Open sibling pull request search failed for #${plan.issue_number}: ${error.message}`);
-      report('kept open', 'open-sibling-pull-request-search-failed');
-      continue;
+    if (verdict === 'PASS') {
+      try {
+        openSiblingPullRequest = await hasOpenSiblingPullRequest({
+          github,
+          owner: context.repo.owner,
+          repo: context.repo.repo,
+          issueNumber: plan.issue_number,
+          excludingPrNumber: prNumber,
+        });
+      } catch (error) {
+        core?.warning?.(
+          `Open sibling pull request search failed for #${plan.issue_number}: ${error.message}`);
+        report('kept open', 'open-sibling-pull-request-search-failed');
+        continue;
+      }
     }
     const { rule, reason, gate_source: gateSource } = closureDecision({ verdict, mergeSha, plan,
       result: results.find(r => r.issue_number === plan.issue_number), ci, currentBody: issue.body,
