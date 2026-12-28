@@ -45,6 +45,14 @@ test('classifies python code changes', () => {
   assert.equal(outputs['is-docs-only'], 'false');
 });
 
+test('a lock refresh runs the Python tests', () => {
+  for (const file of ['requirements.lock', 'requirements-dev.lock', 'uv.lock']) {
+    const outputs = outputsFor([file]);
+    assert.equal(outputs['is-python-code'], 'true', file);
+    assert.equal(outputs['is-docs-only'], 'false', file);
+  }
+});
+
 test('classifies Trend preset data changes as python code', () => {
   const outputs = outputsFor(['src/trend_analysis/preset_data/momentum.yml']);
   assert.equal(outputs['is-python-code'], 'true');
@@ -97,14 +105,14 @@ test('empty diff does not enable categories', () => {
   assert.equal(outputs['affected-consumers'], '[]');
 });
 
-test('force-full override enables every category output', () => {
+test('force-full override runs every job, so skip categories stay off', () => {
   const outputs = outputsFor(['README.md'], { forceFull: true });
-  assert.equal(outputs['is-docs-only'], 'true');
+  assert.equal(outputs['is-docs-only'], 'false');
   assert.equal(outputs['is-python-code'], 'true');
   assert.equal(outputs['is-workflow-change'], 'true');
   assert.equal(outputs['is-security-relevant'], 'true');
   assert.equal(outputs['is-template-change'], 'true');
-  assert.equal(outputs['is-test-only'], 'true');
+  assert.equal(outputs['is-test-only'], 'false');
 });
 
 test('parses classification YAML config', () => {
