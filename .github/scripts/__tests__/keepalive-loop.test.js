@@ -908,6 +908,32 @@ test('task appendix keeps legacy acceptance when no runnable gates exist', async
   assert.match(appendix, /without a backticked pytest command/);
 });
 
+test('acceptanceGatePlan resolves #6358 gates from PR when linked issue is unavailable', async () => {
+  const legacyLine =
+    '- [ ] Either a merged fix includes a passing regression test for `scripts/repo_review_round2_runner.py` '
+    + 'that verifies monthly extensions require `--extend-pick`, or a closing comment cites the code or test '
+    + 'showing that monthly extensions already require `--extend-pick`.';
+  const pr = {
+    number: 6370,
+    head: { sha: 'gate-head' },
+    body: `Closes #6358
+### Acceptance Criteria
+${legacyLine}`,
+  };
+  const github = {
+    rest: {
+      issues: {
+        get: async () => {
+          throw Object.assign(new Error('Not Found'), { status: 404 });
+        },
+      },
+    },
+  };
+  const plan = await acceptanceGatePlan({ github, context: {}, pr, state: {} });
+  assert.equal(plan.total, 2);
+  assert.match(plan.commands[0].command, /test_monthly_extend_candidates_stay_off_auto_queue_for_extend_pick/);
+});
+
 test('task appendix resolves #6358 legacy acceptance when gate markdown is non-runnable', async () => {
   const legacyLine =
     '- [ ] Either a merged fix includes a passing regression test for `scripts/repo_review_round2_runner.py` '

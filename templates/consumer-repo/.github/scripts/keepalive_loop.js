@@ -71,9 +71,20 @@ async function resolveAcceptanceMarkdown(markdown, issueNumber) {
 async function acceptanceGatePlan({ github, context, pr, state, markdown: issueSnapshot }) {
   const issueNumber = extractIssueNumberFromPull(pr);
   // Deliberately bypass the API cache: edits must affect this verify round.
-  let markdown = issueSnapshot ?? (issueNumber
-    ? (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || ''
-    : pr.body || '');
+  let linkedIssueFetchFailed = false;
+  let markdown = issueSnapshot;
+  if (markdown == null) {
+    if (issueNumber) {
+      try {
+        markdown = (await github.rest.issues.get({ ...context.repo, issue_number: issueNumber })).data.body || '';
+      } catch (error) {
+        linkedIssueFetchFailed = true;
+        markdown = '';
+      }
+    } else {
+      markdown = pr.body || '';
+    }
+  }
   markdown = await resolveAcceptanceMarkdown(markdown, issueNumber);
   let commands = await extractAcceptanceCommands(markdown);
   // Acceptance often lives only on the PR; fall back before reporting 0/0 gates.
@@ -90,6 +101,9 @@ async function acceptanceGatePlan({ github, context, pr, state, markdown: issueS
         commands = prCommands;
       }
     }
+  }
+  if (linkedIssueFetchFailed && commands.length === 0) {
+    throw new Error('Linked issue unavailable');
   }
   const authored = markdown.replace(/(?:\n)?^Deterministic gates: \d+\/\d+ passed[^\S\n]*\n?(?:Criterion \d+:.*\n?)*/gm, '');
   const sections = parseScopeTasksAcceptanceSections(authored);
