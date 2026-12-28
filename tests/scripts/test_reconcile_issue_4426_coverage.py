@@ -430,11 +430,7 @@ def test_execution_reconciliation_records_policy_drift_without_rewriting_history
         baseline = comparison["baselines_by_runtime"][version]
         assert baseline["settings"]["coverage"]["run"] == final["coverage"]["run"]
         assert baseline["settings"]["workers_observed"] == final["workers_observed"] == 4
-        assert (
-            baseline["settings"]["marker"]
-            == final["marker"]
-            == "not quarantine and not slow and not requires_network"
-        )
+        assert baseline["settings"]["marker"] == final["marker"] == "not quarantine and not slow"
         assert baseline["differences_from_final"]["python"] == {
             "baseline": python,
             "final": "3.14.10",
