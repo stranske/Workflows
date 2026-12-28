@@ -660,7 +660,7 @@ def test_stable_sync_timeline_counts_matching_repo_number_only():
             "created_at": "2026-01-05T00:00:00Z",
         },
         {
-            "repo": "stranske/Collab-Admin",
+            "repo": "stranske/OtherApp",
             "number": 7,
             "event": "head_ref_force_pushed",
             "created_at": "2026-01-05T00:00:00Z",
