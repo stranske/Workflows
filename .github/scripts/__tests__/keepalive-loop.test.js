@@ -9510,89 +9510,102 @@ test('updateKeepaliveLoopSummary displays LLM provider analysis details', async 
   assert.equal(github.actions.length, 2);
   assert.equal(github.actions[0].type, 'update');
   assert.match(github.actions[0].body, /### 🧠 Task Analysis/);
-  assert.match(github.actions[0].body, /GitHub Models \(primary\)/);
+  assert.match(github.actions[0].body, /\| Provider \| ✅ GitHub Models \|/);
+  assert.doesNotMatch(github.actions[0].body, /GitHub Models \(primary\)/);
+  assert.doesNotMatch(github.actions[0].body, /Primary provider|unavailable|> ⚠️/i);
   assert.match(github.actions[0].body, /Confidence \| 95%/);
 });
 
-test('updateKeepaliveLoopSummary shows fallback warning for OpenAI provider', async () => {
-  const existingState = formatStateComment({
-    trace: 'trace-openai',
-    iteration: 1,
-    max_iterations: 5,
-    failure_threshold: 3,
-  });
-  const github = buildGithubStub({
-    comments: [{ id: 78, body: existingState, html_url: 'https://example.com/78' }],
-  });
-  await updateKeepaliveLoopSummary({
-    github,
-    context: buildContext(123),
-    core: buildCore(),
-    inputs: {
-      prNumber: 123,
-      action: 'run',
-      runResult: 'success',
-      gateConclusion: 'success',
-      tasksTotal: 4,
-      tasksUnchecked: 2,
-      keepaliveEnabled: true,
-      autofixEnabled: false,
-      iteration: 1,
-      maxIterations: 5,
-      failureThreshold: 3,
+for (const loopPath of [
+  '../keepalive_loop.js',
+  '../../../templates/consumer-repo/.github/scripts/keepalive_loop.js',
+]) {
+  test(`the task analysis names the provider without a false warning (openai, ${loopPath})`, async () => {
+    const { updateKeepaliveLoopSummary: updateSummary } = require(loopPath);
+    const existingState = formatStateComment({
       trace: 'trace-openai',
-      llm_provider: 'openai',
-      llm_confidence: 0.87,
-      llm_analysis_run: true,
-    },
-  });
-
-  assert.equal(github.actions.length, 2);
-  assert.equal(github.actions[0].type, 'update');
-  assert.match(github.actions[0].body, /### 🧠 Task Analysis/);
-  assert.match(github.actions[0].body, /OpenAI \(fallback\)/);
-  assert.match(github.actions[0].body, /Primary provider.*was unavailable/);
-});
-
-test('updateKeepaliveLoopSummary shows regex fallback warning', async () => {
-  const existingState = formatStateComment({
-    trace: 'trace-regex',
-    iteration: 1,
-    max_iterations: 5,
-    failure_threshold: 3,
-  });
-  const github = buildGithubStub({
-    comments: [{ id: 79, body: existingState, html_url: 'https://example.com/79' }],
-  });
-  await updateKeepaliveLoopSummary({
-    github,
-    context: buildContext(123),
-    core: buildCore(),
-    inputs: {
-      prNumber: 123,
-      action: 'run',
-      runResult: 'success',
-      gateConclusion: 'success',
-      tasksTotal: 4,
-      tasksUnchecked: 2,
-      keepaliveEnabled: true,
-      autofixEnabled: false,
       iteration: 1,
-      maxIterations: 5,
-      failureThreshold: 3,
-      trace: 'trace-regex',
-      llm_provider: 'regex-fallback',
-      llm_confidence: 0.7,
-      llm_analysis_run: true,
-    },
+      max_iterations: 5,
+      failure_threshold: 3,
+    });
+    const github = buildGithubStub({
+      comments: [{ id: 78, body: existingState, html_url: 'https://example.com/78' }],
+    });
+    await updateSummary({
+      github,
+      context: buildContext(123),
+      core: buildCore(),
+      inputs: {
+        prNumber: 123,
+        action: 'run',
+        runResult: 'success',
+        gateConclusion: 'success',
+        tasksTotal: 4,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 1,
+        maxIterations: 5,
+        failureThreshold: 3,
+        trace: 'trace-openai',
+        llm_provider: 'openai',
+        llm_confidence: 0.87,
+        llm_analysis_run: true,
+      },
+    });
+
+    assert.equal(github.actions.length, 2);
+    assert.equal(github.actions[0].type, 'update');
+    assert.match(github.actions[0].body, /### 🧠 Task Analysis/);
+    assert.match(github.actions[0].body, /\| Provider \| ✅ OpenAI \|/);
+    assert.doesNotMatch(github.actions[0].body, /OpenAI \(fallback\)/);
+    assert.doesNotMatch(github.actions[0].body, /Primary provider/i);
+    assert.doesNotMatch(github.actions[0].body, /unavailable/i);
+    assert.doesNotMatch(github.actions[0].body, /> ⚠️/);
   });
 
-  assert.equal(github.actions.length, 2);
-  assert.equal(github.actions[0].type, 'update');
-  assert.match(github.actions[0].body, /### 🧠 Task Analysis/);
-  assert.match(github.actions[0].body, /Regex \(fallback\)/);
-  assert.match(github.actions[0].body, /Primary provider.*was unavailable/);
-});
+  test(`the task analysis names the provider without a false warning (regex-fallback, ${loopPath})`, async () => {
+    const { updateKeepaliveLoopSummary: updateSummary } = require(loopPath);
+    const existingState = formatStateComment({
+      trace: 'trace-regex',
+      iteration: 1,
+      max_iterations: 5,
+      failure_threshold: 3,
+    });
+    const github = buildGithubStub({
+      comments: [{ id: 79, body: existingState, html_url: 'https://example.com/79' }],
+    });
+    await updateSummary({
+      github,
+      context: buildContext(123),
+      core: buildCore(),
+      inputs: {
+        prNumber: 123,
+        action: 'run',
+        runResult: 'success',
+        gateConclusion: 'success',
+        tasksTotal: 4,
+        tasksUnchecked: 2,
+        keepaliveEnabled: true,
+        autofixEnabled: false,
+        iteration: 1,
+        maxIterations: 5,
+        failureThreshold: 3,
+        trace: 'trace-regex',
+        llm_provider: 'regex-fallback',
+        llm_confidence: 0.7,
+        llm_analysis_run: true,
+      },
+    });
+
+    assert.equal(github.actions.length, 2);
+    assert.equal(github.actions[0].type, 'update');
+    assert.match(github.actions[0].body, /### 🧠 Task Analysis/);
+    assert.match(github.actions[0].body, /\| Provider \| 🔶 Regex \(fallback\) \|/);
+    assert.match(github.actions[0].body, /> ⚠️ .*Regex \(fallback\)/);
+    assert.doesNotMatch(github.actions[0].body, /Primary provider \(GitHub Models\)/);
+  });
+}
 
 test('updateKeepaliveLoopSummary prints policy_version when exploration delegation fires', async () => {
   const github = buildGithubStub({
