@@ -262,7 +262,7 @@ jobs:
           github.event_name == 'pull_request_target' &&
           steps.eligibility.outputs.should-run == 'true' &&
           steps.api_client_base.outputs.available != 'true'
-        uses: "stranske/Workflows/.github/actions/setup-api-client@e98a992eaf37ef30dbb79969fc9ee3de1548cad6" # v1.58.1
+        uses: "stranske/Workflows/.github/actions/setup-api-client@2687998d2e24498b44597b1ee014df4f1b51da73" # v1.59.0
         with:
           # named inputs, not the whole secrets context (see #3185)
           github_token: ${{ github.token }}
@@ -360,7 +360,7 @@ jobs:
           steps.eligibility.outputs.should-run == 'true' &&
           github.event_name == 'pull_request' &&
           steps.api_client_head.outputs.available != 'true'
-        uses: "stranske/Workflows/.github/actions/setup-api-client@e98a992eaf37ef30dbb79969fc9ee3de1548cad6" # v1.58.1
+        uses: "stranske/Workflows/.github/actions/setup-api-client@2687998d2e24498b44597b1ee014df4f1b51da73" # v1.59.0
         with:
           # named inputs, not the whole secrets context (see #3185)
           github_token: ${{ github.token }}
