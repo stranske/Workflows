@@ -8,6 +8,7 @@ const {
   discoverWorkflowRuns,
   collectBlockerData,
   prepareGateBlockerPublish,
+  upsertGateBlockerComment,
   propagateGateCommitStatus,
   resolveAutofixContext,
   inspectFailingJobs,
@@ -1185,6 +1186,73 @@ function publishSummaryWorkflowScript() {
   const block = step.split('          script: |\n')[1].split('      - name:')[0];
   return block.split('\n').filter(line => line.trim()).map(line => line.slice(12)).join('\n');
 }
+
+test('upsertGateBlockerComment removes anchored comment when Gate is green', async () => {
+  const deleted = [];
+  const notices = [];
+  const core = {
+    ...createCore(),
+    notice: message => notices.push(message),
+  };
+  const github = {
+    paginate: async () => [{ id: 55, body: '<!-- gate-blocker: pr=5 head=abc --> stale' }],
+    rest: {
+      issues: {
+        listComments: async () => ({ data: [] }),
+        deleteComment: async ({ comment_id }) => {
+          deleted.push(comment_id);
+        },
+      },
+    },
+  };
+  await upsertGateBlockerComment({
+    github,
+    context: { repo: { owner: 'octo', repo: 'demo' } },
+    core,
+    prNumber: 5,
+    headSha: 'abc123',
+    body: '',
+  });
+  assert.deepEqual(deleted, [55]);
+  assert.match(notices.join('\n'), /Removed gate blocker comment because Gate is green/);
+});
+
+test('upsertGateBlockerComment updates anchored comment when blocker body present', async () => {
+  const updates = [];
+  const headSha = 'a'.repeat(40);
+  const core = createCore();
+  const github = {
+    paginate: async () => [
+      {
+        id: 77,
+        body: `<!-- gate-blocker: pr=5 head=${headSha.slice(0, 12)} -->\nold body`,
+      },
+    ],
+    rest: {
+      issues: {
+        listComments: async () => ({ data: [] }),
+        updateComment: async input => {
+          updates.push(input);
+        },
+        createComment: async () => {
+          throw new Error('createComment should not run when updating');
+        },
+      },
+    },
+  };
+  const blockerBody = '## Why this pull request is not merged\n- Python CI failed';
+  await upsertGateBlockerComment({
+    github,
+    context: { repo: { owner: 'octo', repo: 'demo' }, payload: {} },
+    core,
+    prNumber: 5,
+    headSha,
+    body: blockerBody,
+  });
+  assert.equal(updates.length, 1);
+  assert.match(updates[0].body, /<!-- gate-blocker: pr=5 head=/);
+  assert.ok(updates[0].body.includes(blockerBody));
+});
 
 test('Publish summary warns and completes when the comment write is rejected', async () => {
   const warnings = [];
