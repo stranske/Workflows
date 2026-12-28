@@ -5717,6 +5717,53 @@ def test_symlink_source_change_starts_delivery_lease(
     assert changed_iso in state["reason"]
 
 
+def test_replacing_source_with_symlink_preserves_overdue_drift(tmp_path: Path) -> None:
+    subprocess.run(["git", "-C", str(tmp_path), "init"], check=True, capture_output=True)
+    now = _ANCHOR_NOW
+    last_delivery = now - timedelta(hours=145)
+    overdue_edit = now - timedelta(hours=112)
+    source = tmp_path / "canonical.py"
+    target = tmp_path / "implementation.py"
+    delivered = "delivered implementation\n"
+    source.write_text(delivered, encoding="utf-8")
+    target.write_text(delivered, encoding="utf-8")
+    _git_commit(tmp_path, "seed files", _iso(150))
+
+    source.write_text("overdue source edit\n", encoding="utf-8")
+    _git_commit(tmp_path, "edit canonical source", _iso(112))
+    target.write_text("current implementation\n", encoding="utf-8")
+    _git_commit(tmp_path, "edit unused implementation", _iso(40))
+    source.unlink()
+    source.symlink_to(target.name)
+    replaced_at = now - timedelta(minutes=20)
+    _git_commit(tmp_path, "replace regular source with symlink", replaced_at.isoformat())
+
+    change_at, change_file = check_consumer_sync_drift.find_oldest_undelivered_source_change(
+        [
+            check_consumer_sync_drift.UndeliveredSourceItem(
+                local_file=source,
+                remote_target=source.name,
+                kind="drift",
+                remote_text=delivered,
+            )
+        ],
+        last_delivered_at=last_delivery,
+    )
+    assert (change_at, change_file) == (overdue_edit, source.name)
+
+    state = check_consumer_sync_drift.uncovered_state(
+        {"readable": True, "last_delivered_at": last_delivery},
+        now,
+        oldest_undelivered_change_at=change_at,
+        oldest_undelivered_change_file=change_file,
+    )
+    assert state["state"] == "untracked_drift"
+    assert state["blocking"] is True
+    assert state["uncovered_since"] == _iso(112)
+    assert source.name in str(state["reason"])
+    assert _iso(112) in str(state["reason"])
+
+
 def test_symlink_unmatched_custom_content_anchored_at_enrollment(
     tmp_path: Path, monkeypatch
 ) -> None:

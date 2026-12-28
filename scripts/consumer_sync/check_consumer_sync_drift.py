@@ -1031,6 +1031,7 @@ class _FileCommit:
     committed_at: datetime
     old_blob: str
     new_blob: str
+    new_mode: str
     status: str
 
 
@@ -1402,7 +1403,7 @@ def _link_target_introduced_at(file_history: list[_FileCommit]) -> datetime | No
     target_blob = file_history[0].new_blob
     introduced = file_history[0].committed_at
     for commit in file_history[1:]:
-        if commit.new_blob != target_blob:
+        if commit.new_mode != "120000" or commit.new_blob != target_blob:
             break
         introduced = commit.committed_at
     return introduced
@@ -1463,6 +1464,7 @@ def _git_file_history(
     current_ts: datetime | None = None
     current_old = ""
     current_new = ""
+    current_mode = ""
     current_status = ""
 
     def _flush() -> bool:
@@ -1476,6 +1478,7 @@ def _git_file_history(
                 committed_at=current_ts,
                 old_blob=current_old,
                 new_blob=current_new,
+                new_mode=current_mode,
                 status=current_status,
             )
         )
@@ -1490,6 +1493,7 @@ def _git_file_history(
             current_ts = parse_github_timestamp(parts[1].strip()) if len(parts) == 2 else None
             current_old = ""
             current_new = ""
+            current_mode = ""
             current_status = ""
         elif line.startswith(":") and "\t" in line:
             meta, _rest = line[1:].split("\t", 1)
@@ -1499,6 +1503,7 @@ def _git_file_history(
                 if mode == "120000" or not current_new:
                     current_old = fields[2]
                     current_new = fields[3]
+                    current_mode = mode
                     current_status = fields[4]
     else:
         _flush()
@@ -1688,7 +1693,7 @@ def _git_oldest_undelivered_removal_time(
     return _git_oldest_undelivered_file_time(manifest_path, repo_root, last_delivered_at)
 
 
-def _find_previous_symlink_target_match(
+def _find_previous_symlink_source_match(
     file_history: list[_FileCommit],
     item: UndeliveredSourceItem,
     file_label: str,
@@ -1696,13 +1701,29 @@ def _find_previous_symlink_target_match(
     blob_cache: dict[tuple[Path, str], tuple[str, list[str] | None]],
     file_history_cache: dict[tuple[Path, str, str], list[_FileCommit] | None],
 ) -> tuple[datetime, str] | None:
-    """Find when a matching previous target's contents stopped being syncable."""
-    retired: _FileCommit | None = None
-    for target_blob, commits in groupby(file_history, key=lambda commit: commit.new_blob):
+    """Find when matching contents last disappeared from the current symlink's path."""
+    next_snapshot: _FileCommit | None = None
+    for (is_symlink, target_blob), commits in groupby(
+        file_history, key=lambda commit: (commit.new_mode == "120000", commit.new_blob)
+    ):
         introduced = list(commits)[-1]
-        retarget = retired
-        retired = introduced
-        if retarget is None:
+        next_change = next_snapshot
+        next_snapshot = introduced
+        if next_change is None:
+            continue
+
+        if not is_symlink:
+            if introduced.new_mode.startswith("100"):
+                _, matched_idx = _find_matched_commit_index(
+                    [introduced],
+                    remote_sha=item.remote_sha,
+                    remote_text=item.remote_text,
+                    repo_root=repo_root,
+                    blob_cache=blob_cache,
+                    include_latest=True,
+                )
+                if matched_idx is not None:
+                    return next_change.committed_at, file_label
             continue
 
         try:
@@ -1722,7 +1743,7 @@ def _find_previous_symlink_target_match(
             continue
 
         target_history = _git_file_history(
-            resolved_target, repo_root, file_history_cache, revision=f"{retarget.sha}^1"
+            resolved_target, repo_root, file_history_cache, revision=f"{next_change.sha}^1"
         )
         if not target_history:
             continue
@@ -1751,7 +1772,7 @@ def _find_previous_symlink_target_match(
         )
         if match_status == "ok" and matched_idx is not None:
             if matched_idx == 0:
-                return retarget.committed_at, file_label
+                return next_change.committed_at, file_label
             target_label = _repo_relative_git_path(resolved_target, repo_root)
             if target_label is not None:
                 return target_history[matched_idx - 1].committed_at, target_label
@@ -1877,9 +1898,9 @@ def _resolve_source_item_change(
             else:
                 matched_change = (source_at, content_label)
         if is_symlink and (matched_change is None or matched_change[0] == link_at):
-            # A match predating the retarget may never have been synced through
-            # the current link. Check whether the previous target diverged earlier.
-            previous_match = _find_previous_symlink_target_match(
+            # A match predating the link may never have been synced through it.
+            # Check the earlier contents of this source path.
+            previous_match = _find_previous_symlink_source_match(
                 file_history,
                 item,
                 file_label,
