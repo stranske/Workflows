@@ -14,7 +14,7 @@ Collected for [Workflows #6318](https://github.com/stranske/Workflows/issues/631
 
 Refactored reusables (post-merge at `@main`): `.github/workflows/reusable-cursor-run.yml`, `.github/workflows/reusable-gemini-run.yml`, `.github/workflows/reusable-muse-run.yml`.
 
-Follow-up tracking: [#6318](https://github.com/stranske/Workflows/issues/6318) (keep open until A3 and A4 are complete).
+Follow-up tracking: [#6318](https://github.com/stranske/Workflows/issues/6318) (keep open until A3 and A4 are complete; PR [#6339](https://github.com/stranske/Workflows/pull/6339) carried `Closes #6318` and closed `#6318` early, so remaining A3/A4 work moved to [#6391](https://github.com/stranske/Workflows/issues/6391) — enforce readiness with `python -m scripts.keepalive.runner_workflow_evidence closure` before using a closing keyword).
 
 ## A3 — hosted rounds (Cursor, Gemini, Muse)
 
@@ -100,4 +100,5 @@ test -f docs/evidence/issue-6318/verification.md
 grep -q 'c036bc7a5815be860bab299adfed2624ae36b043' docs/evidence/issue-6318/verification.md
 MERGE=c036bc7a5815be860bab299adfed2624ae36b043; git merge-base --is-ancestor $MERGE origin/main
 COMMITS=$(git log --oneline c036bc7a5815be860bab299adfed2624ae36b043..origin/main -- '.github/workflows/reusable-*-run.yml' | wc -l | tr -d ' '); test "$COMMITS" -ge 10  # pending: 0 as of collection
+python -m scripts.keepalive.runner_workflow_evidence closure --cursor-run-id 52069685690 --gemini-run-id 52073713839  # exits non-zero while A3 or A4 is incomplete
 ```

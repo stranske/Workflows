@@ -726,3 +726,360 @@ def test_search_reports_failed_job_api_read():
 
     assert type(exc_info.value) is UnknownEvidence
     assert transport.call_args_list[-1] == call(AUTOFIX_RUNS)
+
+
+def _complete_churn(qualifying_count: int = 10) -> dict[str, object]:
+    return {
+        "merge": proof.MERGE,
+        "head": HEAD,
+        "qualifying_count": qualifying_count,
+        "sample_size": 10,
+        "complete": qualifying_count >= 10,
+        "sample": [],
+        "multi_workflow_commits": 1 if qualifying_count >= 10 else None,
+    }
+
+
+def _three_agent_evidence(
+    *,
+    run_ids: dict[str, int] | None = None,
+    no_change_agents: set[str] | None = None,
+    missing_agents: set[str] | None = None,
+) -> StubEvidence:
+    ids = run_ids or {"cursor": 52069685690, "gemini": 52073713839, "muse": 52099999999}
+    no_change = no_change_agents or set()
+    missing = missing_agents or set()
+    pages: dict[str, list[dict[str, object]]] = {}
+    keepalive_runs: list[dict[str, object]] = []
+    job_logs: dict[int, str] = {}
+
+    runs_by_id: dict[int, dict[str, object]] = {}
+    jobs_by_id: dict[int, list[dict[str, object]]] = {}
+
+    for offset, agent in enumerate(proof.AGENTS, start=1):
+        if agent in missing:
+            continue
+        run_id = ids[agent]
+        run, job = candidate(agent=agent)
+        run = {**run, "id": run_id}
+        job_id = 100 + offset
+        job = {**job, "id": job_id, "run_id": run_id}
+        if run_id in runs_by_id:
+            existing_refs = list(runs_by_id[run_id]["referenced_workflows"])
+            existing_refs.extend(run["referenced_workflows"])
+            runs_by_id[run_id]["referenced_workflows"] = existing_refs
+            jobs_by_id[run_id].append(job)
+        else:
+            runs_by_id[run_id] = run
+            jobs_by_id[run_id] = [job]
+            keepalive_runs.append(run)
+        if agent in no_change:
+            job_logs[job_id] = commit_push_log(
+                runtime_lines=[
+                    "2026-12-27T07:17:30Z ##[notice]No non-artifact changes to commit after filtering."
+                ]
+            )
+        else:
+            job_logs[job_id] = commit_push_log(pushed_sha=f"{offset:040x}")
+
+    for run_id, run in runs_by_id.items():
+        endpoint = f"repos/{proof.REPO}/actions/runs/{run_id}"
+        pages[endpoint] = [run]
+        pages[f"{endpoint}/jobs"] = [
+            {"jobs": jobs_by_id[run_id], "total_count": len(jobs_by_id[run_id])}
+        ]
+
+    pages[KEEPALIVE_RUNS] = [{"workflow_runs": keepalive_runs}]
+    pages[AUTOFIX_RUNS] = [{"workflow_runs": []}]
+    return StubEvidence(pages.__getitem__, job_logs=job_logs)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Closes #6318",
+        "closes: #6318",
+        "Fixes stranske/Workflows#6318",
+        "Resolves https://github.com/stranske/Workflows/issues/6318.",
+        "<!-- pr-preamble:start -->\n<!-- meta:issue:6318 -->\nCloses #6318\n<!-- pr-preamble:end -->",
+        "<!-- pr-preamble:start -->\r\nCloses #6318\r\n<!-- pr-preamble:end -->",
+        "do not close #6318",
+        "<!--\n```\n-->\nCloses #6318",
+        "<!-- ` --> Closes #6318 `",
+        "```html\n<!--\n```\nCloses #6318\n<!-- -->",
+        "Example: `<!--` Closes #6318 `-->`",
+        "<!-- unclosed comment\nCloses #6318",
+    ],
+)
+def test_body_closes_issue_detects_github_closing_directives(body):
+    assert proof.body_closes_issue(body) is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Refs #6318",
+        "Tracks #6318",
+        "Related to #6318",
+        "Closes #63180",
+        "Closes other/repo#6318",
+        "Closes https://github.com/stranske/Workflows/issues/6318#issuecomment-123",
+        "Closes https://github.com/stranske/Workflows/issues/6318?tab=1",
+        "Once the PR closes\n\n#6318 remains open.",
+        "Once the PR closes\n#6318 remains open.",
+        "Example: `Closes #6318`",
+        "Example: ``Closes ` #6318``",
+        "```markdown\nCloses #6318\n```",
+        "```markdown\r\nCloses #6318\r\n```",
+        "~~~markdown\nCloses #6318\n~~~",
+        "<!-- Closes #6318 -->",
+    ],
+)
+def test_body_closes_issue_ignores_non_closing_references_and_code(body):
+    assert proof.body_closes_issue(body) is False
+
+
+def test_closure_rule_blocks_pr_6339_closes_6318_when_a3_and_a4_are_pending(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    # Mirrors PR #6339 / docs/evidence/issue-6318/verification.md:
+    # Cursor verified, Gemini no-change (52073713839), Muse pending, A4 at 0/10 commits.
+    evidence = _three_agent_evidence(no_change_agents={"gemini"}, missing_agents={"muse"})
+    readiness = proof.evaluate_closure_readiness(
+        evidence,
+        run_ids={"cursor": 52069685690, "gemini": 52073713839},
+        churn_collector=lambda: _complete_churn(0),
+    )
+
+    assert readiness["closure_allowed"] is False
+    assert readiness["a3_complete"] is False
+    assert readiness["a4_complete"] is False
+    assert readiness["a3"]["cursor"]["status"] == "verified"
+    assert readiness["a3"]["gemini"]["status"] == "pending"
+    assert readiness["a3"]["muse"]["status"] == "pending"
+    assert readiness["a4"]["status"] == "pending"
+    assert any("A3 (gemini):" in item for item in readiness["missing"])
+    assert any("A3 (muse):" in item for item in readiness["missing"])
+    assert any("A4: 0/10 qualifying commits" in item for item in readiness["missing"])
+
+    pr_6339_body = (
+        "Closes #6318\n\n"
+        "<!-- pr-preamble:start -->\n"
+        "<!-- meta:issue:6318 -->\n"
+        "Closes #6318\n"
+        "<!-- pr-preamble:end -->\n"
+    )
+    with pytest.raises(proof.ClosureNotReady, match="Cannot close #6318"):
+        proof.enforce_closure_rule(readiness, pr_body=pr_6339_body)
+
+    # Non-closing PR body is permitted while A3/A4 remain pending.
+    proof.enforce_closure_rule(readiness, pr_body="Refs #6318\n\nTracks partial A3 evidence.")
+
+
+@pytest.mark.parametrize("missing_agent", proof.AGENTS)
+def test_closure_rule_blocks_closes_6318_when_any_single_a3_agent_is_incomplete(
+    monkeypatch, missing_agent
+):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    evidence = _three_agent_evidence(missing_agents={missing_agent})
+    readiness = proof.evaluate_closure_readiness(
+        evidence,
+        churn_collector=lambda: _complete_churn(10),
+    )
+
+    assert readiness["a3_complete"] is False
+    assert readiness["a4_complete"] is True
+    assert readiness["closure_allowed"] is False
+    with pytest.raises(proof.ClosureNotReady, match=f"A3 \\({missing_agent}\\)"):
+        proof.enforce_closure_rule(readiness, pr_body="Closes #6318")
+
+
+@pytest.mark.parametrize("qualifying_commits", [0, 9])
+def test_closure_rule_blocks_closes_6318_when_a4_is_incomplete(monkeypatch, qualifying_commits):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    evidence = _three_agent_evidence()
+    readiness = proof.evaluate_closure_readiness(
+        evidence,
+        run_ids={"cursor": 52069685690, "gemini": 52073713839, "muse": 52099999999},
+        churn_collector=lambda: _complete_churn(qualifying_commits),
+    )
+
+    assert readiness["a3_complete"] is True
+    assert readiness["a4_complete"] is False
+    assert readiness["closure_allowed"] is False
+    with pytest.raises(proof.ClosureNotReady, match=f"A4: {qualifying_commits}/10"):
+        proof.enforce_closure_rule(readiness, pr_body="Closes #6318")
+
+
+def test_closure_rule_blocks_when_a4_churn_collection_fails_on_shallow_repo(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    evidence = _three_agent_evidence()
+
+    def shallow_churn():
+        raise SystemExit(
+            "Shallow repository detected; fetch complete history before collecting A4."
+        )
+
+    readiness = proof.evaluate_closure_readiness(
+        evidence,
+        run_ids={"cursor": 52069685690, "gemini": 52073713839, "muse": 52099999999},
+        churn_collector=shallow_churn,
+    )
+
+    assert readiness["a3_complete"] is True
+    assert readiness["a4_complete"] is False
+    assert readiness["closure_allowed"] is False
+    with pytest.raises(proof.ClosureNotReady, match="Shallow repository detected"):
+        proof.enforce_closure_rule(readiness, pr_body="Closes #6318")
+
+
+def test_closure_rule_rejects_duplicate_parent_run_ids_across_a3_agents(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    evidence = _three_agent_evidence(
+        run_ids={"cursor": 52069685690, "gemini": 52069685690, "muse": 52099999999}
+    )
+    readiness = proof.evaluate_closure_readiness(
+        evidence,
+        run_ids={"cursor": 52069685690, "gemini": 52069685690, "muse": 52099999999},
+        churn_collector=lambda: _complete_churn(10),
+    )
+
+    assert readiness["a3_complete"] is False
+    assert readiness["closure_allowed"] is False
+    assert "Duplicate parent run ID 52069685690" in readiness["a3"]["gemini"]["reason"]
+    with pytest.raises(proof.ClosureNotReady, match="Duplicate parent run ID 52069685690"):
+        proof.enforce_closure_rule(readiness, pr_body="Closes #6318")
+
+
+def test_closure_rule_allows_closes_6318_only_when_both_a3_and_a4_are_complete(monkeypatch):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    evidence = _three_agent_evidence()
+    readiness = proof.evaluate_closure_readiness(
+        evidence,
+        run_ids={"cursor": 52069685690, "gemini": 52073713839, "muse": 52099999999},
+        churn_collector=lambda: _complete_churn(10),
+    )
+
+    assert readiness["a3_complete"] is True
+    assert readiness["a4_complete"] is True
+    assert readiness["closure_allowed"] is True
+    assert readiness["missing"] == []
+    proof.enforce_closure_rule(readiness, pr_body="Closes #6318")
+
+
+def test_enforce_closure_rule_validates_issue_number_and_readiness_target():
+    with pytest.raises(ValueError, match="positive integer"):
+        proof.enforce_closure_rule({"closure_allowed": True}, issue_number=0)
+
+    with pytest.raises(proof.ClosureNotReady, match="Readiness report is for #6391, not #6318"):
+        proof.enforce_closure_rule(
+            {"issue": 6391, "closure_allowed": True},
+            pr_body="Closes #6318",
+            issue_number=6318,
+        )
+
+
+def test_cli_closure_mode_blocks_incomplete_closing_pr_and_allows_non_closing_or_complete(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(proof, "_verify_ancestry", Mock())
+    incomplete_evidence = _three_agent_evidence(
+        no_change_agents={"gemini"}, missing_agents={"muse"}
+    )
+    complete_evidence = _three_agent_evidence()
+
+    closing_body = tmp_path / "closing.md"
+    closing_body.write_text("Closes #6318\n", encoding="utf-8")
+    refs_body = tmp_path / "refs.md"
+    refs_body.write_text("Refs #6318\n", encoding="utf-8")
+
+    monkeypatch.setattr(proof, "Evidence", lambda _transport: incomplete_evidence)
+    monkeypatch.setattr(proof, "collect_churn", lambda: _complete_churn(0))
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "runner_workflow_evidence",
+            "closure",
+            "--cursor-run-id",
+            "52069685690",
+            "--gemini-run-id",
+            "52073713839",
+            "--pr-body-file",
+            str(closing_body),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        proof.main()
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert '"closure_allowed": false' in captured.out
+    assert "Cannot close #6318" in captured.err
+
+    # Same incomplete evidence passes when the PR body does not auto-close #6318.
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "runner_workflow_evidence",
+            "closure",
+            "--cursor-run-id",
+            "52069685690",
+            "--gemini-run-id",
+            "52073713839",
+            "--pr-body-file",
+            str(refs_body),
+        ],
+    )
+    proof.main()
+    assert '"closure_allowed": false' in capsys.readouterr().out
+
+    # Complete A3 + A4 passes with a closing PR body.
+    monkeypatch.setattr(proof, "Evidence", lambda _transport: complete_evidence)
+    monkeypatch.setattr(proof, "collect_churn", lambda: _complete_churn(10))
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "runner_workflow_evidence",
+            "closure",
+            "--cursor-run-id",
+            "52069685690",
+            "--gemini-run-id",
+            "52073713839",
+            "--muse-run-id",
+            "52099999999",
+            "--pr-body-file",
+            str(closing_body),
+        ],
+    )
+    proof.main()
+    assert '"closure_allowed": true' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["runner_workflow_evidence", "closure", "52069685690"],
+        ["runner_workflow_evidence", "closure", "--exclude-run-id", "52069685690"],
+        ["runner_workflow_evidence", "closure", "--issue-number", "0"],
+        ["runner_workflow_evidence", "closure", "--cursor-run-id", "0"],
+        ["runner_workflow_evidence", "closure", "--gemini-run-id", "-1"],
+        ["runner_workflow_evidence", "closure", "--muse-run-id", "0"],
+        ["runner_workflow_evidence", "cursor", "--cursor-run-id", "52069685690"],
+        ["runner_workflow_evidence", "cursor", "--issue-number", "6391"],
+    ],
+)
+def test_cli_rejects_invalid_closure_flag_combinations(monkeypatch, argv):
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit) as exc_info:
+        proof.main()
+    assert exc_info.value.code == 2
+
+
+def test_cli_closure_mode_rejects_unreadable_pr_body_file(monkeypatch, tmp_path, capsys):
+    missing_file = tmp_path / "does-not-exist.md"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["runner_workflow_evidence", "closure", "--pr-body-file", str(missing_file)],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        proof.main()
+    assert exc_info.value.code == 2
+    assert "Could not read --pr-body-file" in capsys.readouterr().err
