@@ -1324,3 +1324,57 @@ def test_sync_pre_commit_config_skips_non_rev_lines_inside_managed_repo(tmp_path
     changes, _ = sdd.sync_pre_commit_config(config, {"BLACK_VERSION": "24.0.0"}, apply=True)
     assert changes == [".pre-commit-config.yaml:psf/black: 23.1.0 -> 24.0.0"]
     assert config.read_text(encoding="utf-8").endswith("    rev: 24.0.0\n")
+
+
+def _constraint_repo(tmp_path: Path, monkeypatch, uv_lines: str = "", dev: str = "") -> Path:
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "p"\nversion = "0"\n\n[project.optional-dependencies]\n'
+        f'dev = ["pytest-cov==7.1.0"{dev}]\n\n[tool.uv]\n{uv_lines}\n[tool.ruff]\nline-length = 100\n'
+    )
+    (tmp_path / "requirements.lock").write_text(
+        "# uv pip compile\ncoverage==7.18.1\n    # via pytest-cov\npytest-cov==7.1.0\n"
+    )
+    return project
+
+
+CONSTRAINT_PINS = {"COVERAGE_VERSION": "7.18.0", "PYTEST_COV_VERSION": "7.1.0", "RUFF_VERSION": "1"}
+
+
+def test_uv_tool_constraints_hold_an_undeclared_locked_tool(tmp_path, monkeypatch) -> None:
+    """Doc-Lineage#308 and three more refreshes took coverage 7.18.1 while CI pins 7.18.0."""
+    project = _constraint_repo(tmp_path, monkeypatch)
+    before = project.read_text()
+    changes, errors = sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS)
+    assert changes and not errors and project.read_text() == before
+    changes, errors = sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True)
+    assert changes and not errors
+    data = sdd.tomllib.loads(project.read_text())["tool"]
+    # pytest-cov is pinned in the project and ruff is not locked, so neither is constrained.
+    assert data["uv"]["constraint-dependencies"] == ["coverage==7.18.0"]
+    assert data["ruff"] == {"line-length": 100}
+    assert sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True) == ([], [])
+
+
+def test_uv_tool_constraints_follow_the_pin_and_keep_other_entries(tmp_path, monkeypatch) -> None:
+    line = 'constraint-dependencies = ["numpy<3", "coverage==7.17.0"]\n'
+    project = _constraint_repo(tmp_path, monkeypatch, uv_lines=line)
+    assert sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True)[1] == []
+    uv = sdd.tomllib.loads(project.read_text())["tool"]["uv"]
+    assert uv["constraint-dependencies"] == ["numpy<3", "coverage==7.18.0"]
+
+
+def test_uv_tool_constraints_drop_out_once_the_project_pins_the_tool(tmp_path, monkeypatch) -> None:
+    line = 'constraint-dependencies = ["coverage==7.17.0"]\n'
+    project = _constraint_repo(tmp_path, monkeypatch, line, ', "coverage==7.18.0"')
+    assert sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True)[1] == []
+    assert "constraint-dependencies" not in project.read_text()
+
+
+def test_uv_tool_constraints_refuse_a_multi_line_array(tmp_path, monkeypatch) -> None:
+    line = 'constraint-dependencies = [\n  "numpy<3",\n]\n'
+    project = _constraint_repo(tmp_path, monkeypatch, uv_lines=line)
+    before = project.read_text()
+    changes, errors = sdd.sync_uv_tool_constraints(project, CONSTRAINT_PINS, apply=True)
+    assert not changes and "one-line array" in errors[0] and project.read_text() == before
