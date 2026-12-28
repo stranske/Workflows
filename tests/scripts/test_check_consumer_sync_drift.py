@@ -1236,6 +1236,7 @@ def test_build_report_marks_current_sync_pr_as_covered() -> None:
                 "branch": "sync/workflows-delivery",
                 "head_repo": "owner/repo",
                 "plan_id": "sha256:" + "a" * 64,
+                "created_at": "2026-04-26T01:00:00Z",
                 "updated_at": "2026-04-26T01:00:00Z",
             }
         ],
@@ -1257,6 +1258,7 @@ def test_build_report_accepts_the_stable_candidate_branch_only_for_canaries() ->
         "branch": "sync/workflows-candidate",
         "head_repo": "owner/canary",
         "plan_id": "sha256:" + "a" * 64,
+        "created_at": "2026-04-26T01:00:00Z",
         "updated_at": "2026-04-26T01:00:00Z",
     }
     report = check_consumer_sync_drift.build_report(
@@ -1350,6 +1352,7 @@ def test_sync_coverage_requires_a_current_plan_bound_to_the_api_head(case: str) 
             "repo": {"full_name": repo if case != "fork" else "fork/Template"},
         },
         "labels": [{"name": name} for name in label_names if case != "unlabelled"],
+        "created_at": "2026-11-26T06:50:31Z",
         "updated_at": "2026-11-26T06:50:31Z",
     }
     session = _Session([_Response(payload=[item])])
@@ -1421,11 +1424,20 @@ def test_build_report_rejects_stale_or_untrusted_coverage() -> None:
         missing=set(),
         errors=set(),
         obsolete=set(),
-        open_sync_prs=[{**base_pr, "updated_at": "2026-04-21T01:00:00Z"}],
+        open_sync_prs=[
+            {
+                **base_pr,
+                "created_at": "2026-04-21T01:00:00Z",
+                "updated_at": "2026-04-21T01:00:00Z",
+            }
+        ],
         current_plan_id="sha256:" + "a" * 64,
         now=datetime(2026, 4, 26, 2, 0, tzinfo=UTC),
     )
-    assert report["sync_remediation"]["repo_states"]["owner/repo"]["state"] == "stale"
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "stuck"
+    assert state["blocking"] is True
+    assert "121h" in state["reason"]
 
     untrusted = check_consumer_sync_drift.build_report(
         repos=["owner/repo"],
@@ -1437,6 +1449,7 @@ def test_build_report_rejects_stale_or_untrusted_coverage() -> None:
             {
                 **base_pr,
                 "head_repo": "fork/repo",
+                "created_at": "2026-04-26T01:00:00Z",
                 "updated_at": "2026-04-26T01:00:00Z",
             }
         ],
@@ -1455,7 +1468,7 @@ def test_parse_github_timestamp_rejects_naive_values() -> None:
     [
         pytest.param(-1, "covered", "covered", id="before-expiry"),
         pytest.param(0, "covered", "covered", id="at-expiry"),
-        pytest.param(1, "stale", "drift", id="after-expiry"),
+        pytest.param(1, "stuck", "drift", id="after-expiry"),
     ],
 )
 def test_build_report_sync_pr_coverage_lease_boundary(
@@ -1467,6 +1480,7 @@ def test_build_report_sync_pr_coverage_lease_boundary(
         "branch": "sync/workflows-delivery",
         "head_repo": "owner/repo",
         "plan_id": "sha256:" + "a" * 64,
+        "created_at": "2026-04-25T00:00:00Z",
         "updated_at": "2026-04-25T00:00:00Z",
     }
     # Pin the public 108-hour lease independently of the implementation constant.
@@ -1489,6 +1503,112 @@ def test_build_report_sync_pr_coverage_lease_boundary(
     assert state["categories"] == ["drift"]
     assert report["status"] == expected_status
     assert report["drift"] == ["owner/repo: README.md"]
+
+
+def test_old_delivery_touched_recently_is_stuck() -> None:
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+    plan_id = "sha256:" + "a" * 64
+    sync_pr = {
+        "repo": "owner/repo",
+        "number": 42,
+        "branch": "sync/workflows-delivery",
+        "head_repo": "owner/repo",
+        "plan_id": plan_id,
+        "created_at": (now - timedelta(hours=148)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "updated_at": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: README.md"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[sync_pr],
+        current_plan_id=plan_id,
+        now=now,
+    )
+
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "stuck"
+    assert state["blocking"] is True
+    assert "148h" in state["reason"]
+    assert state["pr"] == sync_pr
+    assert report["status"] == "drift"
+    assert report["sync_remediation"]["blocking_repos"] == ["owner/repo"]
+
+
+def test_recent_delivery_created_ten_hours_ago_is_covered() -> None:
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+    plan_id = "sha256:" + "a" * 64
+    sync_pr = {
+        "repo": "owner/repo",
+        "number": 43,
+        "branch": "sync/workflows-delivery",
+        "head_repo": "owner/repo",
+        "plan_id": plan_id,
+        "created_at": (now - timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "updated_at": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: README.md"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[sync_pr],
+        current_plan_id=plan_id,
+        now=now,
+    )
+
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "covered"
+    assert state["blocking"] is False
+    assert state["pr"] == sync_pr
+    assert report["status"] == "covered"
+
+
+@pytest.mark.parametrize(
+    "bad_created_at",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param("", id="empty"),
+        pytest.param("not-a-timestamp", id="malformed"),
+        pytest.param("2026-11-28T11:00:00", id="naive"),
+    ],
+)
+def test_delivery_without_readable_creation_time_is_unknown(bad_created_at: object) -> None:
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+    plan_id = "sha256:" + "a" * 64
+    sync_pr: dict[str, object] = {
+        "repo": "owner/repo",
+        "number": 44,
+        "branch": "sync/workflows-delivery",
+        "head_repo": "owner/repo",
+        "plan_id": plan_id,
+        "updated_at": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if bad_created_at is not None:
+        sync_pr["created_at"] = bad_created_at
+
+    report = check_consumer_sync_drift.build_report(
+        repos=["owner/repo"],
+        drift={"owner/repo: README.md"},
+        missing=set(),
+        errors=set(),
+        obsolete=set(),
+        open_sync_prs=[sync_pr],
+        current_plan_id=plan_id,
+        now=now,
+    )
+
+    state = report["sync_remediation"]["repo_states"]["owner/repo"]
+    assert state["state"] == "unknown"
+    assert state["blocking"] is True
+    assert state["pr"] == sync_pr
+    assert report["status"] == "drift"
+    assert report["sync_remediation"]["blocking_repos"] == ["owner/repo"]
 
 
 def test_fetch_open_sync_prs_filters_to_workflows_sync_branches() -> None:
@@ -2992,7 +3112,7 @@ def test_gate_line_prints_blocking_and_drainable_including_fully_drained() -> No
     assert drained["status"] == "converged"
     # The drained state must be reachable and say so, not read as an unmeasured gate.
     assert check_consumer_sync_drift.gate_line(drained) == (
-        "Gate: blocking 0 repo(s) (stale, blocked, or uncovered past the 108h lease); "
+        "Gate: blocking 0 repo(s) (stuck, unknown, blocked, or uncovered past the 108h lease); "
         "drainable 0 (none); status converged"
     )
     mixed = _anchor_report(

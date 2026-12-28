@@ -121,11 +121,11 @@ function coverageLedger(report, options = {}) {
     const since = new Date(sinceMs).toISOString();
     uncoveredSince[repo] = since;
     const ageHours = (nowMs - sinceMs) / 3600000;
-    // The report's own verdict wins. Without one, a stale PR has already outlived its own
-    // lease without moving: blocking at once.
+    // The report's own verdict wins. Without one, a stuck, unknown, or legacy stale PR
+    // is blocking at once.
     const blocking = typeof entry.blocking === 'boolean'
       ? entry.blocking
-      : state === 'stale' || ageHours >= leaseHours;
+      : state === 'stuck' || state === 'unknown' || state === 'stale' || ageHours >= leaseHours;
     uncovered.push({
       repo,
       state,
@@ -161,10 +161,18 @@ function coverageLine(ledger) {
 
 function blockingActionLine(item) {
   const age = `${Math.floor(item.ageHours)}h`;
-  if (item.state === 'stale' && item.pr) {
+  if ((item.state === 'stuck' || item.state === 'stale') && item.pr) {
     const prLabel = item.pr.number ? `${item.repo}#${item.pr.number}` : item.repo;
-    return `- \`${prLabel}\`: the delivery PR has not moved for over the lease. ` +
+    const detail = item.state === 'stuck' && item.reason
+      ? item.reason
+      : 'the delivery PR has not moved for over the lease';
+    return `- \`${prLabel}\`: ${detail}. ` +
       'Read its checks and the Maint 71 / Maint 82 runs for it.';
+  }
+  if (item.state === 'unknown' && item.pr) {
+    const prLabel = item.pr.number ? `${item.repo}#${item.pr.number}` : item.repo;
+    return `- \`${prLabel}\`: ${item.reason || 'the delivery PR has no readable creation time'}. ` +
+      'Read its checks and the latest Health 68 run log for this repo.';
   }
   if (item.state === 'blocked') {
     return `- \`${item.repo}\`: comparison blocked for ${age} (${item.reason || 'unknown reason'}). ` +
