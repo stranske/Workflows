@@ -57,6 +57,9 @@ jobs:
             .github/scripts/github-api-with-retry.js
             .github/scripts/keepalive_challenge_due.js
             .github/scripts/keepalive_authority_state.js
+            .github/scripts/keepalive_state.js
+            .github/scripts/keepalive_loop.js
+            .github/scripts/github-rate-limited-wrapper.js
             .github/scripts/token_load_balancer.js
           sparse-checkout-cone-mode: false
 
@@ -86,6 +89,8 @@ jobs:
             } = require('./.github/scripts/keepalive_challenge_due.js');
             const { readAuthorityState, requester } =
               require('./.github/scripts/keepalive_authority_state.js');
+            const { summarizeDispatchRefusedStopsForPullRequests } =
+              require('./.github/scripts/keepalive_loop.js');
             const { withRetry } = await createTokenAwareRetry({
               github,
               core,
@@ -235,11 +240,18 @@ jobs:
                 core.warning(`Failed to dispatch loop for PR #${pr.number}: ${error.message}`);
               }
             }
+            const dispatchRefusalSummary = await summarizeDispatchRefusedStopsForPullRequests({
+              github,
+              context,
+              pullRequests: eligible,
+              core,
+            });
             await core.summary
               .addRaw(
                 `Keepalive sweep: ${eligible.length} agent PR(s) eligible, ` +
                 `${replayDispatched} authority replay(s) requested, ` +
                 `${dispatched} re-evaluated, ${challenged} due authority claim(s) challenged ` +
-                `(dry_run=${dryRun}).`,
+                `(dry_run=${dryRun}).\n` +
+                `${dispatchRefusalSummary.text}`,
               )
               .write();
