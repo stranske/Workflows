@@ -321,15 +321,15 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
             test_file, test_name = named_node.group(1).split("::", 1)
         else:
             node_id = _parse_pytest_node_id_in_backticks(named_line)
-        if node_id:
-            test_file, test_name = node_id
-        elif not named_node:
-            test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-            fallback_name = _extract_fallback_test_name(named_line)
-            if not test_file_match or fallback_name is None:
-                return None
-            test_file = test_file_match.group(1)
-            test_name = fallback_name
+            if node_id:
+                test_file, test_name = node_id
+            else:
+                test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
+                fallback_name = _extract_fallback_test_name(named_line)
+                if not test_file_match or fallback_name is None:
+                    return None
+                test_file = test_file_match.group(1)
+                test_name = fallback_name
     if not break_file:
         return None
     test_id = f"{test_file}::{test_name}"

@@ -76,6 +76,40 @@ def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     )
 
 
+_PARAMETRIZED_NAMED_TEST_BODY = """\
+## Acceptance Criteria
+
+- [ ] Named test: `tests/pa_core/test_config.py::test_model_config[extra-key]`.
+- [ ] Deliberate-break: revert `pa_core/config.py`.
+"""
+
+
+def test_named_test_prose_prefers_parametrized_node_over_later_with_clause(helper) -> None:
+    """Bracketed node ids need the named-test regex; ``with `test_*` `` must not override."""
+    body = (
+        "## Acceptance Criteria\n"
+        "- [ ] Named test: `tests/unit/test_proof.py::test_case[param]` "
+        "with `test_decoy`.\n"
+        "- [ ] Deliberate-break: revert `src/widget.py`.\n"
+    )
+    spec = helper["parse_deliberate_break_spec"](body)
+    assert spec is not None
+    assert spec.test_id == "tests/unit/test_proof.py::test_case[param]"
+    assert spec.test_file == "tests/unit/test_proof.py"
+    assert spec.break_file == "src/widget.py"
+
+
+def test_parametrized_named_test_parses_in_root_and_template_copies() -> None:
+    """Bracketed pytest node ids are only reachable via the named-test regex path."""
+    root = Path(__file__).resolve().parents[2]
+    for rel in ("", "templates/consumer-repo/"):
+        helper = runpy.run_path(str(root / rel / "scripts/check_deliberate_break.py"))
+        spec = helper["parse_deliberate_break_spec"](_PARAMETRIZED_NAMED_TEST_BODY)
+        assert spec is not None
+        assert spec.test_id == "tests/pa_core/test_config.py::test_model_config[extra-key]"
+        assert spec.break_file == "pa_core/config.py"
+
+
 def test_root_and_template_parse_ignore_extras_fixture_consistently() -> None:
     root = Path(__file__).resolve().parents[2]
     main_helper = runpy.run_path(str(root / "scripts/check_deliberate_break.py"))

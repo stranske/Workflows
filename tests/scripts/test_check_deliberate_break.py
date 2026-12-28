@@ -600,6 +600,14 @@ def test_fallback_test_name_parser_rejects_near_misses_and_accepts_valid_tokens(
         assert _extract_fallback_test_name(named_line) is None
 
     assert (
+        _extract_fallback_test_name("Named test: `test_primary` with `test_secondary`.")
+        == "test_primary"
+    )
+    assert (
+        _extract_fallback_test_name("Named test: `tests/test_app.py::test_widget`.")
+        == "test_widget"
+    )
+    assert (
         _extract_fallback_test_name("Named test: `tests/test_app.py` with `test_widget`.")
         == "test_widget"
     )
@@ -649,6 +657,8 @@ def test_consumer_template_fallback_test_name_matches_main_parser() -> None:
     consumer_extract = _load_consumer_deliberate_break_helpers()["_extract_fallback_test_name"]
 
     for sample in (
+        "Named test: `test_primary` with `test_secondary`.",
+        "Named test: `tests/test_app.py::test_widget`.",
         "Named test: `tests/test_app.py` with test_widget.",
         "Named test: run `tests/test_app.py` with test_widget-extra.",
         "Named test: run `tests/test_app.py` with test_widget7.",
