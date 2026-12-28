@@ -53,7 +53,7 @@ const PREVIEW_WORKFLOWS = new Set([
   '5044309ccf14389e33be6f3a30832a1ceea526eab65798cc8663d1266aaf6082',
   // Pin health-check writes to native workflow token (issue #6429).
   // Preview admission, source resolution, read-only jobs, and artifact publication are unchanged.
-  'f235fdfcf7e46326b198ac96ccab1c965caaa6c2439301e8839adcc6641a608d',
+  'aa8348c30db62030a46506beaff4a2e6a919aaf90d37695ffd38c8fec9b3f16f',
 ]);
 const PREPARE = 'Prepare sync from manifest';
 const UPLOAD = 'Upload plan and prospective-diff evidence';
@@ -245,7 +245,7 @@ const SOURCE_WORKFLOWS = new Set([
   '1db5e40d51786e1e8eeab0c2d894de33a1efd7bd17511b72883dfbe29b803f0a',
   // Pin health-check writes to native workflow token (issue #6429).
   // Source resolution, checkout, validation, scoped authorization, and plan publication are unchanged.
-  'f235fdfcf7e46326b198ac96ccab1c965caaa6c2439301e8839adcc6641a608d',
+  'aa8348c30db62030a46506beaff4a2e6a919aaf90d37695ffd38c8fec9b3f16f',
 ]);
 
 async function readScopedCanaryReceiptUncached({ withRetry, context, run, defaultBranch = 'main', candidates, noImpactPreview = false }) {
