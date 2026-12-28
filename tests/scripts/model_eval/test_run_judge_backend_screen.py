@@ -1377,7 +1377,7 @@ def test_chat_api_judge_uses_provider_registry():
     assert judge.name == "gemini-api:gemini-test"
 
 
-def test_main_writes_output_and_prints_judge_summary(tmp_path, monkeypatch):
+def test_main_writes_output_and_prints_judge_summary(tmp_path, monkeypatch, capsys):
     corpus = tmp_path / "corpus.json"
     registry = tmp_path / "registry.json"
     policy = tmp_path / "policy.json"
@@ -1441,6 +1441,8 @@ def test_main_writes_output_and_prints_judge_summary(tmp_path, monkeypatch):
         == 0
     )
     assert json.loads(output.read_text())["judges"][0]["judge"] == "stub"
+    out = capsys.readouterr().out
+    assert "stub: 1/1 correct, false PASS 0, schema errors 0, screen MEETS" in out
 
 
 def test_extract_payload_skips_invalid_json_objects_embedded_in_prose():
@@ -1494,22 +1496,23 @@ def test_muse_cli_honors_model_flag_and_ignores_malformed_event_lines(tmp_path, 
     model_dump = tmp_path / "model.txt"
     fake = _script(
         tmp_path / "muse",
-        f"echo --model muse-custom > {model_dump}\ncat {out}\n",
+        f'echo "$@" > {model_dump}\ncat {out}\n',
     )
     outcome = screen.MuseCliJudge(muse=fake, model="muse-custom").invoke("PROMPT")
     assert outcome.payload["verdict"] == "PASS"
-    assert model_dump.read_text().strip() == "--model muse-custom"
+    argv = model_dump.read_text().split()
+    assert "--model" in argv and "muse-custom" in argv
 
 
 def test_cursor_cli_honors_model_flag_and_reports_non_json_stdout(tmp_path, monkeypatch):
     monkeypatch.setenv("CURSOR_API_KEY", "cur-test-key-not-real")
-    model_dump = tmp_path / "model.txt"
-    fake = _script(
-        tmp_path / "cursor-agent", f"echo --model custom > {model_dump}\necho not-json\n"
-    )
+    argv_dump = tmp_path / "argv.txt"
+    fake = _script(tmp_path / "cursor-agent", f'echo "$@" > {argv_dump}\necho not-json\n')
     outcome = screen.CursorCliJudge(cursor=fake, model="custom").invoke("PROMPT")
     assert outcome.payload is None and "not JSON" in (outcome.error or "")
-    assert model_dump.read_text().strip() == "--model custom"
+    argv = argv_dump.read_text().split()
+    assert "--model" in argv and "custom" in argv
+    assert "PROMPT" not in argv
 
 
 def test_trusted_screen_snapshot_digests_skip_malformed_corpus_entries(tmp_path):
