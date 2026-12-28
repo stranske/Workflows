@@ -162,7 +162,17 @@ def test_live_wave_blocking_context_describes_schedule_and_inspected_run() -> No
     assert ctx is not None
     assert acceptance.LIVE_WAVE_SCHEDULE_CRON in ctx
     assert "52060180450" in ctx
+    assert "#6371" in ctx
+    assert acceptance.UV_AGE_LIMIT_UV_PIP_FIX_SHA[:12] in ctx
     assert acceptance.live_wave_blocking_context({"live_wave_meets_acceptance": True}) is None
+
+
+def test_runs_as_gh_run_list_json_matches_snapshot_fixture() -> None:
+    payload = json.loads(
+        (FIXTURES / "maint52_post_anchor_live_runs_snapshot.json").read_text(encoding="utf-8")
+    )
+    rows = acceptance.runs_as_gh_run_list_json(payload["runs"])
+    assert rows == payload["runs"]
 
 
 def test_post_anchor_snapshot_still_has_no_accepting_live_wave() -> None:

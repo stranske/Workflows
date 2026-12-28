@@ -29,6 +29,7 @@ def test_format_task1_evidence_markdown_matches_fixture_run() -> None:
     assert "live_wave_meets_acceptance:** `False`" in md
     assert acceptance.PAIR_CONSUMER_JOB in md
     assert "Blocking context" in md
+    assert "gh run list" in md.lower() or "Post-anchor live runs" in md
 
 
 def test_evaluate_live_wave_fixture_52060180450_still_fails_acceptance() -> None:

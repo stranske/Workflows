@@ -15,6 +15,16 @@ PAIRED_WAVE_ANCHOR_ISO = "2026-12-23T22:59:33Z"
 LIVE_WAVE_EVENTS = frozenset({"schedule", "push"})
 # From maint-52-sync-dev-versions.yml schedule trigger (weekly Sundays 05:00 UTC).
 LIVE_WAVE_SCHEDULE_CRON = "0 5 * * 0"
+# Landed in #6371; run 52060180450 (pre-fix) failed ``sync_uv_age_limit`` on ``[tool.uv.pip]``-only consumers.
+UV_AGE_LIMIT_UV_PIP_FIX_SHA = "f557c44eeb2f69f7b9ffe5f6299adb66897756e3"
+
+GH_RUN_LIST_JSON_KEYS = (
+    "databaseId",
+    "conclusion",
+    "event",
+    "headSha",
+    "createdAt",
+)
 
 REQUIRED_SUCCESS_JOBS = (
     "Prepare version sync",
@@ -40,6 +50,33 @@ def run_created_at(run: Mapping[str, Any]) -> str:
     """``created_at`` from REST or ``createdAt`` from ``gh run list --json``."""
     value = run.get("created_at", run.get("createdAt"))
     return str(value or "")
+
+
+def run_head_sha(run: Mapping[str, Any]) -> str:
+    for key in ("headSha", "head_sha"):
+        value = run.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def runs_as_gh_run_list_json(runs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Shape REST/gh runs for ``gh run list --json databaseId,conclusion,event,headSha,createdAt``."""
+    rows: list[dict[str, Any]] = []
+    for run in runs:
+        run_id = run_database_id(run)
+        if run_id is None:
+            continue
+        rows.append(
+            {
+                "databaseId": run_id,
+                "conclusion": run.get("conclusion"),
+                "event": run.get("event"),
+                "headSha": run_head_sha(run),
+                "createdAt": run_created_at(run),
+            }
+        )
+    return rows
 
 
 def run_database_id(run: Mapping[str, Any]) -> int | None:
@@ -183,6 +220,12 @@ def live_wave_blocking_context(report: Mapping[str, Any]) -> str | None:
             f"Newest post-anchor live run `{inspected}` "
             f"(paired job: {paired!r}) must be fully succeeded or superseded."
         )
+        if paired == "failure":
+            lines.append(
+                "Paired-stage failures on `[tool.uv.pip]`-only consumers were fixed in #6371 "
+                f"(`{UV_AGE_LIMIT_UV_PIP_FIX_SHA[:12]}`); the next schedule/push wave must run "
+                "at or after that commit."
+            )
     return "\n".join(lines)
 
 

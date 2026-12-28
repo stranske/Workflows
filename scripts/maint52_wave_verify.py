@@ -187,11 +187,15 @@ def build_live_wave_report(
             selected_run,
         )
 
+    post_anchor_live = acceptance.post_anchor_live_runs(runs)
+    gh_run_list = acceptance.runs_as_gh_run_list_json(post_anchor_live)
+
     if inspect_run_id is None:
         report = evaluate_live_wave(selected_run=None, jobs=[], pair_job_log=None)
         report["inspected_run_id"] = None
         report["newest_post_anchor_run_id"] = None
         report["accepting_run_id"] = None
+        report["gh_run_list_post_anchor_live"] = gh_run_list
         report["blocking_context"] = acceptance.live_wave_blocking_context(report)
         return report
 
@@ -214,6 +218,7 @@ def build_live_wave_report(
     report["accepting_run_id"] = (
         acceptance.run_database_id(candidate) if candidate is not None else None
     )
+    report["gh_run_list_post_anchor_live"] = gh_run_list
     report["blocking_context"] = acceptance.live_wave_blocking_context(report)
     return report
 
@@ -255,6 +260,17 @@ def format_task1_evidence_markdown(
         parts.extend(["**Blocking context:**", blocking, ""])
     if outcome_lines:
         parts.extend(["**Core job outcomes (inspected run):**", outcome_lines, ""])
+    gh_rows = report.get("gh_run_list_post_anchor_live")
+    if isinstance(gh_rows, list) and gh_rows:
+        parts.extend(
+            [
+                "**Post-anchor live runs (`gh run list` shape):**",
+                "```json",
+                json.dumps(gh_rows, indent=2),
+                "```",
+                "",
+            ]
+        )
     pair_log = report.get("pair_job_log_inspection")
     if pair_log is not None:
         parts.append(f"- **pair_job_log_inspection:** `{pair_log}`")
