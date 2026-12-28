@@ -15,44 +15,53 @@ const template = path.join(root, 'templates/consumer-repo');
 
 // A consumer gets the template copy of a file where there is one, else the root file.
 const WORKFLOWS = [
-  { file: '.github/workflows/agents-keepalive-sweep.yml', sources: [root], lists: 1 },
+  { file: '.github/workflows/agents-keepalive-sweep.yml', sources: [root], jobs: ['sweep'] },
   {
     file: 'templates/consumer-repo/.github/workflows/agents-keepalive-sweep.yml',
     sources: [template, root],
-    lists: 3,
+    jobs: ['sweep_consolidated', 'sweep_nonconsolidated', 'reclaim_stale_belt_claims'],
   },
 ];
 
-// Each checkout list with the scripts that are loaded between it and the next list.
-function checkoutLists(text) {
-  return text
-    .split(/^ *sparse-checkout: \|\n/m)
-    .slice(1)
-    .map((part) => {
-      const listed = [];
-      for (const line of part.split('\n')) {
-        const entry = line.trim();
-        if (!entry.startsWith('.github/')) break;
-        listed.push(entry);
-      }
-      const loaded = [...part.matchAll(/require\(\s*['"](\.\/\.github\/[^'"]+)['"]\s*\)/g)];
-      return { listed, loaded: [...new Set(loaded.map((match) => match[1]))] };
-    });
+// Keep each job's checkout separate so a script cannot be tested with another job's files.
+function checkoutListsByJob(text) {
+  const [, jobBlock] = text.split(/^jobs:[ \t]*$/m);
+  const [, ...jobParts] = jobBlock.split(/^ {2}([\w-]+):[ \t]*$/m);
+  const checkouts = new Map();
+
+  for (let index = 0; index < jobParts.length; index += 2) {
+    const [job, body] = jobParts.slice(index, index + 2);
+    const [, ...lists] = body.split(/^ *sparse-checkout: \|\n/m);
+    if (lists.length === 0) continue;
+    assert.equal(lists.length, 1, `${job} has more than one sparse checkout`);
+
+    const listed = [];
+    for (const line of lists[0].split('\n')) {
+      const entry = line.trim();
+      if (!entry.startsWith('.github/')) break;
+      listed.push(entry);
+    }
+    const requires = [...body.matchAll(/require\(\s*['"](\.\/\.github\/[^'"]+)['"]\s*\)/g)];
+    const loaded = [...new Set(requires.map((match) => match[1]))];
+    checkouts.set(job, { listed, loaded });
+  }
+  return checkouts;
 }
 
-for (const { file, sources, lists } of WORKFLOWS) {
-  const found = checkoutLists(fs.readFileSync(path.join(root, file), 'utf8'));
+for (const { file, sources, jobs } of WORKFLOWS) {
+  const checkouts = checkoutListsByJob(fs.readFileSync(path.join(root, file), 'utf8'));
 
-  test(`${file} has ${lists} checkout list(s) with loaded scripts`, () => {
-    assert.equal(found.length, lists);
-    for (const { listed, loaded } of found) {
-      assert.ok(listed.length > 0, 'the list is empty');
-      assert.ok(loaded.length > 0, 'no loaded script was found');
-    }
+  test(`${file} has a sparse checkout for each expected job`, () => {
+    assert.deepEqual(new Set(checkouts.keys()), new Set(jobs));
   });
 
-  found.forEach(({ listed, loaded }, index) => {
-    test(`${file} list ${index + 1} holds every file its scripts load`, (t) => {
+  for (const job of jobs) {
+    test(`${file} ${job} loads its scripts from its own sparse checkout`, (t) => {
+      assert.ok(checkouts.has(job), `${job} has no sparse checkout`);
+      const { listed, loaded } = checkouts.get(job);
+      assert.ok(listed.length > 0, 'the list is empty');
+      assert.ok(loaded.length > 0, 'no loaded script was found');
+
       const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'sparse-checkout-'));
       t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
       for (const entry of listed) {
@@ -68,5 +77,5 @@ for (const { file, sources, lists } of WORKFLOWS) {
         assert.equal(result.status, 0, `${script} does not load:\n${result.stderr}`);
       }
     });
-  });
+  }
 }
