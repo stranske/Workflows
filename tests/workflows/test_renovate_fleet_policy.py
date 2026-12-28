@@ -45,11 +45,39 @@ def test_fleet_renovate_intake_budget_is_bounded_to_the_weekly_window() -> None:
 
 
 def test_trusted_action_digests_are_grouped() -> None:
-    rule = _rule(_preset(), matchManagers=["github-actions"])
+    preset = _preset()
+    digest_pin = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+    )
+    minor_patch = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["minor", "patch"],
+    )
 
-    assert rule["matchUpdateTypes"] == ["digest", "pin", "minor", "patch"]
-    assert rule["groupName"] == "github-actions"
-    assert rule["automerge"] is True
+    for rule in (digest_pin, minor_patch):
+        assert rule["groupName"] == "github-actions"
+        assert rule["automerge"] is True
+
+
+def test_action_digests_do_not_wait_for_a_release_age() -> None:
+    preset = _preset()
+    digest_pin = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+    )
+    minor_patch = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["minor", "patch"],
+    )
+
+    assert digest_pin["minimumReleaseAge"] is None
+    assert minor_patch["minimumReleaseAge"] == preset["minimumReleaseAge"] == "3 days"
+    assert "6540" in digest_pin["description"]
 
 
 def test_fleet_preset_keeps_workflows_owned_dev_tool_pins_out_of_renovate() -> None:
@@ -203,15 +231,23 @@ def test_lock_refresh_age_limit_lives_in_uv(
     limit = preset["minimumReleaseAge"]
     assert limit == "3 days"
 
-    # Renovate side: exactly one rule drops the age, and only for lock refreshes.
+    # Renovate side: lock maintenance and grouped github-actions digest/pin drop the age.
     dropped = [
         rule
         for rule in preset["packageRules"]
         if "minimumReleaseAge" in rule and rule["minimumReleaseAge"] is None
     ]
-    assert len(dropped) == 1
-    rule = dropped[0]
-    assert rule["matchUpdateTypes"] == ["lockFileMaintenance"]
+    assert len(dropped) == 2
+    lock_rule = _rule(preset, matchUpdateTypes=["lockFileMaintenance"], minimumReleaseAge=None)
+    assert lock_rule["matchUpdateTypes"] == ["lockFileMaintenance"]
+    actions_digest = _rule(
+        preset,
+        matchManagers=["github-actions"],
+        matchUpdateTypes=["digest", "pin"],
+        minimumReleaseAge=None,
+    )
+    assert actions_digest["groupName"] == "github-actions"
+    rule = lock_rule
     # requirements.lock and uv.lock share one refresh branch, and both resolve through uv.
     assert rule["matchManagers"] == ["pip-compile", "pep621"]
     assert set(rule) <= {
