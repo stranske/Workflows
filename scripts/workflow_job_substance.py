@@ -6,18 +6,49 @@ import re
 from typing import Any
 
 _ECHO_LINE = re.compile(r"^echo\b")
+_CMD_SPLIT = re.compile(r"\s*&&\s*|\s*\|\|\s*|\s*;\s*")
+
+
+def _logical_run_lines(script: str) -> list[str]:
+    logical: list[str] = []
+    pending = ""
+    for raw in script.splitlines():
+        line = raw.rstrip()
+        if pending:
+            if line.endswith("\\"):
+                pending += line[:-1].rstrip() + " "
+                continue
+            pending += line
+            logical.append(pending)
+            pending = ""
+            continue
+        if line.endswith("\\"):
+            pending = line[:-1].rstrip() + " "
+            continue
+        logical.append(line)
+    if pending:
+        logical.append(pending)
+    return logical
+
+
+def _command_fragment_is_echo_only(fragment: str) -> bool:
+    stripped = fragment.strip()
+    if not stripped or stripped.startswith("#"):
+        return True
+    return bool(_ECHO_LINE.match(stripped))
 
 
 def run_script_is_echo_only(script: str) -> bool:
-    """Return True when every non-comment line in a run script is an echo command."""
+    """Return True when every non-comment command in a run script is an echo command."""
     if not script or not script.strip():
         return True
-    for line in script.splitlines():
+    for line in _logical_run_lines(script):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if not _ECHO_LINE.match(stripped):
-            return False
+        for fragment in _CMD_SPLIT.split(stripped):
+            if not _command_fragment_is_echo_only(fragment):
+                return False
     return True
 
 
