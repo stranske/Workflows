@@ -50,7 +50,9 @@ def test_retained_revalidation_publication_effect_classification(
     )
     assert cause["retryable"] is retryable
     assert cause["failure_cause"] == reason
-    assert cause["retained_revalidation"]["publication_effect"] in {"none", "uncertain"}
+    assert cause["retained_revalidation"]["publication_effect"] == (
+        "none" if retryable else "uncertain"
+    )
 
 
 def test_unsupported_assessment_and_missing_payload(tmp_path: Path) -> None:
@@ -147,36 +149,88 @@ def test_compare_mode_rejects_incomplete_slot_configuration(
     assert cause["failure_cause"] == "configured_result_slots_incomplete"
 
 
-def test_retained_v2_identity_rejects_non_boolean_provider_generation_flag() -> None:
-    manifest = {
+def _retained_v2_recovery_key(
+    manifest: dict[str, object], *, run_id: object, run_attempt: object, artifact_id: object
+) -> str:
+    expected = {
+        "schema": "retained-revalidation-key/v1",
+        "event_id": manifest["verification_event"]["event_id"],  # type: ignore[index]
+        "assessment": manifest["assessment_identity"],
+        "selector": {
+            "run_id": run_id,
+            "run_attempt": run_attempt,
+            "artifact_id": artifact_id,
+        },
+    }
+    return recovery._sha(recovery._canonical(expected))
+
+
+def _valid_retained_v2_fixture() -> tuple[dict[str, object], dict[str, object]]:
+    manifest: dict[str, object] = {
         "verification_event": {"event_id": "evt"},
         "assessment_identity": {"mode": "evaluate"},
     }
-    retained = {
+    retained: dict[str, object] = {
         "schema": "retained-revalidation/v2",
-        "provider_generation_performed": True,
+        "provider_generation_performed": False,
         "source_run_id": "10",
         "source_run_attempt": "1",
-        "artifact_id": "art",
-        "recovery_key": "a" * 64,
+        "artifact_id": 42,
+        "recovery_key": _retained_v2_recovery_key(
+            manifest, run_id=10, run_attempt=1, artifact_id=42
+        ),
     }
-    assert recovery._retained_v2_identity(retained, manifest) is False
+    return manifest, retained
+
+
+def test_retained_v2_identity_rejects_non_boolean_provider_generation_flag() -> None:
+    manifest, retained = _valid_retained_v2_fixture()
+    assert recovery._retained_v2_identity(retained, manifest) is True
+    assert (
+        recovery._retained_v2_identity({**retained, "provider_generation_performed": 0}, manifest)
+        is False
+    )
+    assert (
+        recovery._retained_v2_identity(
+            {**retained, "provider_generation_performed": True}, manifest
+        )
+        is False
+    )
 
 
 def test_retained_v2_identity_rejects_malformed_selector_fields() -> None:
-    manifest = {
-        "verification_event": {"event_id": "evt"},
-        "assessment_identity": {"mode": "evaluate"},
-    }
-    retained = {
-        "schema": "retained-revalidation/v2",
-        "provider_generation_performed": False,
-        "source_run_id": "0",
-        "source_run_attempt": "1",
-        "artifact_id": "art",
-        "recovery_key": "a" * 64,
-    }
-    assert recovery._retained_v2_identity(retained, manifest) is False
+    manifest, retained = _valid_retained_v2_fixture()
+    assert recovery._retained_v2_identity(retained, manifest) is True
+    assert recovery._retained_v2_identity({**retained, "source_run_id": "010"}, manifest) is False
+    assert (
+        recovery._retained_v2_identity({**retained, "source_run_attempt": "01"}, manifest) is False
+    )
+    assert (
+        recovery._retained_v2_identity(
+            {
+                **retained,
+                "source_run_id": "0",
+                "recovery_key": _retained_v2_recovery_key(
+                    manifest, run_id=0, run_attempt=1, artifact_id=42
+                ),
+            },
+            manifest,
+        )
+        is False
+    )
+    assert (
+        recovery._retained_v2_identity(
+            {
+                **retained,
+                "artifact_id": True,
+                "recovery_key": _retained_v2_recovery_key(
+                    manifest, run_id=10, run_attempt=1, artifact_id=True
+                ),
+            },
+            manifest,
+        )
+        is False
+    )
 
 
 def test_main_manifest_invalid_json_returns_uncertain(
@@ -231,17 +285,26 @@ def test_incomplete_cause_marks_errored_no_llm_payload_uncertain(tmp_path: Path)
 
 
 def test_incomplete_cause_v2_retained_requires_matching_identity(tmp_path: Path) -> None:
-    manifest = {
-        "retained_revalidation": {
-            "schema": "retained-revalidation/v2",
-            "recovery_key": "a" * 64,
-            "provider_generation_performed": False,
-            "source_run_id": "10",
-            "source_run_attempt": "1",
-            "artifact_id": "art",
-        },
-        "verification_event": {"event_id": "evt"},
-        "assessment_identity": {"mode": "evaluate"},
+    base_manifest, retained = _valid_retained_v2_fixture()
+    valid_cause = recovery.incomplete_cause(
+        {**base_manifest, "retained_revalidation": retained},
+        directory=tmp_path,
+        step_outcome="success",
+        publication_outcome="skipped",
+    )
+    assert valid_cause["failure_cause"] == "retained_revalidation_before_publication"
+
+    bad_key = ("0" if str(retained["recovery_key"]).startswith("a") else "a") + str(
+        retained["recovery_key"]
+    )[1:]
+    mismatched_manifest = {
+        **base_manifest,
+        "retained_revalidation": {**retained, "recovery_key": bad_key},
     }
-    cause = recovery.incomplete_cause(manifest, directory=tmp_path, step_outcome="success")
+    cause = recovery.incomplete_cause(
+        mismatched_manifest,
+        directory=tmp_path,
+        step_outcome="success",
+        publication_outcome="skipped",
+    )
     assert cause["failure_cause"] == "retained_revalidation_identity_unavailable"
