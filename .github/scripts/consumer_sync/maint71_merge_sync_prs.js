@@ -4458,7 +4458,7 @@ async function publishPromotionHealthCheck({ github, context, health, withRetry 
     },
   };
   return withRetry
-    ? withRetry((client) => client.rest.checks.create(checkParams))
+    ? withRetry(() => github.rest.checks.create(checkParams))
     : github.rest.checks.create(checkParams);
 }
 
