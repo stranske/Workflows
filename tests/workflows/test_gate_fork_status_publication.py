@@ -315,6 +315,7 @@ def test_publish_bound_commit_status_revalidates_after_rate_limit_wait():
 const helper = require({json.dumps(str(HELPER))});
 let attempts = 0;
 let validations = 0;
+const failures = [];
 const rateLimit = Object.assign(new Error('API rate limit exceeded'), {{
   status: 403,
   response: {{ headers: {{ 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 2) }} }},
@@ -326,7 +327,7 @@ const retry = {{
     return fn({{ rest: {{ repos: {{ createCommitStatus: async params => ({{data: {{id: 7, ...params}}}}) }} }} }});
   }},
 }};
-const core = {{ warning() {{}}, setFailed() {{}} }};
+const core = {{ warning() {{}}, setFailed(msg) {{ failures.push(String(msg)); }} }};
 const params = {{
   owner: 'stranske', repo: 'Workflows', sha: 'abc', state: 'success',
   context: 'Gate / gate', description: 'ok', target_url: 'https://example.test/runs/9',
@@ -342,7 +343,7 @@ const params = {{
     }});
     process.stdout.write(JSON.stringify({{error: 'expected validation failure'}}));
   }} catch (error) {{
-    process.stdout.write(JSON.stringify({{error: error.message, attempts, validations}}));
+    process.stdout.write(JSON.stringify({{error: error.message, attempts, validations, failures}}));
   }}
 }})();
 """
@@ -351,6 +352,244 @@ const params = {{
     assert outcome["error"] == "Gate run 9 was superseded by 10"
     assert outcome["attempts"] == 1
     assert outcome["validations"] == 1
+    assert len(outcome["failures"]) == 1
+    assert "aborted after quota reset wait" in outcome["failures"][0]
+
+
+def test_fork_gate_status_same_repo_workflow_change_preserves_and_publishes_success():
+    """Same-repo PRs modifying workflow/script controls must not be overwritten with error."""
+    jobs = [{"name": "summary", "status": "completed", "conclusion": "success"}]
+    source = f"""
+const helper = require({json.dumps(str(HELPER))});
+const run = {{
+  id: 9,
+  workflow_id: 7,
+  event: 'pull_request',
+  name: 'Gate',
+  repository: {{id: 1}},
+  head_repository: {{id: 1}},
+  head_sha: 'abc',
+  run_attempt: 1,
+  run_number: 5,
+  status: 'completed',
+  conclusion: 'success',
+  html_url: 'https://example.test/runs/9',
+  pull_requests: [{{number: 4}}],
+}};
+const pr = {{
+  number: 4,
+  state: 'open',
+  changed_files: 1,
+  base: {{repo: {{id: 1}}, ref: 'main'}},
+  head: {{repo: {{id: 1}}, sha: 'abc'}},
+}};
+async function runCase(existingStatuses) {{
+  process.env.GITHUB_RUN_ATTEMPT = '2';
+  const writes = [];
+  let listFilesCalls = 0;
+  const github = {{
+    paginate: async (method, params) => (await method(params)).data,
+    rest: {{
+      actions: {{
+        getWorkflowRun: async () => ({{data: run}}),
+        getWorkflow: async () => ({{data: {{id: 7, path: '.github/workflows/pr-00-gate.yml'}}}}),
+        listJobsForWorkflowRunAttempt: async () => ({{data: {json.dumps(jobs)}}}),
+        listWorkflowRuns: async () => ({{data: [run]}}),
+      }},
+      pulls: {{
+        get: async () => ({{data: pr}}),
+        list: async () => ({{data: [pr]}}),
+        listFiles: async () => {{
+          listFilesCalls += 1;
+          return {{data: [{{filename: '.github/workflows/pr-00-gate.yml', status: 'modified'}}]}};
+        }},
+      }},
+      repos: {{
+        listCommitStatusesForRef: async () => ({{data: existingStatuses}}),
+        createCommitStatus: async params => {{
+          writes.push(params);
+          return {{data: {{...params, id: 123}}}};
+        }},
+      }},
+    }},
+  }};
+  const core = {{info() {{}}, warning() {{}}, notice() {{}}, setFailed() {{}}}};
+  const result = await helper.publishGateForkStatus({{
+    github,
+    core,
+    context: {{
+      repo: {{owner: 'stranske', repo: 'Workflows'}},
+      runId: 99,
+      payload: {{workflow_run: {{id: 9}}, repository: {{id: 1, default_branch: 'main'}}}},
+    }},
+  }});
+  return {{result, writes, listFilesCalls}};
+}}
+(async () => {{
+  const missing = await runCase([]);
+  const existing = await runCase([{{
+    context: 'Gate / gate',
+    state: 'success',
+    target_url: 'https://example.test/runs/9',
+  }}]);
+  const direct = helper.publicationState({{
+    run: {{status: 'completed', conclusion: 'success'}},
+    jobs: {json.dumps(jobs)},
+    changedFiles: ['.github/workflows/pr-00-gate.yml'],
+    sameRepository: true,
+  }});
+  process.stdout.write(JSON.stringify({{missing, existing, direct}}));
+}})();
+"""
+    completed = subprocess.run(["node", "-e", source], check=True, capture_output=True, text=True)
+    outcome = json.loads(completed.stdout)
+    assert outcome["direct"]["state"] == "success"
+    assert outcome["missing"]["result"]["state"] == "success"
+    assert len(outcome["missing"]["writes"]) == 1
+    assert outcome["missing"]["writes"][0]["state"] == "success"
+    assert outcome["missing"]["listFilesCalls"] == 0
+    assert outcome["existing"]["result"]["state"] == "success"
+    assert outcome["existing"]["writes"] == []
+
+
+def test_fork_gate_status_waits_once_for_quota_reset_on_reads_and_skips_if_published_during_wait():
+    """Quota wait covers reads, skips duplicate writes after sleep, and fails red after one wait."""
+    source = f"""
+const helper = require({json.dumps(str(HELPER))});
+const run = {{
+  id: 9,
+  workflow_id: 7,
+  event: 'pull_request',
+  name: 'Gate',
+  repository: {{id: 1}},
+  head_repository: {{id: 1}},
+  head_sha: 'abc',
+  run_attempt: 1,
+  run_number: 5,
+  status: 'completed',
+  conclusion: 'success',
+  html_url: 'https://example.test/runs/9',
+  pull_requests: [{{number: 4}}],
+}};
+const pr = {{
+  number: 4,
+  state: 'open',
+  changed_files: 1,
+  base: {{repo: {{id: 1}}, ref: 'main'}},
+  head: {{repo: {{id: 1}}, sha: 'abc'}},
+}};
+function rateLimitError() {{
+  return Object.assign(new Error('API rate limit exceeded'), {{
+    status: 403,
+    response: {{
+      headers: {{
+        'x-ratelimit-remaining': '0',
+        'x-ratelimit-reset': String(Math.floor(Date.now() / 1000)),
+      }},
+    }},
+  }});
+}}
+async function runScenario(mode) {{
+  process.env.GITHUB_RUN_ATTEMPT = '2';
+  let runReads = 0;
+  let statusReads = 0;
+  let writeAttempts = 0;
+  const writes = [];
+  const warnings = [];
+  const failures = [];
+  const github = {{
+    paginate: async (method, params) => (await method(params)).data,
+    rest: {{
+      actions: {{
+        getWorkflowRun: async () => {{
+          runReads += 1;
+          if (mode === 'read-rate-limit-then-ok' && runReads === 1) throw rateLimitError();
+          if (mode === 'always-rate-limited') throw rateLimitError();
+          return {{data: run}};
+        }},
+        getWorkflow: async () => ({{data: {{id: 7, path: '.github/workflows/pr-00-gate.yml'}}}}),
+        listJobsForWorkflowRunAttempt: async () => ({{
+          data: [{{name: 'summary', status: 'completed', conclusion: 'success'}}],
+        }}),
+        listWorkflowRuns: async () => ({{data: [run]}}),
+      }},
+      pulls: {{
+        get: async () => ({{data: pr}}),
+        list: async () => ({{data: [pr]}}),
+        listFiles: async () => ({{data: [{{filename: 'src/app.js', status: 'modified'}}]}}),
+      }},
+      repos: {{
+        listCommitStatusesForRef: async () => {{
+          statusReads += 1;
+          if (mode === 'published-during-write-wait' && statusReads >= 2) {{
+            return {{data: [{{
+              context: 'Gate / gate',
+              state: 'success',
+              target_url: 'https://example.test/runs/9',
+            }}]}};
+          }}
+          return {{data: []}};
+        }},
+        createCommitStatus: async params => {{
+          writeAttempts += 1;
+          if (mode === 'published-during-write-wait' && writeAttempts === 1) {{
+            throw rateLimitError();
+          }}
+          writes.push(params);
+          return {{data: {{...params, id: 123}}}};
+        }},
+      }},
+    }},
+  }};
+  const core = {{
+    info() {{}},
+    warning(msg) {{ warnings.push(String(msg)); }},
+    notice() {{}},
+    error() {{}},
+    setFailed(msg) {{ failures.push(String(msg)); }},
+  }};
+  try {{
+    const result = await helper.publishGateForkStatus({{
+      github,
+      core,
+      context: {{
+        repo: {{owner: 'stranske', repo: 'Workflows'}},
+        runId: 99,
+        payload: {{workflow_run: {{id: 9}}, repository: {{id: 1, default_branch: 'main'}}}},
+      }},
+    }});
+    return {{result, writes, writeAttempts, runReads, warnings, failures}};
+  }} catch (error) {{
+    return {{error: error.message, writes, writeAttempts, runReads, warnings, failures}};
+  }}
+}}
+(async () => {{
+  const readRecovered = await runScenario('read-rate-limit-then-ok');
+  const skippedAfterWait = await runScenario('published-during-write-wait');
+  const stillLimited = await runScenario('always-rate-limited');
+  process.stdout.write(JSON.stringify({{readRecovered, skippedAfterWait, stillLimited}}));
+}})();
+"""
+    completed = subprocess.run(["node", "-e", source], check=True, capture_output=True, text=True)
+    outcome = json.loads(completed.stdout)
+
+    recovered = outcome["readRecovered"]
+    assert recovered["result"]["state"] == "success", recovered
+    assert len(recovered["writes"]) == 1, recovered
+    assert any("waiting" in warning for warning in recovered["warnings"]), recovered
+    assert recovered["failures"] == [], recovered
+
+    skipped = outcome["skippedAfterWait"]
+    assert skipped["result"]["state"] == "success", skipped
+    assert skipped["writeAttempts"] == 1, skipped
+    assert skipped["writes"] == [], skipped
+    assert skipped["failures"] == [], skipped
+
+    failed = outcome["stillLimited"]
+    assert failed["error"] == "API rate limit exceeded", failed
+    assert failed["runReads"] == 2, failed
+    assert len(failed["failures"]) == 1, failed
+    assert "still rate limited after quota reset wait" in failed["failures"][0], failed
 
 
 def test_fork_gate_status_skips_same_repo_when_no_matching_pr_head():

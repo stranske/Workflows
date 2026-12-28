@@ -824,6 +824,44 @@ def test_primary_gate_summary_keeps_cancelled_run_status_publication(name):
 # ---------------------------------------------------------------------------
 
 FORK_STATUS_HELPER = REPO_ROOT / ".github" / "scripts" / "gate-fork-status-publication.js"
+FORK_STATUS_WORKFLOWS = {
+    "consumer-template": (
+        REPO_ROOT
+        / "templates"
+        / "consumer-repo"
+        / ".github"
+        / "workflows"
+        / "pr-00-gate-fork-status.yml"
+    ),
+    "repo": REPO_ROOT / ".github" / "workflows" / "pr-00-gate-fork-status.yml",
+}
+
+
+def _evaluate_fork_status_workflow_if(workflow: Path, *, status: str, same_repo: bool) -> bool:
+    doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    expr = str(doc["jobs"]["publish"]["if"])
+    event = {
+        "repository": {"id": 1},
+        "workflow_run": {
+            "event": "pull_request",
+            "status": status,
+            "head_repository": {"id": 1 if same_repo else 2},
+            "pull_requests": [{"number": 4, "head": {"repo": {"id": 1 if same_repo else 2}}}],
+        },
+    }
+    js = f"""
+const event = {json.dumps(event)};
+const github = {{ event }};
+const expr = {json.dumps(expr)};
+const jsExpr = expr.replace(
+  /github\\.event(?:\\.[A-Za-z0-9_]+|\\[\\d+\\])+/g,
+  path => path.replace(/\\./g, '?.').replace(/\\[(\\d+)\\]/g, '?.[$1]'),
+);
+process.stdout.write(JSON.stringify(Boolean(Function('github', 'return (' + jsExpr + ');')(github))));
+"""
+    completed = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=False)
+    assert completed.returncode == 0, completed.stderr
+    return bool(json.loads(completed.stdout))
 
 
 def _publish_deferred_own_branch_scenario(
@@ -934,6 +972,13 @@ def test_missing_status_of_own_branch_is_published_later() -> None:
         if os.environ.get("CI"):
             pytest.fail("node is required for deferred Gate status publication tests")
         pytest.skip("node is required for deferred Gate status publication tests")
+    for name, workflow in sorted(FORK_STATUS_WORKFLOWS.items()):
+        assert _evaluate_fork_status_workflow_if(
+            workflow, status="completed", same_repo=True
+        ), f"{name} must run publisher on completed own-branch Gate runs"
+        assert not _evaluate_fork_status_workflow_if(
+            workflow, status="in_progress", same_repo=True
+        ), f"{name} must skip in-progress own-branch Gate runs"
     outcome = _publish_deferred_own_branch_scenario()
     assert outcome["result"]["state"] == "success", outcome
     assert len(outcome["writes"]) == 1, outcome
