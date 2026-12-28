@@ -318,8 +318,11 @@ What `scripts/product_user_session.py run --output-dir D` does for each product 
 6. At the limit of a session, `run` terminates its install and agent processes before
    recording the attempt as failed. A second `run` that finds the lock taken exits
    immediately with that reason.
-7. File queued items with `scripts/upload_repo_review_issues.py --queue Q`. The intake
-   hold, duplicate checks and top-up limits of #6074 still apply.
+7. Confirmed items reach GitHub through the same `scripts/upload_repo_review_issues.py
+   --top-up` job that files the approved review queue. That mode reads finished session
+   queue files from `product-sessions.json`, shares the per-product limit of two open
+   repo-review issues, and is blocked by the approved queue's intake hold, upload
+   permission, and scope conflicts—not by a separate `--queue` upload.
 
 `python scripts/product_user_session.py report` (reading
 `docs/reports/repo-review/product-sessions.json` by default, or explicit `--queue`

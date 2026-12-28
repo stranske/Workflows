@@ -657,3 +657,350 @@ def test_every_top_up_repository_has_a_review_profile() -> None:
     assert (
         not missing_fields
     ), f"top_up repositories with incomplete review profiles: {missing_fields}"
+
+
+def _session_state(queue_path: Path, *, session_date: str) -> dict:
+    return {
+        "schema": "product-user-sessions/v1",
+        "attempts": [
+            {
+                "id": "sess-1",
+                "repo": REPO,
+                "date": session_date,
+                "started_at": f"{session_date}T01:00:00+00:00",
+                "ended_at": f"{session_date}T01:05:00+00:00",
+                "commit": "abc123",
+                "result": "finished",
+                "reason": None,
+                "queue_file": str(queue_path),
+            }
+        ],
+    }
+
+
+def test_top_up_reads_session_items(tmp_path: Path, monkeypatch, capsys) -> None:
+    import datetime as dt
+
+    today = dt.date.today()
+    approved = queue_issue(
+        "Approved peer",
+        priority="normal",
+        candidate_index=2,
+        body=PRODUCTION_BODY.replace("local smoke", "approved-queue smoke"),
+    )
+    approved["review_evidence_trace"] = dict(
+        VALID_TRACE, gap="Missing approved-queue smoke.", issue_title_pattern="Approved peer"
+    )
+    session_item = queue_issue(
+        "Session wins",
+        priority="normal",
+        candidate_index=1,
+        body=PRODUCTION_BODY.replace("local smoke", "product-session smoke"),
+    )
+    session_item["review_evidence_trace"] = dict(
+        VALID_TRACE, gap="Missing product-session smoke.", issue_title_pattern="Session wins"
+    )
+    approved_queue = tmp_path / "approved-issue-queue.json"
+    approved_queue.write_text(json.dumps({"issues": [approved]}), encoding="utf-8")
+    session_queue = tmp_path / "session-queue.json"
+    session_queue.write_text(
+        json.dumps(
+            {
+                "schema": "product-user-session-queue/v1",
+                "repo": REPO,
+                "session_date": today.isoformat(),
+                "issues": [session_item],
+            }
+        ),
+        encoding="utf-8",
+    )
+    state_path = tmp_path / "product-sessions.json"
+    state_path.write_text(
+        json.dumps(_session_state(session_queue, session_date=today.isoformat())),
+        encoding="utf-8",
+    )
+    ledger_path = tmp_path / "approval-ledger.json"
+    ledger_path.write_text(
+        json.dumps(
+            {
+                "schema": ledger.SCHEMA,
+                "intake_hold": {"active": False},
+                "entries": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    open_issue = {
+        "number": 1,
+        "title": "Already open",
+        "state": "OPEN",
+        "body": uploader.body_with_item_marker(
+            REPO, "Already open", "## Why\n\nPre-existing billing reconciliation gap.\n"
+        ),
+        "labels": [{"name": "repo-review-approved"}],
+        "review_evidence_trace": {
+            "gap": "Billing export drops penny amounts.",
+            "current_state": "Exports round down.",
+            "required_change": "Keep exact cents in CSV export.",
+            "design_refs": ["docs/billing.md"],
+            "implementation_refs": ["src/billing/export.py"],
+            "test_refs": ["tests/test_billing_export.py"],
+        },
+    }
+    top_up_patches(monkeypatch, tmp_path, open_issues=[open_issue])
+    feedback = tmp_path / "feedback.json"
+    feedback.write_text(json.dumps({"top_up": TOP_UP}), encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upload_repo_review_issues.py",
+            "--top-up",
+            "--apply",
+            "--queue",
+            str(approved_queue),
+            "--feedback",
+            str(feedback),
+            "--ledger",
+            str(ledger_path),
+            "--product-sessions",
+            str(state_path),
+            "--authoring-dir",
+            str(tmp_path / "evidence"),
+        ],
+    )
+    created: list[str] = []
+    monkeypatch.setattr(
+        uploader,
+        "create_issue",
+        lambda item, prefix: created.append(item["title"])
+        or f"https://github.test/{REPO}/issues/42",
+    )
+    assert uploader.main() == 0
+    assert created == ["Session wins"]
+    output = capsys.readouterr().out
+    assert "session_filed=1" in output
+    assert "agreed_left=1" in output
+    recorded = json.loads(ledger_path.read_text(encoding="utf-8"))
+    identity = ledger.finding_id(REPO, "Session wins")
+    filing = recorded["top_up_filings"][identity]
+    assert filing["source_queue_path"] == str(session_queue.resolve())
+    assert filing.get("source_origin") == uploader.TOP_UP_ORIGIN_SESSION
+
+
+def test_top_up_without_session_file_is_unchanged(tmp_path: Path, monkeypatch) -> None:
+    issues = [queue_issue("Only approved item", priority="high")]
+    queue = tmp_path / "approved-issue-queue.json"
+    queue.write_text(json.dumps({"issues": issues}), encoding="utf-8")
+    top_up_patches(monkeypatch, tmp_path)
+    created: list[str] = []
+    monkeypatch.setattr(
+        uploader,
+        "create_issue",
+        lambda item, prefix: created.append(item["title"])
+        or f"https://github.test/{REPO}/issues/9",
+    )
+    summary = uploader.upload_top_up_issues(
+        issues,
+        prefix=["gh"],
+        apply=True,
+        top_up=TOP_UP,
+        queue_path=queue,
+        authoring_dir=tmp_path / "evidence",
+    )
+    assert created == ["Only approved item"]
+    assert summary["created"][0]["title"] == "Only approved item"
+
+
+def test_hold_and_age_stop_session_items(tmp_path: Path, monkeypatch, capsys) -> None:
+    import datetime as dt
+
+    today = dt.date.today()
+    stale = today - dt.timedelta(days=29)
+    approved_queue = tmp_path / "approved-issue-queue.json"
+    approved_queue.write_text(json.dumps({"issues": []}), encoding="utf-8")
+    session_queue = tmp_path / "session-queue.json"
+    session_queue.write_text(
+        json.dumps(
+            {
+                "schema": "product-user-session-queue/v1",
+                "repo": REPO,
+                "session_date": stale.isoformat(),
+                "issues": [queue_issue("Stale session item")],
+            }
+        ),
+        encoding="utf-8",
+    )
+    state_path = tmp_path / "product-sessions.json"
+    state_path.write_text(
+        json.dumps(_session_state(session_queue, session_date=stale.isoformat())),
+        encoding="utf-8",
+    )
+    feedback = tmp_path / "feedback.json"
+    feedback.write_text(json.dumps({"top_up": TOP_UP}), encoding="utf-8")
+
+    # Hold blocks even empty approved queues before GitHub.
+    approved_queue.write_text(
+        json.dumps({"issues": [], "intake_hold": {"active": True}, "upload_allowed": True})
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upload_repo_review_issues.py",
+            "--top-up",
+            "--apply",
+            "--queue",
+            str(approved_queue),
+            "--feedback",
+            str(feedback),
+            "--product-sessions",
+            str(state_path),
+        ],
+    )
+    monkeypatch.setattr(
+        uploader,
+        "create_issue",
+        lambda *a, **k: pytest.fail("must not create issues under hold"),
+    )
+    assert uploader.main() == 2
+
+    approved_queue.write_text(
+        json.dumps({"issues": [], "intake_hold": {"active": False}, "upload_allowed": True}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upload_repo_review_issues.py",
+            "--top-up",
+            "--apply",
+            "--queue",
+            str(approved_queue),
+            "--feedback",
+            str(feedback),
+            "--product-sessions",
+            str(state_path),
+            "--authoring-dir",
+            str(tmp_path / "evidence"),
+        ],
+    )
+    top_up_patches(monkeypatch, tmp_path)
+    created: list[str] = []
+    monkeypatch.setattr(
+        uploader,
+        "create_issue",
+        lambda item, prefix: created.append(item["title"])
+        or f"https://github.test/{REPO}/issues/1",
+    )
+    assert uploader.main() == 0
+    assert created == []
+    assert "too old" in capsys.readouterr().out
+
+
+def test_deliberate_break_session_source_skipped(tmp_path: Path, monkeypatch) -> None:
+    """Acceptance deliberate-break: test_top_up_reads_session_items fails without session load."""
+
+    def broken_loader(*args, **kwargs):
+        return [], []
+
+    approved = queue_issue(
+        "Approved peer",
+        priority="normal",
+        candidate_index=2,
+        body=PRODUCTION_BODY.replace("local smoke", "approved-queue smoke"),
+    )
+    approved["review_evidence_trace"] = dict(
+        VALID_TRACE, gap="Missing approved-queue smoke.", issue_title_pattern="Approved peer"
+    )
+    session_item = queue_issue(
+        "Session wins",
+        priority="normal",
+        candidate_index=1,
+        body=PRODUCTION_BODY.replace("local smoke", "product-session smoke"),
+    )
+    session_item["review_evidence_trace"] = dict(
+        VALID_TRACE, gap="Missing product-session smoke.", issue_title_pattern="Session wins"
+    )
+    approved_queue = tmp_path / "approved-issue-queue.json"
+    approved_queue.write_text(json.dumps({"issues": [approved]}), encoding="utf-8")
+    session_queue = tmp_path / "session-queue.json"
+    import datetime as dt
+
+    today = dt.date.today()
+    session_queue.write_text(
+        json.dumps({"repo": REPO, "session_date": today.isoformat(), "issues": [session_item]}),
+        encoding="utf-8",
+    )
+    state_path = tmp_path / "product-sessions.json"
+    state_path.write_text(
+        json.dumps(_session_state(session_queue, session_date=today.isoformat())),
+        encoding="utf-8",
+    )
+    open_issue = {
+        "title": "Already open",
+        "state": "OPEN",
+        "body": uploader.body_with_item_marker(
+            REPO, "Already open", "## Why\n\nPre-existing billing reconciliation gap.\n"
+        ),
+        "labels": [{"name": "repo-review-approved"}],
+        "review_evidence_trace": {
+            "gap": "Billing export drops penny amounts.",
+            "current_state": "Exports round down.",
+            "required_change": "Keep exact cents in CSV export.",
+            "design_refs": ["docs/billing.md"],
+            "implementation_refs": ["src/billing/export.py"],
+            "test_refs": ["tests/test_billing_export.py"],
+        },
+    }
+    top_up_patches(monkeypatch, tmp_path, open_issues=[open_issue])
+    feedback = tmp_path / "feedback.json"
+    feedback.write_text(json.dumps({"top_up": TOP_UP}), encoding="utf-8")
+    ledger_path = tmp_path / "approval-ledger.json"
+    ledger_path.write_text(
+        json.dumps({"schema": ledger.SCHEMA, "intake_hold": {"active": False}, "entries": []}),
+        encoding="utf-8",
+    )
+    created: list[str] = []
+    monkeypatch.setattr(
+        uploader,
+        "create_issue",
+        lambda item, prefix: created.append(item["title"])
+        or f"https://github.test/{REPO}/issues/1",
+    )
+    session_items, _ = uploader.load_product_session_top_up_items(
+        state_path,
+        today=today,
+        allowed_repos={REPO},
+    )
+    combined = uploader.merge_top_up_issue_sources(
+        [approved], session_items, approved_queue_path=approved_queue
+    )
+    uploader.upload_top_up_issues(
+        combined,
+        prefix=["gh"],
+        apply=True,
+        top_up=TOP_UP,
+        ledger_path=ledger_path,
+        queue_path=approved_queue,
+        authoring_dir=tmp_path / "evidence",
+    )
+    assert created == ["Session wins"]
+
+    monkeypatch.setattr(uploader, "load_product_session_top_up_items", broken_loader)
+    created.clear()
+    uploader.upload_top_up_issues(
+        uploader.merge_top_up_issue_sources(
+            [approved],
+            [],
+            approved_queue_path=approved_queue,
+        ),
+        prefix=["gh"],
+        apply=True,
+        top_up=TOP_UP,
+        ledger_path=ledger_path,
+        queue_path=approved_queue,
+        authoring_dir=tmp_path / "evidence",
+    )
+    assert created == ["Approved peer"]
