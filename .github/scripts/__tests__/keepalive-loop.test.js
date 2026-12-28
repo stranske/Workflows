@@ -851,7 +851,8 @@ test('linked prose-only issue ignores PR make test gate and still requires verif
   assert.equal(plan.complete, true);
   assert.equal(plan.markdown, issueBody);
 
-  // Zero deterministic gates must not skip acceptance verification before verification completes.
+  // Zero deterministic gates must not skip acceptance verification before verification completes,
+  // and the appendix keeps the linked issue's acceptance criteria instead of PR-body gates.
   const pendingVerification = await evaluateKeepaliveLoop({
     github,
     context,
@@ -862,6 +863,29 @@ test('linked prose-only issue ignores PR make test gate and still requires verif
   assert.equal(pendingVerification.reason, 'verify-acceptance');
   assert.equal(pendingVerification.deterministicGates.total, 0);
   assert.equal(pendingVerification.deterministicGates.complete, true);
+  assert.match(pendingVerification.taskAppendix, /Manual prose criterion without a runnable command\./);
+  assert.doesNotMatch(pendingVerification.taskAppendix, /make test/);
+
+  // Unchecked PR acceptance criteria still keep the loop running rather than stopping early.
+  const uncheckedPr = {
+    ...pr,
+    body: pr.body.replace('- [x] `make test` passes', '- [ ] `make test` passes'),
+  };
+  const uncheckedGithub = buildGithubStub({
+    pr: uncheckedPr,
+    workflowRuns: [{ head_sha: pr.head.sha, conclusion: 'success' }],
+  });
+  uncheckedGithub.rest.issues.get = stubIssuesGet;
+  const stillRunning = await evaluateKeepaliveLoop({
+    github: uncheckedGithub,
+    context,
+    core: buildCore(),
+    deterministicGatesEnabled: true,
+  });
+  assert.equal(stillRunning.action, 'run');
+  assert.equal(stillRunning.reason, 'ready');
+  assert.equal(stillRunning.deterministicGates.total, 0);
+  assert.equal(stillRunning.deterministicGates.complete, true);
 
   // Once verification is done, a linked prose-only issue stops without adopting PR-body gates.
   const verifiedGithub = buildGithubStub({
