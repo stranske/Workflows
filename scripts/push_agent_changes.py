@@ -31,7 +31,8 @@ Outputs (appended to ``$GITHUB_OUTPUT`` when set, each name prefixed by ``$PUSH_
 ``push-outcome`` (``pushed``, ``workflow_file_refused``, or ``workflow_merge_push_refused``),
 ``refused-files`` (comma-separated),
 ``refusal-head-sha`` (the verified delivery SHA, or for a refusal-only round the exact remote head
-the rejected push targeted), ``refused-patch`` and ``commit-sha``.
+the rejected push targeted), ``refused-patch``, ``refused-merge-bundle`` (unpushed commits when a
+merge must not be flattened), and ``commit-sha``.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from typing import Any
 
 WORKFLOW_DIR = ".github/workflows/"
 PATCH_NAME = "refused-workflow-files.patch"
+BUNDLE_NAME = "refused-unpushed-commits.bundle"
 COMMENT_MARKER = "<!-- refused-workflow-files:v1 -->"
 WORKFLOW_FILE_REFUSED = "workflow_file_refused"
 # GitHub refused a push that still carries an unpushed merge commit whose history touches a
@@ -134,7 +136,9 @@ def _carried_refusal() -> list[str]:
         for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
             key, _, value = line.partition("=")
             values[key] = value  # later writes win, as in GitHub Actions
-        if values.get(outcome) == WORKFLOW_FILE_REFUSED and values.get(names):
+        if values.get(outcome) in {WORKFLOW_FILE_REFUSED, WORKFLOW_MERGE_PUSH_REFUSED} and values.get(
+            names
+        ):
             # Append new refused files to the carried ones, not overwrite.
             additional = [name for name in values[names].split(",") if name]
             files = list(dict.fromkeys(files + additional))  # preserve order, dedup
@@ -217,6 +221,13 @@ def _save_patch(patch_path: Path, base: str, files: list[str]) -> None:
     index_path.write_text(json.dumps(sections), encoding="utf-8")
 
 
+def _save_unpushed_bundle(bundle_path: Path, base: str) -> None:
+    """Persist unpushed commits so a local agent can recover a refused merge."""
+    bundle_path.parent.mkdir(parents=True, exist_ok=True)
+    bundle_path.unlink(missing_ok=True)
+    _git("bundle", "create", str(bundle_path), f"{base}..HEAD")
+
+
 def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
     """Move the agent's workflow-file changes into a patch and re-commit everything else."""
     tip = fetch_remote_tip(remote, branch)
@@ -239,10 +250,13 @@ def split_refused(remote: str, branch: str, patch_path: Path) -> Split:
     else:
         _save_patch(patch_path, base, files)
     if files and _unpushed_includes_merge(base):
+        bundle_path = patch_path.with_name(BUNDLE_NAME)
+        _save_unpushed_bundle(bundle_path, base)
         _write_outputs(
             push_outcome=WORKFLOW_MERGE_PUSH_REFUSED,
             refused_files=",".join(_refused_so_far(files)),
             refused_patch=str(patch_path),
+            refused_merge_bundle=str(bundle_path),
             refusal_head_sha=base,
         )
         print(

@@ -677,6 +677,14 @@ def test_refused_push_never_flattens_a_merge(
     assert outputs["commit-sha"] == ""
     assert outputs["refusal-head-sha"] == remote_tip
     assert ".github/workflows/ci.yml" in outputs["refused-files"]
+    bundle = tmp_path / "out" / pac.BUNDLE_NAME
+    assert bundle.is_file()
+    verify = subprocess.run(
+        ["git", "bundle", "verify", str(bundle)],
+        capture_output=True,
+        check=False,
+    )
+    assert verify.returncode == 0, verify.stderr.decode()
 
 
 def test_publish_does_not_split_for_other_failures_or_verification(
