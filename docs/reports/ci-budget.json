@@ -3,6 +3,7 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0440:F2D9B:25C6770:6D4B4D2:6B325491 and timestamp 2026-12-28 12:22:41 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 8.15,
@@ -28,6 +29,7 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0443:246960:4063090:BA8D6BC:6B325495 and timestamp 2026-12-28 12:22:45 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 2.1,
@@ -53,6 +55,7 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 044A:1ACE6:47A26E6:CEC3F0C:6B325498 and timestamp 2026-12-28 12:22:48 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 7.333333333333333,
@@ -78,6 +81,7 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0440:F2D9B:25C932E:6D536E9:6B32549B and timestamp 2026-12-28 12:22:51 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 5.6,
@@ -103,6 +107,7 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0442:2E08E7:4D5BDB2:E0F2BA0:6B32549E and timestamp 2026-12-28 12:22:54 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 7.166666666666667,
@@ -128,6 +133,7 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 044A:1ACE6:47A5B3C:CECD8DC:6B3254A2 and timestamp 2026-12-28 12:22:58 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 4.683333333333334,
@@ -153,6 +159,7 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0440:F2D9B:25CBD33:6D5B2B4:6B3254A5 and timestamp 2026-12-28 12:23:01 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "longest_job": {
       "minutes": 0.9666666666666667,
       "name": "python ci / python 3.14",
@@ -174,6 +181,7 @@
     "daily_observations": {},
     "distance": 0,
     "drainable_in": 6,
+    "error": "GitHub API error 403: {'message': 'API rate limit exceeded for user ID 23046322. If you reach out to GitHub Support for help, please include the request ID 0442:2E08E7:4D5F033:E0FBFDA:6B3254A8 and timestamp 2026-12-28 12:23:04 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)', 'documentation_url': 'https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api#rate-limiting', 'status': '403'}",
     "issue_numbers": [],
     "longest_job": {
       "minutes": 4.433333333333334,
