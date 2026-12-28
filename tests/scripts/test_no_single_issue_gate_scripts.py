@@ -11,13 +11,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_ROOT = REPO_ROOT / "scripts"
 
 _ALLOWED_NAMED_GATE = "sync_pr_named_gate.py"
-_ISSUE_NAMED_SCRIPT = re.compile(r"^issue_\d+_.+\.py$")
+_ISSUE_NUMBER_IN_BASENAME = re.compile(r"issue_\d+", re.IGNORECASE)
 _ISSUE_CLEARANCE = re.compile(r"^.*/issue_\d+_.*_clearance\.py$")
-_RUNNER_LIB_ISSUE_MODULE = re.compile(r"^issue_\d+_.+\.py$")
 
+# Remaining scripts whose basename holds a GitHub issue number (issue_<n>).
 _ALLOWED_LEGACY_ISSUE_NAMED_SCRIPTS: dict[str, str] = {
     "scripts/issue_4284_completion.py": (
         "Retained for scripts/health85_followup.py (Workflows#6431 non-goal)."
+    ),
+    "scripts/reconcile_issue_4426_coverage.py": (
+        "Operator-run coverage replay CLI documented in docs/STRUCTURE.md (Workflows#6431 non-goal)."
     ),
 }
 
@@ -35,7 +38,7 @@ def _runner_lib_issue_module_violations() -> list[str]:
         return []
     hits: list[str] = []
     for path in sorted(runner_lib.glob("*.py")):
-        if _RUNNER_LIB_ISSUE_MODULE.match(path.name):
+        if _ISSUE_NUMBER_IN_BASENAME.search(path.name):
             hits.append(path.relative_to(REPO_ROOT).as_posix())
     return hits
 
@@ -54,7 +57,7 @@ def _narrow_violations() -> list[str]:
 def _issue_named_script_violations() -> list[str]:
     hits: list[str] = []
     for path in sorted(SCRIPTS_ROOT.rglob("*.py")):
-        if not _ISSUE_NAMED_SCRIPT.match(path.name):
+        if not _ISSUE_NUMBER_IN_BASENAME.search(path.name):
             continue
         relative = path.relative_to(REPO_ROOT).as_posix()
         if relative in _ALLOWED_LEGACY_ISSUE_NAMED_SCRIPTS:
@@ -147,6 +150,18 @@ def test_deliberate_break_restore_runner_lib_issue_acceptance_is_forbidden(
     )
     monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
     assert _violations() == ["scripts/runner_lib/issue_6053_acceptance.py"]
+
+
+def test_issue_number_anywhere_in_basename_is_forbidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue refs embedded mid-basename (not only issue_<n>_*.py) are rejected."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "reconcile_issue_9999_coverage.py").write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.SCRIPTS_ROOT", scripts)
+    monkeypatch.setattr("tests.scripts.test_no_single_issue_gate_scripts.REPO_ROOT", tmp_path)
+    assert _issue_named_script_violations() == ["scripts/reconcile_issue_9999_coverage.py"]
 
 
 def test_sync_pr_named_gate_is_allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
