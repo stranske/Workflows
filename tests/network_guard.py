@@ -1,0 +1,146 @@
+"""Refuse non-local socket connections during pytest unless opted out."""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import socket
+import sys
+from collections.abc import MutableMapping, Sequence
+from typing import Any
+
+_GUARD_ENV = "WORKFLOWS_TEST_NETWORK_GUARD"
+_ORIGINAL_SOCKET = socket.socket
+_INSTALLED = False
+_ACTIVE = True
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _test_label() -> str:
+    current = os.environ.get("PYTEST_CURRENT_TEST", "")
+    if current:
+        return current.split(" ", 1)[0]
+    context = os.environ.get("WORKFLOWS_TEST_NETWORK_GUARD_CONTEXT", "")
+    if context:
+        return context
+    return "unknown test"
+
+
+def _host_allowed(host: object) -> bool:
+    if host in (None, ""):
+        return True
+    if isinstance(host, bytes):
+        host = host.decode("utf-8", "replace")
+    text = str(host).strip()
+    if text == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return False
+
+
+def _guard_enabled() -> bool:
+    if not _ACTIVE:
+        return False
+    return os.environ.get(_GUARD_ENV, "1").strip().lower() not in {"0", "false", "no"}
+
+
+class _GuardedSocket(_ORIGINAL_SOCKET):
+    def connect(self, address: Any) -> None:
+        if _guard_enabled():
+            host = address[0] if isinstance(address, tuple) else address
+            if not _host_allowed(host):
+                raise OSError(
+                    "test network guard refused connection in " f"{_test_label()}: host {host!r}"
+                )
+        return super().connect(address)
+
+
+def install(*, active: bool = True) -> None:
+    global _INSTALLED, _ACTIVE
+    _ACTIVE = active
+    if _INSTALLED:
+        return
+    socket.socket = _GuardedSocket  # type: ignore[misc,assignment]
+    _INSTALLED = True
+    os.environ[_GUARD_ENV] = "1" if active else "0"
+
+
+def uninstall() -> None:
+    global _INSTALLED, _ACTIVE
+    socket.socket = _ORIGINAL_SOCKET  # type: ignore[misc,assignment]
+    _INSTALLED = False
+    _ACTIVE = False
+    os.environ[_GUARD_ENV] = "0"
+
+
+def apply_to_env(env: MutableMapping[str, str] | None = None) -> MutableMapping[str, str]:
+    target = os.environ if env is None else env
+    target[_GUARD_ENV] = "1" if _ACTIVE and _guard_enabled() else "0"
+    existing = target.get("PYTHONPATH", "")
+    parts = [part for part in existing.split(os.pathsep) if part]
+    if _TESTS_DIR not in parts:
+        target["PYTHONPATH"] = os.pathsep.join([_TESTS_DIR, *parts])
+    return target
+
+
+def _python_exe(path: str) -> bool:
+    name = os.path.basename(path)
+    return name in {"python", "python3", f"python{sys.version_info.major}"}
+
+
+def _is_guard_import(command: str) -> bool:
+    return "network_guard" in command and "install()" in command
+
+
+def _prepend_guard_code(command: str) -> str:
+    if _is_guard_import(command):
+        return command
+    prefix = (
+        "import sys; "
+        f"sys.path.insert(0, { _TESTS_DIR!r}); "
+        "import network_guard; network_guard.install(); "
+    )
+    return prefix + command
+
+
+def _rewrite_python_command(cmd: Sequence[str]) -> list[str]:
+    if not cmd:
+        return list(cmd)
+    argv = list(cmd)
+    if not _python_exe(str(argv[0])):
+        return argv
+    if len(argv) >= 3 and argv[1] == "-c":
+        argv[2] = _prepend_guard_code(argv[2])
+        return argv
+    if len(argv) >= 2 and argv[1].endswith(".py"):
+        script = argv[1]
+        extra = argv[2:]
+        argv_literal = ", ".join(repr(part) for part in [script, *extra])
+        code = _prepend_guard_code(
+            f"import sys; sys.argv = [{argv_literal}]; "
+            f"import runpy; runpy.run_path({script!r}, run_name='__main__')"
+        )
+        return [argv[0], "-c", code]
+    return argv
+
+
+def guarded_subprocess_run(run, *args: Any, **kwargs: Any):
+    cmd = args[0] if args else kwargs.get("args")
+    if isinstance(cmd, (list, tuple)):
+        kwargs["env"] = dict(apply_to_env(kwargs.get("env")))
+        return run(_rewrite_python_command(cmd), *args[1:], **kwargs)
+    return run(*args, **kwargs)
+
+
+def guarded_subprocess_popen(popen, *args: Any, **kwargs: Any):
+    cmd = args[0] if args else kwargs.get("args")
+    if isinstance(cmd, (list, tuple)):
+        kwargs["env"] = dict(apply_to_env(kwargs.get("env")))
+        return popen(_rewrite_python_command(cmd), *args[1:], **kwargs)
+    return popen(*args, **kwargs)
+
+
+if os.environ.get(_GUARD_ENV, "").strip().lower() in {"1", "true", "yes"}:
+    install()

@@ -30,7 +30,7 @@ jobs:
       coverage: ${{ steps.python_ci_toggles.outputs.coverage || 'true' }}
       cache: ${{ steps.python_ci_toggles.outputs.cache || 'true' }}
       pytest_markers: >-
-        ${{ steps.python_ci_toggles.outputs.pytest_markers || 'not quarantine and not slow' }}
+        ${{ steps.python_ci_toggles.outputs.pytest_markers || 'not quarantine and not slow and not requires_network' }}
       workflow_changed: >-
         ${{ steps.classify.outputs.is-workflow-change
         || steps.diff.outputs.workflow_changed

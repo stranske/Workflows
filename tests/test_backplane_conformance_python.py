@@ -428,6 +428,7 @@ def test_tp2098_classifier_cli_stdin_clears_green(monkeypatch, capsys) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.requires_network
 def test_live_tp2098_named_gate_matches_acceptance_state() -> None:
     gate = fetch_tp2098_python_315_gate()
     if gate.post_merge_acceptance_met:
@@ -445,6 +446,7 @@ def test_live_tp2098_named_gate_matches_acceptance_state() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.requires_network
 def test_live_tp2098_sync_core_clearance_matches_named_gate() -> None:
     gate = fetch_tp2098_python_315_gate()
     classifies_cleared = not sync_core_should_report_tp2098_finding(gate)

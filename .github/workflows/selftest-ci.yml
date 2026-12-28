@@ -173,7 +173,7 @@ jobs:
       primary-python-version: ${{ needs.classify.outputs.guide_only == 'true' && '3.14' || '3.13' }}
       python-versions: >-
         ${{ needs.classify.outputs.guide_only == 'true' && '["3.14"]' || '["3.13", "3.14"]' }}
-      pytest_markers: 'not quarantine and not slow'
+      pytest_markers: 'not quarantine and not slow and not requires_network'
       pytest-workers: '4'
       lint: false
       format_check: false
@@ -195,7 +195,7 @@ jobs:
       workflows_ref: ${{ github.sha }}
       primary-python-version: '3.13'
       python-versions: '["3.13"]'
-      pytest_markers: 'not quarantine and not slow'
+      pytest_markers: 'not quarantine and not slow and not requires_network'
       pytest_args: >-
         tests/docs/test_labels_template_sync.py
         tests/docs/test_workflow_source_docs.py

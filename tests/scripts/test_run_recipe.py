@@ -542,6 +542,7 @@ def test_returns_path_recipe_is_valid_and_ordered(
 
 @pytest.mark.integration
 @pytest.mark.slow
+@pytest.mark.requires_network
 @pytest.mark.parametrize("break_expectation", [False, True], ids=["unchanged", "wrong-return"])
 def test_returns_path_recipe_real_run(tmp_path: Path, break_expectation: bool) -> None:
     _assert_returns_path_run(tmp_path, break_expectation)

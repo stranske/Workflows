@@ -24,6 +24,18 @@ audit = module_from_spec(_AUDIT_SPEC)
 _AUDIT_SPEC.loader.exec_module(audit)
 
 EXCLUDED_REPO = "stranske/collab-admin"
+_PINNED_WORKFLOW_SHA = "021ec67ef580c83a88402a1574e27ea34db14dde"
+
+
+def _require_git_object(rev: str) -> None:
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode != 0:
+        pytest.skip(f"{rev} not available (shallow clone or missing ref)")
 
 
 def _run_audit_cli(command: str, *, cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
@@ -371,6 +383,7 @@ def test_owner_excluded_repository_is_rejected_before_surface_resolution() -> No
 
 
 def test_resolve_production_surfaces_identifies_the_selected_run_revision() -> None:
+    _require_git_object(_PINNED_WORKFLOW_SHA)
     resolved = audit.resolve_production_surfaces(REPO_ROOT)
     locations = resolved["locations"]
     assert [item["path"] for item in locations["pr_verifier.py"]] == [
@@ -406,6 +419,7 @@ def test_resolve_production_surfaces_identifies_the_selected_run_revision() -> N
 
 
 def test_resolve_command_matches_the_library_and_audit_record(tmp_path: Path) -> None:
+    _require_git_object(_PINNED_WORKFLOW_SHA)
     completed = _run_audit_cli("resolve-production-surfaces", cwd=tmp_path)
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(completed.stdout)
