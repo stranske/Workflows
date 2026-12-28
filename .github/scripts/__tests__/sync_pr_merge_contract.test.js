@@ -487,6 +487,80 @@ test('campaign commit authorization binds every prepared exact head', () => {
   }).authorized, false);
 });
 
+function campaignWithOneUnfinishedDelivery() {
+  const expectedCanaries = ['stranske/Travel', 'stranske/Portable', 'stranske/Planner'];
+  const expectedRepositories = [
+    ...expectedCanaries,
+    ...Array.from({ length: 13 }, (_, index) => `stranske/Merged-${index + 1}`),
+    'stranske/Unfinished',
+  ];
+  const planId = 'plan-abc';
+  const sourceCommit = 'source-abc';
+  const canaries = new Set(expectedCanaries);
+  const report = {
+    inputs: { sync_hash: 'campaign', registered_repos: expectedRepositories },
+    results: expectedRepositories.map((repository, index) => {
+      const [owner, repo] = repository.split('/');
+      const canary = canaries.has(repository);
+      return {
+        owner, repo, pr: index + 1,
+        branch: canary ? 'sync/workflows-candidate' : 'sync/workflows-delivery',
+        head_sha: `head-${index + 1}`, delivery_generation: `generation-${index + 1}`,
+        plan_id: planId, source_commit: sourceCommit,
+        status: canary ? 'campaign_prepared' : 'merged',
+      };
+    }),
+  };
+  report.results.at(-1).status = 'checks_failed';
+  return { report, expectedRepositories, expectedCanaries, planId, sourceCommit };
+}
+
+test('one unfinished delivery does not hold the canaries', () => {
+  const inputs = campaignWithOneUnfinishedDelivery();
+  const { report, expectedRepositories } = inputs;
+  const authorization = buildCampaignCommitAuthorization(inputs);
+  assert.equal(authorization.authorized, true, authorization.errors.join(', '));
+  for (const result of report.results.slice(0, 3)) {
+    assert.equal(campaignAuthorizationAllowsMerge({ authorization, result }), true, result.repo);
+  }
+  assert.equal(campaignAuthorizationAllowsMerge({ authorization, result: report.results.at(-1) }), false);
+  assert.deepEqual(authorization.not_ready, [{ repository: 'stranske/Unfinished', status: 'checks_failed' }]);
+  assert.deepEqual(authorization.not_delivered, []);
+  const summary = formatCampaignCommitSummary({ report, authorization, expectedRepositories });
+  assert.match(summary, /drainable now 3\/17, already merged 13/);
+  assert.match(summary, /stranske\/Unfinished: checks_failed/);
+});
+
+test('a red or unsealed canary holds all canaries', () => {
+  const inputs = campaignWithOneUnfinishedDelivery();
+  const canaries = inputs.report.results.slice(0, 3);
+  for (const status of ['checks_failed', 'delivery_review_not_started', 'consumer_actions_disabled']) {
+    canaries[0].status = status;
+    const authorization = buildCampaignCommitAuthorization(inputs);
+    assert.equal(authorization.authorized, false, status);
+    for (const result of canaries) {
+      assert.equal(campaignAuthorizationAllowsMerge({ authorization, result }), false, result.repo);
+    }
+  }
+});
+
+test('missing delivery evidence holds the canaries', () => {
+  const inputs = campaignWithOneUnfinishedDelivery();
+  const { results } = inputs.report;
+  const unfinished = results.pop();
+  for (const result of [
+    { ...unfinished, pr: undefined, status: 'target_missing' },
+    { ...unfinished, status: 'stale_closed' },
+    { ...unfinished, plan_id: 'another-plan' },
+  ]) {
+    results.push(result);
+    const authorization = buildCampaignCommitAuthorization(inputs);
+    assert.equal(authorization.authorized, false);
+    assert.match(authorization.errors.join(', '), /stranske\/Unfinished: campaign is not prepared/);
+    results.pop();
+  }
+});
+
 test('campaign commit summary pairs prepared and drainable counts from the exact roster', () => {
   const expectedRepositories = [
     'stranske/Travel', 'stranske/Trend', 'stranske/AlreadyMerged', 'stranske/NoChange',
