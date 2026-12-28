@@ -24,6 +24,7 @@ def test_patch_issue_6358_legacy_acceptance_yields_pytest_gates() -> None:
 """
     patched = patch_issue_body_for_extractable_gates(6358, legacy)
     commands = extract_commands(patched)
+    assert len(commands) == 2
     assert commands == extract_commands(issue_6358_acceptance.ACCEPTANCE_CRITERIA_SECTION)
 
 
@@ -38,6 +39,7 @@ The PR is complete when ALL of these are satisfied:
 """
     patched = patch_pr_body_for_extractable_gates(6358, legacy)
     commands = extract_commands(patched)
+    assert len(commands) == 2
     assert commands == extract_commands(issue_6358_acceptance.PR_ACCEPTANCE_CRITERIA_SECTION)
 
 

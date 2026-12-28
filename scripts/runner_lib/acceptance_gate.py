@@ -194,6 +194,9 @@ def resolve_acceptance_markdown(body: str, issue_number: int | None) -> str:
     """Use repository acceptance-gate modules when issue prose has no runnable gates."""
     if issue_number is None or extract_commands(body):
         return body
+    root = str(_repository_root())
+    if root not in sys.path:
+        sys.path.insert(0, root)
     from scripts.runner_lib.keepalive_canonical_acceptance import (
         patch_issue_body_for_extractable_gates,
     )
