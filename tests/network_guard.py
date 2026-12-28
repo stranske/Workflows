@@ -35,6 +35,9 @@ def _host_allowed(host: object) -> bool:
     text = str(host).strip()
     if text == "localhost":
         return True
+    # AF_UNIX addresses are filesystem paths (or Linux abstract-namespace names).
+    if text.startswith("/") or text.startswith("\0"):
+        return True
     try:
         return ipaddress.ip_address(text).is_loopback
     except ValueError:
