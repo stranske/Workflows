@@ -1397,9 +1397,12 @@ def test_manage_dead_schedules_opens_issue_from_saved_api_answers(monkeypatch) -
     assert "Failures in the last 8 days: 2" in body
     assert log_tail in body
     assert "## Effect to look for after the merge" in body
-    assert "first successful scheduled run" in body.lower()
     acceptance_block = body.split("## Acceptance Criteria", 1)[1].split("## Effect", 1)[0]
+    effect_block = body.split("## Effect to look for after the merge", 1)[1]
     assert "Last good scheduled run" not in acceptance_block
+    assert "--event schedule" not in acceptance_block
+    assert "--event schedule" in effect_block
+    assert "last good scheduled run" in effect_block.lower()
     report = _issue_format_validator().validate(body, repo_root=Path.cwd())
     assert report.ok, report.problems
 

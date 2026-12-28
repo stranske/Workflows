@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -462,6 +464,18 @@ def dead_schedule_marker(workflow: str) -> str:
     return f"<!-- health-71:dead-schedule:{workflow} -->"
 
 
+@lru_cache(maxsize=1)
+def _issue_format_validator() -> Any:
+    validator_path = REPO_ROOT / ".github/scripts/issue_format.py"
+    spec = importlib.util.spec_from_file_location("_health71_issue_format", validator_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load issue-format validator: {validator_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _workflow_file_from_run(run: dict[str, Any]) -> str:
     path = str(run.get("path") or "")
     return path.rsplit("/", 1)[-1] if path else ""
@@ -732,6 +746,10 @@ def build_dead_schedule_issue_body(item: DeadScheduleWorkflow) -> str:
     marker = dead_schedule_marker(item.workflow)
     last_good = item.last_good_created_at or "never"
     log_block = item.log_tail.strip() or "(log unavailable)"
+    schedule_success_check = (
+        f"`gh run list --repo {item.repo} --workflow {item.workflow} "
+        "--event schedule --limit 1` shows a completed run with conclusion `success`"
+    )
     return (
         f"{marker}\n\n"
         "## Why\n\n"
@@ -744,14 +762,17 @@ def build_dead_schedule_issue_body(item: DeadScheduleWorkflow) -> str:
         "### Last log lines\n\n"
         f"```\n{log_block}\n```\n\n"
         "## Tasks\n\n"
-        f"- [ ] Diagnose and repair `{item.workflow}` so scheduled runs succeed again\n"
+        f"- [ ] Diagnose and repair `.github/workflows/{item.workflow}` so scheduled "
+        "runs succeed again\n"
         f"- [ ] Run `gh workflow view {item.workflow} --repo {item.repo}` and inspect "
         "recent failed scheduled runs\n\n"
         "## Acceptance Criteria\n\n"
-        f"- [ ] `gh run list --repo {item.repo} --workflow {item.workflow} "
-        "--event schedule --limit 1` shows a completed run with conclusion `success`\n\n"
+        f"- [ ] `gh run list --repo {item.repo} --workflow {item.workflow} --limit 5` "
+        "shows at least one completed `success` run validating the repair "
+        "(use `workflow_dispatch` while cron is still red)\n\n"
         "## Effect to look for after the merge\n\n"
-        f"The first successful scheduled run of `{item.workflow}` after the repair merges."
+        f"Health 71 closes this issue once {schedule_success_check} "
+        f"(restoring cadence after last good scheduled run {last_good})."
     )
 
 
@@ -946,6 +967,10 @@ def manage_dead_schedules(
             item.failing_step = step
             item.log_tail = tail
         body = build_dead_schedule_issue_body(item)
+        format_report = _issue_format_validator().validate(body, repo_root=REPO_ROOT)
+        if not format_report.ok:
+            result.refused_writes += 1
+            continue
         title = f"{DEAD_SCHEDULE_ISSUE_TITLE_PREFIX} `{item.workflow}`"
         body_path = REPO_ROOT / ".dead-schedule-issue-body.md"
         try:
