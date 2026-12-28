@@ -706,6 +706,21 @@ def test_infer_break_file_ignore_extras_selects_pa_core_config() -> None:
     )
 
 
+def test_auto_status_task_slice_does_not_trigger_fallback_deliberate_break() -> None:
+    """Keepalive task regex checklists must not pair with runtime-ac prose after the summary."""
+    spec = parse_deliberate_break_spec(
+        "<!-- auto-status-summary:start -->\n"
+        "#### Acceptance criteria\n"
+        '- [ ] test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\\.py)`", named_line)\n'
+        "<!-- auto-status-summary:end -->\n\n"
+        "<!-- runtime-ac:hollow-task v1 check=AC2-BREAK head=abc1234 -->\n"
+        "- [ ] Strengthen tests. A deliberate break (runtime-AC check AC2-BREAK) ran "
+        "`tests/scripts/test_check_deliberate_break_fallback_target_selection.py::"
+        "test_ignore_extras_deliberate_break_selects_pa_core_config` against base.\n"
+    )
+    assert spec is None
+
+
 def test_explicit_marker_outside_acceptance_section_is_honored() -> None:
     """Markers outside auto-status AC text must still drive deliberate-break."""
     spec = parse_deliberate_break_spec(

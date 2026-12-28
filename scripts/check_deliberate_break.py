@@ -99,6 +99,9 @@ def _write_github_output(**fields: str) -> None:
             handle.write(f"{key}={value}\n")
 
 
+_AUTO_STATUS_SUMMARY_END = "<!-- auto-status-summary:end -->"
+
+
 def _acceptance_criteria(markdown: str) -> str:
     headers = list(SECTION_HEADER_RE.finditer(markdown))
     for index, match in enumerate(headers):
@@ -106,7 +109,11 @@ def _acceptance_criteria(markdown: str) -> str:
             continue
         start = match.end()
         end = headers[index + 1].start() if index + 1 < len(headers) else len(markdown)
-        return markdown[start:end].strip()
+        section = markdown[start:end].strip()
+        boundary = section.find(_AUTO_STATUS_SUMMARY_END)
+        if boundary != -1:
+            section = section[:boundary].strip()
+        return section
     return markdown
 
 
