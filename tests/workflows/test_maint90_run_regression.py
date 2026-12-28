@@ -7,6 +7,7 @@ revert, and a collection error is never evidence.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -162,11 +163,10 @@ def test_node_report_with_absolute_paths_is_a_negative_control(tmp_path: Path) -
 
 
 def test_equal_test_names_in_two_files_stay_two_tests(tmp_path: Path) -> None:
-    sys.path.insert(0, str(RUNNER.parent))
-    try:
-        import maint90_run_regression as runner
-    finally:
-        sys.path.pop(0)
+    spec = importlib.util.spec_from_file_location("maint90_run_regression_names", RUNNER)
+    assert spec and spec.loader
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
     tree = tmp_path / "tree"
     tree.mkdir()
     report = tmp_path / "results.xml"
@@ -280,8 +280,6 @@ def test_fix_point_runs_the_current_named_test_however_the_command_spells_it(
 def test_python_install_includes_the_declared_test_extra(tmp_path: Path, monkeypatch) -> None:
     # Workflows keeps jsonschema in its `dev` extra; `-e .` alone left the named
     # test failing at collection on the fixed tree (PAEM#2569, exit 4).
-    import importlib.util
-
     spec = importlib.util.spec_from_file_location("maint90_run_regression", RUNNER)
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
