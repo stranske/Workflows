@@ -492,6 +492,7 @@ repos:
     assert rc == 0
     call_names = [name for name, _timeout in calls]
     assert call_names == [
+        "user-review-report",
         "preflight",
         "scorecard-scan",
         "final-evaluator",
@@ -499,6 +500,7 @@ repos:
         "docs-drift-scan",
         "notify",
     ]
+    assert dict(calls)["user-review-report"] == 600
     assert dict(calls)["docs-drift-scan"] == 2100
     assert dict(calls)["backlog-scan"] == 300
     assert dict(calls)["scorecard-scan"] == 300
@@ -1368,6 +1370,7 @@ def test_run_writes_failure_marker_after_head_drift_restart_exhaustion(
 
     assert coordinator.run(args) == 1
     assert calls == [
+        "user-review-report",
         "round-1",
         "round-2",
         "body-writer",

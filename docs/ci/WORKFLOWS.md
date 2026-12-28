@@ -211,6 +211,7 @@ The consumer template [`agents-user-review.yml`](../../templates/consumer-repo/.
 
 - **Switch (`USER_REVIEW_ENABLED`):** Set the repository variable `USER_REVIEW_ENABLED` to `false` to disable the consumer workflow cleanly (it prints the stop reason and skips the model run).
 - **Pass number and stop rule:** Measure outcomes across the last 40 reviewed pull requests with `scripts/user_review_report.py`. Pass requires at least 20 points answered with a code change before merge over the first 40 reviewed PRs. If fewer than 8 points are answered with a code change, or more than 1 in 5 points are answered as wrong, set `USER_REVIEW_ENABLED` to `false`.
+- **Weekly review reporting:** The weekly repo review (`scripts/repo_review_coordinator.py` and `scripts/repo_review_notify.py`) runs `scripts/user_review_report.py --fleet --json --output user-review-report.json` and prints the one-line `user review:` number in the owner's weekly packet. It is informational only and switches nothing on or off automatically. To start a new count, set a later `count_from` date in `config/user_review.json`.
 
 ### Integration test repository
 
