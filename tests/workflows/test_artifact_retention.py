@@ -7,6 +7,8 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_PATH = re.compile(r"(?<![\w./:-])(?:[\w.-]+/)*[\w.-]+\.(?:py|sh|[cm]?js)(?![\w./-])")
+ARTIFACT_QUERY = re.compile(r"""actions/artifacts\?([^\s"'`]+)""")
 
 
 def _mapping(node):
@@ -14,21 +16,88 @@ def _mapping(node):
     return {key.value: value for key, value in node.value}
 
 
+def _has_unfiltered_artifact_query(source: str) -> bool:
+    for query in ARTIFACT_QUERY.findall(source):
+        parameters = query.split("&")
+        if "per_page=100" in parameters and not any(
+            parameter.startswith("name=") and parameter != "name=" for parameter in parameters
+        ):
+            return True
+    return False
+
+
+def _unfiltered_artifact_listings(workflow: yaml.Node, root: Path) -> list[str]:
+    scans = []
+    for job in _mapping(_mapping(workflow)["jobs"]).values():
+        steps = _mapping(job).get("steps")
+        if steps is None:
+            continue
+        for node in steps.value:
+            step = _mapping(node)
+            body = step.get("run")
+            uses = step.get("uses")
+            if uses is not None and uses.value.startswith("actions/github-script@"):
+                body = _mapping(step["with"]).get("script")
+            if body is None:
+                continue
+            if _has_unfiltered_artifact_query(body.value):
+                scans.append(
+                    step["name"].value if "name" in step else f"line {body.start_mark.line + 1}"
+                )
+            for script in SCRIPT_PATH.findall(body.value):
+                if _has_unfiltered_artifact_query((root / script).read_text(encoding="utf-8")):
+                    scans.append(script)
+    return scans
+
+
 def test_health44_does_not_list_all_artifacts():
     path = ROOT / ".github/workflows/health-44-gate-branch-protection.yml"
-    workflow = _mapping(yaml.compose(path.read_text(encoding="utf-8")))
-    scans = []
-    for job in _mapping(workflow["jobs"]).values():
-        for node in _mapping(job)["steps"].value:
-            run = _mapping(node).get("run")
-            if run is None:
-                continue
-            for script in re.findall(r"(?:[./]*[\w-]+/)*[\w-]+\.py\b", run.value):
-                source = (ROOT / script).read_text(encoding="utf-8")
-                for query in re.findall(r"""actions/artifacts\?([^\s"'\x60]+)""", source):
-                    if "per_page=100" in query.split("&") and not re.search(r"(?:^|&)name=", query):
-                        scans.append(script)
+    workflow = yaml.compose(path.read_text(encoding="utf-8"))
+    scans = _unfiltered_artifact_listings(workflow, ROOT)
     assert not scans, f"Health 44 lists repository-wide artifacts via {scans}"
+
+
+@pytest.mark.parametrize(
+    "step, script",
+    [
+        (
+            {"name": "Inline shell", "run": "printf '%s' 'actions/artifacts?per_page=100&page=2'"},
+            None,
+        ),
+        ({"run": "timeout 5m python .github/scripts/scan.py"}, ".github/scripts/scan.py"),
+        ({"run": "bash ./scripts/scan.sh"}, "./scripts/scan.sh"),
+        (
+            {
+                "uses": "actions/github-script@v9",
+                "with": {"script": "require('./.github/scripts/scan.js')"},
+            },
+            "./.github/scripts/scan.js",
+        ),
+    ],
+    ids=["inline", "python", "shell", "github-script"],
+)
+def test_artifact_listing_scanner_checks_step_bodies_and_scripts(tmp_path, step, script):
+    if script is not None:
+        source = tmp_path / script
+        source.parent.mkdir(parents=True)
+        source.write_text("'actions/artifacts?per_page=100&page=2'", encoding="utf-8")
+    workflow = yaml.compose(yaml.safe_dump({"jobs": {"enforce": {"steps": [step]}}}))
+
+    assert _unfiltered_artifact_listings(workflow, tmp_path) == [script or "Inline shell"]
+
+
+@pytest.mark.parametrize(
+    "query, unfiltered",
+    [
+        ("per_page=100", True),
+        ("per_page=100&name=", True),
+        ("per_page=100&filename=snapshot", True),
+        ("per_page=100&name=snapshot", False),
+        ("name=snapshot&per_page=100", False),
+    ],
+)
+def test_artifact_listing_scanner_accepts_name_filters(query, unfiltered):
+    assert _has_unfiltered_artifact_query(f"'actions/artifacts?{query}'") is unfiltered
 
 
 def test_health44_preserves_branch_check_and_snapshot_upload():
