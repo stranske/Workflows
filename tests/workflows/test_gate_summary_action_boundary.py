@@ -43,7 +43,12 @@ def test_summary_refresh_and_helper_share_actual_runner_action(
     job = workflow["jobs"]["summary"]
     assert "resolve-pr" in job["needs"]
     assert job["env"]["GATE_PR_JSON"] == "${{ needs.resolve-pr.outputs.pull_request }}"
-    step = next(s for s in job["steps"] if "gate_summary.py" in str(s.get("run", "")))
+    step = next(
+        s
+        for s in job["steps"]
+        if "gate_summary.py" in str(s.get("run", ""))
+        and "--needs-verdict" not in str(s.get("run", ""))
+    )
     sha = "a" * 40
     record = {
         "schema": "sync-pr-delivery-record/v1",

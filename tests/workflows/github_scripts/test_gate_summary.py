@@ -5,7 +5,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 # Add script directory to path before importing gate_summary
 SCRIPT_DIR = Path(__file__).resolve().parents[3] / ".github" / "scripts"
@@ -16,9 +15,38 @@ import gate_summary  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GATE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pr-00-gate.yml"
-SUMMARY_NEEDS: tuple[str, ...] = tuple(
-    yaml.safe_load(GATE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["summary"]["needs"]
-)
+
+
+def _summary_needs_from_gate_workflow(workflow_path: Path) -> tuple[str, ...]:
+    """Parse ``jobs.summary.needs`` without PyYAML (github-scripts-tests installs pytest only)."""
+    lines = workflow_path.read_text(encoding="utf-8").splitlines()
+    in_summary = False
+    in_needs = False
+    needs: list[str] = []
+    for line in lines:
+        if line == "  summary:":
+            in_summary = True
+            in_needs = False
+            continue
+        if not in_summary:
+            continue
+        if line.startswith("  ") and not line.startswith("    ") and line.endswith(":"):
+            break
+        if line == "    needs:":
+            in_needs = True
+            continue
+        if in_needs:
+            if line.startswith("      - "):
+                needs.append(line.removeprefix("      - ").strip())
+                continue
+            if not line.startswith("      "):
+                in_needs = False
+    if not needs:
+        raise AssertionError(f"could not parse summary.needs from {workflow_path}")
+    return tuple(needs)
+
+
+SUMMARY_NEEDS: tuple[str, ...] = _summary_needs_from_gate_workflow(GATE_WORKFLOW)
 
 
 def _summary_needs_payload(*, failing_job: str | None = None, outcome: str = "failure") -> dict:
