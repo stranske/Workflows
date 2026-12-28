@@ -491,13 +491,42 @@ def main(argv: list[str] | None = None) -> int:
         refusal = f"result_or_event_admission_failed/{type(exc).__name__}"
     if args.comment:
         settled = settled_verdict(decision)
+        headline_reason: str | None = None
+        if refusal:
+            headline_reason = refusal
+        elif (
+            decision is not None
+            and decision.get("ci_failed")
+            and all(v == "PASS" for v in decision.get("provider_verdicts", []))
+        ):
+            headline_reason = "CI failure hard gate"
+        elif decision is None:
+            try:
+                receipt_data = json.loads(args.execution_receipt.read_bytes())
+            except (OSError, ValueError, TypeError):
+                receipt_data = None
+            if isinstance(receipt_data, dict) and receipt_data.get("verdict") in {
+                "PASS",
+                "CONCERNS",
+                "FAIL",
+            }:
+                headline_reason = "result admission refused"
+        headline = (
+            f"**Verdict:** {settled} ({headline_reason})"
+            if headline_reason
+            else f"**Verdict:** {settled}"
+        )
         # Provider detail remains in the report and exact retained JSON. The
         # top-level publication verdict must reflect admission and the CI floor.
         text, count = re.subn(
-            r"^\*\*Verdict:\*\*.*$", f"**Verdict:** {settled}", text, count=1, flags=re.MULTILINE
+            r"^\*\*Verdict:\*\*.*$",
+            lambda _match: headline,
+            text,
+            count=1,
+            flags=re.MULTILINE,
         )
         if not count:
-            text = f"**Verdict:** {settled}\n\n" + text
+            text = f"{headline}\n\n" + text
         if refusal:
             text += f"\nResult admission refused: `{refusal}`. Retained output requires recovery; no provider retry is authorized.\n"
         if decision is not None:
