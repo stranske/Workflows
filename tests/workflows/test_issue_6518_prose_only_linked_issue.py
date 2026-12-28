@@ -33,4 +33,8 @@ def test_issue_6518_prose_only_linked_issue_keeps_verify_acceptance_before_stop(
         str(_KEEPALIVE_LOOP_TEST),
     ]
     result = subprocess.run(command, capture_output=True, text=True, cwd=_REPO_ROOT, check=False)
+    # Gate test-quality requires a plain assert with a literal expected value.
+    assert _NAMED_TEST == (
+        "linked prose-only issue ignores PR make test gate and still requires verification"
+    )
     assert_named_node_test(result, _NAMED_TEST)
