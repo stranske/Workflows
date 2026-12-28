@@ -47,6 +47,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -596,7 +597,10 @@ def invoke_codex(
     timeout: int,
     progress_files: tuple[Path, ...] = (),
     purpose: str = "review",
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
+    if cancel_event is not None and cancel_event.is_set():
+        return False, f"codex cancelled before start (log: {log_file})"
     # Review and issue-body writing share this invoker but need different models.
     if purpose == "review":
         model_setting = "REPO_REVIEW_CODEX_MODEL"
@@ -653,6 +657,9 @@ def invoke_codex(
         "-c",
         f"model_reasoning_effort={json.dumps(reasoning_effort)}",
     ]
+    heartbeat_kwargs: dict[str, Any] = {}
+    if cancel_event is not None:
+        heartbeat_kwargs["cancel_event"] = cancel_event
     result = run_with_heartbeat(
         cmd,
         prompt=prompt,
@@ -664,9 +671,12 @@ def invoke_codex(
         stall_threshold=_STALL_THRESHOLD,
         label="codex",
         progress_files=progress_files,
+        **heartbeat_kwargs,
     )
     if result.succeeded:
         return True, str(log_file)
+    if getattr(result, "cancelled", False):
+        return False, f"codex cancelled ({result.note}; log: {log_file})"
     if result.stuck:
         return (
             False,
@@ -1017,7 +1027,10 @@ def invoke_claude(
     timeout: int,
     progress_files: tuple[Path, ...] = (),
     wait_for_capacity: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
+    if cancel_event is not None and cancel_event.is_set():
+        return False, f"claude cancelled before start (log: {log_file})"
     binary = _resolve_claude_binary()
     if binary is None:
         return (
@@ -1035,6 +1048,9 @@ def invoke_claude(
         cmd.extend(["--add-dir", str(extra)])
     env = _build_claude_env()
     capacity_deferred = False
+    heartbeat_kwargs: dict[str, Any] = {}
+    if cancel_event is not None:
+        heartbeat_kwargs["cancel_event"] = cancel_event
     while True:
         result = run_with_heartbeat(
             cmd,
@@ -1047,8 +1063,9 @@ def invoke_claude(
             stall_threshold=_STALL_THRESHOLD,
             label="claude",
             progress_files=progress_files,
+            **heartbeat_kwargs,
         )
-        if result.succeeded or capacity_deferred:
+        if result.succeeded or getattr(result, "cancelled", False) or capacity_deferred:
             break
         reset_at = claude_capacity_reset_at(log_file)
         if not wait_for_capacity:
@@ -1068,6 +1085,8 @@ def invoke_claude(
         capacity_deferred = True
     if result.succeeded:
         return True, str(log_file)
+    if getattr(result, "cancelled", False):
+        return False, f"claude cancelled ({result.note}; log: {log_file})"
     if result.stuck:
         return (
             False,
@@ -1089,6 +1108,7 @@ def invoke_agent(
     progress_files: tuple[Path, ...] = (),
     codex_purpose: str = "review",
     wait_for_capacity: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
     """Dispatch to the right invoker by agent_label.
 
@@ -1106,6 +1126,7 @@ def invoke_agent(
             timeout=timeout,
             progress_files=progress_files,
             purpose=codex_purpose,
+            cancel_event=cancel_event,
         )
     if base == "claude":
         return invoke_claude(
@@ -1116,6 +1137,7 @@ def invoke_agent(
             timeout=timeout,
             progress_files=progress_files,
             wait_for_capacity=wait_for_capacity,
+            cancel_event=cancel_event,
         )
     return False, f"unknown agent label {agent_label!r} (base {base!r})"
 

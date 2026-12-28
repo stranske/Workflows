@@ -419,3 +419,94 @@ def test_prompt_broken_pipe_does_not_mask_clean_process_exit(tmp_path: Path) -> 
     assert result.succeeded is True
     assert result.returncode == 0
     mock_proc.stdin.close.assert_not_called()
+
+
+def test_cancel_event_terminates_process_group_promptly(tmp_path: Path) -> None:
+    import os
+    import sys
+    import threading
+
+    pid_file = tmp_path / "group.pids"
+    cancel_event = threading.Event()
+    script = (
+        f"import os, subprocess, sys, time; "
+        f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        f"open({str(pid_file)!r}, 'w').write(f'{{os.getpid()}}\\n{{child.pid}}\\n'); "
+        f"time.sleep(60)"
+    )
+
+    def _trigger() -> None:
+        deadline = time.monotonic() + 5.0
+        while not pid_file.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        cancel_event.set()
+
+    trigger = threading.Thread(target=_trigger, daemon=True)
+    trigger.start()
+    started = time.monotonic()
+    result = heartbeat.run_with_heartbeat(
+        [sys.executable, "-c", script],
+        prompt=None,
+        cwd=tmp_path,
+        env=None,
+        log_file=tmp_path / "cancel.log",
+        timeout=60,
+        heartbeat_interval=30,
+        stall_threshold=60,
+        label="cancel-test",
+        cancel_event=cancel_event,
+    )
+    elapsed = time.monotonic() - started
+    trigger.join(timeout=5)
+
+    assert result.succeeded is False
+    assert result.cancelled is True
+    assert result.timed_out is False
+    assert result.stuck is False
+    assert elapsed < 10
+
+    sentinel = json.loads(result.sentinel_path.read_text(encoding="utf-8"))
+    assert sentinel["state"] == "cancelled"
+
+    pids = [int(line) for line in pid_file.read_text(encoding="utf-8").splitlines() if line]
+    assert len(pids) == 2
+    deadline = time.monotonic() + 0.5
+    for pid in pids:
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            os.kill(pid, signal.SIGKILL)
+            raise AssertionError(f"process {pid} survived cancel_event")
+
+
+def test_cancel_event_already_set_skips_spawn(tmp_path: Path) -> None:
+    import threading
+
+    cancel_event = threading.Event()
+    cancel_event.set()
+    with patch("subprocess.Popen") as mock_popen:
+        result = heartbeat.run_with_heartbeat(
+            ["/bin/echo", "never"],
+            prompt=None,
+            cwd=tmp_path,
+            env=None,
+            log_file=tmp_path / "pre-cancel.log",
+            timeout=10,
+            heartbeat_interval=1,
+            stall_threshold=10,
+            cancel_event=cancel_event,
+        )
+
+    mock_popen.assert_not_called()
+    assert result.succeeded is False
+    assert result.cancelled is True
+    sentinel = json.loads(result.sentinel_path.read_text(encoding="utf-8"))
+    assert sentinel["state"] == "cancelled"
