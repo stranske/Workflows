@@ -608,6 +608,10 @@ def test_fallback_test_name_parser_rejects_near_misses_and_accepts_valid_tokens(
         == "test_widget"
     )
     assert (
+        _extract_fallback_test_name("Named test: `custom.py::test_edge[case]`.")
+        == "test_edge[case]"
+    ), "named-test token with parametrized node must not truncate at ["
+    assert (
         _extract_fallback_test_name("Named test: `tests/test_app.py` with `test_widget`.")
         == "test_widget"
     )

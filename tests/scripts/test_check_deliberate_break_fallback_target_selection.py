@@ -66,6 +66,7 @@ def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     assert (
         extract("Named test: `test_primary` with `test_secondary`.") == "test_primary"
     ), "named-test backtick must win over a later with-clause decoy"
+    assert extract("Named test: `custom.py::test_edge[case]`.") == "test_edge[case]"
 
     section = helper["_acceptance_criteria"](_PAEM_IGNORE_EXTRAS_BODY)
     break_line = next(
