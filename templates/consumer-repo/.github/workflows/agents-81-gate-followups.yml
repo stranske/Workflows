@@ -1277,19 +1277,6 @@ jobs:
 
   # Route to appropriate agent based on agent:* label
   # Supports: agent:codex -> CLI Codex, agent:claude -> Claude API
-  test-job:
-    name: Test job creation
-    needs: evaluate
-    if: needs.evaluate.outputs.fingerprint_should_run == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - run: |
-          echo "Test job ran!"
-            echo "Action was ${{ needs.evaluate.outputs.action }}"
-            echo "Agent was ${{ needs.evaluate.outputs.agent_type }}"
-
   run-codex:
     name: Keepalive next task (Codex)
     needs:
