@@ -239,17 +239,12 @@ def test_identify_mutation_targets_by_log_pattern():
     _assert_consumer_mypy_receipt(observation)
 
 
-@pytest.mark.parametrize("python_version", ["3.13", "3.14"])
-def test_trip_planner_synced_helpers_typecheck(tmp_path: Path, python_version: str) -> None:
-    """Catch the AST narrowing failure shipped to trip-planner in #2185."""
+def _check_trip_planner_shipment_mypy(
+    tmp_path: Path, python_version: str, targets: tuple[str, ...]
+) -> None:
     manifest = compile_manifest(ROOT / ".github/sync-manifest.yml", repo_root=ROOT)
     entries = {entry.target: entry for entry in manifest.section("scripts")}
     receiver = "stranske/trip-planner"
-    targets = (
-        "scripts/check_docs_drift.py",
-        "scripts/check_test_reversal.py",
-        "scripts/sync_status_file_ignores.py",
-    )
     for target in targets:
         assert target in entries, f"Missing consumer delivery for {target}"
         entry = entries[target]
@@ -291,7 +286,27 @@ def test_trip_planner_synced_helpers_typecheck(tmp_path: Path, python_version: s
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert f"Success: no issues found in {len(targets)} source files" in result.stdout
+    source_count = f"{len(targets)} source file"
+    if len(targets) != 1:
+        source_count += "s"
+    assert f"Success: no issues found in {source_count}" in result.stdout
+
+
+@pytest.mark.parametrize("python_version", ["3.13", "3.14"])
+def test_trip_planner_synced_check_test_reversal_typechecks(
+    tmp_path: Path, python_version: str
+) -> None:
+    """Catch the AST narrowing failure in the script shipped by trip-planner #2185."""
+    _check_trip_planner_shipment_mypy(tmp_path, python_version, ("scripts/check_test_reversal.py",))
+
+
+@pytest.mark.parametrize("python_version", ["3.13", "3.14"])
+def test_trip_planner_synced_helpers_typecheck(tmp_path: Path, python_version: str) -> None:
+    _check_trip_planner_shipment_mypy(
+        tmp_path,
+        python_version,
+        ("scripts/check_docs_drift.py", "scripts/sync_status_file_ignores.py"),
+    )
 
 
 @pytest.mark.skipif(not mypy_available, reason="mypy is not installed")
