@@ -1578,6 +1578,31 @@ function assertCollapsedEchoProgressRegressions(snapshotFor, { summary, taskA, m
     { total: 4, completed: 3 },
     `${modulePath} must count reviewer follow-ups after Full Issue Text with backtick-wrapped details tokens`,
   );
+
+  const taskB = 'Named regression test passes';
+  const twoTaskSummary = [
+    '<!-- auto-status-summary:start -->',
+    '## Tasks',
+    `- [x] ${taskA}`,
+    `- [x] ${taskB}`,
+    '<!-- auto-status-summary:end -->',
+  ].join('\n');
+  const minimalBacktickBody = [
+    twoTaskSummary,
+    '',
+    '<details>',
+    '<summary>Full Issue Text</summary>',
+    'Avoid raw `` `<details>` `` tokens in prose.',
+    '</details>',
+    '',
+    `- [ ] ${taskA}`,
+  ].join('\n');
+  const minimalBacktickSnapshot = snapshotFor(minimalBacktickBody);
+  assert.deepEqual(
+    { total: minimalBacktickSnapshot.total, completed: minimalBacktickSnapshot.completed },
+    { total: 3, completed: 2 },
+    `${modulePath} must count reviewer follow-up when backtick <details> prose would stall at {2,2}`,
+  );
 }
 
 test('buildTaskProgressSnapshot ignores collapsed issue echoes (Orchestrator #2020)', () => {
