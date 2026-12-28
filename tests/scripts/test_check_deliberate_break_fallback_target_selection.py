@@ -62,6 +62,11 @@ def test_ignore_extras_deliberate_break_selects_pa_core_config(helper) -> None:
     assert spec.test_file == "tests/pa_core/test_config.py"
     assert spec.test_id == "tests/pa_core/test_config.py::test_model_config_ignore_extras"
 
+    extract = helper["_extract_fallback_test_name"]
+    assert (
+        extract("Named test: `test_primary` with `test_secondary`.") == "test_primary"
+    ), "named-test backtick must win over a later with-clause decoy"
+
     section = helper["_acceptance_criteria"](_PAEM_IGNORE_EXTRAS_BODY)
     break_line = next(
         line
@@ -110,6 +115,17 @@ def test_parametrized_named_test_parses_in_root_and_template_copies() -> None:
         assert spec.break_file == "pa_core/config.py"
 
 
+_KEEPALIVE_HOLLOW_TASK_BODY = """\
+## Acceptance Criteria
+
+<!-- auto-status-summary:start -->
+- [ ] test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\\.py)`", named_line)
+<!-- auto-status-summary:end -->
+- [ ] Named test: `tests/scripts/test_check_deliberate_break_fallback_target_selection.py::test_ignore_extras_deliberate_break_selects_pa_core_config`.
+- [ ] Deliberate-break: revert `scripts/check_deliberate_break.py`; confirm the named test fails.
+"""
+
+
 def test_root_and_template_parse_ignore_extras_fixture_consistently() -> None:
     root = Path(__file__).resolve().parents[2]
     main_helper = runpy.run_path(str(root / "scripts/check_deliberate_break.py"))
@@ -119,6 +135,13 @@ def test_root_and_template_parse_ignore_extras_fixture_consistently() -> None:
     for name in ("parse_deliberate_break_spec", "_infer_break_file"):
         assert callable(main_helper.get(name))
         assert callable(template_helper.get(name))
+
+    for label, helper in (("main", main_helper), ("template", template_helper)):
+        hollow_spec = helper["parse_deliberate_break_spec"](_KEEPALIVE_HOLLOW_TASK_BODY)
+        assert hollow_spec is None, (
+            f"{label} must not pair keepalive task regex checklists with runtime-ac prose "
+            "after the auto-status summary"
+        )
 
     main_spec = main_helper["parse_deliberate_break_spec"](_PAEM_IGNORE_EXTRAS_BODY)
     template_spec = template_helper["parse_deliberate_break_spec"](_PAEM_IGNORE_EXTRAS_BODY)
